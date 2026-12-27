@@ -317,6 +317,7 @@ impl IncomingRequestReceivedAtStore {
     }
 
     /// Ingest edge: returns whether a trusted caller has tracked `secret_key` recently.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn is_tracked(&self, secret_key: &str) -> bool {
         let Some(key) = Self::redis_key(secret_key) else {
             return false;
@@ -896,11 +897,6 @@ impl IncomingRequestPendingStore {
         sha256_hex(secret_key.as_bytes())
     }
 
-    /// Configured default limits.
-    pub fn default_limits(&self) -> PendingRequestLimits {
-        self.default_limits
-    }
-
     /// Pushes `payload` behind the monitor's waiting requests, skipping the oldest waiting
     /// past `limits` while keeping index 0 (in-flight) and the newly pushed item.
     pub async fn push(
@@ -931,15 +927,6 @@ impl IncomingRequestPendingStore {
         secret_key_hash: &str,
     ) -> Result<Option<PendingIncomingRequest>, String> {
         self.peek(secret_key_hash, true).await
-    }
-
-    /// Reads skipped counters without peeking a request (`getSkipped`).
-    pub async fn get_skipped(
-        &self,
-        secret_key_hash: &str,
-    ) -> Result<SkippedIncomingRequests, String> {
-        let skipped = self.lists.skipped(secret_key_hash).await;
-        skipped.map_err(|err| err.to_string())
     }
 
     /// Removes one request once evaluated (`remove`).
@@ -1330,7 +1317,7 @@ mod tests {
         assert_eq!(store.remove_through(&hash, "r5").await?, 1);
         store.acknowledge_skipped(&hash, &r5.skipped).await;
         assert!(!store.has_pending(&hash).await?);
-        assert!(!store.get_skipped(&hash).await?.has_any());
+        assert!(!store.lists.skipped(&hash).await?.has_any());
 
         // Byte-limit skipping keeps index 0 and newest, attributing to byteLimit.
         let byte_key = format!("pending-bytes-{}", Uuid::new_v4());

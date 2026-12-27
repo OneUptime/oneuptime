@@ -1,5 +1,6 @@
 use crate::coverage_criteria_and_telemetry::workflow_runs;
 use crate::expressions::evaluated;
+use crate::judged::judge_step;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
@@ -18,7 +19,7 @@ use ou_domain_core::{
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_monitor::active_hours::{has_active_hours, is_criteria_active};
-use ou_monitor::criteria::{judge_step, JudgedMonitor, StepVerdict};
+use ou_monitor::criteria::{JudgedMonitor, StepVerdict};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{
@@ -68,9 +69,9 @@ use ou_monitor::probe_flow_syslog::{
     syslog_message_to_log_item_v3_row,
 };
 use ou_monitor::probe_secrets::{
-    fill_secrets_in_request_body, read_totp_secret, referenced_secret_names, MonitorSecretCache,
+    fill_secrets_in_request_body, read_totp_secret, referenced_secret_names,
 };
-use ou_monitor::probe_store::{PgProbeStore, StoredProbe};
+use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::{
     get_receiving_ms, get_receiving_window_start, normalize_gaps, overlaps_gaps, ReceivingCoverage,
     ReceivingGap, ReceivingGapReason,
@@ -483,10 +484,7 @@ fn pure_helpers_subscription_confirmation_process_watch_unmeasured_and_agreement
     );
     assert!(evaluate_metric_formula("", &[series_a], &ZeroFill::default()).is_ok());
 
-    // 7. Probe secret cache + request body secret replacement
-    let sec_cache = MonitorSecretCache::new();
-    sec_cache.invalidate_project(Uuid::new_v4());
-    sec_cache.clear();
+    // 7. Request body secret replacement
     assert_eq!(
         referenced_secret_names("plain text with no secrets"),
         Vec::<String>::new()
@@ -812,7 +810,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     let pid = Uuid::new_v4();
     let mid = Uuid::new_v4();
 
-    // 7. probe_secrets.rs: read_totp_secret invalid/edge inputs + fill_secrets_in_request_body JSON & form + MonitorSecretCache
+    // 7. probe_secrets.rs: read_totp_secret invalid/edge inputs + fill_secrets_in_request_body JSON & form
     assert!(read_totp_secret("").is_none());
     assert!(read_totp_secret(
         "otpauth://totp/Issuer:user?secret=JBSWY3DPEHPK3PXP&algorithm=UNKNOWN&digits=8&period=60"
@@ -842,8 +840,6 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         "// comment {{monitorSecrets.SKIP}}\nconst x = `{{monitorSecrets.KEEP}}`;",
     );
     assert!(names_multi.iter().any(|n| n == "KEEP"));
-    let cache = MonitorSecretCache::new();
-    cache.invalidate_project(pid);
 
     // 8. metric_formula.rs: aligned multi-variable output + unary +/-
     let h1 = BTreeMap::from([("host".to_string(), "h1".to_string())]);
@@ -891,7 +887,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
             }
         }
     }));
-    let _ = judge_step(
+    let (_judged, _) = judge_step(
         JudgedMonitor {
             monitor_type: monitor_type::NETWORK_DEVICE,
             now,
@@ -905,7 +901,8 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
                 "transceivers": [{ "name": "SFP1", "health": "Critical" }]
             }
         }),
-    );
+    )
+    .await?;
 
     // 10. Surgical 95%+ tails: formula without a common step + multi-label key, redact_urls_in_text,
     // js_expression inside quotes/template literals, ProbeAuthCache revoked sentinel, monitor_metrics Server/SNMP,
@@ -962,21 +959,6 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         true,
     )
     .await;
-
-    let p_auth = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(256)));
-    let probe_id_str = Uuid::new_v4().to_string();
-    let stored_probe = StoredProbe {
-        id: probe_id_str.clone(),
-        project_id: Some(pid.to_string()),
-        name: "P-Auth".to_string(),
-        description: None,
-        is_global_probe: false,
-        last_alive: Some(now),
-    };
-    p_auth.revoke(&probe_id_str).await;
-    // What was found before the note is not kept after it.
-    p_auth.put_verified(&stored_probe, "k1").await;
-    assert!(p_auth.get_verified(&probe_id_str, "k1").await.is_none());
 
     // monitor_metrics: Server full + empty + SNMP unnamed OID + isOnline false
     let srv_pts = extract_monitor_metric_points(
@@ -1056,7 +1038,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
             }
         }
     }));
-    let _ = judge_step(
+    let (judged, _) = judge_step(
         JudgedMonitor {
             monitor_type: monitor_type::SERVER,
             now,
@@ -1067,7 +1049,9 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
             "requestReceivedAt": (now - ChronoDuration::minutes(10)).to_rfc3339(),
             "basicInfrastructureMetrics": { "diskMetrics": [{ "diskPath": "/", "percentUsed": 10.0 }] }
         }),
-    );
+    )
+    .await?;
+    assert!(judged.first_met.is_none(), "{judged:?}");
 
     // 11. infra_scoping::metric_config_for_step fallback to `metricMonitor` across all 12 infra types
     let fallback_step = obj(json!({ "metricMonitor": { "lastXSecondsOfMetrics": 300 } }));

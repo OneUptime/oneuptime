@@ -92,6 +92,7 @@ struct Recognized {
 
 /// Recognizes an Amazon SNS or Azure Event Grid subscription confirmation from
 /// a parsed `requestBody` JSON value (`IncomingRequestSubscriptionConfirmationUtil.find`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn find(request_body: &Value) -> Option<IncomingRequestSubscriptionConfirmation> {
     recognize(request_body).map(|r| r.confirmation)
 }
@@ -110,6 +111,7 @@ pub fn get_fields_to_keep(request_body: &Value) -> Vec<SubscriptionConfirmationF
 
 /// Returns whether a recognized confirmation link has expired at `now`
 /// (`IncomingRequestSubscriptionConfirmationUtil.hasExpired`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn has_expired(
     confirmation: &IncomingRequestSubscriptionConfirmation,
     now: DateTime<Utc>,

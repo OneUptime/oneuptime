@@ -200,6 +200,7 @@ impl CheckServerOnlineStatusExecutor {
     }
 
     /// How many monitors are read at a time.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_page_size(mut self, page_size: i64) -> Self {
         self.page_size = page_size.max(1);
@@ -207,6 +208,7 @@ impl CheckServerOnlineStatusExecutor {
     }
 
     /// Overrides the heartbeat state consulted for live arrivals.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_heartbeat_state(mut self, state: MonitorHeartbeatState) -> Self {
         self.heartbeat_state = state;
@@ -214,6 +216,7 @@ impl CheckServerOnlineStatusExecutor {
     }
 
     /// Overrides the staleness cutoff in minutes (minimum 1 minute).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_stale_cutoff_minutes(mut self, minutes: i64) -> Self {
         self.stale_cutoff_minutes = minutes.max(1);

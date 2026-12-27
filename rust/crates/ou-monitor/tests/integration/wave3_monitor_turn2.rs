@@ -38,8 +38,8 @@ use ou_monitor::ingest_jobs::IngestJob;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MonitorLogRecord, MonitorLogWriter};
 use ou_monitor::receiving_coverage::{
-    get_receiving_ms, oldest_waiting_ingest_job, record_ingest_loss_period,
-    record_receiving_heartbeat_at, ReceivingCoverage, ReceivingGapReason,
+    get_receiving_ms, oldest_waiting_ingest_job, record_receiving_heartbeat_at, ReceivingCoverage,
+    ReceivingGapReason,
 };
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::{CheckServerOnlineStatusExecutor, ServerMonitorIngestJob};
@@ -1321,9 +1321,9 @@ async fn issue_14209_secret_gate_shares_valkey_policy_labels_and_caches_signing_
     assert_eq!(signing_cached.len(), 1);
     assert_eq!(signing_cached[0].value, raw_secret);
 
-    // 3. After invalidating cache keys, fresh reads observe the updated Postgres state.
-    gate.invalidate_policy(project).await;
-    gate.invalidate_monitor_labels(monitor_id).await;
+    // 3. Once the cache keeps neither, fresh reads observe the updated Postgres state.
+    cache.delete(&policy_key).await?;
+    cache.delete(&labels_key).await?;
 
     let reloaded_policy = gate.get_policy(project).await?;
     assert!(!reloaded_policy.is_required);
@@ -1457,14 +1457,14 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
     sqlx::query(r#"DELETE FROM "InstanceReceivingPeriod""#)
         .execute(&pool)
         .await?;
-    record_ingest_loss_period(
-        &pool,
-        now - ChronoDuration::minutes(14),
-        now - ChronoDuration::minutes(4),
-        42,
-        Some(&json!({ "MonitorIngest": 42 })),
-        Some(&json!({ "clickhouse_refused": 42 })),
+    sqlx::query(
+        r#"INSERT INTO "InstanceIngestLossPeriod"
+             ("startedAt", "lastLostAt", "lostBatches", "reasons", "version")
+           VALUES ($1, $2, 42, '{"clickhouse_refused": 42}'::jsonb, 1)"#,
     )
+    .bind(now - ChronoDuration::minutes(14))
+    .bind(now - ChronoDuration::minutes(4))
+    .execute(&pool)
     .await?;
 
     let since = now - ChronoDuration::minutes(12);

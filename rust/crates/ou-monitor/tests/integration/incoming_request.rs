@@ -5,6 +5,7 @@
 //! PostgreSQL, its monitor found by its key and its secret held to its
 //! project's requirement as Node holds it.
 
+use crate::judged::judge_step;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheError, DistributedLock, LocalCacheBackend, LockLease};
@@ -12,7 +13,7 @@ use ou_config::js_json::{self, JsValue};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::testing::fresh_pool;
 use ou_model_hooks::latest_incoming_request::readers_copy_for;
-use ou_monitor::criteria::{judge_incoming_request_filter, judge_step, JudgedMonitor};
+use ou_monitor::criteria::{judge_incoming_request_filter, JudgedMonitor};
 use ou_monitor::incoming_request::{
     object_id_json, queued_body, redact_monitor_secret, to_storable_json, IncomingMonitorRequest,
     IncomingRequestJobData, INCOMING_REQUEST, INVALID_SECRET_KEY_MESSAGE,
@@ -372,8 +373,8 @@ fn judges_a_requests_filters_as_node_does() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn judges_a_requests_step_as_node_does() -> TestResult {
+#[tokio::test]
+async fn judges_a_requests_step_as_node_does() -> TestResult {
     let node = node()?;
     let now = at(node["checkedAt"].as_str().ok_or("a time")?)?;
     let cases = cases(&node, "steps")?;
@@ -387,7 +388,7 @@ fn judges_a_requests_step_as_node_does() -> TestResult {
             monitor_type: INCOMING_REQUEST,
             now,
         };
-        let verdict = judge_step(judged, step, &case["data"])?;
+        let (verdict, _) = judge_step(judged, step, &case["data"]).await?;
         let met = verdict.first_met.ok_or("a criteria met")?;
         let name = format!("{} {}", case["steps"], case["request"]);
         assert_eq!(

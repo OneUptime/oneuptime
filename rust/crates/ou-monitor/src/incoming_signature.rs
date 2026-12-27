@@ -300,6 +300,7 @@ pub fn verify(
 
 /// A signature as a sender makes it (`sign`); `timestamp_seconds` is
 /// needed for every scheme but GitHub's.
+#[cfg(any(test, feature = "testkit"))]
 pub fn sign(
     scheme: SignatureScheme,
     secret: &str,

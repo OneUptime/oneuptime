@@ -847,12 +847,14 @@ impl PgMonitorEvaluator {
     }
 
     /// Attaches a background lease renewer for long-running evaluations.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_lock_renewer(mut self, renewer: Arc<dyn LockLeaseRenewer>) -> Self {
         self.lock_renewer = Some(renewer);
         self
     }
 
     /// Attaches a compact per-probe verdict cache used during multi-probe agreement.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_probe_verdict_store(mut self, store: Arc<dyn ProbeVerdictStore>) -> Self {
         self.verdict_store = Some(store);
         self
@@ -873,6 +875,7 @@ impl PgMonitorEvaluator {
     }
 
     /// Attaches a heartbeat write fencer and arrival tracker ([`MonitorHeartbeatState`]).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_heartbeat_state(mut self, state: MonitorHeartbeatState) -> Self {
         self.heartbeat_state = Some(state);
         self
@@ -887,6 +890,7 @@ impl PgMonitorEvaluator {
 
     /// Overrides the [`ReceivingCoverage`] reader used to exclude OneUptime
     /// non-receiving stretches from silence evaluations.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_receiving_coverage(mut self, coverage: ReceivingCoverage) -> Self {
         self.receiving_coverage = Some(coverage);
         self
@@ -1401,6 +1405,7 @@ impl PgMonitorEvaluator {
     /// Exceptions, Profiles, Security Events, AI / LLM, Metrics, Kubernetes, Docker, Host,
     /// Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Array,
     /// IoT Device) to its monitor.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn evaluate_telemetry_response(
         &self,
         monitor_id: Uuid,

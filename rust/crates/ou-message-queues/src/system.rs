@@ -253,6 +253,7 @@ pub fn messaging_system_descriptor(system: &str) -> Option<&'static SystemDescri
 }
 
 /// `isKnownMessagingSystem`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn is_known_messaging_system(system: &str) -> bool {
     messaging_system_descriptor(system).is_some()
 }
@@ -308,20 +309,6 @@ pub fn messaging_broker_metrics_source(system: &str) -> BrokerMetricsSource {
     messaging_system_descriptor(system).map_or(BrokerMetricsSource::Nothing, |descriptor| {
         descriptor.broker_metrics
     })
-}
-
-/// `getMessagingBrokerMetricsReceivers`: the components that emit a source's metrics, as a
-/// curated metric's `receiver` names them.
-pub fn messaging_broker_metrics_receivers(source: BrokerMetricsSource) -> Vec<&'static str> {
-    match source {
-        BrokerMetricsSource::Receiver(receiver) => vec![receiver],
-        BrokerMetricsSource::Prometheus => vec!["prometheus"],
-        BrokerMetricsSource::CloudMonitoring(receiver, alternatives) => std::iter::once(receiver)
-            .chain(alternatives.iter().copied())
-            .collect(),
-        BrokerMetricsSource::ExternalScraper(scraper) => vec![scraper],
-        BrokerMetricsSource::Nothing => Vec::new(),
-    }
 }
 
 #[cfg(test)]
@@ -476,11 +463,24 @@ mod tests {
         assert_eq!(more_specific_messaging_system("", ""), None);
     }
 
+    /// The components that emit a source's metrics.
+    fn receivers_of(source: BrokerMetricsSource) -> Vec<&'static str> {
+        match source {
+            BrokerMetricsSource::Receiver(receiver) => vec![receiver],
+            BrokerMetricsSource::Prometheus => vec!["prometheus"],
+            BrokerMetricsSource::CloudMonitoring(receiver, alternatives) => {
+                std::iter::once(receiver)
+                    .chain(alternatives.iter().copied())
+                    .collect()
+            }
+            BrokerMetricsSource::ExternalScraper(scraper) => vec![scraper],
+            BrokerMetricsSource::Nothing => Vec::new(),
+        }
+    }
+
     #[test]
     fn the_broker_metrics_come_from_the_components_node_names() {
-        let receivers = |system: &str| {
-            messaging_broker_metrics_receivers(messaging_broker_metrics_source(system))
-        };
+        let receivers = |system: &str| receivers_of(messaging_broker_metrics_source(system));
         assert_eq!(receivers("kafka"), vec!["kafka_metrics"]);
         assert_eq!(receivers("aws_sqs"), vec!["aws_cloudwatch", "awsfirehose"]);
         assert_eq!(receivers("pulsar"), vec!["prometheus"]);

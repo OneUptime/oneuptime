@@ -5,14 +5,10 @@
 //! - [`ProbePendingWorkHints`]: Valkey/CacheBackend-backed per-probe pending-work hints
 //!   (`probe-pending-work:<probeId>`, 5-minute TTL, 5-second L1 cache, 250ms fail-open timeout)
 //!   matching `ProbePendingWorkHints.ts`.
-//! - [`ProbeAliveResponse`]: `/alive` extra answers (`pendingWork`, `raisedLogLevel`,
-//!   `selfMonitoring`) matching `API/ProbeIngest/Probe.ts`.
 //! - [`ProbeSchedulingMetrics`]: rolling-window slot wait, refusals, reconnects asked,
 //!   monitor dispatch lag, monitor test wait and refusal episodes, and the view each
 //!   replica writes into the `probe-scheduling-metrics` hash every 10 seconds, matching
 //!   `ProbeSchedulingMetrics.ts` and `ProbeSchedulingFleetMetrics.publish`.
-//! - [`ProbeUpdateEffects`]: `ProbeService.onUpdateSuccess` / `onDeleteSuccess` cache
-//!   invalidation and pending-work hint upkeep.
 
 use crate::probe_refusal_alarm::{
     log_refusal_notice, ProbeSchedulingRefusalAlarm, RefusalEpisode, SchedulingOutcome,
@@ -23,29 +19,21 @@ use ou_cache::{CacheBackend, CacheStructures, ServerCache};
 use ou_crypto::timing_safe_equal;
 use ou_domain_core::probe_pending_work as shared_pending_work;
 pub use ou_domain_core::probe_pending_work::{ProbePendingWork, MARK_PENDING_MARGIN_MS};
+use ou_model_hooks::resource_defaults::{probe_auth_cache_key, PROBE_AUTH_KEY_HASH_CACHE_TTL};
 use ou_runtime::app_metrics::probe as metrics;
 use ou_runtime::faults::caught;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Valkey/Cache namespace for probe auth key-hash caching (`ProbeService.ts`).
-pub const PROBE_AUTH_KEY_HASH_CACHE_NAMESPACE: &str = "probe-auth-key-hash";
-/// Auth cache TTL in seconds (`PROBE_AUTH_KEY_HASH_CACHE_TTL_IN_SECONDS`).
-pub const PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS: u64 = 120;
-/// Revocation sentinel preventing stale in-flight verification from re-caching an old key.
-pub const PROBE_AUTH_KEY_REVOKED_SENTINEL: &str = "revoked";
 /// Cache operation timeout on the probe auth path (`PROBE_CACHE_OPERATION_TIMEOUT_IN_MS`).
 pub const PROBE_CACHE_OP_TIMEOUT: Duration = Duration::from_millis(2000);
 
 /// Prefix for per-probe pending work hints (`PROBE_PENDING_WORK_KEY_PREFIX`).
 pub const PROBE_PENDING_WORK_KEY_PREFIX: &str = "probe-pending-work:";
-/// TTL for pending work hints (`PROBE_PENDING_WORK_TTL_SECONDS`).
-pub const PROBE_PENDING_WORK_TTL_SECS: u64 = 5 * 60;
 /// Process-local L1 cache TTL for pending work hints (`LOCAL_CACHE_TTL_MS`).
 const PENDING_WORK_LOCAL_TTL: Duration = Duration::from_secs(5);
 /// Strict timeout for pending work cache reads (`VALKEY_OP_TIMEOUT_MS`).
@@ -58,8 +46,6 @@ pub const PROBE_SCHEDULING_METRICS_KEY: &str = "probe-scheduling-metrics";
 pub const PROBE_SCHEDULING_PUBLISH_EVERY: Duration = Duration::from_secs(10);
 /// How long the hash is kept after the last write (`KEY_TTL_SECONDS`).
 pub const PROBE_SCHEDULING_METRICS_TTL_SECS: i64 = 5 * 60;
-/// A view written longer ago than this is a replica's that stopped (`STALE_AFTER_MS`).
-pub const PROBE_SCHEDULING_STALE_AFTER_MS: i64 = 30 * 1000;
 /// Rolling window for scheduling metrics (`PROBE_SCHEDULING_METRICS_WINDOW_SECONDS`).
 pub const PROBE_SCHEDULING_METRICS_WINDOW_SECS: u64 = 60;
 /// The lanes of the probe scheduling limit, as Node names them (`PROBE_SCHEDULING_LANES`).
@@ -135,18 +121,10 @@ impl ProbeAuthCache {
         Self { cache }
     }
 
-    /// Cache key for `probe_id` (`probe-auth-key-hash-<lowercaseProbeId>`).
-    pub fn cache_key(probe_id: &str) -> String {
-        format!(
-            "{PROBE_AUTH_KEY_HASH_CACHE_NAMESPACE}-{}",
-            probe_id.trim().to_ascii_lowercase()
-        )
-    }
-
     /// The probe, when it was let in with `presented_key` lately and nothing was noted since.
     /// `None` when the database is to be asked, also while the cache does not answer.
     pub async fn get_verified(&self, probe_id: &str, presented_key: &str) -> Option<StoredProbe> {
-        let key = Self::cache_key(probe_id);
+        let key = probe_auth_cache_key(probe_id);
         let kept = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, self.cache.get(&key))
             .await
             .ok()?
@@ -164,21 +142,12 @@ impl ProbeAuthCache {
         let Ok(entry) = serde_json::to_string(&entry) else {
             return;
         };
-        let key = Self::cache_key(&probe.id);
-        let ttl = Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS);
-        let kept = self.cache.set_if_absent(&key, entry, ttl);
+        let key = probe_auth_cache_key(&probe.id);
+        let kept = self
+            .cache
+            .set_if_absent(&key, entry, PROBE_AUTH_KEY_HASH_CACHE_TTL);
         // When it is not kept, the next request reads the database.
         let _ = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, kept).await;
-    }
-
-    /// Notes that what `probe_id` was let in with counts no more
-    /// (`ProbeService.onUpdateSuccess` / `onDeleteSuccess`).
-    pub async fn revoke(&self, probe_id: &str) {
-        let key = Self::cache_key(probe_id);
-        let ttl = Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS);
-        let note = PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string();
-        let noted = self.cache.set(&key, note, ttl);
-        let _ = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, noted).await;
     }
 }
 
@@ -375,71 +344,6 @@ impl ProbePendingWorkHints {
     }
 }
 
-/// Extra fields included in `POST /alive` answers when configured (`API/ProbeIngest/Probe.ts`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeAliveResponse {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending_work: Option<BTreeMap<String, bool>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending_work_due_at_ms: Option<BTreeMap<String, i64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raised_log_level: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub self_monitoring: Option<Value>,
-}
-
-impl ProbeAliveResponse {
-    /// Builds `/alive`'s JSON body (empty `{}` when no extras are active, matching Node).
-    pub fn to_json_value(&self) -> Value {
-        let mut out = Map::new();
-        if let Some(pw) = &self.pending_work {
-            if !pw.is_empty() {
-                out.insert("pendingWork".to_string(), json!(pw));
-            }
-        }
-        if let Some(due) = &self.pending_work_due_at_ms {
-            if !due.is_empty() {
-                out.insert("pendingWorkDueAtMs".to_string(), json!(due));
-            }
-        }
-        if let Some(level) = &self.raised_log_level {
-            if !level.trim().is_empty() {
-                out.insert("raisedLogLevel".to_string(), Value::String(level.clone()));
-            }
-        }
-        if let Some(sm) = &self.self_monitoring {
-            out.insert("selfMonitoring".to_string(), sm.clone());
-        }
-        Value::Object(out)
-    }
-
-    /// Assembles `/alive` extras from `hints`, optional `raised_log_level`, and optional `self_monitoring`.
-    pub async fn build(
-        hints: Option<&ProbePendingWorkHints>,
-        probe_id: &str,
-        raised_log_level: Option<String>,
-        self_monitoring: Option<Value>,
-    ) -> Self {
-        let pw = match hints {
-            Some(h) => h.get_hints(probe_id).await,
-            None => None,
-        };
-        Self {
-            pending_work: pw
-                .as_ref()
-                .map(|p| p.flags.clone())
-                .filter(|m| !m.is_empty()),
-            pending_work_due_at_ms: pw
-                .as_ref()
-                .map(|p| p.due_at_ms.clone())
-                .filter(|m| !m.is_empty()),
-            raised_log_level,
-            self_monitoring,
-        }
-    }
-}
-
 /// Rolling summary statistics for a scheduling metric (`RollingSummary`): its
 /// percentiles read from buckets, as Node's `RollingHistogram` reads them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -552,6 +456,7 @@ impl ProbeSchedulingMetrics {
 
     /// Reads `clock` (ms since the epoch) for when a request was given a slot or answered
     /// busy, instead of the time of day: for tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.clock = clock;
         self
@@ -565,6 +470,7 @@ impl ProbeSchedulingMetrics {
     }
 
     /// The replica the view is of.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn replica(&self) -> &str {
         &self.replica
     }
@@ -862,42 +768,13 @@ fn summarize(q: &VecDeque<(Instant, f64)>, bounds: &[f64]) -> RollingSummary {
     }
 }
 
-/// Side-effects corresponding to Node's `ProbeService.onUpdateSuccess` and
-/// `onDeleteSuccess`: invalidates the probe auth cache (via revocation sentinel)
-/// whenever a probe's key, `isGlobalProbe`, `projectId`, or `deletedAt` changes.
-#[derive(Debug, Clone)]
-pub struct ProbeUpdateEffects {
-    auth_cache: ProbeAuthCache,
-}
-
-impl ProbeUpdateEffects {
-    /// Creates an update-effects handler backed by `auth_cache`.
-    pub fn new(auth_cache: ProbeAuthCache) -> Self {
-        Self { auth_cache }
-    }
-
-    /// Runs `ProbeService.onUpdateSuccess` invalidations for the fields updated in `updated_fields`.
-    pub async fn on_update_success(&self, probe_id: &str, updated_fields: &Map<String, Value>) {
-        let invalidates_auth = updated_fields.contains_key("key")
-            || updated_fields.contains_key("isGlobalProbe")
-            || updated_fields.contains_key("projectId")
-            || updated_fields.contains_key("deletedAt");
-        if invalidates_auth {
-            self.auth_cache.revoke(probe_id).await;
-        }
-    }
-
-    /// Runs `ProbeService.onDeleteSuccess` invalidations.
-    pub async fn on_delete_success(&self, probe_id: &str) {
-        self.auth_cache.revoke(probe_id).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_cache::testing::{each_server_cache, ValkeyAway};
     use ou_cache::LocalCacheBackend;
+    use ou_model_hooks::resource_defaults::PROBE_AUTH_KEY_REVOKED_SENTINEL;
+    use serde_json::{json, Value};
     use uuid::Uuid;
 
     fn a_probe() -> StoredProbe {
@@ -923,7 +800,9 @@ mod tests {
                 assert_eq!(known.as_ref(), Some(&probe));
                 assert_eq!(server.get_verified(&probe.id, "key-2").await, None);
             }
-            servers[1].revoke(&probe.id).await;
+            let note = PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string();
+            let key = probe_auth_cache_key(&probe.id);
+            cache.set(&key, note, PROBE_AUTH_KEY_HASH_CACHE_TTL).await?;
             for server in &servers {
                 assert_eq!(server.get_verified(&probe.id, "key-1").await, None);
                 // A check of the old key that had begun before the reset ends after it.
@@ -939,39 +818,10 @@ mod tests {
         let (server, probe) = (ProbeAuthCache::new(Arc::new(ValkeyAway)), a_probe());
         server.put_verified(&probe, "key-1").await;
         assert_eq!(server.get_verified(&probe.id, "key-1").await, None);
-        server.revoke(&probe.id).await;
     }
 
     #[tokio::test]
-    async fn probe_auth_cache_caches_and_revocation_sentinel_wins() {
-        let cache = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(1024)));
-        let probe = a_probe();
-        cache.put_verified(&probe, "secret-key-1").await;
-        assert!(cache
-            .get_verified(&probe.id, "secret-key-1")
-            .await
-            .is_some());
-        assert!(cache.get_verified(&probe.id, "wrong-key").await.is_none());
-
-        let effects = ProbeUpdateEffects::new(cache.clone());
-        let mut changed = Map::new();
-        changed.insert("key".to_string(), json!("secret-key-2"));
-        effects.on_update_success(&probe.id, &changed).await;
-
-        // Revoked sentinel rejects old key and blocks straggler re-caching.
-        assert!(cache
-            .get_verified(&probe.id, "secret-key-1")
-            .await
-            .is_none());
-        cache.put_verified(&probe, "secret-key-1").await;
-        assert!(cache
-            .get_verified(&probe.id, "secret-key-1")
-            .await
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn pending_work_hints_and_alive_response_roundtrip() {
+    async fn what_a_probes_last_poll_found_is_known_to_every_server() {
         let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
         let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
         let now = Utc::now();
@@ -985,20 +835,11 @@ mod tests {
             )
             .await;
 
-        let alive = ProbeAliveResponse::build(
-            Some(&hints),
-            "probe-a",
-            Some("DEBUG".to_string()),
-            Some(json!({"enabled": true})),
-        )
-        .await;
-        let body = alive.to_json_value();
-        assert_eq!(body["pendingWork"]["monitors"], true);
-        assert_eq!(body["raisedLogLevel"], "DEBUG");
-        assert_eq!(body["selfMonitoring"]["enabled"], true);
-
-        let empty = ProbeAliveResponse::build(Some(&hints), "unknown-probe", None, None).await;
-        assert_eq!(empty.to_json_value(), json!({}));
+        let elsewhere = ProbePendingWorkHints::new(Some(shared));
+        let pending = elsewhere.get_hints("probe-a").await;
+        assert!(pending.is_some_and(|pending| pending.flags[pending_work_feature::MONITORS]));
+        let unknown = elsewhere.get_hints("unknown-probe").await;
+        assert!(unknown.is_none_or(|pending| pending.flags.is_empty()));
     }
 
     #[tokio::test]

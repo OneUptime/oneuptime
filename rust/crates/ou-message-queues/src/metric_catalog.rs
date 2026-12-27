@@ -4,7 +4,6 @@
 //! written from Node's own catalog.
 
 use crate::metric_catalog_data::MESSAGE_QUEUE_METRICS;
-use crate::system::normalize_messaging_system;
 use crate::text;
 
 /// What a metric measures of a queue (`MessageQueueSignal`).
@@ -144,18 +143,6 @@ pub fn message_queue_broker_metric_names() -> Vec<&'static str> {
     names
 }
 
-/// `getMessageQueueMetricsForSystem`: a system's curated metrics in display order, aliases
-/// accepted.
-pub fn message_queue_metrics_for_system(system: &str) -> Vec<&'static MetricDescriptor> {
-    let Some(normalized) = normalize_messaging_system(system) else {
-        return Vec::new();
-    };
-    MESSAGE_QUEUE_METRICS
-        .iter()
-        .filter(|descriptor| descriptor.system == normalized)
-        .collect()
-}
-
 /// `getMessageQueueMetricDescriptorsByName`: every entry for a metric name - several when
 /// systems share it - trimmed and lowercased first, as ingest stores names.
 pub fn message_queue_metric_descriptors_by_name(
@@ -168,32 +155,16 @@ pub fn message_queue_metric_descriptors_by_name(
         .collect()
 }
 
-/// `getMessageQueueMetricId`: `system:metricName`.
-pub fn message_queue_metric_id(descriptor: &MetricDescriptor) -> String {
-    format!("{}:{}", descriptor.system, descriptor.metric_name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn sdk_metric_system_and_per_system_catalog_queries_cover_aliases_and_unknowns() {
+    fn an_sdks_metric_names_its_system() {
         assert_eq!(
             messaging_sdk_metric_system("messaging.servicebus.settlement.sequence_number"),
             Some("servicebus")
         );
         assert_eq!(messaging_sdk_metric_system("unknown.metric"), None);
-
-        let kafka_metrics = message_queue_metrics_for_system("KAFKA");
-        assert!(!kafka_metrics.is_empty());
-        assert!(kafka_metrics.iter().all(|m| m.system == "kafka"));
-        assert!(message_queue_metrics_for_system("not a valid system!").is_empty());
-
-        let first = kafka_metrics[0];
-        assert_eq!(
-            message_queue_metric_id(first),
-            format!("{}:{}", first.system, first.metric_name)
-        );
     }
 }

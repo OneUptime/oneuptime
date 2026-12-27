@@ -306,6 +306,7 @@ async fn senders_by_name(
 }
 
 /// The devices of a probe at the address `source_ip`, as [`SenderSearch`] finds them.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn lookup_device_tiers_by_probe_and_source(
     pool: &PgPool,
     probe_id: Uuid,

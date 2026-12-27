@@ -1026,16 +1026,6 @@ impl IngestJob for MonitorSweepEvaluationJob {
 /// The heartbeat sweep's job (`IncomingRequestMonitor:CheckHeartbeat`).
 pub const CHECK_HEARTBEAT: &str = "IncomingRequestMonitor:CheckHeartbeat";
 
-/// How often a monitor's last heartbeat check is written down
-/// (`HEARTBEAT_CHECK_STAMP_WRITE_EVERY_SECONDS`).
-pub const CHECK_STAMP_WRITE_EVERY: Duration = Duration::from_secs(CHECK_STAMP_WRITE_EVERY_SECONDS);
-
-/// Fence key for a monitor's last heartbeat check stamp
-/// (`MonitorHeartbeatState` namespace `monitor-heartbeat:write-incoming-request-check-{id}`).
-pub fn check_stamp_fence_key(monitor_id: Uuid) -> String {
-    format!("monitor-heartbeat:write-incoming-request-check-{monitor_id}")
-}
-
 /// Whether the monitor's criteria ask when a request was last received
 /// (`shouldProcessRequest`).
 fn checks_arrivals(steps: &Value) -> bool {
@@ -1211,12 +1201,14 @@ impl CheckHeartbeat {
     }
 
     /// Sets the concurrency bound used for inline evaluations (clamped to >= 1).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_inline_concurrency(mut self, concurrency: usize) -> Self {
         self.inline_concurrency = concurrency.max(1);
         self
     }
 
     /// Overrides the sweep lock lease renewer (for tests or Valkey-backed renewal).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_lock_renewer(mut self, renewer: Arc<dyn LockLeaseRenewer>) -> Self {
         self.lock_renewer = Some(renewer);
         self

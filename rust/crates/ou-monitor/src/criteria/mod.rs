@@ -867,6 +867,7 @@ pub fn judge_certificate_filter(
 }
 
 /// One filter on a check, by the monitor's type.
+#[cfg(any(test, feature = "testkit"))]
 pub fn judge_filter(
     monitor: JudgedMonitor<'_>,
     response: &Value,
@@ -898,49 +899,6 @@ pub(crate) fn judge_filter_with_in_effect(
         filter,
         criteria_already_in_effect,
     )
-}
-
-/// A criteria's filters on a check (`isMonitorInstanceCriteriaFiltersMet`):
-/// what was met, written as Node writes it, or `None` when the criteria is
-/// not met. `All` (the default) needs every filter and at least one; `Any`
-/// takes the first filter met.
-pub fn judge_criteria(
-    monitor: JudgedMonitor<'_>,
-    response: &Value,
-    criteria: &Map<String, Value>,
-) -> Result<Option<String>, NotJudged> {
-    let filters: Vec<&Map<String, Value>> = criteria
-        .get("filters")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .collect();
-    let mut findings: Vec<Option<String>> = Vec::with_capacity(filters.len());
-    for filter in &filters {
-        let finding = judge_filter(monitor, response, filter)?;
-        findings.push(finding.map(|finding| finding.to_string()));
-    }
-    let met: Vec<&String> = findings.iter().flatten().collect();
-    if text_of(criteria, "filterCondition") == "Any" {
-        return Ok(met
-            .first()
-            .map(|finding| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(finding)]))
-            .map(MarkdownText::into_string));
-    }
-    if filters.is_empty() || met.len() < filters.len() {
-        return Ok(None);
-    }
-    let items: Vec<MarkdownText> = met
-        .iter()
-        .map(|finding| FeedMarkdown::template(&["\n- ", ""], &[MarkdownArg::Text(finding)]))
-        .collect();
-    let args: Vec<MarkdownArg<'_>> = items.iter().map(MarkdownArg::Markdown).collect();
-    let joined = FeedMarkdown::join(&args, "");
-    Ok(Some(
-        FeedMarkdown::template(&["All filters met.", ""], &[MarkdownArg::Markdown(&joined)])
-            .into_string(),
-    ))
 }
 
 /// Whether meeting the criteria changes the monitor's status.
@@ -1426,65 +1384,6 @@ pub fn render_root_cause(
         );
     }
     rendered.into_string()
-}
-
-/// A step's criteria on a check, in order (`processMonitorStep`): once one is
-/// met, a later criteria is judged only while no met criteria has set the
-/// status and it would set one.
-pub fn judge_step(
-    monitor: JudgedMonitor<'_>,
-    step: &Map<String, Value>,
-    response: &Value,
-) -> Result<StepVerdict, NotJudged> {
-    let instances: Vec<&Map<String, Value>> = step
-        .get("monitorCriteria")
-        .and_then(|criteria| criteria.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|instance| instance.get("value").and_then(Value::as_object))
-        .collect();
-    let mut verdict = StepVerdict::default();
-    for criteria in instances {
-        let judged_past_first = !verdict.met.is_empty();
-        if judged_past_first && (verdict.status_met.is_some() || !changes_monitor_status(criteria))
-        {
-            continue;
-        }
-        if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        if !is_criteria_active(criteria, monitor.now) {
-            continue;
-        }
-        if crate::retry_hints::has_recovery_condition(criteria) {
-            return Err(NotJudged(
-                "a criteria held until its recovery condition is met requires async CriteriaInEffect evaluation"
-                    .to_string(),
-            ));
-        }
-        let Some(filters_met) = judge_criteria(monitor, response, criteria)? else {
-            continue;
-        };
-        let context = request_context(monitor, step, response);
-        let failure_cause = response.get("failureCause").and_then(Value::as_str);
-        let met = MetCriteria {
-            criteria_id: stored_id(criteria.get("id")).unwrap_or_default(),
-            criteria: criteria.clone(),
-            root_cause: render_root_cause(criteria, &filters_met, context.as_ref(), failure_cause),
-        };
-        if judged_past_first {
-            // Judged for the status alone: it opens nothing.
-            verdict.status_met = Some(met);
-            continue;
-        }
-        if changes_monitor_status(criteria) {
-            verdict.status_met = Some(met.clone());
-        }
-        verdict.first_met = Some(met.clone());
-        verdict.met.push(met);
-    }
-    Ok(verdict)
 }
 
 mod async_eval;

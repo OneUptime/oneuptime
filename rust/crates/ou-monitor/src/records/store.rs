@@ -282,6 +282,7 @@ impl MonitorRecords {
 
     /// `checkOpen*AndCloseIfResolved`: resolves the monitor's open records of
     /// `kind` that the criteria met no longer holds open.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn resolve_open(
         &self,
         kind: RecordKind,
@@ -391,6 +392,7 @@ impl MonitorRecords {
 
     /// Resolves open records matching recovered grouping keys (`IncomingRequestRecoveries`)
     /// for a grouped Incoming Request monitor.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn resolve_grouped_recoveries(
         &self,
         kind: RecordKind,
@@ -437,6 +439,7 @@ impl MonitorRecords {
     /// resolves open records whose `(createdCriteriaId, seriesFingerprint)` is no longer breaching
     /// (or, when `explicit_resolved_only` is `Some`, ONLY those explicitly listed as resolved),
     /// while leaving still-breaching peer series untouched.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn resolve_open_per_series(
         &self,
         kind: RecordKind,
@@ -599,6 +602,7 @@ impl MonitorRecords {
     /// the records still open once resolved), unless the criteria opens
     /// none, the switch turns them off or a parent monitor suppresses them.
     /// A template that fails is skipped, as Node skips it.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn open_for_criteria(
         &self,
         kind: RecordKind,
@@ -612,6 +616,7 @@ impl MonitorRecords {
 
     /// Opens a record of `kind` for each template of `opening.criteria`, optionally
     /// scoped to a grouping `series_fingerprint` and template `series_labels`.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn open_for_criteria_with_fingerprint(
         &self,
         kind: RecordKind,
@@ -635,6 +640,7 @@ impl MonitorRecords {
 
     /// Opens a record of `kind` for each template of `opening.criteria`, scoped to a
     /// `series_fingerprint`, `series_labels`, and optional `series_context`.
+    #[cfg(any(test, feature = "testkit"))]
     #[allow(clippy::too_many_arguments)]
     pub async fn open_for_criteria_with_series(
         &self,
@@ -646,53 +652,6 @@ impl MonitorRecords {
         series_labels: Option<&Map<String, Value>>,
         series_context: Option<&Map<String, Value>>,
     ) -> Vec<Uuid> {
-        self.open_for_criteria_with_evidence(
-            kind,
-            opening,
-            open,
-            suppression,
-            series_fingerprint,
-            series_labels,
-            series_context,
-            None,
-        )
-        .await
-    }
-
-    /// Whether [`Self::open_for_criteria_with_evidence`] would attempt to create at least one
-    /// new record of `kind` for `(criteria, series_fingerprint)` given `open` and `suppression`
-    /// (Node's `getLabelsOfSeriesToOpen`, #10315, #15517). Used before a grouped create pass so
-    /// batch series resource resolution reads only the series that will actually open a record.
-    pub fn would_open_for_criteria(
-        &self,
-        kind: RecordKind,
-        criteria: &Map<String, Value>,
-        open: &[OpenRecord],
-        suppression: &DependencySuppression,
-        series_fingerprint: Option<&str>,
-    ) -> bool {
-        let series = SeriesToOpen::new(series_fingerprint, None, None, "");
-        let own_records = OwnRecords::OfTheFirst;
-        let planned =
-            self.records_to_open(kind, criteria, open, suppression, &[series], own_records);
-        !planned.to_open.is_empty()
-    }
-
-    /// Opens a record of `kind` for each template of `opening.criteria`, attaching
-    /// full monitor evidence (`createdStateLog`, `monitorSummary`, `evaluationDetails`,
-    /// `telemetryQuery`), affected resources, and network device owners (`#14433`).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn open_for_criteria_with_evidence(
-        &self,
-        kind: RecordKind,
-        opening: Opening<'_>,
-        open: &[OpenRecord],
-        suppression: &DependencySuppression,
-        series_fingerprint: Option<&str>,
-        series_labels: Option<&Map<String, Value>>,
-        series_context: Option<&Map<String, Value>>,
-        evidence: Option<&RecordEvidence<'_>>,
-    ) -> Vec<Uuid> {
         let series = SeriesToOpen::new(series_fingerprint, series_labels, series_context, "");
         let mut opened = Vec::new();
         let (criteria, own_records) = (opening.criteria, OwnRecords::OfTheFirst);
@@ -700,7 +659,7 @@ impl MonitorRecords {
             self.records_to_open(kind, criteria, open, suppression, &[series], own_records);
         for record in planned.to_open {
             match self
-                .open_planned_record(kind, &opening, &record, evidence, None)
+                .open_planned_record(kind, &opening, &record, None, None)
                 .await
             {
                 Ok(Opened::Record(record)) => opened.push(record.id),
@@ -779,9 +738,7 @@ impl MonitorRecords {
         }
 
         // Evidence columns (`#14433`): createdStateLog, monitorSummary, evaluationDetails,
-        // telemetryQuery. Populated whenever evaluation evidence is attached
-        // (`open_for_criteria_with_evidence`); left absent for legacy fixture calls to
-        // `open_for_criteria(..., None)`.
+        // telemetryQuery. Written whenever evaluation evidence is attached.
         if let Some(ev) = evidence {
             let check = CheckToKeep {
                 check: opening.check,
@@ -882,19 +839,10 @@ impl MonitorRecords {
         }
         let open_stack_series = open_stack_series.as_ref().map(Option::as_ref);
         let open_stack_context = open_stack_series.ok().flatten();
-        if let Some(lines) = open_stack_context
-            .map(AlertContext::to_markdown)
-            .filter(|lines| !lines.is_empty())
+        if let Some(description) =
+            open_stack_context.and_then(|context| context.added_to(&words.description))
         {
-            let combined = if words.description.is_empty() {
-                format!("{OPENSTACK_REACH_HEADING}\n\n{lines}")
-            } else {
-                format!(
-                    "{}\n\n{OPENSTACK_REACH_HEADING}\n\n{lines}",
-                    words.description
-                )
-            };
-            data.insert("description".to_string(), json!(combined));
+            data.insert("description".to_string(), json!(description));
         }
         let reached = open_stack_context
             .map(AlertContext::projects_reached)

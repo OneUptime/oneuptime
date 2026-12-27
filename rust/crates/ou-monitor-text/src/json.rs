@@ -2,7 +2,7 @@
 //! `{"_type": ..., "value": ...}` (`JSONFunctions.serialize`), ids written
 //! either bare or wrapped as `ObjectID`, and JavaScript's idea of truth.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Whether JavaScript reads `value` as true (`Boolean(value)`): missing,
 /// `null`, `false`, `0`, `NaN` and `""` are false; everything else is true.
@@ -14,11 +14,6 @@ pub fn truthy(value: Option<&Value>) -> bool {
         Some(Value::String(text)) => !text.is_empty(),
         Some(Value::Array(_) | Value::Object(_)) => true,
     }
-}
-
-/// The object a wrapped value holds (`{"_type": ..., "value": {...}}`).
-pub fn wrapped(value: Option<&Value>) -> Option<&Map<String, Value>> {
-    value?.get("value")?.as_object()
 }
 
 /// An id as Node writes it: a bare string, or wrapped as an `ObjectID`.
@@ -156,6 +151,12 @@ pub fn integer(value: &Value) -> Option<i64> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use serde_json::Map;
+
+    /// The object a wrapped value holds (`{"_type": ..., "value": {...}}`).
+    fn wrapped(value: Option<&Value>) -> Option<&Map<String, Value>> {
+        value?.get("value")?.as_object()
+    }
 
     #[test]
     fn reads_truth_as_javascript_does() {

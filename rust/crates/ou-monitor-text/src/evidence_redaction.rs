@@ -21,7 +21,6 @@ use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_strin
 use percent_encoding::percent_decode_str;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
-use std::collections::HashSet;
 use std::ops::Range;
 
 /// Replacement marker matching Node's `MonitorEvidenceRedaction.REDACTED`.
@@ -807,55 +806,6 @@ pub fn is_typed_value(map: &Map<String, Value>) -> bool {
     map.get("_type").and_then(Value::as_str).is_some() && map.contains_key("value")
 }
 
-/// Replaces literal secret values (longest first, >= 4 chars) anywhere in a JSON tree
-/// with `[REDACTED]` (`MonitorSecretValueRedaction`).
-pub fn hide_secret_values(value: &Value, secret_values: &[String]) -> Value {
-    let mut needles: Vec<&str> = secret_values
-        .iter()
-        .map(String::as_str)
-        .filter(|s| s.len() >= 4)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if needles.is_empty() {
-        return value.clone();
-    }
-    // Longest first so overlapping secrets don't leave partial fragments.
-    needles.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    hide_secret_values_depth(value, &needles, 0)
-}
-
-fn hide_secret_values_depth(value: &Value, needles: &[&str], depth: usize) -> Value {
-    if depth > MAX_DEPTH {
-        return Value::Null;
-    }
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-        Value::String(s) => {
-            let mut out = s.clone();
-            for needle in needles {
-                if out.contains(needle) {
-                    out = out.replace(needle, REDACTED);
-                }
-            }
-            Value::String(out)
-        }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| hide_secret_values_depth(item, needles, depth + 1))
-                .collect(),
-        ),
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                out.insert(k.clone(), hide_secret_values_depth(v, needles, depth + 1));
-            }
-            Value::Object(out)
-        }
-    }
-}
-
 /// What is normal for the values of a check, which it carries to the criteria that judge by it:
 /// for the queries of a metric check, also in each of its series; for a Logs or Traces check; for
 /// an Exceptions check.
@@ -1403,15 +1353,5 @@ mod tests {
             redact_urls_in_text("visit https://example.com/path and http://u:p@host.io/x");
         assert!(plain_url.contains("https://example.com/path"));
         assert!(!plain_url.contains("u:p"));
-        let hidden = hide_secret_values(
-            &json!({
-                "num": 987654,
-                "typed": { "_type": "Secret", "value": "topsecret99" },
-                "flag": true,
-                "nested": [{ "a": "topsecret99" }]
-            }),
-            &["topsecret99".to_string()],
-        );
-        assert!(!hidden.to_string().contains("topsecret99"));
     }
 }

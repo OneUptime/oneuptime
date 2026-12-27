@@ -204,6 +204,7 @@ impl WaitingSnmpTraps {
     }
 
     /// The same, which finds the devices that were added by a DNS name as `names` says.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_names(self, names: Arc<DeviceNames>) -> Self {
         Self { names, ..self }
     }

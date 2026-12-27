@@ -413,6 +413,7 @@ impl WaitingLists {
         Ok(self.list(hash).await?.waiting > 0)
     }
 
+    #[cfg(test)]
     pub(super) async fn skipped(&self, hash: &str) -> Result<SkippedIncomingRequests, sqlx::Error> {
         Ok(self.list(hash).await?.skipped())
     }

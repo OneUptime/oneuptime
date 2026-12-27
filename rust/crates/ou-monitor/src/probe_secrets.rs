@@ -13,6 +13,7 @@
 //! substituted as raw seeds — their parsed [`TotpParameters`] are attached onto
 //! `step.value.totpSecrets` for the probe to generate live codes at check time.
 
+use crate::incoming_secrets::monitor_access;
 use crate::monitor_keys::KeySecrets;
 use ou_config::js::is_line_terminator;
 use ou_config::placeholders::{placeholders, ClosingBraces};
@@ -40,18 +41,8 @@ const MAX_CACHE_ENTRIES: usize = 10_000;
 /// a probe is handed many monitors at a time.
 const MAX_SECRETS_MB: usize = 4;
 
-/// Access scopes stored in `"MonitorSecret"."monitorAccess"`.
-pub mod monitor_access {
-    pub const ALL_MONITORS: &str = "All Monitors";
-    pub const SPECIFIC_MONITORS: &str = "Specific Monitors";
-    pub const MONITORS_WITH_LABELS: &str = "Monitors With Labels";
-}
-
-/// Secret types stored in `"MonitorSecret"."secretType"`.
-pub mod secret_type {
-    pub const TEXT: &str = "Text";
-    pub const TOTP: &str = "TOTP";
-}
+/// The type of a secret that is the seed of one-time passwords (`"MonitorSecret"."secretType"`).
+pub const TOTP_SECRET: &str = "TOTP";
 
 /// Decrypted monitor secret loaded from PostgreSQL.
 #[derive(Clone, PartialEq, Eq)]
@@ -79,7 +70,7 @@ impl std::fmt::Debug for DecryptedMonitorSecret {
 impl DecryptedMonitorSecret {
     /// Returns `true` when this secret holds a TOTP seed (`secretType == "TOTP"`).
     pub fn is_totp(&self) -> bool {
-        self.secret_type.eq_ignore_ascii_case(secret_type::TOTP)
+        self.secret_type.eq_ignore_ascii_case(TOTP_SECRET)
     }
 }
 
@@ -93,18 +84,6 @@ impl MonitorSecretCache {
     /// Creates an empty secret cache.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Clears all cached monitor secret entries.
-    pub fn clear(&self) {
-        self.by_monitor.lock().clear();
-    }
-
-    /// Invalidates cached secrets for all monitors in `project_id`.
-    pub fn invalidate_project(&self, project_id: Uuid) {
-        self.by_monitor
-            .lock()
-            .retain(|_, (_, secrets)| secrets.iter().all(|s| s.project_id != project_id));
     }
 
     fn get(&self, monitor_id: Uuid, now: Instant) -> Option<Vec<DecryptedMonitorSecret>> {
@@ -1140,7 +1119,7 @@ mod tests {
                 project_id: Uuid::new_v4(),
                 name: "ApiKey".to_string(),
                 secret_value: "sk_live_12345".to_string(),
-                secret_type: secret_type::TEXT.to_string(),
+                secret_type: "Text".to_string(),
                 monitor_access: monitor_access::ALL_MONITORS.to_string(),
             },
             DecryptedMonitorSecret {
@@ -1148,7 +1127,7 @@ mod tests {
                 project_id: Uuid::new_v4(),
                 name: "QuotedPass".to_string(),
                 secret_value: "pa\"ss\\word\nline2".to_string(),
-                secret_type: secret_type::TEXT.to_string(),
+                secret_type: "Text".to_string(),
                 monitor_access: monitor_access::ALL_MONITORS.to_string(),
             },
             DecryptedMonitorSecret {
@@ -1157,7 +1136,7 @@ mod tests {
                 name: "Mfa".to_string(),
                 secret_value: "otpauth://totp/App:user?secret=JBSWY3DPEHPK3PXP&digits=6&period=30"
                     .to_string(),
-                secret_type: secret_type::TOTP.to_string(),
+                secret_type: TOTP_SECRET.to_string(),
                 monitor_access: monitor_access::ALL_MONITORS.to_string(),
             },
         ];
@@ -1260,7 +1239,7 @@ mod tests {
             project_id: Uuid::new_v4(),
             name: "Key".to_string(),
             secret_value: "k".repeat(1024 * 1024),
-            secret_type: secret_type::TEXT.to_string(),
+            secret_type: "Text".to_string(),
             monitor_access: monitor_access::ALL_MONITORS.to_string(),
         };
         let filled = |times: usize| {
@@ -1323,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_cache_invalidates_project_expires_and_evicts_at_cap() {
+    fn secret_cache_expires_and_evicts_at_cap() {
         let cache = MonitorSecretCache::new();
         let proj = Uuid::new_v4();
         let mon = Uuid::new_v4();
@@ -1333,12 +1312,11 @@ mod tests {
             project_id: proj,
             name: "K".to_string(),
             secret_value: "v".to_string(),
-            secret_type: secret_type::TEXT.to_string(),
+            secret_type: "Text".to_string(),
             monitor_access: "All Monitors".to_string(),
         };
         cache.insert(mon, vec![sec.clone()], now);
-        cache.invalidate_project(proj);
-        assert!(cache.get(mon, now).is_none());
+        assert_eq!(cache.get(mon, now).as_deref(), Some(&[sec.clone()][..]));
 
         cache
             .by_monitor

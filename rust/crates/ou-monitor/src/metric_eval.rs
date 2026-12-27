@@ -93,6 +93,7 @@ pub fn convert_metric_unit(value: f64, from_unit: Option<&str>, to_unit: Option<
 }
 
 /// Returns the multiplicative factor converting `from_unit` to `to_unit` (`1.0` if incompatible).
+#[cfg(any(test, feature = "testkit"))]
 pub fn unit_conversion_factor(from_unit: Option<&str>, to_unit: Option<&str>) -> f64 {
     convert_metric_unit(1.0, from_unit, to_unit)
 }

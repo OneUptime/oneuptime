@@ -23,8 +23,8 @@ use ou_monitor::evaluator::{
     PgMonitorEvaluator, StatusChange, StatusWrite,
 };
 use ou_monitor::incoming_jobs::{
-    check_stamp_fence_key, register_executors, settle, sweep_lock_key, CheckHeartbeat,
-    IncomingRequestJob, SweepOutcome, CHECK_HEARTBEAT, SWEEP_BATCH_SIZE, SWEEP_LOCK_TTL,
+    register_executors, settle, sweep_lock_key, CheckHeartbeat, IncomingRequestJob, SweepOutcome,
+    CHECK_HEARTBEAT, SWEEP_BATCH_SIZE, SWEEP_LOCK_TTL,
 };
 use ou_monitor::incoming_request::{object_id_json, INCOMING_REQUEST};
 use ou_monitor::incoming_secrets::{hash_secret, SecretGate};
@@ -35,7 +35,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     DeadlineReason, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
-    JobDeadline, NoopBootMigrationHooks,
+    JobDeadline,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -246,9 +246,7 @@ async fn worker(pool: &PgPool, job: Arc<dyn IngestJob>) -> Result<WorkerRuntime,
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     register(&runtime, &[job]);
     Ok(runtime)
 }
@@ -1083,7 +1081,8 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
     let ctx = sweep_context(deadline.clone());
     assert_eq!(sweep.sweep(&ctx, now).await?.judged, 5);
     assert_eq!(kept(&pool, silent).await?.checked_at, None);
-    assert!(fences.get(&check_stamp_fence_key(silent)).await?.is_some());
+    let fence = format!("monitor-heartbeat:write-incoming-request-check-{silent}");
+    assert!(fences.get(&fence).await?.is_some());
 
     // Another sweep running: this one skips its tick.
     let held = lock

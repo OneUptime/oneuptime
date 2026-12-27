@@ -309,20 +309,6 @@ pub fn messaging_metric_resolver_input_attributes() -> Vec<&'static str> {
     keys
 }
 
-/// `MESSAGE_QUEUE_METRIC_EXCLUDED_SERIES_ATTRIBUTES`: the keys that mark a curated metric's
-/// finer-grained repeat - read only to drop a datapoint, never grouped by.
-pub fn message_queue_metric_excluded_series_attributes() -> Vec<&'static str> {
-    let mut keys: Vec<&'static str> = Vec::new();
-    for descriptor in &MESSAGE_QUEUE_METRICS {
-        for key in descriptor.exclude_series_with_attributes {
-            if !keys.contains(key) {
-                keys.push(key);
-            }
-        }
-    }
-    keys
-}
-
 // ---- reading attributes ------------------------------------------------------------------
 
 /// `readText`: the attribute's text, trimmed; none when absent or blank.
@@ -1561,14 +1547,12 @@ mod tests {
 
     #[test]
     fn resolver_edge_cases_cover_azure_aws_rabbitmq_pulsar_addresses_and_metrics() {
-        // Azure provider mapping & excluded series attributes catalog.
+        // Azure provider mapping.
         assert_eq!(
             azure_provider_system("microsoft.eventhub"),
             Some("eventhubs")
         );
         assert_eq!(azure_provider_system("microsoft.unknown"), None);
-        let excluded = message_queue_metric_excluded_series_attributes();
-        assert!(!excluded.is_empty());
 
         // SpanKind::Server parsing.
         assert_eq!(normalize_span_kind(Some("SERVER")), Some(SpanKind::Server));

@@ -85,11 +85,6 @@ impl MonitorProbeSchedules {
         run
     }
 
-    /// Whether `monitoring_interval` is one this process has read.
-    pub fn is_known(&self, monitoring_interval: &str) -> bool {
-        self.known.lock().contains(monitoring_interval)
-    }
-
     fn remember(&self, monitoring_interval: &str, readable: bool) {
         if !readable {
             let mut unreadable = self.unreadable.lock();
@@ -111,6 +106,13 @@ mod tests {
     use super::*;
 
     use chrono::TimeZone;
+
+    impl MonitorProbeSchedules {
+        /// Whether `monitoring_interval` is one this process has read.
+        fn is_known(&self, monitoring_interval: &str) -> bool {
+            self.known.lock().contains(monitoring_interval)
+        }
+    }
 
     fn at(h: u32, m: u32, s: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 3, 4, h, m, s)

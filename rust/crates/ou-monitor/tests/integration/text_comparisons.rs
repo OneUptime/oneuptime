@@ -7,10 +7,11 @@ use crate::complete_monitoring::{
     attach_probe, build_evaluator_and_store, current_status, seed_monitor, seed_probe_row,
     seed_project_fixture, single_criteria_steps,
 };
+use crate::judged::judge_step;
 use chrono::Utc;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::fresh_pool;
-use ou_monitor::criteria::{judge_step, JudgedMonitor};
+use ou_monitor::criteria::JudgedMonitor;
 use serde_json::{json, Map, Value};
 use std::error::Error;
 use std::sync::Arc;
@@ -20,7 +21,12 @@ type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 const NODE: &str = include_str!("../fixtures/node_text_comparisons.json");
 
 /// Whether a criteria whose only filter is `filter` is met by `check`.
-fn is_met(monitor_type: &str, step: &Value, filter: Value, check: &Value) -> TestResult<bool> {
+async fn is_met(
+    monitor_type: &str,
+    step: &Value,
+    filter: Value,
+    check: &Value,
+) -> TestResult<bool> {
     let mut step = step.as_object().cloned().unwrap_or_default();
     step.insert("id".to_string(), json!("step"));
     step.insert(
@@ -34,7 +40,8 @@ fn is_met(monitor_type: &str, step: &Value, filter: Value, check: &Value) -> Tes
         monitor_type,
         now: Utc::now(),
     };
-    Ok(judge_step(monitor, &step, check)?.first_met.is_some())
+    let (verdict, _) = judge_step(monitor, &step, check).await?;
+    Ok(verdict.first_met.is_some())
 }
 
 /// The filter that compares `check_on` with `value`, where nothing is asked for when it is null.
@@ -54,8 +61,8 @@ fn names_no_text(filter_type: &str, value: &Value) -> bool {
     (filter_type == "Contains" && value == "") || (filter_type == "Not Contains" && value.is_null())
 }
 
-#[test]
-fn a_text_is_compared_as_node_compares_it() -> TestResult {
+#[tokio::test]
+async fn a_text_is_compared_as_node_compares_it() -> TestResult {
     let tables: Vec<Value> = serde_json::from_str(NODE)?;
     let mut judged = 0;
     let mut different = Vec::new();
@@ -74,7 +81,7 @@ fn a_text_is_compared_as_node_compares_it() -> TestResult {
                     let filter = filter(&table["checkOn"], filter_type, value, &table["options"]);
                     let wanted = met_with.is_some_and(|met| met.contains(value))
                         && !names_no_text(filter_type, value);
-                    let here = is_met(monitor_type, &table["step"], filter, &case["check"])?;
+                    let here = is_met(monitor_type, &table["step"], filter, &case["check"]).await?;
                     judged += 1;
                     if here != wanted {
                         let options = &table["options"];
@@ -100,8 +107,8 @@ fn a_text_is_compared_as_node_compares_it() -> TestResult {
 
 /// Where Rust reads more of a filter than Node: a `0` that was saved as a number is a value, and
 /// the decimals of a threshold count.
-#[test]
-fn a_threshold_is_read_as_it_was_written() -> TestResult {
+#[tokio::test]
+async fn a_threshold_is_read_as_it_was_written() -> TestResult {
     let result = |value: Value| json!({ "customCodeMonitorResponse": { "result": value } });
     for (returned, filter_type, value, wanted) in [
         (json!(3), "Greater Than", json!(0), true),
@@ -118,15 +125,16 @@ fn a_threshold_is_read_as_it_was_written() -> TestResult {
             &Value::Null,
             asked,
             &result(returned.clone()),
-        )?;
+        )
+        .await?;
         assert_eq!(met, wanted, "{returned} {filter_type} {value}");
     }
     Ok(())
 }
 
 /// The value of an OID is compared as it is written too.
-#[test]
-fn the_capitals_of_an_oid_value_count() -> TestResult {
+#[tokio::test]
+async fn the_capitals_of_an_oid_value_count() -> TestResult {
     let options = json!({ "snmpMonitorOptions": { "oid": "1.3.6.1.4.1.99999.1.1.0" } });
     let check = json!({ "isOnline": true, "snmpResponse": {
         "isOnline": true,
@@ -150,7 +158,7 @@ fn the_capitals_of_an_oid_value_count() -> TestResult {
             &json!(value),
             &options,
         );
-        let met = is_met("Network Device", &Value::Null, asked, &check)?;
+        let met = is_met("Network Device", &Value::Null, asked, &check).await?;
         assert_eq!(met, wanted, "{filter_type} {value}");
     }
     Ok(())

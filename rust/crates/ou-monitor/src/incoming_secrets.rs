@@ -466,6 +466,7 @@ impl SecretGate {
 
     /// Overrides the per-process signing-secret values cache capacity and TTL
     /// (defaults: 1000 projects, 60 s).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_signing_values_kept(mut self, max_projects: usize, keep_for: Duration) -> Self {
         self.signing_values_max_projects = max_projects;
         self.signing_values_keep_for = keep_for;
@@ -529,25 +530,6 @@ impl SecretGate {
             }
         }
         Ok(label_ids)
-    }
-
-    /// Invalidates cached policy and per-process signing values for `project_id`.
-    pub async fn invalidate_policy(&self, project_id: Uuid) {
-        self.signing_values.lock().remove(&project_id);
-        if let Some(cache) = &self.cache {
-            if let Err(error) = cache.delete(&kept_policy_key(project_id)).await {
-                tracing::debug!(%error, "Could not delete cached incoming request secret policy.");
-            }
-        }
-    }
-
-    /// Invalidates cached label IDs for `monitor_id`.
-    pub async fn invalidate_monitor_labels(&self, monitor_id: Uuid) {
-        if let Some(cache) = &self.cache {
-            if let Err(error) = cache.delete(&kept_labels_key(monitor_id)).await {
-                tracing::debug!(%error, "Could not delete cached incoming request monitor labels.");
-            }
-        }
     }
 
     /// Decrypted values of the policy's secrets, cached per process for 60 s

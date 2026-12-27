@@ -45,6 +45,7 @@ use ou_monitor::history::CriteriaInEffect;
 use ou_monitor::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestReceivedAtStore,
 };
+use ou_monitor::incoming_secrets::monitor_access;
 use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::{build_expression_storage_map, describe_met_expression};
 use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
@@ -54,7 +55,6 @@ use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, ProbeLastLogWriteFence
 use ou_monitor::monitor_metrics::{serialize_metric_points_ndjson, MonitorMetricPoint};
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::probe_extras::ProbePendingWorkHints;
-use ou_monitor::probe_secrets::monitor_access;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{AutoResolveTemplates, MonitorRecords, RecordKind, Resolving};

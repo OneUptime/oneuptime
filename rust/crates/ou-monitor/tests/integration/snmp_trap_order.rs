@@ -22,7 +22,6 @@ use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::driver::{DriverSettings, WorkerRunReport};
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -129,9 +128,7 @@ impl Server {
                 InMemoryOwnerProbeRunner::new(),
             ))),
         );
-        runtime
-            .boot(true, true, &NoopBootMigrationHooks, &[])
-            .await?;
+        runtime.open_boot_gate(true, true)?;
         traps.register(&runtime);
         let (stop, stopped) = oneshot::channel();
         let connections = network.pool.options().get_max_connections();
