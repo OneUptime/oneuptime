@@ -302,6 +302,7 @@ pub fn title_order(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::trial_features::workflow_component_calls_out;
 
     #[test]
     fn the_catalog_holds_every_built_in_step_and_each_models_record_steps() {
@@ -323,6 +324,21 @@ mod tests {
             .iter()
             .any(|row| row == "title: Long Text, required"));
         assert!(catalog.record_columns("NoSuchTable").is_empty());
+    }
+
+    /// A step that runs code the project wrote, or asks an address it chose, waits for a card on a
+    /// trial: also one that is added.
+    #[test]
+    fn a_step_that_takes_code_or_an_address_waits_for_a_card_on_a_trial() {
+        for step in catalog().components() {
+            let id = step.id.as_str();
+            let mut settings = step.arguments.iter();
+            let takes_one = settings.any(|s| matches!(s.input_type.as_str(), "JavaScript" | "URL"));
+            // Email goes through a server the project names, and so does IRC.
+            let is_sent = matches!(id, "send-email" | "irc-send-message-to-channel");
+            let calls_out = !step.is_trigger() && (takes_one || is_sent);
+            assert_eq!(workflow_component_calls_out(id), calls_out, "{id}");
+        }
     }
 
     #[test]

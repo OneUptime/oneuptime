@@ -20,6 +20,7 @@ use crate::data_observability::js::json_number;
 use crate::data_observability::set_up_on_save::{RecordKind, SettingUp, SET_UP_BY_THE_CALLER};
 use crate::security_data::DATA_OBSERVABILITY_OPERATE;
 use crate::state::PlatformDomainState;
+use crate::PlatformError;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
@@ -709,8 +710,8 @@ pub async fn post_check_apply(
         ))
         .into_response();
     };
-    // Every Data Observability action but a read is held back from a trial
-    // without a card (`ou_db_pg::trial_features`).
+    // Checks have OneUptime connect to their stores: held back from a trial without a card
+    // (`ou_db_pg::trial_features`).
     if let Err(refused) = assert_may_use(
         state.trial_gate.as_ref(),
         Some(&project_id.to_string()),
@@ -719,7 +720,7 @@ pub async fn post_check_apply(
     )
     .await
     {
-        return crate::dashboards_integrations::map_db_error(refused).into_response();
+        return PlatformError::thrown(refused).into_response();
     }
     let request = DataCheckApplyRequest {
         project_id,

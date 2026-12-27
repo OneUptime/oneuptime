@@ -2,6 +2,7 @@
 //! it and keeps them as it says, and the monitor on a Power BI tool's failed refreshes. The tool
 //! is a fake one answering as each tool's API does; what is checked is what each leaves behind.
 
+use crate::common::trial::{add_a_card, NoCardOnFile};
 use crate::common::TestResult;
 use crate::support::{refused, Platform};
 use async_trait::async_trait;
@@ -9,10 +10,11 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::trial_features::NothingHeldBack;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_observability::bi::power_bi_scanner::PowerBiScanTiming;
 use ou_domain_platform::data_observability::bi::sync::{
-    sync_all_bi_connections, sync_bi_connection_with_options,
+    sync_all_bi_connections, sync_bi_connection_with_options, BiReads,
 };
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::ClickHouseMetricRowsWriter;
@@ -346,6 +348,20 @@ fn job_service(platform: &Platform) -> PgService {
     )
 }
 
+/// What a server reads the tools with that holds nothing back.
+fn reads<'a>(
+    service: &'a PgService,
+    platform: &'a Platform,
+    transport: &'a dyn ConnectorTransport,
+) -> BiReads<'a> {
+    BiReads {
+        service,
+        pool: &platform.pool,
+        transport,
+        trial_gate: &NothingHeldBack,
+    }
+}
+
 /// A tool that lets nobody in. A run's time is up with the first request it gets.
 #[derive(Debug)]
 struct LetsNobodyIn {
@@ -386,7 +402,8 @@ async fn every_tool_is_read_however_many_there_are() -> TestResult {
     };
     let read = async |time: &JobDeadline| -> TestResult<(usize, Vec<String>)> {
         let now = chrono::Utc::now();
-        let read = sync_all_bi_connections(&service, &platform.pool, &tools, now, time).await?;
+        let reads = reads(&service, &platform, &tools);
+        let read = sync_all_bi_connections(reads, now, time).await?;
         Ok((read, std::mem::take(&mut *tools.asked.lock())))
     };
 
@@ -416,15 +433,11 @@ async fn the_hourly_read_reads_every_enabled_tool_and_one_that_fails_stops_none(
         )])
         .await?;
     // Census lives at its maker's address, which the fake does not know: its read fails.
-    let tools = sync_all_bi_connections(
-        &job_service(&platform),
-        &platform.pool,
-        metabase().as_ref(),
-        chrono::Utc::now(),
-        &JobDeadline::none(),
-    )
-    .await?;
-    assert_eq!(tools, 2);
+    let (service, tools) = (job_service(&platform), metabase());
+    let reads = reads(&service, &platform, tools.as_ref());
+    let no_deadline = JobDeadline::none();
+    let read_now = sync_all_bi_connections(reads, chrono::Utc::now(), &no_deadline).await?;
+    assert_eq!(read_now, 2);
     let state = platform
         .read(&format!(
             r#"SELECT "_id", "dashboardCount", "lastSyncError", "lastSyncedAt" IS NOT NULL AS "wasRead"
@@ -442,6 +455,45 @@ async fn the_hourly_read_reads_every_enabled_tool_and_one_that_fails_stops_none(
             }),
             json!({ "_id": off, "dashboardCount": null, "lastSyncError": null, "wasRead": false }),
         ]
+    );
+    Ok(())
+}
+
+/// A tool that was saved before a card was asked for: it is asked nothing without one, its page
+/// says why, and with one it is read again.
+#[tokio::test]
+async fn a_tool_of_a_trial_without_a_card_is_read_once_there_is_one() -> TestResult {
+    let api = metabase();
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let (tool, _) = seed(&platform, "Metabase", json!({ "apiKey": "k" })).await?;
+    let service = job_service(&platform);
+    let with_a_card = reads(&service, &platform, api.as_ref());
+    let without = BiReads {
+        trial_gate: &NoCardOnFile,
+        ..with_a_card
+    };
+    let kept = async || {
+        platform
+            .read(&format!(
+                r#"SELECT "dashboardCount", "lastSyncError" FROM "DataBiConnection"
+                   WHERE "_id" = '{tool}'"#
+            ))
+            .await
+    };
+    let time = JobDeadline::none();
+    sync_all_bi_connections(without, Utc::now(), &time).await?;
+    assert!(api.requests().is_empty());
+    let why = add_a_card("BI connections");
+    assert_eq!(
+        kept().await?,
+        [json!({ "dashboardCount": null, "lastSyncError": why })]
+    );
+    sync_all_bi_connections(with_a_card, Utc::now(), &time).await?;
+    assert_eq!(
+        kept().await?,
+        [json!({ "dashboardCount": 2, "lastSyncError": "" })]
     );
     Ok(())
 }
@@ -832,9 +884,7 @@ async fn power_bi_sync_keeps_dashboards_dataflows_views_refreshes_and_feeds_clic
     let t1 = DateTime::parse_from_rfc3339("2026-11-19T12:30:00Z")?.with_timezone(&Utc);
     let timing1 = InstantTiming::at("2026-11-19T12:30:00Z");
     let first = sync_bi_connection_with_options(
-        &service,
-        &platform.pool,
-        api.as_ref(),
+        reads(&service, &platform, api.as_ref()),
         connection,
         t1,
         true,
@@ -941,9 +991,7 @@ async fn power_bi_sync_keeps_dashboards_dataflows_views_refreshes_and_feeds_clic
     let t2 = DateTime::parse_from_rfc3339("2026-11-19T13:30:00Z")?.with_timezone(&Utc);
     let timing2 = InstantTiming::at("2026-11-19T13:30:00Z");
     let second = sync_bi_connection_with_options(
-        &service,
-        &platform.pool,
-        api.as_ref(),
+        reads(&service, &platform, api.as_ref()),
         connection,
         t2,
         true,
@@ -1062,9 +1110,7 @@ async fn power_bi_first_read_timeout_keeps_pending_scan_and_next_read_picks_it_u
     let t1 = DateTime::parse_from_rfc3339("2026-11-19T12:30:00Z")?.with_timezone(&Utc);
     let timing1 = InstantTiming::at("2026-11-19T12:30:00Z");
     let timed_out = sync_bi_connection_with_options(
-        &service,
-        &platform.pool,
-        api.as_ref(),
+        reads(&service, &platform, api.as_ref()),
         connection,
         t1,
         false,
@@ -1102,9 +1148,7 @@ async fn power_bi_first_read_timeout_keeps_pending_scan_and_next_read_picks_it_u
     let t2 = DateTime::parse_from_rfc3339("2026-11-19T12:45:00Z")?.with_timezone(&Utc);
     let timing2 = InstantTiming::at("2026-11-19T12:45:00Z");
     let picked_up = sync_bi_connection_with_options(
-        &service,
-        &platform.pool,
-        api.as_ref(),
+        reads(&service, &platform, api.as_ref()),
         connection,
         t2,
         false,

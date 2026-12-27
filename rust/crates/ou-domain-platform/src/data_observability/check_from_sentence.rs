@@ -35,6 +35,7 @@ use axum::response::Response;
 use ou_ai::{AiLogRequest, LLMMessage, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::DbError;
 use ou_monitor::json::js_number_text;
 use ou_sandbox::js::value::string_to_number;
@@ -705,6 +706,10 @@ pub async fn post_check_suggest(
         Ok(call) => call,
         Err(refused) => return refused,
     };
+    // A trial without a card cannot add the check: it is told so before it writes one.
+    if let Err(refused) = call.assert_may_use(TrialHeldBackFeature::DataChecks).await {
+        return answer(Err(refused), request_id_of(&headers));
+    }
     let Some(llm) = state.project_llm.clone() else {
         return CHECK_SUGGEST.unavailable_response_with(AI_UNAVAILABLE);
     };

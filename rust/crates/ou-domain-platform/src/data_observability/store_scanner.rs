@@ -6,7 +6,7 @@
 //! jobs (`crate::data_security`).
 
 use crate::data_observability::bi::job_bi_transport;
-use crate::data_observability::bi::sync::sync_all_bi_connections;
+use crate::data_observability::bi::sync::{sync_all_bi_connections, BiReads};
 use crate::data_observability::collection::{
     claim_and_queue_due_stores, collect_store, CollectionContext, EgressDatabaseHostGuard,
 };
@@ -355,15 +355,15 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
             // Every enabled BI tool's dashboards, a few tools at a time (`DataBiSync.syncAll`).
             "DataObservability:SyncBiDashboards" => {
                 let transport = job_bi_transport(&self.deps);
-                let count = sync_all_bi_connections(
-                    &self.deps.service,
-                    &self.deps.pool,
-                    transport.as_ref(),
-                    chrono::Utc::now(),
-                    &ctx.deadline,
-                )
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                let reads = BiReads {
+                    service: &self.deps.service,
+                    pool: &self.deps.pool,
+                    transport: transport.as_ref(),
+                    trial_gate: self.deps.trial_gate.as_ref(),
+                };
+                let count = sync_all_bi_connections(reads, chrono::Utc::now(), &ctx.deadline)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
                 Ok(JobExecutionResult {
                     records_processed: u64::try_from(count).unwrap_or(0),
                     summary: format!("Read {count} BI tools"),

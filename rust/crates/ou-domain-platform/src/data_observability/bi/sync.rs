@@ -36,12 +36,14 @@ use crate::data_observability::read_scope::{db, iso, query, row, table};
 use crate::data_observability::table_health::{connection_secrets, sanitize_error_message};
 use chrono::{DateTime, Utc};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
+use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
 use ou_security_connectors::ConnectorTransport;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 
@@ -643,42 +645,70 @@ async fn read_and_keep(
     Ok(result)
 }
 
+/// What the tools are read with.
+#[derive(Clone, Copy)]
+pub struct BiReads<'a> {
+    pub service: &'a PgService,
+    pub pool: &'a PgPool,
+    /// The way out to the tools.
+    pub transport: &'a dyn ConnectorTransport,
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
+    pub trial_gate: &'a dyn TrialFeatureGate,
+}
+
+impl fmt::Debug for BiReads<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BiReads").finish_non_exhaustive()
+    }
+}
+
 /// Reads one tool and keeps what it says (`DataBiSync.syncConnection`): what the read did, or why
 /// it failed, kept on the tool either way.
 pub async fn sync_bi_connection(
-    service: &PgService,
-    pool: &PgPool,
-    transport: &dyn ConnectorTransport,
+    reads: BiReads<'_>,
     connection_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<BiSyncResult, DbError> {
-    sync_bi_connection_with_options(service, pool, transport, connection_id, now, false, None).await
+    sync_bi_connection_with_options(reads, connection_id, now, false, None).await
 }
 
 /// Reads one tool with scheduling and scan-timing options (`DataBiSync.syncConnection`).
 pub async fn sync_bi_connection_with_options(
-    service: &PgService,
-    pool: &PgPool,
-    transport: &dyn ConnectorTransport,
+    reads: BiReads<'_>,
     connection_id: Uuid,
     now: DateTime<Utc>,
     is_scheduled: bool,
     timing: Option<&dyn PowerBiScanTiming>,
 ) -> Result<BiSyncResult, DbError> {
-    let Some(connection) = read_connection(service, connection_id).await? else {
-        return Ok(BiSyncResult::failed("No such BI tool.".to_string()));
-    };
-    match read_and_keep(
+    let BiReads {
         service,
         pool,
         transport,
-        &connection,
-        now,
-        is_scheduled,
-        timing,
-    )
-    .await
-    {
+        trial_gate,
+    } = reads;
+    let Some(connection) = read_connection(service, connection_id).await? else {
+        return Ok(BiSyncResult::failed("No such BI tool.".to_string()));
+    };
+    // A tool saved before a card was asked for is not read without one, and its page says why.
+    let may_read = trial_gate
+        .may_use(&connection.project_id.to_string())
+        .await?;
+    let read = if may_read {
+        read_and_keep(
+            service,
+            pool,
+            transport,
+            &connection,
+            now,
+            is_scheduled,
+            timing,
+        )
+        .await
+    } else {
+        let why = TrialHeldBackFeature::BiConnections.held_back_message();
+        Err(BiToolReadError::Message(why))
+    };
+    match read {
         Ok(result) => Ok(result),
         Err(error) => {
             let (raw_message, kept_state) = match error {
@@ -718,9 +748,7 @@ pub async fn sync_bi_connection_with_options(
 /// others. The one read longest ago comes first, so what a run has no time for is what the next
 /// begins with. How many were read, each whether or not its read failed.
 pub async fn sync_all_bi_connections(
-    service: &PgService,
-    pool: &PgPool,
-    transport: &dyn ConnectorTransport,
+    reads: BiReads<'_>,
     now: DateTime<Utc>,
     deadline: &JobDeadline,
 ) -> Result<usize, DbError> {
@@ -729,7 +757,7 @@ pub async fn sync_all_bi_connections(
            WHERE "isEnabled" = true AND "deletedAt" IS NULL
            ORDER BY "lastSyncedAt" ASC NULLS FIRST, "createdAt" ASC, "_id" ASC"#,
     )
-    .fetch_all(pool)
+    .fetch_all(reads.pool)
     .await
     .map_err(db)?;
     let next = AtomicUsize::new(0);
@@ -739,17 +767,7 @@ pub async fn sync_all_bi_connections(
             let Some(connection) = connections.get(next.fetch_add(1, Ordering::SeqCst)) else {
                 break;
             };
-            match sync_bi_connection_with_options(
-                service,
-                pool,
-                transport,
-                *connection,
-                now,
-                true,
-                None,
-            )
-            .await
-            {
+            match sync_bi_connection_with_options(reads, *connection, now, true, None).await {
                 Ok(_) => read += 1,
                 Err(error) => tracing::error!(
                     "Data Observability: reading BI tool {connection} failed: {error}"
