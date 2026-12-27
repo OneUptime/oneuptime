@@ -197,7 +197,7 @@ Ironic mostra a un progetto solo i nodi che possiede e gli rifiuta l'elenco dei 
 
 | Impostazione | Predefinito | Note |
 |---|---|---|
-| Raccogli ogni | 2 minuti | Da 1 a 60 minuti. Raccogli meno spesso un cloud grande per risparmiarlo. Keystone e Glance vengono letti circa ogni cinque minuti, a prescindere da quanto spesso vengono letti gli altri. |
+| Raccogli ogni | 2 minuti | Da 1 a 60 minuti. Raccogli meno spesso un cloud grande per risparmiarlo. Keystone e Glance vengono letti circa ogni cinque minuti, a prescindere da quanto spesso vengono letti gli altri. Un cloud raccolto meno spesso di ogni 5 minuti passa a **Disconnesso** solo quando mancano due raccolte di seguito, non dopo 15 minuti, e il suo monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) aspetta altrettanto. |
 | Interfaccia dell'endpoint | public | Quale degli URL del catalogo usare: public, internal o admin. |
 | Raccolte simultanee | 4 per sonda | Una raccolta più lenta del suo intervallo viene saltata, mai sovrapposta. |
 | Caricamento massimo | 48 MiB | Una raccolta ne usa quanti ne servono, fino a dieci. Oltre [5.000 istanze](/docs/telemetry/openstack-very-large-clouds#modalità-riepilogo), ciò che non è cambiato procede a turni. |

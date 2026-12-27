@@ -399,7 +399,7 @@ Xen Orchestra brugte mere end 50 sekunder, agentens grænse, på at samle metrik
 :::
 
 :::details En pool er Afbrudt
-OneUptime markerer en pool som Afbrudt, når intet er læst for den i 15 minutter; OneUptime kontrollerer hvert 5. minut, og tid, hvor den ikke selv modtog data, tæller ikke med.
+OneUptime markerer en pool som Afbrudt, når intet er læst for den i 15 minutter; OneUptime kontrollerer hvert 5. minut, og tid, hvor den ikke selv modtog data, tæller ikke med. En pool, som en [sonde læser](/docs/telemetry/xcp-ng-agentless) sjældnere end hvert 5. minut, bliver først Afbrudt, når to læsninger i træk mangler.
 
 1. Er alle denne Xen Orchestras pools Afbrudt, så kontrollér agenten: `docker compose ps` og `docker logs oneuptime-xcp-ng-agent` i agentens mappe.
 2. Er det kun én, rapporterer Xen Orchestra den ikke længere: under *Settings → Servers* i Xen Orchestra skal poolens server være forbundet. Poolens værter, VM'er og lager bliver, som Xen Orchestra sidst rapporterede dem.

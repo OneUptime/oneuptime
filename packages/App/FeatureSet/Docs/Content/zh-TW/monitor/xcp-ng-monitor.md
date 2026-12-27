@@ -120,7 +120,7 @@ Xen Orchestra 用 `uuid` 標籤識別主機或虛擬機器，用 `sr_uuid` 識�
 
 **嚴重程度** 是選擇清單中顯示的標籤。範本建立的事件和警示會從專案中最嚴重的事件和警示嚴重程度開始；請在條件中變更它們。
 
-- **Pool Disconnected** 範本會在 `xcp_pool_connected` 連續十分鐘沒有送達時觸發。Xen Orchestra 在連線到資源池期間每次擷取都會傳送它，而在失去資源池的主節點時會停止傳送，而不是傳送 0；當 Xen Orchestra 或其外掛程式停止，當探測器讀取該連線失敗（請查看 **XCP-ng → 連線** 下該連線的頁面，其中會說明是密鑰被拒絕、憑證已變更、位址無法連線，還是探測器離線或版本過舊），或當 XCP-ng 代理程式停止或失去通往 OneUptime 的路由時，它也會停止。序列恢復後即會解決。資料停止時，其他範本沒有可比較的東西，會保持其最後的狀態，因此由這個範本來告訴你。
+- **Pool Disconnected** 範本會在 `xcp_pool_connected` 連續十分鐘沒有送達時觸發。Xen Orchestra 在連線到資源池期間每次擷取都會傳送它，而在失去資源池的主節點時會停止傳送，而不是傳送 0；當 Xen Orchestra 或其外掛程式停止，當探測器讀取該連線失敗（請查看 **XCP-ng → 連線** 下該連線的頁面，其中會說明是密鑰被拒絕、憑證已變更、位址無法連線，還是探測器離線或版本過舊），或當 XCP-ng 代理程式停止或失去通往 OneUptime 的路由時，它也會停止。序列恢復後即會解決。資料停止時，其他範本沒有可比較的東西，會保持其最後的狀態，因此由這個範本來告訴你。如果[探測器](/docs/telemetry/xcp-ng-agentless)讀取資源池的間隔超過 5 分鐘，它會在連續缺少兩次讀取後觸發，兩次讀取之間的檢查不會改變任何狀態。
 - **Host Offline** 範本讀取 `xcp_ng.host.running`，它由 OneUptime 從 `xcp_host_status` 衍生：當 Xen Orchestra 回報主機為 Halted，或因資源池主節點與其失去聯繫而狀態為 Unknown 時為 0。除非 HA 在別處重新啟動了它們，否則在該主機上執行的虛擬機器也已停機。
 - **HA Cannot Tolerate a Host Failure** 讀取 `xcp_ng.pool.ha.can_tolerate_host_failure`。直接從 XAPI 讀取時，它就是 HA 自己的計畫：已過度承諾，或涵蓋的主機故障數少於它設定要承受的數量。透過 Xen Orchestra 讀取時（其 REST API 不回報該計畫），它表示可用來重新啟動虛擬機器的已啟動且已啟用的主機少於兩台，因此在兩台主機的 HA 資源池中停用一台主機就足以觸發。HA 關閉期間它從不觸發。
 - **VM Stopped** 範本讀取 `xcp_ng.vm.stopped_after_running`：當過去 24 小時內執行過的虛擬機器為 Halted 或 Paused 時為 1。關機超過一天的虛擬機器會被視為刻意關機，不再發出警示；暫停的虛擬機器從不發出警示；控制網域和虛擬機器範本不計入。

@@ -34,6 +34,8 @@ const JUDGED_BY: &[&str] = &[
     "failedSystemdUnitCount",
     "failedSystemdUnits",
     "readingsUpdatedAt",
+    "collectionMethod",
+    "collectionIntervalInMinutes",
     "collectorInstanceUid",
     "collectorRegisteredAt",
     "collectorConfigStatus",

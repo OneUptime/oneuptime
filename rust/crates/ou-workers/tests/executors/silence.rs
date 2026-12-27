@@ -5,9 +5,11 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::testing::fresh_pool;
+use ou_model_hooks::resource_rules::testing::seed;
 use ou_testkit::TestPgDatabase;
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
@@ -83,18 +85,7 @@ impl Watched {
 
     /// OneUptime was receiving in these stretches, each given by the minutes before now.
     async fn received(&self, stretches: &[(i64, i64)]) -> Result<(), sqlx::Error> {
-        let now = Utc::now();
-        for (from, to) in stretches {
-            sqlx::query(
-                r#"INSERT INTO "InstanceReceivingPeriod" (version, "startedAt", "lastReceivingAt")
-                   VALUES (1, $1, $2)"#,
-            )
-            .bind(now - Duration::minutes(*from))
-            .bind(now - Duration::minutes(*to))
-            .execute(&self.pool)
-            .await?;
-        }
-        Ok(())
+        received(&self.pool, stretches).await
     }
 
     async fn rename(&self, from: &str, to: &str) -> Result<(), sqlx::Error> {
@@ -129,6 +120,22 @@ impl Watched {
 }
 
 const ALL: [&str; 4] = ["Probe", "Runner", "AIAgent", "Host"];
+
+/// OneUptime was receiving in these stretches, each given by the minutes before now.
+async fn received(pool: &PgPool, stretches: &[(i64, i64)]) -> Result<(), sqlx::Error> {
+    let now = Utc::now();
+    for (from, to) in stretches {
+        sqlx::query(
+            r#"INSERT INTO "InstanceReceivingPeriod" (version, "startedAt", "lastReceivingAt")
+               VALUES (1, $1, $2)"#,
+        )
+        .bind(now - Duration::minutes(*from))
+        .bind(now - Duration::minutes(*to))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
 
 /// All are offline in truth. While the record of when OneUptime was receiving cannot be read,
 /// nobody knows that, and the runs that look say so by failing. The next ones find them.
@@ -216,5 +223,100 @@ async fn a_queue_that_is_behind_explains_the_silence_of_hosts_only() -> TestResu
         .await?;
     watched.look().await?;
     assert_eq!(watched.offline().await?, ALL);
+    Ok(())
+}
+
+/// What a probe reads of each kind, and the job that calls it disconnected.
+const READ_BY_PROBES: [(&str, &str); 4] = [
+    ("Host", "Host:CleanupStaleHosts"),
+    ("VMwareVCenter", "VMware:CleanupStaleResources"),
+    ("XcpNgPool", "XcpNg:CleanupStaleResources"),
+    ("OpenStackCloud", "OpenStack:CleanupStaleResources"),
+];
+
+/// Of each kind one that is read every minute, one that is read every half an hour and one that
+/// has an agent. For two hours each reading comes, and then no more do. The one that is read less
+/// often is connected all that time, also a minute before its reading, and it is not called
+/// disconnected while one reading alone is missing.
+#[tokio::test]
+async fn what_a_probe_reads_is_connected_until_its_readings_are_missing() -> TestResult {
+    let Some((_database, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (deps, _cache) = deps(&pool, Vec::new());
+    received(&pool, &[(300, 0)]).await?;
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Watched', 'watched') RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let project = project.to_string();
+    for (table, _) in READ_BY_PROBES {
+        for (name, read_every) in [
+            ("agent", None),
+            ("minutely", Some(1)),
+            ("half-hourly", Some(30)),
+        ] {
+            let method = if read_every.is_some() {
+                "Probe"
+            } else {
+                "Agent"
+            };
+            let mut row = json!({ "name": name, "collectionMethod": method });
+            if table == "XcpNgPool" {
+                let connection = json!({
+                    "name": name, "address": "https://xo.example.com",
+                    "connectionType": "XenOrchestra",
+                    "collectionIntervalInMinutes": read_every.unwrap_or(60),
+                });
+                let connection = seed(&pool, &project, "XcpNgConnection", connection).await?;
+                row["poolIdentifier"] = json!(name);
+                row["xcpNgConnectionId"] = json!(connection);
+            } else {
+                row["collectionIntervalInMinutes"] = json!(read_every.unwrap_or(60));
+            }
+            if table == "Host" {
+                row["hostIdentifier"] = json!(name);
+            }
+            seed(&pool, &project, table, row).await?;
+        }
+    }
+
+    let minutes = |minutes: i64| Utc::now() - Duration::minutes(minutes);
+    let looks: [(i64, &[&str]); 7] = [
+        (0, &[]),
+        (10, &[]),
+        (20, &["agent", "minutely"]),
+        (29, &["agent", "minutely"]),
+        // The next reading is missing, which the one after it may make up for.
+        (45, &["agent", "minutely"]),
+        (60, &["agent", "minutely"]),
+        // And the one after it.
+        (70, &["agent", "half-hourly", "minutely"]),
+    ];
+    for (last_reading, disconnected) in looks {
+        for (table, job) in READ_BY_PROBES {
+            let read = format!(
+                r#"UPDATE "{table}" SET "otelCollectorStatus" = 'connected', "lastSeenAt" = $1"#
+            );
+            sqlx::query(AssertSqlSafe(read))
+                .bind(minutes(last_reading))
+                .execute(&pool)
+                .await?;
+            run_job(&deps, job, JobDeadline::none()).await?;
+            let called = format!(
+                r#"SELECT COALESCE(jsonb_agg("name" ORDER BY "name"), '[]') FROM "{table}"
+                   WHERE "otelCollectorStatus" = 'disconnected'"#
+            );
+            let called: Value = sqlx::query_scalar(AssertSqlSafe(called))
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(
+                called,
+                json!(disconnected),
+                "{table} {last_reading} minutes after its last reading"
+            );
+        }
+    }
     Ok(())
 }

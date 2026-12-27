@@ -22,6 +22,7 @@ use crate::metric_formula::MetricPoint;
 use crate::monitor_log::ClickHouseMonitorLogWriter;
 use crate::receiving_coverage::INGEST_BACKLOG_ALLOWANCE_MS;
 use crate::records::steps_of_row;
+use crate::silent_series::BETWEEN_READINGS;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::promql_loki::PromqlEvaluator;
@@ -506,6 +507,8 @@ impl TelemetryMonitorEvaluator {
             .query_clickhouse_for_step(ids, mtype, &monitor.steps, step, evaluate_until)
             .await;
         let judged = match read {
+            // Its next reading may still say how the resource is.
+            Ok(check) if check.get(BETWEEN_READINGS).is_some() => return Ok(nothing_changed()),
             Ok(check) => {
                 let window = MonitorEvaluationWindow {
                     starts_at: evaluate_until - ChronoDuration::milliseconds(lookback_ms),

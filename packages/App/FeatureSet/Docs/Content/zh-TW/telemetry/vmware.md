@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter 顯示為已中斷連線
-當 OneUptime 在 15 分鐘內沒有從 vCenter 收到任何資料時，vCenter 會變為已中斷連線；OneUptime 每 5 分鐘檢查一次，而且它自身未在接收資料的時間不計入。請檢查 Collector 是否在執行、其日誌是否沒有匯出錯誤，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 內完成（請參閱下方關於大型清單的項目）。收到下一批資料後，vCenter 會重新變為已連線。
+當 OneUptime 在 15 分鐘內沒有從 vCenter 收到任何資料時，vCenter 會變為已中斷連線；OneUptime 每 5 分鐘檢查一次，而且它自身未在接收資料的時間不計入。請檢查 Collector 是否在執行、其日誌是否沒有匯出錯誤，以及一次收集能否在 `VCENTER_COLLECTION_INTERVAL` 內完成（請參閱下方關於大型清單的項目）。收到下一批資料後，vCenter 會重新變為已連線。如果[探測器](/docs/telemetry/vmware-agentless)收集某個 vCenter 的間隔超過 5 分鐘，則只有在連續缺少兩次收集後，它才會變為已中斷連線。
 :::
 
 :::details x509 或 TLS 錯誤

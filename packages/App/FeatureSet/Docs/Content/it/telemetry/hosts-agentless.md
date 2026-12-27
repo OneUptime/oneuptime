@@ -162,7 +162,7 @@ Apri la pagina **Impostazioni** di qualsiasi host:
 
 | Impostazione | Valore predefinito | Limite o note |
 | --- | --- | --- |
-| Raccogli ogni | 1 minuto | Minuti interi da 1 a 60 |
+| Raccogli ogni | 1 minuto | Minuti interi da 1 a 60. Un host letto meno spesso di ogni 5 minuti passa a **Non segnala** solo quando mancano due letture di seguito, non dopo 15 minuti, e il suo monitor [Host Stopped Reporting](/docs/monitor/host-monitor) aspetta altrettanto. |
 | Raccolte simultanee per sonda | 16 | Le raccolte più lente non si accumulano mai |
 | Report massimo per raccolta | 16 MiB | Usa l'OpenTelemetry Collector per host più grandi |
 | Timeout del test di connessione | 90 secondi per l'avvio, 120 secondi per l'esecuzione | Fino a 10 test attivi per progetto |

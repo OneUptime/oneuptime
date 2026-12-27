@@ -531,7 +531,7 @@ Le journal se lit comme celui du conteneur : les entrées ci-dessous s'appliquen
 :::
 
 :::details Le vCenter apparaît comme déconnecté
-Un vCenter passe à l'état déconnecté quand OneUptime n'a rien reçu de lui pendant 15 minutes ; OneUptime vérifie toutes les 5 minutes, et le temps pendant lequel il ne recevait lui-même pas de données ne compte pas. Vérifiez que le collecteur tourne, que ses journaux ne montrent aucune erreur d'export et qu'une collecte se termine dans le délai `VCENTER_COLLECTION_INTERVAL` (voir l'entrée sur les grands inventaires ci-dessous). Le vCenter repasse à l'état connecté avec ses données suivantes.
+Un vCenter passe à l'état déconnecté quand OneUptime n'a rien reçu de lui pendant 15 minutes ; OneUptime vérifie toutes les 5 minutes, et le temps pendant lequel il ne recevait lui-même pas de données ne compte pas. Vérifiez que le collecteur tourne, que ses journaux ne montrent aucune erreur d'export et qu'une collecte se termine dans le délai `VCENTER_COLLECTION_INTERVAL` (voir l'entrée sur les grands inventaires ci-dessous). Le vCenter repasse à l'état connecté avec ses données suivantes. Un vCenter qu'une [sonde collecte](/docs/telemetry/vmware-agentless) moins souvent que toutes les 5 minutes ne passe à l'état déconnecté que lorsque deux collectes de suite manquent.
 :::
 
 :::details Erreurs x509 ou TLS

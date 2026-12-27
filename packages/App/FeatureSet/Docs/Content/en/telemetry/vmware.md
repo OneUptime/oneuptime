@@ -531,7 +531,7 @@ The log reads like the container's, so the entries below apply. A service that k
 :::
 
 :::details The vCenter shows as Disconnected
-A vCenter turns Disconnected when OneUptime has received nothing from it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count. Check that the collector runs, that its logs show no export errors, and that a collection completes within `VCENTER_COLLECTION_INTERVAL` (see the large inventories entry below). The vCenter turns Connected again with its next data.
+A vCenter turns Disconnected when OneUptime has received nothing from it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count. Check that the collector runs, that its logs show no export errors, and that a collection completes within `VCENTER_COLLECTION_INTERVAL` (see the large inventories entry below). The vCenter turns Connected again with its next data. One that a [probe collects](/docs/telemetry/vmware-agentless) less often than every 5 minutes turns Disconnected only once two collections in a row are missing.
 :::
 
 :::details x509 or TLS errors

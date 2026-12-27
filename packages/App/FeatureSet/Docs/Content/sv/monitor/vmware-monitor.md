@@ -86,7 +86,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 | **Tidsintervall** | Alla | Det glidande fönstret som frågan läser, från **Past 1 Minute** till **Past 365 Days**. En ny monitor börjar på **Senaste 5 minuterna**; mallar sätter sitt eget. |
 | **Välj mätvärden** | Avancerad | Frågebyggaren: **Mätvärde**, **Aggregera efter**, **Filtrera på attribut**, **Gruppera efter**, plus **Lägg till mätvärde** och **Lägg till formel** för att kombinera frågor. |
 
-vCenter läses en gång per insamlingsintervall, 2 minuter som standard, så ett fönster på 1 minut innehåller kanske inget stickprov alls. Håll fönstret på 5 minuter eller mer, och längre om du har ökat insamlingsintervallet för ett stort inventarium.
+vCenter läses en gång per insamlingsintervall, 2 minuter som standard, så ett fönster på 1 minut innehåller kanske inget stickprov alls. Håll fönstret på 5 minuter eller mer, och längre än agentens insamlingsintervall om du har ökat det för ett stort inventarium. När en [sond samlar in vCenter](/docs/telemetry/vmware-agentless) mer sällan än var 5:e minut kan fönstret vara som det är: en kontroll mellan två insamlingar ändrar ingenting, och **vCenter Stopped Reporting** utlöses när två insamlingar i rad saknas.
 
 ## Identitetsattribut
 

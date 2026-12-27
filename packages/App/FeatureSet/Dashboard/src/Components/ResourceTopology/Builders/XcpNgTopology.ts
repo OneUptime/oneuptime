@@ -11,6 +11,10 @@ import {
   StorageUsage,
   StorageUsageLevel,
 } from "Common/Utils/Storage/StorageUsage";
+import {
+  ReportingSource,
+  getReadingsCountedTo,
+} from "Common/Types/Probe/ProbeReadings";
 import PageMap from "../../../Utils/PageMap";
 import {
   ResourceTopologyFact,
@@ -46,6 +50,7 @@ import { getXcpNgContentTypeWord } from "../../../Pages/XcpNg/Utils/XcpNgPartFac
 import {
   XCP_NG_METRIC_STALE_MS,
   getXcpNgDisplayName,
+  isXcpNgReadingFresh,
 } from "../../../Pages/XcpNg/Utils/XcpNgResourceUtils";
 
 /*
@@ -67,7 +72,7 @@ import {
 export const XCP_NG_ROOT_ID: string = "pool";
 
 export interface XcpNgTopologyInput {
-  pool: { id: string; name: string; lastSeenAt?: Date | null | undefined };
+  pool: { id: string; name: string } & ReportingSource;
   rows: Array<XcpNgResource>;
   issues?: Array<OpenIssueRecord> | undefined;
   now: Date;
@@ -109,10 +114,7 @@ function metricFacts(
   row: XcpNgResource,
   now: Date,
 ): Array<ResourceTopologyFact> {
-  if (
-    row.isUp !== true ||
-    !isRecent(row.metricsUpdatedAt, now, XCP_NG_METRIC_STALE_MS)
-  ) {
+  if (row.isUp !== true || !isXcpNgReadingFresh(row, now)) {
     return [];
   }
 
@@ -332,7 +334,11 @@ export function buildXcpNgTopology(
 ): ResourceTopologyGraph {
   const poolId: string = input.pool.id;
   const reporting: boolean =
-    isRecent(input.pool.lastSeenAt, input.now, XCP_NG_METRIC_STALE_MS) ||
+    isRecent(
+      input.pool.lastSeenAt,
+      getReadingsCountedTo(input.pool, input.now),
+      XCP_NG_METRIC_STALE_MS,
+    ) ||
     input.rows.some((row: XcpNgResource): boolean => {
       return isRecent(row.lastSeenAt, input.now, XCP_NG_METRIC_STALE_MS);
     });

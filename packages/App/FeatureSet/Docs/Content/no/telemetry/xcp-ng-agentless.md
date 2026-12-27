@@ -152,7 +152,7 @@ En Xen Orchestra-tilkobling uten API-token leser bare målingene, slik XCP-ng-ag
 
 | Innstilling | Standard | Merknader |
 |---|---|---|
-| Les hvert | 1 minutt | Fra 1 til 60 minutter. Hvert minutt tilsvarer XCP-ng-agenten; les en stor Xen Orchestra sjeldnere for å skåne den. |
+| Les hvert | 1 minutt | Fra 1 til 60 minutter. Hvert minutt tilsvarer XCP-ng-agenten; les en stor Xen Orchestra sjeldnere for å skåne den. Pooler som leses sjeldnere enn hvert 5. minutt, får først statusen **Frakoblet** når to lesinger på rad mangler, ikke etter 15 minutter, og monitorene [Pool Disconnected](/docs/monitor/xcp-ng-monitor) venter like lenge. |
 | Lesinger samtidig | 4 per sonde | En lesing som er tregere enn intervallet, hoppes over og stables aldri. |
 | Største lesing | Omtrent 48 MiB | Større Xen Orchestra-instanser trenger XCP-ng-agenten. |
 | XAPI-meldinger | 200 per lesing | Fra det øyeblikket poolen er tilkoblet, hver levert én gang, den eldste først. |

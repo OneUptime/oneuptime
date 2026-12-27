@@ -197,7 +197,7 @@ Ironic visar ett projekt bara de noder det äger, och nekar det listan över con
 
 | Inställning | Standard | Anmärkningar |
 |---|---|---|
-| Samla in var | 2 minuter | Från 1 till 60 minuter. Samla in ett stort moln mer sällan för att vara skonsammare mot det. Keystone och Glance läses ungefär var femte minut, hur ofta resten än läses. |
+| Samla in var | 2 minuter | Från 1 till 60 minuter. Samla in ett stort moln mer sällan för att vara skonsammare mot det. Keystone och Glance läses ungefär var femte minut, hur ofta resten än läses. Ett moln som samlas in mer sällan än var 5:e minut får statusen **Frånkopplad** först när två insamlingar i rad saknas, inte efter 15 minuter, och dess monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) väntar lika länge. |
 | Slutpunktsgränssnitt | public | Vilken av katalogens URL:er som används: public, internal eller admin. |
 | Insamlingar samtidigt | 4 per sond | En insamling som är långsammare än sitt intervall hoppas över, den staplas aldrig. |
 | Största uppladdning | 48 MiB | En insamling går in i så många som krävs, upp till tio. Över [5 000 instanser](/docs/telemetry/openstack-very-large-clouds#sammanfattningsläge) går det som inte ändrats in i omgångar. |

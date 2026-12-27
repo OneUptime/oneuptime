@@ -84,7 +84,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 
 Ett filter avgränsar bara en serie som har dess etikett: `openstack_nova_up` har inget projekt, så ett projektfilter låter den vara som den är.
 
-Låt fönstret vara minst tre insamlingar av det du läser: 6 minuter för compute, network, volume och placement, 15 för identity och image. Ett kortare fönster rymmer inte tillräckligt många insamlingar för att **Alla värden** ska kunna betyda en varaktighet.
+Låt fönstret vara minst tre insamlingar av det du läser: 6 minuter för compute, network, volume och placement, 15 för identity och image. Ett kortare fönster rymmer inte tillräckligt många insamlingar för att **Alla värden** ska kunna betyda en varaktighet. När en [sond samlar in molnet](/docs/telemetry/openstack-agentless) mer sällan än var 5:e minut ändrar en kontroll mellan två insamlingar ingenting, och **Cloud Stopped Reporting** utlöses när två insamlingar i rad saknas.
 
 ## Identitetsattribut
 

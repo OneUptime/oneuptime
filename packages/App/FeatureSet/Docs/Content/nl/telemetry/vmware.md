@@ -531,7 +531,7 @@ Het log leest als dat van de container, dus de onderstaande items gelden. Een se
 :::
 
 :::details Het vCenter wordt als verbroken weergegeven
-Een vCenter krijgt de status verbroken zodra OneUptime er 15 minuten niets van heeft ontvangen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee. Controleer of de collector draait, of zijn logs geen exportfouten tonen en of een verzameling binnen `VCENTER_COLLECTION_INTERVAL` klaar is (zie het item over grote inventarissen hieronder). Met zijn volgende gegevens is het vCenter weer verbonden.
+Een vCenter krijgt de status verbroken zodra OneUptime er 15 minuten niets van heeft ontvangen; OneUptime controleert elke 5 minuten, en tijd waarin het zelf geen gegevens ontving, telt niet mee. Controleer of de collector draait, of zijn logs geen exportfouten tonen en of een verzameling binnen `VCENTER_COLLECTION_INTERVAL` klaar is (zie het item over grote inventarissen hieronder). Met zijn volgende gegevens is het vCenter weer verbonden. Een vCenter dat een [sonde](/docs/telemetry/vmware-agentless) minder vaak dan elke 5 minuten verzamelt, krijgt de status verbroken pas als er twee verzamelingen achter elkaar ontbreken.
 :::
 
 :::details x509- of TLS-fouten

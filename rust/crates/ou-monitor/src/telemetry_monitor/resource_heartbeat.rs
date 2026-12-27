@@ -7,7 +7,9 @@
 
 use super::TelemetryMonitorEvaluator;
 use crate::criteria_types::monitor_type;
-use crate::infra_scoping::{ch_in_list, ch_quote, ch_ts};
+use crate::evaluator::EvaluationError;
+use crate::infra_scoping::{ch_in_list, ch_quote, ch_ts, AbsenceKind};
+use crate::silent_series::monitor_type_of;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -90,6 +92,30 @@ impl Heartbeat {
         let own = resource.map(|resource| (self.names_it, resource));
         own.into_iter().chain(self.of_kind).collect()
     }
+
+    /// What picks its data points between `start` and `end` in a project.
+    fn clauses(
+        &self,
+        project_id: Uuid,
+        resource: Option<&str>,
+        (start, end): (DateTime<Utc>, DateTime<Utc>),
+    ) -> String {
+        let names: Vec<String> = self.metrics.iter().map(ToString::to_string).collect();
+        let mut clauses = vec![
+            format!("projectId = {}", ch_quote(&project_id.to_string())),
+            format!("name IN ({})", ch_in_list(&names)),
+            format!("time >= {}", ch_ts(start)),
+            format!("time < {}", ch_ts(end)),
+        ];
+        for (key, value) in self.attributes(resource) {
+            clauses.push(format!(
+                "attributes[{}] = {}",
+                ch_quote(key),
+                ch_quote(value)
+            ));
+        }
+        clauses.join(" AND ")
+    }
 }
 
 impl TelemetryMonitorEvaluator {
@@ -101,26 +127,12 @@ impl TelemetryMonitorEvaluator {
         project_id: Uuid,
         monitor_type: &str,
         resource: Option<&str>,
-        (start, end): (DateTime<Utc>, DateTime<Utc>),
+        window: (DateTime<Utc>, DateTime<Utc>),
     ) -> Option<bool> {
         let heartbeat = heartbeat_of(monitor_type)?;
-        let names: Vec<String> = heartbeat.metrics.iter().map(ToString::to_string).collect();
-        let mut clauses = vec![
-            format!("projectId = {}", ch_quote(&project_id.to_string())),
-            format!("name IN ({})", ch_in_list(&names)),
-            format!("time >= {}", ch_ts(start)),
-            format!("time < {}", ch_ts(end)),
-        ];
-        for (key, value) in heartbeat.attributes(resource) {
-            clauses.push(format!(
-                "attributes[{}] = {}",
-                ch_quote(key),
-                ch_quote(value)
-            ));
-        }
         let sql = format!(
             "SELECT 1 AS isThere FROM MetricItemV3 WHERE {} LIMIT 1",
-            clauses.join(" AND ")
+            heartbeat.clauses(project_id, resource, window)
         );
         match self.query_rows(&sql).await {
             Ok(rows) => Some(!rows.is_empty()),
@@ -134,6 +146,27 @@ impl TelemetryMonitorEvaluator {
                 None
             }
         }
+    }
+
+    /// The names of the resources of a kind that probes read which sent their heartbeat in
+    /// `window`.
+    pub(super) async fn resources_that_report(
+        &self,
+        project_id: Uuid,
+        kind: &AbsenceKind,
+        window: (DateTime<Utc>, DateTime<Utc>),
+    ) -> Result<Vec<String>, EvaluationError> {
+        let Some(heartbeat) = monitor_type_of(kind).and_then(heartbeat_of) else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            "SELECT DISTINCT attributes[{}] AS reporting FROM MetricItemV3 WHERE {}",
+            ch_quote(heartbeat.names_it),
+            heartbeat.clauses(project_id, None, window)
+        );
+        let rows = self.query_rows(&sql).await?;
+        let names = rows.iter().filter_map(|row| row.get("reporting")?.as_str());
+        Ok(names.map(ToString::to_string).collect())
     }
 }
 

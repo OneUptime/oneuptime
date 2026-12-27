@@ -84,7 +84,7 @@ flowchart TB
 
 フィルターは、そのラベルを持つ系列だけを絞り込みます。`openstack_nova_up` にはプロジェクトがないため、プロジェクトフィルターを指定しても変わりません。
 
-ウィンドウは、読み取るデータの収集 3 回分以上に保ってください。compute、network、volume、placement なら 6 分、identity と image なら 15 分です。これより短いと収集回数が足りず、**すべての値** が継続時間を意味しなくなります。
+ウィンドウは、読み取るデータの収集 3 回分以上に保ってください。compute、network、volume、placement なら 6 分、identity と image なら 15 分です。これより短いと収集回数が足りず、**すべての値** が継続時間を意味しなくなります。[プローブ](/docs/telemetry/openstack-agentless)が 5 分より長い間隔でクラウドを収集する場合、2 回の収集の間のチェックは何も変えず、収集が 2 回続けて欠けると **Cloud Stopped Reporting** が発火します。
 
 ## 識別属性
 

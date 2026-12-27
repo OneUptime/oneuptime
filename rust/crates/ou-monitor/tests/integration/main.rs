@@ -90,6 +90,7 @@ mod silence_leaves_open;
 mod silent_devices;
 mod silent_series;
 mod silent_servers;
+mod slow_readings;
 mod snmp_trap_history;
 mod snmp_trap_homes;
 mod snmp_trap_order;

@@ -392,6 +392,21 @@ describe("the host's own card, by the rules its page and the Hosts list follow",
     expect(root.facts).toEqual([]);
   });
 
+  test("a host without an agent says that the probe has not read it", () => {
+    const root: ResourceTopologyNode = rootOf(
+      health({
+        otelCollectorStatus: "disconnected",
+        lastSeenAt: new Date(NOW.getTime() - 2 * 60 * 60 * 1000),
+        collectionMethod: "Probe",
+        collectionIntervalInMinutes: 30,
+      }),
+    );
+
+    expect(root.reasons).toEqual([
+      { text: "The probe has not read this host for more than 15 minutes." },
+    ]);
+  });
+
   test("a host still starting is unknown, with nothing to say yet", () => {
     const state: ReturnType<typeof getHostTopologyRootState> =
       getHostTopologyRootState({

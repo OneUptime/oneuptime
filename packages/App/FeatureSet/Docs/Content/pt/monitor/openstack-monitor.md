@@ -84,7 +84,7 @@ Clique em **Criar monitor**. O OneUptime abre a página do monitor e o avalia a 
 
 Um filtro restringe apenas uma série que possui o seu rótulo: `openstack_nova_up` não tem projeto, então um filtro de projeto a deixa como está.
 
-Mantenha a janela em três coletas ou mais do que você lê: 6 minutos para compute, network, volume e placement, 15 para identity e image. Uma janela menor não reúne coletas suficientes para que a opção **Todos os valores** signifique uma duração.
+Mantenha a janela em três coletas ou mais do que você lê: 6 minutos para compute, network, volume e placement, 15 para identity e image. Uma janela menor não reúne coletas suficientes para que a opção **Todos os valores** signifique uma duração. Quando uma [sonda coleta a nuvem](/docs/telemetry/openstack-agentless) com menos frequência do que a cada 5 minutos, uma verificação entre duas coletas não muda nada, e **Cloud Stopped Reporting** dispara quando faltam duas coletas seguidas.
 
 ## Atributos de identidade
 

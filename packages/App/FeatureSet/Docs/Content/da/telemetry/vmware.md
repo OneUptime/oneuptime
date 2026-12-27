@@ -531,7 +531,7 @@ Loggen læses som containerens, så punkterne nedenfor gælder. En tjeneste, der
 :::
 
 :::details vCenter vises som afbrudt
-Et vCenter bliver afbrudt, når OneUptime ikke har modtaget noget fra det i 15 minutter; OneUptime tjekker hvert 5. minut, og tid, hvor OneUptime selv ikke modtog data, tæller ikke med. Kontrollér, at collectoren kører, at dens logs ikke viser eksportfejl, og at en indsamling bliver færdig inden for `VCENTER_COLLECTION_INTERVAL` (se punktet om store inventarer nedenfor). vCenter bliver forbundet igen med sine næste data.
+Et vCenter bliver afbrudt, når OneUptime ikke har modtaget noget fra det i 15 minutter; OneUptime tjekker hvert 5. minut, og tid, hvor OneUptime selv ikke modtog data, tæller ikke med. Kontrollér, at collectoren kører, at dens logs ikke viser eksportfejl, og at en indsamling bliver færdig inden for `VCENTER_COLLECTION_INTERVAL` (se punktet om store inventarer nedenfor). vCenter bliver forbundet igen med sine næste data. Et vCenter, som en [sonde indsamler](/docs/telemetry/vmware-agentless) sjældnere end hvert 5. minut, bliver først afbrudt, når to indsamlinger i træk mangler.
 :::
 
 :::details x509- eller TLS-fejl

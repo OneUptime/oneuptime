@@ -478,7 +478,7 @@ function getAdvancedFields(
         : {}),
       // The bounds and default of OpenStackCollectionSettings.
       description:
-        "From 1 to 60 minutes. Every 2 minutes matches the OpenStack agent. Collect a large cloud less often to go easier on it.",
+        "From 1 to 60 minutes (the OpenStack agent: 2). Less often is easier on a large cloud, but you hear later that it stopped.",
       validation: {
         minValue: MIN_OPENSTACK_COLLECTION_INTERVAL_IN_MINUTES,
         maxValue: MAX_OPENSTACK_COLLECTION_INTERVAL_IN_MINUTES,

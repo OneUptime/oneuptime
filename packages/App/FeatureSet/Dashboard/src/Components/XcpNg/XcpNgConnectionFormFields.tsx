@@ -163,7 +163,7 @@ const WORDS: {
   },
   interval: {
     description:
-      "From 1 to 60 minutes. Every minute matches the XCP-ng Agent; read a large Xen Orchestra less often to go easier on it.",
+      "From 1 to 60 minutes (the XCP-ng Agent: 1). Less often is easier on a large Xen Orchestra, but you hear later that it stopped.",
   },
 };
 

@@ -84,7 +84,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en beoordeel
 
 Een filter beperkt alleen een reeks die het bijbehorende label draagt: `openstack_nova_up` heeft geen project, dus een projectfilter laat die reeks ongemoeid.
 
-Houd het venster op minstens drie verzamelingen van wat u leest: 6 minuten voor compute, netwerk, volume en placement, 15 voor identity en image. Een korter venster bevat te weinig verzamelingen om **Alle waarden** een duur te laten betekenen.
+Houd het venster op minstens drie verzamelingen van wat u leest: 6 minuten voor compute, netwerk, volume en placement, 15 voor identity en image. Een korter venster bevat te weinig verzamelingen om **Alle waarden** een duur te laten betekenen. Als een [sonde](/docs/telemetry/openstack-agentless) de cloud minder vaak dan elke 5 minuten verzamelt, verandert een controle tussen twee verzamelingen niets, en gaat **Cloud Stopped Reporting** af als er twee verzamelingen achter elkaar ontbreken.
 
 ## Identiteitsattributen
 

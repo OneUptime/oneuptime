@@ -55,7 +55,12 @@ export async function loadOpenStackTopology(
     ModelAPI.getItem<OpenStackCloud>({
       modelType: OpenStackCloud,
       id: cloudId,
-      select: { name: true, lastSeenAt: true },
+      select: {
+        name: true,
+        lastSeenAt: true,
+        otelCollectorStatus: true,
+        collectionMethod: true,
+      },
     }),
     API.post<JSONObject>({
       url: URL.fromString(APP_API_URL.toString())
@@ -86,6 +91,8 @@ export async function loadOpenStackTopology(
       id: cloudId.toString(),
       name: name,
       lastSeenAt: cloud?.lastSeenAt || null,
+      otelCollectorStatus: cloud?.otelCollectorStatus,
+      collectionMethod: cloud?.collectionMethod,
     },
     // Past the stated size it holds no healthy workers, so they can't say what is closed.
     rows: answer.isSummarized

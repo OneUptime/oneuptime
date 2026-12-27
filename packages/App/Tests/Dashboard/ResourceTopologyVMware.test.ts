@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
+import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import VMwareCollectionMethod from "Common/Types/VMware/VMwareCollectionMethod";
 import VMwareCollectionStatus from "Common/Types/VMware/VMwareCollectionStatus";
 import {
   DEFAULT_VMWARE_HEALTH_RULES,
@@ -325,6 +327,45 @@ describe("health, for the reasons the vCenter's pages give", () => {
     expect(cluster.reasons).toEqual([]);
     // What it last said is still drawn.
     expect(cluster.facts?.[0]?.value).toBe("2/3");
+  });
+
+  test("between two readings of a vCenter a probe reads, all of it is as it was last read", () => {
+    const lastRead: Date = new Date(NOW.getTime() - 40 * 60 * 1000);
+    const vcenter: Parameters<typeof buildVMwareTopology>[0]["vcenter"] = {
+      ...VCENTER,
+      collectionMethod: VMwareCollectionMethod.Probe,
+      otelCollectorStatus: "connected",
+      lastSeenAt: lastRead,
+    };
+    const readBefore: (isConnected: boolean) => Array<string | undefined> = (
+      isConnected: boolean,
+    ): Array<string | undefined> => {
+      const source: typeof vcenter = {
+        ...vcenter,
+        otelCollectorStatus: isConnected ? "connected" : "disconnected",
+      };
+      const map: ResourceTopologyGraph = build(
+        estate().map((item: VMwareResource): VMwareResource => {
+          return Object.assign(item, {
+            metricsUpdatedAt: lastRead,
+            vmwareVCenter: Object.assign(new VMwareVCenter(), {
+              collectionMethod: source.collectionMethod,
+              otelCollectorStatus: source.otelCollectorStatus,
+              lastSeenAt: lastRead,
+            }),
+          });
+        }),
+        [],
+        { vcenter: source },
+      );
+      return [
+        node(map, VMWARE_ROOT_ID).status?.text,
+        node(map, "vmware.host:host/esx-01").status?.text,
+      ];
+    };
+
+    expect(readBefore(true)).toEqual(["Reporting", "Connected"]);
+    expect(readBefore(false)).toEqual(["Not reporting", "Not reporting"]);
   });
 
   test("a hot host needs attention; a silent one is not reporting, not a problem", () => {

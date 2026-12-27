@@ -19,13 +19,17 @@ use crate::json::items;
 use crate::retry_hints::judged_criteria;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_telemetry::canonicalize_entity_value;
+use ou_telemetry::probe_readings::read_every_sql;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+mod between_readings;
 mod last_heard;
 
+pub(crate) use between_readings::{is_between_readings, monitor_type_of, BETWEEN_READINGS};
+use between_readings::{LastReading, Window};
 pub(crate) use last_heard::{labels_of_resources, NamedResource, Registry, SilentSeries};
 
 /// How long a resource is expected to report again after it last did
@@ -117,12 +121,22 @@ pub(crate) struct Missing {
     /// Whether there are more resources than [`MAX_EXPECTED`]: the silence of one of those is
     /// not noticed.
     pub(crate) has_more: bool,
+    /// The labels of those that a probe reads less often: their next reading is still to come,
+    /// and nobody misses them yet.
+    pub(crate) between_readings: Vec<Map<String, Value>>,
+}
+
+/// A resource that should report.
+struct Expected {
+    name: String,
+    /// `None` for the devices of an IoT fleet, which no probe reads.
+    last_reading: Option<LastReading>,
 }
 
 /// The resources whose silence a grouped monitor tells of.
 #[derive(Debug)]
 pub(crate) struct ExpectedSeries {
-    kind: AbsenceKind,
+    pub(crate) kind: AbsenceKind,
     /// The attribute the monitor is grouped by.
     key: String,
 }
@@ -170,42 +184,67 @@ impl ExpectedSeries {
         matches!(self.kind, AbsenceKind::IoTDevice { .. })
     }
 
-    /// Who is missing among `reporting`, the series of a window that ended at `window_end`.
+    /// Who is missing among `reporting`, the series of a `window`.
     pub(crate) async fn missing_among<'a>(
         &self,
         reporting: impl Iterator<Item = &'a Map<String, Value>>,
         pool: &PgPool,
         project_id: Uuid,
-        window_end: DateTime<Utc>,
+        window: Window,
     ) -> Result<Missing, sqlx::Error> {
         let mut known: HashSet<String> = reporting
             .filter_map(|labels| labels.get(&self.key).and_then(Value::as_str))
             .map(|name| self.kind.in_telemetry(name))
             .collect();
-        let listed = self.listed(pool, project_id, window_end).await?;
-        let expected = listed.iter().take(MAX_EXPECTED);
-        let labels = expected
-            .map(|name| self.kind.in_telemetry(name))
-            .filter(|name| !name.is_empty() && known.insert(name.clone()))
-            .map(|name| Map::from_iter([(self.key.clone(), Value::String(name))]))
-            .collect();
-        Ok(Missing {
-            labels,
+        let listed = self.listed(pool, project_id, window.1).await?;
+        let mut missing = Missing {
+            labels: Vec::new(),
             has_more: listed.len() > MAX_EXPECTED,
-        })
+            between_readings: Vec::new(),
+        };
+        for expected in listed.into_iter().take(MAX_EXPECTED) {
+            let name = self.kind.in_telemetry(&expected.name);
+            if name.is_empty() || !known.insert(name.clone()) {
+                continue;
+            }
+            let labels = Map::from_iter([(self.key.clone(), Value::String(name))]);
+            let last_reading = expected.last_reading;
+            if last_reading.is_some_and(|last| last.is_the_latest_due(window)) {
+                missing.between_readings.push(labels);
+            } else {
+                missing.labels.push(labels);
+            }
+        }
+        Ok(missing)
     }
 
-    /// The names of those that should report by `window_end`: one more than are expected when
-    /// there are more.
+    /// Counts those as missing that were read in the window after all, `read` by their names: the
+    /// reading had none of what the monitor looks at.
+    pub(crate) fn miss_those_read(&self, read: &[String], missing: &mut Missing) {
+        let read: HashSet<String> = read
+            .iter()
+            .map(|name| self.kind.in_telemetry(name))
+            .collect();
+        for labels in std::mem::take(&mut missing.between_readings) {
+            let name = labels.get(&self.key).and_then(Value::as_str);
+            if name.is_some_and(|name| read.contains(name)) {
+                missing.labels.push(labels);
+            } else {
+                missing.between_readings.push(labels);
+            }
+        }
+    }
+
+    /// Those that should report by `window_end`: one more than are expected when there are more.
     async fn listed(
         &self,
         pool: &PgPool,
         project_id: Uuid,
         window_end: DateTime<Utc>,
-    ) -> Result<Vec<String>, sqlx::Error> {
+    ) -> Result<Vec<Expected>, sqlx::Error> {
         let most = MAX_EXPECTED as i64 + 1;
         if let AbsenceKind::IoTDevice { fleet_identifier } = &self.kind {
-            return sqlx::query_scalar(
+            let devices: Vec<String> = sqlx::query_scalar(
                 r#"SELECT device."externalId"
                    FROM "IoTDeviceCredential" device
                    INNER JOIN "IoTFleet" fleet ON fleet."_id" = device."iotFleetId"
@@ -223,29 +262,41 @@ impl ExpectedSeries {
             .bind(window_end)
             .bind(most)
             .fetch_all(pool)
-            .await;
+            .await?;
+            let devices = devices.into_iter().map(|name| Expected {
+                name,
+                last_reading: None,
+            });
+            return Ok(devices.collect());
         }
         let Some([table, name, last_seen]) = self.kind.registry() else {
             return Ok(Vec::new());
         };
+        let read_every = read_every_sql(table).unwrap_or("NULL::integer");
         let sql = format!(
-            r#"SELECT "{name}"::text
-               FROM "{table}"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isArchived" IS NOT TRUE
-                 AND "{last_seen}" >= $2
-                 AND "createdAt" < $3
+            r#"SELECT record."{name}"::text, record."{last_seen}", {read_every}
+               FROM "{table}" AS record
+               WHERE record."projectId" = $1
+                 AND record."deletedAt" IS NULL
+                 AND record."isArchived" IS NOT TRUE
+                 AND record."{last_seen}" >= $2
+                 AND record."createdAt" < $3
                ORDER BY 1
                LIMIT $4"#
         );
-        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(project_id)
-            .bind(window_end - ChronoDuration::hours(EXPECTED_FOR_HOURS))
-            .bind(window_end)
-            .bind(most)
-            .fetch_all(pool)
-            .await
+        let listed: Vec<(String, DateTime<Utc>, Option<i32>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(project_id)
+                .bind(window_end - ChronoDuration::hours(EXPECTED_FOR_HOURS))
+                .bind(window_end)
+                .bind(most)
+                .fetch_all(pool)
+                .await?;
+        let listed = listed.into_iter().map(|(name, at, read_every)| Expected {
+            name,
+            last_reading: Some(LastReading { at, read_every }),
+        });
+        Ok(listed.collect())
     }
 }
 

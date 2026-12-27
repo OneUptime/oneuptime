@@ -152,7 +152,7 @@ Una conexión de Xen Orchestra sin token de API solo lee las métricas, como el 
 
 | Ajuste | Predeterminado | Notas |
 |---|---|---|
-| Leer cada | 1 minuto | De 1 a 60 minutos. Cada minuto coincide con el agente de XCP-ng; lea un Xen Orchestra grande con menos frecuencia para cargarlo menos. |
+| Leer cada | 1 minuto | De 1 a 60 minutos. Cada minuto coincide con el agente de XCP-ng; lea un Xen Orchestra grande con menos frecuencia para cargarlo menos. Los pools que se leen con menos frecuencia que cada 5 minutos no pasan a **Desconectado** a los 15 minutos, sino cuando faltan dos lecturas seguidas, y sus monitores [Pool Disconnected](/docs/monitor/xcp-ng-monitor) esperan lo mismo. |
 | Lecturas a la vez | 4 por sonda | Una lectura más lenta que su intervalo se omite, nunca se acumula. |
 | Lectura más grande | Unos 48 MiB | Los Xen Orchestra más grandes necesitan el agente de XCP-ng. |
 | Mensajes de XAPI | 200 por lectura | Desde el momento en que se conecta el pool, cada uno entregado una vez, el más antiguo primero. |
