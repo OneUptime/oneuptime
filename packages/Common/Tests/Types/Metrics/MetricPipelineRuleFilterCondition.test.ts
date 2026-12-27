@@ -61,6 +61,33 @@ describe("MetricPipelineRuleFilterConditionUtil", () => {
     });
   });
 
+  describe("hasMetricNameFilter", () => {
+    test("only where a filter asks for the metric's name", () => {
+      const onAttribute: MetricPipelineRuleFilterCondition = {
+        checkOn: MetricPipelineRuleFilterCheckOn.Attribute,
+        attributeKey: "env",
+        conditionType: MetricPipelineRuleFilterConditionType.IsPresent,
+      };
+      const onMetricName: MetricPipelineRuleFilterCondition = {
+        checkOn: MetricPipelineRuleFilterCheckOn.MetricName,
+        conditionType: MetricPipelineRuleFilterConditionType.EqualTo,
+        value: "http.server.duration",
+      };
+
+      for (const filters of [undefined, [], [onAttribute]]) {
+        expect(
+          MetricPipelineRuleFilterConditionUtil.hasMetricNameFilter(filters),
+        ).toBe(false);
+      }
+      expect(
+        MetricPipelineRuleFilterConditionUtil.hasMetricNameFilter([
+          onAttribute,
+          onMetricName,
+        ]),
+      ).toBe(true);
+    });
+  });
+
   describe("hasAttributeKeyField", () => {
     test("is true only for Attribute", () => {
       expect(

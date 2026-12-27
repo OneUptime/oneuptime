@@ -70,8 +70,6 @@ Abra **Configurações de exibição** para escolher o **Tipo de gráfico** (lin
 > [!TIP]
 > Um contador que só cresce, como `system.disk.io`, é mais fácil de ler como taxa. Ative **Converter em taxa por segundo** para mostrar a rapidez com que ele muda, em vez do total acumulado; o explorador sugere isso quando reconhece um contador assim.
 
-Um histograma, como a duração de uma requisição, é lido pelo que foi medido em cada passo do gráfico, também quando o seu serviço envia totais acumulados, como fazem os SDKs do OpenTelemetry e o Prometheus quando nada mais é definido. A média, a contagem e os percentis de um passo são os das próprias requisições dele, e um passo sem requisições não tem média nem percentil. **Count** com **Converter em taxa por segundo** mostra as requisições por segundo. Um total acumulado não contém o menor nem o maior valor de um passo, então **Min** e **Max** os leem dos buckets que se encheram nele, com a precisão que os buckets têm.
-
 Cada consulta desenha o próprio gráfico. Para desenhar uma consulta no mesmo gráfico que a anterior, ative **Sobrepor à consulta anterior** nas **Configurações de exibição** dela.
 
 Um gráfico sobreposto lê o seu eixo de valores da esquerda na unidade da sua primeira consulta, e converte para ela uma consulta em outra unidade do mesmo tipo, como megabytes em um gráfico em gigabytes. Uma consulta em uma unidade de outro tipo, como bytes em um gráfico em porcentagem, é desenhada em um segundo eixo de valores à direita do gráfico, na sua própria unidade, e a legenda abaixo do gráfico diz em qual eixo cada série é desenhada. Só um terceiro tipo de unidade não se encaixa em nenhum dos eixos: ele é desenhado em uma escala própria, sem eixo, e o gráfico e a chave dizem isso. Leia os valores dele na legenda e na dica.
@@ -193,7 +191,7 @@ Reinicie o collector. Cada serviço cujos traces passam por ele passa então a e
 | --- | --- |
 | Filtro (lista de permissões) | Mantém só os pontos de dados que correspondem e descarta o resto. |
 | Descartar | Descarta os pontos de dados que correspondem. |
-| Renomear Métrica | Renomeia a métrica. |
+| Renomear Métrica | Renomeia a métrica informada em **Renomear De**, e nenhuma outra. Uma regra sem esse nome renomeia o que corresponde aos seus filtros, e nada se não tiver nenhum. |
 | Renomear Atributo | Renomeia a chave de um atributo nos pontos de dados que correspondem. |
 | Adicionar atributo | Adiciona um atributo aos pontos de dados que correspondem. |
 | Remover Atributo | Remove um atributo, como um com valores demais para ser útil. |

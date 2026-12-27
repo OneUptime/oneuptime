@@ -70,8 +70,6 @@ Under **Aggreger etter** velger du hvordan verdiene i hvert punkt i diagrammet k
 > [!TIP]
 > En teller som bare øker, som `system.disk.io`, leses best som en rate. Slå på **Gjør om til rate per sekund** for å vise hvor fort den endrer seg i stedet for den løpende summen; utforskeren foreslår det når den kjenner igjen en slik teller.
 
-Et histogram, som varigheten til en forespørsel, leses ut fra det som ble målt i hvert trinn av diagrammet, også når tjenesten din sender løpende summer, slik OpenTelemetry-SDK-er og Prometheus gjør når de ikke får beskjed om noe annet. Gjennomsnittet, antallet og persentilene for et trinn er de for trinnets egne forespørsler, og et trinn uten forespørsler har verken gjennomsnitt eller persentil. **Count** med **Gjør om til rate per sekund** viser forespørsler per sekund. En løpende sum inneholder ikke den laveste og den høyeste verdien i et trinn, så **Min** og **Max** leser dem fra bøttene som ble fylt i det, så presist som bøttene er.
-
 Hver spørring tegner sitt eget diagram. For å tegne en spørring i samme diagram som den forrige slår du på **Legg over forrige spørring** i dens **Visningsinnstillinger**.
 
 Et overlagt diagram leser den venstre verdiaksen i enheten til sin første spørring, og regner om en spørring i en annen enhet av samme slag til den, som megabyte i et diagram i gigabyte. En spørring i en enhet av et annet slag, som byte i et diagram i prosent, tegnes mot en ekstra verdiakse på høyre side av diagrammet, i sin egen enhet, og forklaringen under diagrammet sier hvilken akse hver serie tegnes mot. Bare et tredje slag enhet passer på ingen av aksene: den tegnes på sin egen skala, uten akse, og både diagrammet og bryteren sier det. Les verdiene i forklaringen og verktøytipset.
@@ -193,7 +191,7 @@ Start collectoren på nytt. Hver tjeneste med spor som går gjennom den, sender 
 | --- | --- |
 | Filter (tillatelsesliste) | Beholder bare datapunktene som passer, og forkaster resten. |
 | Forkast | Forkaster datapunktene som passer. |
-| Gi måling nytt navn | Gir målingen et nytt navn. |
+| Gi måling nytt navn | Gir målingen som er oppgitt under **Gi nytt navn fra**, et nytt navn, og ingen andre. En regel uten det navnet gir nytt navn til det filtrene dens treffer, og til ingenting hvis den ikke har noen. |
 | Gi attributt nytt navn | Gir nøkkelen til et attributt nytt navn på datapunktene som passer. |
 | Legg til attributt | Legger til et attributt på datapunktene som passer. |
 | Fjern attributt | Fjerner et attributt, for eksempel ett med for mange verdier til å være nyttig. |
