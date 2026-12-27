@@ -416,7 +416,7 @@ impl PgProbeWorkStore {
                         pc."maxDurationInSeconds", pc."maxPackets", pc."maxFileSizeInMB",
                         pc."createdAt"
                  FROM "PacketCapture" pc
-                 INNER JOIN "Probe" pr ON pc."probeId" = pr."_id"
+                 INNER JOIN "Probe" pr ON pc."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                  WHERE pc."probeId" = $1
                    AND pr."isGlobalProbe" = false
                    AND pr."projectId" = pc."projectId"

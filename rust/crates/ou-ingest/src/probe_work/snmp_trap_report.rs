@@ -519,7 +519,7 @@ impl PgProbeWorkStore {
             r#"SELECT nd."_id", nd."projectId", nd."hostname", nd."otherAddresses",
                       {POLLED_ADDRESS_SQL} AS "polledAddress"
                FROM "NetworkDevice" nd
-               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                INNER JOIN "Project" p ON nd."projectId" = p."_id"
                CROSS JOIN LATERAL
                  (SELECT btrim(nd."hostname") !~ '^[0-9.]*$' AND strpos(nd."hostname", ':') = 0)

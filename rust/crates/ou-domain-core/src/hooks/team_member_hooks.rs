@@ -1061,7 +1061,7 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
         r#"SELECT r."onCallDutyPolicyId", r."onCallDutyPolicyEscalationRuleId"
            FROM "OnCallDutyPolicyEscalationRuleUser" r
            JOIN "OnCallDutyPolicy" p
-             ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
+             ON p."_id" = r."onCallDutyPolicyId" AND p."deletedAt" IS NULL AND NOT p."isArchived"
            WHERE r."projectId" = $1 AND r."userId" = $2 AND r."deletedAt" IS NULL"#,
     )
     .bind(pid)
@@ -1080,7 +1080,7 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
             r#"SELECT r."onCallDutyPolicyId", r."onCallDutyPolicyEscalationRuleId", r."teamId"
                FROM "OnCallDutyPolicyEscalationRuleTeam" r
                JOIN "OnCallDutyPolicy" p
-                 ON p."_id" = r."onCallDutyPolicyId" AND NOT p."isArchived"
+                 ON p."_id" = r."onCallDutyPolicyId" AND p."deletedAt" IS NULL AND NOT p."isArchived"
                WHERE r."projectId" = $1
                  AND r."teamId" = ANY($2::uuid[])
                  AND r."deletedAt" IS NULL"#,
@@ -1101,7 +1101,7 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
         r#"SELECT on_call.policy_id, on_call.rule_id, on_call.schedule_id
            FROM ({ON_CALL_FOR_RULES}) on_call
            JOIN "OnCallDutyPolicy" p
-             ON p."_id" = on_call.policy_id AND NOT p."isArchived"
+             ON p."_id" = on_call.policy_id AND p."deletedAt" IS NULL AND NOT p."isArchived"
            WHERE on_call.project_id = $1 AND on_call.user_id = $2"#
     )))
     .bind(pid)

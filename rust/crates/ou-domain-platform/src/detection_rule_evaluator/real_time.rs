@@ -423,7 +423,8 @@ async fn record_failure(deps: &ExecutorDeps, rule_ids: &[Uuid], error: &str) {
     let message: String = error.chars().take(1000).collect();
     let written: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
         r#"UPDATE "DetectionRule" SET "lastError" = $2, "updatedAt" = NOW()
-           WHERE "_id" = ANY($1) AND "isEnabled" = true AND "isRealTime" = true
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+             AND "isEnabled" = true AND "isRealTime" = true
              AND "lastError" IS DISTINCT FROM $2
            RETURNING "_id""#,
     )

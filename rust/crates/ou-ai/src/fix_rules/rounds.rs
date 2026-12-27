@@ -373,7 +373,7 @@ impl Subject<'_> {
         let sql = format!(
             r#"SELECT r."llmProviderId"
                  FROM "AutoRemediationSuggestion" s
-                 INNER JOIN "AIRun" r ON r."_id" = s."aiRunId"
+                 INNER JOIN "AIRun" r ON r."_id" = s."aiRunId" AND r."deletedAt" IS NULL
                 WHERE s."projectId" = $1 AND s.{} = $2 AND {of_target}
                   AND s."deletedAt" IS NULL
                 ORDER BY s."createdAt" DESC, s."_id"

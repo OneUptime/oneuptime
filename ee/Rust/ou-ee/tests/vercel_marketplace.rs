@@ -4511,3 +4511,72 @@ async fn vercel_rotate_secrets_clips_overlong_resource_description() -> TestResu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn vercel_provision_replaces_soft_deleted_ingestion_key() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let first = cloud.add("Shop", "soft-deleted-key-replay").await?;
+    let resource_id = first["id"].as_str().ok_or("an ID")?;
+    let first_secret = key_of(&first)?;
+    assert!(!first_secret.is_empty());
+
+    let old_key_id: String = sqlx::query_scalar(
+        r#"SELECT details ->> 'telemetryIngestionKeyId'
+           FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(resource_id)
+    .fetch_one(&pool)
+    .await?;
+
+    sqlx::query(r#"UPDATE "TelemetryIngestionKey" SET "deletedAt" = NOW() WHERE _id::text = $1"#)
+        .bind(&old_key_id)
+        .execute(&pool)
+        .await?;
+
+    let replayed = cloud.add("Shop", "soft-deleted-key-replay").await?;
+    assert_eq!(replayed["id"], first["id"]);
+    let next_secret = key_of(&replayed)?;
+    assert!(!next_secret.is_empty(), "must not emit an empty secret");
+    assert_ne!(
+        next_secret, first_secret,
+        "must not hand back the soft-deleted ingestion key"
+    );
+
+    let new_key_id: String = sqlx::query_scalar(
+        r#"SELECT details ->> 'telemetryIngestionKeyId'
+           FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(resource_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_ne!(new_key_id, old_key_id);
+
+    // If the resource has no project to mint a replacement key for and its key is soft-deleted,
+    // secrets() must refuse rather than handing out an empty secret.
+    sqlx::query(r#"UPDATE "TelemetryIngestionKey" SET "deletedAt" = NOW() WHERE _id::text = $1"#)
+        .bind(&new_key_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET "projectId" = NULL
+           WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(resource_id)
+    .execute(&pool)
+    .await?;
+    let path = format!("installations/{INSTALLATION}/resources");
+    let body = json!({
+        "name": "Shop",
+        "productId": "iap_oneuptime",
+        "billingPlanId": "growth",
+        "metadata": { "createStatusPage": false },
+        "key": "soft-deleted-key-replay",
+    });
+    let (status, answer) = cloud.call(&adas(), Method::POST, &path, body).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    Ok(())
+}

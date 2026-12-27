@@ -209,12 +209,12 @@ impl PgProbeWorkStore {
                       nd."snmpV3PrivKey", nd."snmpV3Auth", nd."snmpV3ContextName"
                FROM "NetworkDevice" nd
                INNER JOIN "Project" p ON nd."projectId" = p."_id"
-               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                LEFT JOIN "NetworkSnmpCredentialProfile" cp
-                 ON cp."_id" = nd."snmpCredentialProfileId"
-               LEFT JOIN "NetworkSite" s ON s."_id" = nd."siteId"
+                 ON cp."_id" = nd."snmpCredentialProfileId" AND cp."deletedAt" IS NULL
+               LEFT JOIN "NetworkSite" s ON s."_id" = nd."siteId" AND s."deletedAt" IS NULL
                LEFT JOIN "NetworkSnmpCredentialProfile" sp
-                 ON sp."_id" = s."snmpCredentialProfileId"
+                 ON sp."_id" = s."snmpCredentialProfileId" AND sp."deletedAt" IS NULL
                WHERE nd."probeId" = $1
                  AND nd."deletedAt" IS NULL
                  AND p."deletedAt" IS NULL
@@ -237,9 +237,9 @@ impl PgProbeWorkStore {
             r#"SELECT s."_id", s."projectId", s."snmpCredentialProfileId"
                FROM "NetworkSite" s
                INNER JOIN "NetworkSnmpCredentialProfile" cp
-                 ON cp."_id" = s."snmpCredentialProfileId"
+                 ON cp."_id" = s."snmpCredentialProfileId" AND cp."deletedAt" IS NULL
                INNER JOIN "Project" p ON s."projectId" = p."_id"
-               INNER JOIN "Probe" pr ON s."probeId" = pr."_id"
+               INNER JOIN "Probe" pr ON s."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                WHERE s."probeId" = $1
                  AND s."deletedAt" IS NULL
                  AND p."deletedAt" IS NULL

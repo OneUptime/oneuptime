@@ -338,7 +338,7 @@ impl Field<'_> {
         let field_id = self.id.to_string();
         let forms: Vec<(Uuid, Value, Option<Value>)> = sqlx::query_as(
             r#"SELECT "_id", "fields", "templates" FROM "Form"
-               WHERE "projectId" = $1 AND "fields"::text ILIKE '%' || $2 || '%'
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "fields"::text ILIKE '%' || $2 || '%'
                FOR NO KEY UPDATE"#,
         )
         .bind(self.project_id)

@@ -566,10 +566,12 @@ impl RuleRow {
                       target."_id" AS "target", target."name"::text AS "targetName",
                       {order} AS "pagesNextInRotation"
                FROM "{}" paged
-               JOIN "OnCallDutyPolicy" policy ON policy."_id" = paged."onCallDutyPolicyId"
+               JOIN "OnCallDutyPolicy" policy
+                 ON policy."_id" = paged."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
                JOIN "OnCallDutyPolicyEscalationRule" rule
-                 ON rule."_id" = paged."onCallDutyPolicyEscalationRuleId"
-               JOIN {names} target ON target."_id" = paged."{column}"
+                 ON rule."_id" = paged."onCallDutyPolicyEscalationRuleId" AND rule."deletedAt" IS NULL
+               JOIN {names} target
+                 ON target."_id" = paged."{column}" AND target."deletedAt" IS NULL
                WHERE paged."_id" = $1 AND paged."deletedAt" IS NULL"#,
             kind.table()
         )))

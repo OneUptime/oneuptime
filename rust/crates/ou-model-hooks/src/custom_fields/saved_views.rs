@@ -105,7 +105,7 @@ pub(super) async fn rename_field(
     }
     let views: Vec<StoredView> = sqlx::query_as(
         r#"SELECT "_id", "columns", "facets", "query" FROM "TableView"
-           WHERE "projectId" = $1 AND "tableId" = ANY($2) FOR NO KEY UPDATE"#,
+           WHERE "projectId" = $1 AND "tableId" = ANY($2) AND "deletedAt" IS NULL FOR NO KEY UPDATE"#,
     )
     .bind(renamed.project_id)
     .bind(lists)
