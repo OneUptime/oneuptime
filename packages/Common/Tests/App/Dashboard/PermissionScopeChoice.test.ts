@@ -273,6 +273,50 @@ describe("what a Scope cell says", () => {
       getPermissionScopeCell({ permission: read, scope: PermissionScope.Owned })
         .title,
     ).toBe("Only resources they own");
+
+    /*
+     * Create and Edit Runbook Execution carry no labels when granted: a row
+     * saved with labels reaches all resources in the project (#18832).
+     */
+    for (const runbookExec of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      for (const scope of [
+        undefined,
+        PermissionScope.All,
+        PermissionScope.Labels,
+      ]) {
+        expect(
+          getPermissionScopeCell({
+            permission: runbookExec,
+            scope,
+            labels: [ops],
+          }),
+        ).toEqual(EVERYTHING);
+      }
+
+      expect(
+        getPermissionScopeCell({
+          permission: runbookExec,
+          scope: PermissionScope.Owned,
+          labels: [ops],
+        }),
+      ).toEqual({ title: "Only resources they own", labels: [] });
+
+      // On a block, labels take the matching runbooks away (#18801).
+      expect(
+        getPermissionScopeCell({
+          permission: runbookExec,
+          isBlock: true,
+          scope: PermissionScope.Labels,
+          labels: [ops],
+        }),
+      ).toEqual({
+        title: "Only resources with certain labels",
+        labels: [ops],
+      });
+    }
   });
 
   test("a role for the whole project is held to its labels where it is scoped to them, or has no scope", () => {
@@ -777,10 +821,88 @@ describe("one permission's Scope", () => {
     expect(getPermissionScopes(OWNERS_ONLY, { isBlock: true })).toEqual([
       PermissionScope.All,
     ]);
+    expect(isScopeShownForPermission(OWNERS_ONLY, { isBlock: true })).toBe(
+      false,
+    );
     expect(getRoleScopes({ isBlock: true })).toEqual([
       PermissionScope.All,
       PermissionScope.Labels,
     ]);
+  });
+
+  test("Create and Edit Runbook Execution offer no labels when granted, offer labels on a block, and keep saved labels in edit (#18832)", () => {
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      // Granted: Owned yes, Labels no.
+      expect(isScopeShownForPermission(permission)).toBe(true);
+      expect(getPermissionScopes(permission)).toEqual([
+        PermissionScope.All,
+        PermissionScope.Owned,
+      ]);
+
+      // Blocked: Labels yes, Owned no.
+      expect(isScopeShownForPermission(permission, { isBlock: true })).toBe(
+        true,
+      );
+      expect(getPermissionScopes(permission, { isBlock: true })).toEqual([
+        PermissionScope.All,
+        PermissionScope.Labels,
+      ]);
+
+      // Edit form for a pre-existing granted row saved with labels keeps them.
+      const [scopeField, labelsField] =
+        getPermissionScopeFields<TeamPermission>({
+          isScopeShown: (formValues: Values): boolean => {
+            return isScopeShownForPermission(formValues["permission"]);
+          },
+          getScopes: (formValues: Values): Array<PermissionScope> => {
+            return getPermissionScopes(formValues["permission"]);
+          },
+        }) as [ModelField<TeamPermission>, ModelField<TeamPermission>];
+
+      const savedWithLabelsScope: Values = values({
+        permission,
+        scope: PermissionScope.Labels,
+        labels: [label("Production")],
+      });
+      const savedWithAllAndLabels: Values = values({
+        permission,
+        scope: PermissionScope.All,
+        labels: [label("Production")],
+      });
+
+      expect(
+        scopeField.getRadioButtonOptions!(savedWithLabelsScope).map(
+          (choice: RadioButton): string => {
+            return choice.value as string;
+          },
+        ),
+      ).toEqual([
+        PermissionScope.All,
+        PermissionScope.Owned,
+        PermissionScope.Labels,
+      ]);
+      expect(labelsField.showIf!(savedWithLabelsScope)).toBe(true);
+      expect(labelsField.showIf!(savedWithAllAndLabels)).toBe(true);
+
+      // A new granted row does not offer Labels.
+      const newGrant: Values = values({
+        permission,
+        scope: PermissionScope.All,
+        labels: [],
+      });
+
+      expect(
+        scopeField.getRadioButtonOptions!(newGrant).map(
+          (choice: RadioButton): string => {
+            return choice.value as string;
+          },
+        ),
+      ).toEqual([PermissionScope.All, PermissionScope.Owned]);
+      expect(labelsField.showIf!(newGrant)).toBe(false);
+    }
   });
 
   test("a role keeps all three answers: it reaches records of many kinds", () => {
@@ -966,7 +1088,7 @@ describe("one permission's Scope in every permission table", () => {
     const source: string = read(TEAM_TABLE);
 
     expect(source).toContain(
-      'return isScopeShownForPermission(values["permission"]);',
+      'return isScopeShownForPermission(values["permission"], {',
     );
     expect(source).toContain(
       'return getPermissionScopes(values["permission"], {',
@@ -975,10 +1097,11 @@ describe("one permission's Scope in every permission table", () => {
     expect(source).toContain("return getRoleScopes({ isBlock: isBlock });");
   });
 
-  test("an API key's Add Permission asks for labels wherever labels narrow the permission", () => {
-    expect(read(API_KEY_TABLE)).toContain(
-      "PermissionScopeNarrowing.isNarrowedByLabels(",
-    );
+  test("an API key's Add Permission asks for labels wherever labels narrow the permission, distinguishing blocks", () => {
+    const source: string = read(API_KEY_TABLE);
+
+    expect(source).toContain("PermissionScopeNarrowing.isNarrowedByLabels(");
+    expect(source).toContain("isBlockPermission: isBlock");
   });
 
   /*

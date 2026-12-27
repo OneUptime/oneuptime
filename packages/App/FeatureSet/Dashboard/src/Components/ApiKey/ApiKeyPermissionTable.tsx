@@ -235,6 +235,7 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
         return (
           PermissionScopeNarrowing.isNarrowedByLabels(
             values["permission"] as Permission,
+            { isBlockPermission: isBlock },
           ) || holdsPermissionLabels(values)
         );
       },
@@ -346,7 +347,9 @@ const ApiKeyPermissionTable: FunctionComponent<ComponentProps> = (
             extraRow.isBlockPermission = isBlock;
 
             if (
-              PermissionScopeNarrowing.isNarrowedByLabels(extraPermission) &&
+              PermissionScopeNarrowing.isNarrowedByLabels(extraPermission, {
+                isBlockPermission: isBlock,
+              }) &&
               createdItem.labels &&
               createdItem.labels.length > 0
             ) {

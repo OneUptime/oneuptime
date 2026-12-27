@@ -281,12 +281,15 @@ export const isScopeShownFor: (permission: unknown) => boolean = (
  * whole project by definition too. Add Permission asks this, a role's
  * isScopeShownFor.
  */
-export const isScopeShownForPermission: (permission: unknown) => boolean = (
+export const isScopeShownForPermission: (
   permission: unknown,
-): boolean => {
+  options?: ScopesOptions,
+) => boolean = (permission: unknown, options?: ScopesOptions): boolean => {
   return (
     isScopeShownFor(permission) &&
-    PermissionScopeNarrowing.isNarrowedByAnyScope(permission as Permission)
+    PermissionScopeNarrowing.isNarrowedByAnyScope(permission as Permission, {
+      isBlockPermission: Boolean(options?.isBlock),
+    })
   );
 };
 
@@ -326,7 +329,8 @@ export const getRoleScopes: (
 /*
  * The answers one permission's Scope offers: All, then Owned where owners
  * narrow it and Labels where labels do (PermissionScopeNarrowing) - on a
- * block, never Owned. All alone before a permission is picked.
+ * block, never Owned, while permissions narrowed by labels on a block keep
+ * Labels. All alone before a permission is picked.
  */
 export const getPermissionScopes: (
   permission: unknown,
@@ -335,14 +339,13 @@ export const getPermissionScopes: (
   permission: unknown,
   options?: ScopesOptions,
 ): Array<PermissionScope> => {
-  if (!isScopeShownForPermission(permission)) {
+  if (!isScopeShownForPermission(permission, options)) {
     return [PermissionScope.All];
   }
 
-  return withoutOwnedOnBlock(
-    PermissionScopeNarrowing.getScopes(permission as Permission),
-    options,
-  );
+  return PermissionScopeNarrowing.getScopes(permission as Permission, {
+    isBlockPermission: Boolean(options?.isBlock),
+  });
 };
 
 /*
