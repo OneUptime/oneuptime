@@ -668,36 +668,6 @@ pub(crate) fn read_maintenance_window(
     Ok(Some((starts_at, ends_at)))
 }
 
-/// Validates target-specific rules and creates the target record (`Incident`,
-/// `ScheduledMaintenance`, or `Alert`), its internal note, and the `FormSubmission`
-/// row in PostgreSQL (or prepares an in-memory record ID when `pool` is `None`).
-///
-/// The answers to file questions name files that are stored already
-/// (`store_submission_files`).
-pub async fn create_form_target_and_submission(
-    pool: Option<&PgPool>,
-    form: &FormRecord,
-    built: &BuiltPublicForm,
-    answers: &Map<String, Value>,
-    sorted: &SortedFormAnswers,
-    template_name: Option<&str>,
-    status_page_id: Option<&str>,
-) -> Result<CreatedFormSubmission, PlatformError> {
-    create_form_target_and_submission_with_service(
-        pool,
-        None,
-        FormTargetSubmissionInput {
-            form,
-            built,
-            answers,
-            sorted,
-            template_name,
-            status_page_id,
-        },
-    )
-    .await
-}
-
 /// Inputs for [`create_form_target_and_submission_with_service`].
 #[derive(Debug, Clone, Copy)]
 pub struct FormTargetSubmissionInput<'a> {

@@ -12,7 +12,7 @@ workspace = true
 testkit = []
 # The runs of a test over each store, in memory and on PostgreSQL
 # (`ou_domain_platform::testing`).
-testing = ["testkit", "ou-db-pg/testing", "ou-db-ch/testing", "dep:ou-testkit"]
+testing = ["testkit", "ou-db-pg/testing", "ou-db-ch/testing", "ou-workers/testkit", "dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
@@ -49,6 +49,7 @@ ou-delivery-ledger.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
+ou-kubernetes.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-message-queues.workspace = true
@@ -97,6 +98,8 @@ yaml-rust2.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
 hmac.workspace = true
 # What OneUptime AI reads a project with, as the server's app gives it to it.
+ou-db-pg = { workspace = true, features = ["testkit"] }
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-mcp.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
@@ -122,6 +125,7 @@ ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testin
 rcgen.workspace = true
 rustls.workspace = true
 # The write-ahead log of a test's own ingest.
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true

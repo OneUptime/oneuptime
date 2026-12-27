@@ -2,10 +2,10 @@ use super::builder::{
     format_branding_image, keep_offered_choices, normalize_field_type, read_form_fields,
 };
 use super::submission::{
-    answer_uuids, build_submission_answers_array, collect_stored_file_ids,
-    create_form_target_and_submission, extract_uuid_value, format_answer_display_value,
-    merge_uuids, option_label, pg_load_record_options, sort_form_answers, target_setting_bool,
-    target_setting_string, target_setting_uuid, target_setting_uuids,
+    answer_uuids, build_submission_answers_array, collect_stored_file_ids, extract_uuid_value,
+    format_answer_display_value, merge_uuids, option_label, pg_load_record_options,
+    sort_form_answers, target_setting_bool, target_setting_string, target_setting_uuid,
+    target_setting_uuids,
 };
 use super::validation::{
     clean_answer, clean_multi_line_answer, clean_scalar_answer, clean_single_line_answer,
@@ -18,6 +18,7 @@ use crate::state::{
     FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
     PlatformConfig, PlatformDomainState,
 };
+use crate::PlatformError;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use serde_json::{json, Map, Value};
@@ -25,6 +26,36 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Validates target-specific rules and creates the target record (`Incident`,
+/// `ScheduledMaintenance`, or `Alert`), its internal note, and the `FormSubmission`
+/// row in PostgreSQL (or prepares an in-memory record ID when `pool` is `None`).
+///
+/// The answers to file questions name files that are stored already
+/// (`store_submission_files`).
+async fn create_form_target_and_submission(
+    pool: Option<&PgPool>,
+    form: &FormRecord,
+    built: &BuiltPublicForm,
+    answers: &Map<String, Value>,
+    sorted: &SortedFormAnswers,
+    template_name: Option<&str>,
+    status_page_id: Option<&str>,
+) -> Result<CreatedFormSubmission, PlatformError> {
+    create_form_target_and_submission_with_service(
+        pool,
+        None,
+        FormTargetSubmissionInput {
+            form,
+            built,
+            answers,
+            sorted,
+            template_name,
+            status_page_id,
+        },
+    )
+    .await
+}
 
 fn field(id: &str, label: &str, field_type: &str, is_required: bool) -> PublicFormField {
     PublicFormField {

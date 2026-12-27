@@ -56,8 +56,6 @@ pub const MAX_COLUMN_TYPE_LENGTH: usize = 120;
 pub const MAX_SEEN_BY_LENGTH: usize = 100;
 /// Maximum unwatched tables reported in one snapshot.
 pub const MAX_UNWATCHED_TABLES_PER_COLLECTION: usize = 10_000;
-/// Share of active connections at which a database is considered busy.
-pub const BUSY_SHARE_OF_CONNECTIONS: f64 = 0.5;
 
 /// A table still in the database that is no longer watched (`UnwatchedTable`).
 #[derive(Debug, Clone, PartialEq, Eq)]

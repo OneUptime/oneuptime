@@ -1541,6 +1541,14 @@ mod tests {
     };
     use std::collections::BTreeMap;
 
+    /// `normalizeImportName`: two records are of one name whatever its case and its spaces.
+    #[test]
+    fn a_name_is_compared_without_its_case_and_its_spare_spaces() {
+        assert_eq!(normalize_import_name("  Ops  Team "), "ops team");
+        assert_eq!(normalize_import_name("ops\tteam"), "ops team");
+        assert_eq!(normalize_import_name("   "), "");
+    }
+
     fn snapshot() -> ToolImportSnapshot {
         let mut snapshot = ToolImportSnapshot::empty(
             ToolImportSource::PagerDuty,

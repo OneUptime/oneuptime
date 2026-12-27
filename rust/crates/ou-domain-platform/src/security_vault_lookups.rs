@@ -9,12 +9,11 @@
 //!    `can_name_resolved_client_address` against the project's trusted proxies).
 //! 2. [`name_hashed_users`]: resolves 16-hex Hash tokens in `SecurityUserVaultV1` (last 30 days,
 //!    refusing collisions and fail-closed refusing any token of an open/completed
-//!    `SecurityUserErasureRequest` via `security_user_erasure::erased_tokens`).
+//!    `SecurityUserErasureRequest`).
 //! 3. [`name_scrub_rules`]: names the first enabled IP-address `LogScrubRule` or `TraceScrubRule`
 //!    that explains each address that remains hidden.
 
 use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
-use crate::security_user_erasure::erased_tokens::get_erased_tokens;
 use chrono::{Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
@@ -33,6 +32,7 @@ use ou_security::log_parsers::scrubbed::{
 };
 use ou_security::log_parsers::web_attack::request_attributes;
 use ou_security::normalized_event::NormalizedEvent;
+use ou_telemetry::security_vault::get_erased_tokens;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -60,6 +60,7 @@ static SCRUB_RULE_CACHE: LazyLock<Mutex<ScrubRuleCacheMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Clears the in-process cache of IP-address scrub rules (for tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_scrub_rule_cache() {
     SCRUB_RULE_CACHE.lock().clear();
 }
@@ -343,7 +344,7 @@ pub async fn name_hashed_users(
     }
 
     // Fail-closed: if erased tokens cannot be read from Postgres, name nobody (#10908).
-    let Some(erased) = get_erased_tokens(pool, project_id).await else {
+    let Some(erased) = get_erased_tokens(pool, &project_id.to_string()).await else {
         return Err("Which users the project had erased could not be read.".to_string());
     };
 

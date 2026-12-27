@@ -24,7 +24,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::feed::{
-    friendly_time, write_issue_line, IssueLine, DATA_STORE_FEED, GREEN_500, ORANGE_500, RED_500,
+    friendly_time, write_issue_line, IssueLine, DATA_STORE_FEED, GREEN_500, RED_500,
 };
 use super::issue_alerts::{settle_proposals, EndsItsAlert};
 use super::jobs::queue_evaluation;
@@ -37,15 +37,6 @@ const MAX_ISSUES_WRITTEN: i64 = 500;
 const MAX_FINDINGS_MARKED: usize = 2000;
 /// Maximum stored text length in resolution details (`MAX_RESOLUTION_TEXT_LENGTH`).
 const MAX_RESOLUTION_TEXT_LENGTH: usize = 300;
-
-/// The colours the timelines use for how a fix stands (`FIX_LINE_COLORS`).
-pub mod fix_line_colors {
-    use super::{ORANGE_500, RED_500};
-
-    pub const SHIPPED: &str = ORANGE_500;
-    pub const NOT_APPLIED: &str = ORANGE_500;
-    pub const REGRESSED: &str = RED_500;
-}
 
 /// The pull request a fix came in, as a resolution keeps it (`DataSecurityIssueResolutionFix`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

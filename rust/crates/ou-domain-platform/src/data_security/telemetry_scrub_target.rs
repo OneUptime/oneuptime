@@ -67,7 +67,6 @@ pub const ATTRIBUTES_PREFIX: &str = "attributes.";
 pub const EVENTS_PREFIX: &str = "events.";
 pub const RUM_LOGS_PREFIX: &str = "logs.attributes.";
 pub const RUM_SPANS_PREFIX: &str = "spans.attributes.";
-pub const RUM_SESSIONS_PREFIX: &str = "sessions.";
 /// A metric's own name, as a finding names it.
 pub const METRIC_NAME_LOCATION: &str = "name";
 

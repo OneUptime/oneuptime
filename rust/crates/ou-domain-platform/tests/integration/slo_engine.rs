@@ -11,16 +11,14 @@ use ou_config::EnvSource;
 use ou_db_pg::{ModelEventEmitters, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::slo::{
-    calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
-    compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
-    compute_time_sli, decide_release_check, evaluate_deploy_gate, floor_to_request_step,
-    is_entry_span, is_good_request_span, matches_metric_filter, merge_intervals,
+    calendar_month_window, compute_burn_rate, compute_error_budget, compute_event_sli,
+    compute_slo_policy_tier, compute_slo_status, compute_time_sli, decide_release_check,
+    evaluate_deploy_gate, floor_to_request_step, merge_intervals,
     missing_recommended_burn_rate_rules, missing_recommended_policy_tiers,
     parse_release_check_options, plan_request_counting, policy_tier_exit_percentage,
     recommended_burn_rate_rules, recommended_policy_tiers, rolling_compliance_window,
-    round_for_display, settled_request_step_end, validate_metric_query_config,
-    validate_target_percentage, CounterSeriesSample, HistogramBucket, ReleaseCheckMeasurement,
-    ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
+    settled_request_step_end, validate_metric_query_config, validate_target_percentage,
+    ReleaseCheckMeasurement, ReleaseCheckOptions, ReleaseCheckVerdict, TimeInterval, TimeSliInput,
 };
 use ou_domain_platform::state::{
     MonitorTimelineEntry, PlatformConfig, PlatformStore, SliType, SloBurnRateRuleRecord,
@@ -48,10 +46,6 @@ fn slo_target_validation_display_rounding_and_error_budget() -> TestResult {
         );
     }
     assert!(validate_target_percentage(99.9).is_ok());
-
-    // Display-only floor rounding (never rounds up!)
-    assert!((round_for_display(99.9999, 2) - 99.99).abs() < 1e-12);
-    assert!((round_for_display(f64::NAN, 2) - 0.0).abs() < 1e-12);
 
     // Signed error budget: 99.9% target over 1000s -> allowed 1.0s; bad=1.5s -> -0.5s (-50%)
     let over = compute_error_budget(Some(1.5), None, 1000.0, 99.9)?;
@@ -201,38 +195,7 @@ fn slo_monitor_uptime_any_down_and_average_exclude_monitoring_off() -> TestResul
 }
 
 #[test]
-fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResult {
-    assert!(is_entry_span(true, "INTERNAL"));
-    assert!(is_entry_span(false, "SERVER"));
-    assert!(is_entry_span(false, "consumer"));
-    assert!(!is_entry_span(false, "CLIENT"));
-
-    assert!(is_good_request_span(
-        SliType::RequestSuccess,
-        false,
-        999.0,
-        200.0
-    ));
-    assert!(!is_good_request_span(
-        SliType::RequestSuccess,
-        true,
-        10.0,
-        200.0
-    ));
-    assert!(is_good_request_span(
-        SliType::RequestLatency,
-        true,
-        200.0,
-        200.0
-    ));
-    assert!(!is_good_request_span(
-        SliType::RequestLatency,
-        false,
-        200.1,
-        200.0
-    ));
-    assert!(is_good_request_span(SliType::Metric, false, 1.0, 1.0));
-
+fn slo_request_counting_plan_event_sli_and_the_checks_of_a_metric_query() -> TestResult {
     // 5-min steps, 2-min settle delay, 6-hour chunking, 2-step restatement
     let now = dt(2026, 3, 2, 12, 6, 30)?; // minus 2m = 12:04:30 -> settled end = 12:00:00
     assert_eq!(floor_to_request_step(now), dt(2026, 3, 2, 12, 5, 0)?);
@@ -333,64 +296,6 @@ fn slo_request_sli_counting_plan_and_metric_sli_counter_histogram() -> TestResul
         filter: None,
     };
     assert!(validate_metric_query_config(&bad_filter).is_err());
-
-    // Counter Metric SLI evaluation with predicates (<, >=, prefix*, negated -)
-    let counter_cfg = SloMetricQueryConfig {
-        metric_name: "http.requests.total".to_string(),
-        kind: SloMetricKind::Counter,
-        good_filter: Some("@status:<500 -@env:staging".to_string()),
-        good_at_or_under: None,
-        filter: Some("@route:/api/*".to_string()),
-    };
-    let samples = vec![
-        CounterSeriesSample {
-            attributes: BTreeMap::from([
-                ("route".to_string(), "/api/orders".to_string()),
-                ("status".to_string(), "200".to_string()),
-                ("env".to_string(), "prod".to_string()),
-            ]),
-            delta: 90,
-        },
-        CounterSeriesSample {
-            attributes: BTreeMap::from([
-                ("route".to_string(), "/api/orders".to_string()),
-                ("status".to_string(), "503".to_string()),
-                ("env".to_string(), "prod".to_string()),
-            ]),
-            delta: 10,
-        },
-        CounterSeriesSample {
-            attributes: BTreeMap::from([
-                ("route".to_string(), "/healthz".to_string()),
-                ("status".to_string(), "500".to_string()),
-            ]),
-            delta: 50,
-        },
-    ];
-    let counter_sli = compute_counter_metric_sli(&counter_cfg, &samples)?;
-    assert_eq!(counter_sli.good_count, 90);
-    assert_eq!(counter_sli.total_count, 100);
-    assert_eq!(counter_sli.sli_percentage, Some(90.0));
-
-    // Histogram Metric SLI evaluation
-    let hist_cfg = SloMetricQueryConfig {
-        metric_name: "http.server.request.duration".to_string(),
-        kind: SloMetricKind::Histogram,
-        good_filter: None,
-        good_at_or_under: Some(0.3),
-        filter: None,
-    };
-    let hist_sli = compute_histogram_metric_sli(
-        &hist_cfg,
-        &[
-            HistogramBucket { le: 0.1, count: 40 },
-            HistogramBucket { le: 0.3, count: 55 },
-            HistogramBucket { le: 1.0, count: 5 },
-        ],
-    )?;
-    assert_eq!(hist_sli.good_count, 95);
-    assert_eq!(hist_sli.total_count, 100);
-    assert_eq!(hist_sli.sli_percentage, Some(95.0));
 
     Ok(())
 }
@@ -1009,56 +914,6 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         filter: None,
     })
     .is_err());
-
-    // Counter operators: <=, >=, >, exact, missing attr, non-numeric compare, zero total
-    let op_cfg = SloMetricQueryConfig {
-        metric_name: "http.req".to_string(),
-        kind: SloMetricKind::Counter,
-        good_filter: Some("@code:<=299 @code:>=200 @lat:>0 @method:GET".to_string()),
-        good_at_or_under: None,
-        filter: None,
-    };
-    let op_res = compute_counter_metric_sli(
-        &op_cfg,
-        &[
-            CounterSeriesSample {
-                attributes: BTreeMap::from([
-                    ("code".to_string(), "200".to_string()),
-                    ("lat".to_string(), "1.5".to_string()),
-                    ("method".to_string(), "GET".to_string()),
-                ]),
-                delta: 10,
-            },
-            CounterSeriesSample {
-                attributes: BTreeMap::from([
-                    ("code".to_string(), "not-a-number".to_string()),
-                    ("lat".to_string(), "1.5".to_string()),
-                    ("method".to_string(), "GET".to_string()),
-                ]),
-                delta: 5,
-            },
-            CounterSeriesSample {
-                attributes: BTreeMap::new(),
-                delta: 5,
-            },
-        ],
-    )?;
-    assert_eq!(op_res.good_count, 10);
-    assert_eq!(op_res.total_count, 20);
-
-    let zero_counter = compute_counter_metric_sli(&op_cfg, &[])?;
-    assert!(zero_counter.sli_percentage.is_none());
-
-    let hist_cfg = SloMetricQueryConfig {
-        metric_name: "http.dur".to_string(),
-        kind: SloMetricKind::Histogram,
-        good_filter: None,
-        good_at_or_under: Some(0.5),
-        filter: None,
-    };
-    assert!(compute_histogram_metric_sli(&hist_cfg, &[])?
-        .sli_percentage
-        .is_none());
 
     // Release check option parsing edge cases (strings, numbers, invalid types)
     let mut str_opts = Map::new();
@@ -1776,11 +1631,6 @@ fn intervals_windows_release_reasons_and_metric_terms_at_their_edges() -> TestRe
         decision.reason
     );
 
-    let attributes: BTreeMap<String, String> =
-        [("http.route".to_string(), "/checkout".to_string())].into();
-    assert!(matches_metric_filter(&attributes, "@http.route:/checkout"));
-    assert!(!matches_metric_filter(&attributes, "checkout"));
-    assert!(!matches_metric_filter(&attributes, "@http.route"));
     Ok(())
 }
 

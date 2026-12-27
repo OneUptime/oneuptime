@@ -59,15 +59,6 @@ pub const NOTICES_TO_OTHERS: [DraftPart; 3] = [
     DraftPart::PeopleNotice,
 ];
 
-/// `EXPOSURE_NOTICE_PARTS`: the drafts a person edits and copies, in the order the page folds
-/// them - the notice to the data's owner first, as it is usually due first.
-pub const NOTICE_PARTS: [DraftPart; 4] = [
-    DraftPart::OwnerNotice,
-    DraftPart::RegulatorNotice,
-    DraftPart::PeopleNotice,
-    DraftPart::InternalSummary,
-];
-
 impl DraftPart {
     /// Its key, as a case keeps it.
     pub const fn as_str(self) -> &'static str {
@@ -686,9 +677,5 @@ mod tests {
             assert!(!part.title().is_empty());
         }
         assert_eq!(DraftPart::parse("closingNote"), None);
-        assert_eq!(NOTICE_PARTS[0], DraftPart::OwnerNotice);
-        assert!(NOTICES_TO_OTHERS
-            .iter()
-            .all(|part| NOTICE_PARTS.contains(part)));
     }
 }

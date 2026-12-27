@@ -27,6 +27,7 @@ use ou_db_pg::{
 };
 use ou_model_hooks::connections::name_connection;
 use ou_security::log_parsers::js::{js_prefix, js_trim};
+use ou_telemetry::security_vault::forget_erased_tokens;
 use rand::RngCore;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -281,7 +282,7 @@ impl ModelHooks for SecurityUserErasureRequestHooks {
         if let Some(project_id) =
             id_of(&created, "projectId").and_then(|s| Uuid::parse_str(&s).ok())
         {
-            crate::security_user_erasure::erased_tokens::forget_project(project_id);
+            forget_erased_tokens(&project_id.to_string());
         }
         Ok(created)
     }

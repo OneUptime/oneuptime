@@ -96,6 +96,7 @@ static CONNECTIONS: LazyLock<Mutex<HashMap<String, Cached>>> =
 
 /// Forgets the connections requests named (`clearCache`): a test that changes one does not wait
 /// for the minute to pass.
+#[cfg(any(test, feature = "testkit"))]
 pub fn forget_pushed_connections() {
     CONNECTIONS.lock().clear();
 }

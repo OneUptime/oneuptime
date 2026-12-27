@@ -22,9 +22,8 @@ pub(crate) use setup::SloSetup;
 
 use crate::slo_metric_counting::parse_slo_metric_search;
 use crate::state::{
-    MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloEventBucket, SloMetricKind, SloMetricQueryConfig, SloMultiMonitorMode, SloStatus,
-    SloWindowType,
+    MonitorTimelineEntry, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloEventBucket,
+    SloMetricKind, SloMetricQueryConfig, SloMultiMonitorMode, SloStatus, SloWindowType,
 };
 use crate::PlatformError;
 use chrono::{
@@ -34,7 +33,7 @@ use chrono::{
 use ou_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 // ============================================================================
 // Constants
@@ -58,8 +57,6 @@ pub const SLO_REQUEST_RESTATE_STEPS: i64 = 2;
 pub const SLO_REQUEST_COUNT_CHUNK_MINUTES: i64 = 360;
 /// Maximum backfill chunks evaluated per tick.
 pub const SLO_REQUEST_MAX_BACKFILL_CHUNKS: usize = 4;
-/// Retention of `SloHistory` 5-minute counts in days.
-pub const SLO_HISTORY_RETENTION_DAYS: u32 = 400;
 /// Reserved prefix for OneUptime's own internal telemetry metrics.
 pub const SLO_METRIC_RESERVED_PREFIX: &str = "oneuptime.";
 /// Maximum metric name length.
@@ -166,26 +163,6 @@ pub struct RequestCountingPlan {
     pub is_restart: bool,
 }
 
-/// Histogram observation bucket (`le` upper bound and cumulative or bucket count).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HistogramBucket {
-    /// Upper bound (`f64::INFINITY` for `+Inf`).
-    pub le: f64,
-    /// Non-cumulative observation count in this bucket.
-    pub count: u64,
-}
-
-/// Counter metric series delta sample.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CounterSeriesSample {
-    /// Series attribute key-value map.
-    pub attributes: BTreeMap<String, String>,
-    /// Non-negative counter increase over the window.
-    pub delta: u64,
-}
-
 /// Recommended multi-window burn rate rule descriptor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -275,15 +252,6 @@ pub fn validate_target_percentage(target_percentage: f64) -> Result<(), Platform
         ));
     }
     Ok(())
-}
-
-/// Display-only floor rounding (NEVER used before threshold/status classification).
-pub fn round_for_display(value: f64, decimal_places: u32) -> f64 {
-    if !value.is_finite() {
-        return 0.0;
-    }
-    let factor = 10_f64.powi(decimal_places.min(6) as i32);
-    (value * factor).floor() / factor
 }
 
 /// Merges overlapping or adjacent half-open intervals into sorted disjoint intervals.
@@ -549,28 +517,6 @@ pub(super) fn build_backfill_chunks(
     chunks
 }
 
-/// Returns `true` if a trace span counts as an entry span (`root` or `SERVER` or `CONSUMER`).
-pub fn is_entry_span(is_root: bool, span_kind: &str) -> bool {
-    is_root
-        || span_kind.eq_ignore_ascii_case("SERVER")
-        || span_kind.eq_ignore_ascii_case("CONSUMER")
-}
-
-/// Classifies whether an entry span is good for Request Success (`!is_error`)
-/// or Request Latency (`duration_ms <= threshold_ms`).
-pub fn is_good_request_span(
-    sli_type: SliType,
-    is_error: bool,
-    duration_ms: f64,
-    latency_threshold_ms: f64,
-) -> bool {
-    match sli_type {
-        SliType::RequestSuccess => !is_error,
-        SliType::RequestLatency => duration_ms.is_finite() && duration_ms <= latency_threshold_ms,
-        SliType::MonitorUptime | SliType::Metric => !is_error,
-    }
-}
-
 /// Aggregates 5-minute `SloHistory` event buckets within `[window_start, window_end)`.
 pub fn compute_event_sli(
     buckets: &[SloEventBucket],
@@ -663,121 +609,6 @@ pub(super) fn validate_metric_filter(filter: &str) -> Result<(), PlatformError> 
     parse_slo_metric_search(Some(filter))
         .map(|_| ())
         .map_err(|problem| PlatformError::BadData(problem.message()))
-}
-
-/// Evaluates whether a series' attributes match a simple `@key:pred` metric
-/// search filter. A term that is not `@key:pred` - which
-/// `validate_metric_filter` refuses, as Node's parseSloMetricSearch refuses
-/// free text, so no saved filter has one - matches nothing.
-pub fn matches_metric_filter(attributes: &BTreeMap<String, String>, filter: &str) -> bool {
-    for raw_term in filter.split_whitespace() {
-        let (negated, term) = match raw_term.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, raw_term),
-        };
-        let Some(rest) = term.strip_prefix('@') else {
-            return false;
-        };
-        let Some((key, pred)) = rest.split_once(':') else {
-            return false;
-        };
-        let actual = attributes.get(key).map(String::as_str);
-        let matched = match actual {
-            None => false,
-            Some(val) => evaluate_attribute_predicate(val, pred),
-        };
-        if negated == matched {
-            return false;
-        }
-    }
-    true
-}
-
-pub(super) fn evaluate_attribute_predicate(val: &str, pred: &str) -> bool {
-    if let Some(bound) = pred.strip_prefix("<=") {
-        return compare_numeric(val, bound, |a, b| a <= b);
-    }
-    if let Some(bound) = pred.strip_prefix(">=") {
-        return compare_numeric(val, bound, |a, b| a >= b);
-    }
-    if let Some(bound) = pred.strip_prefix('<') {
-        return compare_numeric(val, bound, |a, b| a < b);
-    }
-    if let Some(bound) = pred.strip_prefix('>') {
-        return compare_numeric(val, bound, |a, b| a > b);
-    }
-    if let Some(prefix) = pred.strip_suffix('*') {
-        return val.starts_with(prefix);
-    }
-    val == pred
-}
-
-pub(super) fn compare_numeric(val: &str, bound: &str, cmp: impl FnOnce(f64, f64) -> bool) -> bool {
-    match (val.parse::<f64>(), bound.parse::<f64>()) {
-        (Ok(a), Ok(b)) => cmp(a, b),
-        _ => false,
-    }
-}
-
-/// Computes a Counter Metric SLI from series delta samples.
-pub fn compute_counter_metric_sli(
-    cfg: &SloMetricQueryConfig,
-    samples: &[CounterSeriesSample],
-) -> Result<EventSliResult, PlatformError> {
-    validate_metric_query_config(cfg)?;
-    let good_filter = cfg.good_filter.as_deref().unwrap_or("");
-    let base_filter = cfg.filter.as_deref().unwrap_or("");
-
-    let mut good: u64 = 0;
-    let mut total: u64 = 0;
-    for sample in samples {
-        if !base_filter.trim().is_empty() && !matches_metric_filter(&sample.attributes, base_filter)
-        {
-            continue;
-        }
-        total = total.saturating_add(sample.delta);
-        if matches_metric_filter(&sample.attributes, good_filter) {
-            good = good.saturating_add(sample.delta);
-        }
-    }
-    let sli_percentage = if total == 0 {
-        None
-    } else {
-        Some((good as f64 / total as f64) * 100.0)
-    };
-    Ok(EventSliResult {
-        good_count: good,
-        total_count: total,
-        sli_percentage,
-    })
-}
-
-/// Computes a Histogram Metric SLI from explicit buckets (`le <= good_at_or_under`).
-pub fn compute_histogram_metric_sli(
-    cfg: &SloMetricQueryConfig,
-    buckets: &[HistogramBucket],
-) -> Result<EventSliResult, PlatformError> {
-    validate_metric_query_config(cfg)?;
-    let threshold = cfg.good_at_or_under.unwrap_or(0.0);
-
-    let mut good: u64 = 0;
-    let mut total: u64 = 0;
-    for bucket in buckets {
-        total = total.saturating_add(bucket.count);
-        if bucket.le <= threshold {
-            good = good.saturating_add(bucket.count);
-        }
-    }
-    let sli_percentage = if total == 0 {
-        None
-    } else {
-        Some((good as f64 / total as f64) * 100.0)
-    };
-    Ok(EventSliResult {
-        good_count: good,
-        total_count: total,
-        sli_percentage,
-    })
 }
 
 /// Resolves a rolling compliance window clipped to `now`.

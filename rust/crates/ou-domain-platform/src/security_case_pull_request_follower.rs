@@ -108,11 +108,6 @@ pub struct ShippedLinkDeploysRelay {
 }
 
 impl ShippedLinkDeploysRelay {
-    /// A relay not filled yet.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Fills the relay with `finder`, for every clone of it: `false`, and nothing changes, when
     /// it was filled already.
     pub fn fill(&self, finder: Arc<dyn ShippedLinkDeploys>) -> bool {

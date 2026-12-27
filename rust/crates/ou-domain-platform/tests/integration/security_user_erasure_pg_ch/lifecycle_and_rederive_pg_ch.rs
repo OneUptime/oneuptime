@@ -1,7 +1,7 @@
 //! Additional live PG + ClickHouse integration tests for `#16239` (`security_user_erasure`):
 //! 1. Multi-valued correlation discovery across `SecurityDetection`, `Alert`, `Incident`, and
-//!    `SecurityEntityRisk`, AI action withdrawal/unnaming, entity-risk & detection fingerprint
-//!    rewriting (`eventUid`, `recentFiringKeys`, `entity-risk:`), and `erased_tokens` caching.
+//!    `SecurityEntityRisk`, AI action withdrawal/unnaming, and entity-risk & detection fingerprint
+//!    rewriting (`eventUid`, `recentFiringKeys`, `entity-risk:`).
 //! 2. Priority & severity re-derivation (`rederive_case_priorities`, `rederive_series_severity`)
 //!    for Cases, Alerts, and Incidents (including SLA recalculation, feed rewrites, and
 //!    human-chosen / manual / explicit-feed-severity preservation).
@@ -30,9 +30,6 @@ use ou_domain_platform::security_signals::{
     ENRICHMENT_INDICATOR_ID_ATTRIBUTE, ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE,
     THREAT_CONFIDENCE_ATTRIBUTE, THREAT_FEED_NAME_ATTRIBUTE, THREAT_INDICATOR_ID_ATTRIBUTE,
     THREAT_INDICATOR_VALUE_ATTRIBUTE,
-};
-use ou_domain_platform::security_user_erasure::erased_tokens::{
-    clear_cache, forget_project, get_erased_tokens,
 };
 use ou_domain_platform::security_user_erasure::findings::scan_findings;
 use ou_domain_platform::security_user_erasure::progress::{
@@ -519,29 +516,6 @@ async fn erasure_correlation_values_ai_actions_and_entity_risk_fingerprints_pg()
     .fetch_one(&pool)
     .await?;
     assert!(co_contribs.to_string().contains(&risk_pair_new_fp));
-
-    // Exercise erased_tokens cache hit + clear_cache
-    sqlx::query(
-        r#"INSERT INTO "SecurityUserErasureRequest" (
-               "_id", "version", "projectId", "tokens", "status", "requestedAt",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, 'Pending', NOW(), 'System', NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(json!(victim_tokens))
-    .execute(&pool)
-    .await?;
-    clear_cache();
-    let first_toks = get_erased_tokens(&pool, project_id)
-        .await
-        .ok_or("expected tokens")?;
-    assert!(first_toks.contains(&token));
-    let second_toks = get_erased_tokens(&pool, project_id)
-        .await
-        .ok_or("expected cached tokens")?;
-    assert_eq!(first_toks, second_toks);
-    forget_project(project_id);
     Ok(())
 }
 

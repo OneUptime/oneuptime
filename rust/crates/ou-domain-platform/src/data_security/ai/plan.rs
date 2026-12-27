@@ -14,7 +14,6 @@
 use super::call::picked_provider;
 use ou_ai::ai_context::{read_ai_context, AiContextRule};
 use ou_ai::code_fix::rule_notes::StartedByRules;
-use serde_json::Value;
 use uuid::Uuid;
 
 /// A kind of work (`DataSecurityAiWork`). Stored: never rename one.
@@ -663,16 +662,6 @@ pub fn without_asking_verdict(change: &ChangeFacts<'_>) -> WithoutAskingVerdict 
         return ask(AskReason::CircuitBreaker);
     }
     RUN
-}
-
-/// `readText` of a rule's value: a text, or what an id reads as.
-pub fn read_rule_text(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        _ => String::new(),
-    }
 }
 
 #[cfg(test)]

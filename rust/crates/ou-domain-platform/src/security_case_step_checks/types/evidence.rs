@@ -1,16 +1,13 @@
-//! Evidence reading structures, `StepCheckEvidence` trait, and `RouteFixState`.
+//! What the checks of a case's steps read, and the `StepCheckEvidence` trait.
 
 use super::*;
 use crate::security_case_step_checks::helpers::{
     AccountChange, AwsTrustedIdentityProvider, RouteAttackScope,
 };
-use crate::security_case_step_checks::response_plan::{get_response_step_key, RESPONSE_STEP_KINDS};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
-use uuid::Uuid;
 
 // ---------- Evidence data structures ----------
 
@@ -630,97 +627,4 @@ pub trait StepCheckEvidence: Send + Sync {
         &self,
         changes: &[AccountChange],
     ) -> Result<AccountChangesReading, EvidenceReadError>;
-}
-
-// ---------- FixStepState (`FixStepState.ts`) ----------
-
-/// Persisted route-fix step state (`RouteFixState`).
-#[derive(Debug, Clone, Default)]
-pub struct RouteFixState {
-    /// State, or `None` while never checked.
-    pub state: Option<SecurityCaseStepCheckState>,
-    /// True iff `state == Some(Verified)`.
-    pub is_verified: bool,
-    /// Route named by the check.
-    pub route: String,
-    /// Change label named by the check.
-    pub change: String,
-    /// When the change shipped.
-    pub shipped_at: Option<DateTime<Utc>>,
-    /// Since when it has been in `state`.
-    pub state_since: Option<DateTime<Utc>>,
-    /// Last checked timestamp.
-    pub checked_at: Option<DateTime<Utc>>,
-    /// Parsed evidence.
-    pub evidence: Option<SecurityCaseStepCheckEvidence>,
-}
-
-/// Step key for the public-app route fix (`ROUTE_FIX_STEP_KEY`).
-pub fn route_fix_step_key() -> String {
-    get_response_step_key(RESPONSE_STEP_KINDS.fix_public_app, None)
-}
-
-/// Reads a case's latest route-fix step check from Postgres (`FixStepState.readRouteFix`).
-pub async fn read_route_fix_state_from_pg(
-    pool: &PgPool,
-    project_id: Uuid,
-    security_case_id: Uuid,
-) -> Result<RouteFixState, String> {
-    let key = route_fix_step_key();
-    let row = sqlx::query(
-        r#"SELECT "state", "evidence", "stateSince", "checkedAt"
-           FROM "SecurityCaseStepCheck"
-           WHERE "projectId" = $1
-             AND "securityCaseId" = $2
-             AND "stepKey" = $3
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(security_case_id)
-    .bind(&key)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to read route fix step check: {e}"))?;
-
-    let Some(row) = row else {
-        return Ok(RouteFixState::default());
-    };
-    let state_raw: Option<String> = row.try_get("state").ok().flatten();
-    let Some(state) = state_raw
-        .as_deref()
-        .and_then(SecurityCaseStepCheckState::parse)
-    else {
-        return Ok(RouteFixState::default());
-    };
-    let evidence_raw: Option<Value> = row.try_get("evidence").ok().flatten();
-    let evidence = read_step_check_evidence(evidence_raw.as_ref());
-    let route = evidence
-        .as_ref()
-        .and_then(|e| e.data.get("route"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let change = evidence
-        .as_ref()
-        .and_then(|e| e.data.get("change"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let shipped_at = evidence
-        .as_ref()
-        .and_then(|e| read_step_check_data_time(Some(&e.data), "shippedAt"));
-    let state_since: Option<DateTime<Utc>> = row.try_get("stateSince").ok().flatten();
-    let checked_at: Option<DateTime<Utc>> = row.try_get("checkedAt").ok().flatten();
-
-    Ok(RouteFixState {
-        state: Some(state),
-        is_verified: state == SecurityCaseStepCheckState::Verified,
-        route,
-        change,
-        shipped_at,
-        state_since,
-        checked_at,
-        evidence,
-    })
 }

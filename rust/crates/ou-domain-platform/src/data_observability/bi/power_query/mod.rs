@@ -1374,13 +1374,9 @@ fn read_with(
 
 /// What a Power Query expression reads, with the parameters and shared queries it may name
 /// (`readPowerQuery`).
+#[cfg(test)]
 pub fn read_power_query(expression: &str, context: &PowerQueryContext) -> PowerQueryRead {
     read_with(expression, context, &mut SharedNavigations::default())
-}
-
-/// The tables a Power Query expression reads (`readPowerQueryTables`).
-pub fn read_power_query_tables(expression: &str, context: &PowerQueryContext) -> Vec<BiTableRef> {
-    read_power_query(expression, context).tables
 }
 
 /// A parameter's value, where the expression is a text parameter's (`readPowerQueryParameter`):

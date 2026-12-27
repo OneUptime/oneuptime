@@ -411,6 +411,7 @@ pub fn render_blocklist_feed_for_family(
 }
 
 /// Renders active, non-protected blocklist entries deterministically in the requested format.
+#[cfg(any(test, feature = "testkit"))]
 pub fn render_blocklist_feed(
     entries: &[BlocklistFeedEntry],
     protected: &HashSet<String>,
@@ -482,6 +483,7 @@ pub fn match_blocklist_secret(
 /// Checks whether a presented secret matches the feed's current secret OR its
 /// previous secret within the 24-hour rotation grace period under either
 /// `encryption_secret`, `previous_encryption_secret`, or unkeyed SHA-256 fallback.
+#[cfg(any(test, feature = "testkit"))]
 pub fn verify_blocklist_secret(
     feed: &SecurityBlocklistFeedRecord,
     presented_secret: &str,

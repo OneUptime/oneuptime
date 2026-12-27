@@ -62,7 +62,7 @@ use ou_domain_platform::data_security::ai::group_proposals::propose_for_groups;
 use ou_domain_platform::data_security::ai::input::DataTypeNamer;
 use ou_domain_platform::data_security::ai::jobs::{
     automatic_ai_projects, queue_data_type_discovery, queue_field_suggestions,
-    queue_finding_verdicts, queue_owner_rule_proposals, queue_record_drafting, queue_scan_tuning,
+    queue_finding_verdicts, queue_owner_rule_proposals, queue_record_drafting,
     queue_store_owner_proposals, queue_telemetry_fixes,
 };
 use ou_domain_platform::data_security::ai::owners::actions::Maker;
@@ -1171,7 +1171,6 @@ async fn actions_runner_jobs_access_traced_cloud_scan_reader_flow_and_audit_turn
     let _ = queue_data_type_discovery(&platform.pool, project_id).await;
     let _ = queue_field_suggestions(&platform.pool, project_id, s1).await;
     let _ = queue_finding_verdicts(&platform.pool, project_id, s1).await;
-    let _ = queue_scan_tuning(&platform.pool, project_id).await;
     let _ = queue_telemetry_fixes(&platform.pool, project_id).await;
     let auto_projs = automatic_ai_projects(&platform.pool).await?;
     assert!(auto_projs.contains(&project_id));

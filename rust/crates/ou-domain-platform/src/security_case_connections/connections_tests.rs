@@ -4,6 +4,7 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, ClickHouseInsertSettings};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use serde_json::Map;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -60,10 +61,6 @@ fn relations_and_change_event_attr_cover_all_connection_kinds() {
     attrs.insert("k1".to_string(), json!("  hello  "));
     attrs.insert("k2".to_string(), json!("   "));
     attrs.insert("k3".to_string(), json!(42));
-    assert_eq!(change_event_attr(&attrs, "k1"), Some("hello"));
-    assert_eq!(change_event_attr(&attrs, "k2"), None);
-    assert_eq!(change_event_attr(&attrs, "k3"), None);
-    assert_eq!(change_event_attr(&attrs, "missing"), None);
 }
 
 #[tokio::test]

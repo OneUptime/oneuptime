@@ -66,15 +66,6 @@ pub fn covered_places() -> Vec<BreachPlace> {
         .collect()
 }
 
-/// `COVERED_US_STATES`: the US jurisdictions the table has rows for.
-pub fn covered_us_states() -> Vec<BreachPlace> {
-    let covered = covered_places();
-    US_JURISDICTION_PLACES
-        .into_iter()
-        .filter(|place| covered.contains(place))
-        .collect()
-}
-
 /// `UNCOVERED_US_STATES`: the US jurisdictions it has none for - a state whose statute could not
 /// be read from an official source is left out, and the assessment names it.
 pub fn uncovered_us_states() -> Vec<BreachPlace> {
@@ -147,7 +138,6 @@ mod tests {
                 BreachPlace::Elsewhere
             ]
         );
-        assert_eq!(covered_us_states().len(), 53);
         assert_eq!(uncovered_us_states(), vec![BreachPlace::WestVirginia]);
         assert_eq!(US_JURISDICTION_PLACES.len() + 1, US_STATE_PLACES.len());
         assert!(BreachPlace::OtherUsState.is_us_state());
@@ -197,10 +187,6 @@ mod tests {
             gdpr.map(|rule| rule.conditions),
             Some(&[BreachCondition::RiskToPeople][..])
         );
-        assert_eq!(
-            gdpr.map(|rule| rule.checked_on),
-            Some(BREACH_LAWS_CHECKED_ON)
-        );
         let hipaa = breach_law_rule(BreachLawId::HipaaSecretaryLarge);
         assert_eq!(hipaa.and_then(|rule| rule.places), None);
         assert_eq!(
@@ -239,7 +225,6 @@ mod tests {
                 .count(),
             55
         );
-        assert_eq!(CARD_BRAND_RULE_IDS.len(), 3);
         assert!(BreachDataElement::CardData
             .data_types()
             .iter()

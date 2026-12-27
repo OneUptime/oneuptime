@@ -381,17 +381,6 @@ impl Skipped {
     }
 }
 
-/// What a scan that cannot read which telemetry the project's ingestion budgets refused keeps of
-/// it: what the last one knew (`RefusedTelemetryReader.observe`, when it cannot read either).
-pub fn keep_refused_telemetry(previous: &Map<String, Value>, result: &mut Map<String, Value>) {
-    for (key, none) in [
-        ("refusedTelemetry", json!([])),
-        ("refusedTelemetryObservation", Value::Null),
-    ] {
-        result.insert(key.into(), previous.get(key).cloned().unwrap_or(none));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

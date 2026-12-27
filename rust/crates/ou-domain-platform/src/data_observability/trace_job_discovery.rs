@@ -4,7 +4,7 @@
 //! `9d77202ce4e`).
 //!
 //! Every fifteen minutes the last half hour of a project's spans is read from ClickHouse,
-//! prefiltered by `idx_attribute_keys` on [`TRACE_JOB_ATTRIBUTES`] so projects with no jobs skip
+//! prefiltered by `idx_attribute_keys` on [`NAMES_A_JOB`] so projects with no jobs skip
 //! decoding span attribute maps. Each job run emits a `START` event and, once quiet for three
 //! minutes, a `COMPLETE` or `FAIL` event (from `isRootSpan = 1 AND statusCode = 2`), along with
 //! the watched tables its database client spans read and wrote.
@@ -43,14 +43,6 @@ use uuid::Uuid;
 
 /// How far back each discovery run reads spans (`TRACE_JOB_WINDOW_IN_MINUTES`).
 pub const TRACE_JOB_WINDOW_IN_MINUTES: i64 = 30;
-
-/// The attributes that name a span's job (`TRACE_JOB_ATTRIBUTES`): a span with none of them is
-/// part of no job.
-pub const TRACE_JOB_ATTRIBUTES: [&str; 3] = [
-    "resource.k8s.cronjob.name",
-    "resource.k8s.job.name",
-    "resource.faas.name",
-];
 
 /// The granules holding a span that names a job (`granulesWithAnyAttributeKey(TRACE_JOB_ATTRIBUTES)`).
 const NAMES_A_JOB: &str = "indexHint(hasAny(attributeKeys, ['resource.k8s.cronjob.name', 'resource.k8s.job.name', 'resource.faas.name']))";

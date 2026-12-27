@@ -17,7 +17,6 @@ use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Utc};
 use ou_db_pg::table_permission::{assert_may_change_every_record, ModelPermissions};
 use ou_db_pg::{find_table, DatabaseRequestType, DbError};
 use ou_notifications::chat_members::{member_props, ChatRefusal};
@@ -945,39 +944,4 @@ pub async fn remove_sign_in(
         .map_err(|err| PlatformError::Internal(err.to_string()))?;
 
     Ok(res.rows_affected())
-}
-
-/// Withdraws a deleted connection's OAuth sign-in at the provider if no other active
-/// `VideoCallConnection` row still uses `(provider, connectedAccountId)` (`#14454` F6).
-pub async fn revoke_sign_in_if_unused(
-    pool: &sqlx::PgPool,
-    oauth: &LiveVideoCallOAuthProvider,
-    provider: VideoCallOAuthProviderKind,
-    account_id: &str,
-    decrypted_secrets: &Value,
-    now: DateTime<Utc>,
-) -> Result<bool, String> {
-    if account_id.trim().is_empty() {
-        return Ok(false);
-    }
-    let still_used: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "VideoCallConnection"
-           WHERE "provider" = $1
-             AND "authMethod" = 'OAuth'
-             AND "connectedAccountId" = $2
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(provider.db_value())
-    .bind(account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| err.to_string())?;
-    if still_used > 0 {
-        return Ok(false);
-    }
-    oauth
-        .revoke_tokens(provider, decrypted_secrets, now)
-        .await?;
-    Ok(true)
 }

@@ -532,17 +532,6 @@ pub fn note_with<const N: usize>(code: NoteCode, values: [(&str, NoteValue); N])
     }
 }
 
-impl ToolImportNote {
-    /// A value of the note, as text (`String(refusal.values?.[key] || "")`).
-    pub fn value_text(&self, key: &str) -> String {
-        match self.values.as_ref().and_then(|values| values.get(key)) {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Number(number)) => number.to_string(),
-            _ => String::new(),
-        }
-    }
-}
-
 /// `readToolImportNotes`: the notes of a stored list, leaving out what is not one.
 pub fn read_notes(value: Option<&Value>) -> Vec<ToolImportNote> {
     let Some(Value::Array(entries)) = value else {
@@ -1580,6 +1569,17 @@ fn finite_number(value: &Value) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    impl ToolImportNote {
+        /// A value of the note, as text (`String(refusal.values?.[key] || "")`).
+        fn value_text(&self, key: &str) -> String {
+            match self.values.as_ref().and_then(|values| values.get(key)) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Number(number)) => number.to_string(),
+                _ => String::new(),
+            }
+        }
+    }
 
     #[test]
     fn a_selection_is_read_as_node_reads_it() {

@@ -186,16 +186,6 @@ pub struct PowerBiScanRead {
     pub items: Vec<PowerBiItem>,
 }
 
-impl PowerBiScanRead {
-    /// Datasets in the order their workspaces listed them.
-    pub fn datasets_in_order(&self) -> Vec<&PowerBiDataset> {
-        self.dataset_order
-            .iter()
-            .filter_map(|id| self.datasets.get(id))
-            .collect()
-    }
-}
-
 /// The reports and dashboards a workspace shows, among the first a read shows
 /// (`PowerBiShownItems`).
 #[derive(Debug, Clone)]
@@ -961,6 +951,7 @@ pub fn get_charted_dataflow_entities(scan: &PowerBiScanRead) -> Vec<PowerQueryDa
 
 /// The scan's results read (`readPowerBiScan`): every dataset with its tables and data sources,
 /// and every report and dashboard.
+#[cfg(test)]
 pub fn read_power_bi_scan(
     results: &[Map<String, Value>],
     max_items: usize,
@@ -1058,6 +1049,16 @@ pub fn get_power_bi_dataset_facts(datasets: &[&PowerBiDataset]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl PowerBiScanRead {
+        /// Datasets in the order their workspaces listed them.
+        fn datasets_in_order(&self) -> Vec<&PowerBiDataset> {
+            self.dataset_order
+                .iter()
+                .filter_map(|id| self.datasets.get(id))
+                .collect()
+        }
+    }
 
     #[test]
     fn covers_safe_location_every_power_bi_datasource_type_dataflows_and_dataset_facts() {

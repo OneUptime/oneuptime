@@ -93,6 +93,7 @@ impl SecurityConnections {
     }
 
     /// The same, sending to SIEMs through `transport`: a test's fake ones.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_destination_transport(mut self, transport: Arc<dyn DestinationTransport>) -> Self {
         self.destinations = transport;
@@ -100,6 +101,7 @@ impl SecurityConnections {
     }
 
     /// The same, closing `alerts` of a case with one job: a test's few.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_alerts_per_close(mut self, alerts: usize) -> Self {
         self.alerts_per_close = alerts.max(1);

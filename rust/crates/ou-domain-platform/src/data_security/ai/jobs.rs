@@ -45,8 +45,6 @@ pub const NAME_ISSUE_GROUPS_JOB: &str = "DataSecurity:NameIssueGroups";
 /// How long the owner rules wait after a store's owners are proposed (`OWNER_RULES_DELAY_IN_MS`):
 /// many are proposed at once, and one look over all of them finds the rules they share.
 pub const OWNER_RULES_DELAY: Duration = Duration::from_secs(3 * 60);
-/// Delay before proposing scan tuning (`TUNE_SCANS_DELAY_IN_MS`).
-pub const SCAN_TUNING_DELAY: Duration = Duration::from_secs(3 * 60);
 /// Delay before judging a store's findings (`JUDGE_FINDINGS_DELAY_IN_MS`).
 pub const JUDGE_FINDINGS_DELAY: Duration = Duration::from_secs(2 * 60);
 /// Delay before discovering custom data types (`DATA_TYPE_DISCOVERY_DELAY_IN_MS`).
@@ -194,20 +192,6 @@ pub async fn queue_finding_verdicts(pool: &PgPool, project_id: Uuid, data_store_
         }),
         JUDGE_FINDINGS_DELAY,
         &format!("OneUptime AI's verdicts on the findings of store {data_store_id}"),
-    )
-    .await
-}
-
-/// `queueDataSecurityScanTuning`: has OneUptime AI propose what the project's decisions say of
-/// its scans.
-pub async fn queue_scan_tuning(pool: &PgPool, project_id: Uuid) -> bool {
-    queue(
-        pool,
-        TUNE_SCANS_JOB,
-        format!("data-security-tune-scans-{project_id}"),
-        json!({ "projectId": project_id.to_string() }),
-        SCAN_TUNING_DELAY,
-        &format!("OneUptime AI's tuning of the scans of project {project_id}"),
     )
     .await
 }

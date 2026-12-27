@@ -162,16 +162,6 @@ pub fn to_webcal_url(feed_url: &str) -> String {
     value.to_string()
 }
 
-/// Builds Google Calendar's add-by-URL deep link with the `webcal://` address
-/// percent-encoded into `cid` (`CalendarSubscriptionLinks.buildGoogleCalendarUrl`).
-pub fn build_google_calendar_url(feed_url: &str) -> String {
-    let webcal = to_webcal_url(feed_url);
-    format!(
-        "{GOOGLE_CALENDAR_SUBSCRIBE_URL_PREFIX}{}",
-        encode_uri_component(&webcal)
-    )
-}
-
 /// Builds the full `{ https, webcal, googleAdd }` link set from a feed URL
 /// (`CalendarSubscriptionLinks.build`).
 pub fn build_subscription_links(feed_url: &str) -> CalendarSubscriptionLinks {

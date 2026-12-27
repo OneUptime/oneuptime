@@ -34,7 +34,6 @@ use ou_domain_platform::security_signals::{
     DETECTION_SUMMARY_ATTRIBUTE, ENRICHMENT_CONFIDENCE_ATTRIBUTE,
     ENRICHMENT_INDICATOR_ID_ATTRIBUTE, ENRICHMENT_INDICATOR_VALUE_ATTRIBUTE,
 };
-use ou_domain_platform::security_user_erasure::erased_tokens::{forget_project, get_erased_tokens};
 use ou_domain_platform::security_user_erasure::events::unname_events;
 use ou_domain_platform::security_user_erasure::records::{
     withdraw_playbook_runs, RUN_CANCELLED_FOR_ERASURE_MARKDOWN,
@@ -44,6 +43,7 @@ use ou_domain_platform::security_user_erasure::{
     process_open_requests_with_options, SecurityUserErasureOptions, MAX_ERASURE_ATTEMPTS,
 };
 use ou_security::log_parsers::scrubbed::USER_ERASED_ON_REQUEST;
+use ou_telemetry::security_vault::{forget_erased_tokens, get_erased_tokens};
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -520,9 +520,9 @@ async fn security_user_erasure_rewrites_vault_events_stamps_findings_fingerprint
     .execute(&pool)
     .await?;
 
-    // Verify erased_tokens sees the token immediately while request is Pending
-    forget_project(project_id);
-    let erased_set = get_erased_tokens(&pool, project_id)
+    // The token is refused at once, while the request is Pending
+    forget_erased_tokens(&project_id.to_string());
+    let erased_set = get_erased_tokens(&pool, &project_id.to_string())
         .await
         .ok_or("expected erased tokens set")?;
     assert!(

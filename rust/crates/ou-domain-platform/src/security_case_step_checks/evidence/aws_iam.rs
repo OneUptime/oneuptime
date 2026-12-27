@@ -32,8 +32,6 @@ use uuid::Uuid;
 
 /// Provider title for IAM error messages (`AWS_IAM_PROVIDER_TITLE`).
 pub const AWS_IAM_PROVIDER_TITLE: &str = "AWS IAM";
-/// Provider title for CloudTrail error messages (`AWS_CLOUDTRAIL_PROVIDER_TITLE`).
-pub const AWS_CLOUDTRAIL_PROVIDER_TITLE: &str = "AWS CloudTrail";
 /// Config key enabling IAM read-back on a `CloudConnection` (`SECURITY_CASE_CHECKS_FIELD_KEY`).
 pub const SECURITY_CASE_CHECKS_FIELD_KEY: &str = "securityCaseChecks";
 /// Maximum pages per IAM list call (`AWS_IAM_MAX_LIST_PAGES`).

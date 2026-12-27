@@ -14,7 +14,6 @@ use ou_db_pg::typed_values::refused_value;
 use ou_notifications::email_address::is_valid_email_address;
 
 use super::monitors::{build_monitor, MonitorDefaults};
-use super::planner::normalize_import_name;
 use super::policy_waits::{
     is_wait_of_an_import, note_first_wait, noted_first_wait, whole_minutes, StepWaits,
 };
@@ -1271,12 +1270,6 @@ impl ApplyRun<'_> {
     }
 }
 
-/// Whether `name` is `existing` once both are normalized.
-pub fn is_same_name(name: &str, existing: &str) -> bool {
-    let key = normalize_import_name(name);
-    !key.is_empty() && key == normalize_import_name(existing)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1430,8 +1423,6 @@ mod tests {
             serialize_dropdown_options(&[" A ".into(), "".into(), "B".into()]),
             "A\nB"
         );
-        assert!(is_same_name("  Ops  Team ", "ops team"));
-        assert!(!is_same_name("   ", "ops"));
         let mut obj_row = PgRow::new();
         obj_row.insert("_id".into(), json!({ "value": "wrapped-1" }));
         assert_eq!(id_of(&obj_row, "_id").as_deref(), Some("wrapped-1"));

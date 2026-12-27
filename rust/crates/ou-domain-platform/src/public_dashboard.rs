@@ -10,7 +10,6 @@ mod slo_policy;
 pub use drawn_widgets::*;
 pub use slo_policy::*;
 
-use crate::public_dashboard_promql::{interpolate_promql_variables, ValidatedDashboardVariable};
 use crate::state::{SliType, SloRecord, SloStatus};
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
@@ -969,22 +968,6 @@ mod tests {
         let stored_promql = extract_stored_promql_queries(&raw_wrapped);
         assert_eq!(stored_promql.len(), 2);
 
-        // Variable interpolation & control-char/brace rejection
-        let vars = drawn["variables"].as_array().ok_or("vars")?;
-        let interpolated =
-            interpolate_dashboard_promql_variables("up{env=\"{{env}}\",c=\"$custom\"}", vars)?;
-        assert_eq!(interpolated, "up{env=\"prod\",c=\"a\"}");
-        assert!(interpolate_dashboard_promql_variables(
-            "up{env=\"{{env}}\"}",
-            &[json!({"name": "env", "selectedValue": "bad\nline"})]
-        )
-        .is_err());
-        assert!(interpolate_dashboard_promql_variables(
-            "up{env=\"{{env}}\"}",
-            &[json!({"name": "env", "selectedValue": "{{nested}}"})]
-        )
-        .is_err());
-
         // Attribute keys, summaries, and metrics used
         let attr_keys = collect_dashboard_variable_attribute_keys(&drawn);
         assert!(attr_keys.contains("deployment.environment"));
@@ -1011,15 +994,15 @@ mod tests {
             select_public_resource_widget(&drawn, &["Html"], Some(&json!(slo_widget_id))).is_ok()
         );
 
-        // Canonical public_dashboard_lists::resolve_dashboard_variable_selections
-        let resolved = crate::public_dashboard_lists::resolve_dashboard_variable_selections(
+        // What a viewer picks replaces what the dashboard saved
+        let resolved = crate::public_dashboard_promql::resolve_public_slo_history_variables(
             &drawn,
             Some(&json!([
                 { "id": "v1", "selectedValue": "staging", "selectedValues": ["staging"] }
             ])),
         )?;
-        assert_eq!(resolved[0]["selectedValue"], json!("staging"));
-        assert!(resolved[0].get("selectedValues").is_none());
+        assert_eq!(resolved[0].selected_value.as_deref(), Some("staging"));
+        assert!(resolved[0].selected_values.is_none());
 
         // Array root & single component object unwrapping
         let arr_drawn = get_drawn_view_config(&json!([

@@ -106,6 +106,7 @@ pub struct S3LogReadLimitsInTime {
     pub concurrency: usize,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl S3LogReadLimitsInTime {
     /// Converts these relative limits into concrete limits anchored at `now_ms`.
     pub const fn with_deadline_from(self, now_ms: i64) -> S3LogReadLimits {

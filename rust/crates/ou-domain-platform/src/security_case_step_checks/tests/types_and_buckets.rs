@@ -20,14 +20,16 @@ use crate::security_case_step_checks::helpers::{
     is_address_in_range, is_path_on_route, read_security_log_resource, ProxyKind, RouteMatch,
     RouteMatchKind,
 };
-use crate::security_case_step_checks::response_plan::ResponseTask;
+use crate::security_case_step_checks::response_plan::{
+    get_response_step_key, ResponseTask, RESPONSE_STEP_KINDS,
+};
 use crate::security_case_step_checks::types::{
     format_english_number, get_case_next_step_check_at, get_done_since, get_next_check_at,
     get_read_failures, is_step_check_fact_mark_under_line, read_response_link,
-    read_step_check_evidence, read_step_check_sentence, render_english_template,
-    route_fix_step_key, sentence, word_step_check_sentence_english_utc, words, AddressCoverage,
-    AddressCoverageReading, EvidenceReadError, ResponseLink, SecurityCaseStepCheckState,
-    SentenceExtras, SentenceTemplate, StepCheckFactMark, READ_FAILURES_LAPSE_MINUTES,
+    read_step_check_evidence, read_step_check_sentence, render_english_template, sentence,
+    word_step_check_sentence_english_utc, words, AddressCoverage, AddressCoverageReading,
+    EvidenceReadError, ResponseLink, SecurityCaseStepCheckState, SentenceExtras, SentenceTemplate,
+    StepCheckFactMark, READ_FAILURES_LAPSE_MINUTES,
 };
 use crate::security_cloud_waf::types::{AwsWafArn, AwsWafScope};
 use chrono::Duration;
@@ -276,7 +278,7 @@ fn types_states_links_and_evidence_sanitization_cover_all_variants() -> Result<(
         t0 + Duration::minutes(1)
     );
 
-    // EvidenceReadError Display & AddressCoverage::as_str & route_fix_step_key
+    // EvidenceReadError Display & AddressCoverage::as_str
     let sr = EvidenceReadError::StillReading {
         uncounted: 4,
         kept: 2,
@@ -293,7 +295,10 @@ fn types_states_links_and_evidence_sanitization_cover_all_variants() -> Result<(
         AddressCoverage::LoadBalancerAddresses.as_str(),
         "LoadBalancerAddresses"
     );
-    assert_eq!(route_fix_step_key(), "fix:public-app");
+    assert_eq!(
+        get_response_step_key(RESPONSE_STEP_KINDS.fix_public_app, None),
+        "fix:public-app"
+    );
     Ok(())
 }
 

@@ -245,6 +245,7 @@ impl AthenaApi {
         }
     }
 
+    #[cfg(test)]
     pub fn without_sleep(mut self) -> Self {
         self.no_sleep = true;
         self.retry = self.retry.without_sleep();

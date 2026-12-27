@@ -185,6 +185,7 @@ pub struct BiReadInput<'a> {
     pub timing: Option<&'a dyn PowerBiScanTiming>,
 }
 
+#[cfg(test)]
 impl<'a> BiReadInput<'a> {
     /// Minimal input for a tool read without Power BI cursor, state or custom timing.
     pub fn basic(

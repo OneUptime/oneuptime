@@ -54,8 +54,6 @@ use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
-/// The job.
-pub const POLL_THREAT_INTEL_FEEDS_JOB: &str = "ThreatIntel:PollThreatIntelFeeds";
 /// How many projects' feeds are polled at once (`maxConcurrentProjects`).
 pub const MAX_CONCURRENT_PROJECTS: usize = 8;
 /// The TAXII page size asked for; servers may serve less (`TAXII_PAGE_SIZE`).

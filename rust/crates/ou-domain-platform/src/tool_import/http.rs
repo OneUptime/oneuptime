@@ -12,8 +12,12 @@
 use super::types::{TOOL_IMPORT_MAX_RESPONSE_BYTES, TOOL_IMPORT_REQUEST_TIMEOUT_MS};
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::client::{send_pinned_request, send_pinned_request_direct, RetryConfig};
-use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+#[cfg(any(test, feature = "testkit"))]
+use ou_http_kit::client::send_pinned_request_direct;
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
+#[cfg(any(test, feature = "testkit"))]
+use ou_http_kit::ssrf::AllowlistEntry;
+use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -268,6 +272,7 @@ impl ToolImportHttpClient {
     }
 
     /// How many requests were sent.
+    #[cfg(test)]
     pub fn request_count(&self) -> u32 {
         self.request_count
     }
@@ -744,12 +749,14 @@ impl ToolImportTransport for CatalogTransport {
 
 /// A transport for tests: requests to a tool's host go, as plain http, to a
 /// local server standing in for it, and nowhere else.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 pub struct LocalTransport {
     /// Host -> the base URL (`http://127.0.0.1:port`) that answers for it.
     targets: HashMap<String, String>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl LocalTransport {
     /// Requests to each host go to its base URL.
     pub fn new(targets: HashMap<String, String>) -> Self {
@@ -757,6 +764,7 @@ impl LocalTransport {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ToolImportTransport for LocalTransport {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {

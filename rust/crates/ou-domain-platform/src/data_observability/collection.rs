@@ -817,6 +817,7 @@ pub async fn database_connection_approval(
 }
 
 /// `assertDatabaseConnectionAllowed`.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn database_connection_refusal(
     guard: &dyn DatabaseHostGuard,
     engine: &str,

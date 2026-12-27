@@ -343,20 +343,6 @@ pub fn to_erased_indicator_id(fingerprint: &str) -> String {
     format!("{ERASED_INDICATOR_ID_PREFIX}{fingerprint}{ERASED_INDICATOR_ID_SUFFIX}")
 }
 
-/// `isErasedIndicatorId`: `^\[INDICATOR:[0-9a-f]{16}\]$`.
-pub fn is_erased_indicator_id(id: &str) -> bool {
-    let Some(rest) = id.strip_prefix(ERASED_INDICATOR_ID_PREFIX) else {
-        return false;
-    };
-    let Some(hex) = rest.strip_suffix(ERASED_INDICATOR_ID_SUFFIX) else {
-        return false;
-    };
-    hex.len() == 16
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// `DetectionFingerprint.erasedIndicatorIdOf`: `"[INDICATOR:<keyed threat-intel fingerprint>]"`.
 pub fn erased_indicator_id_of(encryption_secret: &str, project_id: &str, value: &str) -> String {
     to_erased_indicator_id(&detection_fingerprint(
@@ -534,18 +520,6 @@ pub fn put_fingerprint_at(
         })
         .collect::<Vec<_>>()
         .join(DETECTION_FINGERPRINT_TEXT_SEPARATOR)
-}
-
-/// `rewriteFingerprintIn`.
-pub fn rewrite_fingerprint_in(
-    text: &str,
-    places_of: fn(Option<&str>) -> Option<DetectionFingerprintPlaces>,
-    fingerprint: &str,
-) -> String {
-    match places_of(Some(text)) {
-        Some(places) => put_fingerprint_at(text, &places, fingerprint),
-        None => text.to_string(),
-    }
 }
 
 #[cfg(test)]

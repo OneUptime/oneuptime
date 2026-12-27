@@ -66,22 +66,6 @@ pub enum SecurityConnectionKind {
     InventoryItem,
 }
 
-/// Display order of connection kinds (`SECURITY_CONNECTION_KINDS`).
-pub const SECURITY_CONNECTION_KINDS: [SecurityConnectionKind; 12] = [
-    SecurityConnectionKind::Host,
-    SecurityConnectionKind::DockerHost,
-    SecurityConnectionKind::PodmanHost,
-    SecurityConnectionKind::KubernetesCluster,
-    SecurityConnectionKind::OpenStackCloud,
-    SecurityConnectionKind::NetworkDevice,
-    SecurityConnectionKind::CloudResource,
-    SecurityConnectionKind::ServerlessFunction,
-    SecurityConnectionKind::Service,
-    SecurityConnectionKind::Monitor,
-    SecurityConnectionKind::User,
-    SecurityConnectionKind::InventoryItem,
-];
-
 impl SecurityConnectionKind {
     /// Parses a wire string into a [`SecurityConnectionKind`].
     pub fn parse(raw: &str) -> Option<Self> {
@@ -102,7 +86,7 @@ impl SecurityConnectionKind {
         }
     }
 
-    /// Sort index matching `SECURITY_CONNECTION_KINDS`.
+    /// Where the kind stands when connections are listed (Node's `SECURITY_CONNECTION_KINDS`).
     pub const fn order(self) -> usize {
         match self {
             Self::Host => 0,

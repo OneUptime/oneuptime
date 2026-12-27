@@ -688,12 +688,3 @@ impl CloudArmorRuleDetails {
         })
     }
 }
-
-/// Compares two address lists independent of order (`isSameAzureWafValues` / `isSameCloudArmorValues`).
-pub fn same_waf_values(a: &[String], b: &[String]) -> bool {
-    let mut left: Vec<String> = a.iter().map(|v| value_key(v)).collect();
-    let mut right: Vec<String> = b.iter().map(|v| value_key(v)).collect();
-    left.sort();
-    right.sort();
-    left == right
-}

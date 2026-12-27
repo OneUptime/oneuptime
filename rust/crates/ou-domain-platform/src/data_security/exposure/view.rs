@@ -6,7 +6,7 @@
 use super::breach_laws::{breach_law_rule, BreachLawId, BREACH_LAW_RULES};
 use super::obligations::{
     apply_breach_laws, is_place_unknown, most_urgent_obligation, the_uncovered_laws, LawFacts,
-    Obligation, ObligationStatus, UncoveredLaw,
+    Obligation, UncoveredLaw,
 };
 use super::reads::Reads;
 use super::whose::{Secret, WhoseData};
@@ -141,15 +141,6 @@ pub fn build_view(facts: ViewFacts) -> AssessmentView {
         holds_for_another: facts.holds_for_another,
         now: to_iso(facts.now),
     }
-}
-
-/// `countObligationsThatMayApply`: the obligations that may apply, as a count - what the
-/// checklist's answer and the timeline say.
-pub fn count_obligations_that_may_apply(obligations: &[Obligation]) -> usize {
-    obligations
-        .iter()
-        .filter(|obligation| obligation.status == ObligationStatus::MayApply)
-        .count()
 }
 
 /// `getBreachLawName`: a row's name as written - "GDPR Article 33".
@@ -551,7 +542,6 @@ mod tests {
                 .map(|obligation| obligation.rule_id),
             Some(BreachLawId::GdprAuthority)
         );
-        assert!(count_obligations_that_may_apply(&view.obligations) >= 2);
         assert_eq!(
             breach_law_name(BreachLawId::GdprAuthority),
             "GDPR Article 33"

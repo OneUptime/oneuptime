@@ -17,12 +17,12 @@ use ou_db_ch::{
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_telemetry_scan::scan_telemetry_for_security_events;
 use ou_domain_platform::security_trusted_proxies::clear_cache as clear_trusted_proxies_cache;
-use ou_domain_platform::security_user_erasure::erased_tokens::clear_cache as clear_erased_tokens_cache;
 use ou_domain_platform::security_vault_lookups::clear_scrub_rule_cache;
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
 };
 use ou_jobs::PgJobQueue;
+use ou_telemetry::security_vault::clear_vault_caches;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -1031,7 +1031,7 @@ async fn trace_scan_follows_requests_resolves_vaults_names_scrub_rules_and_trust
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
 
     clear_trusted_proxies_cache();
-    clear_erased_tokens_cache();
+    clear_vault_caches();
     clear_scrub_rule_cache();
 
     // Project WITHOUT manual securityTrustedProxies: the ALB below must come from CloudResource.

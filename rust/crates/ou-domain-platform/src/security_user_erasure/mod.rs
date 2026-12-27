@@ -5,7 +5,7 @@
 //! Node lifecycle:
 //!
 //! 1. `Pending`: waits [`SUPPRESSION_SETTLE_MS`] so every process refreshes
-//!    [`erased_tokens`] and refuses the tokens at ingest/lookup, then atomically claims
+//!    its [`get_erased_tokens`](ou_telemetry::security_vault::get_erased_tokens) and refuses the tokens at ingest/lookup, then atomically claims
 //!    `Pending -> InProgress`.
 //! 2. `InProgress` tell (`run_erasure`):
 //!    - `Names`: collects names from `userToErase` spellings, `namesToErase`, ClickHouse vault
@@ -27,7 +27,6 @@
 //!    [`MAX_ERASURE_ATTEMPTS`], then marks `Failed`, wipes `userToErase` & `namesToErase`, and
 //!    emails the project's owners.
 
-pub mod erased_tokens;
 pub mod events;
 pub mod findings;
 pub mod mutations;
@@ -41,7 +40,6 @@ use crate::security_data_hooks::security_record_hooks::{
     compute_scrub_hash_token, get_erasure_spellings,
 };
 use chrono::{DateTime, Utc};
-use erased_tokens::ERASED_TOKENS_CACHE_TTL_MS;
 use events::{
     can_plan_stretch_from, count_events_by_hour, count_named_events, count_vault_rows_of_tokens,
     erase_vault_tokens, find_named_pairs, find_vault_entries_of_tokens, plan_events_stretch,
@@ -54,6 +52,7 @@ use ou_crypto::{decrypt_with_rotation, encrypt};
 use ou_db_ch::{ClickHouseClient, ClickHouseError, QuerySettings, TimeoutOverflowMode};
 use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::scrubbed::is_current_scrub_hash_token;
+use ou_telemetry::security_vault::ERASED_TOKENS_CACHE_TTL;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owed_notices::{Notice as _, ProjectOwnersEmail};
 use ou_workers::ExecutorDeps;
@@ -77,7 +76,7 @@ pub const MAX_ERASURE_ATTEMPTS: i32 = 5;
 pub const MAX_ERASURE_REQUESTS_PER_RUN: i64 = 50;
 
 /// Settle delay after filing before first deletion (`SUPPRESSION_SETTLE_MS`, 2 min).
-pub const SUPPRESSION_SETTLE_MS: i64 = 2 * ERASED_TOKENS_CACHE_TTL_MS;
+pub const SUPPRESSION_SETTLE_MS: i64 = 2 * ERASED_TOKENS_CACHE_TTL.as_millis() as i64;
 
 /// Wait before re-telling ClickHouse if still not clean (`RESUBMIT_AFTER_MS`, 30 min).
 pub const RESUBMIT_AFTER_MS: i64 = 30 * 60 * 1000;
@@ -384,6 +383,7 @@ fn clickhouse_cluster(deps: &ExecutorDeps) -> Result<String, String> {
 }
 
 /// Processes all open `SecurityUserErasureRequest` rows with production Node defaults.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn process_open_requests(deps: &ExecutorDeps) -> Result<ErasureRunSummary, String> {
     process_open_requests_with_options(deps, &SecurityUserErasureOptions::default()).await
 }

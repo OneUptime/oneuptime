@@ -42,7 +42,7 @@ use uuid::Uuid;
 // Blocklist Reconciler & Expiration
 // ============================================================================
 
-/// Summary returned by [`reconcile_project_blocklist`].
+/// What one pass over a project's blocklist did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct BlocklistReconcileSummary {
     /// Enforcements removed for expired/lifted/gone blocks.
@@ -53,52 +53,6 @@ pub struct BlocklistReconcileSummary {
     pub pending: u64,
     /// Enforcements that failed against an external API or were unsupported/overflowed.
     pub failed: u64,
-}
-
-/// Enqueues one `SecurityBlocklist:ReconcileProject` job per due project across all sources
-/// (`SecurityBlocklist:ReconcileSecurityBlocklist`).
-pub async fn queue_due_project_blocklists(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<usize, String> {
-    let reconcile_deps = ReconcileDeps::from_executor_deps(deps, ssrf_policy.clone());
-    queue_due_projects(&reconcile_deps, Utc::now()).await
-}
-
-/// Reconciles all projects with pending/active/lifted/expired `"SecurityBlock"` rows directly.
-pub async fn reconcile_all_project_blocklists(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<BlocklistReconcileSummary, String> {
-    let project_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "projectId" FROM "SecurityBlock"
-           WHERE "deletedAt" IS NULL
-             AND "state" IN ('Active', 'Expired', 'Lifted')
-           LIMIT 200"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to list projects for blocklist reconcile: {err}"))?;
-
-    let mut total = BlocklistReconcileSummary::default();
-    for pid in project_ids {
-        let one = reconcile_project_blocklist(deps, pid, ssrf_policy).await?;
-        total.removed += one.removed;
-        total.applied += one.applied;
-        total.pending += one.pending;
-        total.failed += one.failed;
-    }
-    Ok(total)
-}
-
-/// Reconciles one project's blocklist across all 8 destination kinds (Cloudflare, AWS WAF, Azure
-/// WAF, Cloud Armor, Firewall Feeds, Microsoft Defender, CrowdStrike Falcon, and CrowdSec).
-pub async fn reconcile_project_blocklist(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<BlocklistReconcileSummary, String> {
-    reconcile_project_blocklist_with_transport(deps, project_id, ssrf_policy, None).await
 }
 
 /// Reconciles one project's blocklist using an optional custom [`ConnectorTransport`] (for tests).

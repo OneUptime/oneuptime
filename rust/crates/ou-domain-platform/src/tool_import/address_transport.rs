@@ -66,14 +66,6 @@ impl AddressTransport {
         }
     }
 
-    /// The transport, looking host names up with `resolver` rather than the
-    /// system's resolver (Node's `egressOptions.resolveFunction`, the tests'
-    /// seam).
-    pub fn with_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
-        self.resolver = resolver;
-        self
-    }
-
     /// What a refusal says when the request is not to the tool's own API.
     fn not_the_tools_api(&self) -> String {
         if self.allow_http {
@@ -161,6 +153,16 @@ mod tests {
     use ou_http_kit::egress::check_address;
     use parking_lot::Mutex;
     use std::error::Error;
+
+    impl AddressTransport {
+        /// The transport, looking host names up with `resolver` rather than the
+        /// system's resolver (Node's `egressOptions.resolveFunction`, the tests'
+        /// seam).
+        fn with_resolver(mut self, resolver: Arc<dyn HostResolver>) -> Self {
+            self.resolver = resolver;
+            self
+        }
+    }
 
     type TestResult = Result<(), Box<dyn Error>>;
 

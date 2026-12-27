@@ -29,7 +29,7 @@ fn figures_of(
 }
 
 /// Returns `true` if `item` counts as active for `range_start` (`activeSql`).
-pub fn is_entity_active(item: &TopologyInventoryItemRecord, range_start: DateTime<Utc>) -> bool {
+fn is_entity_active(item: &TopologyInventoryItemRecord, range_start: DateTime<Utc>) -> bool {
     if !item.source.is_empty() && item.source != ENTITY_SOURCE_DISCOVERED {
         return true;
     }

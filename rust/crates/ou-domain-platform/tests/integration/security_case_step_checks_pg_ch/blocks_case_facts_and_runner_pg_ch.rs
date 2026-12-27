@@ -1,7 +1,6 @@
 //! Live PostgreSQL + ClickHouse + mock-AWS-WAF integration tests covering:
 //! - `evidence/blocks.rs` (CIDR/Challenge/Cloudflare sampled/un-enforced/AWS WAF sampled/indicator blocks)
 //! - `evidence/case_facts.rs` (monitors down, own-project record matching, Prefix route attacks, ChangeEventV1 deploys & 90d lookback & code hosts)
-//! - `types/evidence.rs` (`read_route_fix_state_from_pg`)
 //! - `evidence/mod.rs` (`LiveStepCheckEvidence` memoization + missing ClickHouse error + `Debug`)
 //! - `runner.rs` (lease contention, non-due skip, `with_checks`, `SecurityCaseStepCheckExecutor` builders & unknown job error)
 
@@ -43,9 +42,8 @@ use ou_domain_platform::security_case_step_checks::response_plan::{
     ResponsePlan, RESPONSE_STEP_KINDS,
 };
 use ou_domain_platform::security_case_step_checks::types::{
-    plain_sentence, read_route_fix_state_from_pg, route_fix_step_key, words, ResponseLink,
-    SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState, StepCheck, StepCheckCase,
-    StepCheckContext, StepCheckEvidence, StepCheckResult,
+    plain_sentence, words, ResponseLink, SecurityCaseStepCheckEvidence, SecurityCaseStepCheckState,
+    StepCheck, StepCheckCase, StepCheckContext, StepCheckEvidence, StepCheckResult,
 };
 use ou_domain_platform::security_case_step_checks::{
     SecurityCaseStepCheckExecutor, SecurityCaseStepCheckRunner, CHECK_RESPONSE_STEPS_NOW_JOB,
@@ -784,57 +782,6 @@ async fn case_facts_monitors_prefix_routes_deploys_and_route_fix_state_from_pg()
         .map_err(|e| e.to_string())?;
     assert_eq!(empty_facts.threat_intel_feeds, 0);
 
-    // 4. read_route_fix_state_from_pg: absent -> invalid state -> verified with route/change/shippedAt
-    assert_eq!(route_fix_step_key(), RESPONSE_STEP_KINDS.fix_public_app);
-    let absent = read_route_fix_state_from_pg(&pool, seeded.project_id, case_id).await?;
-    assert!(!absent.is_verified);
-
-    let check_row_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityCaseStepCheck" (
-               "_id", "version", "projectId", "securityCaseId", "stepKey",
-               "state", "evidence", "stateSince", "checkedAt",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, $4, 'BogusState', '{}'::jsonb, $5, $5, 'System', $5, $5)"#,
-    )
-    .bind(check_row_id)
-    .bind(seeded.project_id)
-    .bind(case_id)
-    .bind(route_fix_step_key())
-    .bind(now)
-    .execute(&pool)
-    .await?;
-    assert!(
-        read_route_fix_state_from_pg(&pool, seeded.project_id, case_id)
-            .await?
-            .state
-            .is_none()
-    );
-
-    let shipped_at = now - Duration::minutes(20);
-    sqlx::query(
-        r#"UPDATE "SecurityCaseStepCheck"
-           SET "state" = 'Verified',
-               "evidence" = $2
-           WHERE "_id" = $1"#,
-    )
-    .bind(check_row_id)
-    .bind(json!({
-        "sentence": { "template": "Verified", "values": {} },
-        "data": {
-            "route": "/api/v2/items",
-            "change": "v2.1.0",
-            "shippedAt": shipped_at.to_rfc3339()
-        }
-    }))
-    .execute(&pool)
-    .await?;
-
-    let verified = read_route_fix_state_from_pg(&pool, seeded.project_id, case_id).await?;
-    assert!(verified.is_verified);
-    assert_eq!(verified.route, "/api/v2/items");
-    assert_eq!(verified.change, "v2.1.0");
-    assert!(verified.shipped_at.is_some());
     Ok(())
 }
 

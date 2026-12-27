@@ -988,6 +988,7 @@ where
 
 /// Proves a log or trace scrub rule candidate on the finding's real ClickHouse records
 /// (`proveScrubRule`).
+#[cfg(any(test, feature = "testkit"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn prove_scrub_rule(
     clickhouse: &ClickHouseClient,

@@ -61,10 +61,6 @@ pub const DATA_SECURITY_ACTION_TOOL_NAMES: [&str; 8] = [
     DECIDE_DATA_SECURITY_PROPOSAL,
 ];
 
-/// `DATA_SECURITY_ACTION_READ_TOOL_NAMES`: the reads beside them.
-pub const DATA_SECURITY_ACTION_READ_TOOL_NAMES: [&str; 2] =
-    [DRAFT_DATA_SECURITY_RULE, QUERY_DATA_SECURITY_PROPOSALS];
-
 /// `DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT`: the reads, then the actions.
 pub const DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT: [&str; 10] = [
     DRAFT_DATA_SECURITY_RULE,
@@ -78,9 +74,6 @@ pub const DATA_SECURITY_ACTIONS_RUN_OUTSIDE_CHAT: [&str; 10] = [
     FIX_DATA_SECURITY_ISSUE_WITH_AI,
     DECIDE_DATA_SECURITY_PROPOSAL,
 ];
-
-/// `DATA_SECURITY_ACTION_RUN_ROUTE`: under the API's base.
-pub const DATA_SECURITY_ACTION_RUN_ROUTE: &str = "/data-security-actions/run";
 
 /// `READ_ONLY_DATA_SECURITY_CONNECTION_REFUSAL`.
 pub const READ_ONLY_DATA_SECURITY_CONNECTION_REFUSAL: &str = "This connection was authorized as read-only, and this changes Data Security. Connect again with read and write access to change it.";

@@ -14,18 +14,10 @@
 //! All resolution delegates to the canonical [`crate::security_case_connections`] engine.
 
 use crate::security_case_connections::connections::read_entity_links as read_connected_entity_links;
-use crate::security_case_connections::match_rules::{
-    get_event_connection_window, is_log_of_cloud_resource as match_log_of_cloud_resource,
-    match_address as match_address_verdict, match_host_name as match_host_name_verdict,
-    match_resource_id as match_resource_id_verdict, read_record_addresses_from_str,
-    record_reports_address as record_reports_address_opt,
-};
-use crate::security_case_connections::records::get_log_resource_kind;
+use crate::security_case_connections::match_rules::get_event_connection_window;
 use crate::security_case_connections::{
-    SecurityConnectionCertainty, SecurityConnectionKind, SecurityConnectionReason,
-    SecurityConnectionWindow,
+    SecurityConnectionCertainty, SecurityConnectionKind, SecurityConnectionWindow,
 };
-use crate::security_protected_addresses::normalize_cloud_host as normalize_cloud_endpoint_host;
 use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -53,7 +45,7 @@ pub use ou_security::log_parsers::helpers::{
 pub type ConnectionCertainty = SecurityConnectionCertainty;
 
 /// The linkable OneUptime resource kinds (`CONNECTION_KIND_AFFECTED_RESOURCES`),
-/// ordered identically to `SECURITY_CONNECTION_KINDS`.
+/// in the order of `SecurityConnectionKind::order`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LinkableResourceKind {
     /// `Host` -> relation `"hosts"`
@@ -112,11 +104,6 @@ impl LinkableResourceKind {
             None => "services",
         }
     }
-
-    /// Maps `ServiceType` stored on a log row to a linkable resource kind (`LOG_RESOURCE_KINDS`).
-    pub fn from_log_service_type(service_type: &str) -> Option<Self> {
-        get_log_resource_kind(service_type.trim()).and_then(Self::from_connection_kind)
-    }
 }
 
 /// A matched linkable OneUptime resource.
@@ -150,59 +137,6 @@ impl EventConnectionWindow {
             end: window.end,
         }
     }
-}
-
-/// Whether an event entity name matches a resource name (`matchHostName`).
-pub fn match_host_name(
-    entity_value: &str,
-    entity_type: &str,
-    resource_name: &str,
-    allow_short_name: bool,
-) -> Option<ConnectionCertainty> {
-    let verdict = match_host_name_verdict(
-        entity_value,
-        Some(entity_type),
-        Some(resource_name),
-        SecurityConnectionReason::HostName,
-    )?;
-    if !allow_short_name && verdict.reason == SecurityConnectionReason::ShortHostName {
-        return None;
-    }
-    Some(verdict.certainty)
-}
-
-/// Whether `entity_value` matches `provider_resource_id` (`matchResourceId`).
-pub fn match_resource_id(
-    entity_value: &str,
-    provider_resource_id: &str,
-) -> Option<ConnectionCertainty> {
-    match_resource_id_verdict(entity_value, Some(provider_resource_id)).map(|v| v.certainty)
-}
-
-/// Whether a stamped `oneuptime.log.cloud.resource_id` belongs to a `CloudResource`
-/// (`isLogOfCloudResource`).
-pub fn is_log_of_cloud_resource(stamped_id: &str, provider_resource_id: &str) -> bool {
-    match_log_of_cloud_resource(stamped_id, Some(provider_resource_id))
-}
-
-/// What an address says about the record holding it (`matchAddress`).
-pub fn match_address(address: &str, holder_count: usize) -> Option<ConnectionCertainty> {
-    match_address_verdict(address, holder_count).map(|v| v.certainty)
-}
-
-/// Parses a comma/space-separated list of IP addresses, skipping local ones (`readRecordAddresses`).
-pub fn read_record_addresses(text: &str) -> Vec<String> {
-    read_record_addresses_from_str(Some(text))
-}
-
-/// Whether `record_addresses` contains `address` (`recordReportsAddress`).
-pub fn record_reports_address(record_addresses: &str, address: &str) -> bool {
-    record_reports_address_opt(Some(record_addresses), address)
-}
-
-/// Normalizes a cloud endpoint host (`normalizeCloudHost`).
-pub fn normalize_cloud_host(value: &str) -> String {
-    normalize_cloud_endpoint_host(value)
 }
 
 /// Resolves exact linkable OneUptime records for `entities` (`SecurityConnections.readEntityLinks`).
@@ -299,7 +233,44 @@ pub async fn read_match_affected_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security_case_connections::match_rules::{
+        match_address as match_address_verdict, match_host_name as match_host_name_verdict,
+        match_resource_id as match_resource_id_verdict,
+    };
+    use crate::security_case_connections::SecurityConnectionReason;
     use crate::security_signals::entities::{ENTITY_HOST, ENTITY_OTHER};
+
+    /// Whether an event entity name matches a resource name (`matchHostName`).
+    fn match_host_name(
+        entity_value: &str,
+        entity_type: &str,
+        resource_name: &str,
+        allow_short_name: bool,
+    ) -> Option<ConnectionCertainty> {
+        let verdict = match_host_name_verdict(
+            entity_value,
+            Some(entity_type),
+            Some(resource_name),
+            SecurityConnectionReason::HostName,
+        )?;
+        if !allow_short_name && verdict.reason == SecurityConnectionReason::ShortHostName {
+            return None;
+        }
+        Some(verdict.certainty)
+    }
+
+    /// Whether `entity_value` matches `provider_resource_id` (`matchResourceId`).
+    fn match_resource_id(
+        entity_value: &str,
+        provider_resource_id: &str,
+    ) -> Option<ConnectionCertainty> {
+        match_resource_id_verdict(entity_value, Some(provider_resource_id)).map(|v| v.certainty)
+    }
+
+    /// What an address says about the record holding it (`matchAddress`).
+    fn match_address(address: &str, holder_count: usize) -> Option<ConnectionCertainty> {
+        match_address_verdict(address, holder_count).map(|v| v.certainty)
+    }
 
     #[test]
     fn host_name_matching_distinguishes_exact_from_possible() {

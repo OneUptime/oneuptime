@@ -76,6 +76,7 @@ pub struct SecurityEventDestinationHooks {
 
 impl SecurityEventDestinationHooks {
     /// The hooks, holding the addresses a destination names to `egress`: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_egress(egress: Egress) -> Self {
         Self { egress }
     }

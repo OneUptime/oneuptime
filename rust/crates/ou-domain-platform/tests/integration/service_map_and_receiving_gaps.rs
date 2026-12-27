@@ -21,7 +21,7 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_jobs::PgJobQueue;
-use ou_monitor::receiving_coverage::{record_ingest_loss_period, ReceivingCoverage};
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_testkit::TestClickHouseDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1206,7 +1206,14 @@ async fn the_receiving_gaps_are_read_from_the_instances_ledgers_and_backlog() ->
     seed_receiving_period(&pool, ago(60), ago(40)).await?;
     seed_receiving_period(&pool, ago(20), now - Duration::seconds(30)).await?;
     // Two minutes of data lost on the way in.
-    record_ingest_loss_period(&pool, ago(10), ago(8), 3, None, None).await?;
+    sqlx::query(
+        r#"INSERT INTO "InstanceIngestLossPeriod" ("startedAt", "lastLostAt", "lostBatches", "version")
+           VALUES ($1, $2, 3, 1)"#,
+    )
+    .bind(ago(10))
+    .bind(ago(8))
+    .execute(&pool)
+    .await?;
     // Telemetry waiting five minutes to be stored.
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     sqlx::query(

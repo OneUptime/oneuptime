@@ -33,9 +33,6 @@ use ou_domain_platform::data_security::content_scan::runner::{
     queue_due_scans, scan_store, ScanContext, ScanOutcome,
 };
 use ou_domain_platform::data_security::evaluator::evaluate_project;
-use ou_domain_platform::privacy_erasure::{
-    process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
-};
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_user_erasure::{
@@ -829,6 +826,7 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     ));
     let deps = ExecutorDeps::new(pool.clone(), Arc::clone(&svc), cache.clone())
         .with_clickhouse(ch.clone());
+
     let deps_no_ch = ExecutorDeps::new(pool.clone(), svc, cache.clone());
 
     let now = Utc::now();
@@ -949,7 +947,9 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
     .await?;
 
     // Without ClickHouse -> MUST NOT mark Completed!
-    let failed_summary = process_security_user_erasure_requests(&deps_no_ch).await?;
+    let failed_summary =
+        process_open_requests_with_options(&deps_no_ch, &SecurityUserErasureOptions::default())
+            .await?;
     assert_eq!(failed_summary.requests_completed, 0);
     assert_eq!(failed_summary.requests_failed, 1);
 
@@ -1019,8 +1019,6 @@ async fn wave3e_gdpr_erasure_deletes_security_user_data_across_all_stores() -> T
         .await?;
     assert!(vault_rows.is_empty());
 
-    // Verify re-queue helpers work cleanly
-    let _ = requeue_falsely_completed_user_erasure_requests(&pool).await?;
     Ok(())
 }
 

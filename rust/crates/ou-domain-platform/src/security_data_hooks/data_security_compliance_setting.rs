@@ -10,10 +10,7 @@
 
 use super::common::{date_of, date_text, id_of, now, select, table, SecurityDataHookDeps};
 use super::compliance_catalog::{
-    is_cluster_scoped_compliance_object_kind, is_compliance_framework, is_data_store_resource_kind,
-    is_kubernetes_compliance_framework, is_kubernetes_compliance_object_kind,
-    is_kubernetes_compliance_requirement, is_kubernetes_namespace_name, is_kubernetes_object_name,
-    is_requirement_of, KUBERNETES_COMPLIANCE_OBJECT_KINDS,
+    is_compliance_framework, is_data_store_resource_kind, is_requirement_of,
 };
 use super::data_rows::{any_of, refuse_server_set_columns, root};
 use crate::data_observability::js::js_trim;
@@ -22,6 +19,12 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
     OnDelete, OnUpdate, PgRow, UpdateBy,
+};
+use ou_kubernetes::compliance::catalog::is_kubernetes_compliance_requirement;
+use ou_kubernetes::compliance::framework::{
+    is_cluster_scoped_compliance_object_kind, is_kubernetes_compliance_object_kind,
+    is_kubernetes_namespace_name, is_kubernetes_object_name, KubernetesComplianceFramework,
+    KUBERNETES_COMPLIANCE_OBJECT_KINDS,
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -299,14 +302,14 @@ impl ModelHooks for DataSecurityComplianceSettingHooks {
         // A setting that names one object accepts that object's finding.
         let is_acceptance = !read_text(data.get("objectKind")).is_empty()
             || !read_text(data.get("objectName")).is_empty();
-        if is_kubernetes_compliance_framework(&framework) {
+        if let Some(of_a_cluster) = KubernetesComplianceFramework::parse(&framework) {
             if resource_type != "KubernetesCluster" {
                 return Err(DbError::BadData(format!(
                     "{framework} scores a Kubernetes cluster. Choose a Kubernetes cluster for this setting."
                 )));
             }
             if !requirement.is_empty()
-                && !is_kubernetes_compliance_requirement(&framework, &requirement)
+                && !is_kubernetes_compliance_requirement(of_a_cluster, &requirement)
             {
                 return Err(DbError::BadData(format!(
                     "{requirement} is not a control {framework} is scored on. Choose one of its controls, or none for the whole framework."

@@ -271,6 +271,7 @@ pub struct DataSecurityLinkedFixStarterRelay {
 }
 
 impl DataSecurityLinkedFixStarterRelay {
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new() -> Self {
         Self::default()
     }

@@ -10,14 +10,11 @@
 //! All resolution delegates to the canonical [`crate::security_case_connections`] engine.
 
 use crate::security_case_connections::connections::read_incident_links;
-use crate::security_case_connections::match_rules::{
-    get_case_connection_window, SECURITY_CONNECTION_MAX_RESOURCES,
-};
 use crate::security_case_connections::SecurityConnectionKind;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
@@ -37,9 +34,6 @@ pub use ou_security::log_parsers::client_address_trust::canonical_address;
 pub use ou_security::log_parsers::helpers::{
     get_resource_id_match_key as resource_id_match_key, is_cloud_resource_id_like,
 };
-
-/// The most linked records returned (`SECURITY_CONNECTION_MAX_RESOURCES`).
-pub const MAX_LINKED_RESOURCES: usize = SECURITY_CONNECTION_MAX_RESOURCES;
 
 /// A case's timeline event type for a declared incident (`SecurityCaseFeedEventType.IncidentDeclared`).
 pub const EVENT_INCIDENT_DECLARED: &str = "IncidentDeclared";
@@ -200,17 +194,6 @@ pub async fn read_case_incident_links(
             })
         })
         .collect())
-}
-
-/// `getCaseConnectionWindow` (`SecurityConnectionMatch.ts`).
-pub fn case_connection_window(
-    first_detected_at: Option<DateTime<Utc>>,
-    last_detected_at: Option<DateTime<Utc>>,
-    created_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> (DateTime<Utc>, DateTime<Utc>) {
-    let window = get_case_connection_window(first_detected_at, last_detected_at, created_at, now);
-    (window.start, window.end)
 }
 
 /// Errors returned by [`declare_incident_for_case`].

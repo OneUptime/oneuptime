@@ -36,9 +36,6 @@ use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
-/// The job this runs.
-pub const COMPARE_RECONCILIATIONS: &str = "DataObservability:CompareReconciliations";
-
 /// The reconciliations read at a time (`RECONCILIATIONS_PER_PAGE`).
 pub const RECONCILIATIONS_PER_PAGE: i64 = 200;
 

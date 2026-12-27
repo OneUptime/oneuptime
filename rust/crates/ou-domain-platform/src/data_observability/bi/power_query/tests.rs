@@ -8,6 +8,11 @@ use crate::data_observability::bi::tables::{
     bi_table_key, bi_table_name, read_qualified_name, read_sql_tables, BiTableDefaults, BiTableRef,
 };
 
+/// The tables a Power Query expression reads (`readPowerQueryTables`).
+fn read_power_query_tables(expression: &str, context: &PowerQueryContext) -> Vec<BiTableRef> {
+    read_power_query(expression, context).tables
+}
+
 fn none() -> PowerQueryContext {
     PowerQueryContext::default()
 }

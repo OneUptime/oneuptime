@@ -59,12 +59,6 @@ pub fn read_watched_paths(value: Option<&str>) -> Vec<String> {
     paths
 }
 
-/// Normalizes watched paths for storage (`normalizeWatchedPaths`).
-pub fn normalize_watched_paths(value: Option<&str>) -> Option<String> {
-    let paths = read_watched_paths(value);
-    (!paths.is_empty()).then(|| paths.join("\n"))
-}
-
 /// Target container/bucket and prefix for one watched path (`readStoragePathTarget`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoragePathTarget {

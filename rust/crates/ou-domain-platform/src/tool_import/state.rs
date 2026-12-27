@@ -979,35 +979,18 @@ pub async fn read_access(
     Ok(access)
 }
 
-/// `assertCanImportAnything`: whether `props` may create anything `source`
-/// brings over.
-pub fn can_import_anything(
-    rbac: &RbacEngine,
-    project_id: &str,
-    source: ToolImportSource,
-    props: &InteractionProps,
-) -> bool {
-    definition(source).kinds.iter().any(|kind| {
-        let tables = create_tables(*kind);
-        !tables.is_empty()
-            && tables
-                .iter()
-                .all(|table| create_refusal(rbac, table, project_id, props).is_none())
-    })
-}
-
-/// The JSON a note value is read from, for the tests.
-pub fn note_value(note: &ToolImportNote, key: &str) -> Option<Value> {
-    note.values
-        .as_ref()
-        .and_then(|values| values.get(key).cloned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ou_db_pg::grant_ceiling::can_grant_every_permission_in as can_grant_every_permission;
     use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
+
+    /// The JSON a note value is read from, for the tests.
+    fn note_value(note: &ToolImportNote, key: &str) -> Option<Value> {
+        note.values
+            .as_ref()
+            .and_then(|values| values.get(key).cloned())
+    }
 
     const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
     const PERSON: &str = "22222222-2222-4222-8222-222222222222";
@@ -1490,12 +1473,13 @@ mod tests {
             Some(members_team_id.to_string().as_str())
         );
         assert_eq!(access_ent.invite_teams.len(), 2);
-        assert!(can_import_anything(
-            &rbac_billing,
-            &proj_str,
-            ToolImportSource::IncidentIo,
-            &ent_owner
-        ));
+        let may_import = |props: &InteractionProps| {
+            super::super::runs::assert_can_import_anything(ToolImportSource::IncidentIo, |table| {
+                create_refusal(&rbac_billing, table, &proj_str, props).is_none()
+            })
+            .is_ok()
+        };
+        assert!(may_import(&ent_owner));
 
         // Viewer cannot import anything
         let mut viewer = InteractionProps::for_user(owner_id.to_string(), Some(proj_str.clone()));
@@ -1507,12 +1491,7 @@ mod tests {
                 is_sso_sign_in_awaited: false,
             },
         );
-        assert!(!can_import_anything(
-            &rbac_billing,
-            &proj_str,
-            ToolImportSource::IncidentIo,
-            &viewer
-        ));
+        assert!(!may_import(&viewer));
         Ok(())
     }
 }

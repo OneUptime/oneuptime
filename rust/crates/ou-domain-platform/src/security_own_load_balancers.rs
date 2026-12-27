@@ -504,6 +504,7 @@ static TRUSTED_CACHE: LazyLock<Mutex<HashMap<Uuid, (Instant, SecurityOwnLoadBala
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Clears both the per-project trusted load-balancer cache and the default DNS cache.
+#[cfg(any(test, feature = "testkit"))]
 pub fn clear_cache() {
     TRUSTED_CACHE.lock().clear();
     DEFAULT_DNS.clear();

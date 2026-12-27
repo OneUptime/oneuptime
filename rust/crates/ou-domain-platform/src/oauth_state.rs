@@ -63,12 +63,6 @@ pub const CONNECT_PROVIDER_QUERY_PARAM: &str = "provider";
 /// Query parameter carrying a provider notice (`CONNECT_NOTICE_QUERY_PARAM`).
 pub const CONNECT_NOTICE_QUERY_PARAM: &str = "notice";
 
-/// Query parameter carrying a connected video-call connection ID (`CONNECT_CONNECTED_QUERY_PARAM`).
-pub const CONNECT_CONNECTED_QUERY_PARAM: &str = "connected";
-
-/// Query parameter carrying the originating page (`CONNECT_START_PAGE_QUERY_PARAM`).
-pub const CONNECT_START_PAGE_QUERY_PARAM: &str = "from";
-
 /// Query parameter carrying what became of the Connect-button press (`CONNECT_REQUEST_OUTCOME_QUERY_PARAM`).
 pub const CONNECT_REQUEST_OUTCOME_QUERY_PARAM: &str = "pressed";
 

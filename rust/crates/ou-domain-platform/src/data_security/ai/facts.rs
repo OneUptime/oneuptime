@@ -1267,12 +1267,6 @@ impl AnalysisView {
     }
 }
 
-/// `getAnalysisView`: the analysis as a reader may read it, from the ids of the facts they may
-/// read - every fact they may not read left out, and every line resting on one.
-pub fn analysis_view(record: &AnalysisRecord, readable: &HashSet<String>) -> AnalysisView {
-    analysis_view_at(record, readable, None)
-}
-
 /// Like [`analysis_view`], preserving `analyzed_at`.
 pub fn analysis_view_at(
     record: &AnalysisRecord,
@@ -1334,6 +1328,12 @@ pub fn analysis_input_hash(data: &Data, language: &str) -> String {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    /// `getAnalysisView`: the analysis as a reader may read it, from the ids of the facts they may
+    /// read - every fact they may not read left out, and every line resting on one.
+    fn analysis_view(record: &AnalysisRecord, readable: &HashSet<String>) -> AnalysisView {
+        analysis_view_at(record, readable, None)
+    }
 
     fn fact(id: &str, body: FactBody) -> Fact {
         Fact {

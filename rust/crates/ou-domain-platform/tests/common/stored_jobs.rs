@@ -12,9 +12,7 @@ use ou_workers::catalog::{
     core_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -106,9 +104,7 @@ impl StoredJobs {
             }
         }
         runtime.init_catalog(executors).await?;
-        runtime
-            .boot(true, true, &NoopBootMigrationHooks, &[])
-            .await?;
+        runtime.open_boot_gate(true, true)?;
         // The jobs a server runs as it starts are not the test's.
         sqlx::query(r#"DELETE FROM "ou_jobs""#)
             .execute(&deps.pool)

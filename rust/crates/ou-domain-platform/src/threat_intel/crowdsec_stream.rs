@@ -20,9 +20,6 @@ pub const CROWDSEC_ONEUPTIME_SCENARIO_PREFIX: &str = "oneuptime/";
 pub const CROWDSEC_DECISION_STREAM_SCOPES: &str = "ip,range";
 /// Request timeout (`CROWDSEC_DECISION_STREAM_TIMEOUT_IN_MS`).
 pub const CROWDSEC_DECISION_STREAM_TIMEOUT: Duration = Duration::from_secs(60);
-/// Command printed in remediation hints (`THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND`).
-pub const THREAT_INTEL_CROWDSEC_ADD_BOUNCER_COMMAND: &str =
-    "sudo cscli bouncers add oneuptime-threat-intel";
 /// Remediation hint when a bouncer key is missing or refused (`CROWDSEC_BOUNCER_KEY_HINT`).
 pub const CROWDSEC_BOUNCER_KEY_HINT: &str = "Add a bouncer of OneUptime's own on the CrowdSec host with `sudo cscli bouncers add oneuptime-threat-intel`, and paste the key it prints with the feed's Update Credentials. A key another bouncer uses would make each of them miss what the other was sent.";
 /// `DATA_SOURCE_MAX_RESPONSE_SIZE_IN_BYTES` in MiB (10 MiB).

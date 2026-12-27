@@ -363,58 +363,6 @@ pub fn extract_stored_promql_queries(raw: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Interpolates resolved dashboard variable selections into a stored PromQL query
-/// (`{{varName}}` and `$varName`), escaping label matchers and rejecting control characters or
-/// nested tokens.
-pub fn interpolate_dashboard_promql_variables(
-    query: &str,
-    variables: &[Value],
-) -> Result<String, PlatformError> {
-    let typed: Vec<ValidatedDashboardVariable> = variables
-        .iter()
-        .filter_map(|var| {
-            let obj = var.as_object()?;
-            let name = obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_string);
-            let selected_values = obj
-                .get("selectedValues")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                });
-            let label_option_values = obj
-                .get("labelOptions")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(ValidatedDashboardVariable {
-                id: text("id").unwrap_or_default(),
-                name,
-                label: text("label"),
-                variable_type: text("type").unwrap_or_default(),
-                custom_list_values: text("customListValues"),
-                label_option_values,
-                is_multi_select: obj.get("isMultiSelect").and_then(Value::as_bool) == Some(true),
-                default_value: text("defaultValue"),
-                selected_value: text("selectedValue"),
-                selected_values,
-            })
-        })
-        .collect();
-    interpolate_promql_variables(query, &typed)
-}
-
 /// Collects the allowlist of telemetry attribute keys configured on this dashboard's
 /// variables (`DashboardAPI.collectDashboardVariableAttributeKeys`).
 pub fn collect_dashboard_variable_attribute_keys(drawn_config: &Value) -> BTreeSet<String> {

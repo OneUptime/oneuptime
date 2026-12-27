@@ -55,6 +55,7 @@ pub struct Try {
 
 impl Try {
     /// That of a run nothing tries again.
+    #[cfg(any(test, feature = "testkit"))]
     const ONLY: Self = Self { number: 1, of: 1 };
 
     /// The try `attempt` of a job that has `max_attempts`.
@@ -562,6 +563,7 @@ impl Judged {
 /// # Errors
 ///
 /// When ClickHouse or PostgreSQL cannot be reached, or what is left of the job cannot be queued.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn evaluate_real_time(
     deps: &ExecutorDeps,
     job: &RealTimeJob,

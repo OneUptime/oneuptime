@@ -33,7 +33,7 @@ fn host_name_email_address_and_url_helpers_cover_all_edge_branches() {
         Some("web-01".to_string())
     );
 
-    // match_host_name: empty, exact UntypedValue, exact normal, non-host-like mismatch,
+    // Host names: empty, exact UntypedValue, exact normal, non-host-like mismatch,
     // bare entity matching fqdn resource, fqdn entity matching bare resource, non-matching
     assert_eq!(
         match_host_name(
@@ -119,7 +119,7 @@ fn host_name_email_address_and_url_helpers_cover_all_edge_branches() {
         None
     );
 
-    // match_address: invalid, local, zero holders, shared (>1), private (1), public (1)
+    // Addresses: invalid, local, zero holders, shared (>1), private (1), public (1)
     assert_eq!(match_address("not-an-ip", 1), None);
     assert_eq!(match_address("127.0.0.1", 1), None);
     assert_eq!(match_address("203.0.113.5", 0), None);

@@ -138,7 +138,7 @@ async fn public_dashboard_read_and_promql_rate_limits_enforced_and_fail_open() -
 
     let ip_hdr = [("x-forwarded-for", "198.51.100.10")];
 
-    // Two Read calls across different public dashboard read routes succeed, 3rd hits 429.
+    // Two Read calls across different public dashboard read routes succeed, the third is refused.
     let r1 = send(
         &router,
         Method::POST,
@@ -162,7 +162,7 @@ async fn public_dashboard_read_and_promql_rate_limits_enforced_and_fail_open() -
     let r3 = send(
         &router,
         Method::GET,
-        &format!("/public-dashboard/{dash_id}/llms.txt"),
+        &format!("/api/dashboard/seo/{dash_id}"),
         &ip_hdr,
         None,
     )

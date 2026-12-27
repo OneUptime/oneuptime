@@ -36,16 +36,6 @@ async fn insert_ch_row(ch: &ClickHouseClient, table_name: &str, row: &Value) -> 
     Ok(())
 }
 
-#[test]
-fn object_of_handles_object_non_object_and_missing() {
-    let mut row = PgRow::new();
-    row.insert("obj".to_string(), json!({ "a": 1 }));
-    row.insert("str".to_string(), json!("not-an-object"));
-    assert_eq!(object_of(&row, "obj").get("a"), Some(&json!(1)));
-    assert!(object_of(&row, "str").is_empty());
-    assert!(object_of(&row, "missing").is_empty());
-}
-
 #[tokio::test]
 async fn keep_own_addresses_multi_attr_events_risk_and_error_paths() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);

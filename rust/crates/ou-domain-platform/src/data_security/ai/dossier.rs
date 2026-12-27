@@ -750,6 +750,7 @@ pub async fn read_declared_code(
 /// `DataSecurityIssueDossier.read`: everything the analysis of an issue is written from, read as
 /// OneUptime with the project scoped. An issue of another project, or with no store, is not
 /// found.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn read_dossier(
     service: &PgService,
     pool: &PgPool,

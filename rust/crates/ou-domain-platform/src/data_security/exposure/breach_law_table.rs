@@ -11,18 +11,6 @@
 //! kept together for row-for-row review and parity against the legal primary sources; all logic
 //! that evaluates the table lives in [`super::breach_laws`].
 
-/// `BREACH_LAWS_CHECKED_ON`.
-pub const BREACH_LAWS_CHECKED_ON: &str = "2026-11-24";
-
-/// `CARD_BRAND_RULES_CHECKED_ON`.
-pub const CARD_BRAND_RULES_CHECKED_ON: &str = "2026-11-27";
-
-/// `US_STATE_LAWS_CHECKED_ON`.
-pub const US_STATE_LAWS_CHECKED_ON: &str = "2026-11-27";
-
-/// `FOLLOW_UP_LAWS_CHECKED_ON`.
-pub const FOLLOW_UP_LAWS_CHECKED_ON: &str = "2026-11-28";
-
 /// Where the people live, as the table covers places (`BreachPlace`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BreachPlace {
@@ -1842,74 +1830,7 @@ impl BreachPlace {
     }
 }
 
-impl BreachPlace {
-    /// `BREACH_PLACE_CHOICES`: a place as a person picks it.
-    pub const fn choice(self) -> &'static str {
-        match self {
-            Self::Eea => "EU or EEA",
-            Self::UnitedKingdom => "United Kingdom",
-            Self::UnitedStates => "United States, state not known",
-            Self::Alabama => "Alabama",
-            Self::Alaska => "Alaska",
-            Self::Arizona => "Arizona",
-            Self::Arkansas => "Arkansas",
-            Self::California => "California",
-            Self::Colorado => "Colorado",
-            Self::Connecticut => "Connecticut",
-            Self::Delaware => "Delaware",
-            Self::DistrictOfColumbia => "District of Columbia",
-            Self::Florida => "Florida",
-            Self::Georgia => "Georgia (US state)",
-            Self::Guam => "Guam",
-            Self::Hawaii => "Hawaii",
-            Self::Idaho => "Idaho",
-            Self::Illinois => "Illinois",
-            Self::Indiana => "Indiana",
-            Self::Iowa => "Iowa",
-            Self::Kansas => "Kansas",
-            Self::Kentucky => "Kentucky",
-            Self::Louisiana => "Louisiana",
-            Self::Maine => "Maine",
-            Self::Maryland => "Maryland",
-            Self::Massachusetts => "Massachusetts",
-            Self::Michigan => "Michigan",
-            Self::Minnesota => "Minnesota",
-            Self::Mississippi => "Mississippi",
-            Self::Missouri => "Missouri",
-            Self::Montana => "Montana",
-            Self::Nebraska => "Nebraska",
-            Self::Nevada => "Nevada",
-            Self::NewHampshire => "New Hampshire",
-            Self::NewJersey => "New Jersey",
-            Self::NewMexico => "New Mexico",
-            Self::NewYork => "New York",
-            Self::NorthCarolina => "North Carolina",
-            Self::NorthDakota => "North Dakota",
-            Self::Ohio => "Ohio",
-            Self::Oklahoma => "Oklahoma",
-            Self::Oregon => "Oregon",
-            Self::Pennsylvania => "Pennsylvania",
-            Self::PuertoRico => "Puerto Rico",
-            Self::RhodeIsland => "Rhode Island",
-            Self::SouthCarolina => "South Carolina",
-            Self::SouthDakota => "South Dakota",
-            Self::Tennessee => "Tennessee",
-            Self::Texas => "Texas",
-            Self::UsVirginIslands => "US Virgin Islands",
-            Self::Utah => "Utah",
-            Self::Vermont => "Vermont",
-            Self::Virginia => "Virginia",
-            Self::Washington => "Washington",
-            Self::WestVirginia => "West Virginia",
-            Self::Wisconsin => "Wisconsin",
-            Self::Wyoming => "Wyoming",
-            Self::OtherUsState => "Another US state",
-            Self::Brazil => "Brazil",
-            Self::India => "India",
-            Self::Elsewhere => "Somewhere else",
-        }
-    }
-}
+impl BreachPlace {}
 
 impl BreachDataElement {
     /// `BREACH_DATA_ELEMENT_WORDS`: an element in words.
@@ -2136,16 +2057,6 @@ pub const US_STATE_PLACES: [BreachPlace; 55] = [
     BreachPlace::OtherUsState,
 ];
 
-/// `BREACH_PLACE_REGION_CHOICES`: the regions offered beside the US states.
-pub const BREACH_PLACE_REGION_CHOICES: [BreachPlace; 6] = [
-    BreachPlace::Eea,
-    BreachPlace::UnitedKingdom,
-    BreachPlace::UnitedStates,
-    BreachPlace::Brazil,
-    BreachPlace::India,
-    BreachPlace::Elsewhere,
-];
-
 /// `EEA_COUNTRY_CODES`: the countries the EU's GDPR covers people in.
 pub const EEA_COUNTRY_CODES: [&str; 30] = [
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE", "IT", "LV",
@@ -2160,13 +2071,6 @@ pub const PASSWORD_TYPES: [&str; 1] = ["generic-secret"];
 
 /// `PERSON_NAME_TYPE`.
 pub const PERSON_NAME_TYPE: &str = "person-name";
-
-/// `CARD_BRAND_RULE_IDS`: the card brands the table has rows for, each by the row of its own rules.
-pub const CARD_BRAND_RULE_IDS: [BreachLawId; 3] = [
-    BreachLawId::VisaCompromise,
-    BreachLawId::MastercardAdcEvent,
-    BreachLawId::AmericanExpressDataIncident,
-];
 
 /// A deadline (`BreachDeadline`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

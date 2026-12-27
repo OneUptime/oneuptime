@@ -306,90 +306,9 @@ impl DataStoreFindingVerdictRecord {
     }
 }
 
-fn read_clean_text(value: Option<&Value>, max_length: usize) -> String {
-    let Some(text) = value.and_then(Value::as_str) else {
-        return String::new();
-    };
-    let collapsed = collapse_whitespace(text);
-    utf16_prefix(&collapsed, max_length).to_string()
-}
-
 /// Collapses any whitespace run into a single space and trims ends.
 pub fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn read_precedent(value: &Value) -> Option<DataStoreFindingPrecedent> {
-    let entry = value.as_object()?;
-    let finding_id = read_clean_text(entry.get("findingId"), 64);
-    let data_store_id = read_clean_text(entry.get("dataStoreId"), 64);
-    let decision = entry
-        .get("decision")
-        .and_then(Value::as_str)
-        .and_then(DataStoreFindingDecision::parse)?;
-    if finding_id.is_empty() || data_store_id.is_empty() {
-        return None;
-    }
-    let decided_at = read_clean_text(entry.get("decidedAt"), 40);
-    Some(DataStoreFindingPrecedent {
-        finding_id,
-        data_store_id,
-        location: read_clean_text(entry.get("location"), MAX_VERDICT_LOCATION_LENGTH),
-        decision,
-        reason: read_clean_text(entry.get("reason"), MAX_PRECEDENT_REASON_LENGTH),
-        is_same_name: entry.get("isSameName").and_then(Value::as_bool) == Some(true),
-        decided_at: (!decided_at.is_empty()).then_some(decided_at),
-    })
-}
-
-/// `readDataStoreFindingVerdictRecord`.
-pub fn read_finding_verdict_record(value: Option<&Value>) -> Option<DataStoreFindingVerdictRecord> {
-    let record = value?.as_object()?;
-    let verdict = record
-        .get("verdict")
-        .and_then(Value::as_str)
-        .and_then(DataStoreFindingVerdict::parse)?;
-    let precedent = record
-        .get("precedent")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(read_precedent)
-                .take(MAX_VERDICT_PRECEDENT)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let signs = record
-        .get("signs")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter_map(FindingWrongMatchSign::parse)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let version = record
-        .get("version")
-        .and_then(Value::as_i64)
-        .unwrap_or(DATA_STORE_FINDING_VERDICT_VERSION);
-    let draft = if verdict == DataStoreFindingVerdict::NotSensitive {
-        read_clean_text(record.get("draft"), MAX_VERDICT_REASON_LENGTH)
-    } else {
-        String::new()
-    };
-    Some(DataStoreFindingVerdictRecord {
-        version,
-        verdict,
-        reason: read_clean_text(record.get("reason"), MAX_VERDICT_REASON_LENGTH),
-        draft,
-        precedent,
-        signs,
-        language: read_clean_text(record.get("language"), 20),
-        written_at: read_clean_text(record.get("writtenAt"), 40),
-    })
 }
 
 /// `getFindingVerdictInputHash`.
@@ -881,21 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn verdict_record_round_trips_and_hashes_deterministically() {
-        let record = DataStoreFindingVerdictRecord {
-            version: DATA_STORE_FINDING_VERDICT_VERSION,
-            verdict: DataStoreFindingVerdict::NotSensitive,
-            reason: "Order numbers".to_string(),
-            draft: "Internal order ids".to_string(),
-            precedent: Vec::new(),
-            signs: vec![FindingWrongMatchSign::IdFieldWithLuhnNumbers],
-            language: "en".to_string(),
-            written_at: "2026-01-01T00:00:00.000Z".to_string(),
-        };
-        let stored = record.to_json();
-        let read = read_finding_verdict_record(Some(&stored));
-        assert_eq!(read, Some(record));
-
+    fn the_hash_of_a_verdicts_input_does_not_depend_on_the_order_of_its_keys() {
         let hash_a = get_finding_verdict_input_hash(&json!({"b": 2, "a": 1}), "en", None);
         let hash_b = get_finding_verdict_input_hash(&json!({"a": 1, "b": 2}), "en", None);
         assert_eq!(hash_a, hash_b);

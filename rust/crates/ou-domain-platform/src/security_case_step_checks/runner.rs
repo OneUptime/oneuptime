@@ -163,6 +163,7 @@ impl SecurityCaseStepCheckRunner {
     }
 
     /// Overrides the evidence factory (for deterministic tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_evidence_factory(mut self, factory: EvidenceFactory) -> Self {
         self.evidence_override = Some(factory);
@@ -170,6 +171,7 @@ impl SecurityCaseStepCheckRunner {
     }
 
     /// Overrides the list of step checks run (for deterministic tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_checks(mut self, checks: Vec<Arc<dyn StepCheck>>) -> Self {
         self.checks_override = Some(checks);
@@ -776,6 +778,7 @@ impl SecurityCaseStepCheckExecutor {
     }
 
     /// Returns a reference to the underlying runner.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn runner(&self) -> &SecurityCaseStepCheckRunner {
         &self.runner
     }
