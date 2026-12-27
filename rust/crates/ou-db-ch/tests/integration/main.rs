@@ -7,6 +7,7 @@ mod on_cluster_live;
 mod profile_frames;
 mod query_generator;
 mod rollup_and_client;
+mod rollup_reads_live;
 mod running_totals_live;
 mod schema_live;
 mod schema_refusals_live;

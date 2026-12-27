@@ -13,9 +13,10 @@ use crate::query::{
 };
 use crate::settings::QuerySettings;
 use crate::statement::{
-    format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value, ChParamType,
+    ParamOptions, Statement,
 };
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, DurationRound, TimeDelta, Timelike, Utc};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -34,11 +35,9 @@ pub use spans_logs::{
     LogProjectionRouter, LogProjectionTarget, LogQueryPlan, SpanProjectionRouter,
     SpanProjectionTarget, SpanQueryPlan,
 };
-/// 1 minute in milliseconds.
-const MINUTE_MS: i64 = 60_000;
 /// Shortest non-aligned window that splits into `[start, wholeFrom)` raw +
 /// `[wholeFrom, wholeTo)` rollup + `[wholeTo, end)` raw (30 minutes).
-pub const MIN_WINDOW_TO_SPLIT_MS: i64 = 30 * MINUTE_MS;
+pub const MIN_WINDOW_TO_SPLIT_MS: i64 = 30 * 60_000;
 
 /// The four 1m metric rollup aggregate-function state columns.
 pub const METRIC_ROLLUP_STATE_COLUMNS: &[&str] = &[
@@ -191,9 +190,9 @@ pub enum RollupWindowPlan {
 pub struct MinuteRollupRange;
 
 impl MinuteRollupRange {
-    /// Returns `true` if `dt` lands exactly on a whole-minute boundary (`ms % 60_000 == 0`).
+    /// Returns `true` if `dt` lands exactly on a whole-minute boundary.
     pub fn is_whole_minute(dt: DateTime<Utc>) -> bool {
-        dt.timestamp_millis().rem_euclid(MINUTE_MS) == 0
+        dt.second() == 0 && dt.nanosecond() == 0
     }
 
     /// Returns `true` if a 1-minute rollup may serve `[start, end]` / `[start, end)` directly.
@@ -222,20 +221,16 @@ impl MinuteRollupRange {
         if Self::can_serve(start, end, includes_end) {
             return None;
         }
-        let start_ms = start.timestamp_millis();
-        let end_ms = end.timestamp_millis();
-        if end_ms - start_ms < MIN_WINDOW_TO_SPLIT_MS {
+        if (end - start).num_milliseconds() < MIN_WINDOW_TO_SPLIT_MS {
             return None;
         }
-        let whole_from_ms = if start_ms.rem_euclid(MINUTE_MS) == 0 {
-            start_ms
+        let minute = TimeDelta::minutes(1);
+        let whole_to = end.duration_trunc(minute).ok()?;
+        let whole_from = if Self::is_whole_minute(start) {
+            start
         } else {
-            start_ms + (MINUTE_MS - start_ms.rem_euclid(MINUTE_MS))
+            start.duration_trunc(minute).ok()? + minute
         };
-        let whole_to_ms = end_ms - end_ms.rem_euclid(MINUTE_MS);
-
-        let whole_from = Utc.timestamp_millis_opt(whole_from_ms).single()?;
-        let whole_to = Utc.timestamp_millis_opt(whole_to_ms).single()?;
 
         Some(MinuteRollupSplit {
             start,
@@ -258,6 +253,21 @@ impl MinuteRollupRange {
         }
         RollupWindowPlan::RawOnly
     }
+}
+
+/// Appends the condition that a raw row is of `edge` by its `column`: to the nanosecond, as a read
+/// of raw rows alone compares it.
+fn push_edge(stmt: &mut Statement, column: &str, edge: &MinuteRollupEdge) {
+    stmt.push_sql(&format!(" AND {column} >= "));
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(edge.from),
+    );
+    stmt.push_sql(&format!(" AND {column} < "));
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(edge.to),
+    );
 }
 
 // ============================================================================
