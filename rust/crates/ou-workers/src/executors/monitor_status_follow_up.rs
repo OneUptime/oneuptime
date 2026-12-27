@@ -625,9 +625,10 @@ pub async fn follow_up_status_changes(
                     ctx.attempt
                 );
             }
-            Err(HandlerError::Failed(format!(
-                "{subject}: could not be followed up: {error}"
-            )))
+            Err(HandlerError::failed_because(
+                format!("{subject}: could not be followed up: {error}"),
+                &error,
+            ))
         }
     }
 }
@@ -690,7 +691,7 @@ mod tests {
         .with_attempt(JOB_ATTEMPTS, JOB_ATTEMPTS);
         assert!(matches!(
             follow_up_status_changes(&deps, &err_ctx).await,
-            Err(HandlerError::Failed(_))
+            Err(HandlerError::Failed(_) | HandlerError::Caused { .. })
         ));
         Ok(())
     }

@@ -392,7 +392,8 @@ impl DomainJobExecutor for CheckServerOnlineStatusExecutor {
             judged,
             dispatched,
             not_started,
-        } = looked_at.map_err(|error| HandlerError::Failed(format!("{JOB}: {error}")))?;
+        } = looked_at
+            .map_err(|error| HandlerError::failed_because(format!("{JOB}: {error}"), &error))?;
 
         let how = if dispatched > 0 {
             "dispatched to MonitorIngest"

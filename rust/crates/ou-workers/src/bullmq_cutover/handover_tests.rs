@@ -224,7 +224,7 @@ impl WorkflowSchedules for HandedOver {
         due_at: DateTime<Utc>,
     ) -> Result<(), HandlerError> {
         if *self.is_down.lock() {
-            return Err(failed("the database is away"));
+            return Err(HandlerError::Failed("the database is away".to_string()));
         }
         let taken = (workflow_id.to_string(), schedule.to_string(), due_at);
         self.schedules.lock().push(taken);

@@ -286,6 +286,8 @@ impl std::fmt::Display for BudgetFailure {
     }
 }
 
+impl std::error::Error for BudgetFailure {}
+
 impl From<AnalyticsApiError> for BudgetFailure {
     fn from(err: AnalyticsApiError) -> Self {
         Self::CostRead(format!("The budget's costs could not be read: {err}"))
@@ -1382,7 +1384,10 @@ impl DomainJobExecutor for EvaluateBudgetsExecutor {
             return evaluate_budget_by_id(&self.deps, budget_id).await;
         }
         let report = evaluate_all(&self.deps, ctx).await.map_err(|err| {
-            HandlerError::Failed(format!("The cloud budgets could not be read: {err}"))
+            HandlerError::failed_because(
+                format!("The cloud budgets could not be read: {err}"),
+                &err,
+            )
         })?;
         run_result(&report)
     }
@@ -1404,7 +1409,10 @@ pub async fn evaluate_budget_by_id(
 ) -> Result<JobExecutionResult, HandlerError> {
     let mut evaluator = Evaluator::new(deps);
     let budget = evaluator.budget(budget_id).await.map_err(|err| {
-        HandlerError::Failed(format!("Cloud budget {budget_id} could not be read: {err}"))
+        HandlerError::failed_because(
+            format!("Cloud budget {budget_id} could not be read: {err}"),
+            &err,
+        )
     })?;
     let is_gone_or_off = budget.as_ref().is_none_or(|budget| !budget.is_enabled);
     if is_gone_or_off {
@@ -1423,9 +1431,10 @@ pub async fn evaluate_budget_by_id(
             records_processed: 1,
             summary: format!("Checked cloud budget {budget_id} after it was saved."),
         }),
-        Err(failure) => Err(HandlerError::Failed(format!(
-            "Cloud budget {budget_id} could not be checked: {failure}"
-        ))),
+        Err(failure) => Err(HandlerError::failed_because(
+            format!("Cloud budget {budget_id} could not be checked: {failure}"),
+            &failure,
+        )),
     }
 }
 

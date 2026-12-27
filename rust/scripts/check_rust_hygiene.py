@@ -34,6 +34,12 @@ Modes:
                           (`name.len() >= 5 && is_psql(&name[..5])`), or at a place found in its
                           copy in lower or upper case, whose letters may take more bytes. With a
                           name in another script the work at hand would end there.
+  --check-job-error-causes
+                          Fails if production Rust code turns an error into
+                          `HandlerError::Failed(err.to_string())` (or formats an error into
+                          `HandlerError::Failed(format!(...))`), dropping its `source()` chain
+                          instead of calling `HandlerError::caused_by` or
+                          `HandlerError::failed_because`.
   --self-test             Runs unit tests for this script's scanners.
 
 Needs Python 3.8 or later and zero third-party packages.
@@ -250,6 +256,39 @@ GIVES_A_TEXT_RE = re.compile(
 COPY_IN_ANOTHER_CASE_RE = re.compile(
     r"\blet\s+(?:mut\s+)?(\w+)(?:\s*:\s*\w+)?\s*=\s*&?([\w.]+?)\s*\.\s*to_(?:lower|upper)case\(\)\s*;"
 )
+
+# Ways a job handler drops a structured error's cause chain by turning it into `HandlerError::Failed`.
+HANDLER_FAILED_TO_STRING_RE = re.compile(
+    r"\bHandlerError\s*::\s*Failed\s*\(\s*"
+    r"(?:(?:[a-z_][a-zA-Z0-9_]*(?:\s*\.\s*[a-z_][a-zA-Z0-9_]*)*)\s*\.\s*to_string\s*\(\s*\)"
+    r"|describe\s*\()"
+)
+HANDLER_MAP_ERR_FORMAT_RE = re.compile(
+    r"\.\s*map_err\s*\(\s*\|\s*([a-z_][a-zA-Z0-9_]*)\s*(?::\s*([^|]+))?\|\s*"
+    r"(?:\{[^}]*?)?\bHandlerError\s*::\s*Failed\s*\(\s*format!\s*\(",
+    re.DOTALL,
+)
+HANDLER_TYPED_CLOSURE_FORMAT_RE = re.compile(
+    r"\|\s*([a-z_][a-zA-Z0-9_]*)\s*:\s*([^|]+)\|\s*"
+    r"(?:\{[^}]*?)?\bHandlerError\s*::\s*Failed\s*\(\s*format!\s*\(",
+    re.DOTALL,
+)
+HANDLER_ERR_ARM_FORMAT_RE = re.compile(
+    r"\bErr\s*\(\s*([a-z_][a-zA-Z0-9_]*)\s*\)\s*(?:if\s+[^=]+)?=>\s*"
+    r"(?:\{[^}]*?)?(?:return\s+Err\s*\(\s*)?(?:Err\s*\(\s*)?\bHandlerError\s*::\s*Failed\s*\(\s*format!\s*\(",
+    re.DOTALL,
+)
+HANDLER_DISPLAY_FN_RE = re.compile(
+    r"\bfn\s+[a-z_][a-zA-Z0-9_]*\s*\([^)]*\bimpl\s+(?:[A-Za-z0-9_]+::)*Display\b[^)]*\)\s*"
+    r"->\s*(?:[A-Za-z0-9_]+::)*HandlerError\s*\{[^}]*\bHandlerError\s*::\s*Failed\s*\(",
+    re.DOTALL,
+)
+HANDLER_TYPED_FN_FORMAT_RE = re.compile(
+    r"\bfn\s+[a-z_][a-zA-Z0-9_]*\s*\([^)]*([a-z_][a-zA-Z0-9_]*)\s*:\s*([^,)]+)\)\s*"
+    r"->\s*(?:[A-Za-z0-9_]+::)*HandlerError\s*\{[^}]*\bHandlerError\s*::\s*Failed\s*\(\s*format!\s*\(",
+    re.DOTALL,
+)
+NON_ERROR_HANDLER_TYPES: FrozenSet[str] = frozenset({"String", "&str", "&String"})
 
 
 def repo_root() -> pathlib.Path:
@@ -1304,6 +1343,96 @@ def check_text_cuts(root: pathlib.Path) -> int:
     return 0
 
 
+def find_dropped_job_error_causes(source: str) -> List[Tuple[int, str]]:
+    """Where production code turns an error into `HandlerError::Failed(...)` as text alone,
+    dropping its `source()` cause chain instead of calling `HandlerError::caused_by` or
+    `HandlerError::failed_because`."""
+    if "HandlerError" not in source:
+        return []
+    prod_lines, _ = split_prod_and_test_lines(source)
+    code = "\n".join(line for _, line in prod_lines)
+    raw_lines = source.splitlines()
+    seen: Set[int] = set()
+    found: List[Tuple[int, str]] = []
+
+    def record(pos: int) -> None:
+        idx = code.count("\n", 0, pos)
+        lineno = prod_lines[idx][0]
+        if lineno not in seen:
+            seen.add(lineno)
+            found.append((lineno, raw_lines[lineno - 1].strip()))
+
+    for m in HANDLER_FAILED_TO_STRING_RE.finditer(code):
+        record(m.start())
+
+    for rx, has_type in (
+        (HANDLER_MAP_ERR_FORMAT_RE, True),
+        (HANDLER_TYPED_CLOSURE_FORMAT_RE, True),
+        (HANDLER_ERR_ARM_FORMAT_RE, False),
+        (HANDLER_TYPED_FN_FORMAT_RE, True),
+    ):
+        for m in rx.finditer(code):
+            var = m.group(1)
+            ty = re.sub(r"\s+", "", m.group(2) or "") if has_type else ""
+            if ty in NON_ERROR_HANDLER_TYPES or ty.startswith("&'"):
+                continue
+            h_idx = code.count("\n", 0, m.end())
+            h_line = prod_lines[h_idx][0]
+            snippet = "\n".join(raw_lines[h_line - 1 : min(len(raw_lines), h_line + 8)])
+            if re.search(
+                r"\{" + re.escape(var) + r"(?:[:}]|\.)|[,(]\s*&?" + re.escape(var) + r"\b",
+                snippet,
+            ):
+                record(m.end() - 1)
+
+    for m in HANDLER_DISPLAY_FN_RE.finditer(code):
+        record(m.start())
+
+    found.sort()
+    return found
+
+
+def check_job_error_causes(root: pathlib.Path) -> int:
+    """Checks that production job handlers preserve error cause chains via
+    `HandlerError::caused_by` / `HandlerError::failed_because`."""
+    checked_files = 0
+    violations: List[Tuple[str, int, str]] = []
+    for base in (root / "rust" / "crates", root / "rust" / "bins", root / "ee" / "Rust"):
+        if not base.is_dir():
+            continue
+        for src_dir in sorted(base.glob("*/src")):
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if is_test_only_path(rs_file):
+                    continue
+                checked_files += 1
+                text = rs_file.read_text(encoding="utf-8", errors="replace")
+                for lineno, snippet in find_dropped_job_error_causes(text):
+                    rel = rs_file.relative_to(root).as_posix()
+                    violations.append((rel, lineno, snippet))
+
+    if violations:
+        print(
+            "FAIL: found {} place(s) that turn an error into `HandlerError::Failed(...)` "
+            "as words alone, losing its `Caused by:` chain:".format(len(violations)),
+            file=sys.stderr,
+        )
+        for rel, lineno, snippet in violations:
+            print("  {}:{}: {}".format(rel, lineno, snippet), file=sys.stderr)
+        print(
+            "Use `HandlerError::caused_by(&err)` (or `HandlerError::failed_because(format!(...), &err)` "
+            "when adding context, or `support::failed`) so Background Queues keeps every cause.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        "ok  0 job handlers drop error causes into `HandlerError::Failed` across {} source files.".format(
+            checked_files
+        )
+    )
+    return 0
+
+
 def scan_source_file_sizes(
     source: str,
     max_file_lines: int = MAX_PROD_FILE_LINES,
@@ -1902,6 +2031,92 @@ def run_self_test() -> int:
             )
             return 1
 
+    job_cause_cases: Sequence[Tuple[str, str, List[int]]] = [
+        (
+            "err.to_string() in HandlerError::Failed",
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    work().map_err(|err| HandlerError::Failed(err.to_string()))\n"
+            "}\n",
+            [2],
+        ),
+        (
+            "describe(err) in HandlerError::Failed",
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    work().map_err(|error| HandlerError::Failed(describe(error)))\n"
+            "}\n",
+            [2],
+        ),
+        (
+            "format! wrapping error in map_err",
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    work().map_err(|err| {\n"
+            '        HandlerError::Failed(format!("failed: {err}"))\n'
+            "    })\n"
+            "}\n",
+            [3],
+        ),
+        (
+            "format! wrapping error in Err arm",
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    match work() {\n"
+            "        Ok(()) => Ok(()),\n"
+            '        Err(err) => Err(HandlerError::Failed(format!("boom: {err}"))),\n'
+            "    }\n"
+            "}\n",
+            [4],
+        ),
+        (
+            "typed closure wrapping sqlx::Error in format!",
+            "fn run() {\n"
+            '    let f = |error: sqlx::Error| HandlerError::Failed(format!("db: {error}"));\n'
+            "}\n",
+            [2],
+        ),
+        (
+            "Display helper returning HandlerError::Failed",
+            "fn job_err(err: impl fmt::Display) -> HandlerError {\n"
+            "    HandlerError::Failed(err.to_string())\n"
+            "}\n",
+            [1, 2],
+        ),
+        (
+            "caused_by and failed_because are clean",
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    work().map_err(|err| HandlerError::caused_by(&err))?;\n"
+            '    work().map_err(|err| HandlerError::failed_because(format!("ctx: {err}"), &err))\n'
+            "}\n",
+            [],
+        ),
+        (
+            "string constant and typed String closure are allowed",
+            "const MSG: &str = \"missing\";\n"
+            "fn run() -> Result<(), HandlerError> {\n"
+            "    let refused = |why: String| HandlerError::Failed(format!(\"bad: {why}\"));\n"
+            "    if false { return Err(HandlerError::Failed(MSG.to_string())); }\n"
+            '    Err(HandlerError::Failed("plain message".to_string()))\n'
+            "}\n",
+            [],
+        ),
+        (
+            "tests module ignored",
+            "#[cfg(test)]\nmod tests {\n"
+            "    fn t() { let _ = work().map_err(|e| HandlerError::Failed(e.to_string())); }\n"
+            "}\n",
+            [],
+        ),
+    ]
+    for name, src, expected_lines in job_cause_cases:
+        total_tests += 1
+        actual_lines = [line for line, _ in find_dropped_job_error_causes(src)]
+        if actual_lines != expected_lines:
+            print(
+                "FAIL job_error_causes self-test {!r}: expected lines {}, got {}".format(
+                    name, expected_lines, actual_lines
+                ),
+                file=sys.stderr,
+            )
+            return 1
+
     print("ok  {} self-tests passed.".format(total_tests))
     return 0
 
@@ -1940,6 +2155,12 @@ def main(argv: Sequence[str]) -> int:
         help="Fail on production code that cuts a text where a character may not end.",
     )
     parser.add_argument(
+        "--check-job-error-causes",
+        action="store_true",
+        help="Fail on production code that turns an error into `HandlerError::Failed(...)` "
+        "without preserving its cause chain.",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Run built-in unit tests for all scanners.",
@@ -1952,6 +2173,7 @@ def main(argv: Sequence[str]) -> int:
         and not args.check_file_sizes
         and not args.check_without_valkey
         and not args.check_text_cuts
+        and not args.check_job_error_causes
         and not args.self_test
     )
 
@@ -1982,6 +2204,10 @@ def main(argv: Sequence[str]) -> int:
             return rc
     if args.check_text_cuts:
         rc = check_text_cuts(root)
+        if rc != 0:
+            return rc
+    if args.check_job_error_causes:
+        rc = check_job_error_causes(root)
         if rc != 0:
             return rc
     return 0

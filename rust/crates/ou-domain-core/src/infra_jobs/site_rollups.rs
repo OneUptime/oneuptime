@@ -254,7 +254,7 @@ impl DomainJobExecutor for StaleRollups {
     ) -> Result<JobExecutionResult, HandlerError> {
         let sweep = sweep_stale_rollups(&self.deps, &ctx.deadline, &Utc::now)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         Ok(JobExecutionResult {
             records_processed: sweep.rolled_up,
             summary: format!(
@@ -301,7 +301,7 @@ impl DomainJobExecutor for DueRollups {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         if let Some(owed) = OwedAlert::of_job(&ctx.payload) {
-            let owed = owed.map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let owed = owed.map_err(|err| HandlerError::caused_by(&err))?;
             return self.settle(&owed).await;
         }
         let Some(project_id) = project_of(&ctx.payload) else {
@@ -318,7 +318,7 @@ impl DomainJobExecutor for DueRollups {
         }
         let ran = recompute_due_rollups(&self.deps, project_id, &ctx.deadline, &Utc::now)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         let Some(run) = ran else {
             // That one may be past the sites this job was queued for.
             queue_site_rollup_job(&self.deps.pool, project_id).await;

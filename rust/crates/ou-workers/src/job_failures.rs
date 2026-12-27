@@ -284,7 +284,7 @@ pub fn failed_attempt(
     } = run;
     write_ending(&mut log, job_name, time_limit, grace, waited, error);
     JobFailure {
-        reason: error.to_string(),
+        reason: ou_log_redaction::redact_log_string(&error.to_string()),
         stack: Some(attempt_stack(
             job.attempts,
             &error.to_string(),
@@ -311,7 +311,7 @@ pub fn unrun_failure(
     backoff: (Duration, Duration),
 ) -> JobFailure {
     JobFailure {
-        reason: reason.to_string(),
+        reason: ou_log_redaction::redact_log_string(reason),
         stack: Some(attempt_stack(job.attempts, reason, &[])),
         logs: Vec::new(),
         options: Some(job_options(
@@ -781,6 +781,66 @@ mod tests {
             options["backoff"],
             json!({ "type": "exponential", "delay": 0, "maxDelay": 0 })
         );
+
+        // Secrets in BOTH the outermost error message and nested causes are scrubbed
+        // from `reason`, `stack`, and `logs` before storage.
+        #[derive(Debug)]
+        struct SecretCause;
+        impl std::fmt::Display for SecretCause {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("tcp connect refused with Authorization: Bearer tok_secret_9876543210")
+            }
+        }
+        impl std::error::Error for SecretCause {}
+
+        #[derive(Debug)]
+        struct SecretOuter(SecretCause);
+        impl std::fmt::Display for SecretOuter {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "error sending request for url (https://reader:s3cr3tpass@hooks.example.com/in)",
+                )
+            }
+        }
+        impl std::error::Error for SecretOuter {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+
+        let secret_err = HandlerError::failed_because(
+            format!("delivery failed: {}", SecretOuter(SecretCause)),
+            &SecretOuter(SecretCause),
+        );
+        let secret_run = AttemptRun::start(&job, "Webhook:Send", Duration::from_secs(60), None);
+        let secret_failure = failed_attempt(
+            QueueName::Worker,
+            &job,
+            "Webhook:Send",
+            &secret_err,
+            (Duration::from_secs(5), Duration::from_secs(60)),
+            Duration::from_secs(30),
+            secret_run,
+        );
+        assert!(
+            !secret_failure.reason.contains("s3cr3tpass"),
+            "{}",
+            secret_failure.reason
+        );
+        let secret_stack = secret_failure.stack.unwrap_or_default();
+        assert!(
+            secret_stack.contains("Caused by: tcp connect refused"),
+            "{secret_stack}"
+        );
+        assert!(!secret_stack.contains("s3cr3tpass"), "{secret_stack}");
+        assert!(
+            !secret_stack.contains("tok_secret_9876543210"),
+            "{secret_stack}"
+        );
+        for line in &secret_failure.logs {
+            assert!(!line.contains("s3cr3tpass"), "{line}");
+            assert!(!line.contains("tok_secret_9876543210"), "{line}");
+        }
     }
 
     #[test]

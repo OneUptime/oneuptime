@@ -113,7 +113,7 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
             )
             .fetch_all(&self.pool)
             .await
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            .map_err(|e| HandlerError::caused_by(&e))?;
             let is_last_page = rows.len() < MONITOR_SWEEP_BATCH as usize;
 
             for row in &rows {
@@ -122,12 +122,12 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
                 }
                 let monitor_id: Uuid = row
                     .try_get("_id")
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                    .map_err(|e| HandlerError::caused_by(&e))?;
                 after = Some(monitor_id);
                 let project_id: Uuid = row
                     .try_get("projectId")
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                let steps = steps_of_row(row).map_err(|e| HandlerError::Failed(e.to_string()))?;
+                    .map_err(|e| HandlerError::caused_by(&e))?;
+                let steps = steps_of_row(row).map_err(|e| HandlerError::caused_by(&e))?;
                 if steps.is_null() {
                     continue;
                 }

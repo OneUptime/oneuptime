@@ -100,7 +100,7 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
             remaining_secs,
         )
         .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        .map_err(|e| HandlerError::caused_by(&e))?;
         let behind = &summary.probes_behind;
         tell_owners_of_waiting_devices(&self.deps, &*self.capacities, behind).await;
 
@@ -299,7 +299,7 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
             received_at,
         )
         .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        .map_err(|e| HandlerError::caused_by(&e))?;
         Ok(())
     }
 }
@@ -503,7 +503,7 @@ impl DomainJobExecutor for VideoCallJobExecutor {
             });
         }
         let has_time_left = || !ctx.deadline.has_passed();
-        let failed = |error: DomainError| HandlerError::Failed(error.to_string());
+        let failed = |error: DomainError| HandlerError::caused_by(&error);
         let records_processed = match spec.name {
             "VideoCall:KeepVideoCallSignInsAlive" => {
                 const KEEP_ALIVE_IDLE_DAYS: i64 = 7;

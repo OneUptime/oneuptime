@@ -57,8 +57,9 @@ pub(super) async fn delete_unlinked_template(
     if still_linked > 0 {
         return Ok(TemplateEnd::StillLinked(still_linked));
     }
-    let table = find_table("MonitorTemplate")
-        .ok_or_else(|| failed("MonitorTemplate table missing from schema."))?;
+    let table = find_table("MonitorTemplate").ok_or_else(|| {
+        HandlerError::Failed("MonitorTemplate table missing from schema.".to_string())
+    })?;
     let deleted = deps
         .service
         .delete_one_by_id(table, template_id, false, actor.props())

@@ -73,9 +73,12 @@ impl RunbookJobExecutor {
             })?;
 
         Uuid::parse_str(raw).map_err(|err| {
-            HandlerError::Failed(format!(
-                "Runbook:Execute job payload has invalid 'runbookExecutionId' `{raw}`: {err}"
-            ))
+            HandlerError::failed_because(
+                format!(
+                    "Runbook:Execute job payload has invalid 'runbookExecutionId' `{raw}`: {err}"
+                ),
+                &err,
+            )
         })
     }
 
@@ -85,7 +88,7 @@ impl RunbookJobExecutor {
             .work_on_run(execution_id)
             .await
             .map(|run| run.step_executions.len())
-            .map_err(|err| HandlerError::Failed(err.to_string()))
+            .map_err(|err| HandlerError::caused_by(&err))
     }
 
     /// Does a job: takes its run as far as it goes. A run deleted since it was queued is no work.
@@ -102,7 +105,7 @@ impl RunbookJobExecutor {
                 tracing::warn!(%execution_id, "a runbook's run is gone, so its job does nothing");
                 Ok((execution_id, 0))
             }
-            Err(err) => Err(HandlerError::Failed(err.to_string())),
+            Err(err) => Err(HandlerError::caused_by(&err)),
         }
     }
 }

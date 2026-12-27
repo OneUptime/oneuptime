@@ -56,7 +56,7 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
         // A probe from before 18.0.0 names the whole URL in what it says of a failure.
         write_probe_response(&mut check);
 
-        let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
+        let failed = |error: sqlx::Error| HandlerError::caused_by(&error);
         let test: Option<TestedMonitor> = sqlx::query_as(
             r#"SELECT "projectId", "monitorId", "monitorType", "monitorSteps"
                FROM "MonitorTest"
@@ -91,7 +91,7 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
                 &check,
             )
             .await
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            .map_err(|e| HandlerError::caused_by(&e))?;
         // A probe that cannot ping reports what a connection to the host told it instead.
         check = self
             .evaluator

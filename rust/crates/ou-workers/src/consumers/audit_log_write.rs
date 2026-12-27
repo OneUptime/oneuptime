@@ -90,7 +90,10 @@ impl WorkerJobHandler for AuditLogWriteConsumer {
         ))
         .await
         .map_err(|err| {
-            HandlerError::Failed(format!("AuditLogWrite: ClickHouse insert failed: {err}"))
+            HandlerError::failed_because(
+                format!("AuditLogWrite: ClickHouse insert failed: {err}"),
+                &err,
+            )
         })
     }
 }

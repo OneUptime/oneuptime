@@ -513,7 +513,7 @@ pub async fn cleanup_stale_message_queues(deps: &ExecutorDeps) -> Result<u64, Ha
             tracing::error!(
                 "MessageQueue:CleanupStaleResources: autoArchiveStaleMessageQueues failed: {error}"
             );
-            HandlerError::Failed(format!("autoArchiveStaleMessageQueues: {error}"))
+            HandlerError::failed_because(format!("autoArchiveStaleMessageQueues: {error}"), &error)
         })?;
     if archived > 0 {
         tracing::debug!(

@@ -399,12 +399,12 @@ impl DomainJobExecutor for ResolveLeftOpen {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let left = LeftOpen::deserialize(&ctx.payload["data"])
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let pool = &self.deps.pool;
         let own = left
             .own(pool)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let undone = StepsLeft::default();
         let service = &self.deps.service;
         let count = left.resolve(pool, service, Some(&own), &undone).await;

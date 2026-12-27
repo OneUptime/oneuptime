@@ -161,6 +161,6 @@ impl WorkerJobHandler for WaitingRecords {
             return Ok(());
         };
         let worked = self.work(list).await;
-        worked.map_err(|error| HandlerError::Failed(error.to_string()))
+        worked.map_err(|error| HandlerError::caused_by(&error))
     }
 }

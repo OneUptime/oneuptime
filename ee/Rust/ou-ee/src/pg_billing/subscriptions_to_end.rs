@@ -126,7 +126,7 @@ pub(crate) async fn end_subscriptions(
     run: &WorkerJobContext,
 ) -> Result<(u64, String), HandlerError> {
     let to_end = SubscriptionsToEnd::deserialize(&run.payload["data"])
-        .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        .map_err(|error| HandlerError::caused_by(&error))?;
     let project_id = to_end.project_id;
     let mut ended = 0;
     let mut open = Vec::new();

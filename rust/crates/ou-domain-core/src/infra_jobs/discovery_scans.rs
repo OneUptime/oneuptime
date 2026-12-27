@@ -180,8 +180,8 @@ pub struct RequeueRun {
     pub explained: u64,
 }
 
-fn job_error(err: impl std::fmt::Display) -> HandlerError {
-    HandlerError::Failed(err.to_string())
+fn job_error(err: impl std::error::Error + 'static) -> HandlerError {
+    HandlerError::caused_by(&err)
 }
 
 /// The first pass: scans stranded In Progress by a probe that died mid-sweep, failed.
@@ -254,8 +254,9 @@ async fn end_scans_on_hosted_probes(
     if !deps.billing_enabled {
         return Ok(0);
     }
-    let table = find_table("NetworkDeviceDiscoveryScan")
-        .ok_or_else(|| job_error("NetworkDeviceDiscoveryScan is no table of the schema"))?;
+    let table = find_table("NetworkDeviceDiscoveryScan").ok_or_else(|| {
+        HandlerError::Failed("NetworkDeviceDiscoveryScan is no table of the schema".to_string())
+    })?;
     let to_run: Vec<(Uuid, Option<bool>, Option<Uuid>)> = sqlx::query_as(
         r#"SELECT scan."_id", probe."isGlobalProbe", probe."projectId"
            FROM "NetworkDeviceDiscoveryScan" scan
@@ -297,8 +298,9 @@ async fn end_scans_on_hosted_probes(
 
 /// The third pass: due recurring scans queued again, and their probes told.
 async fn requeue_due_scans(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, HandlerError> {
-    let table = find_table("NetworkDeviceDiscoveryScan")
-        .ok_or_else(|| job_error("NetworkDeviceDiscoveryScan is no table of the schema"))?;
+    let table = find_table("NetworkDeviceDiscoveryScan").ok_or_else(|| {
+        HandlerError::Failed("NetworkDeviceDiscoveryScan is no table of the schema".to_string())
+    })?;
     let due = sqlx::query(
         r#"SELECT "_id", "probeId"
            FROM "NetworkDeviceDiscoveryScan"
@@ -354,8 +356,9 @@ async fn explain_unclaimed_scans(
     deps: &ExecutorDeps,
     now: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
-    let table = find_table("NetworkDeviceDiscoveryScan")
-        .ok_or_else(|| job_error("NetworkDeviceDiscoveryScan is no table of the schema"))?;
+    let table = find_table("NetworkDeviceDiscoveryScan").ok_or_else(|| {
+        HandlerError::Failed("NetworkDeviceDiscoveryScan is no table of the schema".to_string())
+    })?;
     let unclaimed = sqlx::query(
         r#"SELECT "_id", "name", "cidr", "probeId", "statusMessage"
            FROM "NetworkDeviceDiscoveryScan"

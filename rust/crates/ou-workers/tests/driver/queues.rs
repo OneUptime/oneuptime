@@ -276,6 +276,75 @@ async fn a_failed_job_keeps_its_causes_its_log_and_its_options() -> TestResult {
     Ok(())
 }
 
+/// A handler that turns an error into a failure through `support::failed` keeps its
+/// nested causes in the dead letter's stack trace, and scrubs secrets from both the
+/// outermost `last_error` and every `Caused by:` line.
+#[tokio::test]
+async fn a_job_failed_through_support_keeps_causes_and_scrubs_outer_and_inner_secrets() -> TestResult
+{
+    #[derive(Debug)]
+    struct SecretRefused;
+    impl std::fmt::Display for SecretRefused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("connection refused (token=tok_inner_secret_0123456789)")
+        }
+    }
+    impl std::error::Error for SecretRefused {}
+
+    #[derive(Debug)]
+    struct SecretRequest(SecretRefused);
+    impl std::fmt::Display for SecretRequest {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("error sending request for url (https://u:outerpass99@hooks.example.com)")
+        }
+    }
+    impl std::error::Error for SecretRequest {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
+    let runtime = runtime_on(&pool, config("worker-causes", &[]));
+    booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
+    let handler: Arc<dyn WorkerJobHandler> = FnJobHandler::new("Test:SupportFailed", |_| {
+        std::future::ready(Err(ou_workers::executors::support::failed(SecretRequest(
+            SecretRefused,
+        ))))
+    });
+    runtime
+        .dictionary()
+        .register_handler("Test:SupportFailed", Some(30_000), handler);
+    let id = queue_job(&pool, "Test:SupportFailed", 1).await?;
+    runtime
+        .process_next_job(QueueName::Worker)
+        .await?
+        .ok_or("single attempt")?;
+
+    let letter = PgJobQueue::new(pool.clone())
+        .latest_dead_letters("Worker", 1)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or("a dead letter")?;
+    assert_eq!(letter.original_job_id, id);
+    let last_error = letter.last_error.as_deref().unwrap_or_default();
+    assert!(
+        last_error.contains("error sending request for url"),
+        "{last_error}"
+    );
+    assert!(!last_error.contains("outerpass99"), "{last_error}");
+    assert_eq!(letter.stack_trace.len(), 1);
+    let stack = &letter.stack_trace[0];
+    assert!(
+        stack.contains("Caused by: connection refused"),
+        "expected nested cause in dead-letter stack trace, got: {stack}"
+    );
+    assert!(!stack.contains("outerpass99"), "{stack}");
+    assert!(!stack.contains("tok_inner_secret_0123456789"), "{stack}");
+    Ok(())
+}
+
 /// What each run of a job was told: its attempt, of how many, and whether
 /// it is the last.
 type Attempts = Arc<Mutex<Vec<(i32, i32, bool)>>>;

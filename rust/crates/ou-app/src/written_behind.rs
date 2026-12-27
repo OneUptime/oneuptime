@@ -310,7 +310,7 @@ impl DomainJobExecutor for WritesWhatWasLeft {
             if error.is_for_now() {
                 not_yet(error)
             } else {
-                HandlerError::Failed(error.to_string())
+                HandlerError::caused_by(&error)
             }
         })?;
         Ok(JobExecutionResult {
@@ -325,8 +325,8 @@ fn data_of<T: DeserializeOwned>(ctx: &WorkerJobContext) -> Result<T, HandlerErro
     T::deserialize(data).map_err(unreadable)
 }
 
-fn unreadable(error: impl std::fmt::Display) -> HandlerError {
-    HandlerError::Failed(format!("The job's data cannot be read: {error}"))
+fn unreadable(error: impl std::error::Error + 'static) -> HandlerError {
+    HandlerError::failed_because(format!("The job's data cannot be read: {error}"), &error)
 }
 
 /// ClickHouse does not take it for now: the job looks again later, which is not one of its tries.

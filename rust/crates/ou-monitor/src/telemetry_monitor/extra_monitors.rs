@@ -920,7 +920,7 @@ impl DomainJobExecutor for ProbeStatusMonitorSweepExecutor {
             .evaluator
             .evaluate_due_monitors(Utc::now(), &ctx.deadline)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         // A monitor whose evaluation failed fails the run, once the rest were evaluated (#13052).
         ctx.report.partial("monitors", failed, evaluated, None);
         Ok(JobExecutionResult {

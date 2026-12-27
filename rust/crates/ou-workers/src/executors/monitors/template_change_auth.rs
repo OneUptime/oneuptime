@@ -169,7 +169,7 @@ async fn load_and_verify_user_props(
         return Err(CannotAct::Refused(ACTOR_NOT_MEMBER_MESSAGE));
     }
     let Some(monitor_table) = find_table("Monitor") else {
-        return Err(failed("Monitor table missing from schema.").into());
+        return Err(HandlerError::Failed("Monitor table missing from schema.".to_string()).into());
     };
     let held = RbacEngine::held_permissions_for(&props, Some(&project));
     let may_edit = deps.service.rbac().check_table_permission(

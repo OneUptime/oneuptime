@@ -76,7 +76,7 @@ impl DomainJobExecutor for AddDevices {
         let outcome = runner
             .run(connection_id)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         Ok(match outcome {
             DeviceAddOutcome::Skipped => JobExecutionResult {
                 records_processed: 0,

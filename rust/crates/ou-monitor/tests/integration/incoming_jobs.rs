@@ -1138,13 +1138,13 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
         fences.clone(),
         Arc::new(TestLock(LockMode::Unreachable)),
     );
-    let Err(HandlerError::Failed(reason)) = unreachable
+    let Err(err @ (HandlerError::Failed(_) | HandlerError::Caused { .. })) = unreachable
         .sweep(&sweep_context(deadline.clone()), now)
         .await
     else {
         return Err("the run failed".into());
     };
-    assert!(reason.contains("sweep lock"), "{reason}");
+    assert!(err.message().contains("sweep lock"), "{err}");
     let unreleased = CheckHeartbeat::new(
         pool.clone(),
         evaluator.clone(),
@@ -1333,7 +1333,8 @@ async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
     // The database gone: the run fails.
     pool.close().await;
     let ctx = sweep_context(JobDeadline::none());
-    let Err(HandlerError::Failed(_)) = sweep.sweep(&ctx, now).await else {
+    let Err(HandlerError::Failed(_) | HandlerError::Caused { .. }) = sweep.sweep(&ctx, now).await
+    else {
         return Err("the run failed".into());
     };
     Ok(())

@@ -60,8 +60,8 @@ pub(super) async fn room_for(report: &Value) -> Result<Option<DecodeByteLease>, 
     })
 }
 
-fn unreadable(field: &str, error: impl std::fmt::Display) -> HandlerError {
-    HandlerError::Failed(format!("{field} cannot be read: {error}"))
+fn unreadable(field: &str, error: impl std::error::Error + 'static) -> HandlerError {
+    HandlerError::failed_because(format!("{field} cannot be read: {error}"), &error)
 }
 
 /// The resources in the list `field` of a report, each as JSON. The list is the text that the

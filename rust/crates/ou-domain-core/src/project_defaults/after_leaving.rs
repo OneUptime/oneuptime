@@ -67,7 +67,7 @@ impl DomainJobExecutor for CleanUpAfterLeaving {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let person = LeftProject::deserialize(&ctx.payload["data"])
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let left = StepsLeft::default();
         // The job that works out due rosters, every minute, tells whoever comes on call.
         let rosters = ScheduleRosterRefresherRelay::default();

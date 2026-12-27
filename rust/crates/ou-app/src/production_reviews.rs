@@ -252,9 +252,10 @@ impl DomainJobExecutor for FindPullRequestsToReviewExecutor {
         _ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let result = self.poller.poll_all().await.map_err(|error| {
-            HandlerError::Failed(format!(
-                "The repositories to poll for pull requests could not be read: {error}"
-            ))
+            HandlerError::failed_because(
+                format!("The repositories to poll for pull requests could not be read: {error}"),
+                &error,
+            )
         })?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(result.asked).unwrap_or(u64::MAX),
@@ -283,9 +284,10 @@ impl DomainJobExecutor for ReviewPullRequestsExecutor {
         _ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let begun = self.runner.begin_due_reviews().await.map_err(|error| {
-            HandlerError::Failed(format!(
-                "The production reviews that are due could not be read: {error}"
-            ))
+            HandlerError::failed_because(
+                format!("The production reviews that are due could not be read: {error}"),
+                &error,
+            )
         })?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(begun).unwrap_or(u64::MAX),

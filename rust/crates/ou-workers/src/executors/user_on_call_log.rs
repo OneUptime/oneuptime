@@ -98,7 +98,7 @@ async fn set_status(
     let mut data = Map::new();
     data.insert("status".into(), json!(status));
     data.insert("statusMessage".into(), json!(status_message));
-    let logs = table("UserOnCallLog").map_err(failed)?;
+    let logs = table("UserOnCallLog").map_err(HandlerError::Failed)?;
     deps.service
         .update_one_by_id(logs, id, data, None, &root())
         .await

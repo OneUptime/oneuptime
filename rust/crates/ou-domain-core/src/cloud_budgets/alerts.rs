@@ -587,7 +587,7 @@ impl DomainJobExecutor for ResolveAlert {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let over = OverAlert::deserialize(&ctx.payload["data"])
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         if let Err(err) = over.resolve(&self.deps).await {
             let reason = format!("Alert {} could not be resolved: {err}", over.alert_id);
             tracing::error!("{RESOLVE_ALERT_JOB}: {reason}");

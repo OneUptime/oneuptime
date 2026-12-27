@@ -165,7 +165,7 @@ impl PinnedChContext {
     async fn new(deps: &ExecutorDeps, base: &ClickHouseClient) -> Result<Self, HandlerError> {
         let ch = base.reading_from_primary();
         let (ddl_ch, ddl_settings) =
-            clickhouse_ddl_client_and_settings(base, &deps.env).map_err(failed)?;
+            clickhouse_ddl_client_and_settings(base, &deps.env).map_err(HandlerError::Failed)?;
         let cluster_clause = clickhouse_on_cluster_clause(deps, &ch).await;
         Ok(Self {
             ch,
@@ -772,14 +772,19 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(blob_store) = deps.effective_blob_store().map_err(failed)? else {
+    let Some(blob_store) = deps.effective_blob_store().map_err(HandlerError::Failed)? else {
         return Ok(0);
     };
 
     let metas = match blob_store.list_prefix("session-replay").await {
         Ok(metas) => metas,
         Err(BlobError::NotFound(_)) => return Ok(0),
-        Err(err) => return Err(failed(format!("session replay blob list failed: {err}"))),
+        Err(err) => {
+            return Err(HandlerError::failed_because(
+                format!("session replay blob list failed: {err}"),
+                &err,
+            ));
+        }
     };
     if metas.is_empty() {
         return Ok(0);
@@ -878,9 +883,12 @@ pub(super) async fn cleanup_expired_session_replay_blobs(
                             Ok(()) => deleted = deleted.saturating_add(1),
                             Err(BlobError::NotFound(_)) => {}
                             Err(err) => {
-                                return Err(failed(format!(
-                                    "session replay blob retention delete failed for '{key}': {err}"
-                                )));
+                                return Err(HandlerError::failed_because(
+                                    format!(
+                                        "session replay blob retention delete failed for '{key}': {err}"
+                                    ),
+                                    &err,
+                                ));
                             }
                         }
                     }

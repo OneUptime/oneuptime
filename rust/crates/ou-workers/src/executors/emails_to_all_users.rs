@@ -47,7 +47,7 @@ impl DomainJobExecutor for SendEmailToAllUsers {
         let run = EmailsToAllUsers::new(self.deps.pool.clone())
             .send_on(&mail, &ctx.payload, &|| ends.has_passed())
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         match run.goes_on_after {
             Some(wait) => Err(HandlerError::NotItsTurn {
                 wait,

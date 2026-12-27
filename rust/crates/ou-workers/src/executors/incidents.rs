@@ -857,7 +857,9 @@ async fn settle_postmortem_documents(
             MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
         )
         .await
-        .map_err(|err| HandlerError::Failed(format!("PostmortemDocument:Settle failed: {err}")))?;
+        .map_err(|err| {
+            HandlerError::failed_because(format!("PostmortemDocument:Settle failed: {err}"), &err)
+        })?;
 
     if let Some(pubsub) = &deps.pubsub {
         let bus = RealtimeBus::with_pubsub(Arc::clone(pubsub));

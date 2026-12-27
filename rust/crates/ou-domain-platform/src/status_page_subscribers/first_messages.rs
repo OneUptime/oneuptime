@@ -100,10 +100,16 @@ impl DomainJobExecutor for SendFirstMessage {
     ) -> Result<JobExecutionResult, HandlerError> {
         let state = &self.0;
         let owed = FirstMessage::deserialize(&ctx.payload["data"]).map_err(|error| {
-            HandlerError::Failed(format!("The job's message could not be read: {error}"))
+            HandlerError::failed_because(
+                format!("The job's message could not be read: {error}"),
+                &error,
+            )
         })?;
         let message = still_owed(state, &owed).await.map_err(|error| {
-            HandlerError::Failed(format!("The subscriber could not be read: {error}"))
+            HandlerError::failed_because(
+                format!("The subscriber could not be read: {error}"),
+                &error,
+            )
         })?;
         let Some(message) = message else {
             return Ok(ended(0, "Nobody is to be sent it any more."));

@@ -211,7 +211,7 @@ impl DataSecurityExecutor {
         let pool = &self.deps.pool;
         let due = due_connections(pool, self.deps.clickhouse.as_ref(), Utc::now())
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let mut queued = 0usize;
         for item in &due {
             if ctx.deadline.has_passed() {
@@ -377,7 +377,7 @@ impl DataSecurityExecutor {
     async fn gathered(&self, ctx: &WorkerJobContext) -> Result<Option<Value>, HandlerError> {
         let gathered = take_gathered(&self.deps.pool, QueueName::Worker.as_str(), &ctx.payload)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         Ok(gathered.map(|mut payload| match payload.get_mut("data") {
             Some(data) => data.take(),
             None => payload,

@@ -1524,7 +1524,10 @@ impl DomainJobExecutor for EvaluateCommitmentsExecutor {
         let report = evaluate_all_commitments(&self.deps, ctx)
             .await
             .map_err(|err| {
-                HandlerError::Failed(format!("The cloud commitments could not be read: {err}"))
+                HandlerError::failed_because(
+                    format!("The cloud commitments could not be read: {err}"),
+                    &err,
+                )
             })?;
         commitment_run_result(&report)
     }

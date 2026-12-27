@@ -167,7 +167,9 @@ impl WorkflowJobExecutor {
             .filter(|v| !v.is_null())
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
-            .map_err(|e| HandlerError::Failed(format!("Invalid workflow resumeState: {e}")))?;
+            .map_err(|e| {
+                HandlerError::failed_because(format!("Invalid workflow resumeState: {e}"), &e)
+            })?;
 
         let caller_run_as: Option<WorkflowRunAs> = inner
             .get("callerRunAs")
@@ -175,7 +177,9 @@ impl WorkflowJobExecutor {
             .filter(|v| !v.is_null())
             .map(|v| serde_json::from_value(v.clone()))
             .transpose()
-            .map_err(|e| HandlerError::Failed(format!("Invalid workflow callerRunAs: {e}")))?;
+            .map_err(|e| {
+                HandlerError::failed_because(format!("Invalid workflow callerRunAs: {e}"), &e)
+            })?;
 
         let timeout_ms = inner
             .get("timeoutMs")
@@ -232,7 +236,7 @@ impl WorkflowJobExecutor {
                 | WorkflowError::BadData(_)
                 | WorkflowError::ProjectBlocked(_)),
             ) => Ok(Some(why.to_string())),
-            Err(err) => Err(HandlerError::Failed(err.to_string())),
+            Err(err) => Err(HandlerError::caused_by(&err)),
         }
     }
 
@@ -249,7 +253,7 @@ impl WorkflowJobExecutor {
         let store = self.engine.store.as_ref();
         WorkflowScheduler::is_passed_over(store, &req.workflow_id, due_at, Utc::now())
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))
+            .map_err(|err| HandlerError::caused_by(&err))
     }
 
     async fn execute_payload(&self, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
@@ -285,7 +289,7 @@ impl WorkflowJobExecutor {
         let ran = self.engine.execute_job(req, job).await;
         let log = ran.map_err(|err| match err {
             WorkflowError::Timeout(msg) => HandlerError::Timeout(msg),
-            other => HandlerError::Failed(other.to_string()),
+            other => HandlerError::caused_by(&other),
         })?;
         Ok(format!(
             "workflow {} log {} finished with status {:?}",
@@ -317,7 +321,10 @@ impl WorkflowSchedules for WorkflowJobExecutor {
         WorkflowScheduler::take_over(store, workflow_id, schedule, due_at)
             .await
             .map_err(|err| {
-                HandlerError::Failed(format!("The schedule of the workflow {workflow_id}: {err}"))
+                HandlerError::failed_because(
+                    format!("The schedule of the workflow {workflow_id}: {err}"),
+                    &err,
+                )
             })
     }
 }
@@ -365,7 +372,7 @@ impl WorkerJobHandler for WorkflowTimeoutJobsHandler {
         let report = sweeper
             .run_once(self.engine.store.as_ref(), Utc::now())
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         let total =
             report.scheduled_timed_out + report.waiting_timed_out + report.running_timed_out;
         if total > 0 {
@@ -402,7 +409,7 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
             Some(due_at) => WorkflowScheduler::tick_late(store, queue, due_at, now).await,
             None => WorkflowScheduler::tick(store, queue, now).await,
         }
-        .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        .map_err(|err| HandlerError::caused_by(&err))?;
         if report.enqueued > 0 || report.failed > 0 || report.refused_by_plan > 0 {
             tracing::info!(
                 evaluated = report.evaluated,
