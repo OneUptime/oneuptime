@@ -348,11 +348,11 @@ impl Toolkit<'_> {
     }
 
     /// OneUptime AI's unfinished run on the case of the same action on the same target, if there
-    /// is one.
+    /// is one (matching `ready_ai_step_run`'s trimmed, case-insensitive target comparison).
     async fn unfinished_run(&self, built: &Built) -> Result<Option<Uuid>, String> {
         let runs = sqlx::query(
             r#"SELECT "_id", "steps"->0->>'action' AS "action",
-                      "stepResults"->0->'targets'->0->>'value' AS "target"
+                      "stepResults"->0->'targets' AS "targets"
                  FROM "SecurityPlaybookRun"
                 WHERE "projectId" = $1 AND "securityCaseId" = $2 AND "securityPlaybookId" IS NULL
                   AND "trigger" = 'OneUptime AI' AND "deletedAt" IS NULL
@@ -367,16 +367,34 @@ impl Toolkit<'_> {
         .await
         .map_err(|error| format!("could not read OneUptime AI's own runs: {error}"))?;
         let action = built.step.get("action").and_then(Value::as_str);
-        let target = built
+        let wanted: Vec<String> = built
             .targets
-            .as_ref()
-            .and_then(|targets| targets.first()?.get("value")?.as_str());
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|target| target.get("value").and_then(Value::as_str))
+            .map(|value| value.trim().to_lowercase())
+            .collect();
         Ok(runs
             .iter()
             .find(|run| {
-                let text = |column: &str| run.try_get::<Option<String>, _>(column).ok().flatten();
-                text("action").as_deref() == action
-                    && (target.is_none() || text("target").as_deref() == target)
+                let run_action = run.try_get::<Option<String>, _>("action").ok().flatten();
+                if run_action.as_deref() != action {
+                    return false;
+                }
+                let other: Vec<String> = run
+                    .try_get::<Option<Value>, _>("targets")
+                    .ok()
+                    .flatten()
+                    .and_then(|value| value.as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|target| target.get("value").and_then(Value::as_str))
+                    .map(|value| value.trim().to_lowercase())
+                    .collect();
+                wanted.is_empty()
+                    || other.is_empty()
+                    || other.iter().any(|value| wanted.contains(value))
             })
             .and_then(|run| run.try_get("_id").ok()))
     }
