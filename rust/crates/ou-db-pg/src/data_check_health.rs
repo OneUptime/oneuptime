@@ -43,6 +43,9 @@ pub const CHECK_RUN_FAILED_STATUS: &str = "Failed";
 /// How many checks a refresh reads at once: batch follows batch until each is refreshed.
 const CHECKS_PER_BATCH: usize = 1_000;
 
+/// How often a refresh works out checks that turn out different each time.
+const LOOKS: usize = 5;
+
 /// How a check stands now, in a word (`DataCheckHealth`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataCheckHealth {
@@ -284,8 +287,12 @@ pub fn run_of_check(project_id: Uuid, id: Uuid) -> FoundRow {
 
 /// `DataCheckHealthSync.refreshChecks`: works out the health of the checks
 /// `check_ids` (of `project_id` when given) now, batch after batch, and writes
-/// each one that changed. Returns how many were written. Never fails: what
+/// each one that changed. Returns how many it wrote. Never fails: what
 /// cannot be read or written is logged, and stays as it was.
+///
+/// Checks it wrote are looked at again. Somebody may have resolved an alert
+/// while its check was being written as failing: they still found it passing,
+/// and had nothing to write.
 pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Option<Uuid>) -> usize {
     let mut seen = HashSet::new();
     let ids: Vec<Uuid> = check_ids
@@ -295,12 +302,21 @@ pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Optio
         .collect();
     let mut written = 0;
     for batch in ids.chunks(CHECKS_PER_BATCH) {
-        match read_check_health_rows(pool, batch, project_id).await {
-            Ok(rows) => written += write_health_of(pool, &rows).await,
-            Err(error) => tracing::error!(
-                "Data Observability: could not keep the health of {} checks: {error}",
-                batch.len()
-            ),
+        for _ in 0..LOOKS {
+            let newly = match read_check_health_rows(pool, batch, project_id).await {
+                Ok(rows) => write_health_of(pool, &rows).await,
+                Err(error) => {
+                    tracing::error!(
+                        "Data Observability: could not keep the health of {} checks: {error}",
+                        batch.len()
+                    );
+                    0
+                }
+            };
+            if newly == 0 {
+                break;
+            }
+            written += newly;
         }
     }
     written
