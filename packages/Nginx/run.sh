@@ -242,11 +242,14 @@ start_sidecar() {
   SIDECAR_STARTED_AT=$SECONDS
 }
 
-# Forward container termination to both children. Without this trap, SIGTERM
+# Forward container termination to both children. Without this trap, the signal
 # stops at this wrapper (it is PID 1) and neither child is ever notified: nginx
 # drops in-flight requests and the sidecar is SIGKILLed at the end of the
 # grace period with its PostgreSQL connections still open. A sidecar waiting
 # to start again does not start.
+#
+# Docker and Kubernetes stop the container with the signal the nginx image
+# names: SIGQUIT, which bash ignores unless a trap takes it.
 #
 # nginx needs SIGQUIT, not SIGTERM: SIGTERM is nginx's *fast* shutdown, which
 # closes connections immediately. SIGQUIT is the graceful one -- it finishes
@@ -278,7 +281,7 @@ run_nginx_and_sidecar() {
 
   nginx -c "$NGINX_CONF_PATH" -g "daemon off;" &
   NGINX_PID=$!
-  trap term_handler TERM INT
+  trap term_handler TERM INT QUIT
   start_sidecar
 
   while true; do

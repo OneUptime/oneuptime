@@ -489,31 +489,34 @@ test(
   },
 );
 
-test(
-  "on SIGTERM, nginx gets SIGQUIT and finishes, the sidecar gets SIGTERM, and the container exits 0",
-  { skip: bashSkipReason },
-  async () => {
-    const stubs = makeStubs([]);
-    const run = startRunSh(stubs);
-    try {
-      await until("nginx and the sidecar", () => {
-        return started(stubs, 1);
-      });
+// SIGQUIT is the nginx image's STOPSIGNAL: what Docker and Kubernetes stop the container with.
+for (const signal of ["SIGTERM", "SIGQUIT"]) {
+  test(
+    `on ${signal}, nginx gets SIGQUIT and finishes, the sidecar gets SIGTERM, and the container exits 0`,
+    { skip: bashSkipReason },
+    async () => {
+      const stubs = makeStubs([]);
+      const run = startRunSh(stubs);
+      try {
+        await until("nginx and the sidecar", () => {
+          return started(stubs, 1);
+        });
 
-      run.child.kill("SIGTERM");
-      const exit = await exitOf(run);
-      assert.equal(exit.code, 0);
-      // Read as run.sh exited: it waited for nginx to finish.
-      const log = logOf(stubs);
-      assert.ok(log.includes("nginx QUIT"), log.join(" | "));
-      assert.ok(log.includes("nginx exited"), log.join(" | "));
-      assert.ok(log.includes("sidecar 1 TERM"), log.join(" | "));
-      assert.ok(!log.includes("nginx TERM"), log.join(" | "));
-    } finally {
-      cleanUp(stubs, run);
-    }
-  },
-);
+        run.child.kill(signal);
+        const exit = await exitOf(run);
+        assert.equal(exit.code, 0);
+        // Read as run.sh exited: it waited for nginx to finish.
+        const log = logOf(stubs);
+        assert.ok(log.includes("nginx QUIT"), log.join(" | "));
+        assert.ok(log.includes("nginx exited"), log.join(" | "));
+        assert.ok(log.includes("sidecar 1 TERM"), log.join(" | "));
+        assert.ok(!log.includes("nginx TERM"), log.join(" | "));
+      } finally {
+        cleanUp(stubs, run);
+      }
+    },
+  );
+}
 
 test(
   "on SIGTERM while the sidecar waits to start again, the container exits then, and the sidecar does not start",
