@@ -80,6 +80,8 @@ pub struct ConfigurationRow {
     pub guide: Option<String>,
     /// The Admin Dashboard page that holds its value, or that it overrides.
     pub page: Option<String>,
+    /// Only a new server reads it, once: `page` holds the value from then on.
+    pub is_read_once: bool,
     /// The exact line that changes it on this server: in `config.env`, or in
     /// `values.yaml`.
     pub change: String,
@@ -246,6 +248,7 @@ fn row_of(
             .starting_value_of
             .clone()
             .or_else(|| definition.overrides_page.clone()),
+        is_read_once: definition.is_read_once,
         change,
         roles: Vec::new(),
     }
@@ -274,8 +277,13 @@ fn warning_of(
         } else {
             format!("{}={raw}", definition.name)
         };
+        let runs_with = if definition.starting_value_of.is_some() {
+            "a new server starts with"
+        } else {
+            "it runs with"
+        };
         return Some(format!(
-            "{shown} is not a value OneUptime reads ({}), so it runs with {} instead.",
+            "{shown} is not a value OneUptime reads ({}), so {runs_with} {} instead.",
             setting.reason.as_deref().unwrap_or_default(),
             setting.value.as_deref().unwrap_or("none"),
         ));
@@ -667,17 +675,35 @@ mod tests {
         Ok(())
     }
 
-    /// A starting value a page holds is changed there.
+    /// A starting value a page holds is changed there, on every install: no
+    /// restart is said to change it.
     #[test]
     fn a_starting_value_is_changed_on_its_page() -> TestResult {
-        let answer = snapshot(&[("SERVER_PRODUCTS", "monitors")]).answer(&[]);
-        let products = row(&answer, "SERVER_PRODUCTS")?;
-        assert_eq!(products.restart, "live");
-        assert_eq!(products.page.as_deref(), Some("/admin/settings/products"));
-        assert_eq!(
-            products.change,
-            "On its page, /admin/settings/products: SERVER_PRODUCTS in config.env or the Helm chart is only the value a new server starts with."
-        );
+        let compose = [("SERVER_PRODUCTS", "monitors"), ("DISABLE_SIGNUP", "yes")];
+        let mut kubernetes = compose.to_vec();
+        kubernetes.push(("KUBERNETES_SERVICE_HOST", "10.0.0.1"));
+        for pairs in [compose.to_vec(), kubernetes] {
+            let answer = snapshot(&pairs).answer(&[]);
+            for (name, page, is_read_once) in [
+                ("SERVER_PRODUCTS", "/admin/settings/products", false),
+                ("DISABLE_SIGNUP", "/admin/settings/authentication", true),
+                ("SMTP_HOST", "/admin/settings/smtp", true),
+                ("TWILIO_AUTH_TOKEN", "/admin/settings/call-and-sms", true),
+            ] {
+                let setting = row(&answer, name)?;
+                assert_eq!(setting.restart, "live");
+                assert_eq!(setting.page.as_deref(), Some(page));
+                assert_eq!(setting.is_read_once, is_read_once);
+                assert_eq!(
+                    setting.change,
+                    format!("On its page, {page}: {name} in config.env or the Helm chart is only the value a new server starts with.")
+                );
+            }
+            assert_eq!(
+                row(&answer, "DISABLE_SIGNUP")?.warning.as_deref(),
+                Some("DISABLE_SIGNUP=yes is not a value OneUptime reads (expected true or false), so a new server starts with false instead.")
+            );
+        }
         Ok(())
     }
 

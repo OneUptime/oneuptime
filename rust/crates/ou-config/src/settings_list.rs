@@ -137,6 +137,10 @@ pub struct SettingDefinition {
     /// saved, the page holds it (`SERVER_PRODUCTS`).
     #[serde(default)]
     pub starting_value_of: Option<String>,
+    /// A starting value only a new server reads, once: that page holds it from
+    /// then on, saved or not (`DISABLE_SIGNUP`).
+    #[serde(default)]
+    pub is_read_once: bool,
     /// While it is set, it decides over what the Admin Dashboard's page at
     /// this path saved (`GLOBAL_EMAIL_*`).
     #[serde(default)]
@@ -151,8 +155,8 @@ pub struct SettingDefinition {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SettingRestart {
-    /// Applies while OneUptime runs: a starting value a page of the Admin
-    /// Dashboard holds from then on.
+    /// Applies while OneUptime runs: a starting value, changed on its page of
+    /// the Admin Dashboard.
     Live,
     /// Applies when the processes that read it start again with it: `npm
     /// start`, or `helm upgrade`.
@@ -775,6 +779,7 @@ mod tests {
             restart: SettingRestart::default(),
             guide: None,
             starting_value_of: None,
+            is_read_once: false,
             overrides_page: None,
             helm_value: None,
         }

@@ -782,6 +782,7 @@
         "noValue": "Geen",
         "valid": "Geldig",
         "startingValue": "De waarde waarmee een nieuwe server start. Zodra de pagina ervan is opgeslagen, bevat die pagina de waarde waarmee hij draait.",
+        "startingValueReadOnce": "Wordt één keer gelezen, zolang de server nieuw is. Vanaf dan bevat de pagina ervan de waarde waarmee hij draait.",
         "appliesLive": "Direct van kracht",
         "needsNpmStart": "Vereist npm start",
         "needsHelmUpgrade": "Vereist helm upgrade",

@@ -782,6 +782,7 @@
         "noValue": "없음",
         "valid": "유효함",
         "startingValue": "새 서버가 시작할 때 쓰는 값입니다. 해당 페이지를 저장하면 실행 중인 값은 그 페이지에 저장됩니다.",
+        "startingValueReadOnce": "서버가 새 서버일 때 한 번만 읽습니다. 그 뒤로 실행 중인 값은 해당 페이지에 저장됩니다.",
         "appliesLive": "즉시 적용",
         "needsNpmStart": "npm start 필요",
         "needsHelmUpgrade": "helm upgrade 필요",
