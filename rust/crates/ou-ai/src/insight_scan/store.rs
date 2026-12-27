@@ -225,19 +225,24 @@ async fn upsert_candidate(
             return Ok(true);
         }
 
-        // Quiet for a while after a person closed it, measured from their action - the
-        // verdict's time, else the last time the scan saw it open - and inclusive at the
-        // boundary. A closed row that cannot be dated stays quiet.
+        // Quiet for a while after a person closed it, inclusive at the boundary. Dismissing always
+        // dates the verdict; resolving keeps an earlier Confirmed verdict, so it counts from the
+        // last time the scan saw it open where that is later. A closed row that cannot be dated
+        // stays quiet.
         let verdict_at: Option<DateTime<Utc>> = row.try_get("humanVerdictAt")?;
         let last_seen_at: Option<DateTime<Utc>> = row.try_get("lastSeenAt")?;
-        let cooldown = if status == STATUS_DISMISSED {
-            ChronoDuration::days(DISMISSED_COOLDOWN_DAYS)
+        let (closed_at, cooldown) = if status == STATUS_DISMISSED {
+            (
+                verdict_at.or(last_seen_at),
+                ChronoDuration::days(DISMISSED_COOLDOWN_DAYS),
+            )
         } else {
-            ChronoDuration::hours(RESOLVED_COOLDOWN_HOURS)
+            (
+                verdict_at.max(last_seen_at),
+                ChronoDuration::hours(RESOLVED_COOLDOWN_HOURS),
+            )
         };
-        let within_cooldown = verdict_at
-            .or(last_seen_at)
-            .is_none_or(|closed_at| now - closed_at <= cooldown);
+        let within_cooldown = closed_at.is_none_or(|closed_at| now - closed_at <= cooldown);
         let is_worse = within_cooldown
             && status == STATUS_DISMISSED
             && got_worse(pool, project_id, fingerprint, candidate.severity, now).await?;
