@@ -22,7 +22,7 @@ use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::{EmailBranding, EmailEnvelope, EmailRenderSettings};
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::server_test_sends::send_server_test_email;
-use ou_notifications::set_white_label_gate;
+use ou_notifications::set_own_branding_gate;
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
@@ -228,7 +228,7 @@ async fn emails_show_the_installations_own_name_only_while_its_license_allows_it
     // The license allows it, lapses, and is renewed: each time from the very next email on.
     let allowed = Arc::new(AtomicBool::new(true));
     let license = Arc::clone(&allowed);
-    set_white_label_gate(Arc::new(move || license.load(Ordering::SeqCst)));
+    set_own_branding_gate(Arc::new(move || license.load(Ordering::SeqCst)));
     assert_shows_acme(&send(&service, &outbox).await?);
     assert_shows_acme(&send(&service, &outbox).await?);
     allowed.store(false, Ordering::SeqCst);
@@ -260,7 +260,7 @@ async fn an_email_sent_again_without_images_names_the_installation() -> TestResu
         &format!("data:image/png;base64,{TINY_PNG_B64}"),
     )
     .await?;
-    set_white_label_gate(Arc::new(|| true));
+    set_own_branding_gate(Arc::new(|| true));
     let outbox = Arc::new(Outbox::default());
     outbox.refuses_images.store(true, Ordering::SeqCst);
     let service = mail_service(
@@ -284,7 +284,7 @@ async fn a_name_website_or_logo_that_could_not_be_saved_is_left_out() -> TestRes
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    set_white_label_gate(Arc::new(|| true));
+    set_own_branding_gate(Arc::new(|| true));
     let store = pg_store(&pool);
     let png = format!("data:image/png;base64,{TINY_PNG_B64}");
     let of = |name: Option<&str>, website: Option<&str>, logo: Option<&str>| EmailBranding {
@@ -428,7 +428,7 @@ impl EmailStore for ScriptedStore {
         };
         Ok(Some((branding, None)))
     }
-    fn is_white_label_active(&self) -> bool {
+    fn is_own_branding_active(&self) -> bool {
         self.is_allowed.load(Ordering::SeqCst)
     }
 }

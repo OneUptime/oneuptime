@@ -1056,7 +1056,7 @@ mod tests {
             workspace_type: WorkspaceType::Slack,
         };
 
-        // 1. Live Enterprise white-label branding takes precedence over fallback config.
+        // 1. The live Enterprise branding takes precedence over fallback config.
         let enterprise_presses = BrandedRemediationApprovalPresses {
             pool: lazy_pool.clone(),
             service: Arc::clone(&service),

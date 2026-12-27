@@ -11,6 +11,7 @@ mod fake_marketplace;
 #[path = "support/logged.rs"]
 mod logged;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,7 +122,7 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     assert_eq!(module.version(), env!("CARGO_PKG_VERSION"));
     // Before init, branding & help-and-support return None cleanly.
     assert!(module.product_branding().await.is_none());
-    assert!(!module.is_white_label_allowed());
+    assert!(!module.may_show_own_branding());
     assert_eq!(module.help_and_support_settings().await?, None);
     module.forget_help_and_support_settings();
 
@@ -150,7 +151,7 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
     // Nor the license, the branding or where people are sent for help: OneUptime's own.
     assert_eq!(module.help_and_support_settings().await?, None);
     assert!(module.product_branding().await.is_none());
-    assert!(!module.is_white_label_allowed());
+    assert!(!module.may_show_own_branding());
     // The marker the image checks find in a binary with the module in it.
     assert_eq!(SERVER_MODULE_SENTINEL, "ONEUPTIME_EE_SERVER_MODULE_v1");
     assert!(format!("{module:?}").contains(SERVER_MODULE_SENTINEL));
@@ -518,7 +519,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     // whatever is stored (#16862).
     assert!(module.product_branding().await.is_none());
     assert!(module.held_product_branding().is_none());
-    assert!(!module.is_white_label_allowed());
+    assert!(!module.may_show_own_branding());
 
     // With a signed Ed25519 white-label token trusted by a custom key ring, product_branding()
     // returns the product name and all three asset URLs.
@@ -567,7 +568,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
 
     let wl_module = OneUptimeEnterprise::with_license_key_ring(ring.clone());
     assert_eq!(wl_module.init(&parts.context()).await, Ok(()));
-    assert!(wl_module.is_white_label_allowed());
+    assert!(wl_module.may_show_own_branding());
     assert_eq!(
         wl_module.product_branding().await,
         Some(ProductBranding {
@@ -648,7 +649,7 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     assert_eq!(lapsed_module.help_and_support_settings().await?, None);
     assert!(lapsed_module.product_branding().await.is_none());
     assert!(lapsed_module.held_product_branding().is_none());
-    assert!(!lapsed_module.is_white_label_allowed());
+    assert!(!lapsed_module.may_show_own_branding());
     Ok(())
 }
 
@@ -886,5 +887,75 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
     assert!(of_the_service > 0);
     // Of its purchase, on the channel for subscriptions, and of the project itself.
     assert_eq!(refused_of(bought, 5).await, 2);
+    Ok(())
+}
+
+/// The files with words in `folder`, without the Enterprise code and what is built, fetched or
+/// recorded for a test.
+fn written_in(folder: &Path, files: &mut Vec<PathBuf>) -> TestResult {
+    const LEFT_OUT: [&str; 11] = [
+        "ee",
+        "node_modules",
+        "target",
+        "build",
+        "dist",
+        "coverage",
+        "output",
+        "fixtures",
+        "playwright-report",
+        ".git",
+        ".claude",
+    ];
+    const WORDS: [&str; 20] = [
+        "ts", "tsx", "js", "jsx", "json", "ejs", "hbs", "j2", "html", "css", "md", "yml", "yaml",
+        "env", "sh", "sql", "tpl", "py", "rs", "toml",
+    ];
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() {
+            if !LEFT_OUT.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                written_in(&path, files)?;
+            }
+        } else if kind.is_file() {
+            let extension = path.extension().unwrap_or_default().to_string_lossy();
+            if WORDS.contains(&extension.as_ref()) {
+                files.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Only a license that has the option shows it (`ee/README.md`, "White-labelling"). So nothing
+/// outside of `ee/` names it but the license server's switch, in the schema and in what is made
+/// from it: the rest of the server knows of an installation's own branding.
+#[test]
+fn the_option_is_named_in_the_enterprise_code_alone() -> TestResult {
+    const SCHEMA: [&str; 3] = [
+        "packages/Common/Models/DatabaseModels/EnterpriseLicense.ts",
+        "packages/SDK/src/generated/InternalModels/EnterpriseLicense.ts",
+        "rust/crates/ou-db-pg/baseline/schema.sql",
+    ];
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    written_in(&repository, &mut files)?;
+    assert!(files.len() > 10_000, "read {} files", files.len());
+    let mut named = Vec::new();
+    for file in &files {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let text = text.to_ascii_lowercase();
+        if ["whitelabel", "white-label", "white_label"]
+            .iter()
+            .any(|name| text.contains(name))
+        {
+            let place = file.strip_prefix(&repository)?;
+            named.push(place.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    named.sort();
+    assert_eq!(named, SCHEMA);
     Ok(())
 }

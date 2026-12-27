@@ -263,10 +263,9 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         None
     }
 
-    /// Whether the installation's license lets it show its own name and logo right now
-    /// (Node's `WhiteLabelEntitlement.isWhiteLabelAllowed`). A license may end, or be renewed,
-    /// while the server runs, so every email asks again.
-    fn is_white_label_allowed(&self) -> bool {
+    /// Whether the installation's license lets it show its own name and logo right now. A
+    /// license may end, or be renewed, while the server runs, so every email asks again.
+    fn may_show_own_branding(&self) -> bool {
         false
     }
 

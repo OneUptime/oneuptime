@@ -900,11 +900,11 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let store = self
             .governance_store
             .get()
-            .filter(|_| self.is_white_label_allowed())?;
+            .filter(|_| self.may_show_own_branding())?;
         Some(store.held_branding()?.product_branding())
     }
 
-    fn is_white_label_allowed(&self) -> bool {
+    fn may_show_own_branding(&self) -> bool {
         self.license.get().is_some_and(|(_, license)| {
             license.is_white_label_allowed_cached(license.is_billing_enabled(), Utc::now())
         })

@@ -10,7 +10,7 @@ use ou_notifications::email::EmailMessage;
 use ou_notifications::email_logos::LogoPainter;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
-use ou_notifications::set_white_label_gate;
+use ou_notifications::set_own_branding_gate;
 use serde_json::json;
 use sqlx::PgPool;
 use std::path::Path;
@@ -164,7 +164,7 @@ async fn the_installations_own_logo_is_made_for_its_header() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    set_white_label_gate(Arc::new(|| true));
+    set_own_branding_gate(Arc::new(|| true));
     let mut large = STANDARD.decode(TINY_PNG_B64)?;
     large.resize(300 * 1024, 0);
     let logo = data_url("image/png", &large);

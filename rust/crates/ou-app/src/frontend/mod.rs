@@ -426,7 +426,7 @@ impl FrontendHost {
     }
 
     /// Sets the product branding provider used by maintenance calendar and
-    /// `llms.txt` feed responses (e.g. Enterprise white-label branding).
+    /// `llms.txt` feed responses (e.g. the installation's own).
     pub fn with_branding(mut self, branding: Arc<dyn ProductBrandingProvider>) -> Self {
         self.feeds.branding = branding;
         self

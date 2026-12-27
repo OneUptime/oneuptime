@@ -7,7 +7,7 @@
 //!
 //! Only the Enterprise module knows the name, and whether the license allows it, so the server
 //! hands this crate the question at start ([`set_installation_brand`]), as it does for the emails
-//! (`set_white_label_gate`). The Community Edition answers nothing, and goes by OneUptime's name.
+//! (`set_own_branding_gate`). The Community Edition answers nothing, and goes by OneUptime's name.
 
 use std::borrow::Cow;
 use std::sync::Arc;

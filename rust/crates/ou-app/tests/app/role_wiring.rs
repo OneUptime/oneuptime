@@ -57,7 +57,7 @@ const SHARED_PARTS: &[&str] = &[
 /// An Enterprise module whose license lets the installation show its own name while it is on.
 #[derive(Debug, Default)]
 struct License {
-    lets_white_label: AtomicBool,
+    lets_own_branding: AtomicBool,
 }
 
 #[async_trait]
@@ -70,12 +70,12 @@ impl EnterpriseModule for License {
         "0.0.1"
     }
 
-    fn is_white_label_allowed(&self) -> bool {
-        self.lets_white_label.load(Ordering::SeqCst)
+    fn may_show_own_branding(&self) -> bool {
+        self.lets_own_branding.load(Ordering::SeqCst)
     }
 
     fn held_product_branding(&self) -> Option<ProductBranding> {
-        self.is_white_label_allowed().then(|| ProductBranding {
+        self.may_show_own_branding().then(|| ProductBranding {
             product_name: Some("Acme Ops".to_owned()),
             logo_url: Some("/api/branding/logo".to_owned()),
             favicon_url: Some("/api/branding/favicon".to_owned()),
@@ -181,9 +181,9 @@ impl RoleProcess {
             (false, InstallationBrand::default()),
         ] {
             self.license
-                .lets_white_label
+                .lets_own_branding
                 .store(is_allowed, Ordering::SeqCst);
-            assert_eq!(emails.is_white_label_active(), is_allowed, "{role}");
+            assert_eq!(emails.is_own_branding_active(), is_allowed, "{role}");
             assert_eq!(installation_brand(), brand, "{role}");
         }
         Ok(())

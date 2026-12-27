@@ -220,7 +220,7 @@ impl SharedWiring {
     /// reach them through, and in the process-wide places OneUptime AI's tools, the emails and
     /// the inventories read. Nothing here waits for a datastore.
     pub(crate) fn build(parts: WiringParts<'_>) -> Self {
-        set_white_label_gate(parts.edition);
+        set_own_branding_gate(parts.edition);
         set_installation_brand(parts.edition);
         configure_inventories(parts.env, parts.datastores);
 
@@ -442,12 +442,12 @@ impl SharedWiring {
 /// Lets an email show the installation's own name and logo only while its license allows it.
 /// The Enterprise module is asked for every email, so a license that ends, or is renewed, counts
 /// at once; the Community Edition has none, and its emails keep OneUptime's.
-fn set_white_label_gate(edition: &Edition) {
+fn set_own_branding_gate(edition: &Edition) {
     let module = edition.module().map(Arc::clone);
-    ou_notifications::set_white_label_gate(Arc::new(move || {
+    ou_notifications::set_own_branding_gate(Arc::new(move || {
         module
             .as_ref()
-            .is_some_and(|module| module.is_white_label_allowed())
+            .is_some_and(|module| module.may_show_own_branding())
     }));
 }
 
