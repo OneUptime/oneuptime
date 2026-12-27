@@ -1008,6 +1008,7 @@ function runScript(scriptPath, options) {
       stdout: result.stdout || "",
       stderr: result.stderr || "",
       directory: directory,
+      configAfter: fs.readFileSync(path.join(directory, "config.env"), "utf8"),
       databaseCommand: dockerLog.log(),
       databaseArguments: dockerLog.arguments(),
       pgPassword: dockerLog.pgPassword(),
@@ -2200,7 +2201,7 @@ describe("restore.sh --with-clickhouse restores beside ClickHouse's database, th
       /- That takes the place of ClickHouse's oneuptime, which is kept as oneuptime_old_\d{14}, without its materialized views\./,
     );
     expect(run.stdout).toContain(
-      "with npm run migrate, which makes ClickHouse's Distributed tables and views again.",
+      "with oneuptime migrate, which makes ClickHouse's Distributed tables and views again.",
     );
     expect(run.stdout).toContain(
       "If a step fails, oneuptimedb and ClickHouse's oneuptime stay as they are.",
@@ -4923,12 +4924,30 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     expect(run.databaseArguments).toContain("--role=oneuptime_owner");
   });
 
+  // A server on which OneUptime never ran, with the config.env of one set up before 18.8.
+  test("on a new server the migrations take their locks without the Valkey config.env names, and config.env stays as it is (#20971)", () => {
+    const run = runScript(RESTORE_PATH, {
+      input: "y\n",
+      extraConfig: ["VALKEY_HOST=valkey"],
+      env: { STUB_RUNNING: "postgres clickhouse" },
+    });
+    const migrated = run.calls.filter((call) => {
+      return call.endsWith(" app migrate");
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("Restore Completed");
+    expect(migrated).toHaveLength(1);
+    expect(migrated[0]).toContain(" -e VALKEY_HOST= -e REDIS_HOST= app ");
+    expect(run.configAfter).toMatch(/^VALKEY_HOST=valkey$/m);
+  });
+
   test("it brings the restored database up to this OneUptime, and only then puts it in the current one's place", () => {
     const run = runScript(RESTORE_PATH, { input: "y\n" });
     const time = restoreTimeOf(run);
     const restored = indexOf(run, RESTORE_INTO);
     const migrated = run.calls.indexOf(
-      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} app migrate`,
+      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} -e VALKEY_HOST= -e REDIS_HOST= app migrate`,
     );
     const switched = indexOf(run, / RENAME TO /);
     const switchStatements = run.databaseArguments.slice(

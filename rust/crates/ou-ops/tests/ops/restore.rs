@@ -128,7 +128,7 @@ async fn it_restores_beside_the_live_database_and_switches() -> TestResult {
         "\n==> Checking ClickHouse\nClickHouse answers, and ",
         "  - OneUptime stops: its app, ingress, probes and runner. PostgreSQL, Valkey and ClickHouse keep running.\n",
         "  - That takes the place of ClickHouse's oneuptime, which is kept as oneuptime_old_20261212120000, without its materialized views.\n",
-        "  - It is brought up to OneUptime 18.7.0, with npm run migrate, which makes ClickHouse's Distributed tables and views again.\n",
+        "  - It is brought up to OneUptime 18.7.0, with oneuptime migrate, which makes ClickHouse's Distributed tables and views again.\n",
         "If a step fails, oneuptimedb and ClickHouse's oneuptime stay as they are.\n",
         "Do you want to restore into oneuptimedb? [y/N] OK!\nStarting restore....\n",
         "Stopped app ingress.\n",
@@ -151,7 +151,7 @@ async fn it_restores_beside_the_live_database_and_switches() -> TestResult {
         .cloned()
         .unwrap_or_default();
     assert_eq!(pg_restore, format!("docker run --net=host --rm -e PGPASSWORD --add-host=host.docker.internal:127.0.0.1 --volume={}:/var/lib/postgresql/data postgres:15 /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error --dbname=postgresql://postgres@host.docker.internal:5400/oneuptimedb_restore_20261212120000 /var/lib/postgresql/data/{DUMP}", folder.path().join("Backups").display()));
-    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 app migrate"));
+    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 -e VALKEY_HOST= -e REDIS_HOST= app migrate"));
     assert!(folder
         .path()
         .join("Backups/before-restore-2026-12-12T1200Z-v18.7.0.backup")
