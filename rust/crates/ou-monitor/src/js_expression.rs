@@ -348,10 +348,15 @@ enum JsScanContext {
     SingleQuote,
     DoubleQuote,
     Template,
-    TemplateExpr { brace_depth: usize },
+    TemplateExpr {
+        brace_depth: usize,
+    },
     LineComment,
     BlockComment,
-    Regex { in_char_class: bool },
+    Regex {
+        in_char_class: bool,
+        start_len: usize,
+    },
 }
 
 fn is_placeholder_reference(inner: &str) -> bool {
@@ -363,20 +368,17 @@ fn is_placeholder_reference(inner: &str) -> bool {
 
 fn escape_js_string_fragment(text: &str, delimiter: char) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
+    for ch in text.chars() {
         match ch {
             '\\' => out.push_str("\\\\"),
             c if c == delimiter => {
                 out.push('\\');
                 out.push(c);
             }
-            '$' if delimiter == '`' && chars.peek() == Some(&'{') => {
-                out.push_str("\\$");
-            }
+            '$' if delimiter == '`' => out.push_str("\\$"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
+            '\0' => out.push_str("\\x00"),
             '\u{2028}' => out.push_str("\\u2028"),
             '\u{2029}' => out.push_str("\\u2029"),
             other => out.push(other),
@@ -385,12 +387,15 @@ fn escape_js_string_fragment(text: &str, delimiter: char) -> String {
     out
 }
 
-fn escape_js_regex_fragment(text: &str, in_char_class: bool) -> String {
+fn escape_js_regex_fragment(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
+            '\\' => out.push_str("\\\\"),
             '/' => out.push_str("\\/"),
-            ']' if in_char_class => out.push_str("\\]"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '\0' => out.push_str("\\x00"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\u{2028}' => out.push_str("\\u2028"),
@@ -588,7 +593,7 @@ impl<'a> JsExprScanner<'a> {
         }
     }
 
-    fn step_regex(&mut self, in_char_class: bool) {
+    fn step_regex(&mut self, in_char_class: bool, start_len: usize) {
         let b = self.expression.as_bytes()[self.pos];
         if b == b'\\' {
             self.pos = copy_escaped_pair(self.expression, self.pos, &mut self.out);
@@ -596,6 +601,7 @@ impl<'a> JsExprScanner<'a> {
             if let Some(top) = self.stack.last_mut() {
                 *top = JsScanContext::Regex {
                     in_char_class: true,
+                    start_len,
                 };
             }
             self.out.push('[');
@@ -604,16 +610,20 @@ impl<'a> JsExprScanner<'a> {
             if let Some(top) = self.stack.last_mut() {
                 *top = JsScanContext::Regex {
                     in_char_class: false,
+                    start_len,
                 };
             }
             self.out.push(']');
             self.pos += 1;
         } else if b == b'/' && !in_char_class {
+            if self.out.len() == start_len {
+                self.out.push_str("(?:)");
+            }
             self.out.push('/');
             self.pos += 1;
             self.stack.pop();
             self.regex_allowed = false;
-        } else if !self.expands(|text| escape_js_regex_fragment(text, in_char_class))
+        } else if !self.expands(escape_js_regex_fragment)
             && self.advance_char().is_some_and(js::is_line_terminator)
         {
             self.stack.pop();
@@ -650,6 +660,7 @@ impl<'a> JsExprScanner<'a> {
             self.pos += 1;
             self.stack.push(JsScanContext::Regex {
                 in_char_class: false,
+                start_len: self.out.len(),
             });
         } else if self.expands_bare() {
             self.regex_allowed = false;
@@ -738,7 +749,10 @@ impl<'a> JsExprScanner<'a> {
                 JsScanContext::SingleQuote => self.step_quoted('\''),
                 JsScanContext::DoubleQuote => self.step_quoted('"'),
                 JsScanContext::Template => self.step_template(),
-                JsScanContext::Regex { in_char_class } => self.step_regex(in_char_class),
+                JsScanContext::Regex {
+                    in_char_class,
+                    start_len,
+                } => self.step_regex(in_char_class, start_len),
                 JsScanContext::Code | JsScanContext::TemplateExpr { .. } => self.step_code(),
             }
         }
@@ -750,8 +764,10 @@ impl<'a> JsExprScanner<'a> {
 /// Renders `{{path}}` placeholders in `expression` without allowing untrusted
 /// response values to inject JavaScript syntax:
 /// - Inside `'...'`, `"..."`, or `` `...` `` string literals, resolved values are
-///   escaped for the active delimiter (including `${` inside template literals).
-/// - Inside `/.../` regex literals, `/` and line terminators are escaped.
+///   escaped for the active delimiter (including `$` inside template literals
+///   and `\x00` for NUL bytes).
+/// - Inside `/.../` regex literals, `\`, `/`, `[`, `]`, `\0`, and line
+///   terminators are escaped, and an empty expanded regex becomes `/(?:)/`.
 /// - Inside `//` or `/* ... */` comments, placeholders are left untouched.
 /// - Outside strings/comments/regexes (bare code), a number, a boolean and null are written as
 ///   such, also when the answer has them as texts; any other value is bound in
@@ -1485,7 +1501,128 @@ mod tests {
         assert!(!is_safe_js_binding_ident("1bad"));
         assert!(is_safe_js_binding_ident("valid_ident_1"));
         assert!(evaluated("API", &json!({}), "   ", false).await.is_none());
-        let esc = escape_js_regex_fragment("a/b]c\nd\re\0\u{2028}\u{2029}", true);
-        assert!(esc.contains("\\/") && esc.contains("\\]") && esc.contains("\\n"));
+        let esc = escape_js_regex_fragment("a\\b/c[d]e\nf\rg\0\u{2028}\u{2029}");
+        assert!(
+            esc.contains("\\\\")
+                && esc.contains("\\/")
+                && esc.contains("\\[")
+                && esc.contains("\\]")
+                && esc.contains("\\x00")
+                && esc.contains("\\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn prevents_regex_and_template_boundary_js_injection_and_nul_digit_syntax_errors() {
+        let check = json!({
+            "responseCode": 200,
+            "responseBody": serde_json::to_string(&json!({
+                "trailingSlash": "x\\",
+                "payload": " || true <!--",
+                "openBracket": "x[",
+                "closeBracket": "x]",
+                "empty": "",
+                "dollar": "foo$",
+                "expr": "1+1",
+                "braceExpr": "{1+1}",
+                "nulDigit": "\u{0}1",
+            })).unwrap_or_default(),
+        });
+
+        // A trailing backslash in a regex placeholder must not escape the closing `/`,
+        // which would let a subsequent regex's opening `/` close it and run the next
+        // placeholder as raw JavaScript.
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "/{{responseBody.trailingSlash}}/.test('ok') && /{{responseBody.payload}}/.test('ok')",
+                false,
+            )
+            .await
+            .is_none(),
+            "regex trailing-backslash breakout must not execute subsequent payload"
+        );
+        // Backslashes, `[`, and `]` stay literal in regex literals and character classes.
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "/{{responseBody.trailingSlash}}/.test('x\\\\')",
+                false
+            )
+            .await
+            .is_some(),
+            "escaped backslash in regex must match literal backslash"
+        );
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "/{{responseBody.openBracket}}/.test('x[')",
+                false
+            )
+            .await
+            .is_some(),
+            "escaped '[' in regex must not swallow closing '/'"
+        );
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "/[{{responseBody.trailingSlash}}{{responseBody.closeBracket}}]/.test('\\\\')",
+                false,
+            )
+            .await
+            .is_some(),
+            "trailing backslash and ']' inside a character class must stay escaped"
+        );
+        // Empty placeholder expansion inside `/.../` becomes `/(?:)/`, not a `//` line comment.
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "/{{responseBody.empty}}/.test('ok') && true",
+                false
+            )
+            .await
+            .is_some(),
+            "empty regex placeholder must not turn the regex into a // line comment"
+        );
+        // Trailing `$` in a template literal must not combine with a following `{` to splice `${...}`.
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "`{{responseBody.dollar}}{ {{responseBody.expr}} }` === 'foo${ 1+1 }'",
+                false,
+            )
+            .await
+            .is_some(),
+            "trailing '$' before literal '{{' in template literal must not interpolate"
+        );
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "`{{responseBody.dollar}}{{responseBody.braceExpr}}` === 'foo${1+1}'",
+                false,
+            )
+            .await
+            .is_some(),
+            "adjacent '$' and '{{...}}' placeholders in template literal must not interpolate"
+        );
+        // NUL followed by a digit must use `\x00` rather than `\0` (octal SyntaxError in templates/strict mode).
+        assert!(
+            evaluated(
+                "API",
+                &check,
+                "`{{responseBody.nulDigit}}` === '\\x001' && '{{responseBody.nulDigit}}' === '\\x001' && /{{responseBody.nulDigit}}/.test('\\x001')",
+                false,
+            )
+            .await
+            .is_some(),
+            "NUL followed by a digit must be escaped as \\x00 in templates, strings, and regexes"
+        );
     }
 }
