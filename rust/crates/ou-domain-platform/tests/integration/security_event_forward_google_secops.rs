@@ -456,3 +456,117 @@ async fn a_siem_that_does_not_answer_holds_up_only_its_own_project() -> TestResu
     );
     Ok(())
 }
+
+#[derive(Debug)]
+struct TokenFailureTransport {
+    status: u16,
+    body: String,
+}
+
+#[async_trait]
+impl DestinationTransport for TokenFailureTransport {
+    async fn post(&self, _request: DestinationRequest) -> Result<DestinationAnswer, String> {
+        Ok(DestinationAnswer {
+            status: self.status,
+            body: self.body.clone(),
+        })
+    }
+}
+
+/// Covers every `GoogleSecOps::access_token` failure branch: Google JSON error, non-Google HTTP
+/// error, non-JSON 200 body, non-object JSON 200 body, and missing `access_token`.
+#[tokio::test]
+async fn google_secops_token_exchange_reports_each_error_and_malformed_body_shape() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let key = service_account_json()?;
+
+    let cases = [
+        (
+            400u16,
+            json!({ "error": "invalid_grant", "error_description": "Invalid JWT Signature." })
+                .to_string(),
+            "Google token exchange failed (HTTP 400)",
+        ),
+        (
+            502u16,
+            "upstream bad gateway".to_string(),
+            "Google token exchange failed (HTTP 502)",
+        ),
+        (
+            200u16,
+            "not-json".to_string(),
+            "Google token exchange returned a non-JSON body.",
+        ),
+        (
+            200u16,
+            "[1,2,3]".to_string(),
+            "Google token exchange returned a body that is not a JSON object.",
+        ),
+        (
+            200u16,
+            "{}".to_string(),
+            "Google token exchange returned no access_token.",
+        ),
+    ];
+
+    for (index, (status, body, expected_error)) in cases.into_iter().enumerate() {
+        let project = seed_project(&pool).await?;
+        let cursor_start = Utc::now() - Duration::minutes(5);
+        let dest_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "SecurityEventDestination"
+                   ("version", "projectId", "name", "provider", "config", "secrets", "sendScope",
+                    "isEnabled", "cursor", "createdByActorType")
+               VALUES (1, $1, 'Google SecOps', 'google-secops', $2, $3, 'all-events',
+                       true, $4, 'System')
+               RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(json!({ "region": "us", "instanceResourceName": INSTANCE }))
+        .bind(json!({ "serviceAccountJson": key }).to_string())
+        .bind(cursor_start.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .fetch_one(&pool)
+        .await?;
+
+        insert_event(
+            &ch,
+            project,
+            &format!("00000000-0000-7000-8000-00000000010{index}"),
+            cursor_start + Duration::minutes(1),
+            json!({ "classUid": 3002, "principalUser": "alice" }),
+        )
+        .await?;
+
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            )),
+            Arc::new(LocalCacheBackend::new(64)),
+        )
+        .with_clickhouse(ch.clone());
+        let transport = TokenFailureTransport { status, body };
+        let summary =
+            forward_security_events(&deps, &transport, StdDuration::from_secs(60)).await?;
+        assert!(summary.failed >= 1, "case {index}: {summary:?}");
+
+        let last_error: Option<String> = sqlx::query_scalar(
+            r#"SELECT "lastError" FROM "SecurityEventDestination" WHERE "_id" = $1"#,
+        )
+        .bind(dest_id)
+        .fetch_one(&pool)
+        .await?;
+        let last_error = last_error.unwrap_or_default();
+        assert!(
+            last_error.contains(expected_error),
+            "case {index}: expected {expected_error:?} in {last_error:?}"
+        );
+        assert!(
+            !last_error.contains("BEGIN PRIVATE KEY"),
+            "case {index}: private key leaked in {last_error:?}"
+        );
+    }
+    Ok(())
+}

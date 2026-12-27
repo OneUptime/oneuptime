@@ -422,3 +422,97 @@ async fn an_owner_rule_is_made_run_on_the_stores_it_matches_and_taken_back() -> 
     assert!(left.is_empty(), "{left:?}");
     Ok(())
 }
+
+/// When undoing an applied proposal fails (or when a proposal kind cannot be undone), `undo`
+/// restores the prior status (`Applied`) and clears `undoneByUserId`/`undoneAt` rather than
+/// leaving the proposal stuck as `Undone`.
+#[tokio::test]
+async fn undo_failure_rolls_back_status_and_non_undoable_kinds_are_refused() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let member = platform.member("SecurityMember").await?;
+    let example = team(&platform, "Example Team").await?;
+    let bucket = store(&platform, "Example Store", "{}").await?;
+
+    // 1. Apply a SetStoreOwners proposal, then refuse the DELETE on `DataStoreOwnerTeam` so
+    //    `undo_store_owners` fails -> status rolls back to `Applied` and
+    //    `undoneByUserId`/`undoneAt` are cleared while the owner row remains active.
+    let id = proposal(
+        &platform,
+        "SetStoreOwners",
+        &owners_plan(bucket, example),
+        Some(bucket),
+        None,
+    )
+    .await?;
+    let (status, answer) = press(&platform, &member, id, "approve", json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let bucket_id = bucket.to_string();
+    let refuse_delete_fn = format!(
+        r#"CREATE OR REPLACE FUNCTION "refuse_delete_DataStoreOwnerTeam"() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN
+             IF strpos(to_jsonb(OLD)::text, '{bucket_id}') > 0 THEN
+               IF nextval('"refused_delete_DataStoreOwnerTeam"') <= 1 THEN
+                 RAISE EXCEPTION 'the row is refused';
+               END IF;
+             END IF;
+             RETURN OLD;
+           END $$"#
+    );
+    platform
+        .run(&[
+            r#"DROP TRIGGER IF EXISTS "refuse_delete" ON "DataStoreOwnerTeam""#,
+            r#"DROP SEQUENCE IF EXISTS "refused_delete_DataStoreOwnerTeam""#,
+            r#"CREATE SEQUENCE "refused_delete_DataStoreOwnerTeam""#,
+            &refuse_delete_fn,
+            r#"CREATE TRIGGER "refuse_delete" BEFORE DELETE ON "DataStoreOwnerTeam"
+               FOR EACH ROW EXECUTE FUNCTION "refuse_delete_DataStoreOwnerTeam"()"#,
+        ])
+        .await?;
+
+    let (undo_status, _) = press(&platform, &member, id, "undo", json!({})).await?;
+    assert!(
+        undo_status.is_server_error(),
+        "expected undo failure, got {undo_status}"
+    );
+    let kept = platform
+        .read(&format!(
+            r#"SELECT "status", "undoneByUserId" IS NULL AS "undoneByCleared",
+                      "undoneAt" IS NULL AS "undoneAtCleared"
+               FROM "DataSecurityAiProposal" WHERE "_id" = '{id}'"#
+        ))
+        .await?;
+    assert_eq!(
+        kept,
+        vec![json!({
+            "status": "Applied",
+            "undoneByCleared": true,
+            "undoneAtCleared": true
+        })]
+    );
+    assert_eq!(team_owners(&platform, bucket).await?.len(), 1);
+
+    // 2. Non-undoable kinds (FixTelemetryLeaksInCode, FixIssueGroupInCode, FixIssueGroupInCloud)
+    //    are refused as NotAuthorized without changing their Applied status.
+    for kind in [
+        "FixTelemetryLeaksInCode",
+        "FixIssueGroupInCode",
+        "FixIssueGroupInCloud",
+    ] {
+        let p_id = proposal(&platform, kind, &json!({}), Some(bucket), None).await?;
+        platform
+            .run(&[&format!(
+                r#"UPDATE "DataSecurityAiProposal" SET "status" = 'Applied' WHERE "_id" = '{p_id}'"#
+            )])
+            .await?;
+        let (st, _) = press(&platform, &member, p_id, "undo", json!({})).await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "kind={kind}");
+        assert_eq!(
+            status_of(&platform, p_id).await?["status"],
+            json!("Applied")
+        );
+    }
+    Ok(())
+}
