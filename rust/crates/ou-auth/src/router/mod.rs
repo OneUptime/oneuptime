@@ -13,6 +13,7 @@ mod helpers;
 mod oidc;
 mod private_users;
 mod proved_address;
+mod refused_addresses;
 mod saml;
 mod sessions;
 mod social;
@@ -21,6 +22,7 @@ mod two_factor;
 pub use crate::store::*;
 pub(crate) use helpers::{posted_fields, refresh_all_permissions};
 pub(crate) use proved_address::confirm_proved_address;
+pub(crate) use refused_addresses::opening_refusal;
 pub(crate) use saml::is_object_id;
 pub use sessions::{managing_sso_provider_names, names_on_a_profile, SsoManagedBy};
 pub use social::MarketplaceAccount;
@@ -169,7 +171,7 @@ use ou_config::js;
 use ou_db_pg::session_audit::SignInFailureReason;
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
-use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_IN_TITLE;
+use ou_security::disposable_email::{domain_of, DISPOSABLE_EMAIL_SIGN_IN_TITLE};
 use ou_security::email_domain_blocklist;
 use ou_security::{
     build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket,

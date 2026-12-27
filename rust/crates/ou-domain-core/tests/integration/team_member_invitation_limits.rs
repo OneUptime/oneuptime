@@ -5,6 +5,7 @@
 //! - Duplicate invites and already-accepted members do not burn invitation allowance.
 //! - `POST /api/team-member/{id}/resend-invitation` enforces the same per-project (429 +
 //!   `Retry-After`) and global (503) invitation counters.
+//! - On OneUptime Cloud an invitation makes no account that a sign-up would be refused.
 
 use super::account_emails_pg::mail_service;
 use axum::body::Body;
@@ -24,6 +25,8 @@ use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, InMemoryCoreStore, ProjectRecord,
     ProjectStore as _, TeamMemberRecord, UserRecord, UserStore as _,
 };
+use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
+use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use ou_security::{ClientIpResolver, InMemoryRateLimitStore, ManualClock};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -209,6 +212,90 @@ async fn team_member_create_enforces_per_project_and_global_invitation_limits() 
         .await?;
     assert_eq!(user_count, 0, "refused invitation must not create User row");
 
+    Ok(())
+}
+
+/// An invitation makes the account of an address that has none. OneUptime Cloud makes none that a
+/// sign-up would be refused: whoever invites reads why, and nothing is written. An address that
+/// has an account is invited as before, and a self-hosted server's people invite whom they like.
+#[tokio::test]
+async fn on_cloud_an_invitation_makes_no_account_that_may_not_sign_up() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, teams) = seed_project_and_teams(&pool, 1).await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "blockedEmailDomains")
+           VALUES ($1, 1, 'blocked-mail.test')
+           ON CONFLICT ("_id") DO UPDATE SET "blockedEmailDomains" = EXCLUDED."blockedEmailDomains""#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (version, email, slug) VALUES (1, 'member@euploading.com', 'member')"#,
+    )
+    .execute(&pool)
+    .await?;
+    let service = |is_billing_enabled: bool| -> TestResult<PgService> {
+        let mut hooks = PgHookRegistry::new();
+        let invitations = TeamMemberHooks::with_billing_enabled(is_billing_enabled);
+        hooks.register("TeamMember", Arc::new(invitations))?;
+        let config = PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        };
+        let executor = SqlxPgExecutor::new(pool.clone(), None);
+        Ok(PgService::new(Arc::new(executor), config))
+    };
+    let members = find_table("TeamMember").ok_or("TeamMember table missing")?;
+    let invite = |email: &str| {
+        let data = Map::from_iter([
+            ("projectId".to_string(), json!(project.to_string())),
+            ("teamId".to_string(), json!(teams[0].to_string())),
+        ]);
+        let mut create = CreateBy::new(data, InteractionProps::root());
+        create
+            .misc_data_props
+            .insert("email".to_string(), json!(email));
+        create
+    };
+    let accounts = || async {
+        sqlx::query_scalar::<_, String>(r#"SELECT "email" FROM "User" ORDER BY "email""#)
+            .fetch_all(&pool)
+            .await
+    };
+
+    let cloud = service(true)?;
+    for (email, reason) in [
+        ("someone@euploading.com", DISPOSABLE_EMAIL_SIGN_UP_MESSAGE),
+        (
+            "Someone@Mail.Blocked-Mail.test",
+            BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
+        ),
+    ] {
+        let refused = cloud.create_with(members, invite(email)).await.err();
+        let reason = DbError::BadData(reason.to_string());
+        assert_eq!(refused, Some(reason), "{email}");
+    }
+    assert_eq!(accounts().await?, ["member@euploading.com"]);
+    cloud
+        .create_with(members, invite("member@euploading.com"))
+        .await?;
+    cloud
+        .create_with(members, invite("someone@example.com"))
+        .await?;
+    service(false)?
+        .create_with(members, invite("someone@euploading.com"))
+        .await?;
+    assert_eq!(
+        accounts().await?,
+        [
+            "member@euploading.com",
+            "someone@euploading.com",
+            "someone@example.com"
+        ]
+    );
     Ok(())
 }
 

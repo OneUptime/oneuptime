@@ -600,17 +600,10 @@ pub(super) async fn finish_social_provider_sign_in(
     // OneUptime Cloud makes no account at a disposable email service
     // (`DisposableEmailDomain`), and no server makes one at a domain its
     // master admin blocked (`email_domain_blocklist`): a Google or Microsoft
-    // account can be made for any address, a disposable one too.
-    let account_refusal = is_new_account
-        .then(|| {
-            email_domain_blocklist::account_refusal(
-                email,
-                state.config.is_billing_enabled,
-                settings.blocked_email_domains.as_deref(),
-            )
-        })
-        .flatten();
-    if let Some(refusal) = account_refusal {
+    // account can be made for any address, a disposable one too. Nor does a
+    // first sign-in open one that was made there for somebody.
+    let refusal = opening_refusal(state, &settings, email, existing.as_ref()).await?;
+    if let Some(refusal) = refusal {
         return Ok(provider_message(
             DISPOSABLE_EMAIL_SIGN_IN_TITLE,
             refusal,
@@ -717,41 +710,40 @@ impl IdentityAppState {
     /// The account at `email`, an address the marketplace verified (`findOrCreateUser`): one
     /// that is blocked is refused; one whose own address waits to be confirmed has it confirmed
     /// ([`confirm_proved_address`]), but for one that signs in with its password all the same;
-    /// with none, a new account (its address verified, a random password) where sign-up is open
-    /// and the address's domain is not refused for an account.
+    /// with none, a new account (its address verified, a random password) where sign-up is open.
+    /// Where the address's domain is refused for an account, none is made, nor is one opened that
+    /// was made there for somebody ([`opening_refusal`]).
     pub async fn marketplace_account(
         &self,
         email: &str,
         name: Option<&str>,
     ) -> Result<MarketplaceAccount, AuthError> {
-        if let Some(mut existing) = self.store.find_user_by_email(email).await? {
-            if existing.is_blocked {
-                return Ok(MarketplaceAccount::refused(
-                    "Account blocked.",
-                    USER_BLOCKED_MESSAGE,
-                ));
-            }
-            if !self.signs_in_with_password(&existing).await? {
-                confirm_proved_address(self, &mut existing).await?;
-            }
-            return Ok(MarketplaceAccount::Found(Box::new(existing)));
+        let existing = self.store.find_user_by_email(email).await?;
+        if existing.as_ref().is_some_and(|user| user.is_blocked) {
+            return Ok(MarketplaceAccount::refused(
+                "Account blocked.",
+                USER_BLOCKED_MESSAGE,
+            ));
         }
         let settings = self.store.get_global_settings().await?;
-        if settings.disable_signup {
+        if existing.is_none() && settings.disable_signup {
             return Ok(MarketplaceAccount::refused(
                 "Sign up is disabled.",
                 "Sign up is disabled on this OneUptime server. Please contact your server admin.",
             ));
         }
-        if let Some(refusal) = email_domain_blocklist::account_refusal(
-            email,
-            self.config.is_billing_enabled,
-            settings.blocked_email_domains.as_deref(),
-        ) {
+        let refusal = opening_refusal(self, &settings, email, existing.as_ref()).await?;
+        if let Some(refusal) = refusal {
             return Ok(MarketplaceAccount::refused(
                 DISPOSABLE_EMAIL_SIGN_IN_TITLE,
                 refusal,
             ));
+        }
+        if let Some(mut existing) = existing {
+            if !self.signs_in_with_password(&existing).await? {
+                confirm_proved_address(self, &mut existing).await?;
+            }
+            return Ok(MarketplaceAccount::Found(Box::new(existing)));
         }
         Ok(MarketplaceAccount::Found(Box::new(
             create_sso_or_provider_user(self, email, name, None).await?,

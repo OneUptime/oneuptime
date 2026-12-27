@@ -45,7 +45,7 @@ impl Providers {
     }
 
     /// The same, on OneUptime's cloud (`is_billing_enabled`) or not.
-    fn on(is_billing_enabled: bool) -> Fallible<Self> {
+    pub fn on(is_billing_enabled: bool) -> Fallible<Self> {
         let idp = Arc::new(Provider::default());
         let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
         config.is_billing_enabled = is_billing_enabled;
@@ -70,6 +70,12 @@ impl Providers {
             google,
             microsoft,
         })
+    }
+
+    /// The same server, to which no number of attempts is too many.
+    pub fn without_attempt_limits(self) -> Fallible<Self> {
+        let app = self.app.without_attempt_limits()?;
+        Ok(Self { app, ..self })
     }
 
     /// Google's answer to the sign-in `started`: an ID token for `email`,
@@ -119,6 +125,26 @@ impl Providers {
         let started = start(&self.app, "/api/identity/google/sign-in").await?;
         self.google_answers(&started, email, claims)?;
         finish_on_page(&self.app, GOOGLE_CALLBACK, &started).await
+    }
+
+    /// Signs in with Microsoft as `email`, and what the browser was answered.
+    async fn microsoft_sign_in(&self, email: &str) -> Fallible<(StatusCode, HeaderMap, String)> {
+        let started = start(&self.app, "/api/identity/microsoft/sign-in").await?;
+        self.microsoft_answers(&started, json!({ "email": email }))?;
+        finish_on_page(&self.app, MICROSOFT_CALLBACK, &started).await
+    }
+
+    /// Signs in as `email` with the provider at `path`, and what the browser was answered.
+    pub async fn sign_in(
+        &self,
+        path: &str,
+        email: &str,
+    ) -> Fallible<(StatusCode, HeaderMap, String)> {
+        match path {
+            "google" => self.google_sign_in(email, json!({})).await,
+            "microsoft" => self.microsoft_sign_in(email).await,
+            _ => Err(format!("no provider at {path}").into()),
+        }
     }
 
     async fn get(
@@ -174,7 +200,7 @@ fn spent(path: &str) -> Vec<String> {
 
 /// Node's page with `title` and `message`, as an answer: 200, HTML, kept
 /// by nothing on the way.
-fn assert_page(answer: &(StatusCode, HeaderMap, String), title: &str, message: &str) {
+pub fn assert_page(answer: &(StatusCode, HeaderMap, String), title: &str, message: &str) {
     let (status, headers, page) = answer;
     assert_eq!(*status, StatusCode::OK, "{page}");
     assert_eq!(page, &message_page::render(title, message));
@@ -443,9 +469,7 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
         );
         assert!(cookies.ends_with(&spent("google")), "{cookies:?}");
     }
-    let started = start(app, "/api/identity/microsoft/sign-in").await?;
-    providers.microsoft_answers(&started, json!({}))?;
-    let (status, headers, _) = finish_on_page(app, MICROSOFT_CALLBACK, &started).await?;
+    let (status, headers, _) = providers.microsoft_sign_in("ada@outlook.com").await?;
     assert_eq!(status, StatusCode::FOUND);
     let location = headers.get(header::LOCATION).and_then(|v| v.to_str().ok());
     assert_eq!(location, Some("/dashboard?signed_up_with=microsoft"));
@@ -456,7 +480,7 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
 
 /// Where a sign-in with a provider ended: the page its answer sends the
 /// browser to.
-fn location(headers: &HeaderMap) -> Option<&str> {
+pub fn location(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
 }
 
@@ -480,9 +504,9 @@ async fn on_cloud_a_provider_makes_no_account_at_a_disposable_address() -> TestR
             "{email}"
         );
     }
-    let started = start(app, "/api/identity/microsoft/sign-in").await?;
-    providers.microsoft_answers(&started, json!({ "email": "someone@sharklasers.com" }))?;
-    let answer = finish_on_page(app, MICROSOFT_CALLBACK, &started).await?;
+    let answer = providers
+        .microsoft_sign_in("someone@sharklasers.com")
+        .await?;
     assert_page(
         &answer,
         DISPOSABLE_EMAIL_SIGN_IN_TITLE,

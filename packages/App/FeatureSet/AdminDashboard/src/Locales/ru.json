@@ -7639,7 +7639,7 @@
   "No recipients": "Нет получателей",
   "People": "Люди",
   "Blocked Email Domains": "Заблокированные почтовые домены",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Никто не сможет зарегистрироваться с адресом электронной почты на этих доменах или их поддоменах. Уже существующие учётные записи по-прежнему могут входить.",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Никто не сможет зарегистрироваться с адресом электронной почты на этих доменах или их поддоменах. Учётные записи, которыми уже пользуются, по-прежнему могут входить. Приглашённый на адрес в одном из этих доменов может войти только через единый вход.",
   "Edit Blocked Domains": "Изменить заблокированные домены",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "Один домен в строке, например example.com. Изменение действует со следующей регистрации.",
   "No domains are blocked.": "Заблокированных доменов нет."

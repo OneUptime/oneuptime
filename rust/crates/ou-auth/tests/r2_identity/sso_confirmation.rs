@@ -9,6 +9,7 @@ use crate::common::{
 };
 use crate::first_sign_ins::{oidc_sign_in, LONG_NAME, SHORTENED};
 use crate::oidc_checks::{project_provider, Es256, Provider};
+use crate::sso_links_and_sign_up_invitation::unclaimed_user;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
@@ -23,11 +24,15 @@ use ou_auth::project_sso_confirmation::{
 };
 use ou_auth::request_origin::RequestOrigin;
 use ou_auth::router::{
-    build_identity_router, EmailVerificationTokenRecord, IdentityAppState, IdentityStore,
-    InMemoryIdentityStore, OidcProviderConfig,
+    build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
+    IdentityStore, InMemoryIdentityStore, OidcProviderConfig,
 };
 use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_security::disposable_email::{
+    DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+};
+use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -724,6 +729,46 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
     Ok(())
 }
 
+/// A project's single sign-on makes no account that a sign-up would be
+/// refused, nor opens one that was made there for somebody: whoever opens
+/// the link reads why.
+async fn single_sign_on_opens_no_account_that_may_not_sign_up() -> TestResult {
+    let app = App::cloud()?;
+    let idp = Idp::new()?;
+    app.seed_project_saml(&idp, 10);
+    app.store.set_global_settings(GlobalAuthSettings {
+        blocked_email_domains: Some("blocked-mail.test".to_string()),
+        ..GlobalAuthSettings::default()
+    });
+    for (email, reason) in [
+        ("someone@euploading.com", DISPOSABLE_EMAIL_SIGN_UP_MESSAGE),
+        (
+            "someone@blocked-mail.test",
+            BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE,
+        ),
+    ] {
+        let refused = (json!(DISPOSABLE_EMAIL_SIGN_IN_TITLE), json!(reason));
+        let told = |page: Value| (page["title"].clone(), page["message"].clone());
+        let claim = new_account_claim(&app, email, PROVIDER, Duration::zero())?;
+        let body = json!({ "account": claim });
+        let page = confirm_page(&app, "saml", PROVIDER, body).await?;
+        assert_eq!(told(page), refused);
+        assert!(app.store.find_user_by_email(email).await?.is_none());
+
+        let invited = app.store.upsert_user(unclaimed_user(email)).await?;
+        let in_an_hour = Utc::now() + Duration::hours(1);
+        let link = stored_link(&app, email, "saml", PROVIDER, in_an_hour);
+        let (token, signature) = link.await?;
+        let body = json!({ "token": token, "signature": signature });
+        let page = confirm_page(&app, "saml", PROVIDER, body).await?;
+        assert_eq!(told(page), refused);
+        let has_consent = app.store.has_project_sso_consent(PROJECT, &invited.id);
+        assert!(!has_consent.await?);
+        assert!(!app.account(email).await?.is_email_verified);
+    }
+    Ok(())
+}
+
 /// Two confirmations of one link that both pass the checks before either
 /// spends it: only the first lets the account in, as Node's `deleteOneBy`
 /// answering 1 lets only one in. And teams removed between the checks and
@@ -926,6 +971,7 @@ ou_auth::twin_tests!(
     an_accounts_link_is_checked_as_node_checks_it,
     an_oidc_providers_link_confirms_too,
     an_address_with_no_account_confirms_with_a_signed_claim,
+    single_sign_on_opens_no_account_that_may_not_sign_up,
     a_link_spent_since_it_was_checked_is_one_already_used,
     a_server_that_cannot_email_sends_nothing,
     a_posted_form_is_read_as_express_reads_it,

@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-fn unclaimed_user(email: &str) -> UserRecord {
+/// The account an invitation makes for its person, who has not signed up yet.
+pub fn unclaimed_user(email: &str) -> UserRecord {
     UserRecord {
         id: Uuid::new_v4().to_string(),
         email: email.to_string(),
@@ -417,16 +418,27 @@ async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_to
         .await?;
     assert_eq!((st, ans), (StatusCode::OK, json!({ "invitation": null })));
 
+    // Where nobody signs up at the address's domain, single sign-on opens no account there either.
+    let confirm = json!({
+        "email": "newcomer@example.com",
+        "token": reg_token,
+        "projectId": proj_id,
+    });
+    app.store.set_global_settings(GlobalAuthSettings {
+        blocked_email_domains: Some("example.com".to_string()),
+        ..GlobalAuthSettings::default()
+    });
+    let (st, _, ans) = app
+        .post("/api/identity/sign-up-invitation/sso", confirm.clone())
+        .await?;
+    assert_eq!((st, ans), (StatusCode::OK, json!({})));
+    let consent = app.store.has_project_sso_consent(&proj_id, &invitee.id);
+    assert!(!consent.await?);
+    app.store.set_global_settings(GlobalAuthSettings::default());
+
     // Confirming SSO on Cloud consumes token, accepts invitation, verifies email, and records consent.
     let (st, hdrs, ans) = app
-        .post(
-            "/api/identity/sign-up-invitation/sso",
-            json!({
-                "email": "newcomer@example.com",
-                "token": reg_token,
-                "projectId": proj_id,
-            }),
-        )
+        .post("/api/identity/sign-up-invitation/sso", confirm)
         .await?;
     assert_eq!((st, ans), (StatusCode::OK, json!({})));
     assert_eq!(

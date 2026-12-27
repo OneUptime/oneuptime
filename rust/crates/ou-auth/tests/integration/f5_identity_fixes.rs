@@ -811,6 +811,25 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
         app.store.upsert_user(account).await?;
         assert_eq!(confirm(state, &token, &signature, PROJECT).await, outcome);
     }
+    // Nobody has opened the account, and nobody signs up at its email domain; one whose person
+    // chose its password goes on.
+    let (mut unopened, token, signature) = invited("unopened", &[PROJECT]).await?;
+    unopened.is_password_generated = true;
+    app.store.upsert_user(unopened).await?;
+    let (_, live, signed) = invited("opened", &[PROJECT]).await?;
+    app.store.set_global_settings(GlobalAuthSettings {
+        blocked_email_domains: Some("example.com".to_string()),
+        ..GlobalAuthSettings::default()
+    });
+    assert_eq!(
+        confirm(state, &token, &signature, PROJECT).await,
+        Outcome::AddressRefused
+    );
+    assert_eq!(
+        confirm(state, &live, &signed, PROJECT).await,
+        Outcome::Confirmed
+    );
+    app.store.set_global_settings(GlobalAuthSettings::default());
     let (_, token, signature) = invited("elsewhere", &[UNMANAGED]).await?;
     assert_eq!(
         confirm(state, &token, &signature, PROJECT).await,

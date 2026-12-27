@@ -11,6 +11,7 @@ use crate::project_defaults::WhoLeft;
 use crate::set_up_with_record::MembershipSetUp;
 use ou_auth::joined_and_left::TeamsLeft;
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
+use ou_model_hooks::account_addresses::cloud_account_refusal;
 use ou_model_hooks::state_changes::in_background;
 
 /// SCIM, as a license names it (Node's `EnterpriseFeature.SCIM`).
@@ -21,6 +22,7 @@ pub(crate) const SCIM_FEATURE: &str = "scim";
 ///   created placeholder `User`, stamping `userId` before insert.
 /// - Enforces duplicate `(userId, teamId)` rejection, `Project.seatLimit`, and
 ///   the Free-plan 1-seat cap when billing is enabled (#14332).
+/// - When billing is enabled, makes no account at an address that may not sign up either.
 /// - Auto-accepts invitations for users who already hold an accepted membership
 ///   in the project; otherwise forces `hasAcceptedInvitation = false` for non-root
 ///   / non-master-admin callers.
@@ -421,6 +423,13 @@ impl ModelHooks for TeamMemberHooks {
         let mut target_user_id = invitee.user_id.clone();
 
         if self.is_billing_enabled(&ctx) {
+            // An invitation makes the account of an address that has none, and OneUptime Cloud
+            // makes none that a sign-up would be refused.
+            if let (None, Some(email)) = (&target_user_id, &invited_email) {
+                if let Some(refusal) = cloud_account_refusal(ctx.service, email).await? {
+                    return Err(DbError::BadData(refusal.to_string()));
+                }
+            }
             if let Some(ref project_id) = project_id {
                 let person = target_user_id.as_deref();
                 if let Some(limit) = people_limit(ctx, project_id, person, &create_by.props).await?

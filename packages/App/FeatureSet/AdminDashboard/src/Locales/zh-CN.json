@@ -7639,7 +7639,7 @@
   "No recipients": "无收件人",
   "People": "相关人员",
   "Blocked Email Domains": "已屏蔽的邮箱域名",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "任何人都无法使用这些域名或其子域名下的邮箱地址注册。已有账户仍可登录。",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "任何人都无法使用这些域名或其子域名下的邮箱地址注册。正在使用的账户仍可登录。以这些域名的邮箱地址受邀的人只能通过单点登录进入。",
   "Edit Blocked Domains": "编辑已屏蔽的域名",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "每行一个域名，例如 example.com。更改从下一次注册起生效。",
   "No domains are blocked.": "没有屏蔽任何域名。"

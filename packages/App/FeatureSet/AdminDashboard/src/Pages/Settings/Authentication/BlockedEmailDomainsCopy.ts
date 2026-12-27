@@ -6,8 +6,9 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  * (GlobalConfig.blockedEmailDomains, ou_security::email_domain_blocklist):
  * nobody signs up, or signs in with Google or Microsoft for the first time,
  * with an address at a listed domain or one of its subdomains, and no
- * account's address is changed to one. Accounts that exist already sign in
- * as before.
+ * account's address is changed to one. An account somebody uses signs in as
+ * before; one that was made for somebody, by an invitation or a user sync,
+ * is opened by single sign-on only.
  *
  * Kept free of React so the card and its tests read these exact strings.
  * Every string is a whole sentence or a whole name, wrapped in
@@ -28,7 +29,7 @@ export const BlockedEmailDomainsCopy: {
 } = {
   title: translationKey("Blocked Email Domains"),
   description: translationKey(
-    "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.",
+    "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.",
   ),
   editButton: translationKey("Edit Blocked Domains"),
   fieldTitle: translationKey("Domains"),

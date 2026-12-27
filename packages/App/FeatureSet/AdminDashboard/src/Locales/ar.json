@@ -7639,7 +7639,7 @@
   "No recipients": "لا مستلمين",
   "People": "الأشخاص",
   "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "لا يمكن لأحد التسجيل بعنوان بريد إلكتروني في هذه النطاقات أو نطاقاتها الفرعية. لا يزال بإمكان الحسابات الموجودة تسجيل الدخول.",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "لا يمكن لأحد التسجيل بعنوان بريد إلكتروني في هذه النطاقات أو نطاقاتها الفرعية. لا يزال بإمكان الحسابات المستخدمة تسجيل الدخول. ومن يُدعى بعنوان في أحد هذه النطاقات لا يمكنه الدخول إلا عبر تسجيل الدخول الموحد.",
   "Edit Blocked Domains": "تعديل النطاقات المحظورة",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "نطاق واحد في كل سطر، مثل example.com. يسري أي تغيير على التسجيل التالي.",
   "No domains are blocked.": "لا توجد نطاقات محظورة."

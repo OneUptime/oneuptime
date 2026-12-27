@@ -59,6 +59,7 @@ use ou_db_pg::{
 use ou_domain_core::billing_projects::{PlanChanged, ProjectBillingHooks};
 use ou_domain_core::saas_analytics::SaasAnalytics;
 use ou_notifications::email_address::is_valid_email_address;
+use ou_security::email_domain_blocklist::account_refusal;
 use ou_telemetry::ingestion_keys::KeySecrets;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -1080,15 +1081,23 @@ impl VercelProvider {
             }
             None => {}
         }
-        let is_sign_up_off: Option<bool> = sqlx::query_scalar(
-            r#"SELECT "disableSignup" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        let settings: Option<(Option<bool>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "disableSignup", "blockedEmailDomains" FROM "GlobalConfig"
+               WHERE "deletedAt" IS NULL LIMIT 1"#,
         )
         .fetch_optional(&mut **tx)
-        .await?
-        .flatten();
+        .await?;
+        let (is_sign_up_off, blocked_domains) = settings.unwrap_or_default();
         if is_sign_up_off == Some(true) {
             return Err(VercelRefusal::forbidden("Sign up is disabled.")
                 .saying("OneUptime is not taking new accounts right now."));
+        }
+        // OneUptime Cloud makes no account that a sign-up would be refused.
+        if let Some(refusal) = account_refusal(&email, true, blocked_domains.as_deref()) {
+            return Err(
+                VercelRefusal::forbidden("The user's email address is not accepted.")
+                    .saying(refusal),
+            );
         }
         let id = Uuid::new_v4();
         let salt = PasswordHash::generate_salt();

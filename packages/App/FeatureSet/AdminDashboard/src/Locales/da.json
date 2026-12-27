@@ -7639,7 +7639,7 @@
   "No recipients": "Ingen modtagere",
   "People": "Personer",
   "Blocked Email Domains": "Blokerede e-maildomæner",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "Ingen kan tilmelde sig med en e-mailadresse på disse domæner eller deres underdomæner. Eksisterende konti kan stadig logge ind.",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "Ingen kan tilmelde sig med en e-mailadresse på disse domæner eller deres underdomæner. Konti, der er i brug, kan stadig logge ind. Den, der inviteres på et af disse domæner, kan kun komme ind med single sign-on.",
   "Edit Blocked Domains": "Rediger blokerede domæner",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "Ét domæne pr. linje, f.eks. example.com. En ændring gælder fra næste tilmelding.",
   "No domains are blocked.": "Ingen domæner er blokeret."

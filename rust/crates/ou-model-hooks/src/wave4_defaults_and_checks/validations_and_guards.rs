@@ -1,6 +1,7 @@
 //! Monitor/notification/on-call/repository validations and Team/User protection hooks.
 
 use super::*;
+use crate::account_addresses::blocked_email_domains;
 use crate::common::select_of;
 use crate::probe_pending_work::{feature, mark_pending};
 use crate::rule_criteria_hooks;
@@ -723,25 +724,7 @@ impl BlockedEmailDomains {
     /// none is.
     async fn read(&self, ctx: HookContext<'_>) -> Result<Option<String>, DbError> {
         match self {
-            Self::GlobalConfig => {
-                let Some(table) = find_table("GlobalConfig") else {
-                    return Ok(None);
-                };
-                let select =
-                    Map::from_iter([("blockedEmailDomains".to_string(), Value::Bool(true))]);
-                let mut root = InteractionProps::root();
-                root.ignore_hooks = true;
-                let found = ctx
-                    .service
-                    .find_by(table, Map::new(), Some(&select), None, 0, 1, &root, false)
-                    .await?;
-                Ok(found
-                    .rows
-                    .first()
-                    .and_then(|row| row.get("blockedEmailDomains"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string))
-            }
+            Self::GlobalConfig => blocked_email_domains(ctx.service).await,
             #[cfg(test)]
             Self::Listed(list) => Ok(list.clone()),
         }

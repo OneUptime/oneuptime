@@ -7639,7 +7639,7 @@
   "No recipients": "بدون گیرنده",
   "People": "افراد",
   "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده",
-  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "هیچ‌کس نمی‌تواند با نشانی ایمیلی در این دامنه‌ها یا زیردامنه‌های آن‌ها ثبت‌نام کند. حساب‌هایی که از قبل وجود دارند همچنان می‌توانند وارد شوند.",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts in use can still sign in. Someone invited at one of these domains can come in through single sign-on only.": "هیچ‌کس نمی‌تواند با نشانی ایمیلی در این دامنه‌ها یا زیردامنه‌های آن‌ها ثبت‌نام کند. حساب‌های در حال استفاده همچنان می‌توانند وارد شوند. کسی که با نشانی‌ای در یکی از این دامنه‌ها دعوت شود، فقط با ورود یکپارچه می‌تواند وارد شود.",
   "Edit Blocked Domains": "ویرایش دامنه‌های مسدودشده",
   "One domain per line, such as example.com. A change applies to the next sign-up.": "در هر خط یک دامنه، مانند example.com. هر تغییر از ثبت‌نام بعدی اعمال می‌شود.",
   "No domains are blocked.": "هیچ دامنه‌ای مسدود نشده است."
