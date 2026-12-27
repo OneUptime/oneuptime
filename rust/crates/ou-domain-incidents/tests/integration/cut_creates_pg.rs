@@ -1342,8 +1342,25 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         puts_offline
             .add(&server.pool, "IncidentPrivacyRule", rule, json!({}))
             .await?;
+        let step = "AlertOwnerRule";
+        let mut of_a_check = left_by_node(&server, Create::AlertByAMonitor, step).await?;
+        of_a_check
+            .add(&server.pool, "AlertPrivacyRule", rule, json!({}))
+            .await?;
+        let table = json!({ "assetKey": "orders", "dataStoreId": of_a_check.id_of("Warehouse") });
+        let table = (of_a_check.add(&server.pool, "DataAsset", "orders", table)).await?;
+        let check = json!({
+            "dataAssetId": table,
+            "monitorId": of_a_check.id_of("Checkout"),
+            "checkType": "Failing Rows",
+            "lastRunAt": Utc::now(),
+            "lastRunStatus": "Ran",
+            "health": "Failing",
+            "healthRank": 0,
+        });
+        let check = (of_a_check.add(&server.pool, "DataCheck", "On time", check)).await?;
 
-        start_another(&server, stopped_at.len() + 1).await?;
+        start_another(&server, stopped_at.len() + 2).await?;
         server.follow_up().await?;
         // Its row does not say what the person who declared it may do: OneUptime itself puts the
         // monitor in the status of the incident.
@@ -1355,6 +1372,14 @@ fn what_a_node_release_did_not_finish_is_finished_once() -> TestResult {
         .await?;
         assert_eq!(status, puts_offline.id_of("Offline"));
         assert!(server.is_private(&puts_offline, "Incident").await?);
+        // Whoever may read the check may not read of its alert any more.
+        assert!(server.is_private(&of_a_check, "Alert").await?);
+        let health: String =
+            sqlx::query_scalar(r#"SELECT "health" FROM "DataCheck" WHERE "_id" = $1"#)
+                .bind(check)
+                .fetch_one(&server.pool)
+                .await?;
+        assert_eq!(health, "Passing");
         // The next start finds what is new, and nothing of what the first one finished.
         left_by_node(&server, Create::AlertByAMonitor, "AlertStateTimeline").await?;
         start_another(&server, 1).await?;
