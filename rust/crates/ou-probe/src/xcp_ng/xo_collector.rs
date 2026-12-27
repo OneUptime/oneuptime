@@ -309,17 +309,8 @@ impl XenOrchestraClient {
             });
         }
 
-        let Some(user_val) = read_json_body(&resp) else {
-            return Ok(XcpNgApiTokenSummary {
-                error_code: Some(XcpNgCollectionErrorCode::ApiError),
-                error_message: Some(format!(
-                    "Xen Orchestra at {} answered /rest/v0/users/me with something that is not a user.",
-                    self.where_str
-                )),
-                ..Default::default()
-            });
-        };
-        let Some(user) = user_val.as_object() else {
+        let user_val = read_json_body(&resp);
+        let Some(user) = user_val.as_ref().and_then(Value::as_object) else {
             return Ok(XcpNgApiTokenSummary {
                 error_code: Some(XcpNgCollectionErrorCode::ApiError),
                 error_message: Some(format!(
