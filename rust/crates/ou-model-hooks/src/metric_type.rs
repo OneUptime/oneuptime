@@ -5,13 +5,12 @@
 
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::deps::HookCache;
+use crate::service_references::{distinct_projects, project_column};
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, HookContext, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
     UpdateBy,
 };
-use serde_json::{Map, Value};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -38,36 +37,19 @@ impl MetricTypeHooks {
         Self { cache }
     }
 
-    async fn bump_projects(&self, project_ids: impl IntoIterator<Item = String>) {
+    /// Has every server read the metrics of `projects` again.
+    async fn bump_projects(&self, projects: &[String]) {
         let Some(cache) = self.cache.as_deref() else {
             return;
         };
-        let normalized: Vec<String> = project_ids
-            .into_iter()
-            .map(|id| id.trim().to_ascii_lowercase())
-            .filter(|id| !id.is_empty())
-            .collect();
         bump_cache_generations(
             cache,
             METRIC_TYPE_CATALOG_GENERATION_NAMESPACE,
-            normalized,
+            projects,
             DEFAULT_GENERATION_TTL,
         )
         .await;
     }
-}
-
-fn project_ids_from_rows(rows: &[PgRow]) -> Vec<String> {
-    let mut ids = BTreeSet::new();
-    for row in rows {
-        if let Some(pid) = row.get("projectId").and_then(Value::as_str) {
-            let norm = pid.trim().to_ascii_lowercase();
-            if !norm.is_empty() {
-                ids.insert(norm);
-            }
-        }
-    }
-    ids.into_iter().collect()
 }
 
 #[async_trait]
@@ -75,26 +57,11 @@ impl ModelHooks for MetricTypeHooks {
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
+        _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let pid = created
-            .get("projectId")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .or_else(|| {
-                on_create
-                    .create_by
-                    .data
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string)
-            })
-            .or_else(|| on_create.create_by.props.normalized_tenant_id());
-
-        if let Some(project_id) = pid {
-            self.bump_projects([project_id]).await;
-        }
+        let projects = distinct_projects(std::slice::from_ref(&created));
+        self.bump_projects(&projects).await;
         Ok(created)
     }
 
@@ -103,30 +70,12 @@ impl ModelHooks for MetricTypeHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
         let rows = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &project_column())
             .await?;
-        let mut pids = project_ids_from_rows(&rows);
-        if pids.is_empty() {
-            if let Some(pid) = update_by
-                .query
-                .get("projectId")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| update_by.props.normalized_tenant_id())
-            {
-                pids.push(pid);
-            }
-        }
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(pids),
-        ))
+        let projects = CarryForward::new(distinct_projects(&rows));
+        Ok(OnUpdate::with_carry_forward(update_by, projects))
     }
 
     async fn on_update_success(
@@ -135,8 +84,8 @@ impl ModelHooks for MetricTypeHooks {
         on_update: &mut OnUpdate,
         _updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(pids) = on_update.carry_forward.get::<Vec<String>>() {
-            self.bump_projects(pids.iter().cloned()).await;
+        if let Some(projects) = on_update.carry_forward.get::<Vec<String>>() {
+            self.bump_projects(projects).await;
         }
         Ok(())
     }
@@ -146,30 +95,12 @@ impl ModelHooks for MetricTypeHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
         let rows = ctx
             .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &project_column())
             .await?;
-        let mut pids = project_ids_from_rows(&rows);
-        if pids.is_empty() {
-            if let Some(pid) = delete_by
-                .query
-                .get("projectId")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| delete_by.props.normalized_tenant_id())
-            {
-                pids.push(pid);
-            }
-        }
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(pids),
-        ))
+        let projects = CarryForward::new(distinct_projects(&rows));
+        Ok(OnDelete::with_carry_forward(delete_by, projects))
     }
 
     async fn on_delete_success(
@@ -178,8 +109,8 @@ impl ModelHooks for MetricTypeHooks {
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(pids) = on_delete.carry_forward.get::<Vec<String>>() {
-            self.bump_projects(pids.iter().cloned()).await;
+        if let Some(projects) = on_delete.carry_forward.get::<Vec<String>>() {
+            self.bump_projects(projects).await;
         }
         Ok(())
     }

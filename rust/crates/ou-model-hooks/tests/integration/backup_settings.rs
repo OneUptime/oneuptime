@@ -143,7 +143,7 @@ async fn settings_an_earlier_version_stored_can_be_edited() -> TestResult {
         );
     }
 
-    // An address OneUptime never connects to.
+    // An address OneUptime never connects to, and one that leads nowhere.
     for (endpoint, said) in [
         (
             "http://169.254.169.254/latest",
@@ -153,12 +153,22 @@ async fn settings_an_earlier_version_stored_can_be_edited() -> TestResult {
             "http://127.0.0.1:9000",
             "Backup destination endpoint host 127.0.0.1 is not allowed: loopback address.",
         ),
+        (
+            "http://localhost:9000",
+            "Backup destination endpoint host localhost is not allowed: forbidden host 'localhost'.",
+        ),
+        (
+            "http://minio.invalid:9000",
+            "Could not resolve backup destination endpoint host minio.invalid: ",
+        ),
     ] {
         let mut data = to_minio(json!({}));
         data["config"]["endpoint"] = json!(endpoint);
-        let given = world.update(SETTING, &[setting], data, &admin).await;
-        assert_eq!(refusal(given), said);
+        let refused = refusal(world.update(SETTING, &[setting], data, &admin).await);
+        assert!(refused.starts_with(said), "{refused}");
     }
+    let stored = world.row(SETTING, setting).await?;
+    assert_eq!(stored["config"]["endpoint"], "http://10.0.0.50:9000");
     Ok(())
 }
 

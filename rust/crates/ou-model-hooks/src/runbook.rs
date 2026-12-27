@@ -44,7 +44,6 @@ use ou_tz::Tz;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -85,25 +84,10 @@ const LEGACY_RUNBOOK_SECRET_PREFIX: &str = "runbookSecrets.";
 const RUNBOOK_VARIABLE_NAME_MAX_LENGTH: usize = 100;
 
 /// Model hooks for `Runbook`.
-#[derive(Clone, Default)]
-pub struct RunbookHooks {
-    postgres: Option<PgPool>,
-}
-
-impl std::fmt::Debug for RunbookHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunbookHooks")
-            .field("postgres", &self.postgres.is_some())
-            .finish()
-    }
-}
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunbookHooks;
 
 impl RunbookHooks {
-    /// Creates `RunbookHooks` backed by an optional PostgreSQL pool for atomic `scheduleNextRunAt` CAS.
-    pub fn new(postgres: Option<PgPool>) -> Self {
-        Self { postgres }
-    }
-
     async fn plan_next_run(&self, ctx: HookContext<'_>, runbook_id: Uuid) -> Result<(), DbError> {
         let select = Map::from_iter([
             ("_id".to_string(), Value::Bool(true)),
@@ -163,42 +147,23 @@ impl RunbookHooks {
             return Ok(());
         };
 
-        if let Some(pool) = self
-            .postgres
-            .as_ref()
-            .or_else(|| ctx.service.primary_pool())
-        {
-            sqlx::query(
-                r#"UPDATE "Runbook"
-                   SET "scheduleNextRunAt" = $2,
-                       "updatedAt" = $3
-                   WHERE "_id" = $1
-                     AND "scheduleNextRunAt" IS NULL
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(runbook_id)
-            .bind(next_run)
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(|err| DbError::Database(err.to_string()))?;
+        let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
-        }
-
-        let mut patch = Map::new();
-        patch.insert(
-            "scheduleNextRunAt".to_string(),
-            Value::String(next_run.to_rfc3339()),
-        );
-        ctx.service
-            .update_one_by_id(
-                ctx.table,
-                runbook_id,
-                patch,
-                None,
-                &InteractionProps::root_no_hooks(),
-            )
-            .await?;
+        };
+        sqlx::query(
+            r#"UPDATE "Runbook"
+               SET "scheduleNextRunAt" = $2,
+                   "updatedAt" = $3
+               WHERE "_id" = $1
+                 AND "scheduleNextRunAt" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(runbook_id)
+        .bind(next_run)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?;
         Ok(())
     }
 }

@@ -200,8 +200,44 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-analytics-api base_api and query_rewrites: resource filters become entity conditions",
     ),
     (
+        "CallLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "EmailLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "LlmLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "PushNotificationLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "SmsLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "TelegramLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
         "UserTwoFactorBackupCode",
         "ou-domain-core users: the only writer sets the user and hash and never marks codes used",
+    ),
+    (
+        "WebhookLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "WhatsAppLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
+    ),
+    (
+        "WorkspaceNotificationLog",
+        "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
     ),
 ];
 

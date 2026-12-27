@@ -11,13 +11,13 @@
 use super::{extract_str, generate_random_hex_secret};
 use crate::deps::HookCache;
 use crate::js;
+use crate::service_references::{distinct_projects, project_column};
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
-    OnDelete, OnUpdate, PgRow, UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate, OnDelete,
+    OnUpdate, PgRow, UpdateBy,
 };
-use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -105,11 +105,6 @@ fn trim_name_in_place(data: &mut PgRow) {
     }
 }
 
-#[derive(Debug, Default)]
-struct AffectedProjectsCarry {
-    project_ids: Vec<String>,
-}
-
 #[derive(Clone, Default)]
 pub(super) struct IncomingRequestSecretHooks {
     pub(super) cache: Option<Arc<dyn HookCache>>,
@@ -124,17 +119,12 @@ impl std::fmt::Debug for IncomingRequestSecretHooks {
 }
 
 impl IncomingRequestSecretHooks {
-    async fn forget_policies(&self, project_ids: impl IntoIterator<Item = String>) {
+    async fn forget_policies(&self, projects: &[String]) {
         let Some(cache) = self.cache.as_ref() else {
             return;
         };
-        let unique: BTreeSet<String> = project_ids
-            .into_iter()
-            .map(|id| id.trim().to_ascii_lowercase())
-            .filter(|id| !id.is_empty())
-            .collect();
-        for project_id in unique {
-            let key = incoming_request_secret_policy_cache_key(&project_id);
+        for project_id in projects {
+            let key = incoming_request_secret_policy_cache_key(project_id);
             match tokio::time::timeout(POLICY_EVICT_TIMEOUT, cache.delete(&key)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
@@ -194,23 +184,11 @@ impl ModelHooks for IncomingRequestSecretHooks {
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
+        _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let project_id = created
-            .get("projectId")
-            .and_then(relation_id::read)
-            .or_else(|| {
-                on_create
-                    .create_by
-                    .data
-                    .get("projectId")
-                    .and_then(relation_id::read)
-            })
-            .or_else(|| on_create.create_by.props.normalized_tenant_id());
-        if let Some(pid) = project_id {
-            self.forget_policies([pid]).await;
-        }
+        let projects = distinct_projects(std::slice::from_ref(&created));
+        self.forget_policies(&projects).await;
         Ok(created)
     }
 
@@ -231,23 +209,12 @@ impl ModelHooks for IncomingRequestSecretHooks {
         trim_name_in_place(&mut update_by.data);
         apply_monitor_access_on_update(&mut update_by.data)?;
 
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
         let rows = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &project_column())
             .await?;
-        let project_ids: Vec<String> = rows
-            .iter()
-            .filter_map(|row| row.get("projectId").and_then(relation_id::read))
-            .collect();
-
-        Ok(OnUpdate::with_carry_forward(
-            update_by,
-            CarryForward::new(AffectedProjectsCarry { project_ids }),
-        ))
+        let projects = CarryForward::new(distinct_projects(&rows));
+        Ok(OnUpdate::with_carry_forward(update_by, projects))
     }
 
     async fn on_update_success(
@@ -256,15 +223,9 @@ impl ModelHooks for IncomingRequestSecretHooks {
         on_update: &mut OnUpdate,
         _updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let mut projects = on_update
-            .carry_forward
-            .take::<AffectedProjectsCarry>()
-            .map(|c| c.project_ids)
-            .unwrap_or_default();
-        if let Some(pid) = on_update.update_by.props.normalized_tenant_id() {
-            projects.push(pid);
+        if let Some(projects) = on_update.carry_forward.get::<Vec<String>>() {
+            self.forget_policies(projects).await;
         }
-        self.forget_policies(projects).await;
         Ok(())
     }
 
@@ -273,23 +234,12 @@ impl ModelHooks for IncomingRequestSecretHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-        ]);
         let rows = ctx
             .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &project_column())
             .await?;
-        let project_ids: Vec<String> = rows
-            .iter()
-            .filter_map(|row| row.get("projectId").and_then(relation_id::read))
-            .collect();
-
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(AffectedProjectsCarry { project_ids }),
-        ))
+        let projects = CarryForward::new(distinct_projects(&rows));
+        Ok(OnDelete::with_carry_forward(delete_by, projects))
     }
 
     async fn on_delete_success(
@@ -298,15 +248,9 @@ impl ModelHooks for IncomingRequestSecretHooks {
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let mut projects = on_delete
-            .carry_forward
-            .take::<AffectedProjectsCarry>()
-            .map(|c| c.project_ids)
-            .unwrap_or_default();
-        if let Some(pid) = on_delete.delete_by.props.normalized_tenant_id() {
-            projects.push(pid);
+        if let Some(projects) = on_delete.carry_forward.get::<Vec<String>>() {
+            self.forget_policies(projects).await;
         }
-        self.forget_policies(projects).await;
         Ok(())
     }
 

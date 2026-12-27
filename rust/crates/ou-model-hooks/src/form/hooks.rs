@@ -13,115 +13,46 @@ use super::validate_settings::{
 use super::*;
 use crate::js;
 use async_trait::async_trait;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use base64::Engine;
 use ou_db_pg::relation_id;
 use ou_db_pg::table_permission::{
     check_table_level_block_permissions, check_table_level_permissions, ModelPermissions,
 };
 use ou_db_pg::{
-    decode_bytea_value, CreateBy, DatabaseRequestType, DbError, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    CreateBy, DatabaseRequestType, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnUpdate, PgRow, UpdateBy,
 };
 use ou_schema_ir::find_pg_table;
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 /// Hooks for `Form` (`FormService`).
-#[derive(Clone, Default)]
-pub struct FormHooks {
-    postgres: Option<PgPool>,
-}
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FormHooks;
 
-impl std::fmt::Debug for FormHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FormHooks")
-            .field("postgres", &self.postgres.is_some())
-            .finish()
-    }
+async fn load_file_facts(
+    ctx: HookContext<'_>,
+    file_id: &str,
+) -> Result<Option<FileFacts>, DbError> {
+    let (Some(pool), Ok(file_id)) = (ctx.service.primary_pool(), Uuid::parse_str(file_id)) else {
+        return Ok(None);
+    };
+    let found = sqlx::query_as::<_, (String, i64, Option<String>)>(
+        r#"SELECT "fileType", octet_length("file")::bigint, "projectId"::text
+           FROM "File"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(file_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))?;
+    Ok(found.map(|(file_type, size, project_id)| FileFacts {
+        file_type,
+        size: usize::try_from(size).unwrap_or(usize::MAX),
+        project_id,
+    }))
 }
 
 impl FormHooks {
-    /// Creates `FormHooks` backed by an optional PostgreSQL pool for branding file metadata checks.
-    pub fn new(postgres: Option<PgPool>) -> Self {
-        Self { postgres }
-    }
-
-    async fn load_file_facts(
-        &self,
-        ctx: HookContext<'_>,
-        file_id: &str,
-    ) -> Result<Option<FileFacts>, DbError> {
-        let Ok(uuid) = Uuid::parse_str(file_id) else {
-            return Ok(None);
-        };
-        if let Some(pool) = self
-            .postgres
-            .as_ref()
-            .or_else(|| ctx.service.primary_pool())
-        {
-            let row = sqlx::query(
-                r#"SELECT "fileType", octet_length("file")::bigint AS "size", "projectId"::text AS "projectId"
-                   FROM "File"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(uuid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|err| DbError::Database(err.to_string()))?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            let file_type: String = row.try_get("fileType").unwrap_or_default();
-            let size_i64: i64 = row.try_get("size").unwrap_or(0);
-            let size = usize::try_from(size_i64).unwrap_or(0);
-            let project_id: Option<String> = row.try_get("projectId").ok().flatten();
-            return Ok(Some(FileFacts {
-                file_type,
-                size,
-                project_id,
-            }));
-        }
-
-        let Some(file_table) = find_pg_table("File") else {
-            return Ok(None);
-        };
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("fileType".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-            ("file".to_string(), Value::Bool(true)),
-        ]);
-        let found = ctx
-            .service
-            .find_one_by_id(
-                file_table,
-                uuid,
-                Some(&select),
-                &InteractionProps::root_no_hooks(),
-            )
-            .await?;
-        let Some(row) = found else {
-            return Ok(None);
-        };
-        let file_type = row
-            .get("fileType")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let project_id = row
-            .get("projectId")
-            .and_then(relation_id::read)
-            .map(|id| id.to_ascii_lowercase());
-        let size = row.get("file").map_or(0, byte_length_of_file_value);
-        Ok(Some(FileFacts {
-            file_type,
-            size,
-            project_id,
-        }))
-    }
-
     async fn assert_valid_branding_images(
         &self,
         ctx: HookContext<'_>,
@@ -159,7 +90,7 @@ impl FormHooks {
                     Some(cached) => cached.as_ref(),
                     None => {
                         let loaded = if is_valid_uuid(&file_id) {
-                            self.load_file_facts(ctx, &file_id).await?
+                            load_file_facts(ctx, &file_id).await?
                         } else {
                             None
                         };
@@ -200,19 +131,6 @@ impl FormHooks {
         }
         Ok(())
     }
-}
-
-pub(super) fn byte_length_of_file_value(value: &Value) -> usize {
-    if let Ok(bytes) = decode_bytea_value("file", value) {
-        return bytes.len();
-    }
-    if let Some(s) = value.as_str() {
-        if let Ok(decoded) = BASE64_STANDARD.decode(s) {
-            return decoded.len();
-        }
-        return s.len();
-    }
-    0
 }
 
 pub(super) fn assert_may_set_up_target(
