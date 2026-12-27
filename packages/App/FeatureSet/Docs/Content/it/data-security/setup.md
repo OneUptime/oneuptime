@@ -268,7 +268,7 @@ Non conserva mai un valore grezzo. Ogni tipo di valore viene mascherato in modo 
 | Una dicitura di classificazione di un documento | La dicitura così come è scritta, come «Confidential»: dice cos'è il documento |
 | Qualsiasi altra cosa | Gli ultimi due-quattro caratteri, mantenendo i separatori, come `***-**-6789` |
 
-Disattiva **Conserva campioni mascherati** nelle impostazioni del progetto per conservare solo i conteggi: dalla scansione successiva di ogni archivio, i risultati che scrive non conservano campioni.
+Disattiva **Conserva campioni mascherati** nelle impostazioni del progetto per conservare solo i conteggi. I campioni di tutti i risultati del progetto vengono allora eliminati, anche negli archivi che non vengono più scansionati, e una scansione in corso non ne conserva nessuno. Se lo riattivi, un risultato riceve campioni dalla scansione successiva del suo archivio.
 
 Le copie di dati tra archivi si trovano tramite impronte, non valori: 128 numeri a 16 bit per ogni tipo di dati, sottoposti a hash con una chiave propria del progetto (vedi [Come le impronte restano private](/docs/data-security/flows-access-residency#come-le-impronte-restano-private)).
 

@@ -268,7 +268,7 @@ Det sparar aldrig ett råvärde. Varje sorts värde maskeras så att en person k
 | En dokumentmärkning | Märkningen som den är skriven, som "Confidential": den säger vad dokumentet är |
 | Allt annat | Dess två till fyra sista tecken, med avgränsarna kvar, som `***-**-6789` |
 
-Stäng av **Spara maskerade prov** i projektets inställningar för att bara spara antal: från nästa skanning av varje datalager sparar fynden som den skriver inga prov.
+Stäng av **Spara maskerade prov** i projektets inställningar för att bara spara antal. Då tas proven bort ur alla projektets fynd, även i datalager som inte längre skannas, och en skanning som pågår sparar inga. Slår du på det igen får ett fynd prov från nästa skanning av sitt datalager.
 
 Kopior av data mellan datalager hittas med fingeravtryck, inte med värden: 128 tal på 16 bitar för varje datatyp, hashade med en nyckel som är projektets egen (se [Så förblir fingeravtrycken privata](/docs/data-security/flows-access-residency#hur-fingeravtrycken-förblir-privata)).
 

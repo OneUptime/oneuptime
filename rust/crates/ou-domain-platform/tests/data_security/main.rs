@@ -16,6 +16,7 @@ mod given_names;
 mod group_naming;
 mod grouping;
 mod kept_passwords;
+mod masked_samples;
 mod opened_issues;
 mod owners;
 mod partial_jobs_live;

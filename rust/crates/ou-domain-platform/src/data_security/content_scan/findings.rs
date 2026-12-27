@@ -18,16 +18,19 @@ use crate::data_security::field_suggestion_state::with_pending_fields;
 use crate::data_security::fingerprints::{counted, kept, Fingerprint};
 use crate::data_security::store::SCAN_BEFORE_KEY;
 use crate::data_security::store_row::StoreRow;
+use crate::kept_by_choice::SamplesWhileKept;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::LocationFindings;
 use ou_data_classifier::password_hashes::MAX_PLAINTEXT_PASSWORD_FIELDS;
 use ou_data_classifier::FieldClassification;
 use ou_database_agent::js::utf16_prefix;
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// How long an unseen finding is kept, for its history, before it goes.
@@ -248,10 +251,17 @@ async fn write_findings(
                     || known.is_some_and(|known| known.is_found_by_context)
             ),
         );
+        // Samples may have been turned off since the scan read its setup.
+        let has_samples = columns.get("maskedSamples") != Some(&json!([]));
+        let writes: Vec<Arc<dyn WritesWithRecord>> = if has_samples {
+            vec![Arc::new(SamplesWhileKept)]
+        } else {
+            Vec::new()
+        };
         let is_new = known.is_none();
         let saved = match known {
             Some(known) => service
-                .update_columns_by_id_without_hooks(findings, known.id, columns)
+                .update_columns_by_id_without_hooks_with(findings, known.id, columns, writes)
                 .await
                 .map(|_| ()),
             None => {
@@ -269,10 +279,9 @@ async fn write_findings(
                     ]
                     .map(|(column, value)| (column.to_string(), value)),
                 );
-                service
-                    .create(findings, columns, &InteractionProps::root(), Vec::new())
-                    .await
-                    .map(|_| ())
+                let mut create_by = CreateBy::new(columns, InteractionProps::root());
+                create_by.writes = writes;
+                service.create_with(findings, create_by).await.map(|_| ())
             }
         };
         match saved {

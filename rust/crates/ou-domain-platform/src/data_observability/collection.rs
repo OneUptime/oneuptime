@@ -1165,7 +1165,6 @@ pub async fn collect_store(
     results.extend(snapshot.check_results.take().unwrap_or_default());
     record_check_results(
         ctx.pool,
-        ctx.service,
         ctx.writer,
         &store,
         &results,

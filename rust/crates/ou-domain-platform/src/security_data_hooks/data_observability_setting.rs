@@ -2,14 +2,12 @@
 //! `DataObservabilitySettingService.ts` at `9d77202ce4e`): a project's Data Observability
 //! settings, one row. The most a check may read is a whole number of GB in range, and a
 //! project keeps the failing rows its checks found only while it chooses to: turning that off
-//! deletes what its checks kept, there and then.
+//! deletes what its checks kept, in the same transaction.
 
-use super::common::{id_of, select, table, SecurityDataHookDeps};
-use super::data_rows::{any_of, root};
+use crate::kept_by_choice::KeptByChoice;
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
-use serde_json::{Map, Value};
-use uuid::Uuid;
+use serde_json::Value;
 
 /// The least a check may be let read, in GB (`MIN_GIGABYTES_SCANNED_PER_CHECK`).
 pub const MIN_GIGABYTES_SCANNED_PER_CHECK: i64 = 1;
@@ -36,40 +34,8 @@ pub fn check_values(data: &PgRow) -> Result<(), DbError> {
 }
 
 /// `DataObservabilitySettingService`'s hooks.
-#[derive(Debug, Clone)]
-pub struct DataObservabilitySettingHooks {
-    deps: SecurityDataHookDeps,
-}
-
-impl DataObservabilitySettingHooks {
-    /// The hooks, deleting kept failing rows in `deps`'s database.
-    pub fn new(deps: SecurityDataHookDeps) -> Self {
-        Self { deps }
-    }
-}
-
-/// `DataCheckService.clearFailingRowsOfProject`: deletes what a project's checks kept of its
-/// tables, written as a run writes it - no hooks, and `updatedAt` left as it is - so no
-/// workflow takes it for an edit of a check.
-async fn clear_failing_rows_of_project(
-    deps: &SecurityDataHookDeps,
-    project_id: &str,
-) -> Result<(), DbError> {
-    let Some(pool) = deps.postgres.as_ref() else {
-        return Err(DbError::Database(
-            "The failing rows the checks kept could not be deleted: the database is not reachable from this process.".to_string(),
-        ));
-    };
-    sqlx::query(
-        r#"UPDATE "DataCheck" SET "failingRowsSample" = NULL
-           WHERE "projectId" = $1::uuid AND "failingRowsSample" IS NOT NULL AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .execute(pool)
-    .await
-    .map(|_| ())
-    .map_err(|error| DbError::Database(error.to_string()))
-}
+#[derive(Debug, Clone, Copy)]
+pub struct DataObservabilitySettingHooks;
 
 #[async_trait]
 impl ModelHooks for DataObservabilitySettingHooks {
@@ -85,52 +51,18 @@ impl ModelHooks for DataObservabilitySettingHooks {
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         check_values(&update_by.data)?;
+        KeptByChoice::FailingRows.go_with(&mut update_by);
         Ok(OnUpdate::new(update_by))
-    }
-
-    /// Failing-row capture turned off: each updated project's kept rows deleted. If that
-    /// fails, so does the save, as the setting says they are gone.
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        let turned_off =
-            on_update.update_by.data.get("keepFailingRows") == Some(&Value::Bool(false));
-        if !turned_off || updated_ids.is_empty() {
-            return Ok(());
-        }
-        let query = Map::from_iter([("_id".to_string(), any_of(updated_ids))]);
-        let settings = ctx
-            .service
-            .find_by(
-                table("DataObservabilitySetting")?,
-                query,
-                Some(&select(&["_id", "projectId"])),
-                None,
-                0,
-                u32::try_from(updated_ids.len()).unwrap_or(u32::MAX),
-                &root(),
-                false,
-            )
-            .await?;
-        for setting in &settings.rows {
-            if let Some(project_id) = id_of(setting, "projectId") {
-                clear_failing_rows_of_project(&self.deps, &project_id).await?;
-            }
-        }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Map};
 
     fn checked(value: Value) -> Result<(), String> {
         let data = Map::from_iter([("maxGigabytesScannedPerCheck".to_string(), value)]);

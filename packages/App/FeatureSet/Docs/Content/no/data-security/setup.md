@@ -268,7 +268,7 @@ Det tar aldri vare på en rå verdi. Hver type verdi maskeres slik at et mennesk
 | En dokumentmerking | Merkingen slik den er skrevet, som «Confidential»: den sier hva dokumentet er |
 | Alt annet | De to til fire siste tegnene, med skilletegn beholdt, som `***-**-6789` |
 
-Slå av **Behold maskerte prøver** i prosjektets innstillinger for å beholde bare tellinger: fra neste skanning av hvert datalager tar funnene den skriver, ikke vare på noen prøver.
+Slå av **Behold maskerte prøver** i prosjektets innstillinger for å beholde bare tellinger. Da slettes prøvene i alle prosjektets funn, også i datalagre som ikke lenger skannes, og en skanning som pågår, beholder ingen. Slår du det på igjen, får et funn prøver fra neste skanning av datalageret sitt.
 
 Kopier av data mellom datalagre finnes ved hjelp av fingeravtrykk, ikke verdier: 128 tall på 16 biter for hver datatype, hashet med prosjektets egen nøkkel (se [Hvordan fingeravtrykk holdes private](/docs/data-security/flows-access-residency#slik-holdes-fingeravtrykk-private)).
 

@@ -12,7 +12,6 @@
 
 use crate::data_observability::asset_facts::{attribute, data_table_key};
 use crate::data_observability::check_alerts::DATA_CHECK_METRIC_NAME;
-use crate::data_observability::check_planner::data_observability_settings;
 use crate::data_observability::failing_rows::{mask_failing_rows, MaskedColumns};
 use crate::data_observability::js::decimal_column_text;
 use crate::data_observability::metric_rows::{
@@ -22,12 +21,12 @@ use crate::data_observability::metric_rows::{
 use crate::data_observability::owed_metrics::{OwedBy, OwedMetrics, WaitingCheck};
 use crate::data_observability::reconciliation_compare::compare_for_reconciliations;
 use crate::data_observability::table_health::{DataCheckRunResult, MAX_CHECK_ERROR_LENGTH};
+use crate::kept_by_choice::KeptByChoice;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_database_agent::rows::storable_text;
 use ou_db_pg::data_check_health::refresh_checks;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::PgService;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -133,7 +132,6 @@ impl CheckRun<'_> {
         pool: &PgPool,
         project_id: Uuid,
         owed: Vec<Value>,
-        keep_failing_rows: bool,
         collected_at: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
         let (check, result) = (self.check, self.result);
@@ -152,10 +150,14 @@ impl CheckRun<'_> {
             .map(i64::from)
             .filter(|i| *i != 0)
             .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
+        let mut tx = pool.begin().await?;
         // A project that keeps no failing rows keeps none of an earlier run either; one that
         // keeps them keeps what a run brings, masked again by what the server knows
         // (`getFailingRowsToWrite`), and a run that brings none leaves the last ones as they were.
-        let failing_rows: Option<Option<Value>> = if keep_failing_rows {
+        let are_kept = KeptByChoice::FailingRows
+            .is_kept(&mut tx, project_id)
+            .await?;
+        let failing_rows: Option<Option<Value>> = if are_kept {
             result.failing_rows.as_ref().map(|rows| {
                 Some(Value::Array(
                     mask_failing_rows(rows, &MaskedColumns::new())
@@ -167,7 +169,6 @@ impl CheckRun<'_> {
         } else {
             Some(None)
         };
-        let mut tx = pool.begin().await?;
         sqlx::query(
             r#"UPDATE "DataCheck"
                SET "lastRunAt" = $2,
@@ -219,7 +220,6 @@ impl CheckRun<'_> {
 /// sides were read. Returns how many metric rows were written.
 pub async fn record_check_results(
     pool: &PgPool,
-    service: &PgService,
     writer: &dyn MetricRowsWriter,
     store: &IngestStore,
     results: &[DataCheckRunResult],
@@ -295,9 +295,6 @@ pub async fn record_check_results(
     let retention_days = MonitorMetricRetention::shared()
         .retention_days(pool, Utc::now())
         .await;
-    let settings = data_observability_settings(pool, service, store.project_id)
-        .await
-        .map_err(|e| e.to_string())?;
     let mut metric_rows = Vec::new();
     let mut runs: Vec<CheckRun<'_>> = Vec::new();
     for result in results {
@@ -362,15 +359,7 @@ pub async fn record_check_results(
             Ok(()) => Vec::new(),
             Err(_) => metric_rows[run.rows.clone()].to_vec(),
         };
-        let noted = run
-            .note(
-                pool,
-                store.project_id,
-                owed,
-                settings.keep_failing_rows,
-                collected_at,
-            )
-            .await;
+        let noted = run.note(pool, store.project_id, owed, collected_at).await;
         if let Err(error) = noted {
             tracing::error!(
                 "Data Observability: could not record the run of check {}: {error}",

@@ -268,7 +268,7 @@ Nunca guarda un valor en bruto. Cada clase de valor se enmascara para que una pe
 | Una marca de documento | La marca tal como está escrita, como «Confidencial»: dice qué es el documento |
 | Cualquier otra cosa | Sus dos a cuatro últimos caracteres, con los separadores conservados, como `***-**-6789` |
 
-Desactiva **Conservar muestras enmascaradas** en los ajustes del proyecto para guardar solo recuentos: a partir del siguiente escaneo de cada almacén, los hallazgos que escriba no guardan muestras.
+Desactiva **Conservar muestras enmascaradas** en los ajustes del proyecto para guardar solo recuentos. Se eliminan entonces las muestras de todos los hallazgos del proyecto, también en almacenes que ya no se escanean, y un escaneo en curso no guarda ninguna. Si lo vuelves a activar, un hallazgo recibe muestras a partir del siguiente escaneo de su almacén.
 
 Las copias de datos entre almacenes se encuentran por huellas, no por valores: 128 números de 16 bits por cada tipo de datos, con un hash hecho con una clave propia del proyecto (consulta [Cómo se mantienen privadas las huellas](/docs/data-security/flows-access-residency#cómo-se-mantienen-privadas-las-huellas)).
 

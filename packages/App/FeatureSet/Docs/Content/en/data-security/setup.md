@@ -268,7 +268,7 @@ It never keeps a raw value. Each kind of value is masked so that a person can re
 | A document marking | The marking as written, such as "Confidential": it says what the document is |
 | Anything else | Its last two to four characters, with separators kept, such as `***-**-6789` |
 
-Turn **Keep Masked Samples** off in the project's settings to keep counts only: from the next scan of each store, the findings it writes keep no samples.
+Turn **Keep Masked Samples** off in the project's settings to keep counts only. The samples of all the project's findings are then deleted, also those in stores that are no longer scanned, and a scan that is running keeps none. Turn it on again, and a finding gets samples from the next scan of its store.
 
 Copies of data between stores are found by fingerprints, not values: 128 numbers of 16 bits for each data type, hashed with a key of the project's own (see [How fingerprints stay private](/docs/data-security/flows-access-residency#how-fingerprints-stay-private)).
 
