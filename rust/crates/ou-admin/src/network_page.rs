@@ -15,7 +15,8 @@
 //! - Custom domains: every project's, counted by state, with how many of their
 //!   certificates fail to renew or expire and why the free ones fail. Counts
 //!   only: a domain is its project's, whose Setup health says what is wrong
-//!   with it (#13012), so none is a finding here.
+//!   with it (#13012). Those this server itself keeps from renewing are one
+//!   finding of OneUptime Health's ([`crate::custom_domain_renewals`]).
 //! - Outbound: each host the server's settings use, reached the way
 //!   OneUptime's own requests reach it, directly or through the outbound proxy
 //!   (the Network check).

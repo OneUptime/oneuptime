@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 ドメインの DNS レコードをクラスターのロードバランサーに向け、Let's Encrypt がポート 80 と 443 に到達できるようにします。cert-manager では、`kubectl describe certificate` が更新されなかった理由を示します。
 :::
 
+### カスタムドメインの証明書
+
+OneUptime は一部のプロジェクトのカスタムドメインの証明書を更新できません。原因はこのサーバーにあります: ポート 80 がインターネットに閉じている、このサーバーが Let's Encrypt に到達できない、または Let's Encrypt のアカウントが上限に達している、のいずれかです。更新が一日失敗し続け、証明書の残りが三週間を切ると表示されるため、ブラウザーがドメインを拒否する前に直す時間があります。DNS レコードなど、ドメイン自身の理由で失敗しているものは数えられず、代わりにそのプロジェクト所有者にメールが送られます。
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+サーバーのファイアウォールとクラウド事業者の両方で、ポート 80 をインターネットに開き、OneUptime に届くようにします。前段のプロキシは `/.well-known/acme-challenge/` を通す必要があります。サーバーから `acme-v02.api.letsencrypt.org` に HTTPS で到達できるようにします。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Let's Encrypt がクラスターのロードバランサーのポート 80 に到達できるようにし、OneUptime の前段のプロキシに `/.well-known/acme-challenge/` を通させます。OneUptime の Pod から `acme-v02.api.letsencrypt.org` に HTTPS で到達できるようにします。
+:::
+
+再起動は必要ありません。OneUptime は、前回の試行から長くても六時間後に、自分でもう一度試します。まだ更新できないカスタムドメインの数は、**ネットワークとドメイン** に理由ごとに表示されます。
+
 ### TLS 証明書検証
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` は、OneUptime が行うすべての HTTPS 接続で証明書の確認をオフにするため、ネットワーク上の誰でも OneUptime が送るものを読み、変更できます。代わりに、一つの設定で、ネットワークが使う認証局を信頼させてください: 各手順は [独自の認証局を信頼する](/docs/self-hosted/private-network-access#独自の認証局を信頼する) にあります。

@@ -22,6 +22,7 @@ use crate::clickhouse_replica_disks::read_replica_disks;
 use crate::clickhouse_schema::clickhouse_schema_finding;
 use crate::clock_skew::{clock_findings, ClockReading};
 use crate::custom_channels::{custom_channel_findings, CustomChannelFact, CUSTOM_CHANNELS_CHECK};
+use crate::custom_domain_renewals::{custom_domain_certificate_finding, read_failing_renewals};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::ping;
 use crate::delivery_ledger::{
@@ -776,9 +777,10 @@ impl PgInstallationHealthFindings {
     }
 
     /// The TLS certificates (`tlsCertificateFindings`,
-    /// `servedCertificateFindings`): HOST's certificate OneUptime orders,
-    /// read while PostgreSQL answers, and the certificate people get at
-    /// HOST, read from this server, which asks no datastore.
+    /// `servedCertificateFindings`): HOST's certificate OneUptime orders and
+    /// the custom domains' that this server keeps from renewing, read while
+    /// PostgreSQL answers, and the certificate people get at HOST, read from
+    /// this server, which asks no datastore.
     pub(super) async fn check_tls_certificates(
         &self,
         checks: &mut Checks,
@@ -792,33 +794,31 @@ impl PgInstallationHealthFindings {
             return;
         };
         let now = Utc::now();
-        let issues = if is_postgres_reachable {
-            match read_primary_host_tls_certificate_issues(
-                &self.pool,
-                self.cache.as_deref(),
-                settings,
-                now,
-            )
-            .await
-            {
-                Ok(issues) => issues,
-                Err(err) => {
-                    checks.failed(TLS_CERTIFICATES_CHECK, err);
-                    Vec::new()
-                }
-            }
+        let (issues, failing) = if is_postgres_reachable {
+            let cache = self.cache.as_deref();
+            let read = tokio::try_join!(
+                read_primary_host_tls_certificate_issues(&self.pool, cache, settings, now),
+                read_failing_renewals(&self.pool, cache, settings, now),
+            );
+            read.unwrap_or_else(|err| {
+                checks.failed(TLS_CERTIFICATES_CHECK, err);
+                (Vec::new(), Vec::new())
+            })
         } else {
             checks.not_run(
                 TLS_CERTIFICATES_CHECK,
                 UncheckedReason::DatastoreDown("postgres"),
             );
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let served = check_served_certificate(settings, now, false).await;
         for found in tls_certificate_findings(&issues, self.install_kind) {
             checks.push(found);
         }
         for found in served_certificate_findings(served.as_ref(), &issues, self.install_kind) {
+            checks.push(found);
+        }
+        if let Some(found) = custom_domain_certificate_finding(&failing, now, self.install_kind) {
             checks.push(found);
         }
     }

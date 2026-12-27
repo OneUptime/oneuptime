@@ -778,6 +778,11 @@ export enum InstallationHealthFindingId {
    * balancer, cert-manager.
    */
   TlsServedCertificate = "tls-served-certificate",
+  /*
+   * Custom domains whose certificates do not renew for a cause on this
+   * server (#13225): counted, never named, as a domain is its project's.
+   */
+  CustomDomainCertificatesNotRenewed = "custom-domain-certificates-not-renewed",
   EnterpriseLicenseExpiring = "enterprise-license-expiring",
   ExtendedSendingChannelFailing = "extended-sending-channel-failing",
   /*
@@ -3115,6 +3120,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Serve a certificate from an authority browsers trust, with its whole chain, where TLS ends: OneUptime's ingress, your proxy, load balancer or cert-manager.",
     ),
   },
+  [InstallationHealthFindingId.CustomDomainCertificatesNotRenewed]: {
+    title: translationKey("Custom domain certificates"),
+    guide: ONEUPTIME_HEALTH_GUIDES.customDomainCertificates,
+    words: translationKey(
+      "OneUptime cannot renew the certificates of {{customDomains}}, for a cause on this server. From {{expiresAt}} on, browsers refuse the first of them.",
+    ),
+    fix: translationKey(
+      "Open port 80 of this server to the internet and have it reach OneUptime, so Let's Encrypt can check the custom domains. Look for CoreSSL in the app or worker logs for each attempt.",
+    ),
+  },
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: {
     title: translationKey("Enterprise license"),
     guide: ONEUPTIME_HEALTH_GUIDES.enterpriseLicense,
@@ -3844,6 +3859,15 @@ export const INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE: Readonly<
   [CertificateOrderFailureCause.RejectedName]: translationKey(
     "Set HOST to a public domain name: Let's Encrypt does not issue certificates for {{domain}}.",
   ),
+};
+
+// How many custom domains, in the reader's language.
+export const INSTALLATION_HEALTH_CUSTOM_DOMAINS: Readonly<{
+  one: string;
+  other: string;
+}> = {
+  one: translationKey("{{count}} custom domain"),
+  other: translationKey("{{count}} custom domains"),
 };
 
 // How much of an order's reason a TLS finding shows.

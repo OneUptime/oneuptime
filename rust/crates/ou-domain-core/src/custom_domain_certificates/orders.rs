@@ -27,6 +27,7 @@ pub use ou_admin::certificate_order_failures::{
     classify_detail, CertificateOrderError, CertificateOrderFailureCause,
 };
 use ou_admin::certificates::is_internal_record_domain;
+use ou_admin::custom_domain_renewals::RENEW_LEAD_TIME_MAX_IN_DAYS;
 use ou_cache::redis_semaphore::{LockRequest, LostLockError, Semaphore};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_workers::execution::JobDeadline;
@@ -81,11 +82,9 @@ pub const RETRY_GRACE_IN_MINUTES: i64 = 2;
 /// What a failure says when its order said nothing.
 pub const DEFAULT_FAILURE_ERROR: &str = "We could not order an SSL certificate for this domain.";
 
-/// The earliest and latest a certificate is renewed before it expires, spread by its name
-/// (`RENEW_LEAD_TIME_MIN_IN_DAYS`, `RENEW_LEAD_TIME_MAX_IN_DAYS`).
+/// The fewest days before it expires that a certificate is renewed; the days are spread by its
+/// name up to [`RENEW_LEAD_TIME_MAX_IN_DAYS`].
 pub const RENEW_LEAD_TIME_MIN_IN_DAYS: i64 = 25;
-/// See [`RENEW_LEAD_TIME_MIN_IN_DAYS`].
-pub const RENEW_LEAD_TIME_MAX_IN_DAYS: i64 = 40;
 /// The lifetime the lead times are made for: Let's Encrypt's (`LEAD_TIME_LIFETIME_IN_DAYS`).
 pub const LEAD_TIME_LIFETIME_IN_DAYS: i64 = 90;
 

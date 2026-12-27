@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Apunta el registro DNS del dominio al balanceador de carga del clúster y deja que Let's Encrypt llegue a los puertos 80 y 443. Con cert-manager, `kubectl describe certificate` dice por qué no se renovó.
 :::
 
+### Certificados de dominios personalizados
+
+OneUptime no puede renovar los certificados de los dominios personalizados de algunos proyectos, por una causa en este servidor: el puerto 80 está cerrado a internet, el servidor no puede llegar a Let's Encrypt, o su cuenta de Let's Encrypt ha alcanzado un límite. El hallazgo aparece cuando las renovaciones llevan un día fallando y a un certificado le quedan menos de tres semanas, así que hay tiempo antes de que los navegadores rechacen el dominio. Un dominio que falla por una causa propia, como su registro DNS, no se cuenta: en su lugar, sus propietarios del proyecto reciben un correo.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Abre el puerto 80 a internet, en el cortafuegos del servidor y en tu proveedor de nube, y haz que llegue a OneUptime: un proxy delante tiene que dejar pasar `/.well-known/acme-challenge/`. Deja que el servidor llegue a `acme-v02.api.letsencrypt.org` por HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Deja que Let's Encrypt llegue al puerto 80 del balanceador de carga del clúster, y haz que un proxy delante de OneUptime deje pasar `/.well-known/acme-challenge/`. Deja que los pods de OneUptime lleguen a `acme-v02.api.letsencrypt.org` por HTTPS.
+:::
+
+No hay nada que reiniciar: OneUptime vuelve a intentarlo por sí mismo, como mucho seis horas después del último intento. **Red y dominios** cuenta los dominios personalizados que siguen sin renovarse, por motivo.
+
 ### Verificación de certificados TLS
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` desactiva las comprobaciones de certificados en cada conexión HTTPS que abre OneUptime, así que cualquiera en la red puede leer y cambiar lo que envía. Confía en su lugar en la autoridad de certificación que usa tu red, con un solo ajuste: [Confiar en tu propia autoridad de certificación](/docs/self-hosted/private-network-access#confiar-en-tu-propia-autoridad-de-certificación) tiene cada paso.

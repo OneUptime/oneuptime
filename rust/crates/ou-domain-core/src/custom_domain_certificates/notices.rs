@@ -1,6 +1,6 @@
 //! What a project's owners are told of their custom domains' certificates (#12983), once a day
-//! (`Certificates:NotifyCustomDomainOwners`): Node's `CustomDomainCertificateNotices`,
-//! `CustomDomainCertificateNotice` and `CertificateOrderFailureCauseUtil.sidesOf`.
+//! (`Certificates:NotifyCustomDomainOwners`): Node's `CustomDomainCertificateNotices` and
+//! `CustomDomainCertificateNotice`.
 //!
 //! A custom domain's certificate usually fails for a cause only its project can fix: its DNS
 //! record changed or was removed, a CAA record was added, the certificate it uploaded runs
@@ -14,7 +14,8 @@
 //! - the certificate its owner uploaded expires within 30 days, or within 7.
 //!
 //! A cause on the server's side (port 80 closed for every domain, Let's Encrypt out of reach,
-//! the installation's own rate limit) is never told to a project. Each domain's row keeps what
+//! the installation's own rate limit) is never told to a project: OneUptime Health tells the
+//! server's admin of it ([`ou_admin::custom_domain_renewals`]). Each domain's row keeps what
 //! was found (`certificateNotice`), written only on a change and without touching the row's
 //! `updatedAt`, which the CNAME sweep reads; the owners hear of each domain once for each
 //! change, in one email per project. The rows that count as told are written with what the
@@ -27,6 +28,11 @@ use super::orders::{
 use crate::custom_domains::{normalize_dns_name, CertificateOrderFailure};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_admin::custom_domain_renewals::{
+    read_failing_renewals, FailureSide, CERTIFICATE_RENEWAL_FAILING_DAYS_LEFT,
+    CERTIFICATE_RENEWAL_FAILING_FOR_IN_HOURS,
+};
+use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_markdown::safe_html_escape;
 use ou_workers::catalog::JobDomain;
 use ou_workers::cron::HandlerError;
@@ -40,12 +46,6 @@ use sqlx::{Acquire as _, PgExecutor, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
-/// How long a free certificate's renewal must have failed in a row before its project's owners
-/// hear of it (`CERTIFICATE_RENEWAL_FAILING_FOR_IN_HOURS`).
-pub const CERTIFICATE_RENEWAL_FAILING_FOR_IN_HOURS: i64 = 24;
-/// A renewal that fails for another cause of the project's own is told of once fewer days than
-/// this are left (`CERTIFICATE_RENEWAL_FAILING_DAYS_LEFT`).
-pub const CERTIFICATE_RENEWAL_FAILING_DAYS_LEFT: i64 = 21;
 /// An uploaded certificate is told of this many days before it expires
 /// (`UPLOADED_CERTIFICATE_WARNING_DAYS`)...
 pub const UPLOADED_CERTIFICATE_WARNING_DAYS: i64 = 30;
@@ -95,15 +95,6 @@ impl NoticeState {
             Self::UploadedExpiresSoon | Self::UploadedExpiresThisWeek
         )
     }
-}
-
-/// Whose move a failed order is (`CertificateOrderFailureSide`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailureSide {
-    /// The installation's admin fixes it: port 80, the way out, the account.
-    Server,
-    /// The domain's owner fixes it, or nobody needs to.
-    DomainOwner,
 }
 
 /// What is wrong with a domain's certificate now (`CustomDomainCertificateProblem`).
@@ -188,52 +179,6 @@ pub fn format_notice_time(value: &str) -> String {
         Some(at) => at.format("%Y-%m-%d %H:%M UTC").to_string(),
         None => value.to_string(),
     }
-}
-
-/// Whose move each failing domain is, by domain (`CertificateOrderFailureCauseUtil.sidesOf`): a
-/// cause of the domain's own is its owner's; Let's Encrypt out of reach and the installation's
-/// own account are the server's; port 80 is the server's when it fails for HOST, or for two
-/// domains or more, and the one domain's otherwise. A failure nobody could read has no side.
-pub fn sides_of(
-    failing: &[(String, CertificateOrderFailureCause, bool)],
-) -> HashMap<String, FailureSide> {
-    use CertificateOrderFailureCause as Cause;
-    let owners = [
-        Cause::Dns,
-        Cause::CnameRemoved,
-        Cause::Caa,
-        Cause::RejectedName,
-        Cause::NameRateLimit,
-    ];
-    let reachability = [
-        Cause::Connection,
-        Cause::IncorrectResponse,
-        Cause::SelfCheck,
-    ];
-    let reaching: Vec<&(String, Cause, bool)> = failing
-        .iter()
-        .filter(|(_, cause, _)| reachability.contains(cause))
-        .collect();
-    let port_80_is_the_servers =
-        reaching.len() >= 2 || reaching.iter().any(|(_, _, is_primary)| *is_primary);
-    let mut sides = HashMap::new();
-    for (domain, cause, _) in failing {
-        if owners.contains(cause) {
-            sides.insert(domain.clone(), FailureSide::DomainOwner);
-        } else if reachability.contains(cause) {
-            sides.insert(
-                domain.clone(),
-                if port_80_is_the_servers {
-                    FailureSide::Server
-                } else {
-                    FailureSide::DomainOwner
-                },
-            );
-        } else if *cause != Cause::Other {
-            sides.insert(domain.clone(), FailureSide::Server);
-        }
-    }
-    sides
 }
 
 /// What the project's owners are to hear of a domain's certificate now, or `None`: nothing
@@ -482,8 +427,8 @@ pub struct NoticeRun<'a> {
     pub now: DateTime<Utc>,
     /// Whether the owners are emailed (`CUSTOM_DOMAIN_CERTIFICATE_EMAILS`).
     pub may_tell: bool,
-    /// HOST's name, whose certificate only the admin can fix.
-    pub primary_host: &'a str,
+    /// HOST, whose certificate only the admin can fix.
+    pub host: &'a TlsCertificateSettings,
     /// Past it, no other domain is started (#12154).
     pub deadline: Option<&'a JobDeadline>,
 }
@@ -761,9 +706,9 @@ async fn note_told(
 }
 
 /// The daily run (`CustomDomainCertificateNotices.run`): reads every custom domain, the free
-/// certificate each has, the last failed order of each and of HOST, and whose move each failure
-/// is; keeps what it finds on each row; has the owners of each project told that have something
-/// new to hear.
+/// certificate each has, the last failed order of each, and whose move each failure is; keeps
+/// what it finds on each row; has the owners of each project told that have something new to
+/// hear.
 ///
 /// # Errors
 ///
@@ -774,29 +719,23 @@ pub async fn run(
     run: NoticeRun<'_>,
 ) -> Result<NoticeRunResult, String> {
     let rows = read_rows(pool, None).await.map_err(|err| err.to_string())?;
-    let primary_host = normalize_dns_name(run.primary_host);
     let mut seen = HashSet::new();
     let names: Vec<String> = rows
         .iter()
         .map(|row| row.domain.clone())
-        .chain(std::iter::once(primary_host.clone()))
         .filter(|name| !name.is_empty() && seen.insert(name.clone()))
         .collect();
     let certificates = find_certificates_by_domain(pool, &names)
         .await
         .map_err(|err| err.to_string())?;
     let failures = failures_of(cache, &names).await;
-    let facts_of_failures: Vec<(String, CertificateOrderFailureCause, bool)> = failures
-        .iter()
-        .filter_map(|(domain, failure)| {
-            let cause = failure
-                .cause
-                .as_deref()
-                .and_then(CertificateOrderFailureCause::read)?;
-            Some((domain.clone(), cause, *domain == primary_host))
-        })
-        .collect();
-    let sides = sides_of(&facts_of_failures);
+    let sides: HashMap<String, FailureSide> =
+        read_failing_renewals(pool, Some(cache), run.host, run.now)
+            .await
+            .map_err(|err| err.to_string())?
+            .into_iter()
+            .filter_map(|renewal| Some((renewal.domain, renewal.side?)))
+            .collect();
 
     let mut result = NoticeRunResult::default();
     let mut to_tell: BTreeMap<Uuid, Vec<(NoticeRow, Notice)>> = BTreeMap::new();
@@ -853,7 +792,6 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use CertificateOrderFailureCause as Cause;
 
     fn at(iso_text: &str) -> DateTime<Utc> {
         date_of(iso_text).unwrap_or(DateTime::<Utc>::MIN_UTC)
@@ -867,29 +805,6 @@ mod tests {
             first_failed_at: Some(first.to_string()),
             failures: 4,
         }
-    }
-
-    #[test]
-    fn port_80_is_one_domains_own_until_two_fail_or_hosts_does() {
-        let one = sides_of(&[("a.test".to_string(), Cause::Connection, false)]);
-        assert_eq!(one.get("a.test"), Some(&FailureSide::DomainOwner));
-        let two = sides_of(&[
-            ("a.test".to_string(), Cause::Connection, false),
-            ("b.test".to_string(), Cause::IncorrectResponse, false),
-            ("c.test".to_string(), Cause::Caa, false),
-            ("d.test".to_string(), Cause::Other, false),
-            ("e.test".to_string(), Cause::AccountRateLimit, false),
-        ]);
-        assert_eq!(two.get("a.test"), Some(&FailureSide::Server));
-        assert_eq!(two.get("b.test"), Some(&FailureSide::Server));
-        assert_eq!(two.get("c.test"), Some(&FailureSide::DomainOwner));
-        assert_eq!(two.get("d.test"), None);
-        assert_eq!(two.get("e.test"), Some(&FailureSide::Server));
-        let host = sides_of(&[
-            ("a.test".to_string(), Cause::Connection, false),
-            ("host.test".to_string(), Cause::SelfCheck, true),
-        ]);
-        assert_eq!(host.get("a.test"), Some(&FailureSide::Server));
     }
 
     #[test]

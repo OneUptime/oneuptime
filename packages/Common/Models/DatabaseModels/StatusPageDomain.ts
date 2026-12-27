@@ -630,10 +630,9 @@ export default class StatusPageDomain extends BaseModel {
   /*
    * What OneUptime last found about to stop this domain's certificate
    * working, for a cause only its project can fix, and when the project's
-   * owners were emailed of it (#12983, CustomDomainCertificateNotice): kept
-   * by the daily run that emails them (CustomDomainCertificateNotices), and
-   * read by the project's Setup health. OneUptime's own: never read or
-   * written through the API.
+   * owners were emailed of it (#12983): kept by the daily run that emails
+   * them, and read by the project's Setup health. OneUptime's own: never read
+   * or written through the API.
    */
   @ColumnAccessControl({
     create: [],

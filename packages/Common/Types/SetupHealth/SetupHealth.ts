@@ -427,7 +427,7 @@ export enum SetupHealthCertificateReason {
 /*
  * Why a custom domain's free certificate is about to stop working
  * (StatusPageDomainCertificateEnding's reasons, #12983): what the daily run
- * found and emailed the project's owners of (CustomDomainCertificateNotice).
+ * found and emailed the project's owners of.
  * Its renewal has failed for a day with under three weeks left, or its
  * CNAME record no longer points here while the certificate still serves.
  */

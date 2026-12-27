@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Richten Sie den DNS-Eintrag der Domain auf den Load Balancer des Clusters, und lassen Sie Let's Encrypt die Ports 80 und 443 erreichen. Mit cert-manager sagt `kubectl describe certificate`, warum es nicht erneuert wurde.
 :::
 
+### Zertifikate benutzerdefinierter Domains
+
+OneUptime kann die Zertifikate der benutzerdefinierten Domains einiger Projekte nicht erneuern, und die Ursache liegt auf diesem Server: Port 80 ist zum Internet geschlossen, der Server erreicht Let's Encrypt nicht, oder sein Let's-Encrypt-Konto hat ein Limit erreicht. Der Befund erscheint, sobald die Erneuerungen einen Tag lang fehlgeschlagen sind und ein Zertifikat weniger als drei Wochen übrig hat, sodass Zeit bleibt, bevor Browser die Domain ablehnen. Eine Domain, die aus einem eigenen Grund scheitert, etwa wegen ihres DNS-Eintrags, zählt nicht mit: Stattdessen erhalten ihre Projektinhaber eine E-Mail.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Öffnen Sie Port 80 zum Internet, in der Firewall des Servers und bei Ihrem Cloud-Anbieter, und lassen Sie ihn OneUptime erreichen: Ein Proxy davor muss `/.well-known/acme-challenge/` weiterleiten. Lassen Sie den Server `acme-v02.api.letsencrypt.org` über HTTPS erreichen.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Lassen Sie Let's Encrypt Port 80 des Load Balancers des Clusters erreichen, und lassen Sie einen Proxy vor OneUptime `/.well-known/acme-challenge/` weiterleiten. Lassen Sie die Pods von OneUptime `acme-v02.api.letsencrypt.org` über HTTPS erreichen.
+:::
+
+Sie müssen nichts neu starten: OneUptime versucht es von selbst erneut, spätestens sechs Stunden nach dem letzten Versuch. **Netzwerk & Domains** zählt die benutzerdefinierten Domains, deren Erneuerung noch fehlschlägt, nach Grund.
+
 ### Prüfung von TLS-Zertifikaten
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` schaltet die Zertifikatsprüfung für jede HTTPS-Verbindung ab, die OneUptime aufbaut, sodass jeder im Netzwerk lesen und ändern kann, was es sendet. Vertrauen Sie stattdessen mit einer einzigen Einstellung der Zertifizierungsstelle, die Ihr Netzwerk verwendet: [Ihrer eigenen Zertifizierungsstelle vertrauen](/docs/self-hosted/private-network-access#ihrer-eigenen-zertifizierungsstelle-vertrauen) enthält jeden Schritt.

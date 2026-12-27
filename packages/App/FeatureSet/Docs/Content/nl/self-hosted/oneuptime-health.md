@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Laat het DNS-record van het domein naar de load balancer van het cluster wijzen, en laat Let's Encrypt poorten 80 en 443 bereiken. Met cert-manager zegt `kubectl describe certificate` waarom het niet werd vernieuwd.
 :::
 
+### Certificaten van aangepaste domeinen
+
+OneUptime kan de certificaten van de aangepaste domeinen van sommige projecten niet vernieuwen, door een oorzaak op deze server: poort 80 is gesloten voor het internet, de server kan Let's Encrypt niet bereiken, of zijn Let's Encrypt-account heeft een limiet bereikt. De bevinding verschijnt zodra het vernieuwen een dag lang mislukt en een certificaat minder dan drie weken over heeft, dus er is tijd voordat browsers het domein weigeren. Een domein dat door een eigen oorzaak mislukt, zoals zijn DNS-record, telt niet mee: in plaats daarvan krijgen de projecteigenaren een e-mail.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Open poort 80 voor het internet, in de firewall van de server en bij uw cloudprovider, en laat die OneUptime bereiken: een proxy ervoor moet `/.well-known/acme-challenge/` doorlaten. Laat de server `acme-v02.api.letsencrypt.org` via HTTPS bereiken.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Laat Let's Encrypt poort 80 van de load balancer van het cluster bereiken, en laat een proxy voor OneUptime `/.well-known/acme-challenge/` doorlaten. Laat de pods van OneUptime `acme-v02.api.letsencrypt.org` via HTTPS bereiken.
+:::
+
+U hoeft niets te herstarten: OneUptime probeert het vanzelf opnieuw, uiterlijk zes uur na de laatste poging. **Netwerk en domeinen** telt de aangepaste domeinen die nog niet vernieuwd worden, per reden.
+
 ### TLS-certificaatverificatie
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` zet de certificaatcontroles uit voor elke HTTPS-verbinding die OneUptime maakt, dus iedereen op het netwerk kan lezen en wijzigen wat het verstuurt. Vertrouw in plaats daarvan de certificeringsinstantie die uw netwerk gebruikt, met één instelling: [Uw eigen certificeringsinstantie vertrouwen](/docs/self-hosted/private-network-access#uw-eigen-certificeringsinstantie-vertrouwen) beschrijft elke stap.

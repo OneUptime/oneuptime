@@ -304,6 +304,8 @@ export const INSTALLATION_HEALTH_FINDING_COMPONENTS: Readonly<
     InstallationHealthComponent.Network,
   [InstallationHealthFindingId.TlsServedCertificate]:
     InstallationHealthComponent.Network,
+  [InstallationHealthFindingId.CustomDomainCertificatesNotRenewed]:
+    InstallationHealthComponent.Network,
   [InstallationHealthFindingId.EnterpriseLicenseExpiring]: null,
   [InstallationHealthFindingId.ExtendedSendingChannelFailing]:
     InstallationHealthComponent.Delivery,

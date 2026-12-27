@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Punta il record DNS del dominio al load balancer del cluster, e lascia che Let's Encrypt raggiunga le porte 80 e 443. Con cert-manager, `kubectl describe certificate` dice perché non si è rinnovato.
 :::
 
+### Certificati dei domini personalizzati
+
+OneUptime non riesce a rinnovare i certificati dei domini personalizzati di alcuni progetti, per una causa su questo server: la porta 80 è chiusa a internet, il server non raggiunge Let's Encrypt, o il suo account Let's Encrypt ha raggiunto un limite. Il riscontro compare quando i rinnovi falliscono da un giorno e a un certificato restano meno di tre settimane, così c'è tempo prima che i browser rifiutino il dominio. Un dominio che fallisce per una causa propria, come il suo record DNS, non viene contato: ricevono invece un'email i proprietari del suo progetto.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Apri la porta 80 verso internet, nel firewall del server e presso il tuo provider cloud, e fai in modo che arrivi a OneUptime: un proxy davanti deve lasciar passare `/.well-known/acme-challenge/`. Lascia che il server raggiunga `acme-v02.api.letsencrypt.org` in HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Lascia che Let's Encrypt raggiunga la porta 80 del load balancer del cluster, e fai in modo che un proxy davanti a OneUptime lasci passare `/.well-known/acme-challenge/`. Lascia che i pod di OneUptime raggiungano `acme-v02.api.letsencrypt.org` in HTTPS.
+:::
+
+Non c'è nulla da riavviare: OneUptime riprova da sé, al massimo sei ore dopo l'ultimo tentativo. **Rete e domini** conta i domini personalizzati che ancora non si rinnovano, per motivo.
+
 ### Verifica certificati TLS
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` disattiva la verifica dei certificati per ogni connessione HTTPS che OneUptime apre, quindi chiunque sulla rete può leggere e modificare ciò che invia. Fidati invece dell'autorità di certificazione che usa la tua rete, con una sola impostazione: [Fidarsi della tua autorità di certificazione](/docs/self-hosted/private-network-access#fidarsi-della-tua-autorità-di-certificazione) ha ogni passaggio.
