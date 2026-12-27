@@ -11,7 +11,8 @@
 //! second time, and the job only posts its message.
 
 use crate::card_facts;
-use crate::edit_entries::{edited_as, keep_written, select_to_tell};
+use crate::created_entries::moment;
+use crate::edit_entries::{carried_written, edited_as, keep_written, select_to_tell};
 use crate::entry_words::owner_changed;
 use crate::feed::{
     team_name, text_markdown, try_create_feed_item_as, user_markdown, FeedItem, GRAY_500, RED_500,
@@ -33,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -96,6 +97,11 @@ struct Line {
     project_id: String,
     /// When its change was made, and by whom.
     changed_at: DateTime<Utc>,
+    /// The monotonic `updatedAt` committed by the Postgres `UPDATE` transaction, when known.
+    /// When set, the feed entry's `postedAt` uses this commit timestamp so concurrent updates
+    /// whose post-update hooks finish out of order still appear in Postgres commit order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    committed_at: Option<DateTime<Utc>>,
     user_id: Option<String>,
     api_key_id: Option<String>,
     api_key_name: Option<String>,
@@ -174,6 +180,7 @@ impl OwedLine {
             record_id: record_id.to_string(),
             project_id: project_id.to_string(),
             changed_at: Utc::now(),
+            committed_at: None,
             user_id: made_by.map(str::to_string),
             api_key_id: props.api_key_id.clone(),
             api_key_name: props.api_key_name.clone(),
@@ -191,15 +198,33 @@ impl OwedLine {
         self.job.clone()
     }
 
+    fn with_committed_at(&self, at: DateTime<Utc>) -> Line {
+        let mut line = self.line.clone();
+        line.changed_at = at;
+        line.committed_at = Some(at);
+        line
+    }
+
     /// Writes the line now that its change is saved, and tells the record's channels. What cannot
     /// be done now, its job does.
     pub async fn tell(&self, service: &PgService, feeds: &RecordFeeds) {
+        self.tell_at(service, feeds, None).await;
+    }
+
+    async fn tell_at(
+        &self,
+        service: &PgService,
+        feeds: &RecordFeeds,
+        committed_at: Option<DateTime<Utc>>,
+    ) {
         let pool = service.primary_pool();
         if pool.is_some() && self.since.elapsed() > BEGUN_WITHIN {
             return;
         }
+        let line = committed_at.map(|at| self.with_committed_at(at));
+        let line = line.as_ref().unwrap_or(&self.line);
         let kept = pool.map(|pool| keep_job(pool, &self.job));
-        let told = Box::pin(feeds.tell_line(service, &self.line, false)).await;
+        let told = Box::pin(feeds.tell_line(service, line, false)).await;
         drop(kept);
         let is_left = matches!(&told, Err(error) if !error.is_refusal());
         if let Err(error) = told {
@@ -263,7 +288,10 @@ async fn take_back(pool: &PgPool, job: &JobWithRecord) {
 
 /// The lines an update owes the feeds of the records it writes, by the id of each.
 #[derive(Debug, Default)]
-pub struct OwedLines(HashMap<Uuid, Vec<OwedLine>>);
+pub struct OwedLines {
+    lines: HashMap<Uuid, Vec<OwedLine>>,
+    committed_at: Mutex<HashMap<Uuid, DateTime<Utc>>>,
+}
 
 impl OwedLines {
     /// What an update that writes the columns `written` of records of the kind `kind` owes their
@@ -279,10 +307,7 @@ impl OwedLines {
         if select_to_tell(kind, written).is_none() {
             return owed;
         }
-        let written: PgRow = written
-            .keys()
-            .map(|column| (column.clone(), Value::Null))
-            .collect();
+        let written = carried_written(kind, written);
         for row in before {
             let record = WorkspaceRecord::new(id_of(row, "projectId"), kind, id_of(row, "_id"));
             let says = Says::Edited {
@@ -323,14 +348,14 @@ impl OwedLines {
     fn push(&mut self, about: (&str, &str, &str), says: Says, props: &InteractionProps) {
         if let Ok(id) = Uuid::parse_str(about.2) {
             let line = OwedLine::about(about, says, None, props);
-            self.0.entry(id).or_default().push(line);
+            self.lines.entry(id).or_default().push(line);
         }
     }
 
     /// Has `update_by` queue the job of each line with the record it is of.
     pub fn queue_with(self, update_by: &mut UpdateBy) -> Arc<Self> {
         let owed = Arc::new(self);
-        if !owed.0.is_empty() {
+        if !owed.lines.is_empty() {
             update_by.writes.push(Arc::<Self>::clone(&owed));
         }
         owed
@@ -338,9 +363,18 @@ impl OwedLines {
 
     /// Writes the lines of the record `id` now that the update has written it ([`OwedLine::tell`]).
     pub async fn tell(&self, service: &PgService, feeds: &RecordFeeds, id: &str) {
-        let lines = Uuid::parse_str(id).ok().and_then(|id| self.0.get(&id));
+        let Ok(uuid) = Uuid::parse_str(id) else {
+            return;
+        };
+        let committed_at = self
+            .committed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&uuid)
+            .copied();
+        let lines = self.lines.get(&uuid);
         for line in lines.into_iter().flatten() {
-            line.tell(service, feeds).await;
+            line.tell_at(service, feeds, committed_at).await;
         }
     }
 }
@@ -348,7 +382,7 @@ impl OwedLines {
 #[async_trait]
 impl WritesWithRecord for OwedLines {
     fn columns(&self) -> &'static [&'static str] {
-        &["_id"]
+        &["_id", "updatedAt"]
     }
 
     async fn write(
@@ -358,9 +392,20 @@ impl WritesWithRecord for OwedLines {
         after: &PgRow,
     ) -> Result<(), DbError> {
         let id = Uuid::parse_str(&id_of(after, "_id")).ok();
-        let lines = id.and_then(|id| self.0.get(&id));
+        let updated_at = moment(after, "updatedAt");
+        if let (Some(id), Some(at)) = (id, updated_at) {
+            self.committed_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, at);
+        }
+        let lines = id.and_then(|id| self.lines.get(&id));
         for line in lines.into_iter().flatten() {
-            line.job.write(connection, before, after).await?;
+            let job = match updated_at {
+                Some(at) => line.with_committed_at(at).job(),
+                None => line.job.clone(),
+            };
+            job.write(connection, before, after).await?;
         }
         Ok(())
     }
@@ -427,7 +472,9 @@ impl RecordFeeds {
         let Some(mut entry) = entry else {
             return Ok(());
         };
-        if is_late {
+        if let Some(committed_at) = line.committed_at {
+            entry = entry.at(committed_at);
+        } else if is_late {
             entry = entry.at(line.changed_at);
         }
         self.write_checked(service, &record, entry.with_id(line.id))
@@ -473,10 +520,13 @@ impl RecordFeeds {
         let Some(item) = item else {
             return Ok(());
         };
-        let changed_at = line.changed_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let posted_at = line
+            .committed_at
+            .or_else(|| is_late.then_some(line.changed_at))
+            .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true));
         let item = FeedItem {
             user_id: line.user_id.clone(),
-            posted_at: is_late.then_some(changed_at),
+            posted_at,
             ..item
         };
         try_create_feed_item_as(service, resource.feed, line.id, item)
@@ -554,7 +604,7 @@ mod tests {
             std::slice::from_ref(&before),
             &props,
         );
-        let lines = owed.0.get(&Uuid::parse_str(id)?).ok_or("no line")?;
+        let lines = owed.lines.get(&Uuid::parse_str(id)?).ok_or("no line")?;
         assert_eq!(lines.len(), 1);
         let job = lines[0].job();
         assert_eq!(job.payload["jobName"], RECORD_LINE_OWED_JOB);
@@ -564,7 +614,7 @@ mod tests {
         assert_eq!(
             told["says"],
             json!({ "edited": {
-                "written": { "title": null, "incidentSeverityId": null },
+                "written": { "title": null, "incidentSeverityId": "c" },
                 "before": {
                     "title": "Checkout down", "incidentSeverity": { "_id": "a", "name": "Minor" }
                 },
@@ -574,6 +624,16 @@ mod tests {
         let record = line.record().ok_or("no record")?;
         assert_eq!(record.event_type, WorkspaceEventType::Incident);
         assert_eq!(line.made_by(), props);
+        assert_eq!(line.committed_at, None);
+
+        // Stamping the committed Postgres `updatedAt` carries it into the queued job payload.
+        let committed_at =
+            DateTime::parse_from_rfc3339("2026-12-27T11:30:00.123Z")?.with_timezone(&Utc);
+        let stamped = lines[0].with_committed_at(committed_at).job();
+        assert_eq!(stamped.idempotency_key, job.idempotency_key);
+        let stamped_line: Line = serde_json::from_value(stamped.payload["data"].clone())?;
+        assert_eq!(stamped_line.changed_at, committed_at);
+        assert_eq!(stamped_line.committed_at, Some(committed_at));
         Ok(())
     }
 
@@ -587,7 +647,7 @@ mod tests {
         let kind = WorkspaceEventType::Incident;
         let untold = row(json!({ "enableReminders": true }));
         let mut owed = OwedLines::of_edits(kind, &untold, &before, &props);
-        assert!(owed.0.is_empty());
+        assert!(owed.lines.is_empty());
         let record = WorkspaceRecord::new(id, kind, id);
         owed.add(&record, Says::PostmortemNote { has_note: true }, &props);
         let says = Says::Owner {
@@ -596,7 +656,7 @@ mod tests {
             is_removed: true,
         };
         owed.add(&record, says, &props);
-        let told: Vec<Value> = (owed.0.values().flatten())
+        let told: Vec<Value> = (owed.lines.values().flatten())
             .map(|line| line.job().payload["data"]["says"].clone())
             .collect();
         assert_eq!(

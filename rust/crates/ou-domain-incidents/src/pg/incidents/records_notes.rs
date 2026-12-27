@@ -4,6 +4,7 @@ use super::rows::*;
 use super::*;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
+use ou_db_pg::MONOTONIC_UPDATED_AT_SQL;
 
 impl PgIncidentsStore {
     pub(super) async fn get_project_impl(
@@ -750,7 +751,8 @@ impl PgIncidentsStore {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" SET "{count}" = (SELECT COUNT(*) FROM "{members}" m
                        WHERE m."{episode}" = $1 AND m."deletedAt" IS NULL),
-                       "{last}" = GREATEST(COALESCE("{last}", $2), $2), "updatedAt" = now(),
+                       "{last}" = GREATEST(COALESCE("{last}", $2), $2),
+                       "updatedAt" = {monotonic_updated_at},
                        "version" = "version" + 1
                    WHERE "_id" = $1"#,
                 table = t.table,
@@ -758,6 +760,7 @@ impl PgIncidentsStore {
                 members = t.members,
                 episode = t.member_episode,
                 last = t.last_added,
+                monotonic_updated_at = MONOTONIC_UPDATED_AT_SQL,
             )))
             .bind(episode_id)
             .bind(member.added_at)

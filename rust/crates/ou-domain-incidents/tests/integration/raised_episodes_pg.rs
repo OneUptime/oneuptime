@@ -9,6 +9,7 @@ use crate::on_call_world::{
 };
 use crate::quiet_alerts_pg::worker;
 use axum::http::{Method, StatusCode};
+use chrono::{DateTime, Utc};
 use futures::future::try_join_all;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_workers::queues::QueueName;
@@ -624,6 +625,244 @@ async fn an_episode_that_could_not_be_raised_is_raised_a_moment_later_pg() -> Te
             "{kind:?}"
         );
         assert_eq!(w.people_notified(kind, record).await?, ["Bob"], "{kind:?}");
+    }
+    Ok(())
+}
+
+/// Whether the feed-insert trigger for #21222 is currently blocked waiting for the test's lock.
+async fn does_feed_insert_wait(w: &OnCallWorld) -> TestResult<bool> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM pg_locks
+               WHERE NOT granted AND locktype = 'advisory' AND classid = 21222 AND objid = 2
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"#,
+    )
+    .fetch_one(&w.pool)
+    .await?)
+}
+
+/// Regression test for #21222 (#13666): when a first severity raise's post-update feed write is
+/// held back until an interleaved member-count update and a second, higher severity raise finish
+/// and insert their feed entry first, the feed ordered by `postedAt` still reads `Major`, then
+/// `Critical` in Postgres commit order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn out_of_order_severity_raise_hooks_keep_commit_order_in_feed_pg() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w,
+        r#"CREATE FUNCTION first_severity_feed_waits() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN
+               IF pg_try_advisory_xact_lock(21222, 1) THEN
+                   PERFORM pg_advisory_xact_lock(21222, 2);
+               END IF;
+               NEW."createdAt" := clock_timestamp();
+               RETURN NEW;
+           END $$"#,
+    )
+    .await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        let (column, table) = (kind.severity_column(), episodes.table());
+        let key = format!("{}{}", table[..1].to_lowercase(), &table[1..]);
+        let severities = format!("{}Severity", kind.table());
+        let (low, major) = (kind.severity(Severity::Low), Uuid::new_v4());
+        run_sql(
+            &w,
+            &format!(
+                r#"UPDATE "{severities}" SET "order" = 3 WHERE "_id" = '{low}';
+                   INSERT INTO "{severities}"
+                       ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ('{major}', 1, '{PROJECT}', 'Major', 'major-ord-{severities}', '#ea580c', 2);
+                   CREATE TRIGGER first_severity_feed_waits
+                   BEFORE INSERT ON "{table}Feed"
+                   FOR EACH ROW
+                   WHEN (NEW."{key}FeedEventType" = 'SeverityChanged')
+                   EXECUTE FUNCTION first_severity_feed_waits()"#
+            ),
+        )
+        .await?;
+
+        let episode = w.open(episodes, Severity::Low, &[]).await?;
+        let major_rec = [w
+            .create_row(
+                kind.table(),
+                json!({ "projectId": PROJECT, "title": "Elevated latency", column: major }),
+            )
+            .await?];
+        let low_rec = [w.open(kind, Severity::Low, &[]).await?];
+        let critical_rec = [w.open(kind, Severity::Critical, &[]).await?];
+
+        let mut held_up = w.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(21222, 2)")
+            .execute(&mut *held_up)
+            .await?;
+
+        let first_raise = add(&w, kind, episode, &major_rec, Way::ByHand);
+        let second_and_release = async {
+            for _ in 0..400 {
+                if does_feed_insert_wait(&w).await? {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                does_feed_insert_wait(&w).await?,
+                "{kind:?}: first severity feed insert did not block"
+            );
+            // Interleaved member-count update keeps episode updatedAt monotonic.
+            add(&w, kind, episode, &low_rec, Way::ByHand).await?;
+            // Critical raise commits and inserts its SeverityChanged feed row first.
+            add(&w, kind, episode, &critical_rec, Way::ByHand).await?;
+            sleep(Duration::from_millis(25)).await;
+            held_up.commit().await?;
+            TestResult::Ok(())
+        };
+        tokio::try_join!(first_raise, second_and_release)?;
+        w.settle().await;
+        run_sql(
+            &w,
+            &format!(r#"DROP TRIGGER first_severity_feed_waits ON "{table}Feed""#),
+        )
+        .await?;
+
+        assert_eq!(
+            severity_of(&w, episodes, episode).await?,
+            episodes.severity(Severity::Critical),
+            "{kind:?}"
+        );
+
+        let by_insertion: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "{table}Feed"
+               WHERE "{key}Id" = $1 AND "{key}FeedEventType" = 'SeverityChanged'
+               ORDER BY "createdAt" ASC"#
+        )))
+        .bind(episode)
+        .fetch_all(&w.pool)
+        .await?;
+        assert_eq!(
+            by_insertion,
+            [NOW_CRITICAL, "Episode severity changed to **Major**"],
+            "{kind:?}: expected Major feed row to be inserted after Critical"
+        );
+
+        let by_posted_at: Vec<(String, DateTime<Utc>, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "feedInfoInMarkdown", "postedAt", "displayColor" FROM "{table}Feed"
+                   WHERE "{key}Id" = $1 AND "{key}FeedEventType" = 'SeverityChanged'
+                   ORDER BY "postedAt" ASC"#
+            )))
+            .bind(episode)
+            .fetch_all(&w.pool)
+            .await?;
+        assert_eq!(by_posted_at.len(), 2, "{kind:?}: {by_posted_at:?}");
+        assert_eq!(by_posted_at[0].0, "Episode severity changed to **Major**");
+        assert_eq!(by_posted_at[0].2, "#ea580c");
+        assert_eq!(by_posted_at[1].0, NOW_CRITICAL);
+        assert!(
+            by_posted_at[0].1 < by_posted_at[1].1,
+            "{kind:?}: Major postedAt ({}) must precede Critical postedAt ({})",
+            by_posted_at[0].1,
+            by_posted_at[1].1
+        );
+    }
+    Ok(())
+}
+
+/// Regression test for #21222 (#13647, #13666): if the first severity raise's feed write runs
+/// after a concurrent title edit and a higher (`Critical`) severity raise have already committed,
+/// it still writes `"Episode severity changed to **Major**"` in Major's color at its own commit
+/// `postedAt`, rather than duplicating `Critical` or absorbing the concurrent title edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_severity_raise_keeps_its_own_severity_after_concurrent_overwrite_pg() -> TestResult
+{
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    run_sql(
+        &w,
+        r#"CREATE FUNCTION refuse_severity_feed_once() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN
+               RAISE EXCEPTION 'temporary feed outage';
+           END $$"#,
+    )
+    .await?;
+    for kind in GROUPED {
+        let episodes = kind.episode();
+        let (column, table) = (kind.severity_column(), episodes.table());
+        let key = format!("{}{}", table[..1].to_lowercase(), &table[1..]);
+        let severities = format!("{}Severity", kind.table());
+        let (low, major) = (kind.severity(Severity::Low), Uuid::new_v4());
+        run_sql(
+            &w,
+            &format!(
+                r#"UPDATE "{severities}" SET "order" = 3 WHERE "_id" = '{low}';
+                   INSERT INTO "{severities}"
+                       ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ('{major}', 1, '{PROJECT}', 'Major', 'major-delay-{severities}', '#ea580c', 2);
+                   CREATE TRIGGER refuse_severity_feed_once
+                   BEFORE INSERT ON "{table}Feed"
+                   FOR EACH ROW
+                   WHEN (NEW."{key}FeedEventType" = 'SeverityChanged')
+                   EXECUTE FUNCTION refuse_severity_feed_once()"#
+            ),
+        )
+        .await?;
+
+        let episode = w.open(episodes, Severity::Low, &[]).await?;
+        let major_rec = [w
+            .create_row(
+                kind.table(),
+                json!({ "projectId": PROJECT, "title": "Elevated latency", column: major }),
+            )
+            .await?];
+        let critical_rec = [w.open(kind, Severity::Critical, &[]).await?];
+
+        // First raise commits Major at T1; its immediate feed write fails and leaves the owed job.
+        add(&w, kind, episode, &major_rec, Way::ByHand).await?;
+        w.settle().await;
+        assert!(
+            severities_told(&w, episodes, episode).await?.is_empty(),
+            "{kind:?}: immediate Major feed insert should have been refused"
+        );
+
+        // Drop the outage trigger, edit title concurrently, and raise to Critical at T2 > T1.
+        run_sql(
+            &w,
+            &format!(r#"DROP TRIGGER refuse_severity_feed_once ON "{table}Feed""#),
+        )
+        .await?;
+        w.change(table, episode, json!({ "title": "Retitled concurrently" }))
+            .await?;
+        add(&w, kind, episode, &critical_rec, Way::ByHand).await?;
+        w.settle().await;
+
+        assert_eq!(
+            severities_told(&w, episodes, episode).await?,
+            [NOW_CRITICAL],
+            "{kind:?}: Critical should already be written before Major's owed job runs"
+        );
+
+        // Now run Major's delayed owed-line job while Postgres holds Critical and the new title.
+        sleep(Duration::from_millis(25)).await;
+        run_jobs(&w).await?;
+
+        let by_posted_at: Vec<(String, DateTime<Utc>, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT "feedInfoInMarkdown", "postedAt", "displayColor" FROM "{table}Feed"
+                   WHERE "{key}Id" = $1 AND "{key}FeedEventType" = 'SeverityChanged'
+                   ORDER BY "postedAt" ASC"#
+            )))
+            .bind(episode)
+            .fetch_all(&w.pool)
+            .await?;
+        assert_eq!(by_posted_at.len(), 2, "{kind:?}: {by_posted_at:?}");
+        assert_eq!(by_posted_at[0].0, "Episode severity changed to **Major**");
+        assert_eq!(by_posted_at[0].2, "#ea580c");
+        assert_eq!(by_posted_at[1].0, NOW_CRITICAL);
+        assert!(
+            by_posted_at[0].1 < by_posted_at[1].1,
+            "{kind:?}: Major postedAt ({}) must precede Critical postedAt ({})",
+            by_posted_at[0].1,
+            by_posted_at[1].1
+        );
     }
     Ok(())
 }
