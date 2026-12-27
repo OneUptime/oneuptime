@@ -13,6 +13,7 @@ mod repairs;
 use ou_cache::{
     CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo, ValkeyCacheBackend,
 };
+use ou_config::automatic_records::AutomaticRecord;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -79,6 +80,7 @@ impl AppDomainDataMigrationRunner {
         }
 
         let incidents_deps = IncidentsHookDeps::new(crate::billing_enabled(env))
+            .with_incidents_held_back(!env.opens_automatically(AutomaticRecord::Incident))
             .with_postgres(pool.clone())
             .with_encryption_secret(encryption_secret.clone())
             .with_previous_encryption_secret(previous_encryption_secret.clone())

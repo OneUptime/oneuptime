@@ -687,13 +687,7 @@ async fn open_records(
             first_judged_at: (req.read.firing.as_ref()).and_then(|firing| firing.first_judged_at),
             log_label: &label,
         };
-        let records = open_deduped_records(
-            &context.deps.service,
-            &context.deps.pool,
-            Some(context.clickhouse),
-            &to_open,
-        )
-        .await;
+        let records = open_deduped_records(context.deps, Some(context.clickhouse), &to_open).await;
         match kind {
             SecurityRecordKind::Alert => judgement.alerts_created = records.opened(),
             SecurityRecordKind::Incident => judgement.incidents_created = records.opened(),

@@ -9,7 +9,8 @@
 //! of a site leaves it to the job alone ([`AlertsOfDeletedSites`]).
 //!
 //! An alert has its ID from the moment its site goes down, and the site names it from then on
-//! (`currentActiveAlertId`): whoever opens it opens the same one, and only once.
+//! (`currentActiveAlertId`): whoever opens it opens the same one, and only once. While the server
+//! opens no alerts by itself it stays owed, and is opened later if the site is still down then.
 
 use super::{db, ProjectStatus, SiteForRollup, SiteRollupWriter};
 use crate::cloud_budgets::alerts::{is_open, try_resolve_alert};
@@ -51,6 +52,15 @@ enum Step {
     Open { status: String },
     /// It is resolved, for this reason.
     Resolve { because: String },
+}
+
+/// What came of doing what is owed of an alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// It is done, or nothing is left to do.
+    Done,
+    /// It is still owed, as the server opens no alerts by itself now.
+    HeldBack,
 }
 
 impl fmt::Display for OwedAlert {
@@ -244,7 +254,7 @@ pub(super) async fn next_alert(
     let mut next = from.map_or_else(NextAlert::default, |from| {
         resolved(recovered_root_cause(name, from))
     });
-    if site.should_alert && !writer.alerts_disabled {
+    if site.should_alert {
         let alert_id = Uuid::new_v4();
         let status = to.name.clone();
         next.alert_id = Some(alert_id);
@@ -253,11 +263,14 @@ pub(super) async fn next_alert(
     Ok(next)
 }
 
-/// Does at once what a rollup owes. What fails is left to its job.
+/// Does at once what a rollup owes. What fails, or is held back, is left to its job.
 pub(super) async fn settle_now(writer: &SiteRollupWriter<'_>, owed: &[OwedAlert]) {
     for owed in owed {
         match settle(writer, owed).await {
-            Ok(()) => owed.take_job_back(writer.pool).await,
+            Ok(Settled::Done) => owed.take_job_back(writer.pool).await,
+            Ok(Settled::HeldBack) => tracing::debug!(
+                "Network site alerting: {owed} waits until this server opens alerts by itself again."
+            ),
             Err(err) => tracing::error!(
                 "Network site alerting: {owed} failed, and is tried again within a minute: {err}"
             ),
@@ -266,28 +279,38 @@ pub(super) async fn settle_now(writer: &SiteRollupWriter<'_>, owed: &[OwedAlert]
 }
 
 /// Does what is owed of an alert. It may be done already, here or by another server.
-pub(crate) async fn settle(writer: &SiteRollupWriter<'_>, owed: &OwedAlert) -> Result<(), DbError> {
+pub(crate) async fn settle(
+    writer: &SiteRollupWriter<'_>,
+    owed: &OwedAlert,
+) -> Result<Settled, DbError> {
     match &owed.step {
         Step::Open { status } => open_site_alert(writer, owed, status).await,
         Step::Resolve { because } => {
-            resolve_site_alert(writer, owed.project_id, owed.alert_id, because).await
+            resolve_site_alert(writer, owed.project_id, owed.alert_id, because).await?;
+            Ok(Settled::Done)
         }
     }
 }
 
-/// Opens the alert of a site that went down to `status` (`syncSiteAlertForStatusTransition`),
-/// with the site's owners. One that is there already is not opened again, also when somebody
-/// deleted it.
+/// The site of an alert that is to be opened: its name, whether it alerts still, the severity it
+/// asks for, and the name of its status now.
+type SiteToAlertOf = (Option<String>, bool, Option<Uuid>, Option<String>);
+
+/// Opens the alert of a site that went down to `status`, with the site's owners, unless it is held
+/// back. One that is there already is not opened again, also when somebody deleted it.
 async fn open_site_alert(
     writer: &SiteRollupWriter<'_>,
     owed: &OwedAlert,
     status: &str,
-) -> Result<(), DbError> {
+) -> Result<Settled, DbError> {
     let pool = writer.pool;
     if !has_been_opened(pool, owed.alert_id).await? {
-        let site: Option<(Option<String>, bool, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT "name", "shouldAlertWhenUnhealthy", "alertSeverityId" FROM "NetworkSite"
-               WHERE "_id" = $1 AND "currentActiveAlertId" = $2 AND "deletedAt" IS NULL"#,
+        // The site may have moved to another status since, if it is long ago.
+        let site: Option<SiteToAlertOf> = sqlx::query_as(
+            r#"SELECT s."name", s."shouldAlertWhenUnhealthy", s."alertSeverityId", status."name"
+               FROM "NetworkSite" s
+               LEFT JOIN "MonitorStatus" status ON status."_id" = s."currentMonitorStatusId"
+               WHERE s."_id" = $1 AND s."currentActiveAlertId" = $2 AND s."deletedAt" IS NULL"#,
         )
         .bind(owed.site_id)
         .bind(owed.alert_id)
@@ -295,19 +318,25 @@ async fn open_site_alert(
         .await
         .map_err(db)?;
         // One that recovered or was deleted since has nothing to alert about.
-        let Some((name, should_alert, severity)) = site else {
-            return Ok(());
+        let Some((name, should_alert, severity, status_now)) = site else {
+            return Ok(Settled::Done);
         };
-        if !should_alert || writer.alerts_disabled {
-            return name_no_alert(pool, owed).await;
+        if !should_alert {
+            name_no_alert(pool, owed).await?;
+            return Ok(Settled::Done);
+        }
+        if writer.alerts_disabled {
+            return Ok(Settled::HeldBack);
         }
         let Some(severity) = severity_of(pool, owed.project_id, severity).await? else {
             tracing::warn!(
                 "Network site alerting: project {} has no alert severity; skipping site alert.",
                 owed.project_id
             );
-            return name_no_alert(pool, owed).await;
+            name_no_alert(pool, owed).await?;
+            return Ok(Settled::Done);
         };
+        let status = name_or(status_now.as_deref(), status);
         let alert = alert_of(owed, name.as_deref(), status, severity);
         let mut create = CreateBy::new(alert, InteractionProps::root());
         create.misc_data_props = site_owners_misc(pool, owed).await?;
@@ -332,7 +361,7 @@ async fn open_site_alert(
     .await
     .map_err(db)?;
     let because = match &site {
-        Some((_, true)) => return Ok(()),
+        Some((_, true)) => return Ok(Settled::Done),
         Some((name, false)) => FeedMarkdown::builder()
             .lit("**Recovered:** Network site **")
             .text(name_or(name.as_deref(), "site"))
@@ -343,7 +372,8 @@ async fn open_site_alert(
             "The network site was deleted while this alert was being opened. {NOTHING_CHECKS_IT}"
         ),
     };
-    resolve_site_alert(writer, owed.project_id, owed.alert_id, &because).await
+    resolve_site_alert(writer, owed.project_id, owed.alert_id, &because).await?;
+    Ok(Settled::Done)
 }
 
 /// Resolves the site's alert with `root_cause`, unless it is resolved already or was deleted

@@ -647,14 +647,14 @@ pub async fn project_statuses(
 // ---------------------------------------------------------------------------
 
 /// What a rollup writes through: the records' service (the alert's pipeline), and whether the
-/// server opens alerts on its own (`DISABLE_AUTOMATIC_ALERT_CREATION`).
+/// server opens alerts by itself.
 #[derive(Clone, Copy)]
 pub struct SiteRollupWriter<'a> {
     /// The records' service, hooks and all.
     pub service: &'a PgService,
     /// The service's pool.
     pub pool: &'a PgPool,
-    /// Whether the server opens no alert on its own.
+    /// Whether the server opens no alert by itself.
     pub alerts_disabled: bool,
 }
 

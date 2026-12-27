@@ -22,11 +22,12 @@
 
 use super::coverage::{count_resources, read_rules, AccountKey};
 use super::creators::{find_create_call, find_member, log_ids, read_create_calls};
-use super::notifier::{untold_findings, NewResources};
+use super::notifier::{held_back_findings, untold_findings, NewResources};
 use super::rules::{rules_for_account, Rule};
 use super::suggestions::{find_missing, subjects_by_ids, Subject, SUBJECT_COLUMNS};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use ou_config::automatic_records::AutomaticRecord;
 use ou_db_ch::parse_datetime_str;
 use ou_model_hooks::js;
 use ou_model_hooks::required_tags::normalize_cloud_tag_key;
@@ -727,7 +728,8 @@ impl ProjectRun<'_> {
     }
 
     /// Step 4: writes down that people are owed the findings due - by email, once an hour or one a
-    /// resource, and by an alert per account when the project asks. How many those are.
+    /// resource, and by an alert per account when the project asks, with those whose alert was held
+    /// back before. How many those are.
     async fn tell(&self, setting: &Setting, state: &mut WatchState) -> Result<u64, WatchError> {
         let is_one_each = setting.email_each_resource;
         // Everything new goes out once an hour, unless each resource goes alone.
@@ -742,13 +744,18 @@ impl ProjectRun<'_> {
             })
             .map(|untold| untold.id)
             .collect();
-        if findings.is_empty() {
+        let mut held_back = Vec::new();
+        if setting.raise_alert && self.deps.env.opens_automatically(AutomaticRecord::Alert) {
+            held_back = held_back_findings(self.pool(), self.project_id, self.page_size).await?;
+        }
+        if findings.is_empty() && held_back.is_empty() {
             return Ok(0);
         }
-        let to_tell = findings.len() as u64;
+        let to_tell = (findings.len() + held_back.len()) as u64;
         let owed = NewResources {
             project_id: self.project_id,
             findings,
+            held_back,
             is_one_each,
             at: self.now,
         };

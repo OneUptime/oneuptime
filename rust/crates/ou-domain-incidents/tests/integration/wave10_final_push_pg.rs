@@ -2509,8 +2509,8 @@ async fn wave10_who_is_told_rules_sla_and_custom_channel_actions_pg() -> TestRes
     let air = evaluate_alert_incident_rules(
         &pool,
         &svc,
-        SECRET,
         &DashboardUrl::default(),
+        false,
         s.project_id,
         ord_alert,
         now,

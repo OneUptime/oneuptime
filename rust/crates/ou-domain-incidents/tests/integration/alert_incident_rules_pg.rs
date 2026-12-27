@@ -1,12 +1,16 @@
 //! What the rules that declare incidents from alerts make of them (#17461). The alerts of one
 //! group are one incident; any other gets an incident, and a page, of its own. A declaration that
-//! fails is tried again. The incident has the severity its alert's stands for, and every resource
-//! and objective of it. Alerts are created here through the service every write runs through.
+//! fails is tried again, and one that the server held back is made once it opens incidents by itself
+//! again (#20674). The incident has the severity its alert's stands for, and every resource and
+//! objective of it. Alerts are created here through the service every write runs through.
 
-use crate::grouping_rule_episodes_pg::{create, execute, on_a_deep_stack, seed, service};
+use crate::grouping_rule_episodes_pg::{
+    create, execute, on_a_deep_stack, seed, service, service_holding_incidents_back,
+};
 use crate::rule_patterns_pg::{a_project, row};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{find_relation, InteractionProps, PgService};
 use ou_domain_incidents::domain_jobs::declare_incidents_when_wait_is_up;
@@ -40,6 +44,7 @@ pub(crate) async fn refuse_rows(pool: &PgPool, table: &str, only: &str) -> TestR
 struct World {
     pool: PgPool,
     service: Arc<PgService>,
+    settings: EnvSource,
     rows: HashMap<&'static str, Uuid>,
     rule: String,
 }
@@ -61,6 +66,7 @@ impl World {
         Ok(Self {
             pool: pool.clone(),
             service,
+            settings: EnvSource::new(),
             rows,
             rule,
         })
@@ -160,7 +166,8 @@ impl World {
     /// Runs the job that declares when a rule's wait is up, and answers what it declared.
     async fn run_job(&self) -> TestResult<u64> {
         let cache = Arc::new(LocalCacheBackend::new(64));
-        let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache);
+        let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache)
+            .with_env(self.settings.clone());
         Ok(declare_incidents_when_wait_is_up(&deps, &JobDeadline::none()).await?)
     }
 
@@ -176,13 +183,13 @@ impl World {
         Ok(seconds.map(|seconds| (seconds + 30) / 60))
     }
 
-    /// Has five minutes gone by for an alert that is to be checked again.
+    /// Has the time come at which an alert is to be checked again.
     async fn wait(&self, alert: &str) -> TestResult {
         execute(
             &self.pool,
             &format!(
-                r#"UPDATE "Alert" SET "nextIncidentRuleCheckAt" = "nextIncidentRuleCheckAt" - INTERVAL '5 minutes'
-                   WHERE "_id" = '{alert}'"#
+                r#"UPDATE "Alert" SET "nextIncidentRuleCheckAt" = now() - INTERVAL '1 second'
+                   WHERE "_id" = '{alert}' AND "nextIncidentRuleCheckAt" IS NOT NULL"#
             ),
         )
         .await
@@ -314,6 +321,52 @@ async fn a_declaration_that_fails() -> TestResult {
     assert_eq!(world.next_check(&alert).await?, None);
     assert_eq!(world.run_job().await?, 0);
     assert_eq!(world.incidents_and_pages().await?, (1, 1));
+    Ok(())
+}
+
+/// While the server opens no incidents by itself, an alert still joins one that is open. Any other
+/// waits, and is in an incident once the server opens them again.
+#[test]
+fn an_alert_has_its_incident_once_the_server_opens_them_again_pg() -> TestResult {
+    on_a_deep_stack(an_incident_that_is_held_back)
+}
+
+async fn an_incident_that_is_held_back() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let mut world = World::new(&pool, json!({ "groupByAffectedResource": true })).await?;
+    let (shop, blog) = (world.monitor(json!({})), world.monitor(json!({})));
+    let (shop, blog) = (shop.await?, blog.await?);
+    let mut alerts = vec![world.alert(json!({ "monitorId": shop })).await?];
+
+    let usual = Arc::clone(&world.service);
+    world.service = Arc::new(service_holding_incidents_back(&pool)?);
+    world.settings = EnvSource::from_pairs([("DISABLE_AUTOMATIC_INCIDENT_CREATION", "true")]);
+    for monitor in [shop, blog, blog] {
+        alerts.push(world.alert(json!({ "monitorId": monitor })).await?);
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            world.incidents_of(&alerts).await?,
+            [Some(0), Some(0), None, None]
+        );
+        for (alert, next) in alerts.iter().zip([None, None, Some(15), Some(15)]) {
+            assert_eq!(world.next_check(alert).await?, next);
+            world.wait(alert).await?;
+        }
+        assert_eq!(world.run_job().await?, 0);
+    }
+    assert_eq!(world.incidents_and_pages().await?, (1, 1));
+
+    world.service = usual;
+    world.settings = EnvSource::new();
+    assert_eq!(world.run_job().await?, 0);
+    for alert in &alerts {
+        world.wait(alert).await?;
+    }
+    assert_eq!(world.run_job().await?, 2);
+    assert_eq!(world.incidents_of(&alerts).await?, numbers([0, 0, 1, 1]));
+    assert_eq!(world.incidents_and_pages().await?, (2, 2));
     Ok(())
 }
 

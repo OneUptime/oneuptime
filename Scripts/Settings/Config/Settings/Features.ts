@@ -13,22 +13,41 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "DISABLE_AUTOMATIC_INCIDENT_CREATION",
       type: SettingType.Boolean,
+      description:
+        "Set to true in an emergency to stop the incidents OneUptime opens by itself: those of monitors, SLOs, alert rules, detection rules, threat intelligence feeds and Data Security. Open ones are still resolved, and incidents that a person, the API, a workflow or a step of a security playbook opens are not stopped. Once it is false again, whatever still holds opens its incident at its next check.",
       defaultValue: "false",
       helm: "incidents.disableAutomaticCreation",
       template: {
         value: "false",
-        comment: ["Use this when you want to disable incident creation."],
+        comment: [
+          "Set to true in an emergency to stop the incidents OneUptime opens by itself:",
+          "those of monitors, SLOs, alert rules, detection rules, threat intelligence",
+          "feeds and Data Security. Open ones are still resolved, and incidents that a",
+          "person, the API, a workflow or a step of a security playbook opens are not",
+          "stopped. Once it is false again, whatever still holds opens its incident at",
+          "its next check.",
+        ],
       },
     },
     {
       name: "DISABLE_AUTOMATIC_ALERT_CREATION",
       type: SettingType.Boolean,
+      description:
+        "Set to true in an emergency to stop the alerts OneUptime opens by itself: those of monitors, SLOs, network sites, detection rules, threat intelligence feeds, Data Security, cloud and OpenStack budgets, commitments and required tags. Open ones are still resolved, and alerts that a person, the API or a workflow opens, and those of the Admin Dashboard's Alert Destinations, are not stopped. Once it is false again, whatever still holds opens its alert at its next check.",
       defaultValue: "false",
       helm: "alerts.disableAutomaticCreation",
       template: {
         value: "false",
         isNewBlock: true,
-        comment: ["Use this when you want to disable incident creation."],
+        comment: [
+          "Set to true in an emergency to stop the alerts OneUptime opens by itself:",
+          "those of monitors, SLOs, network sites, detection rules, threat intelligence",
+          "feeds, Data Security, cloud and OpenStack budgets, commitments and required",
+          "tags. Open ones are still resolved, and alerts that a person, the API or a",
+          "workflow opens, and those of the Admin Dashboard's Alert Destinations, are not",
+          "stopped. Once it is false again, whatever still holds opens its alert at its",
+          "next check.",
+        ],
       },
     },
     {

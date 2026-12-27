@@ -174,6 +174,9 @@ pub struct IncidentsHookDeps {
     /// Whether this server bills its projects (`BILLING_ENABLED`, Node's `IsBillingEnabled`):
     /// only then do a plan's limits hold.
     pub billing_enabled: bool,
+    /// Whether this server opens no incidents by itself (`DISABLE_AUTOMATIC_INCIDENT_CREATION`):
+    /// one that an alert rule is to declare waits until it does.
+    pub holds_incidents_back: bool,
     /// The database the services' own statements run in: the numbers a new incident or
     /// alert takes from its project in one statement (`ProjectService.takeNextNumber`), and
     /// the "Created" notification a new one holds for its owners, let go once they are in.
@@ -252,6 +255,7 @@ impl IncidentsHookDeps {
     pub fn new(billing_enabled: bool) -> Self {
         Self {
             billing_enabled,
+            holds_incidents_back: false,
             postgres: None,
             encryption_secret: String::new(),
             previous_encryption_secret: None,
@@ -286,6 +290,13 @@ impl IncidentsHookDeps {
         workspace_messaging: WorkspaceMessagingRelay,
     ) -> Self {
         self.workspace_messaging = workspace_messaging;
+        self
+    }
+
+    /// These deps, on a server that opens no incidents by itself, or does.
+    #[must_use]
+    pub fn with_incidents_held_back(mut self, holds_incidents_back: bool) -> Self {
+        self.holds_incidents_back = holds_incidents_back;
         self
     }
 

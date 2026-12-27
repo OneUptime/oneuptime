@@ -7,7 +7,8 @@
 //! the project asks; a finding whose resource was tagged meanwhile is closed, untold; one whose
 //! creator is not known is told after it waited, to the project's owners when nobody owns it;
 //! an alert that could not be raised is raised by the next run, and only then does the resource
-//! count as told; and each account's resources are counted once a day.
+//! count as told; one that the server held back, as it opened none by itself, is raised with the
+//! next notice once it does (#20674); and each account's resources are counted once a day.
 //!
 //! `POST /cloud-required-tag/coverage` answers what Cloud > Tags reads, as the caller may read
 //! the accounts and the resources. Each test checks what was written, sent and answered.
@@ -297,6 +298,64 @@ async fn resource(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// The project asks for an alert of new resources without their tags: its setting's row.
+async fn asks_for_alerts(pool: &PgPool, project: Uuid) -> Result<Uuid, AnyError> {
+    for (name, order, created, resolved) in
+        [("Created", 1, true, false), ("Resolved", 2, false, true)]
+    {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#f59e0b', $4, $5, FALSE, $6)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(name)
+        .bind(order)
+        .bind(created)
+        .bind(resolved)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Low', $3, '#64748b', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(format!("s-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    let setting = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudTagSetting" ("_id", "version", "projectId", "raiseAlert", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, TRUE, NOW(), NOW())"#,
+    )
+    .bind(setting)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(setting)
+}
+
+/// What the watcher found, and when it last told of it, is an hour longer ago.
+async fn let_an_hour_pass(pool: &PgPool, setting: Uuid) -> TestResult {
+    sqlx::query(r#"UPDATE "CloudTagFinding" SET "foundAt" = "foundAt" - interval '1 hour'"#)
+        .execute(pool)
+        .await?;
+    let earlier = (Utc::now() - Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    sqlx::query(
+        r#"UPDATE "CloudTagSetting"
+           SET "watchState" = jsonb_set("watchState", '{lastDigestAt}', to_jsonb($2::text))
+           WHERE "_id" = $1"#,
+    )
+    .bind(setting)
+    .bind(earlier)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn arn(kind: &str, account_id: &str, id: &str) -> String {
@@ -641,34 +700,7 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
         .await?;
     }
     // The project asks for an alert, paging its on-call policy.
-    let state = Uuid::new_v4();
-    for (id, name, order, created, resolved) in [
-        (state, "Created", 1, true, false),
-        (Uuid::new_v4(), "Resolved", 2, false, true),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
-                   "isCreatedState", "isAcknowledgedState", "isResolvedState")
-               VALUES ($1, 1, $2, $3, '#f59e0b', $4, $5, FALSE, $6)"#,
-        )
-        .bind(id)
-        .bind(project)
-        .bind(name)
-        .bind(order)
-        .bind(created)
-        .bind(resolved)
-        .execute(&pool)
-        .await?;
-    }
-    sqlx::query(
-        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
-           VALUES ($1, 1, $2, 'Low', $3, '#64748b', 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(format!("s-{}", project.simple()))
-    .execute(&pool)
-    .await?;
+    let setting = asks_for_alerts(&pool, project).await?;
     let policy = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
@@ -677,15 +709,6 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
     .bind(policy)
     .bind(project)
     .bind(format!("ocp-{}", policy.simple()))
-    .execute(&pool)
-    .await?;
-    let setting = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "CloudTagSetting" ("_id", "version", "projectId", "raiseAlert", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, TRUE, NOW(), NOW())"#,
-    )
-    .bind(setting)
-    .bind(project)
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -890,18 +913,7 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
 
     // An hour on, the cache waited long enough for its creator: the project's owner, as
     // nobody owns it, is told without one.
-    sqlx::query(r#"UPDATE "CloudTagFinding" SET "foundAt" = "foundAt" - interval '1 hour' WHERE "cloudResourceId" = $1"#)
-        .bind(cache)
-        .execute(&pool)
-        .await?;
-    let earlier = (now - Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
-    sqlx::query(
-        r#"UPDATE "CloudTagSetting" SET "watchState" = jsonb_set("watchState", '{lastDigestAt}', to_jsonb($2::text)) WHERE "_id" = $1"#,
-    )
-    .bind(setting)
-    .bind(&earlier)
-    .execute(&pool)
-    .await?;
+    let_an_hour_pass(&pool, setting).await?;
     let ran = run_job(&deps)
         .await?
         .map_err(|e| format!("third run: {e}"))?;
@@ -935,6 +947,76 @@ async fn new_resources_without_their_tags_are_found_told_closed_and_counted() ->
         json!(now.format("%Y-%m-%d").to_string())
     );
     assert!(kept["accounts"][prod.to_string()].is_string(), "{kept}");
+    Ok(())
+}
+
+/// While the server opens no alert by itself people are emailed as ever, and the alert is raised
+/// with the next notice once it opens them again: of the resources that lack their tags still.
+#[tokio::test]
+async fn an_alert_that_was_held_back_is_raised_once_the_server_opens_alerts_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let now = Utc::now();
+    let (project, connection) = project(&pool).await?;
+    let owners = team(&pool, project, "Owners", "ProjectOwner").await?;
+    person(&pool, project, owners, "Olivia Owner", "olivia@example.com").await?;
+    let listed_at = Some(now - Duration::hours(20));
+    account(&pool, project, "prod", ACCOUNT, listed_at).await?;
+    let required_at = now - Duration::days(2);
+    required_tag(&pool, project, "team", json!([]), None, None, required_at).await?;
+    let setting = asks_for_alerts(&pool, project).await?;
+    let new_vm = |name: &'static str| {
+        let listed = Listed {
+            name,
+            resource_type: "AWS::EC2::Instance",
+            provider_resource_id: arn("ec2", ACCOUNT, &format!("instance/{name}")),
+            tags: json!({}),
+            created_at: now - Duration::minutes(10),
+        };
+        resource(&pool, project, connection, ACCOUNT, listed)
+    };
+    let titles = || {
+        sqlx::query_scalar::<_, String>(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_all(&pool)
+    };
+    let outbox = Arc::new(Outbox::default());
+    let deps = deps_for(&pool, &clickhouse, &outbox).await?;
+    let no_alerts = deps.clone().with_env(EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("DISABLE_AUTOMATIC_ALERT_CREATION", "true"),
+    ]));
+
+    // Each is found by one run, and told by the next, an hour later.
+    let tagged = new_vm("web-1").await?;
+    run_job(&no_alerts).await??;
+    let_an_hour_pass(&pool, setting).await?;
+    new_vm("web-2").await?;
+    for told in 1..=2 {
+        run_job(&no_alerts).await??;
+        assert!(tell(&no_alerts).await?.is_empty());
+        assert_eq!(outbox.to("olivia@example.com").len(), told);
+        let_an_hour_pass(&pool, setting).await?;
+    }
+    assert!(titles().await?.is_empty());
+    let found = findings(&pool, project).await?;
+    assert!(found.iter().all(|(_, finding)| finding.notified));
+
+    sqlx::query(r#"UPDATE "CloudResource" SET "cloudTags" = $2 WHERE "_id" = $1"#)
+        .bind(tagged)
+        .bind(json!({"team": "search"}))
+        .execute(&pool)
+        .await?;
+    for _ in 0..2 {
+        run_job(&deps).await??;
+        assert!(tell(&deps).await?.is_empty());
+        assert_eq!(
+            titles().await?,
+            ["A new cloud resource is missing required tags: web-2"]
+        );
+        assert_eq!(outbox.count(), 2, "{:?}", outbox.0.lock());
+        let_an_hour_pass(&pool, setting).await?;
+    }
     Ok(())
 }
 

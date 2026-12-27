@@ -134,23 +134,15 @@ impl MonitorRecords {
     }
 
     /// Reads from `pool`, writes through `service`, and opens none of a kind
-    /// its `DISABLE_AUTOMATIC_*_CREATION` switch in `env` turns off.
+    /// that the server of `env` does not open by itself.
     pub fn new(pool: PgPool, service: Arc<PgService>, env: &EnvSource) -> Self {
-        let mut warnings: Vec<ConfigWarning> = Vec::new();
-        let mut switch =
-            |kind: RecordKind| env.parse_switch(kind.disabling_env(), false, false, &mut warnings);
-        let incidents_disabled = switch(RecordKind::Incident);
-        let alerts_disabled = switch(RecordKind::Alert);
-        for warning in warnings {
-            tracing::warn!("{}", warning.message);
-        }
         Self {
             pool,
             service,
             clickhouse: None,
             dashboard: DashboardUrl::from_env(env),
-            incidents_disabled,
-            alerts_disabled,
+            incidents_disabled: !env.opens_automatically(AutomaticRecord::Incident),
+            alerts_disabled: !env.opens_automatically(AutomaticRecord::Alert),
             run_feed: OnCallRunFeedRelay::default(),
             waiting: None,
             message: None,

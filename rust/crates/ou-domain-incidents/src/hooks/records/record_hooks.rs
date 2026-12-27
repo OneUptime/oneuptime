@@ -1318,8 +1318,8 @@ impl RecordHooks {
                 evaluate_alert_incident_rules(
                     pool,
                     ctx.service,
-                    self.grouping_secret(&ctx),
                     &self.feeds.dashboard_url,
+                    self.holds_incidents_back,
                     project_id,
                     record_id,
                     Utc::now(),

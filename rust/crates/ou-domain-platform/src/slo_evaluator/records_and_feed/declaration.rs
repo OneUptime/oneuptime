@@ -523,7 +523,7 @@ pub(in super::super) async fn open_slo_record(
         );
         return Ok(SloRecordOpen::Adopted);
     }
-    if is_creation_disabled(deps, output) {
+    if !deps.env.opens_automatically(output.kind().into()) {
         tracing::debug!(
             slo_id = %ctx.slo_id,
             project_id = %ctx.project_id,
@@ -644,15 +644,6 @@ pub(in super::super) async fn open_slo_record(
     )
     .await;
     Ok(SloRecordOpen::Created)
-}
-
-/// Whether `DISABLE_AUTOMATIC_ALERT_CREATION` or `DISABLE_AUTOMATIC_INCIDENT_CREATION` turns
-/// off what OneUptime raises of `output` on its own (`DisableAutomatic*Creation`).
-pub(in super::super) fn is_creation_disabled(deps: &ExecutorDeps, output: SloOutput) -> bool {
-    // A value that is not a switch is warned about where the server starts.
-    let mut warnings = Vec::new();
-    deps.env
-        .parse_switch(output.kind().disabling_env(), false, false, &mut warnings)
 }
 
 /// The project's first severity of `output` that is not archived: a default OneUptime

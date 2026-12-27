@@ -9,7 +9,9 @@
 //!
 //! An alert, when the project asks for one: one for each account a run found new resources in,
 //! to the on-call policies it names, at its severity (the project's least severe when it names
-//! none), never twice for one account and hour (its fingerprint).
+//! none), never twice for one account and hour (its fingerprint). While the server opens no alert
+//! by itself, it is held back, and what is still untagged then is in the next notice's alert once
+//! the server opens them again.
 //!
 //! The watcher writes down what people are owed ([`NewResources`]); its job tells them. A resource
 //! counts as told once nobody waits to hear of it any more.
@@ -24,6 +26,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_code_host::declared_code::managed_as_code;
+use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::find_table;
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::cloud_cost_report::{holds_any_of, is_project_member};
@@ -37,7 +40,7 @@ use ou_workers::ExecutorDeps;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -137,6 +140,10 @@ pub(super) struct NewResources {
     pub(super) project_id: Uuid,
     /// Their findings.
     pub(super) findings: Vec<Uuid>,
+    /// Findings that people heard of by a notice before, and whose alert was held back
+    /// ([`HELD_BACK`]). It is raised with the others'.
+    #[serde(default)]
+    pub(super) held_back: Vec<Uuid>,
     /// Whether each is emailed by itself.
     pub(super) is_one_each: bool,
     /// When the run found them due.
@@ -158,8 +165,12 @@ pub(super) struct Untold {
 /// [`A_NOTICE`] of this name, which ends with the finding's id.
 const FINDING: &str = "cloud-tag-finding:";
 
-/// The one reader of a [`FINDING`].
+/// The reader of a [`FINDING`] that a notice tells of.
 const A_NOTICE: &str = "notice";
+
+/// The reader of a [`FINDING`] whose alert is still to be raised, as the server opened none by
+/// itself when its notice was told.
+const HELD_BACK: &str = "held-back-alert";
 
 /// The first `limit` open findings of a project that no notice tells of yet.
 pub(super) async fn untold_findings(
@@ -194,21 +205,71 @@ pub(super) async fn untold_findings(
     Ok(untold.collect())
 }
 
+/// The first `limit` open findings of a project whose alert was held back.
+pub(super) async fn held_back_findings(
+    pool: &PgPool,
+    project_id: Uuid,
+    limit: i64,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT f."_id" FROM "CloudTagFinding" f
+           JOIN "ou_notice_readers" n
+             ON n."notice" = $3 || f."_id"::text AND n."reader" = $4
+           WHERE f."projectId" = $1 AND f."resolvedAt" IS NULL AND f."deletedAt" IS NULL
+           ORDER BY f."foundAt" ASC, f."_id" ASC
+           LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(limit)
+    .bind(FINDING)
+    .bind(HELD_BACK)
+    .fetch_all(pool)
+    .await
+}
+
+/// Notes `reader` of each of the findings.
+async fn note_reader(
+    executor: impl PgExecutor<'_>,
+    findings: &[Uuid],
+    reader: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "ou_notice_readers" ("notice", "reader")
+           SELECT $2 || finding::text, $3 FROM unnest($1::uuid[]) AS finding
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(findings)
+    .bind(FINDING)
+    .bind(reader)
+    .execute(executor)
+    .await
+    .map(drop)
+}
+
+/// Notes that the alert of these findings is held back no longer.
+async fn let_alerts_go(
+    executor: impl PgExecutor<'_>,
+    findings: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"DELETE FROM "ou_notice_readers" WHERE "reader" = $3 AND "notice" IN
+               (SELECT $2 || finding::text FROM unnest($1::uuid[]) AS finding)"#,
+    )
+    .bind(findings)
+    .bind(FINDING)
+    .bind(HELD_BACK)
+    .execute(executor)
+    .await
+    .map(drop)
+}
+
 impl NewResources {
     /// Writes down that people are owed this notice, and with it that no other tells of its
     /// findings.
     pub(super) async fn write_down(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         let mut transaction = pool.begin().await?;
-        sqlx::query(
-            r#"INSERT INTO "ou_notice_readers" ("notice", "reader")
-               SELECT $2 || finding::text, $3 FROM unnest($1::uuid[]) AS finding
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(&self.findings)
-        .bind(FINDING)
-        .bind(A_NOTICE)
-        .execute(&mut *transaction)
-        .await?;
+        note_reader(&mut *transaction, &self.findings, A_NOTICE).await?;
+        let_alerts_go(&mut *transaction, &self.held_back).await?;
         let at = self.at.timestamp_millis();
         self.owed(format!("cloud-tags:{}:{at}", self.project_id))
             .write_on(&mut transaction)
@@ -216,8 +277,8 @@ impl NewResources {
         transaction.commit().await
     }
 
-    /// What there is to say of its findings: of those that are open still, and whose resource is
-    /// there.
+    /// What there is to say of its findings, those whose alert was held back too: of those that
+    /// are open still, and whose resource is there.
     async fn read_open(&self, pool: &PgPool) -> Result<Vec<Notice>, sqlx::Error> {
         let rows = sqlx::query(
             r#"SELECT f."_id", f."cloudResourceId", f."cloudAccountId", f."missingTags",
@@ -233,7 +294,7 @@ impl NewResources {
                ORDER BY f."foundAt" ASC, f."_id" ASC"#,
         )
         .bind(self.project_id)
-        .bind(&self.findings)
+        .bind([self.findings.as_slice(), self.held_back.as_slice()].concat())
         .fetch_all(pool)
         .await?;
         rows.iter().map(Notice::of_row).collect()
@@ -367,7 +428,8 @@ impl NoticeToTell for NewResources {
     const DOMAIN: JobDomain = JobDomain::Cloud;
 
     /// By email, and by an alert per account when the project asks for one. A resource that was
-    /// tagged by now, or that needs no tag any more, is left out.
+    /// tagged by now, or that needs no tag any more, is left out. While the server opens no alert
+    /// by itself, the alert is held back for a later notice.
     async fn tell(
         &self,
         deps: &ExecutorDeps,
@@ -383,10 +445,19 @@ impl NoticeToTell for NewResources {
         let setting = setting_of(pool, self.project_id).await.map_err(failed)?;
         let mut done = Ok(());
         if setting.notify_people {
-            done = self.email(deps, &notices, &rules, telling).await;
+            let is_news = |notice: &&Notice| !self.held_back.contains(&notice.finding_id);
+            let news: Vec<Notice> = notices.iter().filter(is_news).cloned().collect();
+            done = self.email(deps, &news, &rules, telling).await;
         }
         if setting.raise_alert {
-            done = done.and(self.raise_alerts(deps, &setting, notices, telling).await);
+            let raised = if deps.env.opens_automatically(AutomaticRecord::Alert) {
+                let_alerts_go(pool, &findings).await.map_err(failed)?;
+                self.raise_alerts(deps, &setting, notices, telling).await
+            } else {
+                let held_back = note_reader(pool, &findings, HELD_BACK).await;
+                held_back.map_err(failed)
+            };
+            done = done.and(raised);
         }
         done?;
         let is_told = if setting.notify_people {
@@ -912,6 +983,7 @@ mod tests {
             let owed = NewResources {
                 project_id: project,
                 findings: vec![finding],
+                held_back: Vec::new(),
                 is_one_each: false,
                 at: Utc::now(),
             };
