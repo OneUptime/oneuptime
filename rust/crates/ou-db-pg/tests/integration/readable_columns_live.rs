@@ -8,7 +8,9 @@
 //! Node's `TelemetryExceptionService.addExceptionScope` and `MetricTypeService.addCatalogueScope`
 //! keep them. And how a person is reached, which only they read (`OwnerOnlyColumnPermission`), and
 //! the records that link to some others, found by who reads the link (`QueryPermission
-//! .checkQueryPermission` of a `LinkedTo`).
+//! .checkQueryPermission` of a `LinkedTo`). A filter through a relation finds only what the related
+//! records' own list shows its reader, and an order through more than one is for who reads them
+//! all.
 
 use ou_db_pg::testing::store_record;
 use ou_db_pg::{
@@ -617,6 +619,270 @@ async fn records_are_found_by_what_they_link_to_by_who_reads_the_link() -> TestR
             rows(&service, name, (query, json!({ "_id": true })), &owner).await,
             Err(DbError::BadData(format!("\"{relation}\" is not a relation \"linkedTo\" can filter {plural} by: a list of linked records (such as \"monitors\") or the ID of one (such as \"monitorId\").")))
         );
+    }
+    Ok(())
+}
+
+/// A filter through a relation says what the related record holds, so it finds only what the
+/// related records' own list shows the reader: an escalation rule by its on-call policy, an
+/// announcement by one of its status pages.
+#[tokio::test]
+async fn a_filter_through_a_relation_finds_what_the_related_list_shows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let id = |number: usize| format!("d7000000-0000-4000-8000-{number:012}");
+    let named = |number: usize, name: &str| {
+        format!("('{}', 1, '{PROJECT}', '{name}', '{name}')", id(number))
+    };
+    let rule = |number: usize, policy: usize, name: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{}', '{name}', 'Call the night shift', 1)",
+            id(number),
+            id(policy)
+        )
+    };
+    let announcement = |number: usize, title: &str| {
+        format!(
+            "('{}', 1, '{PROJECT}', '{title}', 'From 22:00', now())",
+            id(number)
+        )
+    };
+    let email = |about: &str, column: &str, number: usize| {
+        format!("INSERT INTO \"EmailLog\" (_id, version, \"projectId\", subject, status, \"{column}\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{about}', 'Success', '{}')", id(number))
+    };
+    run(&pool, vec![
+        format!("INSERT INTO \"OnCallDutyPolicy\" (_id, version, \"projectId\", name, slug) VALUES {}, {}", named(1, "Payments"), named(2, "Secret")),
+        format!("INSERT INTO \"OnCallDutyPolicyLabel\" (\"onCallDutyPolicyId\", \"labelId\") VALUES ('{}', '{PAYMENTS}'), ('{}', '{SECRET}')", id(1), id(2)),
+        format!("INSERT INTO \"OnCallDutyPolicyEscalationRule\" (_id, version, \"projectId\", \"onCallDutyPolicyId\", name, description, \"order\") VALUES {}, {}", rule(11, 1, "Payments rule"), rule(12, 2, "Secret rule")),
+        format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug) VALUES {}, {}", named(21, "Payments"), named(22, "Secret")),
+        format!("INSERT INTO \"StatusPageLabel\" (\"statusPageId\", \"labelId\") VALUES ('{}', '{PAYMENTS}'), ('{}', '{SECRET}')", id(21), id(22)),
+        format!("INSERT INTO \"StatusPageAnnouncement\" (_id, version, \"projectId\", title, description, \"showAnnouncementAt\") VALUES {}, {}, {}, {}", announcement(31, "On Payments"), announcement(32, "On Secret"), announcement(33, "On both"), announcement(34, "On none")),
+        format!("INSERT INTO \"AnnouncementStatusPage\" (\"announcementId\", \"statusPageId\") VALUES ('{on_payments}', '{payments}'), ('{on_secret}', '{secret}'), ('{on_both}', '{payments}'), ('{on_both}', '{secret}')", on_payments = id(31), on_secret = id(32), on_both = id(33), payments = id(21), secret = id(22)),
+        email("Payments rule", "onCallDutyPolicyEscalationRuleId", 11),
+        email("Secret rule", "onCallDutyPolicyEscalationRuleId", 12),
+        email("On Payments", "statusPageAnnouncementId", 31),
+        email("On Secret", "statusPageAnnouncementId", 32),
+        email("On both", "statusPageAnnouncementId", 33),
+        email("On none", "statusPageAnnouncementId", 34),
+    ])
+    .await?;
+
+    let allow = UserPermission::allow;
+    let (rules, policies) = (
+        "ReadProjectOnCallDutyPolicyEscalationRule",
+        "ReadProjectOnCallDutyPolicy",
+    );
+    let (announcements, pages) = ("ReadStatusPageAnnouncement", "ReadProjectStatusPage");
+    let by_rule = (
+        "OnCallDutyPolicyEscalationRule",
+        "name",
+        json!({ "onCallDutyPolicyEscalationRule": { "description": "Call the night shift" } }),
+    );
+    let by_announcement = (
+        "StatusPageAnnouncement",
+        "title",
+        json!({ "statusPageAnnouncement": { "description": "From 22:00" } }),
+    );
+    for ((related, name, query), permissions, found) in [
+        (
+            &by_rule,
+            vec![allow(rules), allow(policies)],
+            &["Payments rule", "Secret rule"][..],
+        ),
+        (
+            &by_rule,
+            vec![allow(rules), allow(policies).with_labels([PAYMENTS])],
+            &["Payments rule"],
+        ),
+        (
+            &by_rule,
+            vec![
+                allow(rules),
+                allow(policies),
+                UserPermission::block(policies).with_labels([SECRET]),
+            ],
+            &["Payments rule"],
+        ),
+        (
+            &by_rule,
+            vec![allow("OnCallViewer").with_labels([PAYMENTS])],
+            &["Payments rule"],
+        ),
+        (
+            &by_announcement,
+            vec![allow(announcements), allow(pages)],
+            &["On Payments", "On Secret", "On both", "On none"],
+        ),
+        (
+            &by_announcement,
+            vec![allow(announcements), allow(pages).with_labels([PAYMENTS])],
+            &["On Payments", "On both"],
+        ),
+        (
+            &by_announcement,
+            vec![
+                allow(announcements),
+                allow(pages),
+                UserPermission::block(pages).with_labels([SECRET]),
+            ],
+            &["On Payments", "On none"],
+        ),
+        (
+            &by_announcement,
+            vec![allow("StatusPageViewer").with_labels([PAYMENTS])],
+            &["On Payments", "On both"],
+        ),
+    ] {
+        let reader = caller([vec![allow("ReadEmailLog")], permissions.clone()].concat());
+        let list = read(&service, related, name, &reader).await?;
+        assert_eq!(list, texts(found), "the list: {permissions:?}");
+        let select = json!({ "subject": true });
+        let emails = rows(&service, "EmailLog", (query.clone(), select), &reader).await?;
+        let subjects: BTreeSet<String> = emails
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|email| email.get("subject")?.as_str().map(str::to_string))
+            .collect();
+        assert_eq!(subjects, list, "the filter: {permissions:?}");
+    }
+
+    // Who may not list the related records at all finds nothing by them.
+    let select = || json!({ "subject": true });
+    let reader = caller(vec![allow("ReadEmailLog"), allow(rules)]);
+    let refused = rows(&service, "EmailLog", (by_rule.2.clone(), select()), &reader).await;
+    assert_eq!(refused, Err(DbError::NotAuthorized("You do not have permissions to query on - description of Escalation Rule through onCallDutyPolicyEscalationRule. An Escalation Rule is read through its On-Call Policy, and you need one of these permissions to read On-Call Policies: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Policy.".to_string())));
+    let reader = caller(vec![allow("ReadEmailLog"), allow(announcements)]);
+    let found = rows(
+        &service,
+        "EmailLog",
+        (by_announcement.2.clone(), select()),
+        &reader,
+    )
+    .await;
+    assert_eq!(found, Ok(json!([])));
+    Ok(())
+}
+
+/// Where a record falls in an order says what the order is by. Through one relation the related
+/// records its reader may not see count as if they held nothing; through more than one, nothing
+/// can hold the order to those they see, so it is refused to who does not see them all.
+#[tokio::test]
+async fn an_order_through_two_relations_is_for_who_reads_every_record() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let id = |number: usize| format!("d8000000-0000-4000-8000-{number:012}");
+    let row = |number: usize, values: &str| format!("('{}', 1, '{PROJECT}', {values})", id(number));
+    run(&pool, vec![
+        format!("INSERT INTO \"MonitorStatus\" (_id, version, \"projectId\", name, slug, color, priority) VALUES {}", row(1, "'Up', 'up', '#00ff00', 1")),
+        format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, description, \"monitorType\", \"currentMonitorStatusId\") VALUES {}, {}", row(11, &format!("'api', 'api', 'Second', 'Manual', '{}'", id(1))), row(12, &format!("'web', 'web', 'First', 'Manual', '{}'", id(1)))),
+        format!("INSERT INTO \"MonitorLabel\" (\"monitorId\", \"labelId\") VALUES ('{}', '{PAYMENTS}'), ('{}', '{SECRET}')", id(11), id(12)),
+        format!("INSERT INTO \"AlertState\" (_id, version, \"projectId\", name, color, \"order\") VALUES {}", row(2, "'Triggered', '#ff0000', 1")),
+        format!("INSERT INTO \"AlertSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES {}", row(3, "'High', 'high', '#ff0000', 1")),
+        format!("INSERT INTO \"AlertEpisode\" (_id, version, \"projectId\", title, \"currentAlertStateId\", \"isPrivate\") VALUES {}, {}", row(21, &format!("'Another outage', '{}', true", id(2))), row(22, &format!("'Known outage', '{}', false", id(2)))),
+        format!("INSERT INTO \"Alert\" (_id, version, \"projectId\", title, \"monitorId\", \"alertEpisodeId\", \"currentAlertStateId\", \"alertSeverityId\") VALUES {}, {}", row(31, &format!("'api', '{}', '{}', '{}', '{}'", id(11), id(21), id(2), id(3))), row(32, &format!("'web', '{}', '{}', '{}', '{}'", id(12), id(22), id(2), id(3)))),
+        format!("INSERT INTO \"AlertStateTimeline\" (_id, version, \"projectId\", \"alertId\", \"alertStateId\", \"rootCause\") VALUES {}, {}", row(41, &format!("'{}', '{}', 'api'", id(31), id(2))), row(42, &format!("'{}', '{}', 'web'", id(32), id(2)))),
+    ])
+    .await?;
+
+    let allow = UserPermission::allow;
+    let monitors = "ReadProjectMonitor";
+    let alerts_and = |more: Vec<UserPermission>| [vec![allow("AlertMember")], more].concat();
+    let of_payments = || alerts_and(vec![allow(monitors).with_labels([PAYMENTS])]);
+    let but_secret = || {
+        alerts_and(vec![
+            allow(monitors),
+            UserPermission::block(monitors).with_labels([SECRET]),
+        ])
+    };
+    let owned = || alerts_and(vec![allow(monitors).with_scope(PermissionScope::Owned)]);
+    let member = || vec![allow("ProjectMember")];
+    let admin = || vec![allow("ProjectAdmin")];
+
+    // By a monitor's description, and by an alert episode's title: a private one is seen by its
+    // owners and the project's owners and admins.
+    let description = || json!({ "monitor": { "description": "ASC" } });
+    let title = || json!({ "alertEpisode": { "title": "ASC" } });
+    let state = || json!({ "alertEpisode": { "currentAlertState": { "name": "ASC" } } });
+    let through_the_alert = |order: Value| json!({ "alert": order });
+    let some_monitors = "You do not have permissions to sort on - description of Monitor through alert.monitor. Your access lets you read it only on some Monitors, and an order through more than one relation cannot be held to them.";
+    let private = |what: &str| {
+        format!("You do not have permissions to sort on - {what}. An alert episode can be private, and only its owners, Project Owners and Project Admins may read a private one. Only Project Owners and Project Admins sort a list by its fields through more than one relation.")
+    };
+    let private_title = private("title of Alert Episode through alert.alertEpisode");
+    let private_state = private("currentAlertState of Alert Episode through alertEpisode");
+    let (alerts, changes) = (("Alert", "title"), ("AlertStateTimeline", "rootCause"));
+    for ((name, column), order, permissions, expected) in [
+        (alerts, description(), member(), Ok(["web", "api"])),
+        (alerts, description(), of_payments(), Ok(["api", "web"])),
+        (alerts, title(), admin(), Ok(["api", "web"])),
+        (alerts, title(), member(), Ok(["web", "api"])),
+        (alerts, state(), member(), Err(private_state.as_str())),
+        (
+            changes,
+            through_the_alert(description()),
+            member(),
+            Ok(["web", "api"]),
+        ),
+        (
+            changes,
+            through_the_alert(description()),
+            of_payments(),
+            Err(some_monitors),
+        ),
+        (
+            changes,
+            through_the_alert(description()),
+            but_secret(),
+            Err(some_monitors),
+        ),
+        (
+            changes,
+            through_the_alert(description()),
+            owned(),
+            Err(some_monitors),
+        ),
+        // A name is what everybody reads of a related record.
+        (
+            changes,
+            through_the_alert(json!({ "monitor": { "name": "DESC" } })),
+            of_payments(),
+            Ok(["web", "api"]),
+        ),
+        (
+            changes,
+            through_the_alert(title()),
+            admin(),
+            Ok(["api", "web"]),
+        ),
+        (
+            changes,
+            through_the_alert(title()),
+            member(),
+            Err(private_title.as_str()),
+        ),
+    ] {
+        let select = object(json!({ column: true }));
+        let found = service
+            .find_by(
+                table(name)?,
+                Map::new(),
+                Some(&select),
+                Some(&object(order.clone())),
+                0,
+                100,
+                &caller(permissions.clone()),
+                false,
+            )
+            .await
+            .map(|found| {
+                let texts = found.rows.iter().map(|row| row.get(column).cloned());
+                texts.collect::<Option<Value>>()
+            });
+        let expected = expected
+            .map(|order| Some(json!(order)))
+            .map_err(|words| DbError::NotAuthorized(words.to_string()));
+        assert_eq!(found, expected, "{name} by {order} for {permissions:?}");
     }
     Ok(())
 }
