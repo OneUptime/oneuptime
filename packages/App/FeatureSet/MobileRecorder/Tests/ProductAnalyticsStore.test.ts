@@ -804,7 +804,7 @@ describe("MobileProductAnalytics: what the device keeps unsent", (): void => {
   });
 
   describe("the server", (): void => {
-    it.each([204, 400, 403])(
+    it.each([204, 400, 401, 403, 404])(
       "refusing this app's batches for good (%d), what was written goes too",
       async (status: number): Promise<void> => {
         const first: MobileProductAnalytics = await startChannel();

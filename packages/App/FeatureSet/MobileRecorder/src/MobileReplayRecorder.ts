@@ -378,6 +378,23 @@ function isRetryablePolicyFailure(config: ResolvedReplayConfig): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
+/* Why nothing is recorded, as the diagnostics say it. */
+interface DisabledDetails extends Record<string, unknown> {
+  reason: string;
+  /* The server's own sentence, when it refused the request. */
+  message?: string;
+}
+
+function disabledDetails(config: ResolvedReplayConfig): DisabledDetails {
+  const details: DisabledDetails = {
+    reason: config.disabledReason ?? "not-reported",
+  };
+  if (config.disabledMessage) {
+    details.message = config.disabledMessage;
+  }
+  return details;
+}
+
 export default class MobileReplayRecorder {
   private readonly storage: ReplayStorage;
   private readonly nativeViewTree: NativeViewTreeAdapter;
@@ -754,9 +771,7 @@ export default class MobileReplayRecorder {
     }
     this.config = config;
     if (!config.enabled) {
-      this.disable("config-disabled", {
-        reason: config.disabledReason ?? "not-reported",
-      });
+      this.disable("config-disabled", disabledDetails(config));
       return false;
     }
     /* A cached policy is refreshed at the first chance, not in five minutes. */
@@ -3335,7 +3350,7 @@ export default class MobileReplayRecorder {
           reason === "consent"
             ? "config-disabled-after-consent"
             : "config-disabled-after-refresh",
-          freshConfig.disabledReason ?? "not-reported",
+          disabledDetails(freshConfig),
         );
         return false;
       }
@@ -3363,10 +3378,9 @@ export default class MobileReplayRecorder {
         });
         return true;
       }
-      await this.discardForPolicyStop(
-        "config-disabled-after-consent",
-        "config-fetch-failed",
-      );
+      await this.discardForPolicyStop("config-disabled-after-consent", {
+        reason: "config-fetch-failed",
+      });
       return false;
     } finally {
       if (this.running && this.isCurrentGeneration(generation)) {
@@ -3480,10 +3494,9 @@ export default class MobileReplayRecorder {
       !this.sampled &&
       !freshConfig.isTargeted
     ) {
-      await this.discardForPolicyStop(
-        "not-sampled-after-config-refresh",
-        "not-sampled",
-      );
+      await this.discardForPolicyStop("not-sampled-after-config-refresh", {
+        reason: "not-sampled",
+      });
       return false;
     }
 
@@ -3540,16 +3553,16 @@ export default class MobileReplayRecorder {
 
   private async discardForPolicyStop(
     code: string,
-    reason: string,
+    details: DisabledDetails,
   ): Promise<void> {
-    if (reason === "not-sampled") {
+    if (details.reason === "not-sampled") {
       /* Nothing more is recorded, but the session's events still count. */
       this.analyticsOnly = this.analytics !== null;
     } else {
       /* Replay is off: so are the events its recorder sends. */
       this.stopProductAnalytics();
     }
-    this.disable(code, { reason });
+    this.disable(code, details);
     this.haltCapture();
     this.transport?.destroy();
     this.chunkBuffer.clear();

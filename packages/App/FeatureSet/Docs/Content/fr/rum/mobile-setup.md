@@ -298,7 +298,7 @@ Les applications Android et iOS natives, ainsi que les autres plateformes, n'ont
 :::details La vérification de la clé renvoie 401, ou la clé est refusée
 Un `401` signifie que la clé est inconnue, révoquée, désactivée ou expirée : créez une clé Mobile et recompilez l'application avec elle.
 
-Une clé Navigateur passe la vérification, mais chaque export depuis une application mobile est refusé avec un `422` qui indique `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Utilisez une clé **Mobile**. Une clé Mobile est elle aussi refusée avec un `422` via gRPC, depuis une page web, et pour une relecture de session dont l'`appIdentifier` n'est pas son **Nom du service épinglé** : exportez via OTLP/HTTP, et donnez au SDK de relecture le nom épinglé de la clé.
+Une clé Navigateur passe la vérification, mais chaque export depuis une application mobile est refusé avec un `422` qui indique `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Utilisez une clé **Mobile**. Une clé Mobile est elle aussi refusée avec un `422` via gRPC et depuis une page web, et avec un `403` pour une relecture de session dont l'`appIdentifier` n'est pas son **Nom du service épinglé** : exportez via OTLP/HTTP, et donnez au SDK de relecture le nom épinglé de la clé.
 :::
 
 :::details L'application apparaît sous Services au lieu de Surveillance des utilisateurs réels

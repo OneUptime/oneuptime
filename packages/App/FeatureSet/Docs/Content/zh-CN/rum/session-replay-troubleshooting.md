@@ -154,7 +154,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代码 | 含义 |
 | --- | --- |
 | `config-fetch-start` | 即将请求策略。详细信息中的 `url` 是确切的 URL — 检查它能否在浏览器中响应。 |
-| `config-fetch-rejected` | 端点返回了非 2xx 的响应。参见下面的 [配置获取状态](#配置获取状态) 。 |
+| `config-fetch-rejected` | 端点返回了非 2xx 的响应。 `reason` 和 `message` 用服务器自己的话说明哪里出了问题。参见下面的 [配置获取状态](#配置获取状态) 。 |
 | `config-fetch-failed` | 请求从未完成：CSP 中的 `connect-src` 、广告拦截器、DNS、TLS、没有网络连接，或 5 秒超时。浏览器通常会在这一行旁边记录它自己的一行。 |
 | `config-body-unparseable` | 端点以 2xx 响应，但正文根本不是 JSON。与 `config-fetch-failed` 不同：请求 *已完成* ，所以是路径上的某个东西 — 代理、强制门户、SSO 中间页 — 代替 OneUptime 作出了响应。 |
 | `config-unparseable` | 正文 *是* 有效的 JSON，但不是对象 — `null` 、字符串、数组。可能是会改写内容的代理，或在另一个路径上响应的服务器。 |
@@ -171,7 +171,10 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `401` | 摄取令牌错误、已吊销、已过期或属于另一个项目。在 **项目设置 → 遥测与 APM → 摄取密钥** 下创建一个，并用 `GET /session-replay/v1/validate` 确认 — 像录制器那样发送密钥并加上 `x-oneuptime-app-identifier` 标头，响应中还会包含该应用程序的 `isSessionReplayEnabled` 、在未开启时指出关闭了哪个开关的 `sessionReplayDisabledDetail` 、 `isIngestEnabledOnThisInstance` 和 `keyType` 。 |
 | `400` | 缺少 `data-oneuptime-app-identifier` 。 |
-| `403` | 页面的来源不在摄取密钥的 **允许的来源** 中。添加它，或使用允许列表覆盖此页面的密钥。 |
+| `403` 加 `origin-not-allowed` | 页面的来源不在摄取密钥的 **允许的来源** 中。添加它，或使用允许列表覆盖此页面的密钥。 |
+| `403` 加 `key-disabled` | 摄取密钥已被关闭。在密钥页面上通过 **编辑摄取密钥** 重新打开 **已启用** ，或使用其他密钥。 |
+| `403` 加 `key-pinned-to-another-app` | 摄取密钥是设置了 **固定的服务名称** 的浏览器密钥，而 `data-oneuptime-app-identifier` 指向另一个应用程序。让两者一致，或使用此页面所录制的应用程序的密钥。 |
+| `403` 加 `mobile-key-not-allowed-here` | **移动端** 密钥只录制它所固定的 React Native 应用。在网页中请使用浏览器密钥。 |
 | `404` | 在 OneUptime 来源上找不到该路径。几乎总是 `data-oneuptime-host` 错误 — 或者 OneUptime 前面的反向代理没有转发 `/telemetry/*` 。 |
 | `5xx` | 服务器端错误；检查 OneUptime 应用的日志。 |
 
@@ -239,9 +242,9 @@ OneUptimeReplay.captureSession("installation test");
 | `envelope-trimmed` | 分块的头部 JSON 超过了服务器 8 KB 的信封上限，因此按以下顺序去掉了可选字段，直到放得下为止：追踪 ID、路由、特征、标签、保真度通知（ `shed` 列出了被去掉的内容）。录制不受影响；会话可能缺少部分关联数据或标签数据。通常是同一个会话中有 20 个最大长度的标签和 20 个最大长度的特征。 |
 | `final-chunk-too-large` | 页面消失时发送的某个分块超过了录制器在页面隐藏刷新时给自己的 56 KB 限额 — 有意低于浏览器 64 KB 的 keepalive 总配额。如果是 `sealed: true` ，那就是最后一个分块：它的事件被丢弃，录制会提前几秒结束，并改为发送一个空的最后分块，这样会话仍随选项卡一起结束，分块序列也没有空缺。如果是 `sealed: false` ，那就不是最后一个分块：它被整个丢弃，没有任何内容被封口，会话保持打开状态，并在该分块原本的位置留下空缺。无论哪种情况，丢失的都是该分块的事件；同一请求中放不下的排队分块由 `final-flush-partial` 单独报告。 |
 | `upload-blocked-transport` | 触发器触发时，这个页面的上传已经被关闭了。上方的 `transport-disabled` 行会说明原因。 |
-| `chunk-rejected-terminal` | 上传已永久停止。 `status: 401` 是令牌错误； `status: 403` 是来源不在应用程序或密钥的允许列表中； `status: 404` 是主机错误。修复后重新加载 — 录制器不会自行重试。先看 `answeredBy` ： `"not-oneuptime"` 表示拒绝根本不是来自 OneUptime — 是它前面的 Web 应用防火墙、CDN 或代理作出了响应，或者该主机不是 OneUptime。参见 [OneUptime 前面的防火墙拒绝了分块](#oneuptime-前面的防火墙拒绝了分块) 。 |
+| `chunk-rejected-terminal` | 上传已永久停止。 `status: 401` 是令牌错误； `status: 403` 是密钥已关闭或固定到另一个应用程序，或来源不在应用程序或密钥的允许列表中； `status: 404` 是主机错误。修复后重新加载 — 录制器不会自行重试。 `message` 用服务器的话说明哪里出了问题。先看 `answeredBy` ： `"not-oneuptime"` 表示拒绝根本不是来自 OneUptime — 是它前面的 Web 应用防火墙、CDN 或代理作出了响应，或者该主机不是 OneUptime。参见 [OneUptime 前面的防火墙拒绝了分块](#oneuptime-前面的防火墙拒绝了分块) 。 |
 | `chunk-refused` | 某个分块被拒绝（过大或无法读取），录制在没有它的情况下继续。 |
-| `chunk-refused-terminal` | 上传已停止，因为服务器会拒绝这个录制器的每一个分块：要么详细信息中的 `error` 是服务器总会给出相同答复的那一类（ `unsupported-wire-version` — 服务器不再接受的录制器； `app-identifier-mismatch` 或 `missing-app-identifier` — 分块指向的应用程序与获取策略时的不同； `malformed-body` / `malformed-envelope` / `missing-envelope` — 改写请求的代理），要么最近的每个分块都因格式错误被拒绝。更新 OneUptime，让发布的录制器与服务器匹配；如果问题仍然存在，请附上诊断信息进行报告。 |
+| `chunk-refused-terminal` | 分块被一个没有让录制器停止的 `400` 拒绝，而上传仍然停止了：要么详细信息中的 `error` 是任何分块都会得到的那一类，要么连续三个分块被拒绝。当前版本的 OneUptime 服务器在每个 `400` 中都会说 `stop` ，录制器把它记录为 `server-directive` 和 `recorder-stopped-by-server` 。因此这条记录表示作出响应的是较旧的 OneUptime 服务器，或页面与 OneUptime 之间的某个东西。更新 OneUptime，或查明是什么在分块的 URL 上作出响应。 |
 | `chunk-throttled` | 被限流。上传会暂停，并自行恢复。 |
 | `transport-disabled` | 熔断器在多次失败后跳闸。 `reason` 会说明是哪种失败。 |
 | `server-directive` | 服务器在会话进行中改变了录制器要做的事。 `reason` 来自一个封闭的词汇表 — 参见下面的 [分块 POST 状态](#分块-post-状态) 。 |
@@ -270,9 +273,13 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `202` | 已接受并排队等待存储。如果它还带有原因为 `session-chunk-cap` 的 `directive: "stop"` ，说明这个请求中处于每会话上限以内的分块已经到达，之后的内容将永远不会到达 — 这是一个长时间打开的选项卡达到了会话能容纳的上限，而不是错误。 |
 | `204` | 已收到，但有意不存储。204 没有正文，因此指令通过标头传递：当录制器应当放弃录制时（回放已关闭、未被采样、预算超标、达到上限）， `x-oneuptime-replay-directive` 为 `stop` ；当只有这个请求被拒绝时为 `continue` ，而 `x-oneuptime-replay-reason` 携带原因。随 `continue` 返回的是 `consent-required` ：同意模式为 _Require explicit_ ，而页面尚未调用 `grantConsent()` ，因此录制器继续录制并会再次尝试。原因词汇表为 `ingest-disabled` 、 `instance-not-offering-replay` 、 `policy-unavailable` 、 `not-enabled` 、 `origin-not-allowed` 、 `session-chunk-cap` 、 `not-sampled` 、 `rate-limited` 、 `rate-counter-unavailable` 、 `budget-exhausted` 、 `budget-counter-unavailable` 、 `app-monthly-budget-exhausted` 和 `consent-required` ， **健康状况** 页面会按名称统计它们。 |
-| `400` | 无法处理该帧，同一构建的下一帧也同样无法处理，因此正文带有 `directive: "stop"` 和一个稳定的 `error` 代码： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `malformed-body` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 或 `chunk-index-malformed` （ `chunkIndex` 缺失、为负、为小数或不合理）。其中六个 — `unsupported-wire-version` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `malformed-body` 、 `malformed-envelope` 、 `missing-envelope` — 会立即停止上传（ `chunk-refused-terminal` ）；其他任何 400 都会被容忍一次，连续三次后停止上传。几乎总是改写请求的代理，或录制器与服务器的版本不一致。 |
+| `400` | 无法处理该帧，同一构建的下一帧也同样无法处理，因此正文带有 `directive: "stop"` 、一个 `message` 和一个稳定的 `error` 代码： `empty-body` 、 `missing-envelope` 、 `envelope-too-large` 、 `malformed-envelope` 、 `unsupported-wire-version` 、 `truncated-payload` 、 `too-many-frames` 、 `app-identifier-mismatch` 、 `missing-app-identifier` 、 `invalid-mobile-app-identifier` 、 `unsupported-recorder-kind` 、 `recorder-kind-mismatch` 或 `chunk-index-malformed` （ `chunkIndex` 缺失、为负、为小数或不合理）。其中每一个都会立即结束录制，并记录为 `server-directive` 和 `recorder-stopped-by-server` 。几乎总是改写请求的代理，或录制器与服务器的版本不一致。 |
 | `401` | 摄取密钥错误、已吊销、已过期或属于另一个项目。 |
-| `403` | 页面的来源不在摄取密钥或应用程序的允许列表中。这是终止性的 — 录制器不会重试。正文是 HTML 页面或为空的 403 并非来自 OneUptime：是 Web 应用防火墙拒绝了请求 — 参见 [OneUptime 前面的防火墙拒绝了分块](#oneuptime-前面的防火墙拒绝了分块) 。 |
+| `403` 加 `origin-not-allowed` | 页面的来源不在摄取密钥或应用程序的允许列表中； `message` 说明是两者中的哪一个。这是终止性的 — 录制器不会重试。 |
+| `403` 加 `key-disabled` | 摄取密钥已被关闭。这是终止性的：每个打开的页面都会在下一个分块时停止录制，在密钥重新打开并重新加载页面后再次录制。 |
+| `403` 加 `key-pinned-to-another-app` | 设置了 **固定的服务名称** 的浏览器密钥随另一个应用程序的录制一起发送。这是终止性的。 |
+| `403` 加 `mobile-key-not-allowed-here` | 移动端密钥从网页发送，或随不属于它的应用的录制一起发送。这是终止性的。 |
+| `403` 加 HTML 页面或空正文 | 并非来自 OneUptime：是 Web 应用防火墙拒绝了请求 — 参见 [OneUptime 前面的防火墙拒绝了分块](#oneuptime-前面的防火墙拒绝了分块) 。 |
 | `413` | `payload-too-large`: 正文超过了单个请求的上限。录制器拆分出的分块远低于这个上限，所以是某个代理解压了压缩过的正文。该分块被丢弃；会话继续。 |
 | `422` | `snapshot-too-large` ：某个帧声明的负载超过了上限 — 一个放不下的、无法拆分的整页快照。这只针对单个分块，而不是终止性的：会话会保留下来，并带有一条说明缺少该快照的保真度通知，回放从下一个快照继续。精简 DOM，或者预期那次页面加载会出现空缺。`chunk-offset-out-of-bounds` 同样只针对单个分块：该分块声称它在会话开始 3 天 4 小时之后才开始或结束，比任何会话的持续时间都长 — 通常是页面打开期间设备时钟发生了跳变。如果同一个请求还带有其他分块，则改为返回 `202`：那些分块会被存储，而这个分块会在 **健康状况** 页面上显示为原因是 `chunk-offset-out-of-bounds` 的被丢弃分块。 |
 | `429` | 被限流。 `Retry-After` 说明要等多久；上传会暂停并自行恢复。 |
@@ -297,7 +304,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代码 | 含义 |
 | --- | --- |
 | `analytics-started` | 应用程序开启了产品分析事件，因此录制器会发送每个会话的开始、其页面浏览以及你对 `track()` 和 `metric()` 的调用。 `userPropertyKeys` 说明它保留多少个用户属性。 |
-| `analytics-stopped` | 服务器不接受此页面的事件，因此不会再从它发送任何事件。 `status` 为 204 表示应用程序关闭了事件或会话回放，403 表示页面的来源不被允许，400 表示此录制器发送了服务器无法读取的批次； `reason` 说明是哪一种。 |
+| `analytics-stopped` | 服务器不接受此页面的事件，因此不会再从它发送任何事件。 `status` 为 204 表示应用程序关闭了事件或会话回放，400 表示此录制器发送了服务器无法读取的批次，401 表示摄取密钥错误或已过期，404 表示主机错误，403 表示密钥已关闭、不允许页面的来源或固定到另一个应用程序，或应用程序不允许该来源； `reason` 和 `message` 说明是哪一种。 |
 | `metric-analytics-off` | 在应用程序关闭了产品分析事件时调用了 `metric()` 。没有发送任何内容：请在 **分析设置** 中开启它们。 |
 | `metric-name-refused` | `metric()` 收到了一个无法发送的名称。名称以字母开头，只包含字母、数字、 `_` 、 `.` 、 `-` 和 `/` ，最多 100 个字符，并且不以 `oneuptime.` 开头。 |
 | `metric-value-refused` | `metric()` 收到了一个不是有限数字的值。没有发送任何内容。 |

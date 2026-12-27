@@ -154,7 +154,7 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | コード | 意味 |
 | --- | --- |
 | `config-fetch-start` | これからポリシーを要求します。詳細の `url` が正確な URL です。ブラウザーから応答があるか確認してください。 |
-| `config-fetch-rejected` | エンドポイントが 2xx 以外で応答しました。下の [設定取得のステータス](#設定取得のステータス) を参照してください。 |
+| `config-fetch-rejected` | エンドポイントが 2xx 以外で応答しました。 `reason` と `message` が、何が問題かをサーバーの言葉で示します。下の [設定取得のステータス](#設定取得のステータス) を参照してください。 |
 | `config-fetch-failed` | リクエストが完了しませんでした。CSP の `connect-src`、広告ブロッカー、DNS、TLS、接続なし、または 5 秒のタイムアウトです。通常はブラウザーもこの横に独自の行を出力します。 |
 | `config-body-unparseable` | エンドポイントは 2xx で応答しましたが、ボディがまったく JSON ではありませんでした。 `config-fetch-failed` とは異なり、リクエストは *完了しています* 。経路上の何か (プロキシ、キャプティブポータル、SSO の中間ページ) が OneUptime の代わりに応答しました。 |
 | `config-unparseable` | ボディは有効な JSON *でした* が、オブジェクトではありませんでした ( `null`、文字列、配列)。書き換えを行うプロキシ、または別のパスで応答しているサーバーです。 |
@@ -171,7 +171,10 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | --- | --- |
 | `401` | 取り込みトークンが間違っている、取り消し済み、期限切れ、または別のプロジェクトのものです。 **プロジェクト設定 → テレメトリと APM → 取り込みキー** で作成し、 `GET /session-replay/v1/validate` で確認してください。レコーダーと同じようにキーを送り、 `x-oneuptime-app-identifier` ヘッダーを追加すると、応答にはそのアプリケーションの `isSessionReplayEnabled`、オンになっていないときにオフのスイッチを示す `sessionReplayDisabledDetail`、 `isIngestEnabledOnThisInstance`、 `keyType` も含まれます。 |
 | `400` | `data-oneuptime-app-identifier` がありません。 |
-| `403` | ページのオリジンが取り込みキーの **許可されたオリジン** にありません。追加するか、許可リストがこのページを含むキーを使ってください。 |
+| `403` と `origin-not-allowed` | ページのオリジンが取り込みキーの **許可されたオリジン** にありません。追加するか、許可リストがこのページを含むキーを使ってください。 |
+| `403` と `key-disabled` | 取り込みキーがオフになっています。キーのページの **取り込みキーを編集** で **有効** を再びオンにするか、別のキーを使ってください。 |
+| `403` と `key-pinned-to-another-app` | 取り込みキーは **固定されたサービス名** があるブラウザーキーで、 `data-oneuptime-app-identifier` は別のアプリケーションを指しています。両方を同じにするか、このページが録画するアプリケーションのキーを使ってください。 |
+| `403` と `mobile-key-not-allowed-here` | **モバイル** キーは、固定された React Native アプリしか録画しません。Web ページではブラウザーキーを使ってください。 |
 | `404` | OneUptime のオリジンでパスが見つかりませんでした。ほぼ必ず `data-oneuptime-host` の誤りか、 `/telemetry/*` を転送しない OneUptime の前のリバースプロキシです。 |
 | `5xx` | サーバー側のエラーです。OneUptime アプリのログを確認してください。 |
 
@@ -239,9 +242,9 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | `envelope-trimmed` | チャンクのヘッダー JSON がサーバーの 8 KB のエンベロープ上限を超えていたため、収まるまで次の順に任意のフィールドが削られました。トレース ID、ルート、特性、タグ、忠実度の通知です ( `shed` に削られたものが一覧されます)。録画は影響を受けませんが、セッションの相関データやタグの一部が欠ける可能性があります。通常は、同じセッションに最大長のタグ 20 個と特性 20 個がある場合です。 |
 | `final-chunk-too-large` | ページがなくなるときに送られたチャンクが、ページ非表示時のフラッシュでレコーダーが自分に許している 56 KB を超えていました。これはブラウザーの keepalive の合計クォータ 64 KB より意図的に小さい値です。 `sealed: true` の場合は最後のチャンクでした。そのイベントは破棄されるため録画は数秒早く終わり、代わりに空の最後のチャンクが送られて、セッションはタブとともに終わり、チャンクの並びに空白はできません。 `sealed: false` の場合は最後のチャンクではありませんでした。チャンクは丸ごと破棄され、何も封印されず、セッションはチャンクがあった場所に空白を残したまま開いた状態になります。どちらの場合も失われるのはそのチャンクのイベントです。同じリクエストに収まらなかったキューのチャンクは、 `final-flush-partial` が別途報告します。 |
 | `upload-blocked-transport` | このページのアップロードがすでにオフになった後でトリガーが発火しました。理由は上の `transport-disabled` の行が示します。 |
-| `chunk-rejected-terminal` | アップロードは完全に停止しました。 `status: 401` は間違ったトークン、 `status: 403` はアプリケーションまたはキーの許可リストにないオリジン、 `status: 404` は間違ったホストです。修正して再読み込みしてください。レコーダーが自分で再試行することはありません。まず `answeredBy` を読んでください。 `"not-oneuptime"` は、拒否が OneUptime からではなかったことを意味します。前にある Web アプリケーションファイアウォール、CDN、プロキシが応答したか、ホストが OneUptime ではありません。 [OneUptime の前にあるファイアウォールがチャンクを拒否する](#oneuptime-の前にあるファイアウォールがチャンクを拒否する) を参照してください。 |
+| `chunk-rejected-terminal` | アップロードは完全に停止しました。 `status: 401` は間違ったトークン、 `status: 403` はオフになっているか別のアプリケーションに固定されたキー、またはアプリケーションかキーの許可リストにないオリジン、 `status: 404` は間違ったホストです。修正して再読み込みしてください。レコーダーが自分で再試行することはありません。 `message` が、何が問題かをサーバーの言葉で示します。まず `answeredBy` を読んでください。 `"not-oneuptime"` は、拒否が OneUptime からではなかったことを意味します。前にある Web アプリケーションファイアウォール、CDN、プロキシが応答したか、ホストが OneUptime ではありません。 [OneUptime の前にあるファイアウォールがチャンクを拒否する](#oneuptime-の前にあるファイアウォールがチャンクを拒否する) を参照してください。 |
 | `chunk-refused` | チャンクが拒否され (大きすぎるか読み取れない)、録画はそれなしで続きました。 |
-| `chunk-refused-terminal` | サーバーがこのレコーダーのすべてのチャンクを拒否するため、アップロードが停止しました。詳細の `error` がサーバーが常に同じ答えを返すもの ( `unsupported-wire-version` はサーバーがもう受け付けないレコーダー、 `app-identifier-mismatch` または `missing-app-identifier` はポリシーを取得したアプリケーションとは別のアプリケーションを指すチャンク、 `malformed-body` / `malformed-envelope` / `missing-envelope` はリクエストを書き換えるプロキシ) であるか、最近のすべてのチャンクが不正な形式として拒否されたかのどちらかです。公開されるレコーダーがサーバーと一致するように OneUptime を更新し、解決しない場合は診断を添えて報告してください。 |
+| `chunk-refused-terminal` | レコーダーに停止を指示しない `400` でチャンクが拒否され、それでもアップロードが停止しました。詳細の `error` がどのチャンクにも返されるものであるか、チャンクが三回続けて拒否されたかのどちらかです。現在の OneUptime サーバーはどの `400` でも `stop` を指示し、レコーダーはそれを `server-directive` と `recorder-stopped-by-server` として記録します。つまりこの記録は、古い OneUptime サーバーか、ページと OneUptime の間にある何かが応答したことを意味します。OneUptime を更新するか、チャンクの URL で何が応答しているかを調べてください。 |
 | `chunk-throttled` | レート制限されています。アップロードは一時停止し、自動的に再開します。 |
 | `transport-disabled` | 失敗が繰り返されたため、サーキットブレーカーが作動しました。 `reason` がどれかを示します。 |
 | `server-directive` | サーバーがセッションの途中でレコーダーの動作を変更しました。 `reason` は閉じた語彙から取られます。下の [チャンク POST のステータス](#チャンク-post-のステータス) を参照してください。 |
@@ -270,9 +273,13 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | --- | --- |
 | `202` | 受け付けられ、保存のためにキューに入りました。 `session-chunk-cap` という理由の `directive: "stop"` も伴う場合、このリクエストのうちセッションあたりの上限に収まるチャンクは届いており、その後は何も届きません。長時間開いていたタブがセッションに収まる量の終わりに達したということで、エラーではありません。 |
 | `204` | 受信され、意図的に保存されませんでした。204 にはボディがないため、指示はヘッダーで伝えられます。レコーダーが見送るべきとき (リプレイがオフ、サンプリング対象外、予算超過、上限到達) は `x-oneuptime-replay-directive` が `stop` に、このリクエストだけが拒否されたときは `continue` になり、 `x-oneuptime-replay-reason` が理由を運びます。 `continue` とともに返るのは `consent-required` です。同意モードが _Require explicit_ で、ページがまだ `grantConsent()` を呼んでいないため、レコーダーは録画を続けて再試行します。理由の語彙は `ingest-disabled`、 `instance-not-offering-replay`、 `policy-unavailable`、 `not-enabled`、 `origin-not-allowed`、 `session-chunk-cap`、 `not-sampled`、 `rate-limited`、 `rate-counter-unavailable`、 `budget-exhausted`、 `budget-counter-unavailable`、 `app-monthly-budget-exhausted`、 `consent-required` で、 **ヘルス** ページはこれらを名前ごとに数えます。 |
-| `400` | フレームを処理できず、同じビルドの次のフレームも処理できないため、ボディに `directive: "stop"` と安定した `error` コードが付きます。 `empty-body`、 `missing-envelope`、 `envelope-too-large`、 `malformed-envelope`、 `malformed-body`、 `unsupported-wire-version`、 `truncated-payload`、 `too-many-frames`、 `app-identifier-mismatch`、 `missing-app-identifier`、または `chunk-index-malformed` ( `chunkIndex` がない、負、小数、またはありえない値) です。そのうち六つ ( `unsupported-wire-version`、 `app-identifier-mismatch`、 `missing-app-identifier`、 `malformed-body`、 `malformed-envelope`、 `missing-envelope`) は直ちにアップロードを止めます ( `chunk-refused-terminal`)。ほかの 400 は一度は許され、三回続くとアップロードが止まります。ほぼ必ず、リクエストを書き換えるプロキシか、バージョンの異なるレコーダーとサーバーです。 |
+| `400` | フレームを処理できず、同じビルドの次のフレームも処理できないため、ボディに `directive: "stop"`、 `message`、安定した `error` コードが付きます。 `empty-body`、 `missing-envelope`、 `envelope-too-large`、 `malformed-envelope`、 `unsupported-wire-version`、 `truncated-payload`、 `too-many-frames`、 `app-identifier-mismatch`、 `missing-app-identifier`、 `invalid-mobile-app-identifier`、 `unsupported-recorder-kind`、 `recorder-kind-mismatch`、または `chunk-index-malformed` ( `chunkIndex` がない、負、小数、またはありえない値) です。どのコードも直ちに録画を終わらせ、 `server-directive` と `recorder-stopped-by-server` として記録されます。ほぼ必ず、リクエストを書き換えるプロキシか、バージョンの異なるレコーダーとサーバーです。 |
 | `401` | 取り込みキーが間違っている、取り消し済み、期限切れ、または別のプロジェクトのものです。 |
-| `403` | ページのオリジンが、取り込みキーまたはアプリケーションの許可リストにありません。終端的で、レコーダーは再試行しません。ボディが HTML ページか空の 403 は OneUptime からのものではなく、Web アプリケーションファイアウォールがリクエストを拒否しています。 [OneUptime の前にあるファイアウォールがチャンクを拒否する](#oneuptime-の前にあるファイアウォールがチャンクを拒否する) を参照してください。 |
+| `403` と `origin-not-allowed` | ページのオリジンが、取り込みキーまたはアプリケーションの許可リストにありません。どちらのリストかは `message` が示します。終端的で、レコーダーは再試行しません。 |
+| `403` と `key-disabled` | 取り込みキーがオフにされました。終端的です。開いているページはどれも次のチャンクで録画をやめ、キーをオンにしてページを再読み込みすると、また録画します。 |
+| `403` と `key-pinned-to-another-app` | **固定されたサービス名** があるブラウザーキーが、別のアプリケーションの録画と一緒に送られました。終端的です。 |
+| `403` と `mobile-key-not-allowed-here` | モバイルキーが、Web ページから、またはそのキーのものではないアプリの録画と一緒に送られました。終端的です。 |
+| `403` と HTML ページまたは空のボディ | OneUptime からのものではなく、Web アプリケーションファイアウォールがリクエストを拒否しています。 [OneUptime の前にあるファイアウォールがチャンクを拒否する](#oneuptime-の前にあるファイアウォールがチャンクを拒否する) を参照してください。 |
 | `413` | `payload-too-large`: ボディがリクエストあたりの上限を超えていました。レコーダーはチャンクをこの上限より十分小さく分割するので、圧縮されたボディを展開したプロキシがあるということです。そのチャンクは破棄され、セッションは続きます。 |
 | `422` | `snapshot-too-large`: フレームが上限を超えるペイロードを申告しました。収まらない、分割できないページ全体のスナップショットです。チャンク単位で、終端的ではありません。セッションはそのスナップショットがないことを示す忠実度の通知とともに残り、再生は次のスナップショットから続きます。DOM を軽くするか、そのページ読み込みに空白ができることを想定してください。`chunk-offset-out-of-bounds` もチャンク単位です。チャンクが、セッションの開始から 3 日 4 時間より後に始まる、または終わると申告しており、どのセッションもそこまで続きません。たいていは、ページを開いている間にデバイスの時計が飛んだものです。同じリクエストにほかのチャンクも含まれていた場合は、代わりに `202` が返ります。それらは保存され、このチャンクは **ヘルス** ページで、理由が `chunk-offset-out-of-bounds` の破棄されたチャンクとして現れます。 |
 | `429` | レート制限されています。 `Retry-After` が待ち時間を示し、アップロードは一時停止して自動的に再開します。 |
@@ -297,7 +304,7 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | コード | 意味 |
 | --- | --- |
 | `analytics-started` | アプリケーションでプロダクト分析イベントがオンなので、レコーダーは各セッションの開始、ページビュー、 `track()` と `metric()` の呼び出しを送ります。 `userPropertyKeys` は、保持するユーザープロパティの数を示します。 |
-| `analytics-stopped` | サーバーがこのページのイベントを受け付けないため、このページからはもう送信されません。 `status` が 204 ならアプリケーションでイベントかセッションリプレイがオフ、403 ならページのオリジンが許可されていない、400 ならこのレコーダーがサーバーの読めないバッチを送ったことを意味します。 `reason` がどれかを示します。 |
+| `analytics-stopped` | サーバーがこのページのイベントを受け付けないため、このページからはもう送信されません。 `status` が 204 ならアプリケーションでイベントかセッションリプレイがオフ、400 ならこのレコーダーがサーバーの読めないバッチを送った、401 なら取り込みキーが間違っているか期限切れ、404 ならホストが間違っている、403 ならキーがオフか、ページのオリジンを許可していないか、別のアプリケーションに固定されているか、またはアプリケーションがそのオリジンを許可していないことを意味します。 `reason` と `message` がどれかを示します。 |
 | `metric-analytics-off` | アプリケーションでプロダクト分析イベントがオフの間に `metric()` が呼ばれました。何も送信されていません。 **分析の設定** でオンにしてください。 |
 | `metric-name-refused` | `metric()` に送信できない名前が渡されました。名前は英字で始まり、英字、数字、 `_` 、 `.` 、 `-` 、 `/` だけを含み、100 文字以下で、 `oneuptime.` では始まりません。 |
 | `metric-value-refused` | `metric()` に有限の数値でない値が渡されました。何も送信されていません。 |

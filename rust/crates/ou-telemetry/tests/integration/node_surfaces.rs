@@ -5,15 +5,17 @@
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use ou_telemetry::auth::{
-    browser_key_origin_refusal, browser_key_surface_refusal_message, is_mobile_key_pinned_to_app,
-    mobile_key_refusal_message, mobile_key_session_replay_refusal,
-    mobile_key_surface_refusal_message, parse_session_replay_recorder_kind,
-    resolve_telemetry_client_origin, BudgetSignal, TelemetryIngestSurface,
-    BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE, HEADER_SESSION_REPLAY_APP_ID,
-    HEADER_SESSION_REPLAY_MOBILE_APP_ID, HEADER_SESSION_REPLAY_RECORDER_KIND,
-    MOBILE_KEY_FROM_WEB_PAGE_MESSAGE, MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
-    MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE,
+    browser_key_origin_refusal, browser_key_refusal, browser_key_surface_refusal_message,
+    is_browser_key_pinned_to_another_app, is_mobile_key_pinned_to_app, mobile_key_refusal_message,
+    mobile_key_session_replay_refusal, mobile_key_surface_refusal_message,
+    parse_session_replay_recorder_kind, resolve_telemetry_client_origin, BudgetSignal,
+    TelemetryIngestSurface, BROWSER_KEY_OTHER_APP_MESSAGE, BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE,
+    HEADER_SESSION_REPLAY_APP_ID, HEADER_SESSION_REPLAY_MOBILE_APP_ID,
+    HEADER_SESSION_REPLAY_RECORDER_KIND, MOBILE_KEY_FROM_WEB_PAGE_MESSAGE,
+    MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE, MOBILE_KEY_SESSION_REPLAY_WEB_RECORDER_MESSAGE,
 };
+
+use ou_telemetry::ingest_refusals::TelemetryIngestRefusalReason;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -373,6 +375,71 @@ fn a_browser_key_is_held_to_its_origins_and_a_react_native_recorder_to_its_app()
         browser_key_origin_refusal(Some("https://shop.example.com"), &[]).as_deref(),
         Some("Origin https://shop.example.com is not allowed for this browser ingestion key.")
     );
+
+    // Off its surfaces, from a page it does not list, and, once it is pinned to an application,
+    // for the session replay of another: in this order, and counted under a reason each.
+    let replay = TelemetryIngestSurface::SessionReplay;
+    let sent = |origin: &str, application: &str| {
+        headers(&[
+            ("origin", origin),
+            (HEADER_SESSION_REPLAY_APP_ID, application),
+        ])
+    };
+    let refusal = |surface, headers: &HeaderMap, pinned: Option<&str>| {
+        browser_key_refusal(headers, surface, &allowed, pinned)
+    };
+    let from_shop = sent("https://shop.example.com", "checkout")?;
+    let from_elsewhere = sent("https://evil.example.com", "checkout")?;
+    assert_eq!(
+        refusal(
+            TelemetryIngestSurface::Datadog,
+            &from_elsewhere,
+            Some("shop")
+        ),
+        Some((
+            TelemetryIngestRefusalReason::BrowserKeyNotAllowedHere,
+            browser_key_surface_refusal_message(TelemetryIngestSurface::Datadog)
+        ))
+    );
+    assert_eq!(
+        refusal(replay, &from_elsewhere, Some("shop")),
+        Some((
+            TelemetryIngestRefusalReason::OriginNotAllowed,
+            "Origin https://evil.example.com is not allowed for this browser ingestion key."
+                .to_string()
+        ))
+    );
+    assert_eq!(
+        refusal(replay, &from_shop, Some("shop")),
+        Some((
+            TelemetryIngestRefusalReason::KeyPinnedToAnotherApp,
+            BROWSER_KEY_OTHER_APP_MESSAGE.to_string()
+        ))
+    );
+    // What it sends over OTLP is filed under the pinned name, whatever the page calls itself.
+    assert_eq!(
+        refusal(TelemetryIngestSurface::OtelTraces, &from_shop, Some("shop")),
+        None
+    );
+    for pinned in [Some(" Checkout "), Some("  "), Some(""), None] {
+        assert_eq!(refusal(replay, &from_shop, pinned), None, "{pinned:?}");
+    }
+    // A recorder keeps at most 256 characters of a sentence in its diagnostics.
+    assert!(BROWSER_KEY_OTHER_APP_MESSAGE.chars().count() <= 256);
+    for (pinned, named, is_another) in [
+        (Some("shop"), Some("checkout"), true),
+        (Some("shop"), Some(" SHOP "), false),
+        // A request that names no application is told so by its route.
+        (Some("shop"), Some(" "), false),
+        (Some("shop"), None, false),
+        (None, Some("checkout"), false),
+    ] {
+        assert_eq!(
+            is_browser_key_pinned_to_another_app(pinned, named),
+            is_another,
+            "{pinned:?} {named:?}"
+        );
+    }
 
     // A React Native recorder with no Origin is its app's app:// origin, read
     // from the headers Node reads.

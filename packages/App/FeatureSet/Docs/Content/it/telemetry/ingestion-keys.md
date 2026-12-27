@@ -90,7 +90,7 @@ Una chiave Browser sta nella vostra pagina, dove chiunque può copiarla. Tutto c
 | Impostazione | Che cosa fa |
 | --- | --- |
 | **Origini consentite** | Le sole origini da cui la chiave è accettata. Una richiesta da qualsiasi altra origine, o senza alcuna intestazione `Origin`, viene rifiutata. Una chiave Browser deve conservarne almeno una. |
-| **Nome del servizio fissato** | Archivia tutto ciò che la chiave invia su OTLP/HTTP sotto quest'unica applicazione, qualunque `service.name` abbia impostato il mittente. Una copia della chiave può allora scrivere solo in quell'applicazione. |
+| **Nome del servizio fissato** | Archivia tutto ciò che la chiave invia su OTLP/HTTP sotto quest'unica applicazione, qualunque `service.name` abbia impostato il mittente. Una copia della chiave può allora scrivere solo in quell'applicazione. Le Session Replay e gli eventi di analisi del prodotto vengono accettati solo da un registratore il cui `appIdentifier` è questo nome. |
 | **Limite di richieste al minuto** | Il numero massimo di richieste per cui la chiave è accettata ogni minuto, condiviso da tutti i visitatori. Una chiave Browser ne riceve 6.000 se lasciate il campo vuoto. |
 | **Scade il** | La data dopo la quale la chiave viene rifiutata, così una copia pubblicata smette di funzionare. |
 
@@ -123,7 +123,7 @@ La pagina di una chiave mostra il suo **Stato**, la sua **Chiave segreta** dietr
 
 | Per | Fate questo | Che cosa vedono i mittenti |
 | --- | --- | --- |
-| Fermare subito una chiave, potendo annullare in seguito | Fate clic su **Modifica: Chiave di acquisizione**, aprite **Accesso e limiti** e disattivate **Abilitato**. Lo stato indica **Disabled — telemetry refused**. | `422` finché non la riattivate |
+| Fermare subito una chiave, potendo annullare in seguito | Fate clic su **Modifica: Chiave di acquisizione**, aprite **Accesso e limiti** e disattivate **Abilitato**. Lo stato indica **Disabled — telemetry refused**. | `422` finché non la riattivate. Un registratore Session Replay riceve `403` e si ferma |
 | Sostituire un segreto trapelato | Fate clic su **Reimposta la chiave segreta** e confermate. La chiave mantiene le sue impostazioni e riceve un nuovo segreto. | `401` finché non inviano il nuovo segreto |
 | Fermare una chiave per sempre | Fate clic su **Elimina: Chiave di acquisizione** in fondo alla sua pagina. | `401` |
 
@@ -145,13 +145,14 @@ Anche la pagina della chiave tiene il conto: **Telemetria rifiutata** elenca ci�
 | `422` con `A browser ingestion key cannot be used for` | Una chiave Browser ha raggiunto un endpoint che accetta solo chiavi Server. |
 | `422` con `did not send an Origin header` | Una chiave Browser è stata inviata da fuori un browser. Usate una chiave Mobile in un'app mobile, e una chiave Server ovunque altrove. |
 | `422` con `A mobile ingestion key cannot be used for` | Una chiave Mobile ha raggiunto un endpoint diverso da tracce, log e metriche OTLP su HTTP e Session Replay, come gRPC o i profili. |
-| `422` con `A mobile ingestion key can send session replays only` | Una chiave Mobile ha inviato la registrazione di una pagina web, o quella di un'altra app. Date al registratore React Native il **Nome del servizio fissato** della chiave come `appIdentifier`. |
+| `403` con `A mobile ingestion key can send session replays only` | Una chiave Mobile ha inviato la registrazione di una pagina web, o quella di un'altra app. Date al registratore React Native il **Nome del servizio fissato** della chiave come `appIdentifier`. |
+| `403` con `This browser ingestion key can send session replays and product analytics events only` | Una chiave Browser con un **Nome del servizio fissato** è stata usata per registrare un'altra applicazione. Date al registratore quel nome come `appIdentifier`, oppure inviate con una chiave dell'applicazione che registra. |
 | `422` con `A mobile ingestion key cannot be used from a web page` | Una chiave Mobile è stata inviata da un browser. In una pagina web usate una chiave Browser. |
 | `422` con `is not allowed for this browser ingestion key` | L'origine della pagina non è in **Origini consentite**. |
 | `422` con `is pinned to a single service` | Una chiave con un **Nome del servizio fissato** è stata usata per registrare un agente. Usate una chiave Server senza nome fissato. |
 | `429` con `Too many telemetry requests for this ingestion key` | La chiave ha raggiunto il suo **Limite di richieste al minuto**. Gli esportatori riprovano dopo il tempo indicato da `Retry-After`. |
 
-Per le altre risposte che un esportatore OTLP può ricevere, vedete [Risposte](/docs/telemetry/open-telemetry#risposte).
+Un registratore Session Replay riceve `403` dove questa tabella indica `422`, sia per le registrazioni sia per gli eventi di analisi del prodotto, e si ferma. Per le altre risposte che un esportatore OTLP può ricevere, vedete [Risposte](/docs/telemetry/open-telemetry#risposte).
 
 :::details I dati arrivano ancora dopo che ho disattivato la chiave
 Ogni server OneUptime controlla almeno una volta al secondo se una chiave è cambiata, quindi una modifica li raggiunge tutti in pochi secondi e le richieste successive vengono rifiutate. Finché un server non riesce a raggiungere la cache di OneUptime, può basarsi su ciò che sapeva della chiave per al massimo un minuto. Un client MQTT che si è connesso con la chiave viene disconnesso entro pochi secondi.

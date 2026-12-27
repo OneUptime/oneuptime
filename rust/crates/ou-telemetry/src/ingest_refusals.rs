@@ -29,6 +29,8 @@ pub enum TelemetryIngestRefusalReason {
     MobileKeyNotAllowedHere,
     /// A key pinned to one service on an identity registration surface.
     PinnedKeyNotAllowedHere,
+    /// A Browser key pinned to one application, sent with another's recording or events.
+    KeyPinnedToAnotherApp,
     /// Over the key's own requests-per-minute limit.
     KeyRequestsPerMinute,
     /// The key's own daily ingestion budget is used up.
@@ -50,14 +52,15 @@ pub enum TelemetryIngestRefusalReason {
 }
 
 impl TelemetryIngestRefusalReason {
-    /// Every reason, in Node's order.
-    pub const ALL: [Self; 15] = [
+    /// Every reason, in the Dashboard's order.
+    pub const ALL: [Self; 16] = [
         Self::KeyDisabled,
         Self::KeyExpired,
         Self::OriginNotAllowed,
         Self::BrowserKeyNotAllowedHere,
         Self::MobileKeyNotAllowedHere,
         Self::PinnedKeyNotAllowedHere,
+        Self::KeyPinnedToAnotherApp,
         Self::KeyRequestsPerMinute,
         Self::KeyDailyBudget,
         Self::KeyIngestionRate,
@@ -69,7 +72,7 @@ impl TelemetryIngestRefusalReason {
         Self::QueueFull,
     ];
 
-    /// The reason as Node stores and counts it.
+    /// The reason as it is stored and counted.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::KeyDisabled => "key-disabled",
@@ -78,6 +81,7 @@ impl TelemetryIngestRefusalReason {
             Self::BrowserKeyNotAllowedHere => "browser-key-not-allowed-here",
             Self::MobileKeyNotAllowedHere => "mobile-key-not-allowed-here",
             Self::PinnedKeyNotAllowedHere => "pinned-key-not-allowed-here",
+            Self::KeyPinnedToAnotherApp => "key-pinned-to-another-app",
             Self::KeyRequestsPerMinute => "key-requests-per-minute",
             Self::KeyDailyBudget => "key-daily-budget",
             Self::KeyIngestionRate => "key-ingestion-rate",
@@ -208,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn each_reason_is_the_one_node_stores() {
+    fn each_reason_is_the_one_the_dashboard_reads() {
         let words: Vec<&str> = TelemetryIngestRefusalReason::ALL
             .iter()
             .map(|reason| reason.as_str())
@@ -222,6 +226,7 @@ mod tests {
                 "browser-key-not-allowed-here",
                 "mobile-key-not-allowed-here",
                 "pinned-key-not-allowed-here",
+                "key-pinned-to-another-app",
                 "key-requests-per-minute",
                 "key-daily-budget",
                 "key-ingestion-rate",

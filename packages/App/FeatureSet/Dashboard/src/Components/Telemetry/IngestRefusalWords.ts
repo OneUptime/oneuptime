@@ -41,6 +41,9 @@ export const REFUSAL_REASON_WORDS: Readonly<
   [TelemetryIngestRefusalReason.PinnedKeyNotAllowedHere]: translationKey(
     '"{{key}}" is pinned to one service, and this endpoint takes only unpinned keys.',
   ),
+  [TelemetryIngestRefusalReason.KeyPinnedToAnotherApp]: translationKey(
+    'The key "{{key}}" is pinned to one application, and the recorder named another.',
+  ),
   [TelemetryIngestRefusalReason.KeyRequestsPerMinute]: translationKey(
     'The key "{{key}}" went over its limit of requests per minute.',
   ),
@@ -97,6 +100,9 @@ export const REFUSAL_REASON_LABELS: Readonly<
   [TelemetryIngestRefusalReason.PinnedKeyNotAllowedHere]: translationKey(
     "Endpoint takes only unpinned keys",
   ),
+  [TelemetryIngestRefusalReason.KeyPinnedToAnotherApp]: translationKey(
+    "Pinned to another application",
+  ),
   [TelemetryIngestRefusalReason.KeyRequestsPerMinute]: translationKey(
     "Over the key's limit of requests per minute",
   ),
@@ -137,8 +143,8 @@ export const ADD_A_PAYMENT_METHOD: string = translationKey(
 /*
  * Where a refusal is put right:
  *
- *   pick-key  - the key is off or expired: send with another (the setup
- *               guide in a dialog, its first step the key);
+ *   pick-key  - the key is off, expired or another application's: send with
+ *               another (the setup guide in a dialog, its first step the key);
  *   open-key  - the key's own settings: its origins, its limit, its budget;
  *   budgets   - the project's budgets (Settings > Usage);
  *   billing   - a payment method (Settings > Billing);
@@ -158,6 +164,7 @@ export const INGEST_REFUSAL_FIXES: Readonly<
   [TelemetryIngestRefusalReason.BrowserKeyNotAllowedHere]: null,
   [TelemetryIngestRefusalReason.MobileKeyNotAllowedHere]: null,
   [TelemetryIngestRefusalReason.PinnedKeyNotAllowedHere]: null,
+  [TelemetryIngestRefusalReason.KeyPinnedToAnotherApp]: "pick-key",
   [TelemetryIngestRefusalReason.KeyRequestsPerMinute]: "open-key",
   [TelemetryIngestRefusalReason.KeyDailyBudget]: "open-key",
   [TelemetryIngestRefusalReason.KeyIngestionRate]: "open-key",
@@ -207,6 +214,9 @@ export const KEY_PAGE_REFUSAL_FIX_WORDS: Readonly<
   ),
   [TelemetryIngestRefusalReason.PinnedKeyNotAllowedHere]: translationKey(
     "Register the agent with a Server key that is not pinned to a service.",
+  ),
+  [TelemetryIngestRefusalReason.KeyPinnedToAnotherApp]: translationKey(
+    "Give the recorder this key's Pinned Service Name above as its appIdentifier, or send with a key of the application it records.",
   ),
   [TelemetryIngestRefusalReason.KeyRequestsPerMinute]: translationKey(
     "Raise this key's Requests Per Minute Limit above, or send less often.",

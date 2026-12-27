@@ -144,6 +144,10 @@ pub(super) async fn decide_chunk_request(
     }
 }
 
+/// What the recorder of a page is told that the application's own list of origins leaves out:
+/// the ingestion key has a list of its own, and refuses in other words.
+pub(crate) const APPLICATION_ORIGIN_REFUSED_MESSAGE: &str = "The origin of this request is not in the allowed origins of the application's replay policy. Add it there, or empty that list to allow every origin the ingestion key allows.";
+
 /// A chunk request's answer (`sendChunkDirective`): a 204's in headers,
 /// any other's in a body.
 pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) -> Response {
@@ -153,6 +157,8 @@ pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) 
         directive: &'a str,
         config_epoch: i64,
         reason: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_after_seconds: Option<u64>,
     }
@@ -179,6 +185,8 @@ pub(super) fn send_chunk_directive(status: StatusCode, decision: &GateDecision) 
                 directive: decision.directive,
                 config_epoch: decision.config_epoch,
                 reason: decision.reason,
+                message: matches!(decision.outcome, GateOutcome::OriginRefused)
+                    .then_some(APPLICATION_ORIGIN_REFUSED_MESSAGE),
                 retry_after_seconds: decision.retry_after_seconds,
             }),
         )
@@ -318,11 +326,24 @@ pub(crate) async fn admit_recorder(
         Ok(key) => key,
         Err(refusal) => {
             drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-            return Err(Box::new(refusal.into_response()));
+            return Err(Box::new(refuse_recorder(refusal)));
         }
     };
     let body = read_replay_body(headers, body).await.map_err(Box::new)?;
     Ok((key, body))
+}
+
+/// The answer to a recorder that the key check refused, in the check's own words. What the key
+/// may not do is refused to every request of the page or app, so its recorder is told to stop,
+/// and by a 403: every recorder ends on one, those of older releases too, while a 422 says to
+/// them that one chunk was too large, and they record on.
+fn refuse_recorder(refusal: AuthRefusal) -> Response {
+    match refusal.reason {
+        Some(reason) if refusal.status == StatusCode::UNPROCESSABLE_ENTITY => {
+            stop_recorder(StatusCode::FORBIDDEN, reason.as_str(), &refusal.message)
+        }
+        _ => refusal.into_response(),
+    }
 }
 
 pub(super) async fn session_replay_chunk(
@@ -996,7 +1017,7 @@ pub(super) async fn session_replay_config(
     .await
     {
         Ok(p) => p,
-        Err(refusal) => return refusal.into_response(),
+        Err(refusal) => return refuse_recorder(refusal),
     };
     let project_id = key_policy.project_id.as_str();
 
@@ -1152,7 +1173,8 @@ pub(super) async fn session_replay_config(
 /// installation" panel. The key is held to what the ingest guard holds it
 /// to (`TelemetryIngestionKeyGuard.getRefusal`), but not to its origins:
 /// the probe is run from curl, CI or a settings page, none of which sends
-/// the recorder's Origin. A mobile key is held to the app it is pinned to.
+/// the recorder's Origin. A mobile key is held to the app it is pinned to,
+/// and so is a browser key that has a pinned name.
 pub(super) async fn session_replay_validate(
     State(state): State<SessionReplayState>,
     headers: HeaderMap,
@@ -1196,16 +1218,29 @@ pub(super) async fn session_replay_validate(
     let app_id = header_str(&headers, HEADER_SESSION_REPLAY_APP_ID)
         .unwrap_or("")
         .trim();
-    if key.key_type == KeyType::Mobile
-        && !app_id.is_empty()
-        && !is_mobile_key_pinned_to_app(key.pinned_service_name.as_deref(), Some(app_id))
-    {
+    let pinned = key.pinned_service_name.as_deref();
+    let other_app = match key.key_type {
+        KeyType::Mobile
+            if !app_id.is_empty() && !is_mobile_key_pinned_to_app(pinned, Some(app_id)) =>
+        {
+            Some((
+                "surface-not-allowed-for-mobile-key",
+                MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+            ))
+        }
+        KeyType::Browser if is_browser_key_pinned_to_another_app(pinned, Some(app_id)) => Some((
+            TelemetryIngestRefusalReason::KeyPinnedToAnotherApp.as_str(),
+            BROWSER_KEY_OTHER_APP_MESSAGE,
+        )),
+        KeyType::Mobile | KeyType::Browser | KeyType::Server => None,
+    };
+    if let Some((reason, message)) = other_app {
         return refused(json!({
             "tokenProvided": true,
             "valid": false,
             "keyType": key.key_type,
-            "reason": "surface-not-allowed-for-mobile-key",
-            "message": MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
+            "reason": reason,
+            "message": message,
         }));
     }
 
@@ -1258,6 +1293,12 @@ pub(super) async fn session_replay_validate(
 /// A request the recorder should give up on (Node's
 /// `sendDeterministicRejection`): 400, with a stop and why.
 pub(super) fn deterministic_rejection(error: &str, message: &str) -> Response {
+    stop_recorder(StatusCode::BAD_REQUEST, error, message)
+}
+
+/// `status` with a stop, and why: a code, also in the header the events' recorder reads, and
+/// words.
+fn stop_recorder(status: StatusCode, error: &str, message: &str) -> Response {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Rejection<'a> {
@@ -1267,8 +1308,8 @@ pub(super) fn deterministic_rejection(error: &str, message: &str) -> Response {
         reason: &'a str,
         config_epoch: i64,
     }
-    let response = (
-        StatusCode::BAD_REQUEST,
+    let mut response = (
+        status,
         Json(Rejection {
             error,
             message,
@@ -1279,6 +1320,11 @@ pub(super) fn deterministic_rejection(error: &str, message: &str) -> Response {
         }),
     )
         .into_response();
+    if let Ok(reason) = HeaderValue::from_str(error) {
+        response
+            .headers_mut()
+            .insert("x-oneuptime-replay-reason", reason);
+    }
     with_gate_reason(response, error, None)
 }
 

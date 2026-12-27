@@ -90,7 +90,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | 设置 | 作用 |
 | --- | --- |
 | **允许的来源** | 接受该密钥的唯一来源。来自其他任何来源的请求，或完全没有 `Origin` 请求头的请求，都会被拒绝。浏览器密钥必须至少保留一个来源。 |
-| **固定的服务名称** | 把密钥通过 OTLP/HTTP 发送的所有内容都归入这一个应用，无论发送方设置了什么 `service.name`。这样，密钥的副本只能写入该应用。 |
+| **固定的服务名称** | 把密钥通过 OTLP/HTTP 发送的所有内容都归入这一个应用，无论发送方设置了什么 `service.name`。这样，密钥的副本只能写入该应用。只接受 `appIdentifier` 为此名称的录制器发送的 Session Replay 和产品分析事件。 |
 | **每分钟请求数上限** | 该密钥每分钟可被接受的最大请求数，由所有访问者共享。留空时，浏览器密钥的限额为 6,000。 |
 | **过期时间** | 过了这个日期，密钥就会被拒绝，已公开的副本也随之失效。 |
 
@@ -123,7 +123,7 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 
 | 目的 | 操作 | 发送方看到的结果 |
 | --- | --- | --- |
-| 立即停用密钥，之后还能恢复 | 点击 **编辑摄取密钥**，打开 **访问与限制** 并关闭 **已启用**。状态会显示 **Disabled — telemetry refused**。 | 重新启用之前返回 `422` |
+| 立即停用密钥，之后还能恢复 | 点击 **编辑摄取密钥**，打开 **访问与限制** 并关闭 **已启用**。状态会显示 **Disabled — telemetry refused**。 | 重新启用之前返回 `422`；Session Replay 录制器会收到 `403` 并停止 |
 | 替换泄露的密钥值 | 点击 **重置密钥** 并确认。密钥保留其设置，并获得一个新的密钥值。 | 发送新密钥值之前返回 `401` |
 | 永久停用密钥 | 点击页面底部的 **删除摄取密钥**。 | `401` |
 
@@ -145,13 +145,14 @@ x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
 | `422` 加 `A browser ingestion key cannot be used for` | 浏览器密钥到达了只接受服务器密钥的端点。 |
 | `422` 加 `did not send an Origin header` | 浏览器密钥是从浏览器之外发送的。请在移动应用中使用移动端密钥，在其他地方使用服务器密钥。 |
 | `422` 加 `A mobile ingestion key cannot be used for` | 移动端密钥到达了通过 HTTP 发送的 OTLP 追踪、日志和指标以及 Session Replay 以外的端点，例如 gRPC 或性能剖析数据。 |
-| `422` 加 `A mobile ingestion key can send session replays only` | 移动端密钥发送了网页的录制，或其他应用的录制。请将密钥的 **固定的服务名称** 作为 React Native 录制器的 `appIdentifier`。 |
+| `403` 加 `A mobile ingestion key can send session replays only` | 移动端密钥发送了网页的录制，或其他应用的录制。请将密钥的 **固定的服务名称** 作为 React Native 录制器的 `appIdentifier`。 |
+| `403` 加 `This browser ingestion key can send session replays and product analytics events only` | 有人用设置了 **固定的服务名称** 的浏览器密钥录制另一个应用。请将该名称作为录制器的 `appIdentifier`，或使用它所录制的应用的密钥发送。 |
 | `422` 加 `A mobile ingestion key cannot be used from a web page` | 移动端密钥是从浏览器发送的。请在网页中使用浏览器密钥。 |
 | `422` 加 `is not allowed for this browser ingestion key` | 页面的来源不在 **允许的来源** 中。 |
 | `422` 加 `is pinned to a single service` | 有人用设置了 **固定的服务名称** 的密钥注册代理。请使用没有固定名称的服务器密钥。 |
 | `429` 加 `Too many telemetry requests for this ingestion key` | 密钥达到了它的 **每分钟请求数上限**。导出器会在 `Retry-After` 的时间之后重试。 |
 
-关于 OTLP 导出器可能收到的其他应答，请参阅 [应答](/docs/telemetry/open-telemetry#响应)。
+对于录制和产品分析事件，Session Replay 录制器在本表写着 `422` 的情况下会收到 `403` 并停止。关于 OTLP 导出器可能收到的其他应答，请参阅 [应答](/docs/telemetry/open-telemetry#响应)。
 
 :::details 停用密钥后仍有数据到达
 每台 OneUptime 服务器至少每秒检查一次密钥是否有更改，因此更改会在几秒内到达所有服务器，之后的请求会被拒绝。当某台服务器无法连接 OneUptime 的缓存时，它最多会在一分钟内沿用它所知道的密钥信息。用该密钥连接的 MQTT 客户端会在几秒内被断开。

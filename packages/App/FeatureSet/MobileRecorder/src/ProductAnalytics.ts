@@ -19,7 +19,7 @@ import {
   toProductAnalyticsEventName,
 } from "./ProductAnalyticsContract";
 import RetryAfter from "./RetryAfter";
-import { byteLength } from "./Sanitize";
+import { byteLength, sanitizeServerMessage } from "./Sanitize";
 import { generateReplayId, ReplayStorage } from "./Storage";
 
 /*
@@ -77,6 +77,14 @@ export const PRODUCT_ANALYTICS_REQUEST_TIMEOUT_MS: number = 10_000;
 export const PRODUCT_ANALYTICS_MAX_RETRY_DELAY_MS: number = 5 * 60 * 1000;
 
 const RETRY_AFTER_LIMIT_SECONDS: number = 300;
+
+/*
+ * The answers the next batch would get as well: the application has its
+ * events off (204), the batch is one this recorder cannot build otherwise
+ * (400), the key is unknown or expired (401), it may not send from here or
+ * for this application (403), or the address has no such route (404).
+ */
+const STOPPING_STATUSES: Array<number> = [204, 400, 401, 403, 404];
 
 const REPLAY_ID_PATTERN: RegExp = /^[0-9a-f]{32}$/u;
 
@@ -1613,7 +1621,7 @@ export default class MobileProductAnalytics {
       return;
     }
 
-    if (status === 204 || status === 400 || status === 403) {
+    if (STOPPING_STATUSES.includes(status)) {
       let reason: string = "";
 
       try {
@@ -1622,18 +1630,16 @@ export default class MobileProductAnalytics {
         reason = "";
       }
 
-      this.host.onDiagnostic("analytics-stopped", {
-        status: status,
-        reason: reason.slice(0, 100),
-      });
-
+      /* A 403 of an older server names no reason: it was the origin's. */
       this.stop(
-        status === 403
-          ? "origin-not-allowed"
-          : status === 204
-            ? "not-enabled"
+        status === 204
+          ? "not-enabled"
+          : reason === "origin-not-allowed" || (status === 403 && !reason)
+            ? "origin-not-allowed"
             : "refused",
       );
+
+      void this.reportStopped(response, reason.slice(0, 100));
       return;
     }
 
@@ -1653,6 +1659,30 @@ export default class MobileProductAnalytics {
 
     /* 409 (consent not given), 429, 5xx: the same batch later. */
     this.retryLater(now, retryAfterMs);
+  }
+
+  /* Why the server will not take them, in its own words where it has some. */
+  private async reportStopped(
+    response: ReplayFetchResponse,
+    reason: string,
+  ): Promise<void> {
+    const details: Record<string, unknown> = {
+      status: response.status,
+      reason: reason,
+    };
+
+    try {
+      const message: string | null = sanitizeServerMessage(
+        await response.json(),
+      );
+      if (message) {
+        details["message"] = message;
+      }
+    } catch {
+      /* A 204 has no body, and a proxy's may be no JSON. */
+    }
+
+    this.host.onDiagnostic("analytics-stopped", details);
   }
 
   private retryLater(now: number, delayMs: number): void {

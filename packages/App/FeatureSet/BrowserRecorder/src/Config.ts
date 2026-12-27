@@ -8,7 +8,7 @@ import {
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
-import { debugLog, debugWarn, setEnabled } from "./Debug";
+import { debugLog, debugWarn, fetchServerRefusal, setEnabled } from "./Debug";
 
 /*
  * Init options and the policy fetch.
@@ -620,11 +620,18 @@ export default class Config {
          * The three statuses that account for nearly every report, named
          * because the fix for each is somewhere completely different: a
          * key in Project Settings, an nginx route, a header on the tag.
+         * The server's own words beside it say which of a status's causes
+         * it is: a 403 is a key that is switched off, or one that does not
+         * list this page's origin.
          */
         debugWarn(
           "config-fetch-rejected",
           "The config endpoint refused the request. Nothing will be recorded.",
-          { url: url, status: response.status },
+          {
+            url: url,
+            status: response.status,
+            ...(await fetchServerRefusal(response)),
+          },
         );
 
         return null;

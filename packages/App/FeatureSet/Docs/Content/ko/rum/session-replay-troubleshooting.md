@@ -154,7 +154,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `config-fetch-start` | 정책을 요청하려는 참입니다. 세부 정보의 `url`이 정확한 URL이니, 브라우저에서 응답하는지 확인하세요. |
-| `config-fetch-rejected` | 엔드포인트가 2xx가 아닌 상태로 응답했습니다. 아래의 [구성 가져오기 상태](#구성-가져오기-상태)를 참고하세요. |
+| `config-fetch-rejected` | 엔드포인트가 2xx가 아닌 상태로 응답했습니다. `reason`과 `message`가 무엇이 잘못되었는지 서버의 말로 알려 줍니다. 아래의 [구성 가져오기 상태](#구성-가져오기-상태)를 참고하세요. |
 | `config-fetch-failed` | 요청이 끝나지 않았습니다. CSP의 `connect-src`, 광고 차단기, DNS, TLS, 연결 없음, 또는 5초 시간 초과입니다. 보통 브라우저도 이 옆에 자체 줄을 남깁니다. |
 | `config-body-unparseable` | 엔드포인트가 2xx로 응답했지만 본문이 전혀 JSON이 아닙니다. `config-fetch-failed`와 달리 요청은 *끝났으므로*, 경로상의 무언가(프록시, 종속 포털, SSO 중간 페이지)가 OneUptime 대신 응답한 것입니다. |
 | `config-unparseable` | 본문은 유효한 JSON*이었지만* 객체가 아닙니다. `null`, 문자열, 배열입니다. 내용을 고쳐 쓰는 프록시이거나, 다른 경로에서 응답하는 서버입니다. |
@@ -171,7 +171,10 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `401` | 수집 토큰이 잘못되었거나, 취소되었거나, 만료되었거나, 다른 프로젝트의 것입니다. **프로젝트 설정 → 텔레메트리 및 APM → 수집 키**에서 하나 만들고 `GET /session-replay/v1/validate`로 확인하세요. 레코더처럼 키를 보내고 `x-oneuptime-app-identifier` 헤더를 추가하면, 응답에 해당 애플리케이션의 `isSessionReplayEnabled`, 켜져 있지 않을 때 꺼진 스위치를 알려 주는 `sessionReplayDisabledDetail`, `isIngestEnabledOnThisInstance`, `keyType`도 들어 있습니다. |
 | `400` | `data-oneuptime-app-identifier`가 없습니다. |
-| `403` | 페이지의 출처가 수집 키의 **허용된 출처**에 없습니다. 추가하거나, 허용 목록이 이 페이지를 포함하는 키를 사용하세요. |
+| `403`과 `origin-not-allowed` | 페이지의 출처가 수집 키의 **허용된 출처**에 없습니다. 추가하거나, 허용 목록이 이 페이지를 포함하는 키를 사용하세요. |
+| `403`과 `key-disabled` | 수집 키가 꺼져 있습니다. 키 페이지의 **수집 키 편집**에서 **활성화됨**을 다시 켜거나, 다른 키를 사용하세요. |
+| `403`과 `key-pinned-to-another-app` | 수집 키가 **고정된 서비스 이름** 값이 있는 브라우저 키인데, `data-oneuptime-app-identifier`가 다른 애플리케이션을 가리킵니다. 둘을 같게 하거나, 이 페이지가 녹화하는 애플리케이션의 키를 사용하세요. |
+| `403`과 `mobile-key-not-allowed-here` | **모바일** 키는 고정된 React Native 앱만 녹화합니다. 웹 페이지에서는 브라우저 키를 사용하세요. |
 | `404` | OneUptime 출처에서 경로를 찾을 수 없습니다. 거의 항상 `data-oneuptime-host`가 잘못되었거나, `/telemetry/*`를 전달하지 않는 OneUptime 앞의 리버스 프록시입니다. |
 | `5xx` | 서버 측 오류입니다. OneUptime 앱의 로그를 확인하세요. |
 
@@ -239,9 +242,9 @@ OneUptimeReplay.captureSession("installation test");
 | `envelope-trimmed` | 청크의 헤더 JSON이 서버의 8 KB 봉투 한도를 넘어, 맞을 때까지 선택적 필드를 이 순서로 덜어 냈습니다. 트레이스 ID, 경로, 특성, 태그, 충실도 알림입니다(`shed`가 사라진 것을 나열). 녹화는 영향을 받지 않으며, 세션에서 일부 연관 데이터나 태그 데이터가 빠질 수 있습니다. 보통 한 세션에 최대 길이의 태그 20개와 특성 20개가 있을 때입니다. |
 | `final-chunk-too-large` | 페이지가 사라질 때 보낸 청크가, 페이지가 숨겨질 때 비우면서 레코더가 스스로 허용하는 56 KB를 넘었습니다. 이는 의도적으로 브라우저의 keepalive 전체 할당량 64 KB보다 작습니다. `sealed: true`라면 마지막 청크였습니다. 그 이벤트는 버려져 녹화가 몇 초 일찍 끝나고, 대신 빈 마지막 청크를 보내 세션이 탭과 함께 끝나며 청크 순서에 공백이 생기지 않습니다. `sealed: false`라면 마지막 청크가 아니었습니다. 청크 전체가 버려지고, 아무것도 봉인되지 않으며, 세션은 청크가 있던 자리에 공백을 남긴 채 열린 상태로 남습니다. 어느 경우든 잃는 것은 그 청크의 이벤트이며, 같은 요청에 들어가지 못한 대기열의 청크는 `final-flush-partial`이 따로 보고합니다. |
 | `upload-blocked-transport` | 이 페이지의 업로드가 이미 꺼진 뒤에 트리거가 발생했습니다. 이유는 위의 `transport-disabled` 줄이 알려 줍니다. |
-| `chunk-rejected-terminal` | 업로드가 완전히 멈췄습니다. `status: 401`은 잘못된 토큰, `status: 403`은 애플리케이션이나 키의 허용 목록에 없는 출처, `status: 404`는 잘못된 호스트입니다. 고치고 새로고침하세요. 레코더가 스스로 재시도하지는 않습니다. 먼저 `answeredBy`를 읽으세요. `"not-oneuptime"`은 거부가 OneUptime에서 온 것이 아니라는 뜻입니다. 앞에 있는 웹 애플리케이션 방화벽, CDN, 프록시가 응답했거나, 호스트가 OneUptime이 아닙니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
+| `chunk-rejected-terminal` | 업로드가 완전히 멈췄습니다. `status: 401`은 잘못된 토큰, `status: 403`은 꺼져 있거나 다른 애플리케이션에 고정된 키, 또는 애플리케이션이나 키의 허용 목록에 없는 출처, `status: 404`는 잘못된 호스트입니다. 고치고 새로고침하세요. 레코더가 스스로 재시도하지는 않습니다. `message`가 무엇이 잘못되었는지 서버의 말로 알려 줍니다. 먼저 `answeredBy`를 읽으세요. `"not-oneuptime"`은 거부가 OneUptime에서 온 것이 아니라는 뜻입니다. 앞에 있는 웹 애플리케이션 방화벽, CDN, 프록시가 응답했거나, 호스트가 OneUptime이 아닙니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
 | `chunk-refused` | 청크가 거부되었고(너무 크거나 읽을 수 없음), 녹화는 그것 없이 계속되었습니다. |
-| `chunk-refused-terminal` | 서버가 이 레코더의 모든 청크를 거부할 것이므로 업로드가 멈췄습니다. 세부 정보의 `error`가 서버가 항상 같은 답을 주는 것이거나(`unsupported-wire-version`은 서버가 더 이상 받지 않는 레코더, `app-identifier-mismatch` 또는 `missing-app-identifier`는 정책을 가져온 애플리케이션과 다른 애플리케이션을 가리키는 청크, `malformed-body` / `malformed-envelope` / `missing-envelope`는 요청을 고쳐 쓰는 프록시), 최근 청크가 모두 잘못된 형식으로 거부된 경우입니다. 게시된 레코더가 서버와 맞도록 OneUptime을 업데이트하고, 계속되면 진단과 함께 보고하세요. |
+| `chunk-refused-terminal` | 레코더에게 멈추라고 하지 않는 `400`으로 청크가 거부되었고, 그래도 업로드가 멈췄습니다. 세부 정보의 `error`가 어느 청크든 받게 될 것이거나, 청크가 세 번 연속 거부된 경우입니다. 현재의 OneUptime 서버는 모든 `400`에서 `stop`을 지시하며, 레코더는 이를 `server-directive`와 `recorder-stopped-by-server`로 기록합니다. 따라서 이 기록은 더 오래된 OneUptime 서버나, 페이지와 OneUptime 사이의 무언가가 응답했다는 뜻입니다. OneUptime을 업데이트하거나, 청크 URL에서 무엇이 응답하는지 알아보세요. |
 | `chunk-throttled` | 속도 제한에 걸렸습니다. 업로드가 일시 중지되었다가 스스로 다시 시작됩니다. |
 | `transport-disabled` | 실패가 반복되어 서킷 브레이커가 작동했습니다. `reason`이 어떤 실패인지 알려 줍니다. |
 | `server-directive` | 서버가 세션 도중에 레코더가 할 일을 바꿨습니다. `reason`은 닫힌 어휘에서 옵니다. 아래의 [청크 POST 상태](#청크-post-상태)를 참고하세요. |
@@ -270,9 +273,13 @@ OneUptimeReplay.captureSession("installation test");
 | --- | --- |
 | `202` | 받아들여져 저장을 위해 대기열에 들어갔습니다. 이유가 `session-chunk-cap`인 `directive: "stop"`도 함께 오면, 이 요청의 청크 중 세션당 한도 안에 드는 것은 도착했고 그 뒤로는 아무것도 오지 않습니다. 오래 열려 있던 탭이 세션이 담을 수 있는 끝에 도달한 것이며, 오류가 아닙니다. |
 | `204` | 받았지만 의도적으로 저장하지 않았습니다. 204에는 본문이 없으므로 지시는 헤더로 전달됩니다. 레코더가 물러나야 할 때(리플레이 꺼짐, 샘플링 제외, 예산 초과, 한도 도달)는 `x-oneuptime-replay-directive`가 `stop`이고, 이 요청만 거부되었을 때는 `continue`이며, `x-oneuptime-replay-reason`이 이유를 담습니다. `continue`와 함께 돌아오는 것은 `consent-required`입니다. 동의 모드가 _Require explicit_ 상태이고 페이지가 아직 `grantConsent()`를 호출하지 않았으므로, 레코더는 계속 녹화하며 다시 시도합니다. 이유 어휘는 `ingest-disabled`, `instance-not-offering-replay`, `policy-unavailable`, `not-enabled`, `origin-not-allowed`, `session-chunk-cap`, `not-sampled`, `rate-limited`, `rate-counter-unavailable`, `budget-exhausted`, `budget-counter-unavailable`, `app-monthly-budget-exhausted`, `consent-required`이며, **상태** 페이지가 이름별로 집계합니다. |
-| `400` | 프레임을 처리할 수 없었고 같은 빌드의 다음 프레임도 마찬가지이므로, 본문에 `directive: "stop"`과 안정적인 `error` 코드가 담깁니다. `empty-body`, `missing-envelope`, `envelope-too-large`, `malformed-envelope`, `malformed-body`, `unsupported-wire-version`, `truncated-payload`, `too-many-frames`, `app-identifier-mismatch`, `missing-app-identifier`, 또는 `chunk-index-malformed`(`chunkIndex`가 없거나, 음수이거나, 소수이거나, 말이 안 되는 값)입니다. 그중 여섯 개 — `unsupported-wire-version`, `app-identifier-mismatch`, `missing-app-identifier`, `malformed-body`, `malformed-envelope`, `missing-envelope` — 는 업로드를 즉시 멈춥니다(`chunk-refused-terminal`). 다른 400은 한 번은 넘어가고, 세 번 연속되면 업로드를 멈춥니다. 거의 항상 요청을 고쳐 쓰는 프록시이거나, 버전이 다른 레코더와 서버입니다. |
+| `400` | 프레임을 처리할 수 없었고 같은 빌드의 다음 프레임도 마찬가지이므로, 본문에 `directive: "stop"`, `message`, 안정적인 `error` 코드가 담깁니다. `empty-body`, `missing-envelope`, `envelope-too-large`, `malformed-envelope`, `unsupported-wire-version`, `truncated-payload`, `too-many-frames`, `app-identifier-mismatch`, `missing-app-identifier`, `invalid-mobile-app-identifier`, `unsupported-recorder-kind`, `recorder-kind-mismatch`, 또는 `chunk-index-malformed`(`chunkIndex`가 없거나, 음수이거나, 소수이거나, 말이 안 되는 값)입니다. 이들은 모두 녹화를 즉시 끝내며, `server-directive`와 `recorder-stopped-by-server`로 기록됩니다. 거의 항상 요청을 고쳐 쓰는 프록시이거나, 버전이 다른 레코더와 서버입니다. |
 | `401` | 수집 키가 잘못되었거나, 취소되었거나, 만료되었거나, 다른 프로젝트의 것입니다. |
-| `403` | 페이지의 출처가 수집 키나 애플리케이션의 허용 목록에 없습니다. 최종적이며, 레코더는 재시도하지 않습니다. 본문이 HTML 페이지이거나 비어 있는 403은 OneUptime에서 온 것이 아닙니다. 웹 애플리케이션 방화벽이 요청을 거부한 것입니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
+| `403`과 `origin-not-allowed` | 페이지의 출처가 수집 키나 애플리케이션의 허용 목록에 없습니다. 둘 중 어느 쪽인지는 `message`가 알려 줍니다. 최종적이며, 레코더는 재시도하지 않습니다. |
+| `403`과 `key-disabled` | 수집 키가 꺼졌습니다. 최종적입니다. 열려 있는 모든 페이지가 다음 청크에서 녹화를 멈추고, 키를 켜고 페이지를 새로고침하면 다시 녹화합니다. |
+| `403`과 `key-pinned-to-another-app` | **고정된 서비스 이름** 값이 있는 브라우저 키가 다른 애플리케이션의 녹화와 함께 전송되었습니다. 최종적입니다. |
+| `403`과 `mobile-key-not-allowed-here` | 모바일 키가 웹 페이지에서, 또는 자기 앱이 아닌 앱의 녹화와 함께 전송되었습니다. 최종적입니다. |
+| `403`과 HTML 페이지 또는 빈 본문 | OneUptime에서 온 것이 아닙니다. 웹 애플리케이션 방화벽이 요청을 거부한 것입니다. [OneUptime 앞의 방화벽이 청크를 거부함](#oneuptime-앞의-방화벽이-청크를-거부함)을 참고하세요. |
 | `413` | `payload-too-large`: 본문이 요청당 한도를 넘었습니다. 레코더는 청크를 이 한도보다 훨씬 작게 나누므로, 압축된 본문을 풀어 버린 프록시가 있다는 뜻입니다. 그 청크는 버려지고 세션은 계속됩니다. |
 | `422` | `snapshot-too-large`: 프레임이 한도를 넘는 페이로드를 선언했습니다. 들어가지 않는, 나눌 수 없는 전체 페이지 스냅샷입니다. 청크 단위이며 최종적이지 않습니다. 세션은 그 스냅샷이 없다는 충실도 알림과 함께 유지되고, 재생은 다음 스냅샷부터 이어집니다. DOM을 가볍게 하거나, 그 페이지 로드에 공백이 생길 것을 예상하세요. `chunk-offset-out-of-bounds`도 청크 단위입니다. 청크가 세션이 시작된 지 3일 4시간이 넘은 뒤에 시작하거나 끝난다고 말하는데, 어떤 세션도 그렇게 오래 이어지지 않습니다. 보통 페이지가 열려 있는 동안 기기 시계가 건너뛴 경우입니다. 같은 요청에 다른 청크도 있었다면 대신 `202`로 응답합니다. 그 청크들은 저장되고, 이 청크는 **상태** 페이지에 이유가 `chunk-offset-out-of-bounds`인 버려진 청크로 나타납니다. |
 | `429` | 속도 제한에 걸렸습니다. `Retry-After`가 얼마나 기다릴지 알려 주며, 업로드는 일시 중지되었다가 스스로 다시 시작됩니다. |
@@ -297,7 +304,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `analytics-started` | 애플리케이션에서 제품 분석 이벤트가 켜져 있으므로 레코더가 각 세션의 시작, 페이지 조회, `track()`과 `metric()` 호출을 보냅니다. `userPropertyKeys`는 보관하는 사용자 속성의 수를 알려 줍니다. |
-| `analytics-stopped` | 서버가 이 페이지의 이벤트를 받지 않으므로 이 페이지에서는 더 이상 보내지 않습니다. `status`가 204이면 애플리케이션에서 이벤트나 세션 리플레이가 꺼져 있다는 뜻이고, 403이면 페이지의 출처가 허용되지 않았다는 뜻이며, 400이면 이 레코더가 서버가 읽을 수 없는 배치를 보냈다는 뜻입니다. `reason`이 어느 쪽인지 알려 줍니다. |
+| `analytics-stopped` | 서버가 이 페이지의 이벤트를 받지 않으므로 이 페이지에서는 더 이상 보내지 않습니다. `status`가 204이면 애플리케이션에서 이벤트나 세션 리플레이가 꺼져 있다는 뜻이고, 400이면 이 레코더가 서버가 읽을 수 없는 배치를 보냈다는 뜻이며, 401이면 수집 키가 잘못되었거나 만료되었다는 뜻이고, 404이면 호스트가 잘못되었다는 뜻입니다. 403이면 키가 꺼져 있거나, 페이지의 출처를 허용하지 않거나, 다른 애플리케이션에 고정되어 있거나, 애플리케이션이 그 출처를 허용하지 않는다는 뜻입니다. `reason`과 `message`가 어느 쪽인지 알려 줍니다. |
 | `metric-analytics-off` | 애플리케이션에서 제품 분석 이벤트가 꺼져 있는 동안 `metric()`이 호출되었습니다. 아무것도 보내지 않았습니다. **분석 설정**에서 켜세요. |
 | `metric-name-refused` | `metric()`에 보낼 수 없는 이름이 전달되었습니다. 이름은 문자로 시작하고, 문자, 숫자, `_`, `.`, `-`, `/`만 포함하며, 100자 이하이고, `oneuptime.`로 시작하지 않습니다. |
 | `metric-value-refused` | `metric()`에 유한한 숫자가 아닌 값이 전달되었습니다. 아무것도 보내지 않았습니다. |

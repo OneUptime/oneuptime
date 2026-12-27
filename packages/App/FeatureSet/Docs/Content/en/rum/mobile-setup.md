@@ -298,7 +298,7 @@ Native Android and iOS apps, and the other platforms, have no session recorder: 
 :::details The key check returns 401, or the key is refused
 A `401` means the key is unknown, revoked, switched off or expired: create a Mobile key and rebuild the app with it.
 
-A Browser key passes the check, but every export from a mobile app is refused with a `422` that reads `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Use a **Mobile** key. A Mobile key is refused with a `422` too over gRPC, from a web page, and for a session replay whose `appIdentifier` is not its **Pinned Service Name**: export over OTLP/HTTP, and give the replay SDK the key's pinned name.
+A Browser key passes the check, but every export from a mobile app is refused with a `422` that reads `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Use a **Mobile** key. A Mobile key is refused with a `422` too over gRPC and from a web page, and with a `403` for a session replay whose `appIdentifier` is not its **Pinned Service Name**: export over OTLP/HTTP, and give the replay SDK the key's pinned name.
 :::
 
 :::details The app shows up under Services instead of Real User Monitoring

@@ -22,7 +22,7 @@ use crate::rum_metrics::{
 use crate::session_replay::{
     admit_recorder, derive_identified_user_key, hash_route, is_valid_visitor_id,
     read_replay_headers, scrub_hash_route, scrub_path, scrub_replay_url, trusted_country_code,
-    SessionReplayState,
+    SessionReplayState, APPLICATION_ORIGIN_REFUSED_MESSAGE,
 };
 use crate::wire::write_ch_rows;
 use axum::body::Body;
@@ -581,19 +581,21 @@ impl Refusal {
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
+        // The recorder prints the reason this header gives, whatever the status.
+        let reason = [("x-oneuptime-replay-reason", self.reason)];
         if self.status == StatusCode::NO_CONTENT {
-            return (self.status, [("x-oneuptime-replay-reason", self.reason)]).into_response();
+            return (self.status, reason).into_response();
         }
         let mut body = json!({ "reason": self.reason });
         if let Some(message) = self.message {
             body["message"] = json!(message);
         }
         let Some(seconds) = self.retry_after_seconds else {
-            return (self.status, Json(body)).into_response();
+            return (self.status, reason, Json(body)).into_response();
         };
         body["retryAfterSeconds"] = json!(seconds);
         let headers = [(header::RETRY_AFTER, seconds.to_string())];
-        (self.status, headers, Json(body)).into_response()
+        (self.status, reason, headers, Json(body)).into_response()
     }
 }
 
@@ -786,7 +788,11 @@ async fn decide_batch(
         return stop("product-analytics-not-enabled");
     }
     if !is_origin_allowed(&policy, origin) {
-        return Err(Refusal::new(StatusCode::FORBIDDEN, "origin-not-allowed"));
+        return Err(Refusal::saying(
+            StatusCode::FORBIDDEN,
+            "origin-not-allowed",
+            APPLICATION_ORIGIN_REFUSED_MESSAGE,
+        ));
     }
     let consent = body.get("consentState").and_then(Value::as_str);
     if policy.consent_mode == "RequireExplicit" && consent != Some("Granted") {

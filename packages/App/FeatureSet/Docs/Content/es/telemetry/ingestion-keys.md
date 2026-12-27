@@ -90,7 +90,7 @@ Una clave de navegador está en su página, donde cualquiera puede copiarla. Tod
 | Ajuste | Qué hace |
 | --- | --- |
 | **Orígenes permitidos** | Los únicos orígenes desde los que se acepta la clave. Una solicitud desde cualquier otro origen, o sin encabezado `Origin`, se rechaza. Una clave de navegador debe conservar al menos uno. |
-| **Nombre de servicio fijado** | Archiva todo lo que la clave envía por OTLP/HTTP bajo esta única aplicación, sea cual sea el `service.name` que haya puesto el emisor. Una copia de la clave solo puede escribir entonces en esa aplicación. |
+| **Nombre de servicio fijado** | Archiva todo lo que la clave envía por OTLP/HTTP bajo esta única aplicación, sea cual sea el `service.name` que haya puesto el emisor. Una copia de la clave solo puede escribir entonces en esa aplicación. Los Session Replays y los eventos de analítica de producto solo se aceptan de un grabador cuyo `appIdentifier` sea este nombre. |
 | **Límite de solicitudes por minuto** | El máximo de solicitudes por las que se acepta la clave cada minuto, compartido por todos los visitantes. Una clave de navegador recibe 6.000 si deja el campo vacío. |
 | **Caduca el** | La fecha a partir de la cual se rechaza la clave, para que una copia publicada deje de funcionar. |
 
@@ -123,7 +123,7 @@ La página de una clave muestra su **Estado**, su **Clave secreta** tras **Haz c
 
 | Para | Haga esto | Lo que ven los emisores |
 | --- | --- | --- |
-| Detener una clave al momento, y poder deshacerlo | Haga clic en **Editar Clave de ingesta**, abra **Acceso y límites** y desactive **Habilitado**. El estado indica **Deshabilitado: se rechaza la telemetría**. | `422` hasta que vuelva a activarla |
+| Detener una clave al momento, y poder deshacerlo | Haga clic en **Editar Clave de ingesta**, abra **Acceso y límites** y desactive **Habilitado**. El estado indica **Deshabilitado: se rechaza la telemetría**. | `422` hasta que vuelva a activarla. Un grabador de Session Replay recibe `403` y se detiene |
 | Sustituir un secreto filtrado | Haga clic en **Restablecer clave secreta** y confirme. La clave conserva sus ajustes y recibe un secreto nuevo. | `401` hasta que envíen el secreto nuevo |
 | Detener una clave para siempre | Haga clic en **Eliminar Clave de ingesta** al final de su página. | `401` |
 
@@ -145,13 +145,14 @@ La página de la clave también lleva la cuenta: **Telemetría rechazada** muest
 | `422` con `A browser ingestion key cannot be used for` | Una clave de navegador llegó a un endpoint que solo acepta claves de servidor. |
 | `422` con `did not send an Origin header` | Una clave de navegador se envió desde fuera de un navegador. Use una clave móvil en una aplicación móvil, y una clave de servidor en cualquier otro lugar. |
 | `422` con `A mobile ingestion key cannot be used for` | Una clave móvil llegó a un endpoint que no es de trazas, registros y métricas OTLP por HTTP ni de Session Replay, como gRPC o perfiles. |
-| `422` con `A mobile ingestion key can send session replays only` | Una clave móvil envió la grabación de una página web, o la de otra aplicación. Dé al grabador de React Native el **Nombre de servicio fijado** de la clave como `appIdentifier`. |
+| `403` con `A mobile ingestion key can send session replays only` | Una clave móvil envió la grabación de una página web, o la de otra aplicación. Dé al grabador de React Native el **Nombre de servicio fijado** de la clave como `appIdentifier`. |
+| `403` con `This browser ingestion key can send session replays and product analytics events only` | Se usó una clave de navegador con **Nombre de servicio fijado** para grabar otra aplicación. Dé al grabador ese nombre como `appIdentifier`, o envíe con una clave de la aplicación que graba. |
 | `422` con `A mobile ingestion key cannot be used from a web page` | Una clave móvil se envió desde un navegador. Use una clave de navegador en una página web. |
 | `422` con `is not allowed for this browser ingestion key` | El origen de la página no está en **Orígenes permitidos**. |
 | `422` con `is pinned to a single service` | Se usó una clave con **Nombre de servicio fijado** para registrar un agente. Use una clave de servidor sin nombre fijado. |
 | `429` con `Too many telemetry requests for this ingestion key` | La clave alcanzó su **Límite de solicitudes por minuto**. Los exportadores reintentan tras el tiempo de `Retry-After`. |
 
-Para las demás respuestas que puede recibir un exportador OTLP, consulte [Respuestas](/docs/telemetry/open-telemetry#respuestas).
+Un grabador de Session Replay recibe `403` donde esta tabla dice `422`, tanto para las grabaciones como para los eventos de analítica de producto, y se detiene. Para las demás respuestas que puede recibir un exportador OTLP, consulte [Respuestas](/docs/telemetry/open-telemetry#respuestas).
 
 :::details Siguen llegando datos después de desactivar la clave
 Cada servidor de OneUptime comprueba al menos una vez por segundo si una clave ha cambiado, así que un cambio llega a todos en pocos segundos y las solicitudes posteriores se rechazan. Mientras un servidor no puede acceder a la caché de OneUptime, puede seguir usando lo que sabía de la clave durante un minuto como máximo. Un cliente MQTT que se conectó con la clave queda desconectado en pocos segundos.

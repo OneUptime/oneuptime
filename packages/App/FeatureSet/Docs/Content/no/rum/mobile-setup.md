@@ -298,7 +298,7 @@ Native Android- og iOS-apper og de andre plattformene har ingen øktopptaker: Si
 :::details Nøkkelsjekken returnerer 401, eller nøkkelen avvises
 En `401` betyr at nøkkelen er ukjent, tilbakekalt, slått av eller utløpt: Opprett en Mobil-nøkkel, og bygg appen på nytt med den.
 
-En Browser-nøkkel består sjekken, men hver eksport fra en mobilapp avvises med en `422` som lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Bruk en **Mobil**-nøkkel. En Mobil-nøkkel avvises også med en `422` over gRPC, fra en nettside og for en øktavspilling der `appIdentifier` ikke er dens **Festet tjenestenavn**: Eksporter over OTLP/HTTP, og gi avspillings-SDK-et nøkkelens festede navn.
+En Browser-nøkkel består sjekken, men hver eksport fra en mobilapp avvises med en `422` som lyder `This request did not send an Origin header, so it cannot be checked against the allowed origins of this browser ingestion key. Use a mobile ingestion key in a mobile app, and a server ingestion key on a server.` Bruk en **Mobil**-nøkkel. En Mobil-nøkkel avvises også med en `422` over gRPC og fra en nettside, og med en `403` for en øktavspilling der `appIdentifier` ikke er dens **Festet tjenestenavn**: Eksporter over OTLP/HTTP, og gi avspillings-SDK-et nøkkelens festede navn.
 :::
 
 :::details Appen vises under Tjenester i stedet for Overvåking av reelle brukere

@@ -90,7 +90,7 @@ Uma chave de navegador fica na sua página, onde qualquer pessoa pode copiá-la.
 | Configuração | O que faz |
 | --- | --- |
 | **Origens permitidas** | As únicas origens das quais a chave é aceita. Uma requisição de qualquer outra origem, ou sem nenhum cabeçalho `Origin`, é recusada. Uma chave de navegador precisa manter pelo menos uma. |
-| **Nome do serviço fixado** | Arquiva tudo o que a chave envia por OTLP/HTTP sob esta única aplicação, seja qual for o `service.name` que o remetente definiu. Uma cópia da chave só pode então gravar nessa aplicação. |
+| **Nome do serviço fixado** | Arquiva tudo o que a chave envia por OTLP/HTTP sob esta única aplicação, seja qual for o `service.name` que o remetente definiu. Uma cópia da chave só pode então gravar nessa aplicação. Os Session Replays e os eventos de análise de produto só são aceitos de um gravador cujo `appIdentifier` seja este nome. |
 | **Limite de solicitações por minuto** | O máximo de requisições pelas quais a chave é aceita a cada minuto, compartilhado por todos os visitantes. Uma chave de navegador recebe 6.000 quando você deixa o campo vazio. |
 | **Expira em** | A data depois da qual a chave é recusada, para que uma cópia publicada pare de funcionar. |
 
@@ -123,7 +123,7 @@ A página de uma chave mostra o seu **Status**, a sua **Chave secreta** por trá
 
 | Para | Faça isto | O que os remetentes veem |
 | --- | --- | --- |
-| Parar uma chave na hora, podendo desfazer depois | Clique em **Editar: Chave de ingestão**, abra **Acesso e limites** e desative **Habilitado**. O status mostra **Disabled — telemetry refused**. | `422` até você reativá-la |
+| Parar uma chave na hora, podendo desfazer depois | Clique em **Editar: Chave de ingestão**, abra **Acesso e limites** e desative **Habilitado**. O status mostra **Disabled — telemetry refused**. | `422` até você reativá-la. Um gravador de Session Replay recebe `403` e para |
 | Substituir um segredo vazado | Clique em **Redefinir chave secreta** e confirme. A chave mantém as configurações e recebe um novo segredo. | `401` até eles enviarem o novo segredo |
 | Parar uma chave de vez | Clique em **Excluir: Chave de ingestão** no fim da página dela. | `401` |
 
@@ -145,13 +145,14 @@ A página da chave também faz a conta: **Telemetria recusada** lista o que foi 
 | `422` com `A browser ingestion key cannot be used for` | Uma chave de navegador chegou a um endpoint que só aceita chaves de servidor. |
 | `422` com `did not send an Origin header` | Uma chave de navegador foi enviada de fora de um navegador. Use uma chave de celular em um aplicativo móvel, e uma chave de servidor em qualquer outro lugar. |
 | `422` com `A mobile ingestion key cannot be used for` | Uma chave de celular chegou a um endpoint que não é de traços, registros e métricas OTLP por HTTP nem de Session Replay, como gRPC ou perfis. |
-| `422` com `A mobile ingestion key can send session replays only` | Uma chave de celular enviou a gravação de uma página web, ou a de outro aplicativo. Dê ao gravador React Native o **Nome do serviço fixado** da chave como `appIdentifier`. |
+| `403` com `A mobile ingestion key can send session replays only` | Uma chave de celular enviou a gravação de uma página web, ou a de outro aplicativo. Dê ao gravador React Native o **Nome do serviço fixado** da chave como `appIdentifier`. |
+| `403` com `This browser ingestion key can send session replays and product analytics events only` | Uma chave de navegador com um **Nome do serviço fixado** foi usada para gravar outra aplicação. Dê esse nome ao gravador como `appIdentifier`, ou envie com uma chave da aplicação que ele grava. |
 | `422` com `A mobile ingestion key cannot be used from a web page` | Uma chave de celular foi enviada de um navegador. Use uma chave de navegador em uma página web. |
 | `422` com `is not allowed for this browser ingestion key` | A origem da página não está em **Origens permitidas**. |
 | `422` com `is pinned to a single service` | Uma chave com um **Nome do serviço fixado** foi usada para registrar um agente. Use uma chave de servidor sem nome fixado. |
 | `429` com `Too many telemetry requests for this ingestion key` | A chave atingiu o seu **Limite de solicitações por minuto**. Os exportadores tentam de novo depois do tempo de `Retry-After`. |
 
-Para as outras respostas que um exportador OTLP pode receber, veja [Respostas](/docs/telemetry/open-telemetry#respostas).
+Um gravador de Session Replay recebe `403` onde esta tabela diz `422`, tanto para as gravações quanto para os eventos de análise de produto, e para. Para as outras respostas que um exportador OTLP pode receber, veja [Respostas](/docs/telemetry/open-telemetry#respostas).
 
 :::details Ainda chegam dados depois de eu desativar a chave
 Cada servidor do OneUptime verifica pelo menos uma vez por segundo se uma chave mudou, então uma mudança chega a todos eles em poucos segundos e as requisições depois disso são recusadas. Enquanto um servidor não consegue acessar o cache do OneUptime, ele pode seguir o que sabia da chave por até um minuto. Um cliente MQTT que se conectou com a chave é desconectado em poucos segundos.

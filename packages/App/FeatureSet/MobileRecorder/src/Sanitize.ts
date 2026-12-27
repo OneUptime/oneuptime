@@ -71,6 +71,25 @@ export function sanitizeIdentifier(
   return trimmed;
 }
 
+/* One line of plain text: no page of whatever stands in front of OneUptime. */
+const SERVER_MESSAGE_PATTERN: RegExp = /^[^<>\r\n]{1,256}$/u;
+
+/*
+ * What the server says is wrong, for the diagnostics beside the status it
+ * refused with: one status has several causes, and the sentence names the one
+ * it was and what to change. From the body's `message`, or from its `error`
+ * where a refusal has only that. It arrives over the network, so anything but
+ * a short line is left out.
+ */
+export function sanitizeServerMessage(body: unknown): string | null {
+  const said: Record<string, unknown> = Object(body) as Record<string, unknown>;
+  const message: unknown = said["message"] || said["error"];
+
+  return typeof message === "string" && SERVER_MESSAGE_PATTERN.test(message)
+    ? message
+    : null;
+}
+
 function stringifyPrimitive(value: unknown): string | null {
   switch (typeof value) {
     case "string":
