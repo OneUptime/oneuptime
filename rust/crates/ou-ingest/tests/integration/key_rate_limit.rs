@@ -20,9 +20,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::compatible;
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{RpmDecision, RpmRateLimiter, RATE_LIMITED_INGESTION_KEY_MESSAGE};
 use ou_telemetry::ingestion_keys::{
     BillingDisabled, KeySecrets, PgIngestionKeys, ProjectAdmission,
@@ -304,14 +302,7 @@ fn store_on(pool: &PgPool) -> PgTelemetryKeyStore {
         admission,
         clock,
     ));
-    let cluster_key = Arc::new(ClusterKeyAuthorization::new(
-        None,
-        concat!("signing-", "fixture"),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::new(1),
-    ));
+    let cluster_key = ClusterKeyAuthorization::in_memory(None, concat!("signing-", "fixture"));
     PgTelemetryKeyStore::new(keys, None, None, cluster_key)
 }
 

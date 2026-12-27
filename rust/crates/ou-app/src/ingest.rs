@@ -93,9 +93,7 @@ use ou_monitor::ingest_loss::{self, IngestLossLedger, STORAGE_REFUSED};
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
 use ou_realtime::RealtimeModelEventEmitter;
 use ou_security::normalized_event::NormalizedEvent;
-use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
-};
+use ou_security::ClientIpResolver;
 use ou_telemetry::drop_filter_drops::{self, DropFilterDropRecorder, PgDropCountWriter};
 use ou_telemetry::key_refusals::{self, KeyRefusalRecorder, PgKeyRefusalWriter};
 use ou_telemetry::scrub_rules::PgScrubRuleStore;
@@ -119,6 +117,7 @@ use crate::datastores::{AppCache, Datastores};
 use crate::edition::Edition;
 use crate::enterprise::EnterpriseContext;
 use crate::features::{Composition, Context};
+use crate::keys;
 use crate::probes::ClickHouseInserts;
 
 /// Single-node [`ReplayValkey`] backed by [`AppCache`] (`LocalCacheBackend`)
@@ -974,20 +973,11 @@ pub(crate) fn ingestion_keys(context: &Context<'_>) -> Arc<PgIngestionKeys> {
 /// Shared PostgreSQL + `AppCache` telemetry key store with [`PgBillingProjectAdmission`]
 /// used across compatible, session replay, secondary, and source map ingest surfaces.
 fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
-    let env = context.env;
-    let app_cache = context.datastores.app_cache();
     let cache: Option<Arc<dyn CacheBackend>> = Some(context.datastores.cache_backend());
     let pubsub: Option<Arc<dyn PubSubBackend>> = Some(context.datastores.pubsub_backend());
-    let keys = ingestion_keys(context);
-    let cluster_key = ClusterKeyAuthorization::new(
-        env.get_non_empty("ONEUPTIME_SECRET"),
-        context.signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            CacheRateLimitStore::new(app_cache),
-        ))),
-        ClientIpResolver::from_env(env),
-    );
-    let store = PgTelemetryKeyStore::new(keys, cache, pubsub, Arc::new(cluster_key))
+    let ingestion_keys = ingestion_keys(context);
+    let cluster_key = keys::cluster_key_check(context.env, context.datastores, context.signing_key);
+    let store = PgTelemetryKeyStore::new(ingestion_keys, cache, pubsub, cluster_key)
         .with_rate_limiter(Arc::new(ValkeyRpmLimiter::new(
             context.datastores.cache_backend(),
         )));
@@ -1236,7 +1226,7 @@ pub(crate) fn wal_delivery_client(
     let Some(settings) = settings else {
         return Ok(client);
     };
-    let cluster_key = installation_cluster_key(composition, signing_key);
+    let cluster_key = keys::installation_cluster_key(&composition.env, signing_key);
     let writer = TelemetryWriterClient::new(settings, &cluster_key)
         .map_err(|error| format!("TELEMETRY_WRITER_URL: {error}"))?;
     tracing::info!(
@@ -1244,18 +1234,6 @@ pub(crate) fn wal_delivery_client(
         "Telemetry is posted to the telemetry writers (TELEMETRY_WRITER_URL), which insert it into ClickHouse."
     );
     Ok(client.delivering_through(writer))
-}
-
-/// The key this installation's processes present to each other's internal routes.
-fn installation_cluster_key(composition: &Composition, signing_key: &TokenSigningKey) -> String {
-    let limits = CacheRateLimitStore::new(composition.datastores.app_cache());
-    ClusterKeyAuthorization::new(
-        composition.env.get_non_empty("ONEUPTIME_SECRET"),
-        signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(limits))),
-        ClientIpResolver::from_env(&composition.env),
-    )
-    .installation_cluster_key()
 }
 
 /// Where this process hands what its telemetry log still holds as it stops, when ClickHouse
@@ -1271,7 +1249,7 @@ pub(crate) fn wal_handoff(
     let Some(settings) = settings else {
         return Ok(None);
     };
-    let cluster_key = installation_cluster_key(composition, signing_key);
+    let cluster_key = keys::installation_cluster_key(&composition.env, signing_key);
     let replicas = TelemetryWriterClient::new(settings, &cluster_key)
         .map_err(|error| format!("TELEMETRY_WAL_HANDOFF_URL: {error}"))?;
     tracing::info!(

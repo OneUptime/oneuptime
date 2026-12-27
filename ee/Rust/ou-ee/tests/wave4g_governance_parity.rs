@@ -41,6 +41,7 @@ use ou_ee::team_compliance::{
     NotificationRuleInput, ProjectChannelSwitches, TeamComplianceInput, TeamComplianceSeverityJson,
     ALL_CHANNELS,
 };
+use ou_security::ClusterKeyAuthorization;
 use ou_testkit::CapturedLog;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -934,7 +935,7 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: Arc::clone(&license),
-        internal_service_secret: "secret".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: Arc::clone(&store),
     });
     let admin_hdr = ids.master_admin()?;
@@ -1018,7 +1019,7 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
     let unentitled_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(false)?,
-        internal_service_secret: "secret".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: Arc::clone(&store),
     });
     let hs_unent = build_pg_help_and_support_router(unentitled_state, ids.auth());
@@ -1457,7 +1458,7 @@ async fn a_limit_is_of_characters_and_not_of_bytes() -> TestResult {
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(true)?,
-        internal_service_secret: "secret".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store,
     });
     let names = build_pg_white_label_router(Arc::clone(&state), ids.auth());
@@ -1504,7 +1505,7 @@ async fn settings_are_only_said_to_be_saved_once_they_are() -> TestResult {
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(true)?,
-        internal_service_secret: "secret".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: Arc::clone(&store),
     });
     let names = build_pg_white_label_router(Arc::clone(&state), ids.auth());

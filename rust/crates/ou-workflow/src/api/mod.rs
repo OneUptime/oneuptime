@@ -33,10 +33,8 @@ use crate::template::RefreshNowRefusal;
 use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
 use axum::{
     body::Bytes,
-    extract::{
-        ConnectInfo, DefaultBodyLimit, FromRequestParts, OriginalUri, Path, RawQuery, State,
-    },
-    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    extract::{DefaultBodyLimit, OriginalUri, Path, RawQuery, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -51,11 +49,10 @@ use ou_db_pg::table_permission::{assert_can_operate_on_table, ModelPermissions};
 use ou_db_pg::{
     DatabaseRequestType, DbError, HeldPermissions, InteractionProps, RbacEngine, UserType,
 };
-use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{
     find_pg_table, pg_tables, table_permissions, PgColumnDescriptor, PgTableDescriptor,
 };
-use ou_security::qs::{decode_uri_component, parse_query};
+use ou_security::qs::parse_query;
 use ou_security::request_body::{media_type_of, read_body, read_webhook_body};
 use ou_security::{ClusterKeyAuthorization, RequestBodyLimit};
 use parking_lot::Mutex;
@@ -63,7 +60,6 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
@@ -122,8 +118,9 @@ impl<T: DistributedLock + std::fmt::Debug> HuntressDeliveryStore for T {}
 
 /// Shared state powering `build_router(state: Arc<WorkflowState>)`.
 pub struct WorkflowState {
-    /// Expected internal cluster key secret (validated via `encode_cluster_key_header_value`).
-    pub cluster_key: String,
+    /// The check of the installation's cluster key, which the routes its own services call
+    /// are behind.
+    pub cluster_key: Arc<ClusterKeyAuthorization>,
     /// The server's product switches (Admin Dashboard > Settings > Products, or the
     /// `SERVER_PRODUCTS` starting value until an admin saves), read for each request of the
     /// routes Node refuses while Workflows is switched off
@@ -150,11 +147,6 @@ pub struct WorkflowState {
     /// signed-in users (`user-token` cookie or `Authorization: Bearer`), API keys, and MCP
     /// delegation tokens on member routes.
     pub auth_resolver: Option<Arc<dyn AuthResolver>>,
-    /// The server's cluster key check, whose wrong-key limit every route that takes the
-    /// cluster key keeps (`WrongClusterKeyLimit`: 10 different wrong keys per 15 minutes per
-    /// address, in the counter every server shares). `None` counts nothing, as for a state of
-    /// tests.
-    pub cluster_key_authorization: Option<Arc<ClusterKeyAuthorization>>,
 }
 
 impl fmt::Debug for WorkflowState {
@@ -175,7 +167,7 @@ impl WorkflowState {
     /// Creates an in-memory `WorkflowState` configured with `cluster_key`, for tests.
     #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory(
-        cluster_key: impl Into<String>,
+        cluster_key: &str,
         store: Arc<crate::engine::InMemoryWorkflowStore>,
         queue: Arc<crate::engine::InMemoryWorkflowQueue>,
         model_store: Arc<crate::components::InMemoryBaseModelStore>,
@@ -186,7 +178,7 @@ impl WorkflowState {
         let mut engine = WorkflowEngine::in_memory(Arc::clone(&store_dyn), Arc::clone(&queue_dyn));
         engine.model_store = Arc::clone(&model_dyn);
         Self {
-            cluster_key: cluster_key.into(),
+            cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_key), "unused"),
             server_products: None,
             store: store_dyn,
             queue: queue_dyn,
@@ -196,7 +188,6 @@ impl WorkflowState {
             huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
-            cluster_key_authorization: None,
         }
     }
 
@@ -252,11 +243,23 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
         )
         .layer(DefaultBodyLimit::max(PUBLIC_WEBHOOK_MAX_BODY_BYTES));
 
+    let from_own_services = state.cluster_key.guard(
+        Router::new()
+            .route(
+                "/workflow/update/{workflowId}",
+                post(handle_update_workflow),
+            )
+            .route(
+                "/workflow/incoming-email/deliver",
+                post(handle_incoming_email_delivery),
+            )
+            .route(
+                "/workflow/model/{projectId}/{modelId}/{eventType}",
+                post(handle_model_trigger),
+            ),
+    );
+
     Router::new()
-        .route(
-            "/workflow/update/{workflowId}",
-            post(handle_update_workflow),
-        )
         // POST-only CSRF guard: GET returns 405 Method Not Allowed automatically.
         .route("/workflow/manual/run/{workflowId}", post(handle_manual_run))
         .route(
@@ -277,24 +280,17 @@ pub fn build_router(state: Arc<WorkflowState>) -> Router {
             get(handle_model_schema),
         )
         .route(
-            "/workflow/incoming-email/deliver",
-            post(handle_incoming_email_delivery),
-        )
-        .route(
-            "/workflow/model/{projectId}/{modelId}/{eventType}",
-            post(handle_model_trigger),
-        )
-        .route(
             "/api/workflow-variable/{id}/refresh-oauth-token",
             post(handle_refresh_oauth_token),
         )
+        .merge(from_own_services)
         .merge(public_trigger_router)
         .merge(huntress_router)
         .with_state(state)
 }
 
 // ============================================================================
-// Security Helpers: Cluster-Key Auth, Header Stripping, Member Auth
+// Security Helpers: Header Stripping, Member Auth
 // ============================================================================
 
 /// The headers whose repeats Node's `http.IncomingMessage` drops, keeping the first.
@@ -349,142 +345,19 @@ fn node_header_text(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The request's headers as Node's `req.headers` holds them (see [`node_header_value`]),
-/// without `CLUSTER_KEY_HEADER` and `x-{CLUSTER_KEY_HEADER}`, as Node's
-/// `ClusterKeyAuthorization.withoutClusterKeyHeaders` hands them to a run: public webhook
-/// requests can never pass internal service credentials into workflow runs.
+/// without the cluster key's (`ClusterKeyAuthorization.withoutClusterKeyHeaders`): what a
+/// public webhook hands a run never holds what OneUptime's services call each other with.
 pub fn strip_cluster_key_headers(headers: &HeaderMap) -> JsObject {
-    let prefixed = format!("x-{CLUSTER_KEY_HEADER}");
+    let headers = ClusterKeyAuthorization::without_cluster_key_headers(headers);
     headers
         .keys()
-        .map(|name| name.as_str())
-        .filter(|name| *name != CLUSTER_KEY_HEADER && *name != prefixed)
-        .filter_map(|name| Some((name.to_string(), node_header_value(headers, name)?)))
+        .filter_map(|name| {
+            Some((
+                name.to_string(),
+                node_header_value(&headers, name.as_str())?,
+            ))
+        })
         .collect()
-}
-
-/// The connection's address, when the server handed it over (`ConnectInfo`): who a client is
-/// counted as when no trusted proxy wrote its address.
-struct ClientPeer(Option<IpAddr>);
-
-impl<S: Send + Sync> FromRequestParts<S> for ClientPeer {
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(
-            parts
-                .extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|info| info.0.ip()),
-        ))
-    }
-}
-
-/// `CLUSTER_KEY_IN_URL_MESSAGE` (Server/Middleware/ClusterKeyAuthorization.ts). The header is
-/// named through `CLUSTER_KEY_HEADER`: ou-http-kit's `cluster_key` module alone writes its name
-/// (packages/Common's ClusterKeyGuard).
-fn cluster_key_in_url_message() -> String {
-    format!(
-        "OneUptime takes the cluster key only in the \"{CLUSTER_KEY_HEADER}\" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."
-    )
-}
-
-/// `CLUSTER_KEY_NOT_FOUND_MESSAGE`.
-fn cluster_key_not_found_message() -> String {
-    format!(
-        "Cluster key not found. OneUptime's services send it in the \"{CLUSTER_KEY_HEADER}\" request header."
-    )
-}
-
-/// `SHIPPED_CLUSTER_KEY_MESSAGE`.
-const SHIPPED_CLUSTER_KEY_MESSAGE: &str = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
-
-/// `INVALID_CLUSTER_KEY_MESSAGE`.
-const INVALID_CLUSTER_KEY_MESSAGE: &str = "Invalid cluster key provided";
-
-/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`, which refuses with a 400
-/// (BadDataException) a request that names the key in its URL, sends none, sends a value
-/// the repository ships, or sends a wrong one; and with a 429 a client that sent too many
-/// different wrong keys (`WrongClusterKeyLimit`), whichever key it carries, once its key was
-/// compared. `peer` is the connection's address, which the client is counted as when no
-/// trusted proxy wrote one.
-///
-/// The key an installation whose `ONEUPTIME_SECRET` is a shipped value derives from its token
-/// signing key is the server's to hand over as `cluster_key`
-/// ([`ClusterKeyAuthorization::installation_cluster_key`]); without it, every key is refused.
-async fn verify_cluster_key(
-    state: &WorkflowState,
-    headers: &HeaderMap,
-    peer: Option<IpAddr>,
-    raw_query: Option<&str>,
-) -> Result<(), Response> {
-    let names_the_key = express_query(raw_query).keys().iter().any(|name| {
-        let name: String = name
-            .to_lowercase()
-            .chars()
-            .filter(|c| *c != '-' && *c != '_' && !crate::js::is_js_whitespace(*c))
-            .collect();
-        name == CLUSTER_KEY_HEADER || name == format!("x{CLUSTER_KEY_HEADER}")
-    });
-    if names_the_key {
-        return Err(json_err(
-            StatusCode::BAD_REQUEST,
-            &cluster_key_in_url_message(),
-        ));
-    }
-
-    // The key in the cluster-key header, else in its `x-` form (KEDA's): whichever is not empty.
-    let presented = [
-        CLUSTER_KEY_HEADER.to_string(),
-        format!("x-{CLUSTER_KEY_HEADER}"),
-    ]
-    .iter()
-    .filter_map(|name| node_header_value(headers, name))
-    .find_map(|value| {
-        value
-            .as_str()
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    });
-    let Some(presented) = presented else {
-        return Err(json_err(
-            StatusCode::BAD_REQUEST,
-            &cluster_key_not_found_message(),
-        ));
-    };
-
-    let decoded = decode_uri_component(&presented);
-    if is_shipped_secret_value(Some(&presented))
-        || decoded.is_some_and(|text| is_shipped_secret_value(Some(&text)))
-    {
-        return Err(json_err(
-            StatusCode::BAD_REQUEST,
-            SHIPPED_CLUSTER_KEY_MESSAGE,
-        ));
-    }
-
-    // The installation's key as it travels: `encodeURIComponent(ONEUPTIME_SECRET)`.
-    let accepted = encode_cluster_key_header_value(&state.cluster_key).is_ok_and(|expected| {
-        presented.len() == expected.len()
-            && bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
-    });
-    // Too many different wrong keys from this client: refused, whichever key this request
-    // carries. A service that still holds an old key sends that one key, so it is never
-    // refused for it, and a private network address is never counted.
-    if let Some(authorization) = &state.cluster_key_authorization {
-        if let Some(refusal) = authorization
-            .refusal_for_wrong_keys(headers, peer, &presented, accepted)
-            .await
-        {
-            return Err(refusal);
-        }
-    }
-    if !accepted {
-        return Err(json_err(
-            StatusCode::BAD_REQUEST,
-            INVALID_CLUSTER_KEY_MESSAGE,
-        ));
-    }
-    Ok(())
 }
 
 // ============================================================================

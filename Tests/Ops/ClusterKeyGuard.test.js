@@ -43,10 +43,9 @@ const RUST_HTTP_CLIENT = /\breqwest::Client(?:::(?:new|builder))?\b/;
 const RUST_CLUSTER_KEY_NAMES =
   /\b(?:CLUSTER_KEY_HEADER|encode_cluster_key_header_value)\b|"(?:x-)?clusterkey"/i;
 
+// The one check, behind which every route that takes the key is put (`guard`).
 const RUST_CLUSTER_KEY_CHECKERS = [
   "rust/crates/ou-security/src/auth_middleware.rs",
-  "rust/crates/ou-workflow/src/api/mod.rs",
-  "ee/Rust/ou-ee/src/pg_governance.rs",
 ];
 
 const RUST_CLUSTER_KEY_SENDERS = [

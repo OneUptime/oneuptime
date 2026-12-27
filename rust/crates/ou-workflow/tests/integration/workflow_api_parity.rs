@@ -10,9 +10,7 @@ use axum::{
 use http_body_util::BodyExt as _;
 use ou_config::js_json::{self, JsObject, JsValue};
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_workflow::WorkflowStore as _;
 use ou_workflow::{
     build_router, AuthenticatedMember, HuntressDeliveryStore, InMemoryBaseModelStore,
@@ -799,7 +797,7 @@ fn state_with_deliveries(
 ) -> Arc<WorkflowState> {
     let engine = ou_workflow::WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
     Arc::new(WorkflowState {
-        cluster_key: cluster_key.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_key), "unused"),
         server_products: None,
         store,
         queue,
@@ -809,7 +807,6 @@ fn state_with_deliveries(
         huntress_deliveries,
         member_tokens: parking_lot::Mutex::new(Default::default()),
         auth_resolver: None,
-        cluster_key_authorization: None,
     })
 }
 
@@ -1129,209 +1126,6 @@ async fn a_huntress_delivery_replayed_to_another_replica_starts_nothing_more() -
     let _: i64 = fred::prelude::KeysInterface::del(&valkey, &key).await?;
     let week: i64 = 7 * 24 * 60 * 60 * 1000;
     assert!((week - 60_000..=week).contains(&ttl), "{ttl}");
-    Ok(())
-}
-
-// Common/Server/Middleware/ClusterKeyAuthorization.ts authorize: a key named in
-// the URL is refused whatever else is sent; the key is read from clusterkey, or
-// x-clusterkey when clusterkey is empty; a value the repository ships is refused
-// as such, raw or URI-decoded; and every refusal is a 400 (BadDataException) in
-// Node's words.
-#[tokio::test]
-async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
-    let f = fixture();
-    f.store.upsert_workflow(make_wf("wf", "webhook"));
-    let key = cluster_key()?;
-    let update = |uri: &str| post(uri);
-
-    let in_url = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
-    let not_found = r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
-    let shipped = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
-    let invalid = "Invalid cluster key provided";
-
-    let cases: Vec<(Request<Body>, &str)> = vec![
-        (
-            update("/workflow/update/wf?clusterkey=x")
-                .header(CLUSTER_KEY_HEADER, key.as_str())
-                .body(Body::empty())?,
-            in_url,
-        ),
-        (
-            update("/workflow/update/wf?a=1&X-Cluster_Key")
-                .header(CLUSTER_KEY_HEADER, key.as_str())
-                .body(Body::empty())?,
-            in_url,
-        ),
-        (
-            update("/workflow/update/wf").body(Body::empty())?,
-            not_found,
-        ),
-        (
-            update("/workflow/update/wf")
-                .header(CLUSTER_KEY_HEADER, "")
-                .body(Body::empty())?,
-            not_found,
-        ),
-        (
-            update("/workflow/update/wf")
-                .header(CLUSTER_KEY_HEADER, "secret")
-                .body(Body::empty())?,
-            shipped,
-        ),
-        (
-            update("/workflow/update/wf")
-                .header("x-clusterkey", "please%2Dchange%2Dthis%2Dkey")
-                .body(Body::empty())?,
-            shipped,
-        ),
-        (
-            update("/workflow/update/wf")
-                .header(CLUSTER_KEY_HEADER, "wrong-key")
-                .body(Body::empty())?,
-            invalid,
-        ),
-        // Two keys are one header to Node, "key, key", which is no key.
-        (
-            update("/workflow/update/wf")
-                .header(CLUSTER_KEY_HEADER, key.as_str())
-                .header(CLUSTER_KEY_HEADER, key.as_str())
-                .body(Body::empty())?,
-            invalid,
-        ),
-    ];
-    for (request, sentence) in cases {
-        let uri = request.uri().to_string();
-        let answer = send(&f.app, request).await?;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(answer.message()?, sentence, "{uri}");
-    }
-
-    // An empty clusterkey is no key, so x-clusterkey is read.
-    let prefixed = send(
-        &f.app,
-        update("/workflow/update/wf")
-            .header(CLUSTER_KEY_HEADER, "")
-            .header("x-clusterkey", key.as_str())
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(prefixed.status, StatusCode::OK);
-
-    // An installation whose own key is a shipped value accepts no key here: Node
-    // presents a key derived from its token signing key then, which this does not
-    // hold, so every key is a wrong one.
-    let store = Arc::new(InMemoryWorkflowStore::default());
-    store.upsert_workflow(make_wf("wf", "webhook"));
-    let shipped_install = build_router(state_with(
-        "please-change-this-to-random-value",
-        store,
-        Arc::new(InMemoryWorkflowQueue::default()),
-        Arc::new(InMemoryBaseModelStore::default()),
-    ));
-    let refused = send(
-        &shipped_install,
-        update("/workflow/update/wf")
-            .header(CLUSTER_KEY_HEADER, "please-change-this-to-random-value")
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(refused.message()?, shipped);
-    let refused = send(
-        &shipped_install,
-        update("/workflow/update/wf")
-            .header(CLUSTER_KEY_HEADER, key.as_str())
-            .body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
-    assert_eq!(refused.message()?, invalid);
-    Ok(())
-}
-
-// Server/Utils/RateLimit/WrongClusterKeyLimit.ts, which ClusterKeyAuthorization keeps on every
-// route that takes the cluster key, the workflow routes among them: one address may present ten
-// different wrong keys in a quarter of an hour; the eleventh is refused 429 with Retry-After,
-// and so is every request that address sends until the window ends, its right key too. The
-// same wrong key sent again is one key, and a private network address is never counted.
-#[tokio::test]
-async fn too_many_different_wrong_cluster_keys_are_refused_on_the_workflow_routes() -> TestResult {
-    let store = Arc::new(InMemoryWorkflowStore::default());
-    store.upsert_workflow(make_wf("wf", "webhook"));
-    let mut state = WorkflowState::in_memory(
-        TEST_CLUSTER_KEY,
-        store,
-        Arc::new(InMemoryWorkflowQueue::default()),
-        Arc::new(InMemoryBaseModelStore::default()),
-    );
-    state.cluster_key_authorization = Some(Arc::new(ClusterKeyAuthorization::new(
-        Some(TEST_CLUSTER_KEY.to_string()),
-        "workflow-test-signing-key",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::default(),
-    )));
-    let app = build_router(Arc::new(state));
-    let key = cluster_key()?;
-    let invalid = "Invalid cluster key provided";
-    // Each of the three routes that take the cluster key, from `client` with `presented`.
-    let routes = [
-        "/workflow/update/wf",
-        "/workflow/incoming-email/deliver",
-        "/workflow/model/proj-1/incident/on-create",
-    ];
-    let from = |client: &str, presented: &str, n: usize| {
-        post(routes[n % routes.len()])
-            .header("x-forwarded-for", client)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(CLUSTER_KEY_HEADER, presented)
-            .body(Body::from("{}"))
-    };
-
-    // A private network address is compared as it always was, however many keys it tries.
-    for n in 0..15 {
-        let answer = send(&app, from("10.0.0.9", &format!("wrong-{n}"), n)?).await?;
-        assert_eq!(
-            (answer.status, answer.message()?),
-            (StatusCode::BAD_REQUEST, invalid.to_string())
-        );
-    }
-    // A service that still holds an old key sends that one key: refused as a wrong key, never
-    // more.
-    for n in 0..12 {
-        let answer = send(&app, from("203.0.113.70", "an-old-key", n)?).await?;
-        assert_eq!(
-            (answer.status, answer.message()?),
-            (StatusCode::BAD_REQUEST, invalid.to_string())
-        );
-    }
-    // Nine more different wrong keys make ten: still answered as wrong keys.
-    for n in 0..9 {
-        let answer = send(&app, from("203.0.113.70", &format!("guess-{n}"), n)?).await?;
-        assert_eq!(
-            (answer.status, answer.message()?),
-            (StatusCode::BAD_REQUEST, invalid.to_string()),
-            "guess {n}"
-        );
-    }
-    // The eleventh is refused, and so is the right key on every route, until the window ends.
-    let refused = |answer: &Answer| -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(answer.message()?, WrongClusterKeyLimit::REFUSAL_MESSAGE);
-        let retry_after: u64 = answer
-            .header("retry-after")
-            .ok_or("no Retry-After")?
-            .parse()?;
-        assert!((1..=15 * 60).contains(&retry_after));
-        Ok(())
-    };
-    refused(&send(&app, from("203.0.113.70", "guess-9", 0)?).await?)?;
-    for n in 0..routes.len() {
-        refused(&send(&app, from("203.0.113.70", &key, n)?).await?)?;
-    }
-    // Another address with the right key goes on.
-    let answer = send(&app, from("198.51.100.70", &key, 0)?).await?;
-    assert_eq!(answer.status, StatusCode::OK);
     Ok(())
 }
 
@@ -2614,23 +2408,20 @@ async fn record_events_start_workflows_as_node_does() -> TestResult {
     );
     let _ = queued_ids(&f.queue);
 
-    // Node has a route only for a table's own triggers, and answers any other before
-    // the cluster key is asked for.
+    // Node has a route only for a table's own triggers. Which those are, only a caller with
+    // the cluster key is told.
     for uri in [
         "/workflow/model/proj-1/email-log/on-update",
         "/workflow/model/proj-1/incident/on-create-or-update",
         "/workflow/model/proj-1/no-such-model/on-create",
     ] {
-        let answer = send(&f.app, post(uri).body(Body::empty())?).await?;
+        let with_key = post(uri).header(CLUSTER_KEY_HEADER, key.as_str());
+        let answer = send(&f.app, with_key.body(Body::empty())?).await?;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{uri}");
         assert_eq!(answer.message()?, format!("Page not found - {uri}"));
+        let answer = send(&f.app, post(uri).body(Body::empty())?).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
     }
-    let no_key = send(
-        &f.app,
-        post("/workflow/model/proj-1/email-log/on-create").body(Body::empty())?,
-    )
-    .await?;
-    assert_eq!(no_key.status, StatusCode::BAD_REQUEST);
     Ok(())
 }
 

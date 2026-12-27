@@ -12,6 +12,7 @@ use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
+use ou_security::ClusterKeyAuthorization;
 use ou_workers::bullmq_cutover::WorkflowSchedules;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -216,7 +217,7 @@ async fn serve(store: &Store) -> Fallible<PgService> {
     let runs: Arc<dyn WorkflowStore> = Arc::new(store.store.clone());
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let state = WorkflowState {
-        cluster_key: cluster_key.clone(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(&cluster_key), "unused"),
         server_products: None,
         store: Arc::clone(&runs),
         queue: Arc::clone(&queue) as _,
@@ -226,7 +227,6 @@ async fn serve(store: &Store) -> Fallible<PgService> {
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
         member_tokens: Default::default(),
         auth_resolver: None,
-        cluster_key_authorization: None,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;

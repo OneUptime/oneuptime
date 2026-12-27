@@ -12,7 +12,6 @@ use crate::audit_export::{
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use async_trait::async_trait;
-use axum::http::HeaderMap;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::job_with_record::JobWithRecord;
@@ -21,20 +20,17 @@ use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, AuditUpdate, DbError, HookContext, HookRegistryError,
     ModelHooks, OnDelete, OnUpdate, PgHookRegistry, SignInSettingsClearedAudit, ToldChange,
 };
-use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::consumers::audit_log_write::{audit_log_write_job, store_audit_log_entries};
 use parking_lot::RwLock;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 mod audited_fields;
@@ -1233,22 +1229,6 @@ fn normalize_audit_action(op: &str) -> &'static str {
 
 fn format_ch_datetime(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-/// Verifies the internal `CLUSTER_KEY_HEADER` on `/notification/custom-channel/send`.
-pub(super) fn verify_internal_cluster_key(secret: &str, headers: &HeaderMap) -> bool {
-    let Ok(expected) = encode_cluster_key_header_value(secret) else {
-        return false;
-    };
-    let presented = headers
-        .get(CLUSTER_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    bool::from(
-        Sha256::digest(presented.as_bytes())
-            .as_slice()
-            .ct_eq(Sha256::digest(expected.as_bytes()).as_slice()),
-    )
 }
 
 #[cfg(test)]

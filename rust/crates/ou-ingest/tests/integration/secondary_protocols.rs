@@ -4638,10 +4638,6 @@ impl TelemetryKeyStore for UnavailableOnceKeyStore {
         self.inner.mark_device_connected(credential_id).await;
     }
 
-    fn verify_cluster_key(&self, presented: &str) -> bool {
-        self.inner.verify_cluster_key(presented)
-    }
-
     fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
         self.inner.cluster_key_authorization()
     }

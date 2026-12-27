@@ -935,10 +935,6 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
         }
     }
 
-    fn verify_cluster_key(&self, presented: &str) -> bool {
-        self.cluster_key.is_accepted_key(presented)
-    }
-
     fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
         Arc::clone(&self.cluster_key)
     }

@@ -28,10 +28,10 @@ mod valkey_counters;
 pub mod wrong_key_limit;
 
 pub use auth_middleware::{
-    sign_mcp_delegation_token, verify_mcp_delegation_token, AllowAllMcpPolicyCheck,
-    ClusterKeyAuthorization, McpDelegationAuthorization, McpDelegationClaims, McpDelegationContext,
-    McpDelegationPolicyCheck, SlackAuthorization, SlackRequestOutcomeHook,
-    TelemetryIngestionDisabled, WhatsAppAuthorization, INSTALLATION_CLUSTER_KEY_LABEL,
+    installation_cluster_key, sign_mcp_delegation_token, verify_mcp_delegation_token,
+    AllowAllMcpPolicyCheck, ClusterKeyAuthorization, McpDelegationAuthorization,
+    McpDelegationClaims, McpDelegationContext, McpDelegationPolicyCheck, SlackAuthorization,
+    SlackRequestOutcomeHook, TelemetryIngestionDisabled, WhatsAppAuthorization,
     MCP_DELEGATION_HEADER, MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS,
     MCP_DELEGATION_MAX_LENGTH, MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS,
     SLACK_REPLAY_CACHE_PREFIX,

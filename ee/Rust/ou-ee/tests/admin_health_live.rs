@@ -47,6 +47,7 @@ use ou_ee::license::{
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security::ClusterKeyAuthorization;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{FnJobHandler, HandlerError, WorkerJobHandler};
 use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
@@ -162,7 +163,7 @@ fn router(
         Arc::new(PgGovernanceApiState {
             is_billing_enabled,
             license,
-            internal_service_secret: "health-cluster-secret".to_string(),
+            cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
             store: Arc::new(PgGovernanceStore::new(pool, clickhouse, cache)),
         }),
         ids.auth(),

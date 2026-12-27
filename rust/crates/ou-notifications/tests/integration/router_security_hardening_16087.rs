@@ -10,7 +10,7 @@
 //!    real `hiddenStatusPageCount` and `templateChoice` (including custom email templates), and
 //!    enforces `ProductKey::StatusPages` on `/send-test`. The preview itself is in
 //!    `subscriber_preview_pg`.
-//! 4. `NotificationRouterState::with_shared_rate_limit_store_and_prefix` shares
+//! 4. `NotificationRouterState::with_shared_rate_limit_store` shares
 //!    `verification_rate_limit_store` across router instances.
 
 use crate::router_support::{
@@ -27,7 +27,7 @@ use ou_db_pg::{
 use ou_notifications::router::auth::tenant_holds_permission_group;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
-use ou_security::InMemoryRateLimitStore;
+use ou_security::{ClusterKeyAuthorization, InMemoryRateLimitStore};
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -1046,8 +1046,7 @@ async fn subscriber_preview_scopes_incidents_status_pages_custom_templates_and_s
 }
 
 #[tokio::test]
-async fn with_shared_rate_limit_store_and_prefix_wires_verification_rate_limit_store() -> TestResult
-{
+async fn servers_that_share_a_store_count_one_persons_previews_together() -> TestResult {
     let auth = TestAuthFixture::build()?;
     let shared_store = Arc::new(InMemoryRateLimitStore::new());
 
@@ -1055,11 +1054,9 @@ async fn with_shared_rate_limit_store_and_prefix_wires_verification_rate_limit_s
         router(
             NotificationRouterState::default()
                 .with_auth_resolver(Arc::clone(&auth.resolver) as _)
-                .with_shared_rate_limit_store_and_prefix(
-                    Some("shared-cluster-key".to_owned()),
-                    "fallback".to_owned(),
+                .with_shared_rate_limit_store(
+                    ClusterKeyAuthorization::in_memory(Some("shared-cluster-key"), "unused"),
                     Arc::clone(&shared_store) as _,
-                    "test-prefix:",
                 ),
         )
     };

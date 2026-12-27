@@ -92,7 +92,7 @@ pub fn router(state: NotificationRouterState) -> Router {
 /// The router, each request it is sent carrying the cluster key its state expects,
 /// as OneUptime's own services send it, unless the request names one itself.
 pub fn keyed_router(state: Arc<NotificationRouterState>) -> Router {
-    let key = state.cluster_key.expected_wire_key();
+    let key = state.cluster_key.expected_wire_key().to_string();
     notification_router(state).layer(axum::middleware::map_request(
         move |mut request: Request<Body>| {
             let key = key.clone();

@@ -27,6 +27,7 @@ use ou_db_pg::{
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
+use ou_security::ClusterKeyAuthorization;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::oauth2_token::{
     outbound_user_agent, PgOAuth2TokenRefresher, PinnedTokenTransport,
@@ -407,7 +408,7 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
         Arc::new(move || clock.load(Ordering::SeqCst)),
     );
     let state = WorkflowState {
-        cluster_key: "cluster-key".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some("cluster-key"), "unused"),
         server_products: None,
         store,
         queue,
@@ -417,7 +418,6 @@ async fn start(starting_value: &str) -> Fallible<Option<Server>> {
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(16)),
         member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
         auth_resolver: None,
-        cluster_key_authorization: None,
     }
     .with_server_products(products)
     .with_auth_resolver(resolver);

@@ -33,7 +33,7 @@ use ou_http_kit::SsrfPolicy;
 use ou_security::qs::FORM_FIELD_LIMIT;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
-    SlackAuthorization, WrongClusterKeyLimit,
+    SlackAuthorization,
 };
 use push_relay::push_relay_routes;
 use seen_deliveries::SeenDeliveries;
@@ -440,14 +440,10 @@ impl NotificationRouterState {
             client_ip_resolver: ClientIpResolver::default(),
             expo_send_timeout: Duration::from_secs(30),
             expo_receipts_timeout: Duration::from_secs(30),
-            cluster_key: Arc::new(ClusterKeyAuthorization::new(
+            cluster_key: ClusterKeyAuthorization::in_memory(
                 None,
-                format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
-                Arc::new(WrongClusterKeyLimit::new(Arc::new(
-                    InMemoryRateLimitStore::new(),
-                ))),
-                ClientIpResolver::default(),
-            )),
+                &format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            ),
             slack_client: None,
             slack_signing_secret: None,
             slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
@@ -479,47 +475,19 @@ impl NotificationRouterState {
         }
     }
 
-    /// Configures a shared [`RateLimitStore`] (such as a Valkey-backed
-    /// [`ou_security::CacheRateLimitStore`]) for `cluster_key` wrong-key limiting,
-    /// `slack_replay_store`, `verification_rate_limit_store`, and `push_relay_rate_limits`.
+    /// Answers as one of several servers: checks the installation's `cluster_key`, and keeps in
+    /// the `store` they share (such as a Valkey-backed [`ou_security::CacheRateLimitStore`])
+    /// which Slack requests were taken, and what `verification_rate_limit_store` and
+    /// `push_relay_rate_limits` count.
     pub fn with_shared_rate_limit_store(
         mut self,
-        cluster_key_secret: Option<String>,
-        fallback_signing_key: String,
+        cluster_key: Arc<ClusterKeyAuthorization>,
         store: Arc<dyn RateLimitStore>,
     ) -> Self {
-        self.cluster_key = Arc::new(ClusterKeyAuthorization::new(
-            cluster_key_secret,
-            fallback_signing_key,
-            Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
-            self.client_ip_resolver,
-        ));
+        self.cluster_key = cluster_key;
         self.slack_replay_store = Arc::clone(&store);
         self.verification_rate_limit_store = Arc::clone(&store);
         self.push_relay_rate_limits = PushRelayRateLimits::with_rate_limit_store(store);
-        self
-    }
-
-    /// Configures a shared [`RateLimitStore`] with a custom key prefix for `push_relay_rate_limits`
-    /// while also wiring `cluster_key`, `slack_replay_store`, and `verification_rate_limit_store`
-    /// to the same store.
-    pub fn with_shared_rate_limit_store_and_prefix(
-        mut self,
-        cluster_key_secret: Option<String>,
-        fallback_signing_key: String,
-        store: Arc<dyn RateLimitStore>,
-        push_relay_key_prefix: impl Into<String>,
-    ) -> Self {
-        self.cluster_key = Arc::new(ClusterKeyAuthorization::new(
-            cluster_key_secret,
-            fallback_signing_key,
-            Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
-            self.client_ip_resolver,
-        ));
-        self.slack_replay_store = Arc::clone(&store);
-        self.verification_rate_limit_store = Arc::clone(&store);
-        self.push_relay_rate_limits =
-            PushRelayRateLimits::with_rate_limit_store_and_prefix(store, push_relay_key_prefix);
         self
     }
 
@@ -714,13 +682,8 @@ fn server_core_routes(
         )
         // Open by design, as Node's PushRelayAPI is.
         .nest_service("/push-relay", push_relay_routes(Arc::clone(state)));
-    let internal = Router::new()
-        .route("/email/send", post(handle_email_send))
-        .route_layer(axum::middleware::from_fn_with_state(
-            Arc::clone(state),
-            require_cluster_key,
-        ));
-    open.merge(internal)
+    let internal = Router::new().route("/email/send", post(handle_email_send));
+    open.merge(state.cluster_key.guard(internal))
 }
 
 fn core_notification_routes(
@@ -951,25 +914,10 @@ fn core_notification_routes(
         )
         .route("/telegram/send", post(handle_telegram_send))
         .route("/whatsapp/send", post(handle_whatsapp_send))
-        .route("/webhook/send", post(handle_outgoing_webhook_send))
-        .route_layer(axum::middleware::from_fn_with_state(
-            Arc::clone(state),
-            require_cluster_key,
-        ));
-    server_core_routes(state).merge(open).merge(internal)
-}
-
-/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`: the request names
-/// this installation's cluster key in the cluster-key header, or is refused before its
-/// route reads it.
-pub(super) async fn require_cluster_key(
-    State(state): State<Arc<NotificationRouterState>>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    Arc::clone(&state.cluster_key)
-        .authorize_request(request, next)
-        .await
+        .route("/webhook/send", post(handle_outgoing_webhook_send));
+    server_core_routes(state)
+        .merge(open)
+        .merge(state.cluster_key.guard(internal))
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
@@ -1026,12 +974,10 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
     let internal = Router::new()
         .route("/api/slack/send", post(handle_slack_send))
         .route("/api/microsoft-teams/send", post(handle_teams_send))
-        .route("/api/microsoft-teams/webhook", post(handle_teams_webhook))
-        .route_layer(axum::middleware::from_fn_with_state(
-            Arc::clone(state),
-            require_cluster_key,
-        ));
-    slack_webhooks.merge(open).merge(internal)
+        .route("/api/microsoft-teams/webhook", post(handle_teams_webhook));
+    slack_webhooks
+        .merge(open)
+        .merge(state.cluster_key.guard(internal))
 }
 
 pub(super) async fn require_slack_authorization(

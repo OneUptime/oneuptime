@@ -1228,9 +1228,7 @@ mod tests {
     use ou_runtime::app_metrics::{health, probe};
     use ou_runtime::own_telemetry::{OtlpLogRecord, OtlpSpanRecord, OtlpSpanStatus};
     use ou_runtime::ShutdownController;
-    use ou_security::{
-        ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-    };
+    use ou_security::{ClientIpResolver, ClusterKeyAuthorization};
     use parking_lot::Mutex;
     use serde_json::{json, Value};
     use std::sync::Arc;
@@ -2330,13 +2328,6 @@ mod tests {
             exp: Some((Utc::now() + chrono::Duration::hours(1)).timestamp()),
         })?;
 
-        let rl = Arc::new(InMemoryRateLimitStore::new());
-        let cluster_key = Arc::new(ClusterKeyAuthorization::new(
-            Some("own-telemetry-cluster-key".to_string()),
-            "own-telemetry-signing-key",
-            Arc::new(WrongClusterKeyLimit::new(rl)),
-            ClientIpResolver::new(1),
-        ));
         let mut hooks = PgHookRegistry::default();
         let hook_deps = ModelHookDeps::default().with_postgres(pool.clone());
         register_model_hooks(&mut hooks, &hook_deps)?;
@@ -2354,7 +2345,7 @@ mod tests {
                 encryption: EncryptionSecrets::new(enc_secret, None),
             },
             AdminServices {
-                cluster_key,
+                cluster_key: ClusterKeyAuthorization::in_memory(None, "own-telemetry-signing-key"),
                 rate_limit_store: None,
                 client_ip: ClientIpResolver::new(1),
                 installation_health: None,

@@ -14,11 +14,8 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_http_kit::is_shipped_secret_value;
 use ou_runtime::ingest_metrics::IngestionSwitchedOff;
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     browser_key_refusal, effective_requests_per_minute_limit, mobile_key_refusal_message,
     InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
@@ -652,34 +649,23 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
     /// Records that the device of credential `credential_id` connected
     /// (`IoTDeviceCredentialService.markConnected`).
     async fn mark_device_connected(&self, credential_id: &str);
-    /// Verifies the internal cluster key header value.
-    fn verify_cluster_key(&self, presented: &str) -> bool;
-    /// Shared [`ClusterKeyAuthorization`] middleware enforcing URL rejection,
-    /// shipped-secret refusal, header precedence, and wrong-key rate limiting.
+    /// The check of the installation's cluster key, which the routes its own services alone
+    /// call are behind.
     fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization>;
     /// What counts each key's requests against its per-minute ceiling
     /// (`TelemetryIngestionKeyRateLimiter`).
     fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter>;
 }
 
-fn default_in_memory_cluster_auth(
-    configured_secret: Option<String>,
-) -> Arc<ClusterKeyAuthorization> {
-    Arc::new(ClusterKeyAuthorization::new(
-        configured_secret,
-        Uuid::new_v4().simple().to_string(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::default(),
-    ))
-}
+/// The check of a store's cluster key: of a key nobody knows, until one is set.
+struct StoreClusterKey(RwLock<Arc<ClusterKeyAuthorization>>);
 
-struct StoreClusterAuth(RwLock<Arc<ClusterKeyAuthorization>>);
-
-impl Default for StoreClusterAuth {
+impl Default for StoreClusterKey {
     fn default() -> Self {
-        Self(RwLock::new(default_in_memory_cluster_auth(None)))
+        let unknown = Uuid::new_v4().to_string();
+        Self(RwLock::new(ClusterKeyAuthorization::in_memory(
+            None, &unknown,
+        )))
     }
 }
 
@@ -699,8 +685,7 @@ pub struct InMemoryTelemetryKeyStore {
     keys: RwLock<Vec<TelemetryKeyPolicy>>,
     iot_devices: RwLock<HashMap<String, IoTDeviceCredential>>,
     cloud_streams: RwLock<Vec<CloudStreamConnection>>,
-    cluster_key: RwLock<Option<String>>,
-    cluster_auth: StoreClusterAuth,
+    cluster_key: StoreClusterKey,
     blocked_projects: RwLock<HashSet<String>>,
     unpaid_projects: RwLock<HashSet<String>>,
     disallowed_telemetry_projects: RwLock<HashSet<String>>,
@@ -719,7 +704,6 @@ impl std::fmt::Debug for InMemoryTelemetryKeyStore {
             .field("keys", &self.keys.read().len())
             .field("iot_devices", &self.iot_devices.read().len())
             .field("cloud_streams", &self.cloud_streams.read().len())
-            .field("cluster_key_set", &self.cluster_key.read().is_some())
             .finish()
     }
 }
@@ -763,16 +747,9 @@ impl InMemoryTelemetryKeyStore {
         guard.push(conn);
     }
 
-    /// Sets the installation's internal cluster key.
-    pub fn set_cluster_key(&self, key: impl Into<String>) {
-        let key = key.into();
-        *self.cluster_key.write() = Some(key.clone());
-        *self.cluster_auth.0.write() = default_in_memory_cluster_auth(Some(key));
-    }
-
-    /// Replaces the [`ClusterKeyAuthorization`] middleware used for internal cluster routes.
-    pub fn set_cluster_key_authorization(&self, auth: Arc<ClusterKeyAuthorization>) {
-        *self.cluster_auth.0.write() = auth;
+    /// Sets the installation's cluster key, which the routers made of the store afterwards take.
+    pub fn set_cluster_key(&self, key: &str) {
+        *self.cluster_key.0.write() = ClusterKeyAuthorization::in_memory(Some(key), "unused");
     }
 
     /// Marks `project_id`'s plan as excluding telemetry (reseller plan without telemetry).
@@ -999,20 +976,8 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
             .push(credential_id.to_string());
     }
 
-    fn verify_cluster_key(&self, presented: &str) -> bool {
-        let guard = self.cluster_key.read();
-        let Some(expected) = guard.as_deref() else {
-            return false;
-        };
-        if is_shipped_secret_value(Some(expected)) {
-            return false;
-        }
-        let decoded = percent_encoding::percent_decode_str(presented.trim()).decode_utf8_lossy();
-        ct_eq_bytes(expected.as_bytes(), decoded.as_bytes())
-    }
-
     fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
-        Arc::clone(&self.cluster_auth.0.read())
+        Arc::clone(&self.cluster_key.0.read())
     }
 
     fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {

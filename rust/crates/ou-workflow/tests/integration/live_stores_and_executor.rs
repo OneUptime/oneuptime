@@ -32,6 +32,7 @@ use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::project_messaging::{MessagingCostConfig, ProjectSendChecks};
 use ou_notifications::voice_sms::TwilioClient;
 use ou_sandbox::{DnsLookup, SandboxError};
+use ou_security::ClusterKeyAuthorization;
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime};
@@ -800,7 +801,7 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
     let engine = Arc::new(engine);
 
     let state = Arc::new(WorkflowState {
-        cluster_key: "cluster-key".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some("cluster-key"), "unused"),
         server_products: None,
         store: Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
         queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
@@ -810,7 +811,6 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
         huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(64)),
         member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
         auth_resolver: None,
-        cluster_key_authorization: None,
     });
     let app = build_router(state);
 

@@ -724,12 +724,10 @@ pub(super) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
 
 pub(super) async fn handle_incoming_email_delivery(
     State(state): State<Arc<WorkflowState>>,
-    RawQuery(raw_query): RawQuery,
-    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    answer(deliver_email(&state, raw_query.as_deref(), &headers, peer, &raw_body).await)
+    answer(deliver_email(&state, &headers, &raw_body).await)
 }
 
 /// `{ "status": <IncomingEmailTriggerDeliveryStatus> }`.
@@ -742,13 +740,10 @@ pub(super) fn delivery_status(status: &str) -> Response {
 /// run is handed the trigger's values, without the keys of the addresses the email was sent to.
 pub(super) async fn deliver_email(
     state: &WorkflowState,
-    raw_query: Option<&str>,
     headers: &HeaderMap,
-    peer: Option<IpAddr>,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = Value::from(parse_request_body(headers, raw_body)?);
-    verify_cluster_key(state, headers, peer, raw_query).await?;
     let secret_key = match body.get("secretKey") {
         Some(Value::String(key)) => crate::js::js_trim(key).to_lowercase(),
         _ => String::new(),
@@ -797,8 +792,6 @@ pub(super) async fn handle_model_trigger(
     State(state): State<Arc<WorkflowState>>,
     Path((project_id, model_id, event)): Path<(String, String, String)>,
     OriginalUri(uri): OriginalUri,
-    RawQuery(raw_query): RawQuery,
-    ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
@@ -808,21 +801,13 @@ pub(super) async fn handle_model_trigger(
         event,
     };
     let uri = uri.to_string();
-    let triggered = model_trigger(
-        &state,
-        &record_event,
-        &uri,
-        raw_query.as_deref(),
-        (&headers, peer),
-        &raw_body,
-    );
-    answer(triggered.await)
+    answer(model_trigger(&state, &record_event, &uri, &headers, &raw_body).await)
 }
 
 /// `OnTriggerBaseModel.init` and `initTrigger`. Node has a route for each table and event
 /// whose `enableWorkflowOn` gives it the trigger, and none for anything else, which its
-/// default route answers before any cluster key is asked for. It answers `Triggered`
-/// before it starts the runs, so a run that could not be started is only logged.
+/// default route answers. It answers `Triggered` before it starts the runs, so a run that
+/// could not be started is only logged.
 ///
 /// Unlike Node, a private incident, alert or episode - or a record of one - is refused
 /// here with a 403 before any workflow is asked about (#8914): Node leaves that to the
@@ -831,8 +816,7 @@ pub(super) async fn model_trigger(
     state: &WorkflowState,
     record_event: &RecordEvent,
     uri: &str,
-    raw_query: Option<&str>,
-    (headers, peer): (&HeaderMap, Option<IpAddr>),
+    headers: &HeaderMap,
     raw_body: &[u8],
 ) -> Result<Response, Response> {
     let body = Value::from(parse_request_body(headers, raw_body)?);
@@ -847,7 +831,6 @@ pub(super) async fn model_trigger(
             &format!("Page not found - {uri}"),
         ));
     };
-    verify_cluster_key(state, headers, peer, raw_query).await?;
 
     let data = body.get("data");
     let record_is_private_flag = data

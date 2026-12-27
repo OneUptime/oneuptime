@@ -21,9 +21,7 @@ use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::router::{notification_router, NotificationRouterState};
 use ou_notifications::voice_sms::TwilioClient;
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -32,14 +30,7 @@ const CLUSTER_SECRET: &str = "auth-matrix-cluster-secret-key";
 
 fn state_with_auth_and_key(auth: &TestAuthFixture) -> NotificationRouterState {
     NotificationRouterState {
-        cluster_key: Arc::new(ClusterKeyAuthorization::new(
-            Some(CLUSTER_SECRET.to_owned()),
-            "unused-fallback-key",
-            Arc::new(WrongClusterKeyLimit::new(Arc::new(
-                InMemoryRateLimitStore::new(),
-            ))),
-            ClientIpResolver::default(),
-        )),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(CLUSTER_SECRET), "unused"),
         ..NotificationRouterState::default()
     }
     .with_auth_resolver(Arc::clone(&auth.resolver) as _)

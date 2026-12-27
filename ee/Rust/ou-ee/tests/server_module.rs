@@ -4,6 +4,8 @@
 
 #[path = "support/access_checks.rs"]
 mod access_checks;
+#[path = "../../../../rust/crates/ou-app/tests/cluster_key/mod.rs"]
+mod cluster_key;
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 #[path = "support/logged.rs"]
@@ -16,9 +18,11 @@ use access_checks::AccessChecks;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
+use cluster_key::{answered_amiss, internal_routes, wrong_keys_are_counted_together};
 use fake_marketplace::{closed_origin, FakeMarketplace};
 use http_body_util::BodyExt;
 use logged::Logged;
@@ -241,6 +245,37 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
     let spelled = Parts::new(&[("BILLING_ENABLED", "True")]).await?;
     assert!(!is_billing_enabled(&spelled.env));
     assert_eq!(module.routers(&spelled.context()).len(), 12);
+    Ok(())
+}
+
+/// The module's routes that only OneUptime's own services call, behind the check of the
+/// installation's cluster key as the server's own are (`ou-app`'s `internal_routes`).
+const INTERNAL_ROUTES: [&str; 1] = ["POST /api/notification/custom-channel/send"];
+
+#[tokio::test]
+async fn an_internal_route_takes_the_installations_own_key_and_no_other(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let own = "an-installations-own-secret";
+    // What an installation without a secret of its own derives from its signing key
+    // (`Parts::key`), printed by Node's `crypto.createHmac`.
+    let derived = "35fbe101d04322da509f1e83f9d9f93677ce104c4494927e4523f7ecb5eddf4f";
+    for (secret, key, another) in [
+        (own, own, derived),
+        ("please-change-this-to-random-value", derived, own),
+    ] {
+        let parts = Parts::new(&[("ONEUPTIME_SECRET", secret)])
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut routes = Router::new();
+        for mounted in OneUptimeEnterprise::default().routers(&parts.context()) {
+            routes = routes.merge(mounted.mount.place(mounted.router?));
+        }
+        let found = internal_routes(&routes, &routes).await?;
+        assert_eq!(found, INTERNAL_ROUTES);
+        let amiss = answered_amiss(&routes, &INTERNAL_ROUTES, key, another).await?;
+        assert_eq!(amiss, Vec::<String>::new());
+        wrong_keys_are_counted_together(&routes, &INTERNAL_ROUTES, key).await?;
+    }
     Ok(())
 }
 

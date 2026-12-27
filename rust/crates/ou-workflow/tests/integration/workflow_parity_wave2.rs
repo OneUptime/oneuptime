@@ -44,6 +44,7 @@ use ou_http_kit::SsrfPolicy;
 use ou_jobs::EnqueueJob;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_sandbox::{DnsLookup, SandboxError};
+use ou_security::ClusterKeyAuthorization;
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, WorkerConfig, WorkerQueueBackend, WorkerRuntime};
 use ou_workflow::api::{build_router, AuthenticatedMember, WorkflowState};
@@ -257,7 +258,7 @@ async fn http_manual_run_enqueues_and_executes_on_real_worker_runtime_with_node_
 
     // Mount HTTP router on the exact same store, queue, and engine.
     let state = WorkflowState {
-        cluster_key: "test-cluster-key".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some("test-cluster-key"), "unused"),
         server_products: None,
         store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
         queue: Arc::clone(&queue),
@@ -267,7 +268,6 @@ async fn http_manual_run_enqueues_and_executes_on_real_worker_runtime_with_node_
         huntress_deliveries: Arc::new(LocalCacheBackend::new(64)),
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: None,
-        cluster_key_authorization: None,
     };
     state.register_member_token(
         "tok-member-1",

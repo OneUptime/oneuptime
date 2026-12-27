@@ -107,11 +107,8 @@ pub(super) fn assert_project_principal(props: &InteractionProps) -> Result<(), D
 pub(super) async fn handle_update_workflow(
     State(state): State<Arc<WorkflowState>>,
     Path(workflow_id): Path<String>,
-    RawQuery(raw_query): RawQuery,
-    ClientPeer(peer): ClientPeer,
-    headers: HeaderMap,
 ) -> Response {
-    answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers, peer).await)
+    answer(update_workflow(&state, &workflow_id).await)
 }
 
 /// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first - its logs say so
@@ -120,11 +117,7 @@ pub(super) async fn handle_update_workflow(
 pub(super) async fn update_workflow(
     state: &WorkflowState,
     workflow_id: &str,
-    raw_query: Option<&str>,
-    headers: &HeaderMap,
-    peer: Option<IpAddr>,
 ) -> Result<Response, Response> {
-    verify_cluster_key(state, headers, peer, raw_query).await?;
     let workflow = state
         .store
         .get_workflow(workflow_id)

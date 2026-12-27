@@ -16,13 +16,15 @@ use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{WhatsAppClient, WhatsAppDeliveryStatus};
 use ou_notifications::router::{
-    notification_router, AuthResolverSessions, NotificationRouterState, RequestSession,
-    RequestSessions, RELAY_RATE_LIMIT_PER_ADDRESS,
+    notification_router, AuthResolverSessions, NotificationRouterState, PushRelayRateLimits,
+    RequestSession, RequestSessions, RELAY_RATE_LIMIT_PER_ADDRESS,
 };
 use ou_notifications::whatsapp_store::{
     PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore, WhatsAppStatusTransition,
 };
-use ou_security::{CacheRateLimitStore, RateLimitStore, SlackAuthorization};
+use ou_security::{
+    CacheRateLimitStore, ClusterKeyAuthorization, RateLimitStore, SlackAuthorization,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -226,16 +228,15 @@ async fn shared_valkey_rate_limit_store_coordinates_push_relay_and_cluster_key_a
 
     // Two independent router instances ("replica A" and "replica B") sharing one Valkey store.
     let make_replica = || {
-        let mut state = NotificationRouterState {
+        let state = NotificationRouterState {
+            cluster_key: ClusterKeyAuthorization::in_memory(Some(&secret), "unused"),
             push_relay_server_enabled: true,
+            push_relay_rate_limits: PushRelayRateLimits::with_rate_limit_store_and_prefix(
+                Arc::clone(&rate_limit_store),
+                prefix.clone(),
+            ),
             ..NotificationRouterState::default()
         };
-        state = state.with_shared_rate_limit_store_and_prefix(
-            Some(secret.clone()),
-            secret.clone(),
-            Arc::clone(&rate_limit_store),
-            prefix.clone(),
-        );
         assert!(state.push_relay_rate_limits.send.has_shared_store());
         assert!(state.push_relay_rate_limits.receipts.has_shared_store());
         notification_router(Arc::new(state))
@@ -449,8 +450,7 @@ async fn shared_valkey_rate_limit_store_coordinates_slack_replay_guard_across_re
             ..NotificationRouterState::default()
         }
         .with_shared_rate_limit_store(
-            Some(cluster_secret.clone()),
-            cluster_secret.clone(),
+            ClusterKeyAuthorization::in_memory(Some(&cluster_secret), "unused"),
             Arc::clone(&rate_limit_store),
         );
         notification_router(Arc::new(state))

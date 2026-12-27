@@ -63,6 +63,7 @@ use ou_notifications::custom_channel::{
     CUSTOM_CHANNEL_EVENT_HEADER, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, CUSTOM_CHANNEL_SIGNATURE_HEADER,
 };
 use ou_notifications::mqtt_broker::Broker;
+use ou_security::ClusterKeyAuthorization;
 use ou_workers::consumers::audit_log_write::store_audit_log_entries;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -710,7 +711,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: license.clone(),
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: store.clone(),
     });
     assert!(!format!("{state:?}").contains(cluster_secret));
@@ -841,7 +842,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         Arc::new(PgGovernanceApiState {
             is_billing_enabled: false,
             license: make_license_provider(true, false)?,
-            internal_service_secret: String::new(),
+            cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
             store: store.clone(),
         }),
         ids.auth(),
@@ -1090,7 +1091,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let bad_ch_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: state.license.clone(),
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: Arc::new(PgGovernanceStore::new(pool.clone(), bad_ch, None)),
     });
     assert_eq!(
@@ -1466,46 +1467,21 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let cc = build_pg_custom_channel_router(state.clone(), ids.auth());
+    let cc = build_pg_custom_channel_router(state.clone());
     let ck_val = encode_cluster_key_header_value(cluster_secret)?;
     let ck_hdr: Header = (CLUSTER_KEY_HEADER, Box::leak(ck_val.into_boxed_str()));
+    let (without_key, refusal) = send(
+        &cc,
+        "POST",
+        "/notification/custom-channel/send",
+        &[],
+        Some(json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident"})),
+    )
+    .await?;
+    assert_eq!(without_key, StatusCode::BAD_REQUEST);
     assert_eq!(
-        send(
-            &cc,
-            "POST",
-            "/notification/custom-channel/send",
-            &[],
-            Some(
-                json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident"})
-            )
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    // Empty internal_service_secret -> 401.
-    let no_sec_cc = build_pg_custom_channel_router(
-        Arc::new(PgGovernanceApiState {
-            is_billing_enabled: false,
-            license: license.clone(),
-            internal_service_secret: String::new(),
-            store: store.clone(),
-        }),
-        ids.auth(),
-    );
-    assert_eq!(
-        send(
-            &no_sec_cc,
-            "POST",
-            "/notification/custom-channel/send",
-            &[ck_hdr],
-            Some(
-                json!({"customNotificationChannelId": ch_http.to_string(), "eventType":"Incident"})
-            )
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
+        refusal["message"],
+        "Cluster key not found. OneUptime's services send it in the \"clusterkey\" request header."
     );
     // Default SsrfPolicy blocks loopback, cloud metadata, file://, invalid URL, and DNS failures!
     for blocked_id in [
@@ -1927,7 +1903,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
         Arc::new(PgGovernanceApiState {
             is_billing_enabled: true,
             license: license.clone(),
-            internal_service_secret: cluster_secret.to_string(),
+            cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
             store: store.clone(),
         }),
         ids.auth(),
@@ -1949,7 +1925,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let unlic_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(false, false)?,
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: store.clone(),
     });
     assert_eq!(
@@ -2054,7 +2030,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let closed_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license,
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: closed_store,
     });
     assert_eq!(
@@ -2133,7 +2109,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let missing_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: missing_license,
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: store.clone(),
     });
     let missing_ah = build_pg_admin_health_router(missing_state, ids.auth());
@@ -2155,7 +2131,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let cloud_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: true,
         license: make_license_provider(false, false)?,
-        internal_service_secret: cluster_secret.to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
         store: store.clone(),
     });
     assert_eq!(
@@ -2848,7 +2824,7 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     let api_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license,
-        internal_service_secret: "sec".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: store.clone(),
     });
     let ae = build_pg_audit_export_router(api_state, ids.auth());
@@ -3006,7 +2982,7 @@ async fn a_test_entry_says_whether_a_syslog_receiver_took_it() -> TestResult {
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(true, true)?,
-        internal_service_secret: "sec".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store,
     });
     let router = build_pg_audit_export_router(state, ids.auth());
@@ -3175,7 +3151,7 @@ async fn a_saved_export_is_tested_with_what_its_form_would_store() -> TestResult
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license_provider(true, false)?,
-        internal_service_secret: "sec".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store,
     });
     let api = build_pg_audit_export_router(state, ids.auth());
@@ -3399,7 +3375,7 @@ async fn audit_log_export_enforces_rbac_plan_secret_isolation_and_wire_contract(
     let cloud_state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: true,
         license: make_license_provider(false, false)?,
-        internal_service_secret: "sec".to_string(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: store.clone(),
     });
     let ae = build_pg_audit_export_router(cloud_state.clone(), ids.auth());
@@ -3739,18 +3715,15 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     let cluster_secret = "cluster-a4-t5-12";
     let ck_val = encode_cluster_key_header_value(cluster_secret)?;
     let ck_hdr: Header = (CLUSTER_KEY_HEADER, Box::leak(ck_val.into_boxed_str()));
-    let ids = Identities::new();
+    let _ids = Identities::new();
 
     // 1. Unlicensed (CustomNotificationChannels inactive) refuses send AND marks timeline Error.
-    let unlicensed_cc = build_pg_custom_channel_router(
-        Arc::new(PgGovernanceApiState {
-            is_billing_enabled: false,
-            license: make_license_provider(false, false)?,
-            internal_service_secret: cluster_secret.to_string(),
-            store: store.clone(),
-        }),
-        ids.auth(),
-    );
+    let unlicensed_cc = build_pg_custom_channel_router(Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(false, false)?,
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
+        store: store.clone(),
+    }));
     let tl_unlicensed = seed_timeline_row(&pool, "Sending").await?;
     let (st, unlic_body) = send(
         &unlicensed_cc,
@@ -3782,15 +3755,12 @@ async fn a4_t5_12_custom_channel_send_delegates_hmac_mqtt_health_license_and_tim
     assert!(captured.lock().is_empty());
 
     // Licensed router for the remaining checks.
-    let cc = build_pg_custom_channel_router(
-        Arc::new(PgGovernanceApiState {
-            is_billing_enabled: false,
-            license: make_license_provider(true, false)?,
-            internal_service_secret: cluster_secret.to_string(),
-            store: store.clone(),
-        }),
-        ids.auth(),
-    );
+    let cc = build_pg_custom_channel_router(Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(true, false)?,
+        cluster_key: ClusterKeyAuthorization::in_memory(Some(cluster_secret), "unused"),
+        store: store.clone(),
+    }));
 
     // 2. HTTP send: decrypted webhookUrl & secret, raw unwrapped payload, valid HMAC-SHA256 signature,
     //    Node-schema deliveryHealth (`lastSucceededAt` / `lastWorkedAt`), and timeline -> `Sent`!

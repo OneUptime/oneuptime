@@ -1097,22 +1097,8 @@ async fn cluster_key_authorization_middleware_enforces_all_invariants(
         wkl.clone(),
         ClientIpResolver::default(),
     ));
-    let expected = auth.expected_wire_key();
+    let expected = auth.expected_wire_key().to_string();
     assert_eq!(expected.len(), 64);
-
-    // Non-shipped explicit secret with special characters gets URI-encoded
-    let explicit = ClusterKeyAuthorization::new(
-        Some("my+secret/key=1".to_string()),
-        "unused",
-        wkl.clone(),
-        ClientIpResolver::default(),
-    );
-    assert_eq!(explicit.expected_wire_key(), "my%2Bsecret%2Fkey%3D1");
-    assert!(explicit.is_accepted_key("my%2Bsecret%2Fkey%3D1"));
-    assert!(!explicit.is_accepted_key(""));
-    assert!(!explicit.is_accepted_key("secret"));
-    assert!(!explicit.is_accepted_key("please-change-this%2Dto-random-value"));
-    assert_eq!(explicit.wrong_key_digest(None), "not-text");
 
     let mut hdrs = HeaderMap::new();
     hdrs.insert(CLUSTER_KEY_HEADER, HeaderValue::from_static("val"));
@@ -1126,12 +1112,7 @@ async fn cluster_key_authorization_middleware_enforces_all_invariants(
         Some("yes")
     );
 
-    let auth_c = auth.clone();
-    let app = Router::new()
-        .route("/internal", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            auth_c.clone().authorize_request(req, next)
-        }));
+    let app = auth.guard(Router::new().route("/internal", post(|| async { StatusCode::OK })));
 
     // 1. Valid key in `clusterkey` and `x-clusterkey`
     for hdr_name in [CLUSTER_KEY_HEADER, "x-clusterkey"] {
@@ -2572,24 +2553,6 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         h
     })
     .is_none());
-
-    // ClusterKeyAuthorization with configured_secret = None & URL-encoded shipped placeholder
-    let ck_none = ClusterKeyAuthorization::new(
-        None,
-        "signing-secret-for-none-test",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::new(1),
-    );
-    assert_eq!(ck_none.installation_cluster_key().len(), 64);
-    assert!(ClusterKeyAuthorization::is_shipped_presented_key("secret"));
-    assert!(ClusterKeyAuthorization::is_shipped_presented_key(
-        "%73ecret"
-    ));
-    assert!(!ClusterKeyAuthorization::is_shipped_presented_key(
-        "strong-random-key-123"
-    ));
 
     // 9. CacheRateLimitStore distributed lock contention timeout + Slack/WhatsApp oversize & timestamp overflow
     let locked_backend = Arc::new(LocalCacheBackend::new(1_000));

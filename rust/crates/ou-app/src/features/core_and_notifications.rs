@@ -51,9 +51,9 @@ use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, OnCallCalendarFeedRateLimit,
+    CacheRateLimitStore, ClientIpResolver, OnCallCalendarFeedRateLimit,
     OnCallCalendarFeedRateLimitConfig, RateLimitStore, VerificationCodeRateLimit,
-    VerificationCodeRateLimitConfig, WrongClusterKeyLimit,
+    VerificationCodeRateLimitConfig,
 };
 use ou_workers::queues::QueueName;
 use serde_json::Value;
@@ -94,12 +94,6 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
     let app_cache = context.datastores.app_cache();
     let cache: Arc<dyn CacheBackend> = context.datastores.cache_backend();
     let limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
-    let cluster_key = ClusterKeyAuthorization::new(
-        env.get_non_empty("ONEUPTIME_SECRET"),
-        context.signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(Arc::clone(&limits))),
-        client_ip,
-    );
     let state = AdminState::new(
         context.datastores.postgres.clone(),
         AdminSettings {
@@ -110,7 +104,7 @@ pub(super) fn admin(context: &Context<'_>, builder: &mut Builder) {
             ),
         },
         AdminServices {
-            cluster_key: Arc::new(cluster_key),
+            cluster_key: keys::cluster_key_check(env, context.datastores, context.signing_key),
             rate_limit_store: Some(limits),
             client_ip,
             installation_health: None,
@@ -462,8 +456,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     )
     .with_project_send_checks(project_sends)
     .with_shared_rate_limit_store(
-        env.get_non_empty("ONEUPTIME_SECRET"),
-        context.signing_key.active_key().to_string(),
+        keys::cluster_key_check(env, context.datastores, context.signing_key),
         limits,
     )
     .with_auth_resolver(context.auth.clone());

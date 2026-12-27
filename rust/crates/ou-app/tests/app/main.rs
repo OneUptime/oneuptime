@@ -17,6 +17,8 @@ mod automatic_records;
 mod boot;
 mod client_routes;
 mod cloud_stream_keys;
+#[path = "../cluster_key/mod.rs"]
+mod cluster_key;
 mod compose;
 mod custom_domain_certificates;
 mod custom_field_files;
@@ -44,6 +46,7 @@ mod http;
 mod identity;
 mod incident_analysis;
 mod incoming_emails;
+mod internal_routes;
 mod iot_devices;
 mod kept_beside_valkey;
 mod keys;

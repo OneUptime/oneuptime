@@ -20,6 +20,7 @@ use ou_db_pg::{
     UserPermission, UserTenantAccessPermission,
 };
 use ou_jobs::PgJobQueue;
+use ou_security::ClusterKeyAuthorization;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
     build_router, refused_approvals, start_run_by_hand, BaseModelStore, PgBaseModelStore,
@@ -89,7 +90,7 @@ impl Server {
         let mut engine = WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
         engine.model_store = Arc::clone(&model_store);
         let state = WorkflowState {
-            cluster_key: "cluster-key".to_string(),
+            cluster_key: ClusterKeyAuthorization::in_memory(Some("cluster-key"), "unused"),
             server_products: None,
             store: Arc::clone(&store),
             queue: Arc::clone(&queue),
@@ -99,7 +100,6 @@ impl Server {
             huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(16)),
             member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
             auth_resolver: None,
-            cluster_key_authorization: None,
         }
         .with_auth_resolver(auth);
         Ok(Some(Self {

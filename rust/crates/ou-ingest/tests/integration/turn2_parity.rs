@@ -7,8 +7,6 @@
 //!   `CloudStreamActivity` without touching `updatedAt`, uniform `{ error }` + `Cache-Control`).
 //! - #14127: Vercel log drain multi-secret (`VERCEL_MARKETPLACE_CLIENT_SECRET`, webhook secret,
 //!   token headers) over both raw wire bytes (gzip) and decompressed JSON bytes.
-//! - #14128: `/telemetry-writer/insert` guarded by `ClusterKeyAuthorization` (URL rejection,
-//!   shipped-secret refusal, header precedence, wrong-key 429 rate limiting).
 //! - #14129: Validated `X-Request-Id` error references on unexplained 500s across compatible,
 //!   secondary, source maps, probe ingest, and monitor ingest.
 
@@ -45,9 +43,7 @@ use ou_monitor::edge::SignatureMemory;
 use ou_monitor::incoming_secrets::SecretDecision;
 use ou_monitor::incoming_signature::{MatchedSignature, SigningSecret};
 use ou_monitor::probe_store::PgProbeStore;
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     BudgetSignal, InMemoryQueueShedder, QueueShedder, RpmDecision, RpmRateLimiter,
 };
@@ -775,14 +771,8 @@ async fn issue_14125_and_14126_pg_cloud_streams_reseller_admission_service_and_a
         admission,
         clock.clone(),
     ));
-    let cluster_key = Arc::new(ClusterKeyAuthorization::new(
-        Some("turn2-cluster-secret".to_string()),
-        "turn2-signing-secret",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::default(),
-    ));
+    let cluster_key =
+        ClusterKeyAuthorization::in_memory(Some("turn2-cluster-secret"), "turn2-signing-secret");
     let store = Arc::new(PgTelemetryKeyStore::new(keys, None, None, cluster_key));
     let (mut state, _, _, _, _) = TelemetryState::in_memory();
     state.key_store = store.clone();
@@ -1071,118 +1061,6 @@ async fn a_vercel_drains_records_are_stored_one_by_one() -> TestResult {
 }
 
 // ============================================================================
-// #14128: /telemetry-writer/insert ClusterKeyAuthorization Enforcement
-// ============================================================================
-
-#[tokio::test]
-async fn issue_14128_telemetry_writer_insert_uses_cluster_key_authorization() -> TestResult {
-    let (state, store, _, _, _) = TelemetryState::in_memory();
-    store.set_cluster_key("real-production-cluster-secret-42");
-    let app = secondary::router(state.clone());
-    let valid_body = r#"{"tableName":"LogItemV3","rows":[{"body":"ok"}]}"#;
-
-    // 1. URL query parameter `?clusterkey=...` is rejected with 400 (never accepted in URLs!)
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/telemetry-writer/insert?clusterkey=real-production-cluster-secret-42")
-            .body(Body::from(valid_body))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // 2. Missing header -> 400
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/telemetry-writer/insert")
-            .body(Body::from(valid_body))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // 3. Header precedence: wrong `clusterkey` + right `x-clusterkey` -> 400!
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/telemetry-writer/insert")
-            .header("clusterkey", "wrong-key")
-            .header("x-clusterkey", "real-production-cluster-secret-42")
-            .body(Body::from(valid_body))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // 4. Right `clusterkey` and right `x-clusterkey` (alone) both succeed (200)
-    for hdr in ["clusterkey", "x-clusterkey"] {
-        let (st, _, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/telemetry-writer/insert")
-                .header(hdr, "real-production-cluster-secret-42")
-                .body(Body::from(valid_body))?,
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK, "header {hdr}");
-    }
-
-    // 5. Shipped placeholder secret ("secret") is refused even if caller presents "secret"
-    store.set_cluster_key("secret");
-    let (st, _, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/telemetry-writer/insert")
-            .header("clusterkey", "secret")
-            .body(Body::from(valid_body))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-
-    // 6. Brute-force distinct wrong keys from a public IP trigger 429 + Retry-After
-    let strict_auth = Arc::new(ClusterKeyAuthorization::new(
-        Some("real-production-cluster-secret-42".to_string()),
-        "signing-key",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::new(1),
-    ));
-    store.set_cluster_key_authorization(strict_auth);
-    for attempt in 0..WrongClusterKeyLimit::DEFAULT_PER_ADDRESS_LIMIT {
-        let (st, _, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/telemetry-writer/insert")
-                .header("x-forwarded-for", "203.0.113.7")
-                .header("clusterkey", format!("bad-guess-{attempt}"))
-                .body(Body::from(valid_body))?,
-        )
-        .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "attempt {attempt}");
-    }
-    let (st, hdrs, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/telemetry-writer/insert")
-            .header("x-forwarded-for", "203.0.113.7")
-            .header("clusterkey", "bad-guess-overflow")
-            .body(Body::from(valid_body))?,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-    assert!(hdrs.contains_key(header::RETRY_AFTER));
-
-    Ok(())
-}
-
-// ============================================================================
 // #14129: Validated X-Request-Id Error References on Unexplained 500s
 // ============================================================================
 
@@ -1228,18 +1106,8 @@ impl TelemetryKeyStore for UnavailableKeyStore {
     }
     async fn mark_key_used(&self, _key_id: &str) {}
     async fn mark_device_connected(&self, _credential_id: &str) {}
-    fn verify_cluster_key(&self, _presented: &str) -> bool {
-        false
-    }
     fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
-        Arc::new(ClusterKeyAuthorization::new(
-            None,
-            "s",
-            Arc::new(WrongClusterKeyLimit::new(Arc::new(
-                InMemoryRateLimitStore::new(),
-            ))),
-            ClientIpResolver::default(),
-        ))
+        ClusterKeyAuthorization::in_memory(None, "s")
     }
     fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
         Arc::new(ou_telemetry::auth::InMemoryRpmLimiter::new())
