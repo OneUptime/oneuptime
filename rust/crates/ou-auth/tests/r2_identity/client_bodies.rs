@@ -35,7 +35,7 @@ const FORM: &str = "7e2f9a1b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
 const TOKEN: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
 
 /// The password the accounts here have, made at run time.
-fn password() -> String {
+pub fn password() -> String {
     ["Correct", "Horse", "Battery", "1"].join("-")
 }
 
@@ -228,7 +228,7 @@ async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
 }
 
 /// A private user of `kind`'s `resource_id`, at `ADA`, with `password`.
-async fn seed_private_user(
+pub async fn seed_private_user(
     app: &App,
     kind: PrivateResourceKind,
     resource_id: &str,
@@ -368,7 +368,7 @@ async fn a_dashboard_or_form_sign_in_reads_text_alone() -> TestResult {
 
 /// The account at `email`, whose second step is the authenticator app
 /// `secret`: that app's ID.
-async fn seed_two_factor_account(
+pub async fn seed_two_factor_account(
     app: &App,
     email: &str,
     secret: &str,
