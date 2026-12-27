@@ -697,6 +697,9 @@ rust/crates/ou-workers/src/executors/domain_sweeps.rs
   mark_stale_collectors_disconnected: UPDATE {table_name} - none of its tables has workflows
   cleanup_connected_parent_children: DELETE {child_table} - none of its tables has workflows
 
+rust/crates/ou-workers/src/executors/former_monitor_logs.rs
+  copy: INSERT {TABLE} - a statement for ClickHouse
+
 rust/crates/ou-workers/src/executors/incidents.rs
   sync_single_episode_texts: UPDATE {episode_table} - told by purge_project_resolved_episodes_and_refresh
 
