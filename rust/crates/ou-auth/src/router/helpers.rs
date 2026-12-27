@@ -583,18 +583,36 @@ where
 }
 
 /// Mails `user` a fresh link to verify their address, working for a day
-/// (`AuthenticationEmail.sendVerificationEmail`): what a sign-in with the
-/// password of an account whose address is not verified yet is sent.
+/// (`AuthenticationEmail.sendVerificationEmail`): used for an existing
+/// unverified account (e.g. after an admin or identity provider changed the
+/// address), so it asks to verify the address without welcoming a new sign-up.
 pub(super) async fn send_verification_email(
     state: &IdentityAppState,
     user: &UserRecord,
+) -> Result<(), AuthError> {
+    send_verification_email_of_kind(state, user, AccountMailKind::VerifyEmail).await
+}
+
+/// Mails `user` a fresh sign-up welcome verification link (used when resending
+/// the email from an initial sign-up attempt).
+pub(super) async fn send_sign_up_verification_email(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<(), AuthError> {
+    send_verification_email_of_kind(state, user, AccountMailKind::SignUpWelcome).await
+}
+
+async fn send_verification_email_of_kind(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    kind: AccountMailKind,
 ) -> Result<(), AuthError> {
     let token = mint_email_link(state, user, VERIFY_EMAIL_LINK_EXPIRY_DAYS).await?;
     let server = state.config.server_address();
     state
         .mailer
         .send(AccountMail {
-            kind: AccountMailKind::SignUpWelcome,
+            kind,
             to: user.email.clone(),
             subject: "Please verify email.".to_string(),
             link: Some(format!("{server}/accounts/verify-email/{token}")),

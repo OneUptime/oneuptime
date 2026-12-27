@@ -1312,7 +1312,16 @@ pub(super) async fn admin_set_password(
         reason: "Password changed",
     };
     // A first password changes nothing; and where a server admin set it from is not said.
-    let told = had_password.then_some(AccountSecurityEvent::PasswordChanged);
+    let is_own = props
+        .user_id
+        .as_deref()
+        .is_some_and(|id| id.trim().eq_ignore_ascii_case(&user.id));
+    let event = if is_own {
+        AccountSecurityEvent::PasswordChanged
+    } else {
+        AccountSecurityEvent::PasswordChangedByAdmin
+    };
+    let told = had_password.then_some(event);
     if !change_account_and_tell(&state, &user, new_password, (told, None)).await? {
         return Err(user_not_found());
     }
@@ -1363,6 +1372,12 @@ pub(super) async fn admin_send_password_reset_link(
     if known_not_set_up {
         return Err(DomainError::BadData(not_configured_message.to_string()));
     }
+    let is_existing_account = user.is_email_verified
+        || user.sessions_without_sso > 0
+        || user.enable_two_factor_auth
+        || !user.totp_authenticators.is_empty()
+        || !user.webauthn_credentials.is_empty()
+        || user.backup_codes_total_count > 0;
     let (kind, mail_kind, subject) = if has_password {
         (
             PasswordLink::ResetPassword,
@@ -1372,7 +1387,11 @@ pub(super) async fn admin_send_password_reset_link(
     } else {
         (
             PasswordLink::SetFirstPassword,
-            AccountMailKind::SetPassword,
+            if is_existing_account {
+                AccountMailKind::SetPasswordForExistingAccount
+            } else {
+                AccountMailKind::SetPassword
+            },
             format!("Set Your Password for {PRODUCT_NAME}"),
         )
     };

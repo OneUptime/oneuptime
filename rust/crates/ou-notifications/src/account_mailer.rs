@@ -75,13 +75,19 @@ impl NotificationAccountMailer {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 "ForgotPassword.hbs"
             }
-            AccountMailKind::SetPassword => {
+            AccountMailKind::SetPassword | AccountMailKind::SetPasswordForExistingAccount => {
                 vars.insert("email".to_string(), Value::String(mail.to.clone()));
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 vars.insert(
                     "expiresInDays".to_string(),
                     Value::String(DEFAULT_LINK_EXPIRY_DAYS.to_string()),
                 );
+                if mail.kind == AccountMailKind::SetPasswordForExistingAccount {
+                    vars.insert(
+                        "isExistingAccount".to_string(),
+                        Value::String("true".to_string()),
+                    );
+                }
                 "SetPassword.hbs"
             }
             AccountMailKind::MagicLink => {
@@ -92,12 +98,18 @@ impl NotificationAccountMailer {
                 );
                 "MagicLink.hbs"
             }
-            AccountMailKind::SignUpWelcome => {
+            AccountMailKind::SignUpWelcome | AccountMailKind::VerifyEmail => {
                 vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
                 vars.insert(
                     "ignoreNote".to_string(),
                     Value::String(NOT_SIGNED_UP_NOTE.to_string()),
                 );
+                if mail.kind == AccountMailKind::VerifyEmail {
+                    vars.insert(
+                        "isExistingAccount".to_string(),
+                        Value::String("true".to_string()),
+                    );
+                }
                 "SignupWelcomeEmail.hbs"
             }
             AccountMailKind::AccountReady { is_master_admin } => {
@@ -431,9 +443,13 @@ impl NotificationAccountMailer {
                     "TwoFactorBackupCodesRegenerated.hbs",
                 )
             }
-            AccountSecurityEvent::PasswordChanged => {
+            AccountSecurityEvent::PasswordChanged
+            | AccountSecurityEvent::PasswordChangedByAdmin => {
                 set("homeURL", home.clone());
                 set("forgotPasswordUrl", new_password_page);
+                if mail.event == AccountSecurityEvent::PasswordChangedByAdmin {
+                    set("changedByAdmin", "true".to_string());
+                }
                 ("Password Changed.".to_string(), "PasswordChanged.hbs")
             }
             AccountSecurityEvent::EmailAddressChanged {

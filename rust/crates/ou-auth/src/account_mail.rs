@@ -32,14 +32,22 @@ pub enum AccountMailError {
 pub enum AccountMailKind {
     /// `ForgotPassword`: a link to choose a new password, for a day.
     ForgotPassword,
-    /// `SetPassword`: a link for an account with no password yet to set its
-    /// first, for a week.
+    /// `SetPassword`: a link for a newly created account with no password yet
+    /// to set its first, for a week.
     SetPassword,
+    /// `SetPassword` for an existing account with no password (e.g. Google
+    /// sign-in or cleared sign-in settings): says an administrator sent a link
+    /// to set a password rather than created an account.
+    SetPasswordForExistingAccount,
     /// `MagicLink`: a link that signs its account in, for fifteen minutes.
     MagicLink,
     /// `SignupWelcomeEmail`: a new account's welcome, with a link to verify
     /// its address, for a day.
     SignUpWelcome,
+    /// `SignupWelcomeEmail` without the sign-up greeting: verifies an existing
+    /// account's unverified address (for example after an admin or identity
+    /// provider changed it).
+    VerifyEmail,
     /// `SignupAccountReadyEmail`: the welcome of a new account that is ready at once, on a server
     /// that asks for no proof of its address, with a link to the Dashboard.
     AccountReady {
@@ -294,8 +302,13 @@ pub enum AccountSecurityEvent {
         /// How many.
         count: usize,
     },
-    /// `PasswordChanged`: an account's password was changed (e.g. via `/reset-password`).
+    /// `PasswordChanged`: an account's password was changed by its owner
+    /// (e.g. via `/reset-password` or profile settings).
     PasswordChanged,
+    /// `PasswordChanged` when a server admin changed another person's password:
+    /// says an administrator changed it rather than asking whether it was the
+    /// account owner.
+    PasswordChangedByAdmin,
     /// `EmailAddressChanged`, to the address the account left: it moved to another.
     EmailAddressChanged {
         /// Who moved it.

@@ -581,7 +581,28 @@ async fn a_changed_password_is_told_to_its_person_and_a_first_one_is_not(
         ("owner@example.com", "Password Changed.")
     );
     assert!(sent[0].html.contains("/accounts/forgot-password"));
+    assert!(sent[0].html.contains("If this was you"));
     assert!(!sent[0].html.contains(NEW_PASSWORD));
+
+    // When a server admin changes another account's password, the email says an administrator
+    // changed it and omits "If this was you".
+    let admin = world.person("pwadmin", (true, true)).await?;
+    let by_admin = world
+        .saves(
+            &admin,
+            &owner,
+            json!({ "password": "Admin-Reset-Password-1" }),
+            1,
+        )
+        .await?;
+    assert_eq!(
+        (by_admin[0].to.as_str(), by_admin[0].subject.as_str()),
+        ("owner@example.com", "Password Changed.")
+    );
+    assert!(by_admin[0]
+        .html
+        .contains("An administrator just changed the password"));
+    assert!(!by_admin[0].html.contains("If this was you"));
 
     let invited = world.person("invited", (false, false)).await?;
     world.saves(&invited, &invited, password, 0).await?;
@@ -950,6 +971,16 @@ async fn what_tells_an_owner_of_a_change_is_queued_with_the_change() -> TestResu
             (sent[0].to.as_str(), sent[0].subject.as_str()),
             ("zoe@example.com", subject)
         );
+        if subject == "Password Changed." {
+            assert!(
+                sent[0]
+                    .html
+                    .contains("An administrator just changed the password"),
+                "{}",
+                sent[0].html
+            );
+            assert!(!sent[0].html.contains("If this was you"));
+        }
     }
 
     // The link that verifies a new address goes at once. What tells the old one waits.

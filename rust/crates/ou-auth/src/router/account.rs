@@ -1455,7 +1455,7 @@ pub(super) async fn send_sign_up_email_again(
     origin: &RequestOrigin,
 ) -> Result<(), AuthError> {
     if kind == SignUpAttemptKind::NewAccount {
-        return send_verification_email(state, user).await;
+        return send_sign_up_verification_email(state, user).await;
     }
     if user.password_hash.is_empty() {
         let mail = complete_registration_mail(state, user).await?;

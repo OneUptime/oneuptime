@@ -518,17 +518,21 @@ impl ChangesTold {
         }
         let had_password = account.has_password && now.has_password;
         if let (true, true, Some(to)) = (is_new_password, had_password, &account.email) {
+            let changer = address_changer(&self.by, &account.id);
+            let is_admin = changer == EmailAddressChanger::ServerAdmin;
+            let theirs = origin.filter(|_| !is_admin);
             let forgot = self.sender.accounts_url("forgot-password");
+            let mut vars = vec![("forgotPasswordUrl", forgot)];
+            if is_admin {
+                vars.push(("changedByAdmin", "true".to_string()));
+            }
             emails.push(AccountEmail {
                 about: account.id.clone(),
                 to: to.clone(),
                 template: "PasswordChanged.hbs",
                 subject: "Password Changed.",
                 language: None,
-                vars: with_origin(
-                    vec![("forgotPasswordUrl", forgot)],
-                    &account.asked(None, origin, at),
-                ),
+                vars: with_origin(vars, &account.asked(None, theirs, at)),
             });
         }
         emails.extend(self.changed_profile(account, now));
