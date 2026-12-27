@@ -15,6 +15,7 @@ use super::written_with_monitor::{
 use super::*;
 use crate::deps::{DomainTxtRecord, DomainTxtRecords};
 use crate::incoming_request_keys::tell_of_saved_keys;
+use crate::latest_incoming_request::{ReadersCopy, KEEPS_CONTENT};
 use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
@@ -279,6 +280,8 @@ impl ModelHooks for DomainHooks {
 /// - Has a new Probe Status monitor judged at once, and one whose steps were written.
 /// - Tells the ingest endpoint which key an Incoming Request monitor was given, and which one was
 ///   taken back, so that it decides on the very next request (`IncomingRequestKnownKeyStore`).
+/// - Has an Incoming Request monitor's latest request written again for its readers with a change
+///   of its Keep request content (`MonitorService.rewriteLatestIncomingRequestForReaders`).
 /// - Archives a deleted monitor's channels where its rules say so, telling them first
 ///   (`MonitorService.onBeforeDelete`).
 #[derive(Clone, Default)]
@@ -1064,6 +1067,10 @@ impl ModelHooks for MonitorHooks {
                 .data
                 .insert("monitoringInterval".to_string(), normalized);
             update_by.writes.push(Arc::new(NextCheck));
+        }
+
+        if update_by.data.contains_key(KEEPS_CONTENT) {
+            update_by.writes.push(Arc::new(ReadersCopy));
         }
 
         if update_by.data.contains_key("incomingEmailCustomLocalPart") {

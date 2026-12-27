@@ -6,6 +6,7 @@ use crate::evaluation_events::probe_agreement;
 use crate::incoming_request::iso_time;
 use crate::probe_agreement::{left_out_event, take_out_late, AssignedProbeRow};
 use crate::telemetry_monitor::exceptions::window_with_late_ones;
+use ou_model_hooks::latest_incoming_request::readers_copy_for;
 use ou_model_hooks::probe_disagreement::{self, ProbeCheck};
 
 /// How long the cache may take to count a check among those of the other probes.
@@ -951,30 +952,38 @@ impl PgMonitorEvaluator {
 
     /// Writes down a request as the monitor's latest
     /// (`persistLatestMonitorPayload`): when it was checked, if it is, the copy the
-    /// monitor's readers see ([`readers_copy_for`], honoring `keep_response_content`)
-    /// and the request as it arrived, which the heartbeat sweep judges again.
+    /// monitor's readers see ([`readers_copy_for`]) and the request as it arrived, which the
+    /// heartbeat sweep judges again.
+    ///
+    /// `keeps_content` is what the monitor's switch said when the monitor was read. The copy goes
+    /// by what it says when it is written.
     pub(super) async fn keep_latest_request(
         &self,
         monitor_id: Uuid,
         request: &Value,
-        keep_response_content: bool,
+        keeps_content: bool,
         checked_at: Option<DateTime<Utc>>,
     ) -> Result<(), EvaluationError> {
         let as_received = to_storable_json(request);
-        let stored_readers_copy = readers_copy_for(&as_received, keep_response_content);
-        sqlx::query(
-            r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" =
-                          COALESCE($2, "incomingRequestMonitorHeartbeatCheckedAt"),
-                      "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
-                      "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1"#,
-        )
-        .bind(monitor_id)
-        .bind(checked_at)
-        .bind(stored_readers_copy)
-        .bind(&as_received)
-        .execute(&self.pool)
-        .await?;
+        for keeps_content in [keeps_content, !keeps_content] {
+            let written = sqlx::query(
+                r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" =
+                              COALESCE($2, "incomingRequestMonitorHeartbeatCheckedAt"),
+                          "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
+                          "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $1 AND "keepResponseContent" = $5"#,
+            )
+            .bind(monitor_id)
+            .bind(checked_at)
+            .bind(readers_copy_for(&as_received, keeps_content))
+            .bind(&as_received)
+            .bind(keeps_content)
+            .execute(&self.pool)
+            .await?;
+            if written.rows_affected() > 0 {
+                break;
+            }
+        }
         Ok(())
     }
 
