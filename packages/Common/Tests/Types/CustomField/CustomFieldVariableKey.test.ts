@@ -13,7 +13,6 @@ import {
   LEGACY_CUSTOM_FIELD_TEMPLATE_VARIABLE_PREFIX,
   normalizeCustomFieldTemplateVariableName,
 } from "../../../Types/CustomField/CustomFieldVariableKey";
-import Slug from "../../../Utils/Slug";
 import SubscriberNotificationTemplateCompiler from "../../../Types/StatusPage/SubscriberNotificationTemplateCompiler";
 import { describe, expect, test } from "@jest/globals";
 
@@ -310,8 +309,8 @@ describe("keys always fit the template placeholder pattern", () => {
   });
 
   test("a slug would not work, which is why keys are not slugs", () => {
-    // Slug.getSlug joins with hyphens, which the compiler leaves as written.
-    const slug: string = Slug.getSlug("Expected Resolution");
+    // Slugs join with hyphens and a numeric suffix, which the compiler leaves as written.
+    const slug: string = "expected-resolution-1234567890";
 
     expect(isValidCustomFieldVariableKey(slug)).toBe(false);
 

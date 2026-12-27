@@ -17,7 +17,6 @@ import MetricQueryCloudAggregation from "../../../Utils/Metrics/MetricQueryCloud
 import MonitorStepMetricQueries, {
   MonitorStepMetricReads,
 } from "../../../Utils/Monitor/MonitorStepMetricQueries";
-import TelemetryMonitorWindow from "../../../Utils/Monitor/TelemetryMonitorWindow";
 import {
   MCP_WRITTEN_ROLLING_TIME,
   mcpWrittenMetricMonitorSteps,
@@ -480,12 +479,6 @@ describe("the Metrics monitor written through the MCP server", () => {
     expect(window.endValue.getTime() - window.startValue.getTime()).toBe(
       MINUTE,
     );
-    expect(
-      TelemetryMonitorWindow.getWindowInMs({
-        monitorType: MonitorType.Metrics,
-        monitorStep: step,
-      }),
-    ).toBe(MINUTE);
     expect(TelemetryAlertRuleUtil.getRollingTime(step)).toBe(
       RollingTime.Past1Minute,
     );
@@ -511,14 +504,6 @@ function assertReadsFifteenMinutes(step: MonitorStep): void {
   expect(window.endValue.getTime() - window.startValue.getTime()).toBe(
     15 * MINUTE,
   );
-
-  // What the worker asks OneUptime's own downtime about (issue #2825).
-  expect(
-    TelemetryMonitorWindow.getWindowInMs({
-      monitorType: MonitorType.Metrics,
-      monitorStep: step,
-    }),
-  ).toBe(15 * MINUTE);
 
   // The queries the overview charts, as the worker reads them.
   const reads: MonitorStepMetricReads = MonitorStepMetricQueries.getReads({

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "@jest/globals";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
-import { DEFAULT_DISCOVERY_IMPORT_SETTINGS } from "../../../Types/NetworkDevice/DiscoveryImport";
+import { JSONObject } from "../../../Types/JSON";
 import {
   NetworkDeviceDiscoveryMethod,
   NetworkDeviceDiscoveryReaderType,
@@ -17,7 +17,6 @@ import {
   getNetworkDeviceAssetFacts,
   getNetworkDeviceFactDetails,
 } from "../../../Utils/NetworkDevice/NetworkDeviceAssetFacts";
-import { buildNetworkDeviceFromDiscoveredDevice } from "../../../Utils/NetworkDiscovery/DiscoveredEndpointDeviceBuilder";
 
 /*
  * OneUptime issue #9305: a device added to monitoring from Network >
@@ -38,25 +37,33 @@ const ENDPOINT_ID: string = "40000000-0000-4000-8000-000000000001";
 const READ_AT: Date = new Date("2026-11-17T08:00:00.000Z");
 
 function imported(
-  facts: Partial<{
-    vendor: string;
-    hostname: string;
-    name: string;
-  }> = {},
+  facts: {
+    vendor?: string | undefined;
+    hostname?: string | undefined;
+    name?: string | undefined;
+  } = {},
 ): NetworkDevice {
-  return buildNetworkDeviceFromDiscoveredDevice({
-    projectId: PROJECT_ID,
-    ipAddress: "10.34.15.10",
-    facts: {
+  const device: NetworkDevice = new NetworkDevice();
+  device.projectId = PROJECT_ID;
+  device.name = facts.name || "PROFUSION-733451";
+  device.hostname = "10.34.15.10";
+  device.macAddress = "20:4b:22:91:d7:21";
+  device.isMacAddressLearned = true;
+  const entries: JSONObject = buildDiscoveredListEntries({
+    reading: {
       endpointId: ENDPOINT_ID,
-      name: "PROFUSION-733451",
-      macAddress: "20:4b:22:91:d7:21",
-      vendor: "Sunnovo International",
-      ...facts,
+      name: facts.name || "PROFUSION-733451",
+      vendor: "vendor" in facts ? facts.vendor : "Sunnovo International",
+      clientName: facts.hostname,
     },
-    settings: DEFAULT_DISCOVERY_IMPORT_SETTINGS,
     readAt: READ_AT,
-  });
+  }) as JSONObject;
+
+  if (Object.keys(entries).length > 0) {
+    device.discoveredDetails = entries;
+  }
+
+  return device;
 }
 
 function sourceOf(device: NetworkDevice): NetworkDeviceAssetSource {
@@ -118,17 +125,7 @@ describe("a device imported from the Discovered Devices list", () => {
   });
 
   test("a row with neither a maker nor a client name adds no discovered details", () => {
-    const device: NetworkDevice = buildNetworkDeviceFromDiscoveredDevice({
-      projectId: PROJECT_ID,
-      ipAddress: "10.0.0.9",
-      facts: {
-        endpointId: ENDPOINT_ID,
-        name: "10.0.0.9",
-        macAddress: "aa:bb:cc:dd:ee:ff",
-      },
-      settings: DEFAULT_DISCOVERY_IMPORT_SETTINGS,
-      readAt: READ_AT,
-    });
+    const device: NetworkDevice = imported({ vendor: undefined });
 
     expect(device.discoveredDetails).toBeUndefined();
     expect(

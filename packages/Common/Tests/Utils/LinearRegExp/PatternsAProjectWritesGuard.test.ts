@@ -152,12 +152,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "the Pub/Sub response labels PUBSUB_RESPONSE_LABELS lists (response_code, response_class), to find one named in a read's filter",
   },
   {
-    file: "packages/Common/Utils/Monitor/MonitorSecretTotp.ts",
-    count: 1,
-    builtFrom:
-      "a one-time code a check made from a monitor's TOTP secret, checked to be digits only first, to take it out of what the check reports",
-  },
-  {
     file: "packages/Common/Utils/Monitor/StatusChangeNotes.ts",
     count: 1,
     builtFrom:
@@ -243,12 +237,6 @@ const LISTED_PATTERN_ARGUMENTS: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "nothing: the linear-time matcher's own matchAll, built by getLinearRegExp from a custom data type's pattern",
-  },
-  {
-    file: "packages/Common/Utils/Host/AndroidAgentRedactor.ts",
-    count: 1,
-    builtFrom:
-      "the redactor's own two email address patterns (ASCII_EMAIL_ADDRESS, EMAIL_ADDRESS), pattern literals of bounded parts, as the Android agent's Kotlin writes them",
   },
   {
     file: "packages/Common/Utils/DataSecurity/TextScanner.ts",

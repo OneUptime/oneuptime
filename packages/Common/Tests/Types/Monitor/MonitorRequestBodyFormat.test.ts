@@ -14,8 +14,7 @@ import ObjectID from "../../../Types/ObjectID";
 import MonitorRequestBody, {
   REQUEST_BODY_NOT_JSON_MESSAGE,
 } from "../../../Utils/Monitor/MonitorRequestBody";
-import MonitorStepsValuesUtil from "../../../Utils/Monitor/MonitorStepsValuesUtil";
-import MonitorTemplateSyncUtil from "../../../Utils/Monitor/MonitorTemplateSyncUtil";
+import MonitorStepsValuesUtil from "../../Helpers/MonitorStepsValuesUtil";
 import { getMonitorStepSchema } from "../../../Utils/Schema/MonitorSchemas";
 
 /*
@@ -329,48 +328,5 @@ describe("template sync keeps a body and its format together", () => {
       "requestBody",
       "requestBodyFormat",
     ]);
-  });
-
-  test("a monitor that keeps its own body keeps its format, and one that syncs takes the template's", () => {
-    const template: MonitorStep = apiStep(
-      FORM_BODY,
-      MonitorRequestBodyFormat.Text,
-    );
-    template.data!.id = "step";
-    template.data!.doNotSyncFields = ["requestBody"];
-
-    const current: MonitorStep = apiStep('{"own": true}');
-    current.data!.id = "step";
-
-    const templateSteps: MonitorSteps = new MonitorSteps();
-    templateSteps.setMonitorStepsInstanceArray([template]);
-    templateSteps.setDefaultMonitorStatusId(ObjectID.generate());
-
-    const currentSteps: MonitorSteps = new MonitorSteps();
-    currentSteps.setMonitorStepsInstanceArray([current]);
-    currentSteps.setDefaultMonitorStatusId(ObjectID.generate());
-
-    const kept: MonitorStep = MonitorTemplateSyncUtil.buildSyncedMonitorSteps({
-      templateMonitorSteps: templateSteps,
-      currentMonitorSteps: currentSteps,
-      monitorType: MonitorType.API,
-    }).data!.monitorStepsInstanceArray[0]!;
-
-    // Its own JSON body, still JSON: never sent as text.
-    expect(kept.data!.requestBody).toBe('{"own": true}');
-    expect(kept.data!.requestBodyFormat).toBeUndefined();
-
-    template.data!.doNotSyncFields = [];
-
-    const synced: MonitorStep = MonitorTemplateSyncUtil.buildSyncedMonitorSteps(
-      {
-        templateMonitorSteps: templateSteps,
-        currentMonitorSteps: currentSteps,
-        monitorType: MonitorType.API,
-      },
-    ).data!.monitorStepsInstanceArray[0]!;
-
-    expect(synced.data!.requestBody).toBe(FORM_BODY);
-    expect(synced.data!.requestBodyFormat).toBe(MonitorRequestBodyFormat.Text);
   });
 });

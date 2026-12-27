@@ -21,13 +21,15 @@ import {
   StatusPageSummaryResource,
   StatusPageSummaryStatus,
 } from "../../Types/StatusPage/StatusPageSummary";
-import ScheduledMaintenanceStartUtil from "../ScheduledMaintenanceStart";
-import StatusPageGroupTreeUtil, { StatusPageGroupTreeIndex } from "./GroupTree";
+import ScheduledMaintenanceStartUtil from "../../Utils/ScheduledMaintenanceStart";
+import StatusPageGroupTreeUtil, {
+  StatusPageGroupTreeIndex,
+} from "../../Utils/StatusPage/GroupTree";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
 import StatusPageIncidentGrouping, {
   INCIDENT_LIST_MODE_RESPONSE_KEY,
   StatusPageIncidentListMode,
-} from "./IncidentGrouping";
+} from "../../Utils/StatusPage/IncidentGrouping";
 
 /*
  * A status page's summary (Types/StatusPage/StatusPageSummary), cut down from

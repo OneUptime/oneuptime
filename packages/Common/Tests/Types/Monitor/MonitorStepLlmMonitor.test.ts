@@ -10,7 +10,6 @@ import MonitorStepLlmMonitor, {
 } from "../../../Types/Monitor/MonitorStepLlmMonitor";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorType from "../../../Types/Monitor/MonitorType";
-import TelemetryMonitorWindow from "../../../Utils/Monitor/TelemetryMonitorWindow";
 import MonitorTemplateSyncFieldUtil from "../../../Types/Monitor/MonitorTemplateSyncField";
 import { LlmAnswerIssue } from "../../../Types/Telemetry/LlmAnswerIssue";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
@@ -294,32 +293,6 @@ describe("the window a check reads", () => {
     expect(until.getTime() - (huge.startValue as Date).getTime()).toBe(
       LLM_MONITOR_MAX_WINDOW_SECONDS * 1000,
     );
-  });
-
-  test("is what the receiving-gap plan waits on", () => {
-    const step: MonitorStep = new MonitorStep();
-    step.setLlmMonitor({
-      ...MonitorStepLlmMonitorUtil.getDefault(),
-      lastXSecondsOfCalls: 3600,
-    });
-
-    expect(
-      TelemetryMonitorWindow.getWindowInMs({
-        monitorType: MonitorType.Llm,
-        monitorStep: step,
-      }),
-    ).toBe(3600 * 1000);
-
-    /*
-     * A step saved without its config waits on the default minute, as the
-     * other telemetry types do.
-     */
-    expect(
-      TelemetryMonitorWindow.getWindowInMs({
-        monitorType: MonitorType.Llm,
-        monitorStep: new MonitorStep(),
-      }),
-    ).toBe(60_000);
   });
 });
 

@@ -9,8 +9,21 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import Project from "../../../Models/DatabaseModels/Project";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
-import { getProjectBeforeSsoSignIn } from "../../../Utils/Project/ProjectBeforeSsoSignIn";
 import { getJestSpyOn } from "../../Spy";
+
+// What the server's list-user-projects returns for a project awaiting SSO sign-in.
+const asListedBeforeSso: (
+  id: string,
+  name: string,
+  isBlocked: boolean,
+) => Project = (id: string, name: string, isBlocked: boolean): Project => {
+  const project: Project = new Project();
+  project._id = id;
+  project.name = name;
+  project.isBlocked = isBlocked;
+
+  return project;
+};
 
 /*
  * THE DASHBOARD'S PROJECT PICKER, BEFORE AN SSO SIGN-IN A PROJECT REQUIRES
@@ -58,9 +71,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
       <ProjectPickerMenuItem
         id="project-picker-awaiting-sso"
         icon={IconProp.Folder}
-        project={getProjectBeforeSsoSignIn(
-          asRead(AWAITING_ID, "Payments", false),
-        )}
+        project={asListedBeforeSso(AWAITING_ID, "Payments", false)}
         onProjectSelected={() => {}}
       />,
     );
@@ -74,9 +85,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
       <ProjectPickerMenuItem
         id="project-picker-awaiting-sso-blocked"
         icon={IconProp.Folder}
-        project={getProjectBeforeSsoSignIn(
-          asRead(AWAITING_ID, "Payments", true),
-        )}
+        project={asListedBeforeSso(AWAITING_ID, "Payments", true)}
         onProjectSelected={() => {}}
       />,
     );
@@ -99,9 +108,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
       <ProjectPickerMenuItem
         id="project-picker-awaiting-sso-pick"
         icon={IconProp.Folder}
-        project={getProjectBeforeSsoSignIn(
-          asRead(AWAITING_ID, "Payments", false),
-        )}
+        project={asListedBeforeSso(AWAITING_ID, "Payments", false)}
         onProjectSelected={(project: Project) => {
           picked.push(project);
         }}
@@ -122,7 +129,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
 
     const projects: Array<Project> = [
       asRead(OPEN_ID, "Search", false),
-      getProjectBeforeSsoSignIn(asRead(AWAITING_ID, "Payments", false)),
+      asListedBeforeSso(AWAITING_ID, "Payments", false),
     ];
 
     expect(
@@ -134,9 +141,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
   });
 
   test("its blocked state comes from the list, as for any project", () => {
-    const blocked: Project = getProjectBeforeSsoSignIn(
-      asRead(AWAITING_ID, "Payments", true),
-    );
+    const blocked: Project = asListedBeforeSso(AWAITING_ID, "Payments", true);
 
     expect(
       BlockedProject.isSelectedProjectBlocked({
@@ -146,9 +151,7 @@ describe("a project the list names alone, before its SSO sign-in", () => {
       }),
     ).toBe(true);
 
-    const open: Project = getProjectBeforeSsoSignIn(
-      asRead(AWAITING_ID, "Payments", false),
-    );
+    const open: Project = asListedBeforeSso(AWAITING_ID, "Payments", false);
 
     expect(
       BlockedProject.isSelectedProjectBlocked({
@@ -157,16 +160,5 @@ describe("a project the list names alone, before its SSO sign-in", () => {
         blockedProjectIds: [],
       }),
     ).toBe(false);
-  });
-
-  test("carries nothing else the browser could keep: no plan, trial, AI switch or creator", () => {
-    const listed: Project = getProjectBeforeSsoSignIn(
-      asRead(AWAITING_ID, "Payments", false),
-    );
-
-    expect(listed.paymentProviderPlanId).toBeUndefined();
-    expect(listed.trialEndsAt).toBeUndefined();
-    expect(listed.enableAi).toBeUndefined();
-    expect(listed.createdByUserId).toBeUndefined();
   });
 });

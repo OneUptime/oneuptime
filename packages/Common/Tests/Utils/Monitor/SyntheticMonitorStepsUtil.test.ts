@@ -13,7 +13,7 @@ import SyntheticMonitorStepsUtil, {
   SYNTHETIC_STEP_NO_BROWSER_MESSAGE,
   SYNTHETIC_STEP_NO_SCREEN_SIZE_MESSAGE,
   SyntheticListsFillResult,
-} from "../../../Utils/Monitor/SyntheticMonitorStepsUtil";
+} from "../../Helpers/SyntheticMonitorStepsUtil";
 import { describe, expect, test } from "@jest/globals";
 
 /*

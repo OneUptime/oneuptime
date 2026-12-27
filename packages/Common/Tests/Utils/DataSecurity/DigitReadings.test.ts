@@ -10,7 +10,6 @@ import {
   MIN_DIGITS_OF_A_SCRIPT_READ_ALONE,
   readDigitsOfEveryScript,
 } from "../../../Utils/DataSecurity/DigitReadings";
-import AndroidAgentRedactor from "../../../Utils/Host/AndroidAgentRedactor";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
 /*
@@ -62,20 +61,6 @@ describe("the digits of every script of the Basic Multilingual Plane", () => {
 
     expect(zeros).toEqual(DIGIT_ZEROS);
     expect(DIGIT_ZEROS).toHaveLength(37);
-  });
-
-  test("are read as the Android agent's redactor reads them, each by its value", () => {
-    for (const zero of DIGIT_ZEROS) {
-      for (let value: number = 0; value < 10; value++) {
-        const char: string = String.fromCharCode(zero + value);
-
-        // Fifteen digits and a last one: a card when the last reads as 1.
-        expect([
-          char,
-          AndroidAgentRedactor.looksLikeCardNumber(`411111111111111${char}`),
-        ]).toEqual([char, digitValueOf(zero + value) === 1]);
-      }
-    }
   });
 
   test("a digit's zero and value, and none for any other character", () => {

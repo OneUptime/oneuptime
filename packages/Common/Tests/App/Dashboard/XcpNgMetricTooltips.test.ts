@@ -14,7 +14,20 @@ import {
   XCP_NG_BACKUP_GRACE_SHARE,
   XCP_NG_BACKUP_MIN_GRACE_SECONDS,
 } from "../../../Utils/XcpNg/XcpNgBackupOverdue";
-import { XO_POOL_FIELDS } from "../../../Utils/XcpNg/XenOrchestraRest";
+import fs from "fs";
+import path from "path";
+
+const RUST_XO_REST_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-probe/src/xcp_ng/xo_rest.rs",
+  ),
+  "utf8",
+);
+const XO_POOL_FIELDS_PATTERN: RegExp =
+  /const XO_POOL_FIELDS:\s*&str\s*=\s*"([^"]+)";/;
+const XO_POOL_FIELDS: string =
+  RUST_XO_REST_SOURCE.match(XO_POOL_FIELDS_PATTERN)?.[1] || "";
 
 /*
  * The words behind every (i) on the XCP-ng pages. The shared rules make
