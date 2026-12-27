@@ -31,6 +31,12 @@ const SLI_TYPES: [&str; 3] = ["monitor_uptime", "request_success", "request_late
 
 /// The target when nobody said (`DEFAULT_SLO_TARGET_PERCENTAGE`).
 const DEFAULT_TARGET_PERCENTAGE: f64 = 99.9;
+/// The highest target `ServiceLevelObjective` accepts (`validate_slo_target_percentage`).
+const MAX_TARGET_PERCENTAGE: f64 = 99.999;
+/// The longest `ServiceLevelObjective.name` (`varchar(100)`).
+const MAX_SLO_NAME_LENGTH: usize = 100;
+/// The longest `ServiceLevelObjective.description` (`varchar(500)`).
+const MAX_SLO_DESCRIPTION_LENGTH: usize = 500;
 /// The window when nobody said, in days (`DEFAULT_SLO_WINDOW_DAYS`).
 const DEFAULT_WINDOW_DAYS: f64 = 30.0;
 /// The shortest window, in days (`MIN_SLO_WINDOW_DAYS`).
@@ -323,6 +329,35 @@ pub struct SloPlan {
     pub latency_threshold_ms: Option<i64>,
 }
 
+/// Clips `text` to at most `max_chars` Unicode characters and trims trailing whitespace.
+fn clip_chars(text: &str, max_chars: usize) -> String {
+    text.trim()
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// Fits an explicit or generated SLO name within `ServiceLevelObjective.name`'s `varchar(100)`
+/// limit, shortening the monitor/service prefix rather than cutting off the suffix.
+fn fit_slo_name(explicit: Option<&str>, first_subject: &str, suffix: &str) -> String {
+    if let Some(name) = explicit {
+        return clip_chars(name, MAX_SLO_NAME_LENGTH);
+    }
+    let subject = first_subject.trim();
+    if subject.is_empty() {
+        return clip_chars(suffix, MAX_SLO_NAME_LENGTH);
+    }
+    let max_subject = MAX_SLO_NAME_LENGTH.saturating_sub(suffix.chars().count() + 1);
+    let subject = clip_chars(subject, max_subject);
+    if subject.is_empty() {
+        clip_chars(suffix, MAX_SLO_NAME_LENGTH)
+    } else {
+        format!("{subject} {suffix}")
+    }
+}
+
 /// `Nothing proposed: ...`, as the model is told.
 fn refused(told_model: impl Into<String>) -> Result<SloPlan, SetupRefusal> {
     Err(SetupRefusal::told(told_model))
@@ -343,9 +378,12 @@ async fn read_slo_plan(
     };
     let target_percentage =
         arg_optional_number(args, "targetPercentage").unwrap_or(DEFAULT_TARGET_PERCENTAGE);
-    if !target_percentage.is_finite() || target_percentage <= 0.0 || target_percentage > 100.0 {
+    if !target_percentage.is_finite()
+        || target_percentage <= 0.0
+        || target_percentage > MAX_TARGET_PERCENTAGE
+    {
         return Ok(refused(
-            "Nothing proposed: targetPercentage must be a number greater than 0 and at most 100 (for example 99.9).",
+            "Nothing proposed: targetPercentage must be a number greater than 0 and at most 99.999 (for example 99.9). A 100% target leaves no error budget.",
         ));
     }
     let window = arg_optional_number(args, "windowDays").unwrap_or(DEFAULT_WINDOW_DAYS);
@@ -430,19 +468,13 @@ async fn read_slo_plan(
         .or_else(|| services.first().map(|service| service.name.clone()))
         .unwrap_or_default();
     let suffix = sli_type.default_suffix();
-    let name = arg_string(args, "name").map_or_else(
-        || {
-            if first_subject.is_empty() {
-                suffix.to_string()
-            } else {
-                format!("{first_subject} {suffix}")
-            }
-        },
-        str::to_string,
-    );
+    let name = fit_slo_name(arg_string(args, "name"), &first_subject, suffix);
+    let description = arg_string(args, "description")
+        .map(|text| clip_chars(text, MAX_SLO_DESCRIPTION_LENGTH))
+        .filter(|text| !text.is_empty());
     Ok(Ok(SloPlan {
         name,
-        description: arg_string(args, "description").map(str::to_string),
+        description,
         sli_type,
         target_percentage,
         window_days,
@@ -536,7 +568,7 @@ impl SetupAction for SetUpSlo {
                 },
                 "targetPercentage": {
                     "type": "number",
-                    "description": "Target compliance percentage (> 0 and <= 100), e.g. 99.9. Defaults to 99.9."
+                    "description": "Target compliance percentage (> 0 and <= 99.999), e.g. 99.9. Defaults to 99.9."
                 },
                 "windowDays": {
                     "type": "number",
@@ -578,7 +610,10 @@ impl SetupAction for SetUpSlo {
 
     fn title(&self, args: &Map<String, Value>) -> Sentence {
         match arg_string(args, "name") {
-            Some(name) => Sentence::of(TITLE, vec![("name", json_text(name))]),
+            Some(name) => Sentence::of(
+                TITLE,
+                vec![("name", json_text(&clip_chars(name, MAX_SLO_NAME_LENGTH)))],
+            ),
             None => Sentence::plain(TITLE_UNNAMED),
         }
     }
