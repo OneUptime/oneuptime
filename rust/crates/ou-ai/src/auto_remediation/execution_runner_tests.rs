@@ -596,6 +596,8 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     let host_ready = Uuid::new_v4();
     let host_no_agent = Uuid::new_v4();
     let host_not_ready = Uuid::new_v4();
+    let host_held = Uuid::new_v4();
+    let host_tripped = Uuid::new_v4();
     let aws_acct = Uuid::new_v4();
     let cloud_res = Uuid::new_v4();
     let rule_disabled = Uuid::new_v4();
@@ -758,6 +760,8 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
         (host_ready, "h-ready", "RequireApproval"),
         (host_no_agent, "h-no-agent", "Automatic"),
         (host_not_ready, "h-off", "Disabled"),
+        (host_held, "h-held", "Automatic"),
+        (host_tripped, "h-tripped", "Automatic"),
     ] {
         sqlx::query(
             r#"INSERT INTO "Host" ("_id", version, "projectId", name, slug, "hostIdentifier", "aiRemediationMode", "isAiInvestigationEnabled", "aiCommandAllowlist")
@@ -769,9 +773,37 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     sqlx::query(
         r#"INSERT INTO "ResourceAiAgent" ("_id", version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", posture)
            VALUES ($1, 1, $2, 'Host', $3, 'h-ready', 'connected', $4, '{"resourceType":"Host","resourceIdentifier":"h-ready","reachable":true,"allowWrites":true}'::jsonb),
-                  (gen_random_uuid(), 1, $2, 'Host', $5, 'h-off', 'disconnected', $4, '{"reachable":false,"allowWrites":false}'::jsonb)"#,
+                  (gen_random_uuid(), 1, $2, 'Host', $5, 'h-off', 'disconnected', $4, '{"reachable":false,"allowWrites":false}'::jsonb),
+                  (gen_random_uuid(), 1, $2, 'Host', $6, 'h-held', 'connected', $4, '{"resourceType":"Host","resourceIdentifier":"h-held","reachable":true,"allowWrites":true}'::jsonb),
+                  (gen_random_uuid(), 1, $2, 'Host', $7, 'h-tripped', 'connected', $4, '{"resourceType":"Host","resourceIdentifier":"h-tripped","reachable":true,"allowWrites":true}'::jsonb)"#,
     )
-    .bind(host_agent_id).bind(project_id).bind(host_ready).bind(now).bind(host_not_ready).execute(&pool).await?;
+    .bind(host_agent_id).bind(project_id).bind(host_ready).bind(now).bind(host_not_ready).bind(host_held).bind(host_tripped).execute(&pool).await?;
+
+    // Seed active hold on host_held + hourly breaker-tripped suggestions on host_tripped.
+    sqlx::query(
+        r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "resourceType", "resourceId", "ruleNameSnapshot", status, "executionMode", "suggestionType", "verificationStatus", "verificationNote", "createdAt")
+           VALUES (gen_random_uuid(), 1, $1, $2, 'Host', $3, 'Held host round', 'AutoExecuted', 'FullAuto', 'CommandPlan', 'Pending', 'watching', $4)"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(host_held)
+    .bind(now - chrono::Duration::minutes(2))
+    .execute(&pool)
+    .await?;
+
+    for i in 0..MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR {
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationSuggestion" ("_id", version, "projectId", "incidentId", "resourceType", "resourceId", "ruleNameSnapshot", status, "executionMode", "suggestionType", "createdAt")
+               VALUES (gen_random_uuid(), 1, $1, $2, 'Host', $3, $4, 'AutoExecuted', 'FullAuto', 'CommandPlan', $5)"#,
+        )
+        .bind(project_id)
+        .bind(incident_id)
+        .bind(host_tripped)
+        .bind(format!("Host trip {i}"))
+        .bind(now - chrono::Duration::minutes(5))
+        .execute(&pool)
+        .await?;
+    }
 
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", version, "projectId", name, provider, "accountId", environment, "aiRemediationMode", "isAiInvestigationEnabled", "isAiLogReadEnabled")
@@ -896,6 +928,14 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     ));
     let h_ready = prepare_resource_round(&prep_ctx, AiResourceType::Host, host_ready).await?;
     assert!(matches!(h_ready, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest));
+    let h_held = prepare_resource_round(&prep_ctx, AiResourceType::Host, host_held).await?;
+    assert!(
+        matches!(h_held, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("currently held"))
+    );
+    let h_tripped = prepare_resource_round(&prep_ctx, AiResourceType::Host, host_tripped).await?;
+    assert!(
+        matches!(h_tripped, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("hourly auto-execution limit"))
+    );
     let aws_ready = prepare_resource_round(&prep_ctx, AiResourceType::AwsAccount, aws_acct).await?;
     assert!(
         matches!(aws_ready, PreparedRound::Ready(ref rr) if rr.brief.contains("declared as code by Terraform"))
