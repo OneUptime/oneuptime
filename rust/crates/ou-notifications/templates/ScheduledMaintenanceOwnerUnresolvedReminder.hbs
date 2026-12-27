@@ -4,15 +4,24 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat "Reminder - Scheduled Maintenance " scheduledMaintenanceNumber ": " scheduledMaintenanceTitle) }}
 
+{{#if startsAt}}
+{{> InfoBlock info="This maintenance event has not started yet"}}
+{{else}}
 {{> InfoBlock info="This maintenance event is still open and needs your attention"}}
+{{/if}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
 {{> DetailBoxField title="Scheduled Maintenance Title:" text=scheduledMaintenanceTitle }}
 {{> DetailBoxField title="Current State:" plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
+{{#if startsAt}}
+{{> DetailBoxField title="Starts In:" plainText=startsIn }}
+{{> DetailBoxField title="Starts At:" text=startsAt }}
+{{else}}
 {{> DetailBoxField title="Open For:" text=openDuration }}
 {{> DetailBoxField title="Started At:" text=openedAt }}
+{{/if}}
 {{> DetailBoxField title="Resources Affected:" plainText=resourcesAffected }}
 {{> DetailBoxField title="Description:" text=scheduledMaintenanceDescription }}
 {{> DetailBoxEnd this }}
@@ -24,7 +33,13 @@
 
 {{> LinkBlock linkUrl=scheduledMaintenanceViewLink linkLabel="You can also copy and paste this link:"}}
 
+{{#if untilStarted}}
+{{> InfoBlock info="You will keep receiving these reminders until this maintenance event starts. To stop them before that, turn off reminders for this event on the dashboard."}}
+{{else if untilEnded}}
+{{> InfoBlock info="You will keep receiving these reminders until this maintenance event has ended. To stop receiving them, end the event or turn off reminders for this event on the dashboard."}}
+{{else}}
 {{> InfoBlock info="You will keep receiving these reminders until this maintenance event is completed. To stop receiving them, complete the event or turn off reminders for this event on the dashboard."}}
+{{/if}}
 
 {{> OwnerInfo this }}
 {{> UnsubscribeOwnerEmail this }}

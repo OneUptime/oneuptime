@@ -25,7 +25,11 @@
 
 {{> LinkBlock linkUrl=incidentViewLink linkLabel="You can also copy and paste this link:"}}
 
+{{#if untilAcknowledged}}
+{{> InfoBlock info="You will keep receiving these reminders until this incident is acknowledged. To stop receiving them, acknowledge the incident or turn off reminders for this incident on the dashboard."}}
+{{else}}
 {{> InfoBlock info="You will keep receiving these reminders until this incident is resolved. To stop receiving them, resolve the incident or turn off reminders for this incident on the dashboard."}}
+{{/if}}
 
 {{> OwnerInfo this }}
 {{> UnsubscribeOwnerEmail this }}

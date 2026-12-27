@@ -25,7 +25,11 @@
 
 {{> LinkBlock linkUrl=alertViewLink linkLabel="You can also copy and paste this link:"}}
 
+{{#if untilAcknowledged}}
+{{> InfoBlock info="You will keep receiving these reminders until this alert is acknowledged. To stop receiving them, acknowledge the alert or turn off reminders for this alert on the dashboard."}}
+{{else}}
 {{> InfoBlock info="You will keep receiving these reminders until this alert is resolved. To stop receiving them, resolve the alert or turn off reminders for this alert on the dashboard."}}
+{{/if}}
 
 {{> OwnerInfo this }}
 {{> UnsubscribeOwnerEmail this }}

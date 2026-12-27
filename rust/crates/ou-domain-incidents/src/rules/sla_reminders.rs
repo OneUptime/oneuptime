@@ -5,6 +5,7 @@ use crate::sla_breach_notice::MissedDeadline;
 use futures::{stream, StreamExt};
 use ou_db_pg::{announce_update, UpdateBy};
 use ou_workers::execution::JobDeadline;
+use ou_workers::executors::owner_notifications::reminders::RemindedUntil;
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -642,7 +643,8 @@ pub enum ReminderRecordKind {
 pub struct MatchedReminderRule {
     pub id: Uuid,
     pub interval_minutes: i64,
-    pub stop_on_state: String,
+    /// What ends the reminders.
+    pub until: RemindedUntil,
     pub remind_while_scheduled: bool,
     pub reminder_target: String,
     pub reminder_message: Option<String>,
@@ -747,15 +749,29 @@ pub async fn load_maintenance_states(
     Ok(out)
 }
 
-/// Returns whether `current_state_id` has reached or passed `stop_on_state` by state `order`.
+/// What a rule for records of `kind` waits for whose `stopRemindersOnState` is `state`: the end of
+/// the record, unless it names something before that.
+fn reminded_until(kind: ReminderRecordKind, state: Option<&str>) -> RemindedUntil {
+    let state = state.unwrap_or_default().trim().to_ascii_lowercase();
+    match (kind, state.as_str()) {
+        (ReminderRecordKind::Incident | ReminderRecordKind::Alert, "acknowledged") => {
+            RemindedUntil::Acknowledged
+        }
+        (ReminderRecordKind::ScheduledMaintenance, "ongoing") => RemindedUntil::Started,
+        (ReminderRecordKind::ScheduledMaintenance, "ended") => RemindedUntil::Ended,
+        _ => RemindedUntil::Over,
+    }
+}
+
+/// Whether the reminders of a record in the state `current_state_id` have ended: it is in the
+/// state they go on until, or in one after it by `order`.
 pub async fn has_reached_reminder_stop_state(
     pool: &PgPool,
     kind: ReminderRecordKind,
     project_id: Uuid,
     current_state_id: Uuid,
-    stop_on_state: &str,
+    until: RemindedUntil,
 ) -> Result<bool, DomainError> {
-    let stop_lower = stop_on_state.trim().to_ascii_lowercase();
     match kind {
         ReminderRecordKind::Incident | ReminderRecordKind::Alert => {
             let state_table = match kind {
@@ -765,7 +781,7 @@ pub async fn has_reached_reminder_stop_state(
             };
             let states = load_state_definitions(pool, state_table, project_id).await?;
             let id_str = current_state_id.to_string();
-            if stop_lower == "acknowledged" {
+            if until == RemindedUntil::Acknowledged {
                 Ok(is_acknowledged_among(&states, &id_str) || is_resolved_among(&states, &id_str))
             } else {
                 Ok(is_resolved_among(&states, &id_str))
@@ -776,10 +792,10 @@ pub async fn has_reached_reminder_stop_state(
             let Some(current) = states.iter().find(|s| s.id == current_state_id) else {
                 return Ok(false);
             };
-            let threshold_order = match stop_lower.as_str() {
-                "ongoing" => states.iter().find(|s| s.is_ongoing).map(|s| s.order),
-                "ended" => states.iter().find(|s| s.is_ended).map(|s| s.order),
-                _ => states
+            let threshold_order = match until {
+                RemindedUntil::Started => states.iter().find(|s| s.is_ongoing).map(|s| s.order),
+                RemindedUntil::Ended => states.iter().find(|s| s.is_ended).map(|s| s.order),
+                RemindedUntil::Acknowledged | RemindedUntil::Over => states
                     .iter()
                     .find(|s| s.is_resolved)
                     .or_else(|| states.iter().find(|s| s.is_ended))
@@ -887,11 +903,12 @@ pub async fn find_matching_reminder_rule(
             return Ok(Some(MatchedReminderRule {
                 id,
                 interval_minutes: i64::from(interval),
-                stop_on_state: row
-                    .try_get::<Option<String>, _>("stopRemindersOnState")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "Resolved".to_string()),
+                until: reminded_until(
+                    kind,
+                    row.try_get::<Option<&str>, _>("stopRemindersOnState")
+                        .ok()
+                        .flatten(),
+                ),
                 remind_while_scheduled: row.try_get("remindWhileScheduled").unwrap_or(false),
                 reminder_target: row
                     .try_get::<Option<String>, _>("reminderTarget")
@@ -1032,8 +1049,7 @@ async fn write_next_reminder(
         find_matching_reminder_rule(pool, kind, project_id, record_id).await?
     {
         let stopped =
-            has_reached_reminder_stop_state(pool, kind, project_id, state_id, &rule.stop_on_state)
-                .await?;
+            has_reached_reminder_stop_state(pool, kind, project_id, state_id, rule.until).await?;
         if stopped {
             None
         } else {
