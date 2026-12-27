@@ -1,8 +1,9 @@
 //! The hooks of a tag every resource of a project's clouds must carry
-//! (`CloudRequiredTagService`, `Types/Cloud/CloudRequiredTags`): a key trimmed, no longer
-//! than a cloud's cost keeps one and on one line; allowed values trimmed and kept once
-//! whatever their case; and one rule a key and scope - the project's own, and each
-//! account's - whatever the key's case, as the resources' keys are matched.
+//! (`CloudRequiredTagService`): a key trimmed, no longer than a cloud's cost keeps one and on
+//! one line; every allowed value that is sent, trimmed and once whatever its case, or a refusal;
+//! and one rule a key and scope - the project's own, and each account's - whatever the key's
+//! case, as the resources' keys are matched. The Dashboard's form keeps to the same values
+//! (`Types/Cloud/CloudRequiredTags`).
 
 use crate::js;
 use async_trait::async_trait;
@@ -11,19 +12,28 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, UpdateBy,
 };
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 /// `CLOUD_REQUIRED_TAG_KEY_ERROR`.
-pub const CLOUD_REQUIRED_TAG_KEY_ERROR: &str =
+const CLOUD_REQUIRED_TAG_KEY_ERROR: &str =
     "A required tag needs a key, such as team or cost-center, of at most 128 characters on one line.";
 /// `CLOUD_REQUIRED_TAG_DUPLICATE_ERROR`.
-pub const CLOUD_REQUIRED_TAG_DUPLICATE_ERROR: &str =
+const CLOUD_REQUIRED_TAG_DUPLICATE_ERROR: &str =
     "This tag is already required here. Edit that one instead.";
+/// More than `CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES`.
+const TOO_MANY_VALUES_ERROR: &str =
+    "A required tag can have at most 100 allowed values. A pattern such as prod-* stands for several.";
+/// One longer than `CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH`.
+const VALUE_TOO_LONG_ERROR: &str = "An allowed value can be at most 256 characters long.";
+/// Anything but text and whole numbers.
+const VALUES_NOT_TEXT_ERROR: &str =
+    "Allowed values must be a list of text, such as [\"payments\", \"4711\"].";
 /// The longest key a rule may require.
-pub const CLOUD_REQUIRED_TAG_KEY_MAX_LENGTH: usize = 128;
+const CLOUD_REQUIRED_TAG_KEY_MAX_LENGTH: usize = 128;
 /// The longest allowed value a rule keeps.
 pub const CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH: usize = 256;
 /// The most allowed values a rule keeps.
-pub const CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES: usize = 100;
+const CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES: usize = 100;
 
 /// The account a rule is for, under either name a write may give it.
 const CLOUD_ACCOUNT_KEYS: [&str; 2] = ["cloudAccountId", "cloudAccount"];
@@ -31,7 +41,7 @@ const CLOUD_ACCOUNT_KEYS: [&str; 2] = ["cloudAccountId", "cloudAccount"];
 const PAGE: u32 = 100;
 
 /// `normalizeRequiredTagKey`: a key a person may require - trimmed, one line, not too long.
-pub fn normalize_required_tag_key(value: Option<&Value>) -> Result<String, DbError> {
+fn normalize_required_tag_key(value: Option<&Value>) -> Result<String, DbError> {
     let key = value
         .and_then(Value::as_str)
         .map(js::trim)
@@ -51,29 +61,42 @@ pub fn normalize_cloud_tag_key(key: &str) -> String {
     js::trim(key).to_lowercase()
 }
 
-/// `parseCloudTagAllowedValues`: a list or text, one value a line or between commas, each
-/// trimmed, kept once whatever its case, the first `CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES`.
-pub fn parse_cloud_tag_allowed_values(value: Option<&Value>) -> Vec<String> {
-    let entries: Vec<&str> = match value {
-        Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-        Some(Value::String(text)) => text.split([',', '\n']).collect(),
-        _ => Vec::new(),
+/// The allowed values a write sends: a list, or text with one value a line or between commas,
+/// each trimmed and once whatever its case. None at all is any value. A write is refused where a
+/// value would be left out or cut.
+fn allowed_values(value: Option<&Value>) -> Result<Vec<String>, DbError> {
+    let refused = |error: &str| Err(DbError::BadData(error.to_string()));
+    let sent: Option<Vec<String>> = match value {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::String(text)) => Some(text.split([',', '\n']).map(str::to_string).collect()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => Some(text.clone()),
+                // Only a whole number is sure to read as it was written: 1.10 arrives as 1.1.
+                Value::Number(number) if !number.is_f64() => Some(number.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(_) => None,
     };
-    let mut seen: Vec<String> = Vec::new();
+    let Some(sent) = sent else {
+        return refused(VALUES_NOT_TEXT_ERROR);
+    };
+    let mut seen = HashSet::new();
     let mut values = Vec::new();
-    for entry in entries {
-        let value = js::slice(js::trim(entry), CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH);
-        let folded = value.to_lowercase();
-        if value.is_empty() || seen.contains(&folded) {
-            continue;
+    for value in sent.iter().map(|value| js::trim(value)) {
+        if js::length(value) > CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH {
+            return refused(VALUE_TOO_LONG_ERROR);
         }
-        seen.push(folded);
-        values.push(value.to_string());
-        if values.len() >= CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES {
-            break;
+        if !value.is_empty() && seen.insert(value.to_lowercase()) {
+            values.push(value.to_string());
         }
     }
-    values
+    if values.len() > CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES {
+        return refused(TOO_MANY_VALUES_ERROR);
+    }
+    Ok(values)
 }
 
 /// One rule a key and scope: refuses `tag_key` (normalized) when another rule of the project
@@ -156,7 +179,7 @@ impl ModelHooks for CloudRequiredTagHooks {
         let data = &mut create_by.data;
         let tag_key = normalize_required_tag_key(data.get("tagKey"))?;
         data.insert("tagKey".to_string(), Value::String(tag_key.clone()));
-        let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"));
+        let allowed = allowed_values(data.get("allowedValues"))?;
         data.insert("allowedValues".to_string(), json!(allowed));
         let project_id = data
             .get("projectId")
@@ -180,7 +203,7 @@ impl ModelHooks for CloudRequiredTagHooks {
     ) -> Result<OnUpdate, DbError> {
         let data = &mut update_by.data;
         if data.contains_key("allowedValues") {
-            let allowed = parse_cloud_tag_allowed_values(data.get("allowedValues"));
+            let allowed = allowed_values(data.get("allowedValues"))?;
             data.insert("allowedValues".to_string(), json!(allowed));
         }
         let changes_key = data.get("tagKey").is_some_and(|key| !key.is_null());
@@ -275,26 +298,54 @@ mod tests {
     }
 
     #[test]
-    fn allowed_values_are_kept_once_whatever_their_case() {
-        assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!("Payments, payments,\n Search ,,"))),
-            vec!["Payments", "Search"]
-        );
-        assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(["a", 1, " b ", "A"]))),
-            vec!["a", "b"]
-        );
-        assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(7))),
-            Vec::<String>::new()
-        );
-        assert_eq!(parse_cloud_tag_allowed_values(None), Vec::<String>::new());
-        let many: Vec<String> = (0..150).map(|n| format!("v{n}")).collect();
-        assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(many))).len(),
-            100
-        );
-        let long = parse_cloud_tag_allowed_values(Some(&json!(["x".repeat(300)])));
-        assert_eq!(long, vec!["x".repeat(256)]);
+    fn every_allowed_value_that_is_sent_is_kept_once_or_the_write_is_refused() {
+        let numbered = |count: usize| (1..=count).map(|n| format!("cc-{n}")).collect::<Vec<_>>();
+        let of_length = |length: usize| "x".repeat(length);
+        for (sent, kept) in [
+            (
+                json!("Payments, payments,\n Search ,,"),
+                json!(["Payments", "Search"]),
+            ),
+            (
+                json!(["a", 4711, " b ", "A", "", "4711", -1]),
+                json!(["a", "4711", "b", "-1"]),
+            ),
+            (json!([]), json!([])),
+            (json!(""), json!([])),
+            (json!(null), json!([])),
+            (json!(numbered(100)), json!(numbered(100))),
+            // A value twice, in another case, is one.
+            (
+                json!([numbered(100), vec!["CC-1".to_string()]].concat()),
+                json!(numbered(100)),
+            ),
+            (json!([of_length(256)]), json!([of_length(256)])),
+        ] {
+            assert_eq!(
+                allowed_values(Some(&sent)).map(|kept| json!(kept)),
+                Ok(kept),
+                "{sent}"
+            );
+        }
+        assert_eq!(allowed_values(None), Ok(Vec::new()));
+        for (sent, error) in [
+            (json!(numbered(101)), TOO_MANY_VALUES_ERROR),
+            (json!(numbered(140).join(", ")), TOO_MANY_VALUES_ERROR),
+            (json!([of_length(257)]), VALUE_TOO_LONG_ERROR),
+            (json!(4711), VALUES_NOT_TEXT_ERROR),
+            (json!({ "a": "b" }), VALUES_NOT_TEXT_ERROR),
+            (json!(["a", 1.5]), VALUES_NOT_TEXT_ERROR),
+            (json!([true]), VALUES_NOT_TEXT_ERROR),
+            (json!([null]), VALUES_NOT_TEXT_ERROR),
+            (json!([["a"]]), VALUES_NOT_TEXT_ERROR),
+        ] {
+            assert_eq!(
+                allowed_values(Some(&sent)),
+                Err(DbError::BadData(error.to_string())),
+                "{sent}"
+            );
+        }
+        assert!(TOO_MANY_VALUES_ERROR.contains(&CLOUD_REQUIRED_TAG_MAX_ALLOWED_VALUES.to_string()));
+        assert!(VALUE_TOO_LONG_ERROR.contains(&CLOUD_REQUIRED_TAG_VALUE_MAX_LENGTH.to_string()));
     }
 }

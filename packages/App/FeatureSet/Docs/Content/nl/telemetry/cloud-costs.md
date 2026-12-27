@@ -337,7 +337,7 @@ Uitgaven zijn maar zo goed toegewezen als de tags die ze dragen. Geef onder **Cl
 :::steps
 ### Een tag verplicht stellen
 
-Kies **Een tag verplicht maken** en vul de **Tagsleutel** in. Zet onder **Toegestane waarden** de waarden die hij mag hebben, gescheiden door komma's, of laat het leeg om elke waarde toe te staan. Kies een **Account** om de tag alleen in dat account verplicht te stellen. Een **Beschrijving**, onder **Meer velden**, zegt in de e-mails waarvoor de tag dient.
+Kies **Een tag verplicht maken** en vul de **Tagsleutel** in. Zet onder **Toegestane waarden** tot 100 waarden die hij mag hebben, gescheiden door komma's, of laat het leeg om elke waarde toe te staan. Kies een **Account** om de tag alleen in dat account verplicht te stellen. Een **Beschrijving**, onder **Meer velden**, zegt in de e-mails waarvoor de tag dient.
 
 ### De dekking lezen
 

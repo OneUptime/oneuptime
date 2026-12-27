@@ -337,7 +337,7 @@ Os gastos só são bem alocados quanto as tags que têm. Em **Nuvem → Gastos �
 :::steps
 ### Exigir uma tag
 
-Selecione **Exigir uma tag** e informe a **Chave da tag**. Em **Valores permitidos**, liste os valores que ela pode ter, separados por vírgulas, ou deixe vazio para aceitar qualquer valor. Escolha uma **Conta** para exigir a tag só naquela conta. Uma **Descrição**, em **Mais campos**, diz nos e-mails para que serve a tag.
+Selecione **Exigir uma tag** e informe a **Chave da tag**. Em **Valores permitidos**, liste até 100 valores que ela pode ter, separados por vírgulas, ou deixe vazio para aceitar qualquer valor. Escolha uma **Conta** para exigir a tag só naquela conta. Uma **Descrição**, em **Mais campos**, diz nos e-mails para que serve a tag.
 
 ### Ler a cobertura
 
