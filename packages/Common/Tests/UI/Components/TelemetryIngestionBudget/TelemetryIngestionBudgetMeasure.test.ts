@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import GlobalConfig from "../../../../Models/DatabaseModels/GlobalConfig";
 import Project from "../../../../Models/DatabaseModels/Project";
@@ -8,11 +10,31 @@ import {
   getTableColumnNames,
 } from "../../../../Types/Database/TableColumn";
 import TelemetryIngestionBudgetMetricType from "../../../../Types/Telemetry/TelemetryIngestionBudgetMetricType";
-import TelemetryUsageMetricType from "../../../../Types/Telemetry/TelemetryUsageMetricType";
 import { BUDGETS_CARD_DESCRIPTION } from "../../../../UI/Components/TelemetryIngestionBudget/TelemetryIngestionBudgetStatusCard";
 import TelemetryIngestionBudgetMetricTypeUtil from "../../../../Utils/Telemetry/TelemetryIngestionBudgetMetricType";
-import TelemetryUsageMetricTypeUtil from "../../../../Utils/Telemetry/TelemetryUsageMetricType";
 import { describe, expect, test } from "@jest/globals";
+
+const RUST_USAGE_METRICS_FILE: string = path.resolve(
+  __dirname,
+  "../../../../../../rust/crates/ou-telemetry-jobs/src/telemetry_usage/usage_metrics.rs",
+);
+const METRIC_DESCRIPTION_PATTERN: RegExp =
+  /pub fn metric_description\(\) -> String \{\s*format!\("([^"]+)"\)/;
+
+function readRustUsageMetricDescription(): string {
+  const source: string = fs.readFileSync(RUST_USAGE_METRICS_FILE, "utf8");
+  const match: RegExpMatchArray | null = source.match(
+    METRIC_DESCRIPTION_PATTERN,
+  );
+
+  if (!match || !match[1]) {
+    throw new Error(
+      `Could not find metric_description() in ${RUST_USAGE_METRICS_FILE}`,
+    );
+  }
+
+  return match[1];
+}
 
 /*
  * What an ingestion budget counts (#18806): the bytes telemetry is stored
@@ -58,9 +80,7 @@ describe("what an ingestion budget counts", () => {
       TelemetryIngestionBudgetMetricTypeUtil.getDescription(
         TelemetryIngestionBudgetMetricType.UsedBytes,
       ),
-      TelemetryUsageMetricTypeUtil.getDescription(
-        TelemetryUsageMetricType.UsageBytes,
-      ),
+      readRustUsageMetricDescription(),
     ]) {
       expect(text).toMatch(COUNTS_AS_STORED);
       expect(text).not.toMatch(COUNTS_AS_IT_ARRIVES);

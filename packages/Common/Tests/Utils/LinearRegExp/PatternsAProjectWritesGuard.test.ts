@@ -158,12 +158,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a pattern whose syntax JavaScript checks, for its own error message; it is never run",
   },
   {
-    file: "packages/Common/Utils/LogQL/LogQLPipeline.ts",
-    count: 1,
-    builtFrom:
-      "the escape character (String.fromCharCode(27), which no-control-regex keeps out of a pattern literal) and the parameters and letter of an ANSI escape sequence, for LogQL's decolorize; a query's own line and label patterns run on PromQLRegex",
-  },
-  {
     file: "packages/Common/Utils/Metrics/RetiredCloudMetricMoves.ts",
     count: 1,
     builtFrom:

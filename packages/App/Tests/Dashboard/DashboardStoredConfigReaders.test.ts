@@ -94,10 +94,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
     role: "reader",
     why: "finds, and moves, the widgets' queries of a metric its cloud deprecates (#9980) in a stored config its callers take out of storage, with the widgets every board reads",
   },
-  "Common/Utils/Telemetry/TelemetryFieldReferences.ts": {
-    role: "reader",
-    why: "reads a dashboard's stored layout to name the widgets that read a log or span field, and the queries they run, so a scrub rule or a drop filter says which charts it would change (#10601, #10694), as MetricReaders reads it for a metric",
-  },
   "Common/Utils/Dashboard/PublicDashboardCompatibility.ts": {
     role: "reader",
     why: "reads a dashboard's stored config via StoredDashboardViewConfig.read to list widgets incompatible with public dashboards (#11683)",
@@ -231,8 +227,6 @@ const ADD_TO_DASHBOARD: string =
   "App/FeatureSet/Dashboard/src/Components/Metrics/AddToDashboardModal.tsx";
 const RETIRED_METRIC_CHART_MOVES: string =
   "Common/Utils/Metrics/RetiredCloudMetricChartMoves.ts";
-const TELEMETRY_FIELD_REFERENCES: string =
-  "Common/Utils/Telemetry/TelemetryFieldReferences.ts";
 const PUBLIC_COMPATIBILITY: string =
   "Common/Utils/Dashboard/PublicDashboardCompatibility.ts";
 const SHARING_CARD: string =
@@ -291,11 +285,6 @@ describe("every reader of a dashboard's stored config goes through StoredDashboa
         ["StoredDashboardViewConfig.read(fullDashboard.dashboardViewConfig"],
       [RETIRED_METRIC_CHART_MOVES]: [
         "StoredDashboardViewConfig.unwrap(dashboardViewConfigJSON)",
-        "StoredDashboardViewConfig.getComponentEntries(config)",
-        "StoredDashboardViewConfig.withArgumentsRead(entry)",
-      ],
-      [TELEMETRY_FIELD_REFERENCES]: [
-        "StoredDashboardViewConfig.unwrap(asStored(dashboardViewConfig)",
         "StoredDashboardViewConfig.getComponentEntries(config)",
         "StoredDashboardViewConfig.withArgumentsRead(entry)",
       ],
