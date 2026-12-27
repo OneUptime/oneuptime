@@ -141,6 +141,20 @@ async fn an_empty_option_of_a_connection_string_is_passed_over() -> TestResult {
     Ok(())
 }
 
+/// A database is read whose settings ask for what makes no difference here. An option that no
+/// driver knows is refused.
+#[tokio::test]
+async fn an_option_without_an_effect_on_what_is_read_is_passed_over() -> TestResult {
+    let text = "mongodb://db.example.com/?compressors=zstd,zlib&zlibCompressionLevel=6\
+                &appName=shop&j=true&fsync=false&wTimeout=500&timeoutMS=60000";
+    let options = read_connection_string(text).await?;
+    assert_eq!(options.app_name.as_deref(), Some("shop"));
+
+    let text = "mongodb://db.example.com/?compressor=zlib";
+    assert!(read_connection_string(text).await.is_err());
+    Ok(())
+}
+
 /// A MongoDB that speaks TLS as `speaks` says and shows `certificate`. With `clients`, it takes
 /// only a client whose certificate that authority signed.
 async fn mongodb_over_tls(
