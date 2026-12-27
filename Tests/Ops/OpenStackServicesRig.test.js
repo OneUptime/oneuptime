@@ -756,15 +756,17 @@ elif "project show" in args:
         `/rating/v1/report/summary\\?${period}&groupby=tenant_id&all_tenants=true\n`,
       ),
     );
-    // The shared CloudKitty spec & recorded access-check matrix hold the same routes.
-    const cloudKittyTypes = read(
+    // The Rust probe's CloudKitty collector & recorded access-check matrix hold the same routes.
+    const cloudKittyCollector = read(
       path.join(
         ROOT,
-        "packages",
-        "Common",
-        "Types",
-        "OpenStack",
-        "OpenStackCloudKitty.ts",
+        "rust",
+        "crates",
+        "ou-probe",
+        "src",
+        "openstack",
+        "collectors",
+        "services.rs",
       ),
     );
     const accessMatrix = read(
@@ -781,10 +783,13 @@ elif "project show" in args:
       ),
     );
     for (const words of [
-      "/v2/summary?begin=&end=&groupby=project_id&limit=&offset=",
-      "/v1/report/summary?begin=&end=&groupby=tenant_id&all_tenants=true",
+      'path: Some("/v2/summary".to_string())',
+      '"project_id"',
+      'path: Some("/v1/report/summary".to_string())',
+      '"tenant_id"',
+      '"all_tenants"',
     ]) {
-      expect(cloudKittyTypes).toContain(words);
+      expect(cloudKittyCollector).toContain(words);
     }
     for (const route of [
       '"path": "/v1/info/metrics"',
