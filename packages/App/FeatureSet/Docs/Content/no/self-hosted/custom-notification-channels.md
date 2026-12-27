@@ -42,7 +42,7 @@ I trinnet **Delivery** er **Page everyone through this channel** slått på. One
 
 Folk ser kanalen under **Brukerinnstillinger**, deretter **Varslingsmetoder**, deretter **Egendefinerte kanaler**, med en knapp **Send test**, og velger den i vaktreglene sine som `Custom Channel: CorpoApp`. De setter ikke opp noe: Tjenesten din får vite hvem hver tilkalling er til.
 
-For å slutte å sende uten å endre noens regler velger du **Deaktiver** i kanalens ⋯-meny, eller redigerer kanalen og slår av **På**; **Aktiver** i samme meny slår den på igjen. Tilkallinger som ville ha gått til den, registreres i vaktloggen som ikke sendt. Sletter du en kanal, slettes alle vaktregler som bruker den.
+For å slutte å sende uten å endre noens regler velger du **Deaktiver** i kanalens ⋯-meny, eller redigerer kanalen og slår av **På**; **Aktiver** i samme meny slår den på igjen. Tilkallinger som ville ha gått til den, registreres i vaktloggen som ikke sendt. Når du aktiverer den igjen, får de som ble med i et prosjekt mens den var slått av, kanalen, hvis **Page everyone through this channel** er slått på; reglene til alle andre forblir som de er. Sletter du en kanal, slettes alle vaktregler som bruker den.
 
 ## Hva tjenesten din mottar
 

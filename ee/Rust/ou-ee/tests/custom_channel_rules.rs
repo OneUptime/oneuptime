@@ -2,11 +2,17 @@
 //! paging everyone is added to the default on-call rules of everybody who is a member of a
 //! project - the rules Node's `addDefaultNotificationRulesForVerifiedMethod` writes for a
 //! verified method, for every severity, paging at once - and a channel done is never swept
-//! again. Nothing is added while the license does not include custom channels.
+//! again. One that is on again after a while is new only to those who joined meanwhile. Nothing is
+//! added while the license does not include custom channels.
 
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_ee::custom_channel_rules::{
     add_custom_channels_to_everyones_rules_paged, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
 };
@@ -18,7 +24,7 @@ use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJob
 use ou_workers::catalog::DomainJobExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -128,6 +134,59 @@ async fn insert_channel(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// Turns the switches of a channel, as the server writes them for an admin.
+async fn turn(pool: &PgPool, channel_id: Uuid, switches: Value) -> TestResult {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = find_table("CustomNotificationChannel").ok_or("no table of custom channels")?;
+    let switches = switches.as_object().cloned().unwrap_or_default();
+    let root = InteractionProps::root();
+    let turned = service
+        .update_one_by_id(table, channel_id, switches, None, &root)
+        .await?;
+    assert_eq!(turned, 1);
+    Ok(())
+}
+
+/// Somebody with a verified address joins a project, and is given what a member starts with.
+async fn join(pool: &PgPool, project_id: Uuid, team_id: Uuid) -> Result<Uuid, sqlx::Error> {
+    let user = insert_user(pool).await?;
+    sqlx::query(r#"UPDATE "User" SET "isEmailVerified" = true WHERE _id = $1"#)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    insert_member(pool, project_id, team_id, user, true).await?;
+    seed_default_notification_settings_for_user(pool, project_id, user).await?;
+    Ok(user)
+}
+
+/// Somebody takes a channel out of their rules: out of one kind of them, or out of all.
+async fn take_out(
+    pool: &PgPool,
+    user_id: Uuid,
+    channel_id: Uuid,
+    kind: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"DELETE FROM "UserNotificationRule"
+           WHERE "userId" = $1 AND "customNotificationChannelId" = $2
+             AND ($3::text IS NULL OR "ruleType" = $3)"#,
+    )
+    .bind(user_id)
+    .bind(channel_id)
+    .bind(kind)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The rules a person has for a channel: (rule type, incident severity, alert severity, wait).
@@ -364,6 +423,85 @@ async fn a_channel_that_pages_everyone_is_added_to_every_members_default_rules()
     Ok(())
 }
 
+/// A channel is off for a while and on again: whoever took it out of their rules keeps it out, and
+/// whoever joined meanwhile has it on every card. Having it page everyone again is the one way to
+/// add it to all of their rules.
+#[tokio::test]
+async fn a_channel_that_is_on_again_is_given_only_to_those_who_joined_meanwhile() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let project = insert_project(&pool).await?;
+    insert_severity(&pool, "IncidentSeverity", project).await?;
+    insert_severity(&pool, "AlertSeverity", project).await?;
+    // An incident's, an alert's, and their episodes', and the two about the person's shift.
+    let on_every_card = 6;
+    let team = insert_team(&pool, project).await?;
+    let channel = insert_channel(&pool, true, true, None).await?;
+    let kept = join(&pool, project, team).await?;
+    let took_off_a_card = join(&pool, project, team).await?;
+    let took_it_out = join(&pool, project, team).await?;
+    let exec = executor(&pool, Utc::now() - ChronoDuration::days(1))?;
+    assert_eq!(run_job(&exec).await?.records_processed, 1);
+    take_out(&pool, took_off_a_card, channel, Some(INCIDENT_EXECUTED)).await?;
+    take_out(&pool, took_it_out, channel, None).await?;
+    let left_on = rules_of(&pool, project, took_off_a_card, channel).await?;
+    assert_eq!(left_on.len(), on_every_card - 1);
+
+    turn(&pool, channel, json!({ "isEnabled": false })).await?;
+    let joined = join(&pool, project, team).await?;
+    let left_since = join(&pool, project, team).await?;
+    sqlx::query(r#"DELETE FROM "TeamMember" WHERE "userId" = $1"#)
+        .bind(left_since)
+        .execute(&pool)
+        .await?;
+    assert_eq!(run_job(&exec).await?.records_processed, 0);
+    assert!(rules_of(&pool, project, joined, channel).await?.is_empty());
+
+    turn(&pool, channel, json!({ "isEnabled": true })).await?;
+    let ran = run_job(&exec).await?;
+    assert_eq!(ran.records_processed, 1, "{}", ran.summary);
+    for (user, expected) in [
+        (kept, on_every_card),
+        (joined, on_every_card),
+        (took_it_out, 0),
+        (left_since, 0),
+    ] {
+        assert_eq!(
+            rules_of(&pool, project, user, channel).await?.len(),
+            expected
+        );
+    }
+    assert_eq!(
+        rules_of(&pool, project, took_off_a_card, channel).await?,
+        left_on
+    );
+
+    // From then on they are like everybody else, however often it is turned off and on.
+    take_out(&pool, joined, channel, None).await?;
+    turn(&pool, channel, json!({ "isEnabled": false })).await?;
+    turn(&pool, channel, json!({ "isEnabled": true })).await?;
+    assert_eq!(run_job(&exec).await?.records_processed, 0);
+    assert!(rules_of(&pool, project, joined, channel).await?.is_empty());
+
+    turn(&pool, channel, json!({ "pageEveryoneByDefault": false })).await?;
+    turn(&pool, channel, json!({ "pageEveryoneByDefault": true })).await?;
+    // One that was made while it was off is new to everybody.
+    let made_off = insert_channel(&pool, false, true, None).await?;
+    turn(&pool, made_off, json!({ "isEnabled": true })).await?;
+    assert_eq!(run_job(&exec).await?.records_processed, 2);
+    for user in [kept, took_off_a_card, took_it_out, joined] {
+        for channel in [channel, made_off] {
+            let rules = rules_of(&pool, project, user, channel).await?;
+            assert_eq!(rules.len(), on_every_card);
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn members_are_read_a_page_at_a_time_and_each_is_done_once() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -397,12 +535,20 @@ async fn a_channel_that_cannot_be_added_is_left_to_the_next_run() -> TestResult 
     let user = insert_user(&pool).await?;
     insert_member(&pool, project, team, user, true).await?;
     let channel = insert_channel(&pool, true, true, None).await?;
-    // The rules cannot be written: the run says so and leaves the channel to do.
+    // Another one is on again, and new to somebody who joined while it was off.
+    let on_again = insert_channel(&pool, true, true, Some(Utc::now())).await?;
+    sqlx::query(r#"INSERT INTO "ou_joined_while_channel_off" VALUES ($1, $2, $3)"#)
+        .bind(on_again)
+        .bind(project)
+        .bind(user)
+        .execute(&pool)
+        .await?;
+    // The rules cannot be written: the run says so and leaves both to do.
     sqlx::query(r#"ALTER TABLE "UserNotificationRule" RENAME TO "UserNotificationRuleAway""#)
         .execute(&pool)
         .await?;
     let run = add_custom_channels_to_everyones_rules_paged(&pool, Utc::now(), 10).await?;
-    assert_eq!((run.finished, run.failed), (0, 1));
+    assert_eq!((run.finished, run.joined, run.failed), (0, 0, 2));
     assert!(run.first_error.is_some());
     let exec = executor(&pool, Utc::now() - ChronoDuration::days(1))?;
     let ran = run_job(&exec).await?;
@@ -423,10 +569,12 @@ async fn a_channel_that_cannot_be_added_is_left_to_the_next_run() -> TestResult 
     .await?;
     assert!(added_at.is_none());
 
-    // The next run adds it.
+    // The next run adds them.
     let next = run_job(&exec).await?;
-    assert_eq!(next.records_processed, 1);
-    assert_eq!(rules_of(&pool, project, user, channel).await?.len(), 2);
+    assert_eq!(next.records_processed, 2);
+    for channel in [channel, on_again] {
+        assert_eq!(rules_of(&pool, project, user, channel).await?.len(), 2);
+    }
     Ok(())
 }
 
