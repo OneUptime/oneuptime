@@ -13,10 +13,12 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UpdateBy,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_notifications::test_mail::TestMail;
 use ou_testkit::TestPgDatabase;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::status_page_subscribers::{
@@ -31,6 +33,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod already_over;
 mod sent_again;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -77,6 +80,7 @@ struct Page {
     deps: ExecutorDeps,
     project: Uuid,
     posted: Arc<Mutex<Vec<String>>>,
+    mail: TestMail,
 }
 
 /// What the project's records name.
@@ -87,6 +91,8 @@ struct Shop {
     /// The states that a record moves into after its first.
     acknowledged: Uuid,
     ongoing: Uuid,
+    /// The one in which an incident is over.
+    resolved: Uuid,
 }
 
 impl Page {
@@ -111,11 +117,13 @@ impl Page {
                 ..PgServiceConfig::default()
             },
         ));
+        let mail = TestMail::default();
         let deps = ExecutorDeps::new(
             pool.clone(),
             Arc::clone(&service),
             Arc::new(LocalCacheBackend::new(1_000)),
         )
+        .with_mail_service(mail.service(Arc::clone(&service)))
         .with_env(EnvSource::from_pairs([(
             "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST",
             "127.0.0.1",
@@ -127,6 +135,7 @@ impl Page {
             deps,
             project: Uuid::new_v4(),
             posted: Arc::default(),
+            mail,
         }))
     }
 
@@ -180,7 +189,7 @@ impl Page {
         };
         state("IncidentState", "Identified", 1, "isCreatedState").await?;
         let acknowledged = state("IncidentState", "Acknowledged", 2, "isAcknowledgedState").await?;
-        state("IncidentState", "Resolved", 3, "isResolvedState").await?;
+        let resolved = state("IncidentState", "Resolved", 3, "isResolvedState").await?;
         let maintenance = "ScheduledMaintenanceState";
         state(maintenance, "Scheduled", 1, "isScheduledState").await?;
         let ongoing = state(maintenance, "Ongoing", 2, "isOngoingState").await?;
@@ -196,6 +205,7 @@ impl Page {
             "name": "Shop status",
             "isPublicStatusPage": true,
             "sendSubscriberNotifications": true,
+            "enableEmailSubscribers": true,
             "enableWebhookSubscribers": true,
         });
         let status_page = self.row("StatusPage", status_page).await?;
@@ -216,6 +226,7 @@ impl Page {
             status_page,
             acknowledged,
             ongoing,
+            resolved,
         })
     }
 
@@ -231,6 +242,15 @@ impl Page {
             .await?;
         let id = created.record.get("_id").and_then(Value::as_str);
         Ok(id.ok_or("no id")?.parse()?)
+    }
+
+    /// Changes a record as they do.
+    async fn update(&self, table: &str, id: Uuid, change: Value, misc: Value) -> TestResult {
+        let mut update = UpdateBy::by_id(id, object(change), InteractionProps::root());
+        update.misc_data_props = object(misc);
+        let table = find_table(table).ok_or("no table")?;
+        assert_eq!(self.service.update_by(table, update).await?, 1);
+        Ok(())
     }
 
     /// Runs the jobs, and takes the kind of each message that was sent since the last time.
@@ -256,6 +276,7 @@ fn a_new_record_and_its_next_state_reach_a_subscriber_once_each() -> TestResult 
             status_page,
             acknowledged,
             ongoing,
+            ..
         } = page.seed().await?;
         let incident = json!({
             "title": "Checkout is down",

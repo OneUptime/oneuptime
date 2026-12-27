@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "En hendelsesepisode er fortsatt ikke løst {{duration}} etter bekreftelsen.",
   "An incident is still not resolved after it was acknowledged.": "En hendelse er fortsatt ikke løst etter bekreftelsen.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "En hendelse er fortsatt ikke løst {{duration}} etter bekreftelsen.",
+  "An incident that affected services you're subscribed to is over.": "En hendelse som påvirket tjenester du abonnerer på, er over.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "En eier av {{project}} har fjernet påloggingsinnstillingene som var lagret på {{product}}-kontoen din.",
   "Announcement": "Kunngjøring",
   "Announcement - {{title}}": "Kunngjøring - {{title}}",

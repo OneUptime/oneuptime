@@ -781,6 +781,69 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
     Ok(())
 }
 
+/// #20881: an incident can be declared when it is over. Its preview, and a test of it, say so as
+/// its email does. One that is open is new, whatever its state.
+#[tokio::test]
+async fn a_preview_says_that_an_incident_is_over() -> TestResult {
+    let Some(shop) = Shop::new().await? else {
+        return Ok(());
+    };
+    let server = &shop.server;
+    let state = |name: &'static str, color: &str, order: i32, is_resolved: bool| {
+        let state = json!({ "color": color, "order": order, "isResolvedState": is_resolved });
+        server.named("IncidentState", name, state)
+    };
+    let acknowledged = state("Acknowledged", "#f59e0b", 2, false).await?;
+    let resolved = state("Resolved", "#10b981", 3, true).await?;
+    // One of the project's own that comes after it, in a light colour.
+    let reviewed = state("Reviewed & closed", "#fffbeb", 4, false).await?;
+    for (state, over) in [
+        (None, None),
+        (Some(shop.state), None),
+        (Some(acknowledged), None),
+        (Some(resolved), Some("Behoben")),
+        (Some(reviewed), Some("Reviewed &amp; closed")),
+    ] {
+        let form = declaring(json!({
+            "title": "Checkout was down",
+            "description": "Orders failed.",
+            "incidentSeverityId": shop.severity,
+            "currentIncidentStateId": state,
+            "monitorIds": shop.monitors,
+        }));
+        let preview = server.preview(&form).await?;
+        let its_monitors: Vec<Value> = shop
+            .monitors
+            .iter()
+            .map(|id| json!({ "_id": id }))
+            .collect();
+        let declared = json!({
+            "title": "Checkout was down",
+            "description": "Orders failed.",
+            "incidentSeverityId": shop.severity,
+            "currentIncidentStateId": state.unwrap_or(shop.state),
+            "monitors": its_monitors,
+        });
+        let declared = server.incident(declared).await?;
+        let sent = server
+            .told_by_the_job(SubscriberNotificationJobKind::IncidentCreated)
+            .await?;
+        let not_declared = |html: &str| html.replace(&format!("/incidents/{declared}"), "");
+        shop.assert_told_as_previewed(&form, &preview, &sent, not_declared)
+            .await?;
+
+        let html = text(page_of(&preview, shop.standard)?, "html")?;
+        let heading = match over {
+            Some(state) => format!("Vorfall bei Core: Resource 1; Search &amp; find: {state}</h1>"),
+            None => "Neuer Vorfall: Checkout was down</h1>".to_owned(),
+        };
+        assert!(html.contains(&heading), "{heading} is not in {html}");
+        let names_the_state = html.contains("Aktueller Status");
+        assert_eq!(names_the_state, over.is_some(), "{html}");
+    }
+    Ok(())
+}
+
 /// #18866: it is live once it has a certificate, and where the installation issues none, once its
 /// record is found.
 #[tokio::test]
@@ -1516,6 +1579,8 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
     let others = json!({ "projectId": server.other_project()?, "color": "#2563eb", "order": 1 });
     let others_label = json!({ "projectId": server.other_project()?, "color": "#2563eb" });
     let others_label = server.named("Label", "Theirs", others_label).await?;
+    let others_state = server.named("IncidentState", "Theirs", others.clone());
+    let others_state = others_state.await?;
     let others_severity = server.named("IncidentSeverity", "Theirs", others).await?;
     let elsewhere = json!({ "projectId": server.other_project()? });
     let others_monitor = server.monitor("theirs", elsewhere.clone()).await?;
@@ -1527,6 +1592,7 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
     let mut incident = json!({
         "title": "Down",
         "incidentSeverityId": others_severity,
+        "currentIncidentStateId": others_state,
         "labelIds": [others_label],
         "customFields": { "Ticket": "soon" },
         "monitorIds": [monitor, others_monitor],
@@ -1537,6 +1603,11 @@ async fn a_form_names_what_is_the_projects_own() -> TestResult {
             "incidentSeverityId",
             json!(severity),
             "This incident severity was not found in this project.",
+        ),
+        (
+            "currentIncidentStateId",
+            json!(state),
+            "This incident state was not found in this project.",
         ),
         (
             "labelIds",

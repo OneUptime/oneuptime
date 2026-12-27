@@ -452,6 +452,7 @@ describe("the requests the dashboard builds", () => {
           title: "Checkout failing",
           description: "Payments fail.",
           incidentSeverity: { value: "d0000000-0000-4000-8000-000000000001" },
+          currentIncidentState: "f0000000-0000-4000-8000-000000000001",
           monitors: [
             "C0000000-0000-4000-8000-000000000001",
             { _id: "c0000000-0000-4000-8000-000000000002" },
@@ -468,6 +469,7 @@ describe("the requests the dashboard builds", () => {
         title: "Checkout failing",
         description: "Payments fail.",
         incidentSeverityId: "d0000000-0000-4000-8000-000000000001",
+        currentIncidentStateId: "f0000000-0000-4000-8000-000000000001",
         monitorIds: [
           "c0000000-0000-4000-8000-000000000001",
           "c0000000-0000-4000-8000-000000000002",
@@ -496,6 +498,7 @@ describe("the requests the dashboard builds", () => {
         title: "",
         description: "",
         incidentSeverityId: null,
+        currentIncidentStateId: null,
         monitorIds: [],
         statusPageIds: [],
         labelIds: [],

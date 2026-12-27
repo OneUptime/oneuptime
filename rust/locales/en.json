@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "An incident episode is still not resolved {{duration}} after it was acknowledged.",
   "An incident is still not resolved after it was acknowledged.": "An incident is still not resolved after it was acknowledged.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "An incident is still not resolved {{duration}} after it was acknowledged.",
+  "An incident that affected services you're subscribed to is over.": "An incident that affected services you're subscribed to is over.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.",
   "Announcement": "Announcement",
   "Announcement - {{title}}": "Announcement - {{title}}",

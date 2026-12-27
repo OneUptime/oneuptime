@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "インシデントエピソードが、確認から {{duration}} 経ってもまだ解決していません。",
   "An incident is still not resolved after it was acknowledged.": "インシデントが、確認後もまだ解決していません。",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "インシデントが、確認から {{duration}} 経ってもまだ解決していません。",
+  "An incident that affected services you're subscribed to is over.": "購読中のサービスに影響したインシデントは終了しました。",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "{{project}} の所有者が、{{product}} アカウントに保存されていたサインイン設定を消去しました。",
   "Announcement": "お知らせ",
   "Announcement - {{title}}": "お知らせ - {{title}}",

@@ -7,7 +7,7 @@ use ou_i18n::ServerTranslator;
 use ou_notifications::email_color::template_variables;
 use ou_notifications::email_preheader;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::subscriber_messages::SubscriberEmail;
+use ou_notifications::subscriber_messages::{state_heading, SubscriberEmail};
 use serde_json::{json, Map, Value};
 
 /// The subject of the email about `event`. `is_page_template`: as a page's own template that
@@ -36,7 +36,7 @@ pub(super) fn subject(
         "" => event.page.name.as_str(),
         title => title,
     };
-    let state = event.payload.new_state(translator);
+    let state = event.payload.told_state(translator);
     email.subject(title, state.as_deref(), is_page_template, translator)
 }
 
@@ -76,7 +76,11 @@ fn values(
         values.insert(name.to_owned(), json!(value));
     };
     let is_public = if page.is_public { "true" } else { "false" };
-    let title = heading(event, translator);
+    let title = state_heading(
+        event.affected,
+        &payload.told_state(translator).unwrap_or_default(),
+        translator,
+    );
     for (name, value) in [
         ("statusPageName", page.name.as_str()),
         ("statusPageUrl", &page.url),
@@ -111,8 +115,14 @@ fn values(
         let severity = payload.severity(NO_SEVERITY, translator);
         set_colored("Severity", &severity, payload.severity_color.as_deref());
     }
-    // Of a note, only the state it was posted with: any other would read as news.
-    if let Some(state) = payload.new_state(translator) {
+    // Of a note, only the state it was posted with: any other would read as news. What is planned
+    // may have begun or ended by the time it is told.
+    let state = if event.kind == Kind::ScheduledMaintenanceCreated {
+        Some(payload.state(translator))
+    } else {
+        payload.told_state(translator)
+    };
+    if let Some(state) = state {
         set_colored("State", &state, payload.state_color.as_deref());
     }
     if !event.field_rows.is_empty() {
@@ -122,23 +132,10 @@ fn values(
     values
 }
 
-/// What stands above the email about a new state: "Incident on Checkout is Resolved".
-fn heading(event: &EventOnPage<'_>, translator: &ServerTranslator) -> String {
-    let state = event.payload.new_state(translator).unwrap_or_default();
-    if event.affected.is_empty() {
-        translator.translate_template("Incident is {{state}}", &[("state", &state)])
-    } else {
-        translator.translate_template(
-            "Incident on {{resources}} is {{state}}",
-            &[("resources", &event.affected.text), ("state", &state)],
-        )
-    }
-}
-
 /// The line an inbox shows after the subject: what the subject does not say.
 fn preheader(event: &EventOnPage<'_>, translator: &ServerTranslator) -> String {
     let payload = event.payload;
-    let state = payload.new_state(translator);
+    let state = payload.told_state(translator);
     let severity = matches!(event.kind.subject(), Subject::Incident | Subject::Episode)
         .then(|| payload.severity(NO_SEVERITY, translator));
     if event.kind.is_state_change() {

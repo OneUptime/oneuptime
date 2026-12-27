@@ -309,7 +309,7 @@ flowchart TB
   - det opprettes ingen Slack- eller Microsoft Teams-kanal for den;
   - monitorene beholder statusen sin og fortsetter å bli overvåket, uansett hva **Endre monitorstatus til** sier;
   - det startes ingen SLA for den.
-- **Hva som fortsatt skjer:** personvern-, eier-, etikett- og vaktregler kjører, eierne legges til og får beskjed om at den er opprettet, oppføringen **Hendelse opprettet** skrives i feeden og publiseres i Slack- og Microsoft Teams-kanalene reglene dine nevner, og statussidens abonnenter får beskjed når **Varsle statussideabonnenter** er slått på og hendelsen vises på statussiden deres. En hendelse som allerede er over, er fortsatt nytt for dem.
+- **Hva som fortsatt skjer:** personvern-, eier-, etikett- og vaktregler kjører, eierne legges til og får beskjed om at den er opprettet, oppføringen **Hendelse opprettet** skrives i feeden og publiseres i Slack- og Microsoft Teams-kanalene reglene dine nevner, og statussidens abonnenter får beskjed når **Varsle statussideabonnenter** er slått på og hendelsen vises på statussiden deres. En hendelse som allerede er over, er fortsatt nytt for dem, og meldingen deres sier at den er over.
 
 Varsler, varselepisoder og hendelsesepisoder følger samme regel: en som opprettes allerede bekreftet, tilkaller ingen, og en som opprettes løst, blir heller ikke gruppert, utbedret eller undersøkt av KI og får ingen egen kanal. En hendelse eller et varsel i opprettelsestilstanden — standarden, og hver en som en monitor åpner — setter i gang alt som før.
 

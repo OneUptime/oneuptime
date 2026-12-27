@@ -55,6 +55,34 @@ impl DefaultNames {
     }
 }
 
+/// The condition that `state`, a row of `"IncidentState"`, is one of what is over: the state that is
+/// marked as resolved, or one of the project's own that comes after it.
+pub fn is_over_condition(state: &str) -> String {
+    format!(
+        r#"COALESCE({state}."isResolvedState" OR {state}."order" >= (
+               SELECT MIN(resolved."order") FROM "IncidentState" resolved
+               WHERE resolved."projectId" = {state}."projectId" AND resolved."isResolvedState"
+                 AND resolved."deletedAt" IS NULL), FALSE)"#
+    )
+}
+
+/// What stands above an email that tells of an incident's state: "Incident on Checkout is
+/// Resolved".
+pub fn state_heading(
+    affected: &ResourcesInWords,
+    state: &str,
+    translator: &ServerTranslator,
+) -> String {
+    if affected.is_empty() {
+        translator.translate_template("Incident is {{state}}", &[("state", state)])
+    } else {
+        translator.translate_template(
+            "Incident on {{resources}} is {{state}}",
+            &[("resources", &affected.text), ("state", state)],
+        )
+    }
+}
+
 /// The emails a status page sends its subscribers. An episode's are those of an incident.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubscriberEmail {

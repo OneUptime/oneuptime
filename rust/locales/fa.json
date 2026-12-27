@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "یک اپیزود حادثه {{duration}} پس از تأیید هنوز برطرف نشده است.",
   "An incident is still not resolved after it was acknowledged.": "یک حادثه پس از تأیید هنوز برطرف نشده است.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "یک حادثه {{duration}} پس از تأیید هنوز برطرف نشده است.",
+  "An incident that affected services you're subscribed to is over.": "حادثه‌ای که بر سرویس‌هایی که در آن‌ها عضو هستید اثر گذاشت پایان یافت.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "یکی از مالکان {{project}} تنظیمات ورود ذخیره‌شده در حساب {{product}} شما را پاک کرد.",
   "Announcement": "اطلاعیه",
   "Announcement - {{title}}": "اطلاعیه - {{title}}",

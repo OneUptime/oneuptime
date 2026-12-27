@@ -309,7 +309,7 @@ flowchart TB
   - nenhum canal do Slack ou do Microsoft Teams é criado para ele;
   - seus monitores mantêm o status e continuam sendo monitorados, diga o que disser **Alterar status do monitor para**;
   - nenhum SLA é iniciado para ele.
-- **O que ainda acontece:** as regras de privacidade, de proprietário, de rótulos e de plantão são executadas, seus proprietários são adicionados e avisados de que ele foi criado, a entrada **Incidente criado** é gravada no feed dele e publicada nos canais do Slack e do Microsoft Teams que suas regras nomeiam, e os assinantes da página de status são avisados quando **Notificar assinantes da página de status** está ativado e o incidente aparece na página de status deles. Um incidente que já acabou ainda é novidade para eles.
+- **O que ainda acontece:** as regras de privacidade, de proprietário, de rótulos e de plantão são executadas, seus proprietários são adicionados e avisados de que ele foi criado, a entrada **Incidente criado** é gravada no feed dele e publicada nos canais do Slack e do Microsoft Teams que suas regras nomeiam, e os assinantes da página de status são avisados quando **Notificar assinantes da página de status** está ativado e o incidente aparece na página de status deles. Um incidente que já acabou ainda é novidade para eles, e a mensagem deles diz que ele acabou.
 
 Alertas, episódios de alertas e episódios de incidentes seguem a mesma regra: o que é criado já confirmado não aciona ninguém, e o que é criado resolvido também não é agrupado, remediado nem investigado pela IA, e não ganha canal próprio. Um incidente ou alerta no estado de criação — o padrão, e o de todo incidente que um monitor abre — desencadeia tudo como antes.
 

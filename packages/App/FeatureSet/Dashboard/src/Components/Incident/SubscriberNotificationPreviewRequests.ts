@@ -35,6 +35,8 @@ export const getIncidentCreatedPreviewRequest: (data: {
         typeof values["description"] === "string" ? values["description"] : "",
       incidentSeverityId:
         getIdsFromFormValue(values["incidentSeverity"])[0] || null,
+      currentIncidentStateId:
+        getIdsFromFormValue(values["currentIncidentState"])[0] || null,
       monitorIds: getIdsFromFormValue(values["monitors"]),
       statusPageIds: getIdsFromFormValue(values["statusPages"]),
       labelIds: getIdsFromFormValue(values["labels"]),

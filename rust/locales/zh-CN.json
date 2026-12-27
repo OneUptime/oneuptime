@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "一个事件片段在确认 {{duration}} 后仍未解决。",
   "An incident is still not resolved after it was acknowledged.": "一个事件在确认后仍未解决。",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "一个事件在确认 {{duration}} 后仍未解决。",
+  "An incident that affected services you're subscribed to is over.": "影响您所订阅服务的一起事件已经结束。",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "{{project}} 的一位所有者清除了您的 {{product}} 账户中保存的登录设置。",
   "Announcement": "公告",
   "Announcement - {{title}}": "公告 - {{title}}",

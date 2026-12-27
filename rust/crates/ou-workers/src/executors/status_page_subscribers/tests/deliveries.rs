@@ -19,7 +19,7 @@ use std::time::Duration;
 
 /// Sends the notification `kind` about the row `id`, its Slack and Microsoft Teams messages to
 /// whatever address a subscriber gave.
-async fn sent(
+pub(super) async fn sent(
     shop: &Subscribed,
     kind: Kind,
     id: Uuid,

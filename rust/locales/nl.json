@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "Een incidentepisode is {{duration}} na de bevestiging nog steeds niet opgelost.",
   "An incident is still not resolved after it was acknowledged.": "Een incident is na de bevestiging nog steeds niet opgelost.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "Een incident is {{duration}} na de bevestiging nog steeds niet opgelost.",
+  "An incident that affected services you're subscribed to is over.": "Een incident dat diensten raakte waarop u bent geabonneerd, is voorbij.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "Een eigenaar van {{project}} heeft de aanmeldinstellingen gewist die in uw {{product}}-account waren opgeslagen.",
   "Announcement": "Aankondiging",
   "Announcement - {{title}}": "Aankondiging - {{title}}",

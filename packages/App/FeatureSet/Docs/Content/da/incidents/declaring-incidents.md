@@ -309,7 +309,7 @@ flowchart TB
   - der oprettes ingen Slack- eller Microsoft Teams-kanal til den;
   - dens monitorer beholder deres status og bliver ved med at blive overvåget, uanset hvad **Skift monitorstatus til** siger;
   - der startes ingen SLA for den.
-- **Hvad der stadig sker:** privatlivs-, ejer-, etiket- og vagtregler kører, dens ejere tilføjes og får besked om, at den er oprettet, posten **Hændelse oprettet** skrives i dens feed og slås op i de Slack- og Microsoft Teams-kanaler, dine regler nævner, og statussidens abonnenter får besked, når **Underret statussideabonnenter** er slået til, og hændelsen vises på deres statusside. En hændelse, der allerede er overstået, er stadig nyt for dem.
+- **Hvad der stadig sker:** privatlivs-, ejer-, etiket- og vagtregler kører, dens ejere tilføjes og får besked om, at den er oprettet, posten **Hændelse oprettet** skrives i dens feed og slås op i de Slack- og Microsoft Teams-kanaler, dine regler nævner, og statussidens abonnenter får besked, når **Underret statussideabonnenter** er slået til, og hændelsen vises på deres statusside. En hændelse, der allerede er overstået, er stadig nyt for dem, og deres besked siger, at den er overstået.
 
 Advarsler, advarselsepisoder og hændelsesepisoder følger samme regel: en, der oprettes allerede bekræftet, tilkalder ingen, og en, der oprettes løst, bliver heller ikke grupperet, afhjulpet eller undersøgt af AI og får ingen egen kanal. En hændelse eller advarsel i oprettelsestilstanden — standarden, og hver en, en monitor åbner — sætter alt i gang som før.
 

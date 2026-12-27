@@ -37,6 +37,8 @@ pub(super) struct IncidentDraft {
     pub(super) title: String,
     pub(super) description: String,
     pub(super) severity_id: Option<Uuid>,
+    /// The state it starts in; none for the one the project starts them in.
+    pub(super) state_id: Option<Uuid>,
     pub(super) monitor_ids: Vec<Uuid>,
     /// The status pages it is limited to; none when it is not limited.
     pub(super) status_page_ids: Vec<Uuid>,
@@ -110,11 +112,14 @@ impl IncidentDraft {
                 "incident.description",
                 MAX_TEXT_LENGTH,
             )?,
-            severity_id: match incident.get("incidentSeverityId") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(said)) if said.is_empty() => None,
-                said => Some(id(said, "incident.incidentSeverityId")?),
-            },
+            severity_id: picked(
+                incident.get("incidentSeverityId"),
+                "incident.incidentSeverityId",
+            )?,
+            state_id: picked(
+                incident.get("currentIncidentStateId"),
+                "incident.currentIncidentStateId",
+            )?,
             monitor_ids: ids(incident.get("monitorIds"), "incident.monitorIds")?,
             status_page_ids: ids(incident.get("statusPageIds"), "incident.statusPageIds")?,
             label_ids: ids(incident.get("labelIds"), "incident.labelIds")?,
@@ -167,6 +172,15 @@ fn id(value: Option<&Value>, name: &str) -> Result<Uuid, String> {
         .filter(|text| text.len() == 36)
         .and_then(|text| Uuid::try_parse(text).ok())
         .ok_or_else(|| format!("{name} must be a valid ID."))
+}
+
+/// The id of what a form lets people pick; none when they picked nothing.
+fn picked(value: Option<&Value>, name: &str) -> Result<Option<Uuid>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(said)) if said.is_empty() => Ok(None),
+        said => id(said, name).map(Some),
+    }
 }
 
 /// A list of ids, each once.
@@ -241,6 +255,7 @@ mod tests {
                 "title": " Checkout is down ",
                 "description": "We are on it.",
                 "incidentSeverityId": ID,
+                "currentIncidentStateId": OTHER_ID,
                 "monitorIds": [ID.to_uppercase(), format!(" {ID} "), { "_type": "ObjectID", "value": OTHER_ID }],
                 "statusPageIds": [OTHER_ID],
                 "labelIds": null,
@@ -257,6 +272,7 @@ mod tests {
                 title: " Checkout is down ".to_owned(),
                 description: "We are on it.".to_owned(),
                 severity_id: Some(uuid(ID)),
+                state_id: Some(uuid(OTHER_ID)),
                 monitor_ids: vec![uuid(ID), uuid(OTHER_ID)],
                 status_page_ids: vec![uuid(OTHER_ID)],
                 label_ids: Vec::new(),
@@ -273,6 +289,7 @@ mod tests {
             title: String::new(),
             description: String::new(),
             severity_id: None,
+            state_id: None,
             monitor_ids: Vec::new(),
             status_page_ids: Vec::new(),
             label_ids: Vec::new(),
@@ -283,6 +300,8 @@ mod tests {
         for incident in [
             json!({}),
             json!({ "title": null, "incidentSeverityId": "", "customFields": null, "isPrivate": "true" }),
+            json!({ "currentIncidentStateId": null, "incidentSeverityId": null }),
+            json!({ "currentIncidentStateId": "" }),
             json!({ "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": null }),
         ] {
             let body = json!({ "event": "IncidentCreated", "incident": incident });
@@ -378,6 +397,10 @@ mod tests {
             (
                 incident(json!({ "incidentSeverityId": "high" })),
                 "incident.incidentSeverityId must be a valid ID.",
+            ),
+            (
+                incident(json!({ "currentIncidentStateId": ["Resolved"] })),
+                "incident.currentIncidentStateId must be a valid ID.",
             ),
             (
                 incident(json!({ "monitorIds": ID })),

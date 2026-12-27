@@ -8,7 +8,11 @@
 
 {{> DetailBoxStart this }}
 {{> DetailBoxField title=(t "Maintenance Event") plainText=eventTitle }}
+{{#if eventState}}
+{{> DetailBoxField title=(t "Status") plainText=eventState }}
+{{else}}
 {{> DetailBoxField title=(t "Status") plainText=(t "Scheduled") }}
+{{/if}}
 {{> DetailBoxField title=(t "Scheduled Time") text=scheduledAt }}
 {{#if resourcesAffected}}
 {{> DetailBoxField title=(t "Affected Resources") text=resourcesAffected  }}

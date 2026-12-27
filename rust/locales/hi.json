@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "एक घटना एपिसोड स्वीकार किए जाने के {{duration}} बाद भी हल नहीं हुआ है।",
   "An incident is still not resolved after it was acknowledged.": "एक घटना स्वीकार किए जाने के बाद भी अब तक हल नहीं हुई है।",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "एक घटना स्वीकार किए जाने के {{duration}} बाद भी हल नहीं हुई है।",
+  "An incident that affected services you're subscribed to is over.": "आपकी सदस्यता वाली सेवाओं को प्रभावित करने वाली एक घटना समाप्त हो गई है।",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "{{project}} के एक स्वामी ने आपके {{product}} खाते में सहेजी गई साइन-इन सेटिंग्स हटा दी हैं।",
   "Announcement": "घोषणा",
   "Announcement - {{title}}": "घोषणा - {{title}}",

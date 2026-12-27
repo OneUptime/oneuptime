@@ -6,12 +6,21 @@
 {{> SeverityBadge badgeText=incidentSeverity badgeColor=incidentSeverityColor badgeTextColor=incidentSeverityTextColor }}
 {{/if}}{{/if}}
 
+{{#if incidentState}}
+{{> EmailTitle title=emailTitle }}
+
+{{> InfoBlock info=(tHtml "An incident that affected services you're subscribed to is over.")}}
+{{else}}
 {{> EmailTitle title=(tt "New Incident: {{title}}" title=incidentTitle) }}
 
 {{> InfoBlock info=(tHtml "A new incident has been reported that may affect the services you're subscribed to.")}}
+{{/if}}
 
 {{> DetailBoxStart this }}
 {{> DetailBoxField title=(t "Incident") plainText=incidentTitle }}
+{{#if incidentState}}
+{{> DetailBoxField title=(t "Current State") plainText=incidentState color=incidentStateColor textColor=incidentStateTextColor }}
+{{/if}}
 {{> DetailBoxField title=(t "Severity") plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}
 {{> DetailBoxField title=(t "Affected Resources") text=resourcesAffected  }}
 {{> IncidentCustomFieldRows this }}

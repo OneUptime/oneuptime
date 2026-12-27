@@ -309,7 +309,7 @@ flowchart TB
   - ingen Slack- eller Microsoft Teams-kanal skapas för den;
   - dess monitorer behåller sin status och fortsätter att övervakas, vad **Ändra övervakningsstatus till** än säger;
   - ingen SLA startas för den.
-- **Vad som fortfarande händer:** sekretess-, ägar-, etikett- och jourregler körs, dess ägare läggs till och meddelas att den har skapats, posten **Incident skapad** skrivs i dess flöde och publiceras i Slack- och Microsoft Teams-kanalerna som dina regler nämner, och statussidans prenumeranter meddelas när **Meddela statussideprenumeranter** är påslaget och incidenten visas på deras statussida. En incident som redan är över är fortfarande en nyhet för dem.
+- **Vad som fortfarande händer:** sekretess-, ägar-, etikett- och jourregler körs, dess ägare läggs till och meddelas att den har skapats, posten **Incident skapad** skrivs i dess flöde och publiceras i Slack- och Microsoft Teams-kanalerna som dina regler nämner, och statussidans prenumeranter meddelas när **Meddela statussideprenumeranter** är påslaget och incidenten visas på deras statussida. En incident som redan är över är fortfarande en nyhet för dem, och deras meddelande säger att den är över.
 
 Larm, larmepisoder och incidentepisoder följer samma regel: en som skapas redan bekräftad larmar ingen, och en som skapas löst grupperas inte heller, åtgärdas inte och utreds inte av AI, och får ingen egen kanal. En incident eller ett larm i skapandetillståndet — standarden, och varje sådan som en monitor öppnar — sätter igång allt som tidigare.
 

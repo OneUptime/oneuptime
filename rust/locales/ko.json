@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "인시던트 에피소드가 인지 후 {{duration}}이 지나도록 해결되지 않았습니다.",
   "An incident is still not resolved after it was acknowledged.": "인시던트가 인지 후에도 아직 해결되지 않았습니다.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "인시던트가 인지 후 {{duration}}이 지나도록 해결되지 않았습니다.",
+  "An incident that affected services you're subscribed to is over.": "구독 중인 서비스에 영향을 준 사고가 종료되었습니다.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "{{project}}의 소유자가 {{product}} 계정에 저장된 로그인 설정을 지웠습니다.",
   "Announcement": "공지사항",
   "Announcement - {{title}}": "공지사항 - {{title}}",
