@@ -55,11 +55,6 @@ impl PgPool {
         PgPoolOptions::new().connect(url).await
     }
 
-    /// The same, opened with `options`.
-    pub async fn connect_with(options: PgConnectOptions) -> Result<Self, Error> {
-        PgPoolOptions::new().connect_with(options).await
-    }
-
     /// A pool with sqlx's own settings, which opens its connections when they are needed.
     pub fn connect_lazy(url: &str) -> Result<Self, Error> {
         PgPoolOptions::new().connect_lazy(url)
@@ -118,13 +113,6 @@ impl PgPool {
                 }
             }
         }
-    }
-
-    /// A connection that is idle now, if there is one.
-    pub fn try_acquire(&self) -> Option<PoolConnection<Postgres>> {
-        self.pool
-            .try_acquire()
-            .map(|connection| self.lends(connection))
     }
 
     /// A transaction on a connection of its own.
@@ -497,12 +485,6 @@ impl Deref for PoolConnection<Postgres> {
 
 impl DerefMut for PoolConnection<Postgres> {
     fn deref_mut(&mut self) -> &mut PgConnection {
-        &mut self.connection
-    }
-}
-
-impl AsMut<PgConnection> for PoolConnection<Postgres> {
-    fn as_mut(&mut self) -> &mut PgConnection {
         &mut self.connection
     }
 }

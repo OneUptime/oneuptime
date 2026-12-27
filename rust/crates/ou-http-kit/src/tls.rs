@@ -230,11 +230,6 @@ impl ClientTls {
         reqwests::onto(&self.0, going_through_addresses(builder))
     }
 
-    /// The same, for a library that takes the TLS library's own.
-    pub fn connector(&self) -> reqwests::Connector {
-        reqwests::connector(&self.0)
-    }
-
     /// The same, offering `protocols` (ALPN) in place of `http/1.1`: with none, nothing is
     /// offered.
     pub fn offering(&self, protocols: &[&[u8]]) -> Result<Self, String> {
