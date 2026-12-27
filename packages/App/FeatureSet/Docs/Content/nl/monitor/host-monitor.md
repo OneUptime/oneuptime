@@ -4,7 +4,7 @@ Een Host-monitor bewaakt één machine – de CPU, het geheugen, de schijven, de
 
 :::cards
 - [De monitor maken](#een-host-monitor-maken): Zes stappen in het dashboard.
-- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Tien kant-en-klare waarschuwingen voor een stille of herstarte host, CPU, geheugen, swap, schijf, inodes, belasting, processen en mislukte systemd-units.
+- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Elf kant-en-klare waarschuwingen voor een stille of herstarte host, CPU, geheugen, swap, schijf, inodes, belasting, processen, mislukte systemd-units en gestopte Windows-services.
 - [Metrieken](#verzamelde-metrieken): De hostmetrieken waarop u kunt waarschuwen, en hun eenheden.
 - [Host of Server / VM?](#host-monitor-of-server-vm-monitor): Welke van de twee machinemonitoren u gebruikt.
 - [Meerdere schijven](#hosts-met-meerdere-schijven): Eén monitor voor alle schijven, één incident per schijf.
@@ -96,7 +96,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en evalueert
 
 ## Kant-en-klare waarschuwingssjablonen
 
-De lijst onder **Waarover te waarschuwen** biedt tien sjablonen. Elk bouwt een complete monitor: een query, een criterium dat afgaat en een dat herstelt. De drempels zijn uitgangspunten die u kunt aanpassen.
+De lijst onder **Waarover te waarschuwen** biedt elf sjablonen. Elk bouwt een complete monitor: een query, een criterium dat afgaat en een dat herstelt. De drempels zijn uitgangspunten die u kunt aanpassen.
 
 Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geldt, en herstelt 10% voorbij de drempel, zodat een waarde die rond de grens schommelt niet heen en weer springt.
 
@@ -112,6 +112,7 @@ Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geld
 | High Load Average (1m) | Waarschuwing | `system.cpu.load_average.1m`, Avg, laatste 5 minuten | Boven 4 | Op of onder 3,6 |
 | High Process Count | Waarschuwing | `system.processes.count`, Max, laatste 5 minuten | Boven 2000 | Op of onder 1800 |
 | Systemd Unit Failed | Waarschuwing | `systemd.unit.state` met `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, laatste 5 minuten | Boven 0 | Op of onder 0 |
+| Windows Service Stopped | Waarschuwing | `windows.service.status` met `startup_mode = auto_start`, Max per `name`, laatste 5 minuten | Niet 4 (actief) | Op 4 |
 
 **Ernst** is het label dat de keuzelijst toont. Het incident en de waarschuwing die een sjabloon maakt, beginnen op het zwaarste incident- en waarschuwingsernstniveau van uw project; wijzig ze in de criteria.
 
@@ -125,6 +126,7 @@ Een criterium gaat alleen af als de voorwaarde elke minuut van zijn venster geld
 - **Belastingsgemiddelde** is een ruwe lengte van de uitvoerwachtrij, niet gedeeld door het aantal kernen: 4 is verzadiging op een host met 2 kernen en routine op een host met 32; verhoog de drempel daarom op grote hosts.
 - **Aantal processen** vergelijkt de grootste afzonderlijke procestoestand (`running`, `sleeping`, …), niet het totaal van de host, en komt dus niet overeen met een proceslijst. De scraper voor processen rapporteert op Linux, macOS en BSD, niet op Windows.
 - **Systemd Unit Failed** opent één waarschuwing per systemd-service in de toestand `failed`, vanuit de receiver `systemd` van de collector, die de standaardconfiguratie van OneUptime leest op Linux-hosts met systemd. Het wordt opgelost wanneer de unit weer draait, of zodra `systemctl reset-failed` hem wist.
+- **Windows Service Stopped** opent één waarschuwing per service met het opstarttype **Automatisch** die vijf minuten niet heeft gedraaid, vanuit de receiver `windows_service` van de collector, die de standaardconfiguratie van OneUptime leest op Windows-hosts. Het wordt opgelost wanneer de service weer draait, of op **Handmatig** of **Uitgeschakeld** wordt gezet. Services die uit zichzelf stoppen, zoals updaters, zijn weggelaten: het filter van de monitor op `name` noemt ze, en u kunt er elke andere aan toevoegen waarover u niets wilt horen.
 
 ## Android-apparaten
 

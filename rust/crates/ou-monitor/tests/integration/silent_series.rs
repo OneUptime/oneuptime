@@ -12,7 +12,7 @@ use uuid::Uuid;
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 /// Where the steps of a monitor with one step have its criteria.
-const CRITERIA: &str =
+pub(super) const CRITERIA: &str =
     "/value/monitorStepsInstanceArray/0/value/monitorCriteria/value/monitorCriteriaInstanceArray";
 
 /// The state of Ceph's daemons, one series each, over the five minutes before a check.

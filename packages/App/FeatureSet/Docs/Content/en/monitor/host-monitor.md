@@ -4,7 +4,7 @@ A Host monitor watches one machine — its CPU, memory, disks, load and processe
 
 :::cards
 - [Create the monitor](#create-a-host-monitor): Six steps in the dashboard.
-- [Templates](#pre-built-alert-templates): Ten ready-made alerts for a silent or restarted host, CPU, memory, swap, disk, inodes, load, processes and failed systemd units.
+- [Templates](#pre-built-alert-templates): Eleven ready-made alerts for a silent or restarted host, CPU, memory, swap, disk, inodes, load, processes, failed systemd units and stopped Windows services.
 - [Metrics](#collected-metrics): The host metrics you can alert on, and their units.
 - [Host or Server / VM?](#host-monitor-or-server-vm-monitor): Which of the two machine monitors to use.
 - [Several disks](#hosts-with-several-disks): One monitor for every disk, one incident per disk.
@@ -96,7 +96,7 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 
 ## Pre-built Alert Templates
 
-The **What to alert on** list offers ten templates. Each builds a complete monitor: a query, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
+The **What to alert on** list offers eleven templates. Each builds a complete monitor: a query, a criteria that fires and one that recovers. Thresholds are starting points you can edit.
 
 A criteria fires only when the condition holds for every minute of its window, and recovers 10% past the threshold so a value hovering at the line does not flap.
 
@@ -112,6 +112,7 @@ A criteria fires only when the condition holds for every minute of its window, a
 | High Load Average (1m) | Warning | `system.cpu.load_average.1m`, Avg, past 5 minutes | Above 4 | At or below 3.6 |
 | High Process Count | Warning | `system.processes.count`, Max, past 5 minutes | Above 2000 | At or below 1800 |
 | Systemd Unit Failed | Warning | `systemd.unit.state` with `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, past 5 minutes | Above 0 | At or below 0 |
+| Windows Service Stopped | Warning | `windows.service.status` with `startup_mode = auto_start`, Max per `name`, past 5 minutes | Not 4 (running) | At 4 |
 
 **Severity** is the label the picker shows. The incident and alert a template creates start on your project's most severe incident and alert severity; change them in the criteria.
 
@@ -125,6 +126,7 @@ A criteria fires only when the condition holds for every minute of its window, a
 - **Load average** is a raw run-queue length, not divided by the number of cores: 4 is saturation on a 2-core host and routine on a 32-core one, so raise it on large hosts.
 - **Process count** compares the largest single process state (`running`, `sleeping`, …), not the host's total, so it will not match a process listing. The processes scraper reports on Linux, macOS and BSD, not on Windows.
 - **Systemd Unit Failed** opens one alert per systemd service in the `failed` state, from the collector's `systemd` receiver, which OneUptime's default config reads on Linux hosts with systemd. It resolves when the unit runs again, or once `systemctl reset-failed` clears it.
+- **Windows Service Stopped** opens one alert per service with the startup type **Automatic** that has not run for five minutes, from the collector's `windows_service` receiver, which OneUptime's default config reads on Windows hosts. It resolves when the service runs again, or is set to **Manual** or **Disabled**. Services that stop by themselves, such as updaters, are left out: the monitor's filter on `name` lists them, and takes any other that you do not want to hear of.
 
 ## Android devices
 

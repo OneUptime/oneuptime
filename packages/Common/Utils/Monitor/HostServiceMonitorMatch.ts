@@ -1,7 +1,7 @@
 import Monitor from "../../Models/DatabaseModels/Monitor";
-import Includes from "../../Types/BaseDatabase/Includes";
+import QueryOperator from "../../Types/BaseDatabase/QueryOperator";
 import Select from "../../Types/BaseDatabase/Select";
-import { ObjectType } from "../../Types/JSON";
+import { JSONObject, ObjectType } from "../../Types/JSON";
 import MetricQueryConfigData from "../../Types/Metrics/MetricQueryConfigData";
 import {
   HOST_SERVICE_HOST_NAME_ATTRIBUTE,
@@ -38,8 +38,10 @@ import { MONITOR_PAUSE_FLAGS_SELECT } from "./MonitorPauseState";
  *     groups by every service, as the host's Systemd Unit Failed alert does,
  *     watches this one too. A query that names another service does not.
  *
- * What a person typed as a filter is compared as it is stored: a name, or a
- * list of names.
+ * What a person typed as a filter is compared as it is stored: a name, a
+ * list of names, or globs of names left out, as the host's Windows Service
+ * Stopped alert has them; that one reads only automatic services, so the
+ * page says how its service is started.
  *
  * A Metrics monitor written in PromQL is read by its expression (#10452,
  * HostServicePromQL): it watches the service when a selector of it reads
@@ -101,31 +103,49 @@ enum FilterMatch {
   None = "None",
 }
 
-function readFilterValues(value: unknown): Array<string> | null {
-  if (typeof value === "string") {
-    return [value];
+// The values of a filter that holds a list, if it is one of this kind.
+function readListedValues(
+  filter: unknown,
+  kind: ObjectType,
+): Array<string> | null {
+  const json: { _type?: unknown; value?: unknown } | null | undefined =
+    filter instanceof QueryOperator
+      ? filter.toJSON()
+      : (filter as JSONObject | null | undefined);
+
+  if (json?._type !== kind || !Array.isArray(json.value)) {
+    return null;
   }
 
-  if (value instanceof Includes) {
-    return value.values.map((item: unknown): string => {
-      return String(item);
-    });
-  }
+  return json.value.map((item: unknown): string => {
+    return String(item);
+  });
+}
 
-  if (
-    value &&
-    typeof value === "object" &&
-    (value as { _type?: unknown })._type === ObjectType.Includes &&
-    Array.isArray((value as { value?: unknown }).value)
-  ) {
-    return ((value as { value: Array<unknown> }).value || []).map(
-      (item: unknown): string => {
-        return String(item);
-      },
-    );
-  }
+/*
+ * Whether a glob takes in the whole name, as the query reads it: `*` is any
+ * text, `?` one character, a backslash takes the next one as it is, and case
+ * makes no difference.
+ */
+function globTakesIn(glob: string, name: string): boolean {
+  const pattern: string = glob.replace(
+    /\\[\s\S]|[\s\S]/g,
+    (part: string): string => {
+      if (part === "*") {
+        return "[\\s\\S]*";
+      }
 
-  return null;
+      if (part === "?") {
+        return "[\\s\\S]";
+      }
+
+      const literal: number = part.charCodeAt(part.length - 1);
+
+      return `\\u${literal.toString(16).padStart(4, "0")}`;
+    },
+  );
+
+  return new RegExp(`^${pattern}$`, "i").test(name);
 }
 
 function matchFilter(data: {
@@ -137,7 +157,24 @@ function matchFilter(data: {
     return FilterMatch.None;
   }
 
-  const values: Array<string> | null = readFilterValues(data.value);
+  const leftOut: Array<string> | null = readListedValues(
+    data.value,
+    ObjectType.NotWildcard,
+  );
+
+  // One that leaves names out reads every other, and names none of them.
+  if (leftOut) {
+    return leftOut.some((glob: string): boolean => {
+      return globTakesIn(glob, data.name);
+    })
+      ? FilterMatch.Other
+      : FilterMatch.None;
+  }
+
+  const values: Array<string> | null =
+    typeof data.value === "string"
+      ? [data.value]
+      : readListedValues(data.value, ObjectType.Includes);
 
   // A filter this cannot read (a search, say) is not counted as this one.
   if (!values) {
@@ -208,6 +245,18 @@ function readsServiceState(data: {
       value: attributes[HOST_SERVICE_HOST_NAME_ATTRIBUTE],
       name: data.subject.hostIdentifier,
       isSameName: isSameHostName,
+    }) === FilterMatch.Other
+  ) {
+    return null;
+  }
+
+  // A query of the services started one way does not read one that is started another.
+  if (
+    data.subject.startupMode &&
+    matchFilter({
+      value: attributes["startup_mode"],
+      name: data.subject.startupMode,
+      isSameName: isSameServiceName,
     }) === FilterMatch.Other
   ) {
     return null;

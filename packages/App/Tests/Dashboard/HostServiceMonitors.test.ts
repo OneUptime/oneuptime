@@ -179,6 +179,26 @@ function monitorOf(
   return monitor;
 }
 
+// The monitor a host gets from an alert template.
+function templateMonitor(templateId: string, name: string): Monitor {
+  const template: HostAlertTemplate = getHostAlertTemplateById(templateId)!;
+
+  return monitorOf(
+    MonitorType.Host,
+    [
+      template.getMonitorStep({
+        hostIdentifier: "web-01",
+        onlineMonitorStatusId: ObjectID.generate(),
+        offlineMonitorStatusId: ObjectID.generate(),
+        defaultIncidentSeverityId: ObjectID.generate(),
+        defaultAlertSeverityId: ObjectID.generate(),
+        monitorName: name,
+      }),
+    ],
+    name,
+  );
+}
+
 function hostMonitor(data: {
   hostIdentifier?: string;
   resourceId?: string | undefined;
@@ -376,6 +396,80 @@ describe("monitors that watch a Windows service", () => {
 
     expect(find([everyService], subject(WINDOWS, "Spooler"))).toEqual([
       { name: "Every service", isForThisService: false },
+    ]);
+  });
+
+  describe("the host's Windows Service Stopped alert", () => {
+    const NAME: string = "web-01 - Windows Service Stopped";
+
+    function listed(
+      serviceName: string,
+      startupMode?: string,
+    ): Array<{ name: string; isForThisService: boolean }> {
+      return find([templateMonitor("host-windows-service-stopped", NAME)], {
+        ...subject(WINDOWS, serviceName),
+        startupMode: startupMode,
+      });
+    }
+
+    test.each([
+      ["Spooler", "auto_start"],
+      ["MSSQL$SQLEXPRESS", "auto_start"],
+      // Its name only begins like one that is left out.
+      ["edgeupdatem", "auto_start"],
+      // No metrics to say how it is started.
+      ["Spooler", undefined],
+    ])(
+      "watches %s (%s), among others",
+      (serviceName: string, startupMode: string | undefined) => {
+        expect(listed(serviceName, startupMode)).toEqual([
+          { name: NAME, isForThisService: false },
+        ]);
+      },
+    );
+
+    test.each([
+      // Left out by name, in any case, and by the start of a user's own service.
+      ["edgeupdate", "auto_start"],
+      ["EdgeUpdate", "auto_start"],
+      ["CDPUserSvc_3f2a1", "auto_start"],
+      // Not started by Windows.
+      ["Spooler", "demand_start"],
+      ["Spooler", "disabled"],
+    ])("does not watch %s (%s)", (serviceName: string, startupMode: string) => {
+      expect(listed(serviceName, startupMode)).toEqual([]);
+    });
+  });
+
+  test("names left out by globs are read as the query reads them, from a stored filter too", () => {
+    const allBut: Monitor = hostMonitor({
+      resourceId: HOST_ID,
+      queries: [
+        {
+          metricName: "windows.service.status",
+          attributes: {
+            name: {
+              _type: "NotWildcard",
+              value: ["clr_v4.0*", "a?c", "50\\*", "MSSQL$*"],
+            },
+          },
+        },
+      ],
+    });
+    const isListed: (serviceName: string) => boolean = (
+      serviceName: string,
+    ): boolean => {
+      return find([allBut], subject(WINDOWS, serviceName)).length === 1;
+    };
+
+    expect(
+      ["clr_v4.0_64", "abc", "50*", "MSSQL$SQLEXPRESS"].filter(isListed),
+    ).toEqual([]);
+    expect(["clr_v4x0_64", "ac", "50x", "MSSQL"].filter(isListed)).toEqual([
+      "clr_v4x0_64",
+      "ac",
+      "50x",
+      "MSSQL",
     ]);
   });
 
@@ -706,21 +800,8 @@ describe("monitors that watch a Windows service", () => {
 
 describe("monitors that watch a systemd unit", () => {
   test("the host's Systemd Unit Failed alert watches every unit, this one among them", () => {
-    const template: HostAlertTemplate = getHostAlertTemplateById(
+    const failed: Monitor = templateMonitor(
       "host-systemd-unit-failed",
-    )!;
-    const failed: Monitor = monitorOf(
-      MonitorType.Host,
-      [
-        template.getMonitorStep({
-          hostIdentifier: "web-01",
-          onlineMonitorStatusId: ObjectID.generate(),
-          offlineMonitorStatusId: ObjectID.generate(),
-          defaultIncidentSeverityId: ObjectID.generate(),
-          defaultAlertSeverityId: ObjectID.generate(),
-          monitorName: "web-01 - Systemd Unit Failed",
-        }),
-      ],
       "web-01 - Systemd Unit Failed",
     );
 

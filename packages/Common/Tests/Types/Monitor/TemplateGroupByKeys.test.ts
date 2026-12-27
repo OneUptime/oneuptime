@@ -146,6 +146,11 @@ const EXPECTED_HOST_GROUP_BY: Array<GroupByExpectation> = [
     groupByAttributeKeys: ["resource.systemd.unit.name"],
   },
   /*
+   * One alert per service, by the attribute of the point that names it: the
+   * windows_service receiver reports every service on the host's resource.
+   */
+  { id: "host-windows-service-stopped", groupByAttributeKeys: ["name"] },
+  /*
    * Per-entity within the host: one series (and one incident) per mount.
    * `device` rides along as identity the alert can NAME - it is constant
    * for a mount so it adds no series, and "/var is 95% full on

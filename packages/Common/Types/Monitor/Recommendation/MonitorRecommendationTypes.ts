@@ -272,8 +272,9 @@ export interface MonitorRecommendationContext {
    * the templates only a device has (unplugged, low battery, overheating,
    * restart loop, storage nearly full) and the server ones it answers, and
    * not those reading what it never sends (swap, inodes, load, processes,
-   * systemd units), which would never fire (#9802). Any other value, or none,
-   * is offered the server set, as every host was before.
+   * systemd units), which would never fire (#9802). A server is offered
+   * those its system answers: a stopped service on `windows`, a failed unit
+   * on `linux` (#14350). Without a value a host is offered every server one.
    */
   hostOsType?: string | null | undefined;
   /*

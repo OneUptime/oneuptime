@@ -253,10 +253,22 @@ fn texts_at<'a>(items: &'a [Value], pointer: &'a str) -> impl Iterator<Item = St
         .map(str::to_string)
 }
 
-/// `String(value)`. A typed value, such as an id or a search, is the text it holds.
+/// `String(value)`. A typed value, such as an id or a search, is the text it holds, and a filter
+/// by patterns names the one it has, or all of them.
 fn written(value: &Value) -> String {
+    let is_by_patterns = matches!(
+        value.get("_type").and_then(Value::as_str),
+        Some("Wildcard" | "NotWildcard")
+    );
     match value.get("value") {
         Some(held @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) => js::to_string(held),
+        Some(Value::Array(patterns)) if is_by_patterns => match patterns.as_slice() {
+            [pattern] => js::to_string(pattern),
+            patterns => {
+                let patterns: Vec<String> = patterns.iter().map(js::to_string).collect();
+                format!("({})", patterns.join(" OR "))
+            }
+        },
         _ => js::to_string(value),
     }
 }
@@ -355,7 +367,12 @@ mod tests {
                             "metricQueryData": {
                                 "filterData": {
                                     "metricName": "system.cpu.utilization",
-                                    "attributes": { "state": "user", "cpu": 0 },
+                                    "attributes": {
+                                        "state": "user",
+                                        "cpu": 0,
+                                        "name": { "_type": "NotWildcard", "value": ["a*", "b"] },
+                                        "mode": { "_type": "Wildcard", "value": ["auto*"] },
+                                    },
                                 },
                                 "groupByAttributeKeys": ["region", "host.name", " ", "region"],
                             },
@@ -404,7 +421,7 @@ mod tests {
         for (step, text) in [
             (
                 metrics_of_every_host,
-                r#"["","metricMonitor",["system.cpu.utilization"],["busy * 100"],["busy"],["cpu=0,state=user"],["Is Online|||","Metric Value|Greater Than|80|percent"],["aggregatesWholeWindow=true","fleetGroupBy=host.name,region","judgeLatestReading=true","rollingTime=Past 5 Minutes"]]"#,
+                r#"["","metricMonitor",["system.cpu.utilization"],["busy * 100"],["busy"],["cpu=0,mode=auto*,name=(a* OR b),state=user"],["Is Online|||","Metric Value|Greater Than|80|percent"],["aggregatesWholeWindow=true","fleetGroupBy=host.name,region","judgeLatestReading=true","rollingTime=Past 5 Minutes"]]"#,
             ),
             (
                 spans,

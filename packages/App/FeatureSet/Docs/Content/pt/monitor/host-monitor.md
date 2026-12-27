@@ -4,7 +4,7 @@ Um monitor de host acompanha uma máquina – CPU, memória, discos, carga e pro
 
 :::cards
 - [Criar o monitor](#criar-um-monitor-de-host): Seis passos no painel.
-- [Modelos](#modelos-de-alerta-prontos): Dez alertas prontos para um host silencioso ou reiniciado, CPU, memória, swap, disco, inodes, carga, processos e unidades systemd com falha.
+- [Modelos](#modelos-de-alerta-prontos): Onze alertas prontos para um host silencioso ou reiniciado, CPU, memória, swap, disco, inodes, carga, processos, unidades systemd com falha e serviços do Windows parados.
 - [Métricas](#métricas-coletadas): As métricas de host com que você pode alertar, e suas unidades.
 - [Host ou servidor / VM?](#monitor-de-host-ou-monitor-de-servidor-vm): Qual dos dois monitores de máquinas usar.
 - [Vários discos](#hosts-com-vários-discos): Um monitor para todos os discos, um incidente por disco.
@@ -96,7 +96,7 @@ Clique em **Criar monitor**. O OneUptime abre a página do monitor e o avalia a 
 
 ## Modelos de alerta prontos
 
-A lista de **Sobre o que alertar** oferece dez modelos. Cada um monta um monitor completo: uma consulta, um critério que dispara e outro que se recupera. Os limites são pontos de partida que você pode editar.
+A lista de **Sobre o que alertar** oferece onze modelos. Cada um monta um monitor completo: uma consulta, um critério que dispara e outro que se recupera. Os limites são pontos de partida que você pode editar.
 
 Um critério só dispara quando a condição vale em todos os minutos da sua janela, e se recupera 10% além do limite para que um valor oscilando na linha não fique mudando de estado.
 
@@ -112,6 +112,7 @@ Um critério só dispara quando a condição vale em todos os minutos da sua jan
 | High Load Average (1m) | Aviso | `system.cpu.load_average.1m`, Avg, últimos 5 minutos | Acima de 4 | Em 3,6 ou menos |
 | High Process Count | Aviso | `system.processes.count`, Max, últimos 5 minutos | Acima de 2000 | Em 1800 ou menos |
 | Systemd Unit Failed | Aviso | `systemd.unit.state` com `systemd.unit.active_state = failed`, Max por `resource.systemd.unit.name`, últimos 5 minutos | Acima de 0 | Em 0 ou menos |
+| Windows Service Stopped | Aviso | `windows.service.status` com `startup_mode = auto_start`, Max por `name`, últimos 5 minutos | Diferente de 4 (em execução) | Em 4 |
 
 **Gravidade** é o rótulo que o seletor mostra. O incidente e o alerta que um modelo cria começam com a gravidade de incidente e de alerta mais alta do seu projeto; altere-as nos critérios.
 
@@ -125,6 +126,7 @@ Um critério só dispara quando a condição vale em todos os minutos da sua jan
 - **Média de carga** é um tamanho bruto da fila de execução, não dividido pelo número de núcleos: 4 é saturação em um host de 2 núcleos e rotina em um de 32, então aumente-o em hosts grandes.
 - **Contagem de processos** compara o maior estado de processo individual (`running`, `sleeping`, …), não o total do host, então não vai bater com uma listagem de processos. O scraper de processos informa no Linux, macOS e BSD, não no Windows.
 - **Systemd Unit Failed** abre um alerta por serviço systemd no estado `failed`, a partir do receiver `systemd` do coletor, que a configuração padrão do OneUptime lê em hosts Linux com systemd. Ele se resolve quando a unidade volta a rodar ou quando `systemctl reset-failed` a limpa.
+- **Windows Service Stopped** abre um alerta por serviço com o tipo de inicialização **Automático** que está há cinco minutos sem rodar, a partir do receiver `windows_service` do coletor, que a configuração padrão do OneUptime lê em hosts Windows. Ele se resolve quando o serviço volta a rodar ou passa a **Manual** ou **Desabilitado**. Os serviços que param sozinhos, como atualizadores, ficam de fora: o filtro do monitor em `name` os lista, e você pode acrescentar qualquer outro do qual não queira saber.
 
 ## Dispositivos Android
 

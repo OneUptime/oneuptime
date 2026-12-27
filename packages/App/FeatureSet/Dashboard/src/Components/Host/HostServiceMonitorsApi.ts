@@ -39,6 +39,7 @@ export default class HostServiceMonitorsApi {
           serviceName: subject.serviceName,
           hostId: subject.hostId,
           hostIdentifier: subject.hostIdentifier,
+          ...(subject.startupMode ? { startupMode: subject.startupMode } : {}),
         },
         headers: ModelAPI.getCommonHeaders(),
       });
