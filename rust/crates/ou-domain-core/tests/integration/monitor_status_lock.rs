@@ -124,7 +124,7 @@ async fn a_status_change_waits_for_the_monitor() -> TestResult {
     Ok(())
 }
 
-/// A status change, or a deletion of status events, gives up when another
+/// A status change gives up when another
 /// holds the monitor for longer than Node waits, and records nothing; once
 /// it is let go, the next goes through.
 #[tokio::test(start_paused = true)]
@@ -137,9 +137,6 @@ async fn a_status_change_gives_up_on_a_monitor_held_too_long() -> TestResult {
     let state = state_with(locks.clone(), MONITOR);
     assert!(refused_for_the_lock(
         MonitorStatusTimelineEngine::record_status_change(&state, up(MONITOR)).await
-    ));
-    assert!(refused_for_the_lock(
-        MonitorStatusTimelineEngine::delete_timeline_rows(&state, MONITOR, &[]).await
     ));
     assert!(state.store.list_monitor_timeline(MONITOR).await?.is_empty());
     locks.release(&held).await?;

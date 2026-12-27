@@ -35,7 +35,6 @@ use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::executors::sign_in_settings_cleared::{
     send_sign_in_settings_cleared_email, SignInSettingsClearedEmail,
@@ -493,9 +492,7 @@ async fn queue_worker(pool: &PgPool, deps: &ExecutorDeps) -> Res<WorkerRuntime> 
         Arc::new(dispatcher),
     );
     runtime.init_catalog(executors).await?;
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     // The jobs a server runs as it starts are not the test's.
     sqlx::query(r#"DELETE FROM "ou_jobs""#)
         .execute(pool)

@@ -16,7 +16,7 @@
 //!   commitments no longer listed only when the list was complete among accounts read in full,
 //!   and resolves the alerts that those had open.
 
-pub(super) use super::aws::{partition, post_rest_to, send_json, JsonCall};
+pub(super) use super::aws::{post_rest_to, send_json, JsonCall};
 pub(super) use super::commitments::{
     aws_commitment_window, AwsCommitmentCall, KIND_COMMITTED_USE_DISCOUNTS, KIND_RESERVATIONS,
     KIND_SAVINGS_PLANS,

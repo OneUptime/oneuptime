@@ -67,21 +67,6 @@ fn aws_attributes_plan_types_states_and_endpoints_match_node() -> TestResult {
         CommitmentState::Retired
     );
 
-    assert_eq!(
-        aws_savings_plans_endpoint("us-east-1"),
-        (
-            "savingsplans.amazonaws.com".to_string(),
-            "us-east-1".to_string()
-        )
-    );
-    assert_eq!(
-        aws_savings_plans_endpoint("cn-northwest-1"),
-        (
-            "savingsplans.cn-northwest-1.amazonaws.com.cn".to_string(),
-            "cn-northwest-1".to_string()
-        )
-    );
-
     let week = aws_commitment_week_window(now()?);
     assert_eq!(day_text(week.0), "2026-11-12");
     assert_eq!(day_text(week.1), "2026-11-19");

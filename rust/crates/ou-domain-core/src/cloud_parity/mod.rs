@@ -30,7 +30,7 @@ mod call_sms_providers;
 pub(crate) mod cloud_settings;
 mod connection_hooks;
 pub(crate) mod connection_settings;
-mod custom_channels;
+pub mod custom_channels;
 mod notification_hooks;
 #[cfg(test)]
 mod tests;
@@ -60,10 +60,6 @@ pub const CLOUD_MAX_ADDED_METRICS_PER_CONNECTION: usize = 50;
 /// value is a metric read, and on Google Cloud a time series, so this bounds what a split costs
 /// and stores (`CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES`).
 pub const CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES: usize = 10;
-
-/// Exact Node refusal when a non-AWS/GCP connection asks for a stream key.
-pub const STREAMS_WITHOUT_A_KEY_MESSAGE: &str =
-    "Only AWS, Azure and Google Cloud connections stream, and only AWS and Google Cloud with a stream key.";
 
 /// Exact Node refusal when a non-Azure connection calls `start-streaming`.
 pub const AZURE_ONLY_STREAMING_MESSAGE: &str =

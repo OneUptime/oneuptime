@@ -331,6 +331,7 @@ impl MerakiEndpoint {
 
     /// Every request to `origin` (`http://127.0.0.1:PORT`), under `/api/v1`: a test's fake
     /// Meraki.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn fixed(origin: &str) -> Self {
         let origin = origin.trim_end_matches('/').to_string();
         let api_host = Url::parse(&origin)

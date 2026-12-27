@@ -95,6 +95,7 @@ pub fn max_split_series_per_metric() -> usize {
 }
 
 /// Every Azure resource type's key metrics in catalog order (`AZURE_KEY_METRICS`).
+#[cfg(test)]
 pub fn all_types() -> &'static [AzureTypeKeyMetrics] {
     &CATALOG.types
 }

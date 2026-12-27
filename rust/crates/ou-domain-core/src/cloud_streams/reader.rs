@@ -207,6 +207,7 @@ fn keep<T>(store: &Kept<T>, key: &str, value: T) {
 }
 
 /// Forgets what this process keeps (tests).
+#[cfg(any(test, feature = "testkit"))]
 pub fn reset() {
     NAMESPACES.lock().clear();
     RESOURCES.lock().clear();

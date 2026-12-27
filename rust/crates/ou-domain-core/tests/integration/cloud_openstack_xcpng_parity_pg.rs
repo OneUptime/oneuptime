@@ -26,8 +26,7 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_parity::{
-    register_connection_and_credential_hooks, repair_host_credential_profile_flags,
-    repair_project_call_sms_defaults, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
+    register_connection_and_credential_hooks, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
 };
 use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
@@ -326,10 +325,6 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
         ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
         "OnCallDutyPolicy:AddCustomChannelToEveryonesRules"
     );
-
-    // 7. One-off repair helpers run cleanly.
-    let _ = repair_project_call_sms_defaults(&pool).await?;
-    let _ = repair_host_credential_profile_flags(&pool).await?;
 
     Ok(())
 }

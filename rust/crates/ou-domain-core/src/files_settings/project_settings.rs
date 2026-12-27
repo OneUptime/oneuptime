@@ -372,11 +372,6 @@ pub(super) async fn github_auth_callback(
     github::handle_auth_callback(&state, &headers, qp).await
 }
 
-/// What connecting GitHub answers once the person may: this server does
-/// not connect it yet.
-pub const GITHUB_CONNECT_NOT_SERVED_MESSAGE: &str =
-    "Connecting GitHub is not served by this OneUptime server yet.";
-
 pub(super) async fn github_install_url(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,

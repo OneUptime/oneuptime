@@ -396,6 +396,7 @@ impl LiveDnsResolver {
     }
 
     /// Creates a resolver pinned to specific nameservers (for deterministic tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_nameservers(nameservers: Vec<SocketAddr>) -> Self {
         Self {
             nameservers,
@@ -807,6 +808,7 @@ impl LiveDomainVerifier {
     }
 
     /// Creates a live domain verifier pinned to explicit nameservers.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_nameservers(nameservers: Vec<SocketAddr>) -> Self {
         Self {
             resolver: LiveDnsResolver::with_nameservers(nameservers),

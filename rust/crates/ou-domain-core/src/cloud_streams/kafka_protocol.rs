@@ -73,12 +73,8 @@ pub const LATEST_OFFSET: i64 = -1;
 pub const KAFKA_ERROR_NONE: i16 = 0;
 /// The offset asked is no longer, or not yet, the partition's.
 pub const KAFKA_ERROR_OFFSET_OUT_OF_RANGE: i16 = 1;
-/// No such event hub or partition.
-pub const KAFKA_ERROR_UNKNOWN_TOPIC_OR_PARTITION: i16 = 3;
 /// The token may not read the event hub.
 pub const KAFKA_ERROR_TOPIC_AUTHORIZATION_FAILED: i16 = 29;
-/// The token was refused.
-pub const KAFKA_ERROR_SASL_AUTHENTICATION_FAILED: i16 = 58;
 
 // ---- Writing ------------------------------------------------------------------------------
 
@@ -855,6 +851,9 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write;
+
+    /// The token was refused.
+    const KAFKA_ERROR_SASL_AUTHENTICATION_FAILED: i16 = 58;
 
     type TestResult = Result<(), KafkaProtocolError>;
 

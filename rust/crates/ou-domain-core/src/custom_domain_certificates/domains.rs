@@ -1439,28 +1439,6 @@ pub fn cname_check_due_on(run_at: DateTime<Utc>) -> DueOn {
     }
 }
 
-/// Whether the sweep's run at `run_at` checks a domain looked for since `since`
-/// (`CnameCheckSchedule.isDue`): [`cname_check_due_on`] in Rust.
-pub fn is_cname_check_due(since: DateTime<Utc>, run_at: DateTime<Utc>) -> bool {
-    let looking_for = run_at - since;
-    if looking_for < ChronoDuration::hours(1) {
-        return true;
-    }
-    if !is_first_run_of_hour(run_at) {
-        return false;
-    }
-    if looking_for < ChronoDuration::days(1) {
-        return true;
-    }
-    if since.hour() != run_at.hour() {
-        return false;
-    }
-    if looking_for < ChronoDuration::days(30) {
-        return true;
-    }
-    since.weekday() == run_at.weekday()
-}
-
 fn object(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(map) => map,
@@ -1507,6 +1485,7 @@ impl RecordAsOrdered for RecordOne<'_> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use sqlx::PgPool;
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, mo, d, h, mi, 0)
@@ -1514,20 +1493,54 @@ mod tests {
             .unwrap_or(DateTime::<Utc>::MIN_UTC)
     }
 
-    #[test]
-    fn the_schedule_checks_hourly_daily_then_weekly() {
+    /// Whether the sweep's run at `run_at` checks a domain whose row last changed at `since`, as
+    /// PostgreSQL answers.
+    async fn is_checked(
+        pool: &PgPool,
+        since: DateTime<Utc>,
+        run_at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let due = cname_check_due_on(run_at);
+        let sql = format!(
+            r#"SELECT {} FROM (SELECT $1::timestamptz AS "updatedAt") AS "domain""#,
+            due.sql
+        );
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(since)
+            .bind(due.since_a);
+        if let Some((hour, since_b, weekday)) = due.hourly {
+            query = query.bind(hour).bind(since_b).bind(weekday);
+        }
+        query.fetch_one(pool).await
+    }
+
+    #[tokio::test]
+    async fn the_schedule_checks_hourly_daily_then_weekly() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
         let since = at(2026, 12, 1, 10, 5); // a Tuesday
-                                            // The first hour: every run.
-        assert!(is_cname_check_due(since, at(2026, 12, 1, 10, 50)));
-        // The first day: only the first run of an hour.
-        assert!(!is_cname_check_due(since, at(2026, 12, 1, 14, 30)));
-        assert!(is_cname_check_due(since, at(2026, 12, 1, 14, 0)));
-        // The first 30 days: the first run of the hour it started in.
-        assert!(is_cname_check_due(since, at(2026, 12, 9, 10, 10)));
-        assert!(!is_cname_check_due(since, at(2026, 12, 9, 11, 10)));
-        // After: that run, on its weekday.
-        assert!(is_cname_check_due(since, at(2027, 1, 5, 10, 0)));
-        assert!(!is_cname_check_due(since, at(2027, 1, 6, 10, 0)));
+        for (run_at, expected) in [
+            // The first hour: every run.
+            (at(2026, 12, 1, 10, 50), true),
+            // The first day: only the first run of an hour.
+            (at(2026, 12, 1, 14, 30), false),
+            (at(2026, 12, 1, 14, 0), true),
+            // The first 30 days: the first run of the hour it started in.
+            (at(2026, 12, 9, 10, 10), true),
+            (at(2026, 12, 9, 11, 10), false),
+            // After: that run, on its weekday.
+            (at(2027, 1, 5, 10, 0), true),
+            (at(2027, 1, 6, 10, 0), false),
+        ] {
+            assert_eq!(
+                is_checked(&pool, since, run_at).await?,
+                expected,
+                "{run_at}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

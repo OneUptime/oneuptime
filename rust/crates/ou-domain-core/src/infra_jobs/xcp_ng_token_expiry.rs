@@ -463,10 +463,12 @@ async fn owners_of_pools(
 }
 
 /// Resolved target recipients `(user_ids, is_project_owner_fallback, pool_ids_and_names)`.
+#[cfg(any(test, feature = "testkit"))]
 pub type XcpNgExpiryTargets = (Vec<Uuid>, bool, Vec<(Uuid, String)>);
 
 /// `planForOwnersOf`'s whom: the owners of the pools a probe reads through `connection_id`,
 /// or, when they have none, the project's owners in their place.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn resolve_xcp_ng_token_expiry_targets(
     pool: &PgPool,
     project_id: Uuid,

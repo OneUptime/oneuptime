@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::network_parity::register_network_hooks(registry)?;`
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_network_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     register_network_hooks_with_plans(registry, Arc::new(MonitorPlanCheck::off()))
 }

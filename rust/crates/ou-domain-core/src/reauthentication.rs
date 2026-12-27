@@ -263,12 +263,6 @@ impl CacheReauthenticationStore {
             atomic: cache,
         }
     }
-
-    /// The store over separate [`CacheBackend`] and [`AtomicCacheBackend`]
-    /// trait objects.
-    pub fn from_parts(cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) -> Self {
-        Self { cache, atomic }
-    }
 }
 
 /// A cache that could not be read or written, as the caller hears of it.

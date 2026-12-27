@@ -59,9 +59,7 @@ use ou_domain_core::network_import::devices::devices_at;
 use ou_domain_core::network_import::runner::{
     sweep as sweep_network_imports, ImportRunner, RunnerTiming,
 };
-use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, register_network_hooks,
-};
+use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_core::network_site_rollup::{
     ancestor_ids, find_sites_due_for_rollup, health_groups_for_sites, mark_rollup_due_now,
     project_statuses, recompute_rollup_for_site, recompute_rollups,
@@ -5008,16 +5006,6 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
             .fetch_one(&pool)
             .await?;
     assert_eq!(moved_depth, Some(1));
-
-    // Backfill clears missing materializedPath / depth cleanly
-    sqlx::query(
-        r#"UPDATE "NetworkSite" SET "materializedPath" = NULL, "depth" = NULL WHERE "_id" = $1"#,
-    )
-    .bind(child_site_id)
-    .execute(&pool)
-    .await?;
-    let backfilled = backfill_missing_site_materialized_paths(&pool).await?;
-    assert!(backfilled >= 1);
 
     // NetworkDeviceHooks: MAC normalization, site default probe inheritance, OID limit refusal, monitor-backed guard, update & delete
     let probe_id = Uuid::new_v4();

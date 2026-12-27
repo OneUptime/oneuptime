@@ -396,6 +396,7 @@ impl From<ou_crypto::CryptoError> for DomainError {
 }
 
 /// Builds the `/api`-relative router containing all Wave 1 & Wave 2 custom HTTP routes.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_api_router(state: Arc<CoreDomainState>) -> Router {
     build_api_subrouter().with_state(state)
 }

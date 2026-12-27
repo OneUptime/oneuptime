@@ -173,11 +173,6 @@ pub const DUE_CONNECTION_READS_BATCH_SIZE: i64 = 500;
 /// that keeps up.
 pub const DUE_CONNECTION_READS_MAX_WORKER_BACKLOG: i64 = 1000;
 
-/// The minutes between two reads of a connection whose interval reads as none, and the least a
-/// claim moves a read on (`DUE_CONNECTION_READS_FALLBACK_INTERVAL_IN_MINUTES`): a claim that
-/// left a connection due would be claimed again by the same tick.
-pub const DUE_CONNECTION_READS_FALLBACK_INTERVAL_IN_MINUTES: i64 = 15;
-
 /// The schedulers' kinds of connection, as the metric of what each tick left due names them
 /// (`DueConnectionReadKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,6 +804,7 @@ async fn read_costs(
 /// `CloudCostV1` and on each account, its budgets checked after). It records truthful
 /// `lastPulledAt`, `lastSuccessfulPullAt` (only on success), `lastError`, `lastPullResult`
 /// (the summary the connection's list reads), `pullState` and `nextPullAt`.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn read_single_cloud_connection(
     pool: &PgPool,
     connection_id: Uuid,

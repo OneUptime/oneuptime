@@ -23,7 +23,7 @@ pub(super) use ou_model_hooks::network_device_status::{
 };
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};
-pub(super) use std::collections::{HashMap, HashSet, VecDeque};
+pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
@@ -187,50 +187,6 @@ pub fn ip_matches_cidr(ip_str: &str, cidr_or_ip: &str) -> bool {
     }
 }
 
-/// Case-insensitive wildcard (`*`, `?`) or substring pattern match used by
-/// network site assignment, label, auto-import, and naming rules.
-pub fn matches_network_pattern(candidate: &str, pattern: &str) -> bool {
-    let pat = pattern.trim();
-    if pat.is_empty() {
-        return true;
-    }
-    let cand_lc = candidate.trim().to_ascii_lowercase();
-    let pat_lc = pat.to_ascii_lowercase();
-    if pat_lc.contains('*') || pat_lc.contains('?') {
-        wildcard_match(&cand_lc, &pat_lc)
-    } else {
-        cand_lc.contains(&pat_lc)
-    }
-}
-
-fn wildcard_match(text: &str, pattern: &str) -> bool {
-    let t: Vec<char> = text.chars().collect();
-    let p: Vec<char> = pattern.chars().collect();
-    let (mut ti, mut pi) = (0usize, 0usize);
-    let (mut star_idx, mut match_idx) = (None::<usize>, 0usize);
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            ti += 1;
-            pi += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star_idx = Some(pi);
-            match_idx = ti;
-            pi += 1;
-        } else if let Some(si) = star_idx {
-            pi = si + 1;
-            match_idx += 1;
-            ti = match_idx;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
 // ============================================================================
 // #14429 — Network Alert Policy Scope & Reconciliation Engine
 // ============================================================================
@@ -259,6 +215,7 @@ impl NormalizedAlertPolicyScope {
         }
     }
 
+    #[cfg(test)]
     pub fn is_unscoped(&self) -> bool {
         self.site_ids.is_empty() && self.role_ids.is_empty() && self.label_ids.is_empty()
     }
@@ -269,27 +226,6 @@ impl NormalizedAlertPolicyScope {
             "networkDeviceRoleIds": self.role_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
             "labelIds": self.label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
         })
-    }
-
-    /// AND across kinds, OR within a kind, empty kind matches everything.
-    pub fn matches_device(
-        &self,
-        site_id: Option<Uuid>,
-        role_id: Option<Uuid>,
-        device_label_ids: &HashSet<Uuid>,
-    ) -> bool {
-        if !self.site_ids.is_empty() && !site_id.is_some_and(|s| self.site_ids.contains(&s)) {
-            return false;
-        }
-        if !self.role_ids.is_empty() && !role_id.is_some_and(|r| self.role_ids.contains(&r)) {
-            return false;
-        }
-        if !self.label_ids.is_empty()
-            && !self.label_ids.iter().any(|l| device_label_ids.contains(l))
-        {
-            return false;
-        }
-        true
     }
 }
 
@@ -339,88 +275,6 @@ pub fn format_site_materialized_path(parent_path: Option<&str>, site_id: Uuid) -
         }
         None => format!("/{id_str}/"),
     }
-}
-
-struct SitePathBackfillRow {
-    id: Uuid,
-    parent_id: Option<Uuid>,
-    materialized_path: Option<String>,
-    depth: Option<i32>,
-}
-
-/// Backfills `materializedPath` and `depth` for any `NetworkSite` rows missing them.
-pub async fn backfill_missing_site_materialized_paths(pool: &PgPool) -> Result<u64, DbError> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "parentSiteId", "materializedPath", "depth"
-           FROM "NetworkSite"
-           WHERE "deletedAt" IS NULL"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut by_project: HashMap<Uuid, Vec<SitePathBackfillRow>> = HashMap::new();
-    for r in rows {
-        if let (Ok(id), Ok(pid)) = (
-            r.try_get::<Uuid, _>("_id"),
-            r.try_get::<Uuid, _>("projectId"),
-        ) {
-            let parent_id: Option<Uuid> = r.try_get("parentSiteId").ok().flatten();
-            let materialized_path: Option<String> = r.try_get("materializedPath").ok().flatten();
-            let depth: Option<i32> = r.try_get("depth").ok().flatten();
-            by_project
-                .entry(pid)
-                .or_default()
-                .push(SitePathBackfillRow {
-                    id,
-                    parent_id,
-                    materialized_path,
-                    depth,
-                });
-        }
-    }
-
-    let mut updated = 0u64;
-    for (_project_id, sites) in by_project {
-        let mut children_of: HashMap<Option<Uuid>, Vec<Uuid>> = HashMap::new();
-        let mut current: HashMap<Uuid, (Option<String>, Option<i32>)> = HashMap::new();
-        for site in &sites {
-            children_of.entry(site.parent_id).or_default().push(site.id);
-            current.insert(site.id, (site.materialized_path.clone(), site.depth));
-        }
-        let mut queue: VecDeque<(Uuid, Option<String>, i32)> = VecDeque::new();
-        for root_id in children_of.get(&None).into_iter().flatten() {
-            queue.push_back((*root_id, None, 0));
-        }
-        let mut visited: HashSet<Uuid> = HashSet::new();
-        while let Some((id, parent_path, depth)) = queue.pop_front() {
-            if !visited.insert(id) || depth > MAX_NETWORK_SITE_DEPTH {
-                continue;
-            }
-            let expected_path = format_site_materialized_path(parent_path.as_deref(), id);
-            let needs_update = current.get(&id).is_none_or(|(mp, d)| {
-                mp.as_deref() != Some(expected_path.as_str()) || *d != Some(depth)
-            });
-            if needs_update {
-                sqlx::query(
-                    r#"UPDATE "NetworkSite"
-                       SET "materializedPath" = $2, "depth" = $3, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(id)
-                .bind(&expected_path)
-                .bind(depth)
-                .execute(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-                updated += 1;
-            }
-            for child_id in children_of.get(&Some(id)).into_iter().flatten() {
-                queue.push_back((*child_id, Some(expected_path.clone()), depth + 1));
-            }
-        }
-    }
-    Ok(updated)
 }
 
 /// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's

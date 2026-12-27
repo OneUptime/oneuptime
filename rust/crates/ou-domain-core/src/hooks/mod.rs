@@ -121,14 +121,6 @@ pub const VIEW_DELETE_REFUSED_MESSAGE: &str = "You can only delete your own pers
 pub const TEAM_MEMBER_ALREADY_INVITED_MESSAGE: &str =
     "This person has already been invited to this team, or is a member of it. If they have not joined yet, use Resend Invitation on their row to send their invitation email again.";
 
-/// Refusal when deleting a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_DELETE_MESSAGE`).
-pub const BUILT_IN_TEAM_DELETE_MESSAGE: &str =
-    "This team comes with every project and can't be deleted.";
-
-/// Refusal when adding owners to a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_OWNERS_MESSAGE`).
-pub const BUILT_IN_TEAM_OWNERS_MESSAGE: &str =
-    "This team comes with every project and can't have owners.";
-
 /// Refusal when removing the last accepted member of a team with
 /// `shouldHaveAtLeastOneMember = true` (`Errors.TeamMemberService.ONE_MEMBER_REQUIRED`).
 pub const TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE: &str =
@@ -144,14 +136,6 @@ pub const TEAM_MEMBER_LEAVE_THROUGH_DELETE_MESSAGE: &str =
 /// `TeamMemberService.onBeforeUpdate`).
 pub const TEAM_MEMBER_ONLY_INVITEE_ACCEPTS_MESSAGE: &str =
     "Only the person invited can accept an invitation to a team.";
-
-/// Refusal when mutating teams while SCIM Push Groups manages the project.
-pub const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
-    "Cannot create teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
-
-/// Refusal when deleting teams while SCIM Push Groups manages the project.
-pub const SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE: &str =
-    "Cannot delete teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
 
 /// Refusal when inviting/creating team members while SCIM Push Groups manages the project
 /// (`TeamMemberService.SCIM_PUSH_GROUPS_INVITE_MESSAGE`).
@@ -174,6 +158,7 @@ pub const REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE: &str =
 
 /// Registers the hooks of `File`, `Project`, `TableView`, `MonitorStatusTimeline`,
 /// `TeamMember`, and `TeamPermission` into `registry`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     register_model_hooks_with_relays(
         registry,
@@ -186,6 +171,7 @@ pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookReg
 /// team membership changes, and team permission changes refresh or invalidate
 /// cached permission snapshots (`AccessTokenService.refreshUserAllPermissions` /
 /// `TeamMemberService.refreshTokens`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks_with_permissions(
     registry: &mut PgHookRegistry,
     permissions: PermissionRefreshRelay,
@@ -235,6 +221,7 @@ impl std::fmt::Debug for ProjectBillingConfig {
 /// Same as [`register_model_hooks_with_permissions`], also wiring `access_changes`
 /// so `Project` sign-in rule and block updates immediately invalidate cached
 /// project standing (`RealtimeAccessChanges`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks_with_relays(
     registry: &mut PgHookRegistry,
     permissions: PermissionRefreshRelay,
@@ -252,6 +239,7 @@ pub fn register_model_hooks_with_relays(
 /// `Project` creates, updates, and deletes execute the SaaS billing lifecycle
 /// (`ProjectService.onBeforeCreate` / `onCreateSuccess` / `onBeforeUpdate` /
 /// `onBeforeDelete` / `onDeleteSuccess`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks_with_billing(
     registry: &mut PgHookRegistry,
     permissions: PermissionRefreshRelay,
@@ -334,6 +322,7 @@ pub struct CoreHookDeps {
 /// Same as [`register_model_hooks_with_billing`], also wiring `message_limits`
 /// so `TeamMember` creates enforce Node's per-project and global invitation
 /// rate limits (`PublicMessageRateLimit.assertTeamMaySend`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks_with_billing_and_limits(
     registry: &mut PgHookRegistry,
     permissions: PermissionRefreshRelay,
@@ -440,6 +429,7 @@ pub fn register_model_hooks_with_deps(
 /// Registers table-driven "refuse while in use" delete hooks (`#14406` Finding 3),
 /// `MonitorGroup` status-page resource cleanup (`#14406` Finding 1), and
 /// `Probe`/`AIAgent` public icon hooks (`#14421` Finding 7) via `register_additional`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_delete_and_media_hooks(
     registry: &mut PgHookRegistry,
 ) -> Result<(), HookRegistryError> {

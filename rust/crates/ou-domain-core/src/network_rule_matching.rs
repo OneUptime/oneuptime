@@ -35,17 +35,6 @@ pub const RULE_CRITERIA_MAX_STRING_LENGTH: usize = 500;
 /// Most ids a relation value may name (`RULE_CRITERIA_MAX_RELATION_VALUES`).
 pub const RULE_CRITERIA_MAX_RELATION_VALUES: usize = 100;
 
-/// Whether `pattern` is a regular expression the rule engines can run
-/// (`RulePatternMatchUtil.isValidRegex`).
-pub fn is_valid_rule_regex(pattern: &str) -> bool {
-    rule_patterns::is_valid_regex(pattern)
-}
-
-/// Whether `pattern` is read as a `*` wildcard (`isGlobPattern`).
-pub fn is_glob_pattern(pattern: &str) -> bool {
-    rule_patterns::is_glob_pattern(pattern)
-}
-
 /// Whether a pattern is one the matcher can do something with: empty, a valid regular
 /// expression, or a wildcard (`isSupportedPattern`). Anything else is a typo that can only
 /// ever match nothing.
@@ -660,6 +649,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Whether `pattern` is a regular expression the rule engines can run
+    /// (`RulePatternMatchUtil.isValidRegex`).
+    fn is_valid_rule_regex(pattern: &str) -> bool {
+        rule_patterns::is_valid_regex(pattern)
+    }
+
     fn host(ip: &str, sys_name: Option<&str>, snmp: Option<bool>) -> DiscoveredHostFacts {
         DiscoveredHostFacts {
             ip_address: Some(ip.to_string()),
@@ -886,7 +881,6 @@ mod tests {
     fn rule_matching_patterns_cidrs_operators_and_validation_edge_cases() {
         assert!(is_valid_rule_regex("^core-[0-9]+$"));
         assert!(!is_valid_rule_regex("[unclosed"));
-        assert!(is_glob_pattern("core-*"));
         assert!(is_supported_pattern(""));
         assert!(is_supported_pattern("core-*"));
         assert!(!is_supported_pattern("[unclosed"));

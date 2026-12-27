@@ -288,11 +288,6 @@ pub fn readings(
     }
 }
 
-/// Whether a reading's non-production is its labels' alone.
-pub fn is_non_production_only_by_labels(reading: &Reading) -> bool {
-    reading.environment == Environment::NonProduction && reading.source == Source::Label
-}
-
 /// Why a change nobody approves may not be made to a resource now (Node's
 /// `getCloudSavingsAiEnvironmentReason`), or `None` when it may.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,7 +368,6 @@ mod tests {
             hold_reason(&none),
             Some(HoldReason::OnlyLabelsSayNonProduction)
         );
-        assert!(is_non_production_only_by_labels(&none.reading));
     }
 
     #[test]

@@ -912,11 +912,6 @@ impl<'a> MetricReader<'a> {
         }
     }
 
-    /// How many calls a place may make at once now (`getCallsPerPlace`).
-    pub fn calls_per_place(&self, place: &MetricPlace) -> usize {
-        self.limiter.limit(&place_key(place))
-    }
-
     /// Every request's metrics, in rounds: the first asks for all of them, each later one for
     /// what Azure was busy for, or asked with other aggregations than its own, in the round
     /// before. `batch: false` asks a resource at a time. A refused credential fails the read.
@@ -1459,6 +1454,13 @@ mod tests {
     use super::*;
     use chrono::{DateTime, Utc};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    impl<'a> MetricReader<'a> {
+        /// How many calls a place may make at once now (`getCallsPerPlace`).
+        fn calls_per_place(&self, place: &MetricPlace) -> usize {
+            self.limiter.limit(&place_key(place))
+        }
+    }
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)

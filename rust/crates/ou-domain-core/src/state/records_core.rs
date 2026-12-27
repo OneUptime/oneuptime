@@ -800,18 +800,6 @@ impl VerificationChannelKind {
             Self::IncomingCallNumber => "/user-incoming-call-number",
         }
     }
-
-    /// Parses a `methodType` URL path segment from `UserNotificationMethodAdminAPI`.
-    pub fn parse_method_type(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "email" | "user-email" => Some(Self::Email),
-            "sms" | "user-sms" => Some(Self::Sms),
-            "call" | "user-call" => Some(Self::Call),
-            "whatsapp" | "user-whatsapp" => Some(Self::WhatsApp),
-            "incoming-call-number" | "user-incoming-call-number" => Some(Self::IncomingCallNumber),
-            _ => None,
-        }
-    }
 }
 
 /// Notification channel row subject to `ChannelVerification` invariants.

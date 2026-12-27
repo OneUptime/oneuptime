@@ -396,6 +396,7 @@ impl Endpoints {
     /// `{base}/azure-metrics/{region}`, Google's token under `{base}/gcp-token`, Compute Engine
     /// under `{base}/gcp`, BigQuery under `{base}/gcp-bigquery` and Resource Manager under
     /// `{base}/gcp-resource-manager`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn local(base: impl Into<String>) -> Self {
         Self {
             local_base: Some(base.into().trim_end_matches('/').to_string()),

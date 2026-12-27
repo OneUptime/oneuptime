@@ -789,15 +789,6 @@ pub fn each_project(
         .collect()
 }
 
-/// A query's failure, as `describeGcpCostFailure` of the costs says it.
-pub fn describe_gcp_commitment_failure(
-    error: &ReadError,
-    table: &str,
-    query_project: &str,
-) -> (CostState, String) {
-    super::gcp::describe_cost_failure(error, table, query_project)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::savings::tests_fixture;
@@ -806,6 +797,15 @@ mod tests {
     use axum::routing::any;
     use axum::Router;
     use tokio::net::TcpListener;
+
+    /// A query's failure, as `describeGcpCostFailure` of the costs says it.
+    fn describe_gcp_commitment_failure(
+        error: &ReadError,
+        table: &str,
+        query_project: &str,
+    ) -> (CostState, String) {
+        super::super::gcp::describe_cost_failure(error, table, query_project)
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

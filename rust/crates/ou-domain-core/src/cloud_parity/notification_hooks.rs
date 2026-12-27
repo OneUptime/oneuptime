@@ -163,39 +163,6 @@ async fn has_no_call_sms_provider(pool: &PgPool, project_id: Uuid) -> Result<boo
     })
 }
 
-/// One-off repair backfilling `isProjectDefaultForSms` / `isProjectDefaultForCalls`
-/// on existing `ProjectCallSMSConfig` rows saved before hooks were restored (`#14467` Finding 4).
-pub async fn repair_project_call_sms_defaults(pool: &PgPool) -> Result<u64, DbError> {
-    let project_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "projectId"
-           FROM "ProjectCallSMSConfig"
-           WHERE "deletedAt" IS NULL
-             AND (
-               ("isProjectDefault" = TRUE AND "isProjectDefaultForSms" = FALSE AND "isProjectDefaultForCalls" = FALSE)
-               OR "projectId" IN (
-                 SELECT "projectId" FROM "ProjectCallSMSConfig"
-                 WHERE "deletedAt" IS NULL AND "isProjectDefaultForSms" = TRUE
-                 GROUP BY "projectId" HAVING COUNT(*) > 1
-               )
-               OR "projectId" IN (
-                 SELECT "projectId" FROM "ProjectCallSMSConfig"
-                 WHERE "deletedAt" IS NULL AND "isProjectDefaultForCalls" = TRUE
-                 GROUP BY "projectId" HAVING COUNT(*) > 1
-               )
-             )"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(format!("Could not scan ProjectCallSMSConfig rows: {e}")))?;
-
-    let mut repaired = 0u64;
-    for pid in project_ids {
-        settle_project_call_sms_defaults(pool, pid, &[]).await?;
-        repaired += 1;
-    }
-    Ok(repaired)
-}
-
 /// Refuses a provider and a "Used For" that are not on their lists.
 fn refuse_unknown_provider_and_use(data: &PgRow) -> Result<(), DbError> {
     let error = data
@@ -529,35 +496,6 @@ impl ModelHooks for ProjectCallSMSConfigHooks {
         }
         Ok(())
     }
-}
-
-// ---------- 10. HostCredentialProfile flags ----------
-
-/// One-off repair backfilling all six `is*Set` columns on existing `HostCredentialProfile` rows (`#14467` Finding 4).
-pub async fn repair_host_credential_profile_flags(pool: &PgPool) -> Result<u64, DbError> {
-    let res = sqlx::query(
-        r#"UPDATE "HostCredentialProfile"
-           SET "isPasswordSet" = (COALESCE("password", '') <> ''),
-               "isSshPrivateKeySet" = (COALESCE("sshPrivateKey", '') <> ''),
-               "isSshPassphraseSet" = (COALESCE("sshPassphrase", '') <> ''),
-               "isSnmpCommunitySet" = (COALESCE("snmpCommunity", '') <> ''),
-               "isSnmpV3AuthKeySet" = (COALESCE("snmpV3AuthKey", '') <> ''),
-               "isSnmpV3PrivKeySet" = (COALESCE("snmpV3PrivKey", '') <> ''),
-               "credentialsUpdatedAt" = COALESCE("credentialsUpdatedAt", "updatedAt", NOW())
-           WHERE "deletedAt" IS NULL
-             AND (
-               "isPasswordSet" IS DISTINCT FROM (COALESCE("password", '') <> '')
-               OR "isSshPrivateKeySet" IS DISTINCT FROM (COALESCE("sshPrivateKey", '') <> '')
-               OR "isSshPassphraseSet" IS DISTINCT FROM (COALESCE("sshPassphrase", '') <> '')
-               OR "isSnmpCommunitySet" IS DISTINCT FROM (COALESCE("snmpCommunity", '') <> '')
-               OR "isSnmpV3AuthKeySet" IS DISTINCT FROM (COALESCE("snmpV3AuthKey", '') <> '')
-               OR "isSnmpV3PrivKeySet" IS DISTINCT FROM (COALESCE("snmpV3PrivKey", '') <> '')
-             )"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(format!("Could not repair HostCredentialProfile flags: {e}")))?;
-    Ok(res.rows_affected())
 }
 
 // ---------- 12. ProjectSMTPConfigHooks ----------
@@ -1097,7 +1035,7 @@ mod coverage_push_tests {
             Some(64)
         );
 
-        // 3. settle_project_call_sms_defaults & repair_project_call_sms_defaults via real PG
+        // 3. settle_project_call_sms_defaults via real PG
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1131,8 +1069,6 @@ mod coverage_push_tests {
             .execute(&pool)
             .await?;
         }
-        let repaired = repair_project_call_sms_defaults(&pool).await?;
-        assert!(repaired >= 1);
         sqlx::query(
             r#"UPDATE "ProjectCallSMSConfig" SET "isProjectDefault" = TRUE WHERE "_id" = $1"#,
         )
@@ -1184,8 +1120,6 @@ mod coverage_push_tests {
         apply_amazon_ses_rules(&mut ok_ses, None)?;
         assert_eq!(ok_ses.get("amazonSesAccessKeyId"), Some(&Value::Null));
 
-        // 5. repair_host_credential_profile_flags via PG
-        let _ = repair_host_credential_profile_flags(&pool).await?;
         Ok(())
     }
 }

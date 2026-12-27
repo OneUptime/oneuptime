@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn network_parity_helpers_cover_sites_logcat_mac_cidr_wildcards_and_scope(
+fn network_parity_helpers_cover_sites_logcat_mac_cidr_and_scope(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // clickhouse_client_from_env
     let empty_env = EnvSource::new();
@@ -50,13 +50,6 @@ fn network_parity_helpers_cover_sites_logcat_mac_cidr_wildcards_and_scope(
     assert!(!ip_matches_cidr("10.0.0.1", "bad/24"));
     assert!(!ip_matches_cidr("10.0.0.1", "10.0.0.0/bad"));
 
-    // matches_network_pattern
-    assert!(matches_network_pattern("core-sw-01", ""));
-    assert!(matches_network_pattern("Core-SW-01", "sw-01"));
-    assert!(matches_network_pattern("core-sw-01", "core-*-0?"));
-    assert!(matches_network_pattern("abcbcd", "*bcd*"));
-    assert!(!matches_network_pattern("core-sw-01", "edge-*"));
-
     // NormalizedAlertPolicyScope + format_site_materialized_path
     let s1 = Uuid::new_v4();
     let r1 = Uuid::new_v4();
@@ -70,11 +63,6 @@ fn network_parity_helpers_cover_sites_logcat_mac_cidr_wildcards_and_scope(
     assert!(NormalizedAlertPolicyScope::from_json(None).is_unscoped());
     let scope_json = scope.to_json();
     assert_eq!(scope_json["siteIds"][0], s1.to_string());
-    let labels = HashSet::from([l1]);
-    assert!(scope.matches_device(Some(s1), Some(r1), &labels));
-    assert!(!scope.matches_device(None, Some(r1), &labels));
-    assert!(!scope.matches_device(Some(s1), None, &labels));
-    assert!(!scope.matches_device(Some(s1), Some(r1), &HashSet::new()));
     assert_eq!(
         format_site_materialized_path(None, s1),
         format!("/{}/", s1.to_string().to_ascii_lowercase())

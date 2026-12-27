@@ -464,12 +464,6 @@ pub(super) async fn monitor_group_switch_monitoring(
     })))
 }
 
-/// Why a status event marks monitoring turned off or back on, when no person
-/// is named (Node's `getMonitoringSwitchRootCause`).
-pub fn monitoring_switch_root_cause(is_monitoring_off: bool) -> String {
-    monitoring_switch_root_cause_for(is_monitoring_off, "")
-}
-
 /// Why a status event marks monitoring turned off or back on, attributing
 /// `switched_by` (Markdown link or plain text from `FeedPersonName`) when a
 /// person turned the switch (Node's `getMonitoringSwitchRootCause`).
@@ -561,9 +555,6 @@ pub(super) fn opt_iso(ms: Option<i64>) -> Value {
         None => Value::Null,
     }
 }
-
-/// First release in which a global Runner takes AI code fixes (`GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION`).
-pub const GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION: &str = "14.0.94";
 
 pub(super) fn is_valid_semver_tag_list(raw: &str) -> bool {
     !raw.is_empty()

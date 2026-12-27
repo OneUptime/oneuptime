@@ -18,8 +18,8 @@ use ou_db_pg::DbError;
 pub use ou_model_hooks::openstack_scoped_rules;
 use ou_model_hooks::openstack_scoped_rules::ReachedProject;
 use ou_openstack::alert_context::{
-    alert_context_to_markdown, is_check_monitor, part_of_series, project_of_series, read_label,
-    region_wide_of_part, AlertContextMarkdown, RegionWide,
+    alert_context_to_markdown, description_with_alert_context, is_check_monitor, part_of_series,
+    project_of_series, read_label, region_wide_of_part, AlertContextMarkdown, RegionWide,
 };
 use ou_openstack::blast_radius::{
     build_blast_radius, describe_holdings, merge_blast_radii, BlastRadius, BlastRadiusOwner, Count,
@@ -872,6 +872,13 @@ impl AlertContext {
         })
     }
 
+    /// `OpenStackAlertContext.describeSeries`: `description` with what this says of the alert or
+    /// incident, or `None` when it says nothing.
+    pub fn added_to(&self, description: &str) -> Option<String> {
+        let said = self.to_markdown();
+        (!said.is_empty()).then(|| description_with_alert_context(description, &said))
+    }
+
     /// `getOpenStackProjectsReached`: every project an alert or incident reaches - the one its
     /// series names, and each its part holds something of, with its name and what it holds on
     /// the part - past what a description lists.
@@ -1295,6 +1302,7 @@ pub async fn alert_context_full(
 }
 
 /// `OpenStackAlertContext.read` without ClickHouse (e.g. for callers that only read PG rows).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn alert_context(
     pool: &PgPool,
     project_id: Uuid,

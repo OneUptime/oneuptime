@@ -25,8 +25,6 @@ pub const PROBE_REPLICA_DIAGNOSTICS_PREFIX: &str = "probe-replica-diagnostics:";
 pub const PROBE_DEVICE_POLLS_CLAIMED_PREFIX: &str = "probe-device-polls-claimed:";
 /// Valkey string prefix for probe key refusal (`GlobalCache` hyphenated: `probe-refusal-<probeId>`).
 pub const PROBE_REFUSAL_PREFIX: &str = "probe-refusal-";
-/// Valkey string prefix for probe key reset record (`probe-key-reset-<probeId>`).
-pub const PROBE_KEY_RESET_PREFIX: &str = "probe-key-reset-";
 /// Valkey hash prefix for recent probe problems (`probe-recent-problems:<probeId>`).
 pub const PROBE_RECENT_PROBLEMS_PREFIX: &str = "probe-recent-problems:";
 

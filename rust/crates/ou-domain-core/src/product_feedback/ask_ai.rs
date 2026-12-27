@@ -137,28 +137,6 @@ const TOOL_PRODUCTS: &[(&str, &[ProductKey])] = &[
     ("run_runbook", &[ProductKey::Runbooks]),
 ];
 
-/// The tools of no one product: they read across products, or OneUptime
-/// itself (`TOOLS_OF_NO_PRODUCT`).
-pub const TOOLS_OF_NO_PRODUCT: [&str; 17] = [
-    "lookup_context",
-    "query_telemetry_resources",
-    "query_resource_telemetry",
-    "query_containers",
-    "query_probes",
-    "query_teams",
-    "get_setup_health",
-    "search_docs",
-    "read_docs",
-    "find_dashboard_page",
-    "get_ai_investigation",
-    "start_investigation",
-    "recent_changes",
-    "get_change_details",
-    "invite_people",
-    "set_how_to_reach_me",
-    "apply_setup_health_fix",
-];
-
 /// The products a tool reads, by its name (`getToolProducts`): none for a tool
 /// of no product, or one this map does not know.
 pub fn tool_products(tool_name: &str) -> &'static [ProductKey] {
@@ -390,6 +368,28 @@ async fn rated_down_questions(pool: &PgPool, since: DateTime<Utc>) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tools of no one product: they read across products, or OneUptime
+    /// itself (`TOOLS_OF_NO_PRODUCT`).
+    const TOOLS_OF_NO_PRODUCT: [&str; 17] = [
+        "lookup_context",
+        "query_telemetry_resources",
+        "query_resource_telemetry",
+        "query_containers",
+        "query_probes",
+        "query_teams",
+        "get_setup_health",
+        "search_docs",
+        "read_docs",
+        "find_dashboard_page",
+        "get_ai_investigation",
+        "start_investigation",
+        "recent_changes",
+        "get_change_details",
+        "invite_people",
+        "set_how_to_reach_me",
+        "apply_setup_health_fix",
+    ];
 
     fn names(tools: &[&str]) -> Vec<String> {
         tools.iter().map(|tool| (*tool).to_string()).collect()

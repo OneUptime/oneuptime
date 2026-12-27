@@ -3,7 +3,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_domain_core::{CoreDomainConfig, CoreDomainState, VerificationChannelKind};
+use ou_domain_core::{CoreDomainConfig, VerificationChannelKind};
 
 #[tokio::test]
 async fn a_team_is_found_by_its_id_in_any_case() -> TestResult {
@@ -49,11 +49,6 @@ async fn a_failed_guess_cannot_be_counted_against_a_missing_row() -> TestResult 
     assert_eq!(error.status_code(), StatusCode::NOT_FOUND);
     assert_eq!(error.to_string(), "Channel not found.");
     Ok(())
-}
-
-#[test]
-fn an_empty_payload_is_an_empty_object() {
-    assert!(CoreDomainState::empty_object().is_empty());
 }
 
 /// A configuration - or the state holding one - written to a log by

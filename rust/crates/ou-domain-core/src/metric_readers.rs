@@ -1361,6 +1361,7 @@ fn assemble_metric_readers(
 
 /// Evaluates which records in `source` read what `reads` matches, using `resolve_visible` to
 /// determine caller-visible IDs per kind (pure/testable core of `findMetricReaders`).
+#[cfg(test)]
 pub fn find_metric_readers_in_records<R, V>(
     source: &ProjectMetricReaderRecords,
     reads: R,

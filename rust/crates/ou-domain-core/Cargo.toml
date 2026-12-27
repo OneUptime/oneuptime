@@ -9,7 +9,7 @@ workspace = true
 
 [features]
 # In-memory store and provider test doubles excluded from production binaries.
-testkit = []
+testkit = ["ou-auth/testing", "ou-code-host/testing"]
 
 [dependencies]
 async-trait.workspace = true
@@ -74,6 +74,8 @@ uuid.workspace = true
 flate2.workspace = true
 fred.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-auth = { workspace = true, features = ["testing"] }
+ou-code-host = { workspace = true, features = ["testing"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
@@ -87,10 +89,13 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 # What saves the server's SMS and call settings for a test.
 ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 # Runs the notices that are owed to people.
+ou-security = { workspace = true, features = ["testkit"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 tracing-subscriber.workspace = true

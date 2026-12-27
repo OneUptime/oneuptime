@@ -266,11 +266,6 @@ pub const CHANGE_CLOUD_READS_REFUSED_MESSAGE: &str =
 pub const OPERATE_CONTROLLERS_REFUSED_MESSAGE: &str =
     "Project Owners, Project Admins and Network Admins can connect, test and read Meraki organizations.";
 
-/// Node's refusal of a person who may not create network devices asking
-/// for a Meraki organization's devices
-/// (`NetworkControllerDeviceAddRunner.DEVICE_ADD_MAY_NOT_CREATE_DEVICES`).
-pub const ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE: &str = "You may not create network devices in this project, so you cannot add Meraki's devices. Ask a Project Owner or Project Admin.";
-
 /// Node's refusal of a stream key for a connection that streams without
 /// one (`CloudConnectionAPI.readStreamConnection`).
 pub const STREAMS_WITHOUT_A_KEY_MESSAGE: &str = "Only AWS, Azure and Google Cloud connections stream, and only AWS and Google Cloud with a stream key.";
@@ -279,16 +274,6 @@ pub const STREAMS_WITHOUT_A_KEY_MESSAGE: &str = "Only AWS, Azure and Google Clou
 /// issue one yet.
 pub const AGENT_KEY_NOT_SERVED_MESSAGE: &str =
     "Issuing an AI agent key is not served by this OneUptime server yet.";
-
-/// What asking for a Meraki organization's devices answers: this server
-/// does not add them yet.
-pub const ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE: &str =
-    "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
-
-/// What starting a discovery import answers: this server does not start
-/// one yet.
-pub const DISCOVERY_IMPORT_NOT_SERVED_MESSAGE: &str =
-    "Starting a discovery import is not served by this OneUptime server yet.";
 
 pub(crate) fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;

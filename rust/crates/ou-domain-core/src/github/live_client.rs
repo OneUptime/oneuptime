@@ -38,6 +38,7 @@ impl LiveGitHubClient {
 
     /// The same client, asking another GitHub: `api_base` for the REST API and `oauth_base`
     /// for the OAuth token exchange (a test's server, or a GitHub Enterprise Server).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_api_base(
         mut self,
@@ -46,12 +47,6 @@ impl LiveGitHubClient {
     ) -> Self {
         self.inner = self.inner.with_api_base(api_base, oauth_base);
         self
-    }
-
-    /// Signs a short-lived RS256 GitHub App JWT (`iat = now - 60s`, `exp = now + 540s`)
-    /// through [`ou_code_host::github::app::GitHubApp`].
-    pub fn mint_app_jwt(&self) -> Result<String, DomainError> {
-        self.inner.mint_app_jwt().map_err(github_oauth_error)
     }
 }
 
