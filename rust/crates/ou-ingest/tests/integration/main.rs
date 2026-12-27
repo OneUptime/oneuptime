@@ -41,6 +41,7 @@ mod otlp_service;
 mod pinned_key_protocols;
 mod probe_and_monitor_ingest;
 mod probe_api_on_postgres;
+mod probe_claim_set_aside;
 mod probe_data_observability_work;
 mod probe_heartbeat_live;
 mod probe_next_work_due;

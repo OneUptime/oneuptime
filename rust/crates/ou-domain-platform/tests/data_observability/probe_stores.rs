@@ -340,8 +340,10 @@ async fn a_probe_is_handed_no_database_that_is_not_its_own_to_read_now() -> Test
     }
 
     // A variable no probe reads is told on the store's page, which is not handed out.
+    // Raw SQL unblocking above bypassed `ProjectsServedAgain`, so make the store due again.
     shop.run(&format!(
-        r#"UPDATE "DataStore" SET "probeConnectionVariable" = 'PROBE_KEY' WHERE _id = '{store}'"#
+        r#"UPDATE "DataStore" SET "probeConnectionVariable" = 'PROBE_KEY',
+             "nextTableHealthCollectionAt" = NULL WHERE _id = '{store}'"#
     ))
     .await?;
     assert!(shop.handed_out().await?.is_empty());
@@ -736,5 +738,106 @@ async fn a_run_is_recorded_whatever_the_values_it_found_hold() -> TestResult {
     let is_named =
         |row: &Value| row["attributes"]["oneuptime.data.check.segment"] == "north\u{FFFD}";
     assert!(shop.writer.rows().iter().any(is_named));
+    Ok(())
+}
+
+#[tokio::test]
+async fn unclaimable_due_stores_are_set_aside_and_unscheduled_stores_are_made_due() -> TestResult {
+    let Some(shop) = Shop::open().await? else {
+        return Ok(());
+    };
+    // Six claimable due stores (batch limit is 5 so the newest stays due), one unclaimable due
+    // store, one locked unclaimable due store, and one unscheduled store.
+    let now = Utc::now();
+    let mut claimable = Vec::new();
+    for minutes_ago in (1..=6).rev() {
+        let id = shop.store("PostgreSQL").await?;
+        let due = now - Duration::minutes(minutes_ago + 10);
+        sqlx::query(r#"UPDATE "DataStore" SET "nextTableHealthCollectionAt" = $2 WHERE _id = $1"#)
+            .bind(id)
+            .bind(due)
+            .execute(&shop.pool)
+            .await?;
+        claimable.push(id);
+    }
+    let unclaimable_due = shop.store("PostgreSQL").await?;
+    let locked_unclaimable = shop.store("PostgreSQL").await?;
+    let unscheduled = shop.store("PostgreSQL").await?;
+    let old_due = now - Duration::minutes(30);
+    for id in [unclaimable_due, locked_unclaimable] {
+        sqlx::query(
+            r#"UPDATE "DataStore"
+               SET "isTableHealthEnabled" = false, "nextTableHealthCollectionAt" = $2
+               WHERE _id = $1"#,
+        )
+        .bind(id)
+        .bind(old_due)
+        .execute(&shop.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"UPDATE "DataStore"
+           SET "isTableHealthEnabled" = false, "nextTableHealthCollectionAt" = NULL
+           WHERE _id = $1"#,
+    )
+    .bind(unscheduled)
+    .execute(&shop.pool)
+    .await?;
+
+    let mut lock_tx = shop.pool.begin().await?;
+    sqlx::query(r#"SELECT _id FROM "DataStore" WHERE _id = $1 FOR NO KEY UPDATE"#)
+        .bind(locked_unclaimable)
+        .fetch_one(&mut *lock_tx)
+        .await?;
+
+    let work = hand_out_work_to_probe(&shop.context(), shop.probe, now).await?;
+    assert_eq!(work.len(), 5, "{work:?}");
+    lock_tx.rollback().await?;
+
+    let due_of = |id: Uuid| {
+        let pool = shop.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+                r#"SELECT "nextTableHealthCollectionAt" FROM "DataStore" WHERE _id = $1"#,
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    // Unclaimable due row is pushed forward 15-20 minutes.
+    let pushed = due_of(unclaimable_due)
+        .await?
+        .ok_or("unclaimable store due time missing")?;
+    let ahead = pushed - now;
+    assert!(
+        ahead >= Duration::minutes(15) && ahead <= Duration::minutes(20),
+        "expected 15..=20m ahead, got {ahead}"
+    );
+    // Sixth claimable store behind the limit was never set aside.
+    let overflow_due = due_of(claimable[5])
+        .await?
+        .ok_or("overflow store due time missing")?;
+    assert!(
+        overflow_due <= now,
+        "claimable store was set aside: {overflow_due}"
+    );
+    // Unscheduled store was stamped due now.
+    let stamped = due_of(unscheduled)
+        .await?
+        .ok_or("unscheduled store was not made due")?;
+    assert!(
+        (stamped - now).abs() <= Duration::seconds(1),
+        "expected stamped at now, got {stamped}"
+    );
+    // Locked row was skipped via SKIP LOCKED.
+    let still_old = due_of(locked_unclaimable)
+        .await?
+        .ok_or("locked store due time missing")?;
+    assert!(
+        (still_old - old_due).abs() <= Duration::seconds(1),
+        "locked store should not have moved: {still_old}"
+    );
     Ok(())
 }

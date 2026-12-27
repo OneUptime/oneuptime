@@ -30,6 +30,10 @@ use crate::data_security::kinds::provider;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::probe_variable::{is_read_by_earlier_probes, why_a_variable_is_not_read};
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
+use ou_domain_core::claim_set_aside::{
+    claim_set_aside_statement, run_set_aside_rounds, ClaimRowSource, ClaimSetAside, SetAsideCounts,
+    SET_ASIDE_FOR_MINUTES, SET_ASIDE_PER_CLAIM, SET_ASIDE_SPREAD_IN_MINUTES,
+};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{FromRow, PgPool, Row};
@@ -130,7 +134,7 @@ FROM "due"
 INNER JOIN "claimed" ON "claimed"."_id" = "due"."_id"
 ORDER BY "due"."dueAt" ASC NULLS FIRST"#
     );
-    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let claimed = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(probe_id)
         .bind(provider::SELF_MANAGED)
         .bind(kinds())
@@ -139,7 +143,74 @@ ORDER BY "due"."dueAt" ASC NULLS FIRST"#
         .bind(STORES_PER_POLL)
         .bind(now + Duration::minutes(TABLE_HEALTH_CLAIM_IN_MINUTES))
         .fetch_all(pool)
-        .await
+        .await?;
+    set_aside_unclaimable_table_health_stores(pool, probe_id, now).await;
+    Ok(claimed)
+}
+
+/// Sets aside stepped-over unclaimable due stores and schedules unscheduled
+/// (`nextTableHealthCollectionAt IS NULL`) stores (`DataObservabilityProbeClaim`, issue #7919).
+async fn set_aside_unclaimable_table_health_stores(
+    pool: &PgPool,
+    probe_id: Uuid,
+    now: DateTime<Utc>,
+) {
+    let sources = [ClaimRowSource {
+        from: r#""DataStore" ds"#,
+        where_sql: r#"ds."scanProbeId" = $1"#,
+    }];
+    let sql = claim_set_aside_statement(&ClaimSetAside {
+        table: "DataStore",
+        alias: "ds",
+        due_column: "nextTableHealthCollectionAt",
+        sources: &sources,
+        joins: r#"LEFT JOIN "Project" p ON ds."projectId" = p."_id"
+        LEFT JOIN "Probe" pr ON ds."scanProbeId" = pr."_id""#,
+        is_probes_row: r#"ds."scanProbeId" = $1"#,
+        claimable: r#"ds."deletedAt" IS NULL
+          AND ds."isTableHealthEnabled" = true
+          AND ds."tableHealthDatabaseServerId" IS NULL
+          AND ds."isArchived" = false
+          AND ds."provider" = $6
+          AND ds."kind" = ANY($7::text[])
+          AND ds."probeConnectionVariable" IS NOT NULL
+          AND ds."probeConnectionVariable" <> ''
+          AND pr."_id" IS NOT NULL
+          AND pr."isGlobalProbe" = false
+          AND pr."projectId" = ds."projectId"
+          AND pr."deletedAt" IS NULL
+          AND p."_id" IS NOT NULL
+          AND p."deletedAt" IS NULL
+          AND p."isBlocked" = false
+          AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($8::text[]))
+          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($8::text[]))"#,
+        make_unscheduled_due_when: Some("TRUE"),
+    });
+    let allowed_kinds = kinds();
+    let allowed_statuses = statuses();
+    run_set_aside_rounds("claim_due_table_health_stores", probe_id, || {
+        let sql = sql.clone();
+        let allowed_kinds = allowed_kinds.clone();
+        let allowed_statuses = allowed_statuses.clone();
+        async move {
+            let (set_aside, made_due): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(probe_id)
+                .bind(now)
+                .bind(SET_ASIDE_PER_CLAIM)
+                .bind(SET_ASIDE_FOR_MINUTES)
+                .bind(SET_ASIDE_SPREAD_IN_MINUTES)
+                .bind(provider::SELF_MANAGED)
+                .bind(&allowed_kinds)
+                .bind(&allowed_statuses)
+                .fetch_one(pool)
+                .await?;
+            Ok(SetAsideCounts {
+                set_aside,
+                made_due,
+            })
+        }
+    })
+    .await;
 }
 
 /// When the next store of the probe is due after `after` (`getNextTableHealthCollectionDueAt`):

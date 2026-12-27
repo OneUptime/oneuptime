@@ -7,6 +7,10 @@
 //! use now, and while the project is neither blocked nor behind with paying.
 
 use super::*;
+use ou_domain_core::claim_set_aside::{
+    claim_set_aside_statement, run_set_aside_rounds, ClaimRowSource, ClaimSetAside, SetAsideCounts,
+    SET_ASIDE_FOR_MINUTES, SET_ASIDE_PER_CLAIM, SET_ASIDE_SPREAD_IN_MINUTES,
+};
 use sqlx::postgres::PgRow;
 
 /// How often something is done that does not say.
@@ -40,6 +44,14 @@ pub(super) struct Planned {
     pub(super) also_written: &'static str,
     /// The row with what the probe logs in with, as JSON.
     pub(super) beside: String,
+    /// Index sources for setting aside unclaimable due rows (`(from, where_sql)`).
+    pub(super) set_aside_sources: Vec<(String, String)>,
+    /// Extra `LEFT JOIN`s needed by `set_aside_is_probes_row` / `set_aside_claimable_self`.
+    pub(super) set_aside_extra_joins: &'static str,
+    /// Predicate re-checking ownership by probe `$1` under the row lock.
+    pub(super) set_aside_is_probes_row: &'static str,
+    /// Row-level claimable predicate (before `deletedAt`, probe, and project checks).
+    pub(super) set_aside_claimable_self: String,
 }
 
 impl Planned {
@@ -133,7 +145,80 @@ impl PgProbeWorkStore {
             .bind(i64::try_from(free).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await?;
+        self.set_aside_unclaimable_planned(planned, probe, now)
+            .await;
         claimed.iter().map(row_and_beside).collect()
+    }
+
+    /// Sets aside stepped-over unclaimable due rows and schedules unscheduled (`due IS NULL`) rows
+    /// for `planned` (`ClaimSetAside.ts`, issue #7919). Best effort: never fails the claim.
+    async fn set_aside_unclaimable_planned(
+        &self,
+        planned: &Planned,
+        probe: Uuid,
+        now: DateTime<Utc>,
+    ) {
+        let sources: Vec<ClaimRowSource<'_>> = planned
+            .set_aside_sources
+            .iter()
+            .map(|(from, where_sql)| ClaimRowSource {
+                from: from.as_str(),
+                where_sql: where_sql.as_str(),
+            })
+            .collect();
+        let joins = format!(
+            r#"{extra}
+        LEFT JOIN "Project" p ON p."_id" = r."projectId"
+        LEFT JOIN "Probe" pr ON pr."_id" = $1"#,
+            extra = planned.set_aside_extra_joins,
+        );
+        let claimable = format!(
+            r#"{self_rule}
+          AND r."deletedAt" IS NULL
+          AND pr."_id" IS NOT NULL
+          AND pr."deletedAt" IS NULL
+          AND CASE WHEN pr."isGlobalProbe" OR pr."projectId" IS NULL THEN NOT $6
+                   ELSE pr."projectId" = r."projectId" END
+          AND p."_id" IS NOT NULL
+          AND p."deletedAt" IS NULL
+          AND p."isBlocked" = false
+          AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($7::text[]))
+          AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($7::text[]))"#,
+            self_rule = planned.set_aside_claimable_self,
+        );
+        let sql = claim_set_aside_statement(&ClaimSetAside {
+            table: planned.table,
+            alias: "r",
+            due_column: planned.next,
+            sources: &sources,
+            joins: &joins,
+            is_probes_row: planned.set_aside_is_probes_row,
+            claimable: &claimable,
+            make_unscheduled_due_when: Some(planned.is_new),
+        });
+        let statuses = active_statuses();
+        let label = format!("claim_due({})", planned.table);
+        run_set_aside_rounds(&label, probe, || {
+            let sql = sql.clone();
+            let statuses = statuses.clone();
+            async move {
+                let (set_aside, made_due): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(probe)
+                    .bind(now)
+                    .bind(SET_ASIDE_PER_CLAIM)
+                    .bind(SET_ASIDE_FOR_MINUTES)
+                    .bind(SET_ASIDE_SPREAD_IN_MINUTES)
+                    .bind(self.is_billing_enabled)
+                    .bind(&statuses)
+                    .fetch_one(&self.pool)
+                    .await?;
+                Ok(SetAsideCounts {
+                    set_aside,
+                    made_due,
+                })
+            }
+        })
+        .await;
     }
 
     /// When the next is due for a probe that is `running` some already. What is due already and was
