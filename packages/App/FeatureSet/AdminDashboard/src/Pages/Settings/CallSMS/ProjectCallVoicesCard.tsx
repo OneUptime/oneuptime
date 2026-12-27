@@ -6,6 +6,10 @@ import {
   PROJECT_CALL_VOICES_SWITCH_TEST_ID,
 } from "./ProjectCallVoicesCardCopy";
 import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard";
+import {
+  PROJECT_CALL_VOICES,
+  saySetByEnvironment,
+} from "../../../Utils/SetByEnvironment";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import ProjectCallVoice from "Common/Types/Call/ProjectCallVoice";
 import { ServerTwilioEnvironmentAnswer } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
@@ -82,16 +86,15 @@ const CostLine: FunctionComponent = (): ReactElement => {
 const EnvironmentProjectCallVoices: FunctionComponent<{
   answer: ServerTwilioEnvironmentAnswer;
 }> = (props: { answer: ServerTwilioEnvironmentAnswer }): ReactElement => {
+  const translator: Translator = useTranslator();
   const ruledBodyClassName: string = useCardRuledBodyClassName();
+  const setBy: string = saySetByEnvironment(translator, PROJECT_CALL_VOICES);
   const isOn: boolean = props.answer.letProjectsChooseCallVoice;
   const problem: string | null = props.answer.letProjectsChooseCallVoiceProblem;
 
   return (
     <div data-testid={PROJECT_CALL_VOICES_ENVIRONMENT_TEST_ID}>
-      <Card
-        title={PROJECT_CALL_VOICES_COPY.cardTitle}
-        description={PROJECT_CALL_VOICES_COPY.environmentDescription}
-      >
+      <Card title={PROJECT_CALL_VOICES_COPY.cardTitle} description={setBy}>
         <div data-testid={`${PROJECT_CALL_VOICES_SWITCH_TEST_ID}-card`}>
           <div className={ruledBodyClassName}>
             <div className="px-5 py-4 md:px-6">
@@ -121,7 +124,8 @@ const EnvironmentProjectCallVoices: FunctionComponent<{
                 value={isOn}
                 // Locked where the variable puts it: the server refuses a write.
                 disabled={true}
-                tooltip={PROJECT_CALL_VOICES_COPY.environmentLockedReason}
+                tooltip={setBy}
+                isTooltipTranslated={true}
                 dataTestId={PROJECT_CALL_VOICES_SWITCH_TEST_ID}
                 onChange={(): void => {
                   // Nothing to save: the variable is the switch.

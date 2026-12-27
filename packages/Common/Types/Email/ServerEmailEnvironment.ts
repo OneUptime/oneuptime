@@ -191,13 +191,6 @@ export const SERVER_EMAIL_ENVIRONMENT_ROUTE: string =
   "/global-config/email-environment";
 
 /*
- * Said when someone tries to change settings the variables set: the server
- * refuses the write (GlobalConfigService), and the docs and the Admin
- * Dashboard say where the settings are changed instead.
- */
-export const SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE: string = `This server's email settings are set by environment variables (${ServerEmailEnvironmentVariable.ServerType} and the other GLOBAL_EMAIL_ variables), so they cannot be changed in the Admin Dashboard. Change those variables - email in the Helm chart's values, or config.env with Docker Compose - and restart OneUptime.`;
-
-/*
  * The columns of the server's email settings (Admin Dashboard > Settings >
  * Emails): what the variables stand in for once they are set, all of them -
  * a column the chosen type does not read is empty - and what nobody but

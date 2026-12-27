@@ -17,6 +17,7 @@ import ChannelProvidersCard, {
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/CallSMS/ChannelProvidersCard";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
+import { readTwilioEnvironmentAs } from "../../Helpers/SendingEnvironmentAnswers";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const mockGetItem: MockFunction = getJestMockFunction();
@@ -94,7 +95,9 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
 
     render(
       <I18nextProvider i18n={i18nInstance}>
-        <ChannelProvidersCard />
+        <ChannelProvidersCard
+          environment={readTwilioEnvironmentAs("nothing is set")}
+        />
       </I18nextProvider>,
     );
 
@@ -124,6 +127,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
     render(
       <I18nextProvider i18n={i18nInstance}>
         <ChannelProvidersCard
+          environment={readTwilioEnvironmentAs("nothing is set")}
           onSaveSuccess={() => {
             onSaveSuccess();
           }}
@@ -131,7 +135,7 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
       </I18nextProvider>,
     );
 
-    fireEvent.click(screen.getByTestId("configure-sms-provider-btn"));
+    fireEvent.click(await screen.findByTestId("configure-sms-provider-btn"));
 
     // Select SMPP for SMS (voice-only SIP Gateway must not appear in SMS picker)
     expect(
@@ -186,5 +190,33 @@ describe("Admin Dashboard ChannelProvidersCard (mix-and-match SMS and Call provi
     await waitFor(() => {
       expect(onSaveSuccess).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test("says that the saved providers cannot be read, names none, and reads them again when asked", async () => {
+    const config: GlobalConfig = new GlobalConfig();
+    config.smsProvider = CallAndSmsProviderType.Telnyx;
+    mockGetItem.mockRejectedValueOnce(new Error("The server is starting."));
+    mockGetItem.mockResolvedValue(config);
+
+    render(
+      <I18nextProvider i18n={await createAdminI18n()}>
+        <ChannelProvidersCard
+          environment={readTwilioEnvironmentAs("nothing is set")}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(
+      await screen.findByText("The server is starting."),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("admin-sms-provider-name")).toBeNull();
+    expect(screen.queryByTestId("configure-sms-provider-btn")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("refresh-button"));
+
+    expect(
+      await screen.findByTestId("admin-sms-provider-name"),
+    ).toHaveTextContent("Telnyx");
+    expect(screen.queryByText("The server is starting.")).toBeNull();
   });
 });

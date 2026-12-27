@@ -2760,8 +2760,9 @@ out of plain-text Helm values and GitOps repositories.
 {{/*
 The server's own Twilio account, set by twilio in the values (#7515): handed
 to every workload that runs the server's env helper as the GLOBAL_TWILIO_
-variables, which packages/Common/Types/CallAndSMS/ServerTwilioEnvironment.ts
-reads. Once GLOBAL_TWILIO_ACCOUNT_SID is set, the account is the one they
+variables, which the server reads
+(rust/crates/ou-notifications/src/telephony_config/twilio_variables.rs).
+Once GLOBAL_TWILIO_ACCOUNT_SID is set, the account is the one they
 describe, and the one saved in the Admin Dashboard is not used.
 
 They are rendered only when twilio.accountSid is set: an install that leaves

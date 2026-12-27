@@ -541,7 +541,7 @@ async fn each_channel_goes_through_what_was_chosen_for_it() -> TestResult {
                     r#"{"fromNumber":"+15550003333"}"#,
                 ),
             ],
-            sms: "GLOBAL_SMS_PROVIDER (Telnyx): Telnyx: API Key is required.",
+            sms: "GLOBAL_SMS_PROVIDER: Telnyx: API Key is required.",
             calls: "Telnyx",
         },
         Installation {

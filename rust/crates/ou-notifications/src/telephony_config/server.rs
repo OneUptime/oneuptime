@@ -1,14 +1,13 @@
 //! What the server's own SMS and calls go out through, each of the two on its own: the provider
-//! its environment names, else the one chosen in the Admin Dashboard (Node's
-//! `ServerCallAndSmsEnvironment`, `CallAndSmsProviderResolver` and `ServerTwilioConfig`). What was
-//! chosen and is not set up right sends nothing, and says what is wrong: a message never goes out
-//! through what nobody chose for it.
+//! its environment names, else the one chosen in the Admin Dashboard. What was chosen and is not
+//! set up right sends nothing, and says what is wrong: a message never goes out through what
+//! nobody chose for it.
 
 use ou_auth::set_up_problems::{CALL_NOT_SET_UP, SMS_NOT_SET_UP};
 use ou_config::EnvSource;
 use ou_crypto::read_stored_value;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use url::Url;
 use uuid::Uuid;
@@ -509,6 +508,21 @@ fn named_by_environment(env: &EnvSource, is_call: bool) -> Option<SentThrough> {
     Some(read_named(env, variable, &written, is_call).unwrap_or_else(SentThrough::Nothing))
 }
 
+/// What the Admin Dashboard is told of that variable, in place of the provider chosen there: the
+/// provider it names, `null` for one that is none, and what is wrong with it. Its settings and
+/// its secrets are not in it. `null` while the variable is not set.
+pub fn provider_environment_answer(env: &EnvSource, is_call: bool) -> Value {
+    let Some(named) = named_by_environment(env, is_call) else {
+        return Value::Null;
+    };
+    let (kind, problem) = match named {
+        SentThrough::Twilio => (Some(TelephonyProviderKind::Twilio), None),
+        SentThrough::Other(config) => (Some(config.kind), None),
+        SentThrough::Nothing(NotSetUp { why, typed }) => (typed.map(|(kind, _)| kind), Some(why)),
+    };
+    json!({"provider": kind.map(provider_kind_db_name), "problem": problem})
+}
+
 fn read_named(
     env: &EnvSource,
     variable: &str,
@@ -547,7 +561,7 @@ fn read_named(
     let typed = ProviderSettings::new(settings.unwrap_or_default(), secrets.unwrap_or_default());
     let why = if unread.is_empty() {
         settings_problem(kind, &typed, false, is_call)
-            .map(|problem| format!("{variable} ({provider}): {problem}"))
+            .map(|problem| format!("{variable}: {problem}"))
     } else {
         Some(unread.join(" "))
     };

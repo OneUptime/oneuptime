@@ -73,7 +73,7 @@ flowchart TB
 
 ## Переопределения через переменные окружения и Helm
 
-Для развёртываний через GitOps, Terraform или Kubernetes, где учётные данные хранятся в Secrets, а не в PostgreSQL, задайте `GLOBAL_SMS_PROVIDER` и `GLOBAL_CALL_PROVIDER` независимо друг от друга. Когда они заданы, Admin Dashboard показывает, что активный провайдер управляется конфигурацией окружения.
+Для развёртываний через GitOps, Terraform или Kubernetes, где учётные данные хранятся в Secrets, а не в PostgreSQL, задайте `GLOBAL_SMS_PROVIDER` и `GLOBAL_CALL_PROVIDER` независимо друг от друга. Пока одна из них задана, Admin Dashboard показывает указанного в ней провайдера и ошибки в его настройках. Там он не меняется: измените переменную и перезапустите OneUptime.
 
 :::tabs
 @tab Docker Compose

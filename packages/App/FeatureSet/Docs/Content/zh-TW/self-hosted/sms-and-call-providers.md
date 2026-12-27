@@ -73,7 +73,7 @@ flowchart TB
 
 ## 環境變數與 Helm 覆寫
 
-對於將認證資訊儲存於 Secrets 而非 PostgreSQL 的 GitOps、Terraform 或 Kubernetes 部署，可獨立設定 `GLOBAL_SMS_PROVIDER` 與 `GLOBAL_CALL_PROVIDER`。設定後，Admin Dashboard 會將目前啟用的供應商顯示為由環境設定管理。
+對於將認證資訊儲存於 Secrets 而非 PostgreSQL 的 GitOps、Terraform 或 Kubernetes 部署，可獨立設定 `GLOBAL_SMS_PROVIDER` 與 `GLOBAL_CALL_PROVIDER`。只要設定了其中一個，Admin Dashboard 就會顯示它指定的供應商，以及其設定中的問題。供應商不在那裡變更：請變更該變數並重新啟動 OneUptime。
 
 :::tabs
 @tab Docker Compose

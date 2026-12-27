@@ -73,7 +73,7 @@ Admin Dashboard में **सेटिंग्स > कॉल और SMS** �
 
 ## एनवायरनमेंट और Helm ओवरराइड
 
-GitOps, Terraform, या Kubernetes डिप्लॉयमेंट्स के लिए जो क्रेडेंशियल को PostgreSQL के बजाय Secrets में संग्रहीत करते हैं, `GLOBAL_SMS_PROVIDER` और `GLOBAL_CALL_PROVIDER` को स्वतंत्र रूप से सेट करें। सेट होने पर, Admin Dashboard सक्रिय प्रदाता को एनवायरनमेंट कॉन्फ़िगरेशन द्वारा प्रबंधित दिखाता है।
+GitOps, Terraform, या Kubernetes डिप्लॉयमेंट्स के लिए जो क्रेडेंशियल को PostgreSQL के बजाय Secrets में संग्रहीत करते हैं, `GLOBAL_SMS_PROVIDER` और `GLOBAL_CALL_PROVIDER` को स्वतंत्र रूप से सेट करें। जब तक इनमें से कोई एक सेट है, Admin Dashboard उसका बताया हुआ प्रदाता और उसकी सेटिंग्स में जो भी गलत है, वह दिखाता है। प्रदाता वहाँ नहीं बदला जाता: वेरिएबल बदलें और OneUptime को रीस्टार्ट करें।
 
 :::tabs
 @tab Docker Compose

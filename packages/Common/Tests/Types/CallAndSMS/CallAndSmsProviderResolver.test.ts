@@ -12,88 +12,54 @@ import Phone from "../../../Types/Phone";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
 describe("CallAndSmsProviderResolver (mix-and-match & legacy fallback)", () => {
-  test("falls back to legacy callAndSmsProvider when smsProvider/callProvider are unset", () => {
-    expect(
-      CallAndSmsProviderResolver.resolveGlobalSmsProvider({
-        callAndSmsProvider: CallAndSmsProvider.Twilio,
-      }),
-    ).toBe(CallAndSmsProviderType.Twilio);
+  const { SMS, Call } = TwilioMessageKind;
 
-    expect(
-      CallAndSmsProviderResolver.resolveGlobalCallProvider({
-        callAndSmsProvider: CallAndSmsProvider.Gateway,
-      }),
-    ).toBe(CallAndSmsProviderType.Gateway);
+  test("falls back to legacy callAndSmsProvider when smsProvider/callProvider are unset", () => {
+    for (const kind of [SMS, Call]) {
+      for (const [chosen, provider] of [
+        [CallAndSmsProvider.Twilio, CallAndSmsProviderType.Twilio],
+        [CallAndSmsProvider.Gateway, CallAndSmsProviderType.Gateway],
+        [undefined, CallAndSmsProviderType.Twilio],
+      ]) {
+        expect(
+          CallAndSmsProviderResolver.resolveGlobalProvider(
+            { callAndSmsProvider: chosen },
+            kind,
+          ),
+        ).toBe(provider);
+      }
+
+      expect(CallAndSmsProviderResolver.resolveGlobalProvider(null, kind)).toBe(
+        CallAndSmsProviderType.Twilio,
+      );
+    }
   });
 
   test("supports mix-and-match: independent SMS provider and Call provider", () => {
     const row: GlobalCallAndSmsProviderColumns = {
-      callAndSmsProvider: CallAndSmsProvider.Twilio,
+      callAndSmsProvider: CallAndSmsProvider.Gateway,
       smsProvider: CallAndSmsProviderType.Smpp,
       callProvider: CallAndSmsProviderType.SipVoiceGateway,
-      smsProviderConfig: {
-        SMPP: { host: "smsc.corp.local", port: 2775, systemId: "ou" },
-      },
-      smsProviderSecrets: JSON.stringify({
-        SMPP: { password: "smpp-secret-value" },
-      }),
-      callProviderConfig: {
-        "SIP Voice Gateway": { gatewayUrl: "http://sip-gw.local:3200" },
-      },
-      callProviderSecrets: JSON.stringify({
-        "SIP Voice Gateway": { gatewaySecret: "sip-secret-value" },
-      }),
     };
 
-    expect(CallAndSmsProviderResolver.resolveGlobalSmsProvider(row)).toBe(
+    expect(CallAndSmsProviderResolver.resolveGlobalProvider(row, SMS)).toBe(
       CallAndSmsProviderType.Smpp,
     );
-    expect(CallAndSmsProviderResolver.resolveGlobalCallProvider(row)).toBe(
+    expect(CallAndSmsProviderResolver.resolveGlobalProvider(row, Call)).toBe(
       CallAndSmsProviderType.SipVoiceGateway,
-    );
-
-    const resolvedSms: ResolvedCallAndSmsProviderConfig | null =
-      CallAndSmsProviderResolver.resolveGlobalNonTwilioConfig(
-        row,
-        TwilioMessageKind.SMS,
-      );
-    expect(resolvedSms?.providerType).toBe(CallAndSmsProviderType.Smpp);
-    expect(resolvedSms?.providerConfig?.["host"]).toBe("smsc.corp.local");
-    expect(resolvedSms?.providerSecrets?.["password"]).toBe(
-      "smpp-secret-value",
-    );
-
-    const resolvedCall: ResolvedCallAndSmsProviderConfig | null =
-      CallAndSmsProviderResolver.resolveGlobalNonTwilioConfig(
-        row,
-        TwilioMessageKind.Call,
-      );
-    expect(resolvedCall?.providerType).toBe(
-      CallAndSmsProviderType.SipVoiceGateway,
-    );
-    expect(resolvedCall?.providerConfig?.["gatewayUrl"]).toBe(
-      "http://sip-gw.local:3200",
     );
   });
 
-  test("falls back to legacy gateway URL/secret when Gateway is active", () => {
-    const row: GlobalCallAndSmsProviderColumns = {
-      callAndSmsProvider: CallAndSmsProvider.Gateway,
-      callAndSmsGatewayUrl: "https://gw.internal/hook",
-      callAndSmsGatewaySecret: "top-secret",
-    };
-
-    const resolved: ResolvedCallAndSmsProviderConfig | null =
-      CallAndSmsProviderResolver.resolveGlobalNonTwilioConfig(
-        row,
-        TwilioMessageKind.SMS,
-      );
-
-    expect(resolved?.providerType).toBe(CallAndSmsProviderType.Gateway);
-    expect(resolved?.gateway).toEqual({
-      url: "https://gw.internal/hook",
-      secret: "top-secret",
-    });
+  test("a provider that makes no calls is not the one of calls", () => {
+    expect(
+      CallAndSmsProviderResolver.resolveGlobalProvider(
+        {
+          callAndSmsProvider: CallAndSmsProvider.Gateway,
+          callProvider: CallAndSmsProviderType.Smpp,
+        },
+        Call,
+      ),
+    ).toBe(CallAndSmsProviderType.Gateway);
   });
 
   test("CallAndSmsConfigJSON round-trips Twilio and non-Twilio resolved configs", () => {

@@ -73,7 +73,7 @@ flowchart TB
 
 ## بازنویسی با متغیرهای محیطی و Helm
 
-برای استقرارهای GitOps، Terraform یا Kubernetes که اعتبارنامه‌ها را به‌جای PostgreSQL در Secretها ذخیره می‌کنند، متغیرهای `GLOBAL_SMS_PROVIDER` و `GLOBAL_CALL_PROVIDER` را به‌طور مستقل تنظیم کنید. هنگام تنظیم، Admin Dashboard ارائه‌دهنده فعال را به‌عنوان مدیریت‌شده از طریق پیکربندی محیطی نمایش می‌دهد.
+برای استقرارهای GitOps، Terraform یا Kubernetes که اعتبارنامه‌ها را به‌جای PostgreSQL در Secretها ذخیره می‌کنند، متغیرهای `GLOBAL_SMS_PROVIDER` و `GLOBAL_CALL_PROVIDER` را به‌طور مستقل تنظیم کنید. تا زمانی که یکی از آن‌ها تنظیم شده باشد، Admin Dashboard ارائه‌دهنده‌ای را که آن متغیر نام می‌برد و هر اشکالی در تنظیمات آن را نشان می‌دهد. ارائه‌دهنده آنجا تغییر نمی‌کند: متغیر را تغییر دهید و OneUptime را دوباره راه‌اندازی کنید.
 
 :::tabs
 @tab Docker Compose

@@ -73,7 +73,7 @@ Projekt kan använda egna uppgifter för SMS- eller röstleverantörer utan att 
 
 ## Åsidosättningar via miljövariabler och Helm
 
-För GitOps-, Terraform- eller Kubernetes-driftsättningar som lagrar autentiseringsuppgifter i Secrets i stället för PostgreSQL anger du `GLOBAL_SMS_PROVIDER` och `GLOBAL_CALL_PROVIDER` var för sig. När de är angivna visar Admin Dashboard att den aktiva leverantören hanteras via miljökonfigurationen.
+För GitOps-, Terraform- eller Kubernetes-driftsättningar som lagrar autentiseringsuppgifter i Secrets i stället för PostgreSQL anger du `GLOBAL_SMS_PROVIDER` och `GLOBAL_CALL_PROVIDER` var för sig. Medan en av dem är angiven visar Admin Dashboard leverantören som den anger och vad som eventuellt är fel med leverantörens inställningar. Leverantören ändras inte där: ändra variabeln och starta om OneUptime.
 
 :::tabs
 @tab Docker Compose

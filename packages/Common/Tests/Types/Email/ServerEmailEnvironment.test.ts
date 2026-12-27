@@ -6,7 +6,6 @@ import ServerEmailEnvironment, {
   SERVER_EMAIL_MAILGUN_REGION_VALUES,
   SERVER_EMAIL_SECRET_VARIABLES,
   SERVER_EMAIL_SERVER_TYPE_VALUES,
-  SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE,
   SERVER_EMAIL_SMTP_AUTH_TYPE_VALUES,
   SERVER_EMAIL_SMTP_OAUTH_PROVIDER_TYPE_VALUES,
   SERVER_EMAIL_SMTP_TRANSPORT_VALUES,
@@ -323,19 +322,6 @@ describe("the variables", () => {
   test("the Admin Dashboard asks for them at one route", () => {
     expect(SERVER_EMAIL_ENVIRONMENT_ROUTE).toBe(
       "/global-config/email-environment",
-    );
-  });
-
-  test("the refusal of a write names the switch and where the settings are changed", () => {
-    expect(SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE).toContain(
-      "GLOBAL_EMAIL_SERVER_TYPE",
-    );
-    expect(SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE).toContain(
-      "email in the Helm chart's values",
-    );
-    expect(SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE).toContain("config.env");
-    expect(SERVER_EMAIL_SET_BY_ENVIRONMENT_MESSAGE).toContain(
-      "restart OneUptime",
     );
   });
 

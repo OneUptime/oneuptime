@@ -118,12 +118,8 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
-import ServerTwilioEnvironment, {
-  SERVER_TWILIO_CALL_VOICE_VARIABLE,
-  SERVER_TWILIO_ENVIRONMENT_ROUTE,
-  ServerTwilioEnvironmentAnswer,
-  ServerTwilioEnvironmentVariable,
-} from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
+import { CALL_VOICE } from "../../../../App/FeatureSet/AdminDashboard/src/Utils/SetByEnvironment";
+import { SERVER_TWILIO_ENVIRONMENT_ROUTE } from "../../../Types/CallAndSMS/ServerTwilioEnvironment";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { CALL_VOICE_DEFAULT_LABEL } from "../../../UI/Components/CallVoice/CallVoiceOptions";
@@ -135,6 +131,10 @@ import {
 } from "../../../UI/Components/CallVoice/CallVoiceSample";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
+import {
+  answerSendingEnvironmentAs,
+  getSendingEnvironmentCase,
+} from "../../Helpers/SendingEnvironmentAnswers";
 
 const WAIT_FOR_TIMEOUT: number = 20000;
 
@@ -157,8 +157,9 @@ const ENGLISH: Locale = JSON.parse(
   fs.readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8"),
 ) as Locale;
 
-const ENV_SID: string = "AC22222222222222222222222222222222";
-const TOKEN: string = "environment-auth-token-sentinel-11064";
+// The card's description while the variable sets the voice.
+const SET_BY: string =
+  "Set by GLOBAL_TWILIO_CALL_VOICE in config.env (twilio.callVoice in the Helm chart's values). Change it there and restart OneUptime.";
 
 // The voice an admin saved, which the variable then stands in front of.
 const SAVED_VOICE: string = "Polly.Amy-Neural";
@@ -187,27 +188,9 @@ async function answerGetItem(options: unknown): Promise<unknown> {
   return item;
 }
 
-// The answer the server gives for these variables, as it sends it.
-function answerFor(
-  values: Record<string, string>,
-): () => Promise<HTTPResponse<JSONObject>> {
-  const answer: ServerTwilioEnvironmentAnswer =
-    ServerTwilioEnvironment.toAnswer(
-      ServerTwilioEnvironment.read(values),
-      ServerTwilioEnvironment.readCallVoice(values),
-    );
-
-  return async (): Promise<HTTPResponse<JSONObject>> => {
-    return new HTTPResponse<JSONObject>(
-      200,
-      JSON.parse(JSON.stringify(answer)) as JSONObject,
-      {},
-    );
-  };
-}
-
-function voiceVariable(value: string): Record<string, string> {
-  return { [SERVER_TWILIO_CALL_VOICE_VARIABLE]: value };
+// What the server answers in the case of this name, one its own test holds it to.
+function answerAs(name: string): () => Promise<HTTPResponse<JSONObject>> {
+  return answerSendingEnvironmentAs("twilio", name);
 }
 
 async function settle(): Promise<void> {
@@ -266,7 +249,7 @@ beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
 
-  environmentAnswer = answerFor({});
+  environmentAnswer = answerAs("nothing is set");
 
   getJestSpyOn(API, "fetch").mockImplementation(
     async (options: unknown): Promise<unknown> => {
@@ -289,25 +272,21 @@ afterEach(() => {
 
 describe("set by GLOBAL_TWILIO_CALL_VOICE", () => {
   test("the variable's voice, by its name, with what it says and costs, and no Choose Voice button", async () => {
-    environmentAnswer = answerFor(voiceVariable("Polly.Matthew-Neural"));
+    environmentAnswer = answerAs("a voice alone");
 
     await renderPage();
 
     const card: HTMLElement = await voiceCard();
 
     expect(within(card).getByText(CALL_VOICE_CARD_COPY.title)).toBeVisible();
-    expect(
-      within(card).getByText(CALL_VOICE_CARD_COPY.environmentDescription),
-    ).toBeVisible();
+    expect(within(card).getByText(SET_BY)).toBeVisible();
     // The voice set, never the one saved.
     expect(within(card).getByTestId("call-voice-summary")).toHaveTextContent(
       "Matthew",
     );
     expect(card).not.toHaveTextContent("Amy");
     // Beside it, the variable that sets it.
-    expect(
-      within(card).getByText(SERVER_TWILIO_CALL_VOICE_VARIABLE),
-    ).toBeVisible();
+    expect(within(card).getByText(CALL_VOICE.variable)).toBeVisible();
     // Nothing here changes it.
     expect(
       within(card).queryAllByRole("button", {
@@ -338,13 +317,11 @@ describe("set by GLOBAL_TWILIO_CALL_VOICE", () => {
     ).toBeNull();
   });
 
-  test("beside the account's variables: both read-only, the token never drawn", async () => {
-    environmentAnswer = answerFor({
-      [ServerTwilioEnvironmentVariable.AccountSid]: ENV_SID,
-      [ServerTwilioEnvironmentVariable.AuthToken]: TOKEN,
-      [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
-      ...voiceVariable("Google.en-US-Neural2-F"),
-    });
+  test("beside the account's variables: both read-only", async () => {
+    const both: string =
+      "an account, its voice, and projects that choose theirs";
+
+    environmentAnswer = answerAs(both);
 
     await renderPage();
 
@@ -356,12 +333,19 @@ describe("set by GLOBAL_TWILIO_CALL_VOICE", () => {
     expect(
       screen.queryByRole("button", { name: CALL_VOICE_CARD_COPY.button }),
     ).toBeNull();
-    expect(screen.getByText(ENV_SID)).toBeVisible();
-    expect(document.body.textContent).not.toContain(TOKEN);
+    expect(
+      screen.getByText(
+        getSendingEnvironmentCase("twilio", both).answer[
+          "accountSid"
+        ] as string,
+      ),
+    ).toBeVisible();
   });
 
   test("a voice OneUptime does not offer: said above, by the variable's name, in a line of its own direction - and the voice it leaves is the account's default", async () => {
-    environmentAnswer = answerFor(voiceVariable("Polly.Joanna"));
+    environmentAnswer = answerAs(
+      "a voice that is none, and a switch that is neither",
+    );
 
     await renderPage();
 
@@ -375,7 +359,7 @@ describe("set by GLOBAL_TWILIO_CALL_VOICE", () => {
     ).toBeVisible();
 
     const line: HTMLElement = within(problem).getByText(
-      /^GLOBAL_TWILIO_CALL_VOICE: "Polly\.Joanna" is not a voice OneUptime offers/,
+      /^GLOBAL_TWILIO_CALL_VOICE: "Amy" is not a voice OneUptime offers/,
     );
 
     expect(line.tagName).toBe("BDI");
@@ -403,7 +387,7 @@ describe("set by GLOBAL_TWILIO_CALL_VOICE", () => {
 
 describe("not set by it", () => {
   test("the saved voice and its Choose Voice button, as before", async () => {
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
 
@@ -418,20 +402,11 @@ describe("not set by it", () => {
     expect(
       within(card).getByText(CALL_VOICE_CARD_COPY.description),
     ).toBeVisible();
-    expect(
-      within(card).queryByText(CALL_VOICE_CARD_COPY.environmentDescription),
-    ).toBeNull();
-    expect(
-      within(card).queryByText(SERVER_TWILIO_CALL_VOICE_VARIABLE),
-    ).toBeNull();
+    expect(card).not.toHaveTextContent(CALL_VOICE.variable);
   });
 
   test("the account's variables alone leave the voice to choose here", async () => {
-    environmentAnswer = answerFor({
-      [ServerTwilioEnvironmentVariable.AccountSid]: ENV_SID,
-      [ServerTwilioEnvironmentVariable.AuthToken]: TOKEN,
-      [ServerTwilioEnvironmentVariable.PrimaryPhoneNumber]: "+14155550100",
-    });
+    environmentAnswer = answerAs("an account for calls and SMS");
 
     await renderPage();
 
@@ -554,7 +529,7 @@ describe("Project Call Voices", () => {
   });
 
   test("set by the variable or not, the switch is the admin's to flip: it is a setting of its own", async () => {
-    environmentAnswer = answerFor(voiceVariable("Polly.Matthew-Neural"));
+    environmentAnswer = answerAs("a voice alone");
 
     await renderPage();
     await switchCard();

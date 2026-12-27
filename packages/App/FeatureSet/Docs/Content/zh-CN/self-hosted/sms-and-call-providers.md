@@ -73,7 +73,7 @@ flowchart TB
 
 ## 环境变量与 Helm 覆盖
 
-对于将凭据存储在 Secrets 而非 PostgreSQL 中的 GitOps、Terraform 或 Kubernetes 部署，可以分别独立设置 `GLOBAL_SMS_PROVIDER` 和 `GLOBAL_CALL_PROVIDER`。设置后，Admin Dashboard 会将当前启用的提供商显示为由环境变量配置管理。
+对于将凭据存储在 Secrets 而非 PostgreSQL 中的 GitOps、Terraform 或 Kubernetes 部署，可以分别独立设置 `GLOBAL_SMS_PROVIDER` 和 `GLOBAL_CALL_PROVIDER`。只要设置了其中一个，Admin Dashboard 就会显示它指定的提供商，以及其设置中的问题。提供商不在那里更改：请更改该变量并重启 OneUptime。
 
 :::tabs
 @tab Docker Compose
