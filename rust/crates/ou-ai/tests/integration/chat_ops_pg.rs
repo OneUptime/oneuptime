@@ -1129,6 +1129,8 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
         if call.method == "POST" {
             let n = bot_post_counter_clone.fetch_add(1, Ordering::SeqCst) + 1;
             (StatusCode::OK, json!({ "id": format!("teams-msg-{n}") }))
+        } else if call.path == "/v3/teams/team-123" {
+            (StatusCode::OK, json!({ "aadGroupId": "graph-team-123" }))
         } else {
             (StatusCode::OK, json!({}))
         }
@@ -1358,25 +1360,25 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
     .await?;
     assert_eq!(ch_status, StatusCode::OK);
 
-    bot_framework.wait_for_calls(6).await?;
+    bot_framework.wait_for_calls(7).await?;
     let bf_calls_after = bot_framework.calls();
     assert_eq!(
         bf_calls_after.len(),
-        6,
-        "expected team-details backfill GET + placeholder POST + in-place PUT update: {bf_calls_after:?}"
+        7,
+        "expected team-details backfill GET + placeholder POST + team-details GET + in-place PUT update: {bf_calls_after:?}"
     );
     assert_eq!(bf_calls_after[3].method, "GET");
     assert_eq!(bf_calls_after[3].path, "/v3/teams/team-123");
     assert_eq!(bf_calls_after[4].method, "POST");
     let ph_payload: Value = serde_json::from_str(&bf_calls_after[4].body)?;
     assert_eq!(ph_payload["text"], "Looking into it…");
-    assert_eq!(bf_calls_after[5].method, "PUT");
+    assert_eq!(bf_calls_after[6].method, "PUT");
     assert!(
-        bf_calls_after[5].path.ends_with("/activities/teams-msg-3"),
+        bf_calls_after[6].path.ends_with("/activities/teams-msg-3"),
         "{}",
-        bf_calls_after[5].path
+        bf_calls_after[6].path
     );
-    let updated_payload: Value = serde_json::from_str(&bf_calls_after[5].body)?;
+    let updated_payload: Value = serde_json::from_str(&bf_calls_after[6].body)?;
     assert_eq!(
         updated_payload["entities"][0]["additionalType"],
         json!(["AIGeneratedContent"])
@@ -1411,9 +1413,11 @@ async fn microsoft_teams_personal_channel_ai_store_compliance_and_feedback() -> 
         "expected Graph 1:1 chat history call with $top=20: {graph_calls:?}"
     );
     assert!(
-        graph_calls
-            .iter()
-            .any(|c| c.path.ends_with("/replies") && c.query.as_deref() == Some("$top=20")),
+        graph_calls.iter().any(|c| {
+            c.path.contains("/teams/graph-team-123/")
+                && c.path.ends_with("/replies")
+                && c.query.as_deref() == Some("$top=20")
+        }),
         "expected Graph thread replies call with $top=20: {graph_calls:?}"
     );
 

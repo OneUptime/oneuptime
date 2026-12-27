@@ -1192,7 +1192,7 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
             "serviceUrl": teams_base,
             "channelData": {
                 "tenant": {"id": "TENANT_TEAMS_E2"},
-                "team": {"id": "team-g-1"},
+                "team": {"id": "team-g-1", "aadGroupId": "graph-team-g-1"},
                 "channel": {"id": "19:chan-g-1@thread.tacv2"}
             },
             "from": {"aadObjectId": "AAD_TEAMS_U1"},
@@ -1232,7 +1232,7 @@ async fn teams_router_edge_cases_actions_feedback_history_and_placeholder_fallba
         recorded
             .lock()
             .iter()
-            .any(|(m, p)| m == "GRAPH" && p.contains("teams/")),
+            .any(|(m, p)| m == "GRAPH" && p.contains("teams/graph-team-g-1/")),
         "expected Graph channel thread history attempt"
     );
 

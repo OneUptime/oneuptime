@@ -10,8 +10,11 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use ou_notifications::chat_ai::{ChatAiAnswer, ChatAiAnswerer, ChatAiOutcome, ChatAiRequest};
+use ou_notifications::chat_ai::{
+    ChatAiAnswer, ChatAiAnswerer, ChatAiOutcome, ChatAiRequest, ChatAiRole, ChatAiTurn,
+};
 use ou_notifications::router::NotificationRouterState;
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use ou_notifications::{set_installation_brand, InstallationBrand};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -29,6 +32,8 @@ const ASKED: [&str; 2] = ["may I answer?", "what is down?"];
 #[derive(Debug, Default)]
 struct RecordingAi {
     asked: Mutex<Vec<String>>,
+    /// What each question came with that was said before it.
+    said_before: Mutex<Vec<Vec<ChatAiTurn>>>,
     /// While a test holds it, the AI thinks.
     may_answer: tokio::sync::Mutex<()>,
 }
@@ -41,6 +46,7 @@ impl ChatAiAnswerer for RecordingAi {
     }
 
     async fn answer_question(&self, request: ChatAiRequest) -> ChatAiOutcome {
+        self.said_before.lock().push(request.history);
         self.asked.lock().push(request.question);
         drop(self.may_answer.lock().await);
         ChatAiOutcome::Answered(ChatAiAnswer {
@@ -122,6 +128,13 @@ fn mentioning(mut message: Value, id: &str, name: &str) -> Value {
 
 async fn teams() -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn std::error::Error>>
 {
+    teams_on_a_server(|state| state).await
+}
+
+/// The same, on a server that is set up as `set_up` says.
+async fn teams_on_a_server(
+    set_up: impl FnOnce(NotificationRouterState) -> NotificationRouterState,
+) -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -129,10 +142,10 @@ async fn teams() -> Result<Option<(ou_testkit::TestPgDatabase, Teams)>, Box<dyn 
     let keys = bot_keys().await?;
     let connector = FakeProvider::start(StatusCode::OK, r#"{"id":"1:reply"}"#).await?;
     let ai = Arc::new(RecordingAi::default());
-    let app = router(NotificationRouterState {
+    let app = router(set_up(NotificationRouterState {
         chat_ai: Some(Arc::clone(&ai) as Arc<dyn ChatAiAnswerer>),
         ..teams_state(&world, &keys)
-    });
+    }));
     Ok(Some((
         db,
         Teams {
@@ -292,5 +305,84 @@ async fn a_question_is_taken_at_once_and_answered_when_the_model_is_done() -> Te
     teams.once_written(1).await;
     drop(thinking);
     assert_eq!(teams.once_written(2).await, ASKED);
+    Ok(())
+}
+
+/// Microsoft Graph tells what was said in a thread, and knows its team by another id than the one
+/// the messages in it carry.
+#[tokio::test]
+async fn a_question_in_a_thread_comes_with_what_was_said_in_it_before() -> TestResult {
+    let microsoft = FakeMicrosoft::start().await?;
+    let server = teams_on_a_server(|state| NotificationRouterState {
+        teams_client: Some(Arc::new(microsoft.client())),
+        teams_app: FakeMicrosoft::app(),
+        teams_bot_token: None,
+        ..state
+    });
+    let (_db, teams) = ou_testkit::or_skip!(server.await?);
+    let team = "19:team@thread.tacv2";
+    let of_the_team = json!({ "id": team, "name": "Payments", "aadGroupId": "graph-team" });
+    microsoft.answers(&format!("/v3/teams/{team}"), of_the_team.clone());
+    let person = json!({ "user": { "id": "aad-dana" } });
+    let bot = json!({ "application": { "id": BOT_APP_ID } });
+    let wrote = |minute: &str, by: &Value, text: &str| {
+        json!({
+            "id": minute, "from": by, "body": { "contentType": "html", "content": text },
+            "createdDateTime": format!("2027-01-05T10:{minute}:00.000Z")
+        })
+    };
+    let thread = "/v1.0/teams/graph-team/channels/19:incidents@thread.tacv2/messages/1700000000000";
+    microsoft.answers(thread, wrote("01", &person, "<p>Checkout is slow</p>"));
+    let replies = [
+        wrote("03", &person, "<p>Since the deploy?</p>"),
+        wrote("02", &bot, "<p>Its database has no connection left</p>"),
+    ];
+    let replies = json!({ "value": replies });
+    microsoft.answers(&format!("{thread}/replies"), replies);
+
+    let ask = |conversation: &str, kind: &str, team: &Value| {
+        let text = "<at>OneUptime</at> what is down?";
+        let mut question = teams.message(RESPONDER_TEAMS, conversation, kind, text);
+        question["serviceUrl"] = json!(microsoft.address());
+        question["channelData"]["team"] = team.clone();
+        mentioning(question, &format!("28:{BOT_APP_ID}"), "OneUptime")
+    };
+    let elsewhere = "19:incidents@thread.tacv2;messageid=1700000000009";
+    let log = ou_testkit::CapturedLog::default();
+    let _listening = log.listen();
+    for (count, question) in [
+        ask(CHANNEL, "channel", &json!({ "id": team })),
+        ask(CHANNEL, "channel", &of_the_team),
+        // Of a thread Microsoft does not tell of.
+        ask(elsewhere, "channel", &of_the_team),
+        // What people say to each other there is not for the model.
+        ask(GROUP_CHAT, "groupChat", &Value::Null),
+    ]
+    .iter()
+    .enumerate()
+    {
+        teams.deliver(question).await?;
+        until(|| teams.ai.said_before.lock().len() == count + 1).await;
+    }
+    let turn = |role: ChatAiRole, content: &str| ChatAiTurn {
+        role,
+        content: content.to_owned(),
+    };
+    let in_the_thread = vec![
+        turn(ChatAiRole::User, "Checkout is slow"),
+        turn(ChatAiRole::Assistant, "Its database has no connection left"),
+        turn(ChatAiRole::User, "Since the deploy?"),
+    ];
+    assert_eq!(
+        *teams.ai.said_before.lock(),
+        [in_the_thread.clone(), in_the_thread, vec![], vec![]]
+    );
+    let mut told = log.lines();
+    told.retain(|line| line.contains("what was said in a thread"));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("WARN "), "{told:?}");
+    let mut reads = microsoft.reads();
+    reads.retain(|read| read.contains("/chats/") && read.ends_with("/messages"));
+    assert_eq!(reads, Vec::<String>::new());
     Ok(())
 }

@@ -19,7 +19,6 @@ use crate::chat_ai::{
 use crate::chat_members::ChatMember;
 use crate::router::workspace_common::{product_name_of, CHAT_AI_NOT_AVAILABLE};
 use crate::router::NotificationRouterState;
-use crate::teams::MicrosoftTeamsClient;
 
 /// A question, and who asks it.
 pub(super) struct Question {
@@ -79,8 +78,7 @@ pub(super) async fn answer_question(
         None
     };
 
-    // Gather prior conversation turns best-effort via Microsoft Graph.
-    let history = gather_teams_history(state, teams, message, member.project_id).await;
+    let history = said_before(state, message, place, member.project_id).await;
 
     let text_of = |pointer: &str| {
         let text = message.text_at(pointer)?.trim();
@@ -181,57 +179,44 @@ pub(super) async fn answer_question(
     }
 }
 
-/// Fetches prior Microsoft Teams conversation turns via Microsoft Graph, degrading cleanly to
-/// an empty list on any missing ID or Graph failure.
-async fn gather_teams_history(
+/// What was said in the thread, or in the chat somebody has with the bot, before a question.
+/// Nothing when Microsoft Graph does not tell: the question is answered without it.
+async fn said_before(
     state: &NotificationRouterState,
-    teams: &MicrosoftTeamsClient,
     message: &TeamsMessage,
+    place: &TeamsPlace<'_>,
     project_id: Uuid,
 ) -> Vec<ChatAiTurn> {
     let conversation_id = message.conversation_id();
-    let Some(graph_token) = graph_token_of(state, teams, project_id).await else {
+    let thread = parse_teams_thread_root_message_id(conversation_id);
+    // What people say to each other in a group chat goes to no model.
+    if thread.is_none() && message.conversation_type() != "personal" {
+        return Vec::new();
+    }
+    let Some(token) = graph_token_of(state, place.teams, project_id).await else {
         return Vec::new();
     };
-    let current_message_id = message.text_at("/id").unwrap_or_default();
+    let said = if let Some(first) = thread {
+        let channel = message.text_at("/channelData/channel/id");
+        let (Some(channel), Some(team)) = (channel, place.graph_team_id().await) else {
+            return Vec::new();
+        };
+        let said = place
+            .teams
+            .channel_thread_messages_raw(&token, &team, channel, first, 20);
+        said.await.inspect_err(
+            |error| tracing::warn!(%project_id, %error, "Microsoft Teams did not tell what was said in a thread before a question in it."),
+        )
+    } else {
+        let said = place.teams.chat_messages_raw(&token, conversation_id, 20);
+        said.await.inspect_err(
+            |error| tracing::debug!(%error, "Microsoft Teams did not tell what was said in a chat before a question in it."),
+        )
+    };
     let bot_id = message
         .text_at("/recipient/id")
         .or_else(|| state.teams_app.client().map(|(id, _)| id))
         .unwrap_or("");
-
-    let raw_messages = if message.conversation_type() == "personal" {
-        match teams
-            .chat_messages_raw(&graph_token, conversation_id, 20)
-            .await
-        {
-            Ok(msgs) => msgs,
-            Err(err) => {
-                tracing::debug!(error = %err, "Failed to fetch Teams 1:1 chat history; proceeding statelessly.");
-                return Vec::new();
-            }
-        }
-    } else {
-        let team_id = message.text_at("/channelData/team/id").unwrap_or_default();
-        let channel_id = message
-            .text_at("/channelData/channel/id")
-            .unwrap_or_default();
-        let Some(root_id) = parse_teams_thread_root_message_id(conversation_id) else {
-            return Vec::new();
-        };
-        if team_id.is_empty() || channel_id.is_empty() {
-            return Vec::new();
-        }
-        match teams
-            .channel_thread_messages_raw(&graph_token, team_id, channel_id, root_id, 20)
-            .await
-        {
-            Ok(msgs) => msgs,
-            Err(err) => {
-                tracing::debug!(error = %err, "Failed to fetch Teams channel thread history; proceeding statelessly.");
-                return Vec::new();
-            }
-        }
-    };
-
-    build_teams_history(&raw_messages, bot_id, current_message_id)
+    let question = message.text_at("/id").unwrap_or_default();
+    build_teams_history(&said.unwrap_or_default(), bot_id, question)
 }

@@ -1156,8 +1156,9 @@ impl MicrosoftTeamsClient {
             .unwrap_or_default())
     }
 
-    /// Fetches a Teams channel thread's replies plus its root message via Microsoft Graph
-    /// (`MicrosoftTeams.getConversationHistoryTurns`).
+    /// The last replies in a channel's thread and the message it began with
+    /// (`MicrosoftTeams.getConversationHistoryTurns`). `team_id` is the team's id in Microsoft
+    /// Graph, not the one its messages name it by.
     pub async fn channel_thread_messages_raw(
         &self,
         graph_token: &str,
@@ -1166,27 +1167,23 @@ impl MicrosoftTeamsClient {
         root_message_id: &str,
         limit: usize,
     ) -> Result<Vec<Value>, TeamsError> {
-        let origin = self.graph_origin();
-        let team = encode_uri_segment(team_id);
-        let channel = encode_uri_segment(channel_id);
-        let root = encode_uri_segment(root_message_id);
-        let replies_url = format!(
-            "{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}/replies?$top={}",
-            limit.clamp(1, 50)
+        let thread = format!(
+            "{}/v1.0/teams/{}/channels/{}/messages/{}",
+            self.graph_origin(),
+            encode_uri_segment(team_id),
+            encode_uri_segment(channel_id),
+            encode_uri_segment(root_message_id)
         );
-        let mut raw_messages = match self.graph_get(graph_token, &replies_url).await {
-            Ok(page) => page
-                .get("value")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        let root_url = format!("{origin}/v1.0/teams/{team}/channels/{channel}/messages/{root}");
-        if let Ok(root_msg) = self.graph_get(graph_token, &root_url).await {
-            raw_messages.push(root_msg);
+        let replies = format!("{thread}/replies?$top={}", limit.clamp(1, 50));
+        let replies = self.graph_get(graph_token, &replies).await?;
+        let mut said = replies["value"].as_array().cloned().unwrap_or_default();
+        match self.graph_get(graph_token, &thread).await {
+            Ok(first) => said.push(first),
+            Err(error) => {
+                tracing::warn!(%error, "Microsoft Teams did not tell the message a thread began with.");
+            }
         }
-        Ok(raw_messages)
+        Ok(said)
     }
 
     /// Archives a Microsoft Teams channel via Microsoft Graph.
