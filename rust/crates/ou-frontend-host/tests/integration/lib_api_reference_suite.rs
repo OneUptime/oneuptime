@@ -595,9 +595,8 @@ async fn reference_static_assets_serve_precompressed_etags_304_and_ranges() -> T
     Ok(())
 }
 
-/// Index.ts's pickLanguage: the first language of Accept-Language whose primary subtag is one
-/// the reference has, whatever its weight (Chinese never: its pages are zh-CN and zh-TW), and
-/// English without one. Node reads a repeated header as one, joined with ", ".
+/// The language of an address that names none: the one `Accept-Language` wants most (including
+/// `zh-CN`, `zh-TW`, and Norwegian), else English. Repeated headers are joined with ", ".
 #[tokio::test]
 async fn the_reference_picks_a_language_as_pick_language_does() -> TestResult {
     let app = reference(true).into_router();
@@ -605,10 +604,10 @@ async fn the_reference_picks_a_language_as_pick_language_does() -> TestResult {
         (&[][..], "en"),
         (&[""][..], "en"),
         (&["de-DE,de;q=0.9"][..], "de"),
-        (&["zh-CN,zh;q=0.9,en;q=0.8"][..], "en"),
-        (&["zh-TW, fa"][..], "fa"),
-        (&["fr;q=0.1, de;q=0.9"][..], "fr"),
-        (&["nb-NO, da"][..], "da"),
+        (&["zh-CN,zh;q=0.9,en;q=0.8"][..], "zh-CN"),
+        (&["zh-TW, fa"][..], "zh-TW"),
+        (&["fr;q=0.1, de;q=0.9"][..], "de"),
+        (&["nb-NO, da"][..], "no"),
         (&["ES"][..], "es"),
         (&[" , ;q=1, ja"][..], "ja"),
         (&["xx", "hi-IN"][..], "hi"),
