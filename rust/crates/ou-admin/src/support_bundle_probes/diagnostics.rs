@@ -9,15 +9,14 @@ use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::PgPool;
 
-use crate::certificates::is_internal_record_domain;
 use crate::global_probes_behind::{run_by, ProbeRunBy};
+use crate::health_catalogue::catalogue;
 use crate::postgres_health::parse_duration_ms;
 use crate::probe_behind::{read_global_probes_behind, BEHIND_ON_DEVICE_POLLS};
-use crate::probe_fleet::{read_probe_fleet, to_bundle_json as fleet_to_bundle_json, Autoscaler};
-use crate::text::js_trim;
+use crate::probe_fleet::{read_probe_fleet, to_bundle_json as fleet_to_bundle_json};
 use crate::tls_certificates::{
-    certificate_lead_time_ms, read_certificate_order_failure, CertificateOrderFailure,
-    TLS_EXPIRY_WARNING_DAYS,
+    read_failed_first_order, read_ordered_certificates, CertificateOrderFailure,
+    OrderedCertificate, TlsCertificateStatus, TLS_EXPIRY_WARNING_DAYS,
 };
 use crate::AdminState;
 
@@ -769,16 +768,11 @@ pub async fn global_probes_behind_section(state: &AdminState, now: DateTime<Utc>
             }
             match probe_run_by {
                 ProbeRunBy::Chart { helm, running } => {
-                    let autoscaler = match helm.autoscaler {
-                        Autoscaler::None => "none",
-                        Autoscaler::Keda => "keda",
-                        Autoscaler::Hpa => "hpa",
-                    };
                     item.insert(
                         "helm".to_string(),
                         json!({
                             "valuesPath": helm.values_path,
-                            "autoscaler": autoscaler,
+                            "autoscaler": helm.autoscaler,
                             "maxReplicas": helm.max_replicas,
                             "running": running,
                         }),
@@ -819,59 +813,29 @@ pub async fn global_probes_behind_section(state: &AdminState, now: DateTime<Utc>
 // 13. `tlsCertificates` (`serializeTlsCertificateSummary(readTlsCertificateExpirySummary())`)
 // ---------------------------------------------------------------------------
 
-struct TlsDiagnosticItem {
-    domain: String,
-    is_primary_host: bool,
-    expires_at: DateTime<Utc>,
-    days_until_expiry: i64,
-    status: &'static str,
-    recent_order_failures: f64,
-    last_order_error: Option<String>,
-    last_order_cause: Option<String>,
-    last_order_failed_at: Option<DateTime<Utc>>,
-}
-
-impl TlsDiagnosticItem {
-    fn to_json(&self) -> Value {
-        json!({
-            "domain": self.domain,
-            "isPrimaryHost": self.is_primary_host,
-            "expiresAt": iso(self.expires_at),
-            "daysUntilExpiry": self.days_until_expiry,
-            "status": self.status,
-            "recentOrderFailures": js_number(self.recent_order_failures),
-            "lastOrderError": self
-                .last_order_error
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(scrub_secrets_from_message),
-            "lastOrderCause": self.last_order_cause,
-            "lastOrderFailedAt": self.last_order_failed_at.map(iso),
-        })
-    }
+fn certificate_to_json(certificate: &OrderedCertificate, is_primary_host: bool) -> Value {
+    let failure = certificate.failure.as_ref();
+    json!({
+        "domain": certificate.domain,
+        "isPrimaryHost": is_primary_host,
+        "expiresAt": iso(certificate.expires_at),
+        "daysUntilExpiry": certificate.days_until_expiry,
+        "status": certificate.status,
+        "recentOrderFailures": js_number(certificate.failed_orders()),
+        "lastOrderError": failure.and_then(CertificateOrderFailure::reason),
+        "lastOrderCause": failure.and_then(|failure| failure.cause.as_deref()),
+        "lastOrderFailedAt": failure.map(|failure| iso(failure.failed_at)),
+    })
 }
 
 pub async fn tls_certificates_summary(state: &AdminState, now: DateTime<Utc>) -> Value {
     let Some(pool) = state.postgres_pool() else {
         return Value::Null;
     };
-    let tls_settings = &state.health_settings().tls_certificates;
-    let primary_host_domain = {
-        let d = tls_settings.host_domain();
-        (!d.is_empty()).then_some(d)
-    };
-
-    type AcmeCertificateRow = (Option<String>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
-    let rows: Vec<AcmeCertificateRow> = match sqlx::query_as(
-        r#"SELECT "domain", "expiresAt", "issuedAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "expiresAt" ASC NULLS LAST"#,
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
+    let settings = &state.health_settings().tls_certificates;
+    let cache = state.cache_backend().map(|cache| cache.as_ref());
+    let certificates = match read_ordered_certificates(pool, cache, None, now).await {
+        Ok(certificates) => certificates,
         Err(err) => {
             tracing::error!(
                 "AdminHealth: could not read TLS certificate summary for the support bundle: {err}"
@@ -879,128 +843,42 @@ pub async fn tls_certificates_summary(state: &AdminState, now: DateTime<Utc>) ->
             return Value::Null;
         }
     };
-
-    // Deduplicate by normalized lowercase domain, keeping the certificate that expires latest.
-    let mut latest_by_domain: HashMap<String, (DateTime<Utc>, Option<DateTime<Utc>>)> =
-        HashMap::new();
-    for (row_domain, expires_at, issued_at) in rows {
-        let normalized = js_trim(row_domain.as_deref().unwrap_or_default()).to_lowercase();
-        let Some(expires_at) = expires_at else {
-            continue;
-        };
-        if normalized.is_empty() || is_internal_record_domain(&normalized) {
-            continue;
-        }
-        let replace = latest_by_domain
-            .get(&normalized)
-            .is_none_or(|(existing, _)| expires_at > *existing);
-        if replace {
-            latest_by_domain.insert(normalized, (expires_at, issued_at));
-        }
-    }
-
-    let host_without_cert = primary_host_domain
-        .as_ref()
-        .filter(|d| {
-            tls_settings.is_provisioning_ssl
-                && !is_internal_record_domain(d)
-                && !latest_by_domain.contains_key(*d)
-        })
-        .cloned();
-
-    let mut failures_by_domain: HashMap<String, CertificateOrderFailure> = HashMap::new();
-    if let Some(cache) = state.cache_backend() {
-        let mut failure_domains: Vec<String> = latest_by_domain.keys().cloned().collect();
-        if let Some(ref host_domain) = host_without_cert {
-            failure_domains.push(host_domain.clone());
-        }
-        for domain in failure_domains {
-            if let Some(failure) = read_certificate_order_failure(cache.as_ref(), &domain).await {
-                failures_by_domain.insert(domain, failure);
-            }
-        }
-    }
-
-    let warning_window_ms = (TLS_EXPIRY_WARNING_DAYS * DAY_IN_MS) as f64;
-    let mut items: Vec<TlsDiagnosticItem> = latest_by_domain
-        .into_iter()
-        .map(|(domain, (expires_at, issued_at))| {
-            let ms_left = (expires_at - now).num_milliseconds();
-            let days_until_expiry = ms_left.div_euclid(DAY_IN_MS);
-            let lead_ms = certificate_lead_time_ms(warning_window_ms, issued_at, expires_at);
-            let status = if ms_left <= 0 {
-                "expired"
-            } else if (ms_left as f64) <= lead_ms {
-                "expiring_soon"
-            } else {
-                "healthy"
-            };
-            let failure = failures_by_domain.get(&domain);
-            let is_primary_host = primary_host_domain.as_deref() == Some(domain.as_str());
-            TlsDiagnosticItem {
-                domain,
-                is_primary_host,
-                expires_at,
-                days_until_expiry,
-                status,
-                recent_order_failures: failure.map_or(0.0, |f| f.failures),
-                last_order_error: failure.map(|f| f.error.clone()),
-                last_order_cause: failure.and_then(|f| f.cause.clone()),
-                last_order_failed_at: failure.map(|f| f.failed_at),
-            }
-        })
-        .collect();
-
-    items.sort_by(|a, b| {
-        a.expires_at
-            .cmp(&b.expires_at)
-            .then_with(|| a.domain.cmp(&b.domain))
-    });
-
-    let expired: Vec<Value> = items
-        .iter()
-        .filter(|i| i.status == "expired")
-        .map(TlsDiagnosticItem::to_json)
-        .collect();
-    let expiring_soon: Vec<Value> = items
-        .iter()
-        .filter(|i| i.status == "expiring_soon")
-        .map(TlsDiagnosticItem::to_json)
-        .collect();
-    let repeated_failures: Vec<Value> = items
-        .iter()
-        .filter(|i| i.recent_order_failures >= TLS_REPEATED_FAILURE_THRESHOLD as f64)
-        .map(TlsDiagnosticItem::to_json)
-        .collect();
-    let healthy_count = items
-        .len()
-        .saturating_sub(expired.len() + expiring_soon.len());
-    let primary_host_certificate = items
-        .iter()
-        .find(|i| i.is_primary_host)
-        .map(TlsDiagnosticItem::to_json);
-
-    let primary_host_not_issued = host_without_cert.and_then(|domain| {
-        let failure = failures_by_domain.get(&domain)?;
-        Some(json!({
-            "domain": domain,
+    let host = settings.host_domain();
+    let is_host = |certificate: &OrderedCertificate| certificate.domain == host;
+    let listed = |is_listed: &dyn Fn(&OrderedCertificate) -> bool| -> Vec<Value> {
+        let listed = certificates.iter().filter(|it| is_listed(it));
+        listed
+            .map(|certificate| certificate_to_json(certificate, is_host(certificate)))
+            .collect()
+    };
+    let expired = listed(&|it| it.status == TlsCertificateStatus::Expired);
+    let expiring_soon = listed(&|it| it.status == TlsCertificateStatus::ExpiringSoon);
+    let repeated_failures = listed(&OrderedCertificate::fails_to_renew);
+    let primary_host_certificate = listed(&is_host).pop();
+    let failed_first_order = match &primary_host_certificate {
+        Some(_) => None,
+        None => read_failed_first_order(cache, settings).await,
+    };
+    let primary_host_not_issued = failed_first_order.map(|failure| {
+        json!({
+            "domain": host,
             "recentOrderFailures": js_number(failure.failures),
-            "lastOrderError": (!failure.error.is_empty()).then(|| scrub_secrets_from_message(&failure.error)),
+            "lastOrderError": failure.reason(),
             "lastOrderCause": failure.cause,
             "lastOrderFailedAt": iso(failure.failed_at),
-        }))
+        })
     });
 
     json!({
         "checkedAt": iso(now),
         "warningThresholdDays": TLS_EXPIRY_WARNING_DAYS,
-        "repeatedFailureThreshold": TLS_REPEATED_FAILURE_THRESHOLD,
-        "totalCertificates": items.len(),
-        "healthyCount": healthy_count,
+        "repeatedFailureThreshold": catalogue().limits.tls_cert_repeated_failure_fix_count,
+        "totalCertificates": certificates.len(),
+        "healthyCount": certificates.len() - expired.len() - expiring_soon.len(),
         "expiringSoonCount": expiring_soon.len(),
         "expiredCount": expired.len(),
         "repeatedFailureCount": repeated_failures.len(),
-        "primaryHostDomain": primary_host_domain,
+        "primaryHostDomain": (!host.is_empty()).then_some(&host),
         "primaryHostCertificate": primary_host_certificate,
         "primaryHostNotIssued": primary_host_not_issued,
         "expired": expired,

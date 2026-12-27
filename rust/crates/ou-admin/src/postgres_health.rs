@@ -715,7 +715,7 @@ pub async fn read_postgres_health(
         }
         Err(err) => failed("the connections", &err),
     }
-    match read_lock_waits(pool).await {
+    match read_lock_waits(pool, LOCK_WAIT_COUNTED_AFTER_SECONDS).await {
         Ok(waits) => snapshot.lock_waits = Some(waits),
         Err(err) => failed("the lock waits", &err),
     }
@@ -853,7 +853,11 @@ fn most_waited_for(
         .map(|(pid, _)| pid)
 }
 
-async fn read_lock_waits(pool: &PgPool) -> Result<PostgresLockWaits, sqlx::Error> {
+/// The waits that last longer than `counted_after` seconds, and whom most of them wait for.
+async fn read_lock_waits(
+    pool: &PgPool,
+    counted_after: f64,
+) -> Result<PostgresLockWaits, sqlx::Error> {
     let rows = sqlx::query(AssertSqlSafe(LOCK_WAITERS_SQL.as_str()))
         .fetch_all(pool)
         .await?;
@@ -872,9 +876,7 @@ async fn read_lock_waits(pool: &PgPool) -> Result<PostgresLockWaits, sqlx::Error
     }
     let counted: Vec<(i32, &LockWaiter)> = waiters
         .iter()
-        .filter(|(_, waiter)| {
-            !waiter.is_advisory && waiter.waited_seconds > LOCK_WAIT_COUNTED_AFTER_SECONDS
-        })
+        .filter(|(_, waiter)| !waiter.is_advisory && waiter.waited_seconds > counted_after)
         .map(|(pid, waiter)| (*pid, waiter))
         .collect();
     let blocker = match most_waited_for(&counted, &waiters) {
@@ -1738,6 +1740,65 @@ mod tests {
         for finding in [unnamed, named, migration, prepared] {
             no_placeholder_left(&finding);
         }
+    }
+
+    async fn change(held: impl sqlx::PgExecutor<'_>, id: i32) -> Result<(), sqlx::Error> {
+        sqlx::query(r#"UPDATE "Held" SET id = id WHERE id = $1"#)
+            .bind(id)
+            .execute(held)
+            .await?;
+        Ok(())
+    }
+
+    /// One change waits for a transaction left open, another for that change: the session left
+    /// open is the one to end.
+    #[tokio::test]
+    async fn the_session_all_wait_for_is_read_from_the_database(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let database = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = database.connect().await?;
+        sqlx::query(r#"CREATE TABLE "Held" AS SELECT generate_series(1, 2) AS id"#)
+            .execute(&pool)
+            .await?;
+        let mut left_open = pool.begin().await?;
+        change(&mut *left_open, 1).await?;
+        let its_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *left_open)
+            .await?;
+        let mut between = pool.begin().await?;
+        change(&mut *between, 2).await?;
+        let first = tokio::spawn(async move {
+            change(&mut *between, 1).await?;
+            between.commit().await
+        });
+        ou_testkit::until_a_statement_waits(&pool).await?;
+        let its_pool = pool.clone();
+        let second = tokio::spawn(async move { change(&its_pool, 2).await });
+
+        let mut waits = read_lock_waits(&pool, 0.0).await?;
+        for _ in 0..600 {
+            if waits.waiting_long == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            waits = read_lock_waits(&pool, 0.0).await?;
+        }
+        assert_eq!((waits.waiting_long, waits.waiting_very_long), (2, 0));
+        assert!(waits
+            .longest_wait_seconds
+            .is_some_and(|waited| waited > 0.0));
+        let head = waits.blocker.ok_or("a session holds the others up")?;
+        assert_eq!(head.pid, its_pid);
+        assert_eq!(head.state.as_deref(), Some("idle in transaction"));
+        // A wait of an hour would be long: none of these is.
+        let long = read_lock_waits(&pool, 3600.0).await?;
+        assert_eq!((long.waiting_long, long.blocker), (0, None));
+
+        left_open.rollback().await?;
+        first.await??;
+        second.await??;
+        assert_eq!(read_lock_waits(&pool, 0.0).await?.waiting_long, 0);
+        Ok(())
     }
 
     #[test]

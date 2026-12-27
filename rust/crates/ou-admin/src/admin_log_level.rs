@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_runtime::faults::caught;
-use ou_runtime::log_level;
+use ou_runtime::log_level::{self, MAX_RAISED_LOG_LEVEL_MINUTES};
 pub use ou_runtime::log_level::{LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_wire::ExceptionCode;
 use parking_lot::RwLock;
@@ -34,9 +34,6 @@ use crate::instance_health_log::InstanceHealthLogEntry;
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::raised_log_level_audit;
 use crate::AdminState;
-
-/// Maximum duration a raised log level may hold (4 hours, matching Node's `MAX_RAISED_LOG_LEVEL_MINUTES`).
-pub const MAX_RAISED_LOG_LEVEL_MINUTES: u64 = 240;
 
 /// Supported services matching Node's `RAISED_LOG_LEVEL_SERVICES`.
 pub const RAISED_LOG_LEVEL_SERVICES: &[&str] = &log_level::RAISED_LOG_LEVEL_SERVICES;
@@ -260,12 +257,6 @@ impl DynamicLogLevelController {
         }
     }
 
-    /// A stored raise of `service`, or `None`: one that is not, or another service's.
-    fn parse(raw: &str, service: &str) -> Option<RaisedLogLevel> {
-        let value = serde_json::from_str::<Value>(raw).ok()?;
-        RaisedLogLevel::parse(&value).filter(|raise| raise.service == service)
-    }
-
     /// Every raise that holds now, read from `cache` (Node's `readAll`).
     ///
     /// # Errors
@@ -290,7 +281,7 @@ impl DynamicLogLevelController {
             if let Some(raise) = cache
                 .get(&self.cache_key(service))
                 .await?
-                .and_then(|raw| Self::parse(&raw, service))
+                .and_then(|raw| RaisedLogLevel::stored_for(service, &raw))
                 .filter(|raise| raise.is_active(now))
             {
                 raises.push(raise);
@@ -361,22 +352,22 @@ impl DynamicLogLevelController {
         &self,
         service: &str,
         level: &str,
-        minutes: u64,
+        minutes: i64,
         raised_by_user_id: Option<String>,
         cache: Option<&Arc<dyn CacheBackend>>,
     ) -> Result<RaisedLogLevel, CacheError> {
-        let minutes = minutes.min(MAX_RAISED_LOG_LEVEL_MINUTES);
+        let minutes = minutes.clamp(1, MAX_RAISED_LOG_LEVEL_MINUTES);
         let raise = RaisedLogLevel::new(
             service,
             &level.to_ascii_uppercase(),
             Utc::now(),
-            i64::try_from(minutes).unwrap_or(60),
+            minutes,
             raised_by_user_id,
         );
         if let Some(cache) = cache {
             let stored = serde_json::to_string(&raise)
                 .map_err(|error| CacheError::Backend(error.to_string()))?;
-            let lasts = Duration::from_secs(minutes.saturating_mul(60).max(60));
+            let lasts = Duration::from_secs(minutes.unsigned_abs() * 60);
             cache.set(&self.cache_key(service), stored, lasts).await?;
         }
         self.known
@@ -409,7 +400,7 @@ impl DynamicLogLevelController {
                     stored
                 }
             };
-            ended = stored.and_then(|raw| Self::parse(&raw, service));
+            ended = stored.and_then(|raw| RaisedLogLevel::stored_for(service, &raw));
         }
         self.apply();
         Ok(ended.filter(|raise| raise.is_active(Utc::now())))
@@ -464,6 +455,40 @@ pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderM
     }))
 }
 
+/// The kind of service that `body` names, "app" when it names none, or a sentence that says which
+/// there are to do `what` with.
+fn service_in<'a>(body: &'a Value, what: &str) -> Result<&'a str, String> {
+    match body.get("service") {
+        None | Some(Value::Null) => Some("app"),
+        Some(named) => (named.as_str()).filter(|name| RAISED_LOG_LEVEL_SERVICES.contains(name)),
+    }
+    .ok_or_else(|| {
+        let services = RAISED_LOG_LEVEL_SERVICES.join(", ");
+        format!("Choose which services to {what}: one of {services}.")
+    })
+}
+
+/// The service, the level and the minutes of the raise that `body` asks for, or what to correct.
+fn raise_in(body: &Value) -> Result<(&str, String, i64), String> {
+    let service = service_in(body, "raise the log level of")?;
+    let level = body.get("level").and_then(Value::as_str);
+    let level = level
+        .map(|level| level.trim().to_ascii_uppercase())
+        .filter(|level| VALID_LOG_LEVELS.contains(&level.as_str()))
+        .ok_or("Choose the level to raise the log level to: DEBUG, INFO or WARN.")?;
+    let minutes = match body.get("minutes") {
+        None | Some(Value::Null) => Some(60),
+        Some(minutes) => (minutes.as_i64())
+            .filter(|minutes| (1..=MAX_RAISED_LOG_LEVEL_MINUTES).contains(minutes)),
+    };
+    let minutes = minutes.ok_or_else(|| {
+        format!(
+            "Choose how long the log level stays raised: from 1 to {MAX_RAISED_LOG_LEVEL_MINUTES} minutes."
+        )
+    })?;
+    Ok((service, level, minutes))
+}
+
 /// `POST /api/admin/log-level`.
 pub(crate) async fn handle_post(
     State(state): State<AdminState>,
@@ -477,59 +502,10 @@ pub(crate) async fn handle_post(
         Err(resp) => return resp,
     };
 
-    let service = match body.get("service") {
-        None | Some(Value::Null) => "app",
-        Some(Value::String(s)) if RAISED_LOG_LEVEL_SERVICES.contains(&s.as_str()) => s.as_str(),
-        _ => {
-            return exception_answer(
-                ExceptionCode::BadDataException,
-                &format!(
-                    "Choose which services to raise the log level of: one of {}.",
-                    RAISED_LOG_LEVEL_SERVICES.join(", ")
-                ),
-                &req_id,
-            );
-        }
-    };
-
-    let Some(level_raw) = body.get("level").and_then(Value::as_str) else {
-        return exception_answer(
-            ExceptionCode::BadDataException,
-            "Choose the level to raise the log level to: DEBUG, INFO or WARN.",
-            &req_id,
-        );
-    };
-    let level_upper = level_raw.trim().to_ascii_uppercase();
-    if !VALID_LOG_LEVELS.contains(&level_upper.as_str()) {
-        return exception_answer(
-            ExceptionCode::BadDataException,
-            "Choose the level to raise the log level to: DEBUG, INFO or WARN.",
-            &req_id,
-        );
-    }
-
-    let minutes = match body.get("minutes") {
-        None | Some(Value::Null) => 60u64,
-        Some(Value::Number(n)) => match n.as_u64() {
-            Some(m) if (1..=MAX_RAISED_LOG_LEVEL_MINUTES).contains(&m) => m,
-            _ => {
-                return exception_answer(
-                    ExceptionCode::BadDataException,
-                    &format!(
-                        "Choose how long the log level stays raised: from 1 to {MAX_RAISED_LOG_LEVEL_MINUTES} minutes."
-                    ),
-                    &req_id,
-                );
-            }
-        },
-        _ => {
-            return exception_answer(
-                ExceptionCode::BadDataException,
-                &format!(
-                    "Choose how long the log level stays raised: from 1 to {MAX_RAISED_LOG_LEVEL_MINUTES} minutes."
-                ),
-                &req_id,
-            );
+    let (service, level, minutes) = match raise_in(&body) {
+        Ok(asked) => asked,
+        Err(refusal) => {
+            return exception_answer(ExceptionCode::BadDataException, &refusal, &req_id);
         }
     };
 
@@ -537,7 +513,7 @@ pub(crate) async fn handle_post(
     let raise = match controller
         .raise(
             service,
-            &level_upper,
+            &level,
             minutes,
             principal.user_id,
             state.cache_backend(),
@@ -577,18 +553,10 @@ pub(crate) async fn handle_post_end(
         Err(resp) => return resp,
     };
 
-    let service = match body.get("service") {
-        None | Some(Value::Null) => "app",
-        Some(Value::String(s)) if RAISED_LOG_LEVEL_SERVICES.contains(&s.as_str()) => s.as_str(),
-        _ => {
-            return exception_answer(
-                ExceptionCode::BadDataException,
-                &format!(
-                    "Choose which services to end the raised log level of: one of {}.",
-                    RAISED_LOG_LEVEL_SERVICES.join(", ")
-                ),
-                &req_id,
-            );
+    let service = match service_in(&body, "end the raised log level of") {
+        Ok(service) => service,
+        Err(refusal) => {
+            return exception_answer(ExceptionCode::BadDataException, &refusal, &req_id);
         }
     };
 

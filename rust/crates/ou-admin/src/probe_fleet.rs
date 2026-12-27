@@ -31,6 +31,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, CacheStructures};
 use ou_config::setup::InstallKind;
 use ou_model_hooks::probe_disagreement::{self, ProbeDisagreement};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 
@@ -108,7 +109,8 @@ const NAMED_REPLICAS: usize = 5;
 const SYNTHETIC_CHECKS_AT_ONCE_UNSET: u64 = 4;
 
 /// Which autoscaler runs a probe the Helm chart runs (`ProbeAutoscaler`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Autoscaler {
     None,
     Keda,
@@ -1071,14 +1073,6 @@ fn iso_ms(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn autoscaler_str(autoscaler: Autoscaler) -> &'static str {
-    match autoscaler {
-        Autoscaler::None => "none",
-        Autoscaler::Keda => "keda",
-        Autoscaler::Hpa => "hpa",
-    }
-}
-
 fn format_mib(bytes: u64) -> String {
     let mib = ((bytes as f64) / (1024.0 * 1024.0)).round() as u64;
     format!("{mib}\u{00A0}MiB")
@@ -1121,7 +1115,7 @@ fn replica_to_json(replica: &ReplicaDiagnostics) -> Value {
             "helmDeployment".to_string(),
             json!({
                 "valuesPath": helm.values_path,
-                "autoscaler": autoscaler_str(helm.autoscaler),
+                "autoscaler": helm.autoscaler,
                 "maxReplicas": helm.max_replicas,
             }),
         );

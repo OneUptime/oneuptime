@@ -4,20 +4,19 @@ use super::words;
 use super::*;
 use crate::executors::support::ExecutorDeps;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use fred::interfaces::ClientLike;
 use ou_admin::instance_capacity::{
     clickhouse_disk_scope, evaluate_clickhouse_disks, evaluate_pgbouncer, evaluate_postgres,
     evaluate_postgres_disk, evaluate_probes, evaluate_queues, evaluate_valkey, is_critical,
     probe_near_limit_late_monitors, without_valkey, CapacityCheck, CapacityForecast,
     CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey,
-    ClickhouseDiskSettings, ClickhouseDisks, ForecastBasis, Growth, PostgresDiskReading,
-    PostgresReading, ProbeReading, QueueJobsRunBy, ValkeyReading,
-    CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+    ClickhouseDiskSettings, ClickhouseDisks, ForecastBasis, Growth, ProbeReading, QueueJobsRunBy,
+    ValkeyReading, CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
     POSTGRES_DISK_NEAR_LIMIT_PERCENT, PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
     VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 };
 use ou_admin::instance_capacity_read::{
-    queue_jobs_run_by, read_clickhouse_disks, read_queue_waits,
+    queue_jobs_run_by, read_clickhouse_disks, read_postgres_connections, read_postgres_disk,
+    read_queue_waits, read_valkey_memory,
 };
 use ou_admin::pgbouncer_pools::{
     read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL, PGBOUNCER_READ_TIMEOUT,
@@ -69,21 +68,6 @@ pub fn parse_byte_quantity(raw: &str) -> Option<u64> {
         return None;
     }
     Some(bytes as u64)
-}
-
-/// Parses `used_memory` and `maxmemory` from Valkey/Redis `INFO` output.
-pub fn parse_valkey_info_memory(info: &str) -> Option<(u64, u64)> {
-    let mut used: Option<u64> = None;
-    let mut max: Option<u64> = None;
-    for line in info.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("used_memory:") {
-            used = rest.trim().parse::<u64>().ok();
-        } else if let Some(rest) = trimmed.strip_prefix("maxmemory:") {
-            max = rest.trim().parse::<u64>().ok();
-        }
-    }
-    Some((used?, max.unwrap_or(0)))
 }
 
 fn map_check_kind(check: CapacityCheck) -> CapacityCheckKind {
@@ -228,39 +212,21 @@ pub(super) async fn read_valkey_memory_capacity(
         return (evaluation_from_result(result, true, now), Vec::new());
     };
 
-    let info_res: Result<Result<String, _>, _> =
-        tokio::time::timeout(READ_TIMEOUT, valkey.client().info::<String>(None)).await;
-    let Ok(Ok(info_str)) = info_res else {
-        let result = with_install_context(
-            evaluate_valkey(&[], refuse_percent, was_near_limit),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
-    };
-    let Some((used_bytes, max_bytes)) = parse_valkey_info_memory(&info_str) else {
-        let result = with_install_context(
-            evaluate_valkey(&[], refuse_percent, was_near_limit),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
-    };
-
-    let sample = CapacitySampleReading {
-        check: CapacityCheckKind::ValkeyMemory.check_slug(),
-        scope: "valkey".to_string(),
-        value: used_bytes as f64,
-        limit: (max_bytes > 0).then_some(max_bytes as f64),
-    };
-    let reading = ValkeyReading {
-        instance: CapacityValkey::Valkey,
-        used_bytes: Some(used_bytes as f64),
-        max_bytes: Some(max_bytes as f64),
-    };
+    let readings = read_valkey_memory(valkey).await;
+    let samples = readings.iter().filter_map(|reading| {
+        Some(CapacitySampleReading {
+            check: CapacityCheckKind::ValkeyMemory.check_slug(),
+            scope: "valkey".to_string(),
+            value: reading.used_bytes?,
+            limit: reading.max_bytes.filter(|max| *max > 0.0),
+        })
+    });
+    let samples = samples.collect();
     let result = with_install_context(
-        evaluate_valkey(&[reading], refuse_percent, was_near_limit),
+        evaluate_valkey(&readings, refuse_percent, was_near_limit),
         settings,
     );
-    (evaluation_from_result(result, true, now), vec![sample])
+    (evaluation_from_result(result, true, now), samples)
 }
 
 pub(super) async fn read_queue_backlog_capacity(
@@ -342,44 +308,14 @@ pub(super) async fn read_postgres_connections_capacity_with_pgbouncer_interval(
     was_near_limit: bool,
     pgbouncer_interval: Duration,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
-    let query_fut = sqlx::query(
-        r#"SELECT
-              (SELECT setting::int FROM pg_settings WHERE name = 'max_connections') AS max_connections,
-              COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'superuser_reserved_connections'), 0)
-                + COALESCE((SELECT setting::int FROM pg_settings WHERE name = 'reserved_connections'), 0)
-                AS reserved_connections,
-              (SELECT COALESCE(sum(numbackends), 0) FROM pg_stat_database)::bigint AS backends"#,
-    )
-    .fetch_one(&deps.pool);
-
-    let pg_reading = match tokio::time::timeout(READ_TIMEOUT, query_fut).await {
-        Ok(Ok(row)) => {
-            let max_conn: i32 = row.try_get("max_connections").unwrap_or(0);
-            let reserved: i32 = row.try_get("reserved_connections").unwrap_or(0);
-            let backends: i64 = row.try_get("backends").unwrap_or(0);
-            if max_conn > 0 {
-                let usable = i64::from((max_conn - reserved).max(1));
-                Some(PostgresReading {
-                    in_use: backends.max(0) as f64,
-                    max: usable as f64,
-                })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-
-    let samples = pg_reading
-        .map(|reading| {
-            vec![CapacitySampleReading {
-                check: CapacityCheckKind::PostgresConnections.check_slug(),
-                scope: "postgres".to_string(),
-                value: reading.in_use,
-                limit: Some(reading.max),
-            }]
-        })
-        .unwrap_or_default();
+    let pg_reading = read_postgres_connections(&deps.pool).await;
+    let sample = pg_reading.map(|reading| CapacitySampleReading {
+        check: CapacityCheckKind::PostgresConnections.check_slug(),
+        scope: "postgres".to_string(),
+        value: reading.in_use,
+        limit: Some(reading.max),
+    });
+    let samples = sample.into_iter().collect();
 
     // Behind PgBouncer (`#12913`): judge by PgBouncer's waiting clients and
     // wait times, never by PostgreSQL's own connection count.
@@ -402,61 +338,17 @@ pub(super) async fn read_postgres_disk_capacity(
     now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
-    let Some(volume) = settings.postgres_health.volume else {
-        let result = with_install_context(
-            evaluate_postgres_disk(
-                Some(PostgresDiskReading {
-                    total_bytes: None,
-                    used_bytes: None,
-                    source: None,
-                }),
-                was_near_limit,
-            ),
-            settings,
-        );
-        return (evaluation_from_result(result, true, now), Vec::new());
-    };
-
-    let db_size_fut = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COALESCE(sum(pg_database_size(oid)), 0)::bigint
-           FROM pg_database
-           WHERE has_database_privilege(oid, 'CONNECT')"#,
-    )
-    .fetch_one(&deps.pool);
-    let Ok(Ok(db_bytes_i64)) = tokio::time::timeout(READ_TIMEOUT, db_size_fut).await else {
-        let result = with_install_context(evaluate_postgres_disk(None, was_near_limit), settings);
-        return (evaluation_from_result(result, true, now), Vec::new());
-    };
-
-    // WAL size is best-effort (non-superuser roles may lack permission to pg_ls_waldir).
-    let wal_fut = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COALESCE(sum(size), 0)::bigint FROM pg_ls_waldir()"#,
-    )
-    .fetch_one(&deps.pool);
-    let wal_bytes_u64 = match tokio::time::timeout(READ_TIMEOUT, wal_fut).await {
-        Ok(Ok(n)) if n > 0 => n as u64,
-        _ => 0u64,
-    };
-
-    let used_bytes = (db_bytes_i64.max(0) as u64)
-        .saturating_add(wal_bytes_u64)
-        .min(volume.size_bytes);
-    let sample = CapacitySampleReading {
+    let disk = read_postgres_disk(&deps.pool, settings.postgres_health.volume).await;
+    let sizes = disk.and_then(|disk| disk.used_bytes.zip(disk.total_bytes));
+    let sample = sizes.map(|(used, total)| CapacitySampleReading {
         check: CapacityCheckKind::PostgresDisk.check_slug(),
         scope: "postgres-volume".to_string(),
-        value: used_bytes as f64,
-        limit: Some(volume.size_bytes as f64),
-    };
-    let reading = PostgresDiskReading {
-        total_bytes: Some(volume.size_bytes as f64),
-        used_bytes: Some(used_bytes as f64),
-        source: Some(volume.source),
-    };
-    let result = with_install_context(
-        evaluate_postgres_disk(Some(reading), was_near_limit),
-        settings,
-    );
-    (evaluation_from_result(result, true, now), vec![sample])
+        value: used.min(total),
+        limit: Some(total),
+    });
+    let result = with_install_context(evaluate_postgres_disk(disk, was_near_limit), settings);
+    let evaluation = evaluation_from_result(result, true, now);
+    (evaluation, sample.into_iter().collect())
 }
 
 /// Computes median daily change and estimated days until full from recent `(sampled_at, value)` points.

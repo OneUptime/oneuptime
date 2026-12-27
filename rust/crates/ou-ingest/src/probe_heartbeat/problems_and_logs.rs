@@ -5,6 +5,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbePendingWork;
+use ou_runtime::log_level::RaisedLogLevel;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -506,53 +507,17 @@ pub fn fleet_probe_field(hostname: &str) -> String {
 // 5. Raised Log Level & Self-Monitoring (`/alive` answers for global probes)
 // ============================================================================
 
-/// Reads an active raised log level for global probes from `cache` (`log-level-probe`),
-/// stripping `raisedByUserId` (`raisedLogLevelAnswer`).
-pub async fn read_probe_raised_log_level(
+/// The log level that a master admin raised for the global probes, while it holds at `now`.
+/// `None` as well when the cache does not answer in time.
+pub(super) async fn read_probe_raised_log_level(
     cache: Option<&Arc<dyn CacheBackend>>,
     now: DateTime<Utc>,
-) -> Option<Value> {
-    let cache = cache?;
-    let raw = tokio::time::timeout(VALKEY_FAST_TIMEOUT, cache.get(RAISED_LOG_LEVEL_PROBE_KEY))
+) -> Option<RaisedLogLevel> {
+    let stored = tokio::time::timeout(VALKEY_FAST_TIMEOUT, cache?.get(RAISED_LOG_LEVEL_PROBE_KEY))
         .await
         .ok()?
         .ok()??;
-    let parsed: Value = serde_json::from_str(&raw).ok()?;
-    parse_active_raised_log_level(&parsed, now)
-}
-
-pub(super) fn parse_active_raised_log_level(value: &Value, now: DateTime<Utc>) -> Option<Value> {
-    let obj = value.as_object()?;
-    let service = obj.get("service").and_then(Value::as_str)?;
-    if service != "probe" {
-        return None;
-    }
-    let level = obj.get("level").and_then(Value::as_str)?;
-    if !matches!(level, "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR") {
-        return None;
-    }
-    let raised_at_str = obj.get("raisedAt").and_then(Value::as_str)?;
-    let until_str = obj.get("until").and_then(Value::as_str)?;
-    let raised_at = DateTime::parse_from_rfc3339(raised_at_str)
-        .ok()?
-        .with_timezone(&Utc);
-    let until = DateTime::parse_from_rfc3339(until_str)
-        .ok()?
-        .with_timezone(&Utc);
-    let lasts_ms = until.timestamp_millis() - raised_at.timestamp_millis();
-    if lasts_ms <= 0 || lasts_ms > MAX_RAISED_LOG_LEVEL_MINUTES * 60 * 1000 {
-        return None;
-    }
-    if until <= now {
-        return None;
-    }
-    Some(json!({
-        "service": service,
-        "level": level,
-        "raisedAt": raised_at_str,
-        "until": until_str,
-        "raisedByUserId": Value::Null,
-    }))
+    RaisedLogLevel::stored_for("probe", &stored).filter(|raise| raise.is_active(now))
 }
 
 #[derive(Debug, Default)]

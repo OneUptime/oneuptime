@@ -8,19 +8,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
+use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::postgres_health::{
     read_postgres_health_outside_pool, ExpectedSession, PostgresHealthSettings,
     POSTGRES_HEALTH_CHECK, POSTGRES_STARTUP_PARAMS_STRIPPED,
 };
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::support_bundle_probes::postgres_session_diagnostics;
+use ou_admin::HealthSettings;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_config::{EnvSource, PostgresSessionSettings};
+use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Connection as _, PgConnection};
+use sqlx::{Connection as _, PgConnection, PgPool};
 use uuid::Uuid;
 
+use crate::audit_coverage::state_with_pg;
 use crate::support::TestResult;
 
 fn ids(report: &InstallationHealthReport) -> Vec<&str> {
@@ -41,9 +47,20 @@ fn expected() -> ExpectedSession {
     }
 }
 
+/// What the support bundle says of the settings `pool`'s connections carry.
+async fn bundled(pool: &PgPool, postgres_health: PostgresHealthSettings) -> Value {
+    let secrets = EncryptionSecrets::new("an encryption secret", None);
+    let state = state_with_pg(pool.clone(), secrets).with_health_settings(HealthSettings {
+        postgres_health,
+        ..HealthSettings::default()
+    });
+    postgres_session_diagnostics(&state, Utc::now()).await
+}
+
 /// A pool whose connections do not carry OneUptime's settings - as behind a
 /// pooler that strips startup parameters - is worth a look; one whose
-/// connections carry them is not.
+/// connections carry them is not. The support bundle says the same, with the
+/// statements that set them for the role, and says so when it could not ask.
 #[tokio::test]
 async fn a_pool_without_the_connections_settings_is_said() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -77,6 +94,21 @@ async fn a_pool_without_the_connections_settings_is_said() -> TestResult {
         "An external connection pooler stripped PostgreSQL startup settings such as lock_timeout or jit=off, leaving queries without safety timeouts."
     );
 
+    let section = bundled(&pool, settings).await;
+    assert_eq!(section["startupParametersStripped"], true, "{section}");
+    let warnings = section["warnings"].as_array().ok_or("the warnings")?;
+    for (name, milliseconds) in [
+        ("lock_timeout", expected().lock_timeout_ms),
+        ("statement_timeout", expected().statement_timeout_ms),
+    ] {
+        let change = format!("SET {name} = '{milliseconds}ms';");
+        let mut warned = warnings.iter().filter_map(Value::as_str);
+        assert!(
+            warned.any(|warning| warning.ends_with(&change)),
+            "{change}: {section}"
+        );
+    }
+
     // The same database through a pool that opens its connections as
     // OneUptime's does.
     let session = PostgresSessionSettings::from_env(&EnvSource::new(), &mut Vec::new());
@@ -94,7 +126,18 @@ async fn a_pool_without_the_connections_settings_is_said() -> TestResult {
         "{:?}",
         ids(&kept)
     );
+    let section = bundled(&kept_pool, settings).await;
+    assert_eq!(section["startupParametersStripped"], false, "{section}");
+    assert_eq!(section["lockTimeoutMs"], expected().lock_timeout_ms);
+    assert_eq!(section["warnings"], json!([]));
+    assert_eq!(section["error"], Value::Null);
+
     kept_pool.close().await;
+    let section = bundled(&kept_pool, settings).await;
+    assert!(section["error"].as_str() > Some(""), "{section}");
+    assert_eq!(section["lockTimeout"], Value::Null);
+    assert_eq!(section["startupParametersStripped"], false);
+    assert_eq!(section["warnings"], json!([]));
     Ok(())
 }
 

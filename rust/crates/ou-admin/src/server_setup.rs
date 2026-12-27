@@ -150,22 +150,18 @@ fn reason_words(step: &Value, id: &str, status: &str) -> Option<&'static str> {
     Some(catalogue.word(key))
 }
 
-/// A step's status line (`ServerSetupChecklistUtil.getStatusWords`), in
-/// English with its placeholders: the checklist's words for its status, or
-/// the ones that say more - backups `npm run backup` made, copied off the
-/// server or not (#12899, #13028), a run refused for lack of room (#12897),
-/// scheduled backups that stopped (#12900), backups no restore check proved
-/// (#12907), sends not delivered (#12936) or credentials refused (#12949),
-/// where this install's VAPID keys go (#12793), and two-factor
-/// authentication required of every master admin (#13125).
+/// The status line of a step that is not finished
+/// (`ServerSetupChecklistUtil.getStatusWords`), in English with its
+/// placeholders: the checklist's words for its status, or the ones that say
+/// more - backups `npm run backup` did not copy off the server (#12899) or
+/// refused for lack of room (#12897), scheduled backups that stopped
+/// (#12900), backups no restore check proved (#12907), sends not delivered
+/// (#12936) or credentials refused (#12949).
 fn status_words(step: &Value, id: &str, status: &str) -> &'static str {
     let catalogue = catalogue();
     let made_by = step["backupMadeBy"].as_str();
     let offsite = step["backupOffsite"].as_str();
     let key: Option<String> = match (id, status) {
-        ("master-admin-two-factor", "done") if flag(step, "isRequiredOfMasterAdmins") => {
-            Some("masterAdminTwoFactorRequired.checklist".to_string())
-        }
         ("email" | "sms-and-calls", "failing") if flag(step, "isCredentialsRefused") => {
             Some("setupCredentials.refused".to_string())
         }
@@ -174,18 +170,6 @@ fn status_words(step: &Value, id: &str, status: &str) -> &'static str {
         }
         ("browser-push", "failing") if flag(step, "isUndelivered") => {
             Some("setupUndelivered.push".to_string())
-        }
-        ("backups", "done") if made_by == Some("script") => Some(
-            match offsite {
-                Some("ok") => "setupBackupScript.doneCopied",
-                Some("clickhouse-not-copied") => "setupBackupScript.doneCopiedClickhouseNotCopied",
-                Some("skipped") => "setupBackupScript.doneHereOnly",
-                _ => "setupBackupScript.done",
-            }
-            .to_string(),
-        ),
-        ("backups", "done") if made_by == Some("kubernetes") => {
-            Some("setupKubernetesBackups.done".to_string())
         }
         ("backups", "failing") if made_by == Some("script") && offsite == Some("failed") => {
             Some("setupBackupScript.failedCopy".to_string())
@@ -201,11 +185,6 @@ fn status_words(step: &Value, id: &str, status: &str) -> &'static str {
         ("backups", "stale") if flag(step, "isRestoreUnproven") => {
             Some("setupRestoreChecks.unproven".to_string())
         }
-        ("browser-push", "not-set-up") => match step["installKind"].as_str() {
-            Some("docker-compose") => Some("setupBrowserPush.notSetUpOnDockerCompose".to_string()),
-            Some("kubernetes") => Some("setupBrowserPush.notSetUpOnKubernetes".to_string()),
-            _ => None,
-        },
         _ => None,
     };
     let said = key
@@ -350,13 +329,13 @@ pub fn setup_findings(answer: &Value, install_kind: InstallKind) -> Vec<HealthFi
         {
             level = Some(InstallationHealthLevel::Fix);
         }
+        let Some(level) = level else {
+            continue;
+        };
         // With what the provider said, when the step says it (#12942).
         let words = reason_words(step, id, status)
             .filter(|words| !words.is_empty())
             .unwrap_or_else(|| status_words(step, id, status));
-        let Some(level) = level else {
-            continue;
-        };
         if words.is_empty() {
             continue;
         }
@@ -499,6 +478,78 @@ mod tests {
             found[0].sentence,
             "Failing: The provider refused this server's credentials when they were checked on 2026-12-17 09:30 UTC. The provider said: 535 Authentication failed"
         );
+    }
+
+    #[test]
+    fn an_open_step_says_which_of_its_troubles_it_has() {
+        for (id, status, fields, sentence) in [
+            (
+                "email",
+                "failing",
+                json!({ "isCredentialsRefused": true, "sentThrough": "SendGrid" }),
+                "Failing: SendGrid refused this server's credentials when they were checked on 2026-12-17 09:30 UTC.",
+            ),
+            (
+                "sms-and-calls",
+                "failing",
+                json!({ "isCredentialsRefused": true, "isUndelivered": true }),
+                "Failing: The provider refused this server's credentials when they were checked on 2026-12-17 09:30 UTC.",
+            ),
+            (
+                "sms-and-calls",
+                "failing",
+                json!({ "isUndelivered": true }),
+                "Failing: SMS or calls sent since 2026-12-17 09:30 UTC were not delivered.",
+            ),
+            (
+                "sms-and-calls",
+                "failing",
+                json!({}),
+                "Failing: SMS or calls have not gone out since 2026-12-17 09:30 UTC.",
+            ),
+            (
+                "browser-push",
+                "failing",
+                json!({ "isUndelivered": true }),
+                "Failing: push notifications sent since 2026-12-17 09:30 UTC were not delivered.",
+            ),
+            (
+                "backups",
+                "failing",
+                json!({ "backupMadeBy": "script", "backupOffsite": "failed" }),
+                "Failing: the last backup, on 2026-12-17 09:30 UTC, was not copied off the server.",
+            ),
+            (
+                "backups",
+                "failing",
+                json!({ "backupMadeBy": "schedule" }),
+                "Failing: the last backup failed on 2026-12-17 09:30 UTC.",
+            ),
+            (
+                "backups",
+                "stale",
+                json!({ "backupMadeBy": "schedule", "backupScheduleStop": "late" }),
+                "Out of date: the last backup finished on 2026-12-17 09:30 UTC, longer ago than the schedule allows.",
+            ),
+            (
+                "backups",
+                "stale",
+                json!({ "backupMadeBy": "schedule", "backupScheduleStop": "unlicensed" }),
+                "Backups stopped: the license does not include them.",
+            ),
+            (
+                "backups",
+                "stale",
+                json!({ "backupMadeBy": "schedule", "backupScheduleStop": "a stop of a later release" }),
+                "Out of date: the last backup finished on 2026-12-17 09:30 UTC, more than a week ago.",
+            ),
+        ] {
+            let at = json!({ "time": "2026-12-17T09:30:00.000Z" });
+            let open = with(with(step(id, "recommended", status), at), fields);
+            let found = findings_of(vec![open]);
+            let sentences: Vec<&str> = found.iter().map(|it| it.sentence.as_str()).collect();
+            assert_eq!(sentences, [sentence], "{id}");
+        }
     }
 
     #[test]

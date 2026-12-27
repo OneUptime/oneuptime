@@ -148,6 +148,12 @@ impl RaisedLogLevel {
         })
     }
 
+    /// The raise of `service` that `stored` is, as it is kept under
+    /// [`RAISED_LOG_LEVEL_KEY_PREFIX`] and the service.
+    pub fn stored_for(service: &str, stored: &str) -> Option<Self> {
+        Self::parse(&serde_json::from_str(stored).ok()?).filter(|raise| raise.service == service)
+    }
+
     /// The raise a probe's `/alive` answer or a Runner's heartbeat answer carries, or
     /// `None` for none (`readRaisedLogLevelFromAnswer`).
     pub fn from_answer(answer: &Value) -> Option<Self> {

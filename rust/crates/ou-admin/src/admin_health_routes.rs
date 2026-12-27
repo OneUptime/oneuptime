@@ -53,8 +53,8 @@ use crate::delivery_ledger;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::support_bundle_probes::{
-    application_logs_filtered, clickhouse_stats, diagnostic_logs_filtered, FleetLogQuery,
-    HttpLogsFilterParams,
+    application_logs_filtered, clickhouse_stats, diagnostic_logs_filtered, DiagnosticLogsQuery,
+    FleetLogQuery,
 };
 use crate::telemetry_refusals::TelemetryIngestRefusalsFleet;
 use crate::AdminState;
@@ -176,20 +176,6 @@ pub(crate) struct LimitQuery {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct DiagnosticLogsQuery {
-    pub part: Option<String>,
-    pub level: Option<String>,
-    pub role: Option<String>,
-    pub roles: Option<String>,
-    pub service: Option<String>,
-    pub replica: Option<String>,
-    pub minutes: Option<i64>,
-    pub search: Option<String>,
-    pub limit: Option<usize>,
-    pub before: Option<String>,
-}
-
 async fn collect_instance_health_logs(state: &AdminState, limit: i64) -> Value {
     let clamped = limit.clamp(1, 500);
     let Some(pool) = state.postgres_pool() else {
@@ -264,17 +250,7 @@ pub(crate) async fn handle_get_logs(
     Query(query): Query<DiagnosticLogsQuery>,
 ) -> Response {
     let now = Utc::now();
-    let filter = FleetLogQuery::from_http_params(&HttpLogsFilterParams {
-        level: query.level.as_deref(),
-        role: query.role.as_deref(),
-        roles: query.roles.as_deref(),
-        service: query.service.as_deref(),
-        replica: query.replica.as_deref(),
-        minutes: query.minutes,
-        search: query.search.as_deref(),
-        limit: query.limit,
-        before: query.before.as_deref(),
-    });
+    let filter = FleetLogQuery::asked_for(&query);
     if query
         .part
         .as_deref()

@@ -7,13 +7,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::support_bundle_probes::{global_probes_behind_section, probe_fleet_diagnostics};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::audit_coverage::state_with_pg;
 use crate::support::TestResult;
 
 fn ids(report: &InstallationHealthReport) -> Vec<&str> {
@@ -124,9 +127,49 @@ async fn the_global_probes_behind_are_said_with_their_own_settings() -> TestResu
         .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
         .evaluate_detailed()
         .await;
+    // The support bundle says of each how it is run, as its copies say it.
+    let secrets = EncryptionSecrets::new("an encryption secret", None);
+    let state = state_with_pg(pool.clone(), secrets)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+    let bundled = global_probes_behind_section(&state, Utc::now()).await;
+    let fleet = probe_fleet_diagnostics(&state, Utc::now()).await;
     for (key, _) in &keys {
         valkey.delete(key).await?;
     }
+    let bundled = bundled.as_array().ok_or("the probes behind")?;
+    let run: Vec<_> = bundled
+        .iter()
+        .map(|probe| {
+            let work = probe["work"].as_str();
+            (probe["id"].as_str(), work, probe["helm"].clone())
+        })
+        .collect();
+    let by_the_chart = json!({
+        "valuesPath": "probes.eu", "autoscaler": "none", "maxReplicas": null, "running": 1,
+    });
+    let (compose_id, chart_id) = (compose.to_string(), chart.to_string());
+    assert_eq!(
+        run,
+        [
+            (
+                Some(compose_id.as_str()),
+                Some("monitorChecks"),
+                Value::Null
+            ),
+            (Some(chart_id.as_str()), Some("devicePolls"), by_the_chart),
+        ]
+    );
+    assert_eq!(bundled[0]["configEnvPrefix"], "GLOBAL_PROBE_2");
+    let deployments: Vec<&Value> = fleet["probes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|probe| probe["probeId"] == chart_id.as_str())
+        .map(|probe| &probe["replicas"][0]["helmDeployment"])
+        .collect();
+    let deployment =
+        json!({ "valuesPath": "probes.eu", "autoscaler": "none", "maxReplicas": null });
+    assert_eq!(deployments, [&deployment]);
     assert!(
         evaluated
             .checked

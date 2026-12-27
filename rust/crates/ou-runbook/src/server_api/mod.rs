@@ -970,9 +970,7 @@ impl RunbookServerState {
             .await
             .ok()?
             .ok()??;
-        let value = serde_json::from_str::<Value>(&stored).ok()?;
-        RaisedLogLevel::parse(&value)
-            .filter(|raise| raise.service == "runner" && raise.is_active(now))
+        RaisedLogLevel::stored_for("runner", &stored).filter(|raise| raise.is_active(now))
     }
 
     /// Whether a project's `runner` is told to ask for AI code fixes: while a code repository
