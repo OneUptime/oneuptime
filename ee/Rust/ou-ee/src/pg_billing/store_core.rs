@@ -659,6 +659,7 @@ impl PgBillingStore {
                        status = $3,
                        "downloadableLink" = $4,
                        "invoiceNumber" = COALESCE($5, "invoiceNumber"),
+                       "invoiceDate" = COALESCE($6, "invoiceDate"),
                        "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
@@ -667,6 +668,7 @@ impl PgBillingStore {
             .bind(status)
             .bind(downloadable_link)
             .bind(invoice_number)
+            .bind(invoice_date)
             .execute(&self.pool)
             .await?;
             return Ok(id);

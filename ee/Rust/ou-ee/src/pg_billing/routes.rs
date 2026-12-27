@@ -11,6 +11,7 @@ use crate::billing::{
 };
 use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth, Session};
 use crate::server::or_logged;
+use crate::stripe_api::id_of;
 use crate::stripe_prepaid::is_of_a_recharge;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
@@ -730,9 +731,8 @@ async fn pg_billing_webhook(
             return unexplained(&headers);
         }
     }
-    let webhook_customer_id = obj["customer"]
-        .as_str()
-        .or_else(|| event.data["previous_attributes"]["customer"].as_str());
+    let webhook_customer_id =
+        id_of(&obj["customer"]).or_else(|| id_of(&event.data["previous_attributes"]["customer"]));
     let project_id_for_event = match webhook_customer_id {
         Some(cid) => state
             .store
@@ -792,31 +792,35 @@ async fn pg_billing_webhook(
             }
         }
         "payment_method.attached" | "payment_method.detached" => {
-            if let Err(err) = state.store.apply_webhook_event(&event, now).await {
-                tracing::error!("Applying payment method webhook event failed: {err}");
-                count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
-                return unexplained(&headers);
-            }
-            if let Some(cid) = webhook_customer_id {
-                if let Some(provider) = state.provider.as_deref() {
-                    if let Err(err) = state
+            if let Some(provider) = state.provider.as_deref() {
+                if let Some(cid) = webhook_customer_id {
+                    match state
                         .payg()
                         .refresh_kept_payment_method(cid, provider, now)
                         .await
                     {
-                        tracing::error!("Refreshing kept payment method failed for {cid}: {err}");
-                        BillingWebhookOutcome::Error
-                    } else {
-                        BillingWebhookOutcome::Processed
+                        Ok(true) => BillingWebhookOutcome::Processed,
+                        Ok(false) => BillingWebhookOutcome::Ignored,
+                        Err(err) => {
+                            tracing::error!("Refreshing payment method failed for {cid}: {err}");
+                            BillingWebhookOutcome::Error
+                        }
                     }
                 } else {
-                    if let Some(pid) = project_id_for_event {
-                        state.payg().invalidate(pid).await;
-                    }
-                    BillingWebhookOutcome::Processed
+                    BillingWebhookOutcome::Ignored
                 }
             } else {
-                BillingWebhookOutcome::Ignored
+                if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                    tracing::error!("Applying payment method webhook event failed: {err}");
+                    count_billing_webhook(&event.event_type, BillingWebhookOutcome::Error);
+                    return unexplained(&headers);
+                }
+                if let Some(pid) = project_id_for_event {
+                    state.payg().invalidate(pid).await;
+                    BillingWebhookOutcome::Processed
+                } else {
+                    BillingWebhookOutcome::Ignored
+                }
             }
         }
         "invoice.finalized" => {
@@ -840,6 +844,17 @@ async fn pg_billing_webhook(
             BillingWebhookOutcome::Processed
         }
     };
+    if matches!(
+        event.event_type.as_str(),
+        "invoice.paid"
+            | "invoice.payment_failed"
+            | "invoice.payment_succeeded"
+            | "invoice.finalized"
+    ) {
+        if let Some(pid) = project_id_for_event {
+            PgBillingStore::forget_invoice_list_read(state.cache.as_deref(), pid).await;
+        }
+    }
     count_billing_webhook(&event.event_type, outcome);
 
     (StatusCode::OK, Json(json!({ "received": true }))).into_response()
