@@ -2,10 +2,12 @@
 //! Prometheus manager module's series as Node's ingest read them
 //! (`bufferCephSnapshotMetric`, `CephResourceService.bulkUpsert` and
 //! `bulkUpdateLatestMetrics`), and what the snapshot says of the cluster itself
-//! (`deriveCephClusterSnapshotExtras`).
+//! (`deriveCephClusterSnapshotExtras`). How many of them the cluster holds is counted from the
+//! rows ([`CEPH_CLUSTER_COUNTS`]).
 
 use super::container_host::{parse_id, InventoryWriteError};
-use super::heartbeat::{self, count_value, Extras, MetadataValue, CEPH_CLUSTER};
+use super::counts::{self, CEPH_CLUSTER_COUNTS};
+use super::heartbeat::{self, Extras, MetadataValue, CEPH_CLUSTER};
 use super::snapshot::{int4, int8, keep_first, keep_newest, numeric, Reading};
 use super::snapshot_throttle::{compute_fingerprint, SnapshotThrottle};
 use super::{short_text, UPSERT_BATCH_SIZE};
@@ -121,11 +123,6 @@ impl CephEntry {
 pub struct CephSnapshot {
     /// By `<kind>|<externalId>`.
     entries: BTreeMap<String, CephEntry>,
-    saw_mon_metadata: bool,
-    saw_osd_metadata: bool,
-    saw_osd_up: bool,
-    saw_osd_in: bool,
-    saw_pool_metadata: bool,
     health_status: Option<f64>,
     total_bytes: Option<f64>,
     total_used_bytes: Option<f64>,
@@ -152,7 +149,7 @@ impl CephSnapshot {
             _ => {}
         }
         let entry = if reading.metric.starts_with("ceph_pool_") {
-            self.pool_entry(reading)
+            Self::pool_entry(reading)
         } else {
             self.daemon_entry(reading)
         };
@@ -161,13 +158,10 @@ impl CephSnapshot {
         }
     }
 
-    fn pool_entry(&mut self, reading: &Reading<'_>) -> Option<CephEntry> {
+    fn pool_entry(reading: &Reading<'_>) -> Option<CephEntry> {
         let mut entry = CephEntry::empty("Pool", reading.label("pool_id")?, reading.observed_at);
         match reading.metric {
-            "ceph_pool_metadata" => {
-                entry.name = reading.label("name").map(str::to_string);
-                self.saw_pool_metadata = true;
-            }
+            "ceph_pool_metadata" => entry.name = reading.label("name").map(str::to_string),
             "ceph_pool_stored" => entry.stored_bytes = Some(reading.whole()),
             "ceph_pool_max_avail" => entry.max_avail_bytes = Some(reading.whole()),
             "ceph_pool_objects" => entry.objects = Some(reading.whole()),
@@ -195,7 +189,6 @@ impl CephSnapshot {
             "ceph_mon_metadata" => {
                 entry.hostname = text("hostname");
                 entry.daemon_version = text("ceph_version");
-                self.saw_mon_metadata = true;
                 if let Some(version) = &entry.daemon_version {
                     match self
                         .ceph_version_counts
@@ -207,19 +200,12 @@ impl CephSnapshot {
                     }
                 }
             }
-            "ceph_osd_up" => {
-                entry.is_up = Some(reading.is_on());
-                self.saw_osd_up = true;
-            }
-            "ceph_osd_in" => {
-                entry.is_in = Some(reading.is_on());
-                self.saw_osd_in = true;
-            }
+            "ceph_osd_up" => entry.is_up = Some(reading.is_on()),
+            "ceph_osd_in" => entry.is_in = Some(reading.is_on()),
             "ceph_osd_metadata" => {
                 entry.hostname = text("hostname");
                 entry.device_class = text("device_class");
                 entry.daemon_version = text("ceph_version");
-                self.saw_osd_metadata = true;
             }
             "ceph_mgr_metadata" | "ceph_mds_metadata" | "ceph_rgw_metadata" => {
                 entry.hostname = text("hostname");
@@ -274,13 +260,8 @@ impl CephSnapshot {
         existing.observed_at = existing.observed_at.max(patch.observed_at);
     }
 
-    /// `deriveCephClusterSnapshotExtras`: what the batch says of the cluster. A count is
-    /// said only when the batch carried that family's identity.
-    pub fn extras(&self) -> Extras {
-        let count = |is: &dyn Fn(&CephEntry) -> bool| {
-            count_value(self.entries.values().filter(|entry| is(entry)).count())
-        };
-        let counted = |saw: bool, is: &dyn Fn(&CephEntry) -> bool| saw.then(|| count(is));
+    /// `deriveCephClusterSnapshotExtras`: what the batch says of the cluster itself.
+    fn extras(&self) -> Extras {
         let capacity = match (self.total_bytes, self.total_used_bytes) {
             (Some(total), Some(used)) if total > 0.0 => {
                 Some(math_round((used / total) * 10000.0) / 100.0)
@@ -298,32 +279,6 @@ impl CephSnapshot {
             (
                 "cephVersion",
                 modal.map(|(version, _)| MetadataValue::Text(version.to_string())),
-            ),
-            ("fsid", None),
-            ("agentVersion", None),
-            (
-                "monCount",
-                counted(self.saw_mon_metadata, &|entry| entry.kind == "Mon"),
-            ),
-            (
-                "osdCount",
-                counted(self.saw_osd_metadata, &|entry| entry.kind == "Osd"),
-            ),
-            (
-                "osdUpCount",
-                counted(self.saw_osd_up, &|entry| {
-                    entry.kind == "Osd" && entry.is_up == Some(true)
-                }),
-            ),
-            (
-                "osdInCount",
-                counted(self.saw_osd_in, &|entry| {
-                    entry.kind == "Osd" && entry.is_in == Some(true)
-                }),
-            ),
-            (
-                "poolCount",
-                counted(self.saw_pool_metadata, &|entry| entry.kind == "Pool"),
             ),
             (
                 "healthStatus",
@@ -374,7 +329,10 @@ impl CephInventory {
                 .await;
             if !selection.due.is_empty() {
                 match write_entries(pool, project_id, &cluster_id, &selection.due).await {
-                    Ok(()) => selection.commit(),
+                    Ok(()) => {
+                        selection.commit();
+                        counts::count_again(pool, &CEPH_CLUSTER_COUNTS, &cluster_id).await;
+                    }
                     Err(err) => {
                         selection.release().await;
                         tracing::warn!(
@@ -383,9 +341,7 @@ impl CephInventory {
                     }
                 }
             }
-            if extras.iter().any(|(_, value)| value.is_some()) {
-                heartbeat::write_extras(pool, &CEPH_CLUSTER, &cluster_id, &extras).await;
-            }
+            heartbeat::write_extras(pool, &CEPH_CLUSTER, &cluster_id, &extras).await;
         }
     }
 }

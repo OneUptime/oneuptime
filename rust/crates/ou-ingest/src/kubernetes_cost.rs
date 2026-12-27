@@ -24,7 +24,7 @@ use chrono::Utc;
 use ou_cache::redis_semaphore::SemaphoreError;
 use ou_db_ch::ClickHouseError;
 use ou_telemetry::auth::BudgetSignal;
-use ou_telemetry::inventory::heartbeat::{write_extras, KUBERNETES_CLUSTER};
+use ou_telemetry::inventory::heartbeat::{write_liveness, KUBERNETES_CLUSTER};
 use ou_telemetry::otlp_http::{ProjectPipelineConfig, SettingsUnreadableError};
 use rows::{CostRow, Report};
 use serde_json::{Map, Value};
@@ -60,8 +60,7 @@ pub(crate) async fn store_report(
     let pool = state.pg_pool.as_ref();
     let cluster = find_or_create_cluster(pool, project_id, cluster_name).await?;
     if let Some(pool) = pool {
-        let says_nothing_else = vec![("agentVersion", None), ("provider", None)];
-        write_extras(pool, &KUBERNETES_CLUSTER, &cluster.id, &says_nothing_else).await;
+        write_liveness(pool, &KUBERNETES_CLUSTER, &cluster.id).await;
     }
     let project = match state.otlp_service.as_deref() {
         Some(otlp) => {

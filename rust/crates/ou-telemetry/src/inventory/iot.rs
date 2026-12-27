@@ -5,9 +5,10 @@
 //!
 //! A device is one row, by its `device.id`. Its kind is what it was last called: what says only
 //! that a device is up or down names none, and is said of the same device. The fleet's own row
-//! says how many rows there are and how many of these devices are online ([`refresh_counts`]).
+//! says how many rows there are and how many of these devices are online ([`IOT_FLEET_COUNTS`]).
 
 use super::container_host::{parse_id, InventoryWriteError};
+use super::counts::{self, IOT_FLEET_COUNTS};
 use super::snapshot::{int4, int8, keep_first, keep_newest, numeric, Reading};
 use super::snapshot_throttle::{compute_fingerprint, SnapshotThrottle};
 use super::{short_text, UPSERT_BATCH_SIZE};
@@ -546,9 +547,7 @@ async fn count_devices(pool: &PgPool, fleet_id: &str) {
     let (pool, fleet) = (pool.clone(), fleet_id.to_string());
     let counting = tokio::spawn(async move {
         loop {
-            if let Err(err) = refresh_counts(&pool, std::slice::from_ref(&fleet)).await {
-                tracing::warn!("The devices of IoT fleet {fleet} could not be counted: {err}");
-            }
+            counts::count_again(&pool, &IOT_FLEET_COUNTS, &fleet).await;
             if !has_changed_since(&fleet) {
                 break;
             }
@@ -570,47 +569,4 @@ fn has_changed_since(fleet_id: &str) -> bool {
         counted.remove(fleet_id);
     }
     has_changed
-}
-
-/// Writes how many devices the inventory has of each fleet, and how many of them are online, to the
-/// fleet's own row, where that says something else.
-pub async fn refresh_counts(pool: &PgPool, fleet_ids: &[String]) -> Result<(), sqlx::Error> {
-    if fleet_ids.is_empty() {
-        return Ok(());
-    }
-    let mut transaction = pool.begin().await?;
-    // The rows are held before anything is counted: of two requests written at once, the one that
-    // counts last has the devices of both.
-    sqlx::query(
-        r#"SELECT 1 FROM "IoTFleet"
-            WHERE "_id" = ANY($1::text[]::uuid[])
-            ORDER BY "_id"
-              FOR NO KEY UPDATE"#,
-    )
-    .bind(fleet_ids)
-    .execute(&mut *transaction)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "IoTFleet" AS f
-              SET "deviceCount" = held."devices",
-                  "onlineDeviceCount" = held."online",
-                  "updatedAt" = now()
-             FROM (
-               SELECT fleet."_id",
-                      COUNT(d."_id")::int AS "devices",
-                      COUNT(d."_id") FILTER (WHERE d."isUp" IS TRUE)::int AS "online"
-                 FROM "IoTFleet" AS fleet
-                 LEFT JOIN "IoTDevice" AS d
-                   ON d."iotFleetId" = fleet."_id" AND d."deletedAt" IS NULL
-                WHERE fleet."_id" = ANY($1::text[]::uuid[])
-                GROUP BY fleet."_id"
-             ) AS held
-            WHERE f."_id" = held."_id"
-              AND (f."deviceCount", f."onlineDeviceCount")
-                IS DISTINCT FROM (held."devices", held."online")"#,
-    )
-    .bind(fleet_ids)
-    .execute(&mut *transaction)
-    .await?;
-    transaction.commit().await
 }
