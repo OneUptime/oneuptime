@@ -16,11 +16,13 @@ import LlmLogEventsUtil, {
   LLM_LOG_EVENT_BEFORE_CALL_MS,
   LlmLogEventRecord,
 } from "Common/Utils/Telemetry/LlmLogEvents";
-import LlmMessageParser, {
-  LlmCallContent,
-  LlmMessage as ParsedLlmMessage,
-} from "Common/Utils/Telemetry/LlmMessageParser";
-import { LlmMessage } from "../../Utils/LlmSpanDisplay";
+import { LlmCallContent } from "Common/Utils/Telemetry/LlmMessageParser";
+import {
+  LlmMessage,
+  LlmSpanDisplay,
+  toPanelInstructions,
+  toPanelMessages,
+} from "../../Utils/LlmSpanDisplay";
 
 /*
  * WHAT ONE AI CALL SENT AS GENAI LOG EVENTS, FOR ITS SPAN PANEL.
@@ -29,9 +31,10 @@ import { LlmMessage } from "../../Utils/LlmSpanDisplay";
  * with `true` or `event_only`, record no prompt or answer on the call's
  * span: they send them as log records carrying the call's trace and span
  * id. When the span's own attributes and events hold no prompt (or no
- * answer), the panel reads the span's log records through the Log model -
- * so the reader's own log permissions apply, as on the Logs page - and
- * LlmLogEventsUtil reads them exactly as the conversation view does.
+ * answer), or one whose end is missing, the panel reads the span's log
+ * records through the Log model - so the reader's own log permissions
+ * apply, as on the Logs page - and LlmLogEventsUtil reads them exactly as
+ * the conversation view does.
  *
  * A record that names no span is matched in conversations only, where the
  * trace's other calls are known.
@@ -122,56 +125,66 @@ export function readSpanLogEventContent(
   );
 }
 
-function toPanelMessages(messages: Array<ParsedLlmMessage>): Array<LlmMessage> {
-  return messages.map((message: ParsedLlmMessage): LlmMessage => {
-    return {
-      role: message.role,
-      content: LlmMessageParser.toDisplayText(message),
-    };
+function isCutOff(messages: Array<LlmMessage>): boolean {
+  return messages.some((message: LlmMessage): boolean => {
+    return Boolean(message.cutOff);
   });
 }
 
+// Whether there are messages, with nothing of them missing.
+function isWhole(messages: Array<LlmMessage>): boolean {
+  return messages.length > 0 && !isCutOff(messages);
+}
+
 /*
- * The panel's prompt and completion: the span's own where it has them, the
- * log events' where it does not - each half shown once. Instructions sent
+ * Whether a call's log events may say more than its span: it has no prompt, or
+ * no answer, or the end of one of them or of its instructions is missing.
+ */
+export function lacksMessages(span: LlmSpanDisplay): boolean {
+  return (
+    !isWhole(span.promptMessages) ||
+    !isWhole(span.completionMessages) ||
+    isCutOff(span.instructions)
+  );
+}
+
+/*
+ * The panel's prompt and completion: the span's own where it has all of them,
+ * the log events' where it does not - each part shown once. Instructions sent
  * apart from the history lead the prompt, as a system message would.
  */
 export function mergeSpanMessages(data: {
-  spanPrompt: Array<LlmMessage>;
-  spanCompletion: Array<LlmMessage>;
+  span: LlmSpanDisplay;
   logContent: LlmCallContent | null;
 }): LlmSpanMessages {
+  const span: LlmSpanDisplay = data.span;
   const logs: LlmCallContent | null = data.logContent;
+  const logInstructions: Array<LlmMessage> =
+    logs && !isWhole(span.instructions) ? toPanelInstructions(logs) : [];
+  const logPrompt: Array<LlmMessage> =
+    logs && !isWhole(span.promptMessages) ? toPanelMessages(logs.input) : [];
+  const logCompletion: Array<LlmMessage> =
+    logs && !isWhole(span.completionMessages)
+      ? toPanelMessages(logs.output)
+      : [];
 
-  let promptMessages: Array<LlmMessage> = data.spanPrompt;
-  let completionMessages: Array<LlmMessage> = data.spanCompletion;
-  let fromLogEvents: boolean = false;
-
-  if (logs && promptMessages.length === 0) {
-    const input: Array<LlmMessage> = toPanelMessages(logs.input);
-    const hasSystem: boolean = input.some((message: LlmMessage): boolean => {
-      return message.role === "system";
-    });
-
-    if (logs.systemInstructions && !hasSystem) {
-      input.unshift({ role: "system", content: logs.systemInstructions });
-    }
-
-    if (input.length > 0) {
-      promptMessages = input;
-      fromLogEvents = true;
-    }
-  }
-
-  if (logs && completionMessages.length === 0 && logs.output.length > 0) {
-    completionMessages = toPanelMessages(logs.output);
-    fromLogEvents = true;
-  }
+  const prompt: Array<LlmMessage> =
+    logPrompt.length > 0 ? logPrompt : span.promptMessages;
+  // A chat with a system message has its instructions there.
+  const standApart: boolean = !prompt.some((message: LlmMessage): boolean => {
+    return message.role === "system";
+  });
+  const instructions: Array<LlmMessage> =
+    logInstructions.length > 0 ? logInstructions : span.instructions;
 
   return {
-    promptMessages: promptMessages,
-    completionMessages: completionMessages,
-    fromLogEvents: fromLogEvents,
+    promptMessages: standApart ? [...instructions, ...prompt] : prompt,
+    completionMessages:
+      logCompletion.length > 0 ? logCompletion : span.completionMessages,
+    fromLogEvents:
+      logPrompt.length > 0 ||
+      logCompletion.length > 0 ||
+      (standApart && logInstructions.length > 0),
   };
 }
 
