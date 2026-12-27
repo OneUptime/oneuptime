@@ -215,6 +215,7 @@ pub(crate) fn reproduction_section(evidence: &FixReproductionEvidence, is_privat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_code_host::reproduction::{TestWeakeningFinding, TestWeakeningKind};
 
     #[test]
     fn the_agent_says_on_a_line_why_it_could_not_reproduce_the_problem() {
@@ -272,5 +273,50 @@ mod tests {
             "\n\n<details><summary>Output</summary>\n\n`````text\n```\n<\\/details>\n````\n`````\n\n</details>"
         );
         assert_eq!(super::folded("Output", " \n"), "");
+    }
+
+    #[test]
+    fn weakening_line_reports_pass_findings_summary_and_default_failure() {
+        let passed = TestWeakeningCheck {
+            passed: true,
+            findings: vec![],
+            summary: None,
+        };
+        assert!(weakening_line(&passed).contains("Passed"));
+
+        let with_findings = TestWeakeningCheck {
+            passed: false,
+            findings: vec![
+                TestWeakeningFinding {
+                    kind: TestWeakeningKind::AssertionsReduced,
+                    file_path: "tests/a.rs".into(),
+                    detail: "removed `assert_eq!`".into(),
+                },
+                TestWeakeningFinding {
+                    kind: TestWeakeningKind::SkipDirectiveAdded,
+                    file_path: String::new(),
+                    detail: "added #[ignore]".into(),
+                },
+            ],
+            summary: Some("ignored when findings exist".into()),
+        };
+        let line = weakening_line(&with_findings);
+        assert!(line.contains("Failed"), "{line}");
+        assert!(line.contains("tests/a.rs:"), "{line}");
+        assert!(line.contains("added"), "{line}");
+
+        let summary_only = TestWeakeningCheck {
+            passed: false,
+            findings: vec![],
+            summary: Some("assertion deleted".into()),
+        };
+        assert!(weakening_line(&summary_only).contains("assertion deleted"));
+
+        let default_fail = TestWeakeningCheck {
+            passed: false,
+            findings: vec![],
+            summary: None,
+        };
+        assert!(weakening_line(&default_fail).contains("weakened between Red and Green"));
     }
 }
