@@ -20,7 +20,7 @@
 //!    this OneUptime, which says the host name and scheme it arrived with, the
 //!    addresses `X-Forwarded-For` held, and the proxies' headers - and the
 //!    answer says whether HSTS is sent;
-//! 3. a WebSocket request for live updates (`/realtime/`) is switched;
+//! 3. a WebSocket request for live updates (`/realtime/socket/`) is switched;
 //! 4. a body of 5 MB, then of 50 MB, gets through to OneUptime, which counts it
 //!    and keeps none ([`ADDRESS_CHECK_BODY_PATH`]);
 //! 5. over HTTPS, an HTTP/2 gRPC call - the one every OTLP exporter makes,
@@ -90,9 +90,8 @@ pub const ADDRESS_CHECK_BODY_TIMEOUT: Duration = Duration::from_secs(15);
 /// What the check found is kept, and shown, this long (`ADDRESS_CHECK_KEEP_FOR_MS`).
 pub const ADDRESS_CHECK_KEEP_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Live updates' path, asked as a browser asks for a WebSocket
-/// (`ADDRESS_CHECK_WEBSOCKET_PATH`).
-pub const ADDRESS_CHECK_WEBSOCKET_PATH: &str = "/realtime/?EIO=4&transport=websocket";
+/// Where a page opens its live updates, asked as its browser asks for a WebSocket.
+pub const ADDRESS_CHECK_WEBSOCKET_PATH: &str = "/realtime/socket/?EIO=4&transport=websocket";
 
 /// Where the bodies go: the readiness proof's own address under `/api`, which
 /// OneUptime's ingress takes 50 MB on, so a refusal is the proxy's. Followed by
@@ -514,7 +513,6 @@ pub struct AddressCheckProxySigns<'a> {
     pub answers: Vec<Option<&'a AddressCheckAnswer>>,
     pub proxy_headers: &'a [String],
     pub via: Option<&'a str>,
-    pub forwarded_for_count: Option<u64>,
 }
 
 /// Why nothing answered: in time, or not at all (`reasonOfError`).
@@ -550,14 +548,15 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// A server header of Nginx with its version: "nginx/1.24.0", "openresty/1.21".
-fn is_nginx_with_version(server: &str) -> bool {
-    ["nginx/", "openresty/"].iter().any(|prefix| {
-        server
-            .strip_prefix(prefix)
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| c.is_ascii_digit())
-    })
+/// Whether Nginx refused a body as too large, by its Server header, or by its
+/// error page where that header was taken off.
+fn is_nginx_refusing_a_body(answer: &AddressCheckAnswer) -> bool {
+    let server = answer.headers.get("server").map_or("", |name| name.trim());
+    let page = answer.body.to_lowercase();
+    answer.status == Some(413)
+        && (server.eq_ignore_ascii_case("nginx")
+            || page.contains("<center>nginx")
+            || page.contains("<center>openresty"))
 }
 
 /// engine.io's answer to a WebSocket request that came without its Upgrade
@@ -580,9 +579,9 @@ fn is_engine_io_bad_request(body: &str) -> bool {
 }
 
 /// The proxy in front of OneUptime, from what answered and what the request
-/// arrived with; `None` when nothing names one, as when OneUptime's own ingress
-/// answers: its Server header is a bare "nginx" (`server_tokens off`), and it
-/// writes no header of its own beyond those every request carries (`getProxy`).
+/// arrived with; `None` when nothing names one. OneUptime's own ingress says a
+/// bare "nginx" (`server_tokens off`), and a proxy that leaves the Server header
+/// as it is passes that on: by itself it names no proxy.
 pub fn get_proxy(signs: &AddressCheckProxySigns<'_>) -> Option<AddressCheckProxy> {
     let headers: Vec<String> = signs
         .proxy_headers
@@ -591,7 +590,6 @@ pub fn get_proxy(signs: &AddressCheckProxySigns<'_>) -> Option<AddressCheckProxy
         .collect();
     let has_header = |name: &str| headers.iter().any(|header| header == name);
     let mut servers: Vec<String> = Vec::new();
-    let mut bodies: Vec<String> = Vec::new();
     // Via, as the request arrived with it and as each answer came back with it.
     let mut vias: Vec<String> = vec![signs.via.unwrap_or_default().to_string()];
     for answer in signs.answers.iter().flatten() {
@@ -607,7 +605,6 @@ pub fn get_proxy(signs: &AddressCheckProxySigns<'_>) -> Option<AddressCheckProxy
             servers.push("cloudflare".to_string());
         }
         vias.push(answer.headers.get("via").cloned().unwrap_or_default());
-        bodies.push(answer.body.to_lowercase());
     }
     let via = vias.join(" ").to_lowercase();
     let has_server = |test: &dyn Fn(&str) -> bool| servers.iter().any(|server| test(server));
@@ -633,7 +630,7 @@ pub fn get_proxy(signs: &AddressCheckProxySigns<'_>) -> Option<AddressCheckProxy
     {
         return Some(AddressCheckProxy::IngressNginx);
     }
-    if has_server(&|server| server.starts_with("caddy")) {
+    if has_server(&|server| server.starts_with("caddy")) || has_word(&via, "caddy") {
         return Some(AddressCheckProxy::Caddy);
     }
     if has_server(&|server| server.starts_with("traefik")) {
@@ -659,19 +656,14 @@ pub fn get_proxy(signs: &AddressCheckProxySigns<'_>) -> Option<AddressCheckProxy
     if has_server(&|server| server.contains("haproxy")) {
         return Some(AddressCheckProxy::HaProxy);
     }
-    // Nginx with its version, which OneUptime's ingress never sends, or a bare
-    // "nginx" - in a header or an error page - when the request passed a proxy
-    // before OneUptime's ingress: X-Forwarded-For held an address more than
-    // the ingress's own.
-    if has_server(&is_nginx_with_version) {
-        return Some(AddressCheckProxy::Nginx);
-    }
-    let is_behind_another = signs.forwarded_for_count.unwrap_or(0) > 1;
-    if is_behind_another
-        && (has_server(&|server| server.starts_with("nginx") || server.starts_with("openresty"))
-            || bodies
-                .iter()
-                .any(|body| body.contains("<center>nginx") || body.contains("<center>openresty")))
+    // Nginx with its version, or OpenResty, which OneUptime's ingress never
+    // says; or a refused body, as the ingress takes every one the check sends.
+    if has_server(&|server| server.starts_with("nginx/") || server.starts_with("openresty"))
+        || signs
+            .answers
+            .iter()
+            .flatten()
+            .any(|answer| is_nginx_refusing_a_body(answer))
     {
         return Some(AddressCheckProxy::Nginx);
     }
@@ -1201,7 +1193,6 @@ async fn run_steps(
             answers: vec![Some(&reach)],
             proxy_headers: &arrived.proxy_headers,
             via: arrived.via.as_deref(),
-            forwarded_for_count: arrived.forwarded_for,
         });
         add_hsts(&mut result, target, &reach);
         return result.with_the_rest(AddressCheckReason::HostRewritten);
@@ -1242,7 +1233,6 @@ async fn run_steps(
         answers: vec![Some(&reach), refused, web_socket_refusal],
         proxy_headers: &arrived.proxy_headers,
         via: arrived.via.as_deref(),
-        forwarded_for_count: arrived.forwarded_for,
     });
     result
 }
