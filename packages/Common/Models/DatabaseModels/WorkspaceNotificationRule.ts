@@ -14,7 +14,7 @@ import ObjectID from "../../Types/ObjectID";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
-import { NotificationRuleConditionCheckOn } from "../../Types/Workspace/NotificationRules/NotificationRuleCondition";
+import { NotificationRuleConditionCheckOn } from "../../Types/Workspace/NotificationRules/NotificationRuleConditionCheckOn";
 import Permission from "../../Types/Permission";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";

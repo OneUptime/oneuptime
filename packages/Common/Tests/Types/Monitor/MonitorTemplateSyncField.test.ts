@@ -48,8 +48,9 @@ describe("MonitorTemplateSyncFieldUtil", () => {
         "rust/crates/ou-domain-core/src/monitors_parity/mod.rs",
       ),
     );
-    const table: string | undefined =
-      /const SYNC_FIELDS: [^=]+= &\[([\s\S]*?)\n\];/.exec(source)?.[1];
+    const syncFieldsPattern: RegExp =
+      /const SYNC_FIELDS: [^=]+= &\[([\s\S]*?)\n\];/;
+    const table: string | undefined = syncFieldsPattern.exec(source)?.[1];
     const taken: Record<string, Array<string>> = {};
     for (const [, monitorType, paths] of (table || "").matchAll(
       /\(\s*"([^"]+)",\s*&\[([^\]]*)\]/g,

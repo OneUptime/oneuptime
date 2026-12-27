@@ -26,9 +26,12 @@ describe("the zone a schedule pages in", () => {
     [null, "UTC"],
     ["", "UTC"],
     ["Mars/Olympus", "UTC"],
-  ])("a schedule with %p pages in %s", (timezone, paged) => {
-    expect(getPagedTimezone(timezone)).toBe(paged);
-  });
+  ])(
+    "a schedule with %p pages in %s",
+    (timezone: string | null | undefined, paged: string) => {
+      expect(getPagedTimezone(timezone)).toBe(paged);
+    },
+  );
 
   test("a new layer of a schedule without one first hands off a week later in UTC", () => {
     expect(

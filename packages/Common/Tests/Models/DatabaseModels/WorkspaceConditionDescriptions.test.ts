@@ -90,8 +90,10 @@ describe("what the API reference says of conditions", () => {
       for (const field of NotificationRuleConditionUtil.getCheckOnByEventType(
         eventType,
       )) {
-        const isText: boolean = / (Title|Description|Name)$/.test(field);
-        const isOfMany: boolean = / Labels$|^Monitors$/.test(field);
+        const textFieldPattern: RegExp = / (Title|Description|Name)$/;
+        const multiFieldPattern: RegExp = / Labels$|^Monitors$/;
+        const isText: boolean = textFieldPattern.test(field);
+        const isOfMany: boolean = multiFieldPattern.test(field);
         const picked: Array<ConditionType> = isOfMany
           ? [...PICKED, ConditionType.ContainsAll]
           : PICKED;

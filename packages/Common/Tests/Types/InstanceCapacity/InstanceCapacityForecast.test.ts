@@ -441,16 +441,27 @@ describe("when it runs out, in words", () => {
       settlesAt: null,
       words: "It is not growing.",
     },
-  ])("not growing: $of", ({ basis, settlesAt, words }) => {
-    expect(
-      diskWords({
-        state: "not-growing",
-        perDay: null,
-        basis: basis,
-        ...(settlesAt === null ? {} : { settlesAt: settlesAt }),
-      }),
-    ).toBe(words);
-  });
+  ])(
+    "not growing: $of",
+    ({
+      basis,
+      settlesAt,
+      words,
+    }: {
+      basis: InstanceCapacityForecastBasis | null;
+      settlesAt: number | null;
+      words: string;
+    }) => {
+      expect(
+        diskWords({
+          state: "not-growing",
+          perDay: null,
+          basis: basis,
+          ...(settlesAt === null ? {} : { settlesAt: settlesAt }),
+        }),
+      ).toBe(words);
+    },
+  );
 
   test("another limit: at its growth of the last two weeks", () => {
     const forecast: InstanceCapacityForecast = toInstanceCapacityForecast({
