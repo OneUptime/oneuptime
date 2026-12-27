@@ -184,7 +184,7 @@ OneUptime AI zieht sich nie stillschweigend zurück. Es übergibt den Fall an Me
 - ein ausgeführter Schritt nicht hält, ein gestarteter Schritt nicht abgeschlossen wurde oder eine Person einen seiner Schritte abgelehnt oder rückgängig gemacht hat;
 - es nicht erkennen kann, was als Nächstes zu tun ist, oder alles, was im Fall noch offen ist, eine Person erledigen muss.
 
-Die Zuständigen des Falls erfahren es sofort, oder, wenn niemand zuständig ist, die Personen, die über Fälle seiner Priorität informiert werden: **OneUptime AI hat einen Sicherheitsfall an Menschen übergeben**, unter **Benutzereinstellungen → Benachrichtigungseinstellungen**. Eine Workspace-Benachrichtigungsregel für Sicherheitsfälle postet es in ihrem Kanal in Slack oder Microsoft Teams unter **Von OneUptime AI an Menschen übergebene Fälle**. **Übernehmen** übergibt den Fall, ohne jemanden zu benachrichtigen, denn die Person, die es gedrückt hat, hat ihn.
+Die Zuständigen des Falls erfahren es sofort, oder, wenn niemand zuständig ist oder niemand von ihnen den Fall sehen kann, die Personen, die über Fälle seiner Priorität informiert werden: **OneUptime AI hat einen Sicherheitsfall an Menschen übergeben**, unter **Benutzereinstellungen → Benachrichtigungseinstellungen**. Eine Workspace-Benachrichtigungsregel für Sicherheitsfälle postet es in ihrem Kanal in Slack oder Microsoft Teams unter **Von OneUptime AI an Menschen übergebene Fälle**. **Übernehmen** übergibt den Fall, ohne jemanden zu benachrichtigen, denn die Person, die es gedrückt hat, hat ihn.
 
 Kann OneUptime AI einen Fall nach seiner Triage nicht übernehmen, weil die Datenbank lange nicht antwortet, sagt die **Zeitachse** des Falls auch das: Sehen Sie sich den Fall selbst an oder starten Sie es mit **Mit KI reagieren**.
 

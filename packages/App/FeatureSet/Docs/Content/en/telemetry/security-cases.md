@@ -289,10 +289,10 @@ OneUptime tells people about seven things on a case. Nobody has to set anything 
 | New security case | Everyone who can see the project's cases, when a case opens, or rises, at the priority they chose or above | Email and push, for High and Critical cases |
 | Security case assigned to me | The person the case is assigned to, and the members of the team it is assigned to | Email and push |
 | Playbook step waiting for my approval | The people on the case who can approve the step: the person it is assigned to and the members of its team. When none of them can approve, everyone in the project who can | Email and push |
-| Security case response target | The people on the case: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
+| Security case response target | The people on the case: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
 | Security case task assigned to me | The person a task on the case is handed to, unless they took it themselves | Email and push |
-| Security case step stopped holding | The people on the case, when a step OneUptime saw done stops holding: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
-| OneUptime AI handed a security case to people | The people on the case, when OneUptime AI stops working it and says why: the person it is assigned to and the members of its team. When nobody is on it, the people told about new cases at its priority | Email and push |
+| Security case step stopped holding | The people on the case, when a step OneUptime saw done stops holding: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
+| OneUptime AI handed a security case to people | The people on the case, when OneUptime AI stops working it and says why: the person it is assigned to and the members of its team. When nobody is on it, or nobody on it can see it, the people told about new cases at its priority | Email and push |
 
 - Only people who can see the case are told about it: Project Owners, Project Admins, and the Security Admin, Security Member and Security Viewer roles. A role limited to some labels is told only about the cases with those labels.
 - Nobody is told about what they did: the person who opens a case by hand, assigns it or starts a run is not notified of it.

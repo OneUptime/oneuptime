@@ -1,6 +1,6 @@
 //! Event-specific notification dispatch handlers on `Notifier`.
 
-use super::delivery::AiHoldWork;
+use super::delivery::{AiHoldWork, Audience};
 use super::messages::*;
 use super::*;
 use crate::security_automatic_response::decide::worker_protected_addresses;
@@ -357,7 +357,7 @@ impl<'a> Notifier<'a> {
 
         let on_case_told = self
             .start_telling(&facts, on_case, None, None, None, |_| {
-                ai_handed_off_message(&facts, &reason, true, &self.ai_name)
+                ai_handed_off_message(&facts, &reason, WhyTold::OnCase, &self.ai_name)
             })
             .await;
 
@@ -659,38 +659,15 @@ impl<'a> Notifier<'a> {
         };
         let facts = self.facts(&case, &values).await?;
 
-        // The people on the case: its assignee, and its team's members.
         let team = match case.assigned_to_team_id {
             Some(team_id) => Some(self.team_name(team_id).await?),
             None => None,
         };
-        let mut via_team: HashSet<Uuid> = HashSet::new();
-        let mut on_case: Vec<Recipient> = Vec::new();
-        if let Some(team_id) = case.assigned_to_team_id {
-            for member in self.team_members(ids.project_id, team_id).await? {
-                via_team.insert(member.user_id);
-                on_case.push(member);
-            }
-        }
-        if let Some(user_id) = case.assigned_to_user_id {
-            if let Some(assignee) = self.user(user_id).await? {
-                via_team.remove(&assignee.user_id);
-                on_case.push(assignee);
-            }
-        }
-        let mut is_on_case = true;
-        let mut minimums: HashMap<Uuid, StateRow> = HashMap::new();
-        let readers = if on_case.is_empty() {
-            // Nobody on it: the people told about cases at its priority.
-            is_on_case = false;
-            let (watchers, chosen) = self
-                .priority_watchers(ids.project_id, case.priority_id, &values)
-                .await?;
-            minimums = chosen;
-            self.who_can_read(ids, watchers, &[]).await
-        } else {
-            self.who_can_read(ids, on_case, &[]).await
-        };
+        let Audience {
+            readers,
+            why,
+            minimums,
+        } = self.audience_of(&case, &values).await?;
         let target_facts = TargetFacts {
             target,
             alert,
@@ -701,10 +678,11 @@ impl<'a> Notifier<'a> {
         let telling = self
             .start_telling(&facts, readers, None, None, None, |recipient| {
                 let audience = TargetAudience {
-                    is_on_case,
+                    why,
+                    // Who is on the case and not its assignee is on its team.
                     team_name: team
                         .clone()
-                        .filter(|_| via_team.contains(&recipient.user_id)),
+                        .filter(|_| case.assigned_to_user_id != Some(recipient.user_id)),
                     minimum: minimums
                         .get(&recipient.user_id)
                         .map(|minimum| values.notification_choice(minimum)),
@@ -881,19 +859,10 @@ impl<'a> Notifier<'a> {
         }
         let values = CaseValues::read(self.pool(), ids.project_id).await?;
         let facts = self.facts(&case, &values).await?;
-        let on_case = self.people_on_case(&case).await?;
-        let is_on_case = !on_case.is_empty();
-        let people_told = if is_on_case {
-            on_case
-        } else {
-            self.priority_watchers(ids.project_id, case.priority_id, &values)
-                .await?
-                .0
-        };
-        let readers = self.who_can_read(ids, people_told, &[]).await;
+        let Audience { readers, why, .. } = self.audience_of(&case, &values).await?;
         let telling = self
             .start_telling(&facts, readers, None, None, None, |_| {
-                ai_handed_off_message(&facts, reason, is_on_case, &self.ai_name)
+                ai_handed_off_message(&facts, reason, why, &self.ai_name)
             })
             .await;
         let headline = FeedMarkdown::builder()
@@ -961,16 +930,7 @@ impl<'a> Notifier<'a> {
         };
         let values = CaseValues::read(self.pool(), ids.project_id).await?;
         let facts = self.facts(&case, &values).await?;
-        let on_case = self.people_on_case(&case).await?;
-        let is_on_case = !on_case.is_empty();
-        let people_told = if is_on_case {
-            on_case
-        } else {
-            self.priority_watchers(ids.project_id, case.priority_id, &values)
-                .await?
-                .0
-        };
-        let readers = self.who_can_read(ids, people_told, &[]).await;
+        let Audience { readers, why, .. } = self.audience_of(&case, &values).await?;
         let telling = self
             .start_telling(&facts, readers, None, None, None, |recipient| {
                 let line = word_step_check_sentence(
@@ -978,7 +938,7 @@ impl<'a> Notifier<'a> {
                     recipient.timezone.as_deref(),
                     recipient.clock_format.as_deref(),
                 );
-                step_regressed_message(&facts, &line, step_title, is_on_case)
+                step_regressed_message(&facts, &line, step_title, why)
             })
             .await;
         let feed = |count: &str| {

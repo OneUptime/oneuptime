@@ -184,7 +184,7 @@ OneUptime AI non si ritira mai in silenzio. Affida il caso alle persone, dicendo
 - un passaggio che ha eseguito non regge, un passaggio che ha avviato non è terminato, o una persona ha rifiutato o annullato un passaggio che ha eseguito;
 - non riesce a capire cosa fare dopo, o tutto ciò che resta da fare sul caso spetta a una persona.
 
-Le persone che seguono il caso lo sanno subito o, quando nessuno lo segue, le persone avvisate dei casi con la sua priorità: **OneUptime AI ha affidato un caso di sicurezza alle persone**, in **Impostazioni utente → Impostazioni notifiche**. Una regola di notifica del workspace per i casi di sicurezza lo pubblica nel suo canale Slack o Microsoft Teams in **Casi affidati alle persone da OneUptime AI**. **Prendi il controllo** passa il caso senza avvisare nessuno, perché la persona che l'ha premuto lo ha già.
+Le persone che seguono il caso lo sanno subito o, quando nessuno lo segue o nessuna di loro può vederlo, le persone avvisate dei casi con la sua priorità: **OneUptime AI ha affidato un caso di sicurezza alle persone**, in **Impostazioni utente → Impostazioni notifiche**. Una regola di notifica del workspace per i casi di sicurezza lo pubblica nel suo canale Slack o Microsoft Teams in **Casi affidati alle persone da OneUptime AI**. **Prendi il controllo** passa il caso senza avvisare nessuno, perché la persona che l'ha premuto lo ha già.
 
 Se OneUptime AI non riesce a prendere in carico un caso dopo la classificazione, perché il database non risponde a lungo, la **Cronologia** del caso dice anche questo: guarda tu il caso, oppure avvialo con **Rispondi con l'IA**.
 

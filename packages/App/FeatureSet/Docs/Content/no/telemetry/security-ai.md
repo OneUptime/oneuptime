@@ -184,7 +184,7 @@ OneUptime AI trekker seg aldri stille tilbake. Den overleverer saken til persone
 - et trinn den utførte, ikke holder, et trinn den startet, ikke ble fullført, eller en person avslo eller angret et trinn den utførte;
 - den ikke kan avgjøre hva den skal gjøre videre, eller alt som gjenstår på saken, må gjøres av en person.
 
-Personene på saken får vite det med en gang, eller, når ingen er på saken, personene som varsles om saker med den prioriteten: **OneUptime AI overleverte en sikkerhetssak til personer**, under **Brukerinnstillinger → Varslingsinnstillinger**. En varslingsregel for arbeidsområdet for sikkerhetssaker legger det ut i sin Slack- eller Microsoft Teams-kanal under **Overlevert til personer av OneUptime AI**. **Overta** overleverer saken uten å varsle noen, siden personen som trykket på den, har saken.
+Personene på saken får vite det med en gang, eller, når ingen er på saken, eller ingen på den kan se den, personene som varsles om saker med den prioriteten: **OneUptime AI overleverte en sikkerhetssak til personer**, under **Brukerinnstillinger → Varslingsinnstillinger**. En varslingsregel for arbeidsområdet for sikkerhetssaker legger det ut i sin Slack- eller Microsoft Teams-kanal under **Overlevert til personer av OneUptime AI**. **Overta** overleverer saken uten å varsle noen, siden personen som trykket på den, har saken.
 
 Hvis OneUptime AI ikke kan ta tak i en sak etter vurderingen, fordi databasen ikke svarer på lenge, står også det på **Tidslinje** for saken: se på saken selv, eller start den med **Reager med KI**.
 

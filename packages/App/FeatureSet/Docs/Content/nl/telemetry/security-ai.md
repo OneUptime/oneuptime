@@ -184,7 +184,7 @@ OneUptime AI trekt zich nooit stilletjes terug. Het draagt de zaak over aan mens
 - een stap die het zette geen stand houdt, een stap die het startte niet is voltooid, of iemand een stap die het zette heeft geweigerd of ongedaan gemaakt;
 - het niet kan bepalen wat het nu moet doen, of alles wat nog op de zaak staat door een persoon moet worden gedaan.
 
-De mensen op de zaak horen het meteen, of, als niemand aan de zaak werkt, de mensen die over zaken met die prioriteit worden geïnformeerd: **OneUptime AI heeft een beveiligingszaak aan mensen overgedragen**, onder **Gebruikersinstellingen → Meldingsinstellingen**. Een meldingsregel van de werkruimte voor beveiligingszaken plaatst het in zijn Slack- of Microsoft Teams-kanaal onder **Door OneUptime AI aan mensen overgedragen**. **Overnemen** draagt de zaak over zonder iemand te informeren, omdat degene die erop drukte de zaak al heeft.
+De mensen op de zaak horen het meteen, of, als niemand aan de zaak werkt of niemand van hen haar kan zien, de mensen die over zaken met die prioriteit worden geïnformeerd: **OneUptime AI heeft een beveiligingszaak aan mensen overgedragen**, onder **Gebruikersinstellingen → Meldingsinstellingen**. Een meldingsregel van de werkruimte voor beveiligingszaken plaatst het in zijn Slack- of Microsoft Teams-kanaal onder **Door OneUptime AI aan mensen overgedragen**. **Overnemen** draagt de zaak over zonder iemand te informeren, omdat degene die erop drukte de zaak al heeft.
 
 Kan OneUptime AI een zaak na de beoordeling niet oppakken, omdat de database lang niet antwoordt, dan zegt de **Tijdlijn** van de zaak dat ook: bekijk de zaak zelf, of start het met **Reageren met AI**.
 

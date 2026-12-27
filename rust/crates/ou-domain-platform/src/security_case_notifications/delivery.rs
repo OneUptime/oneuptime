@@ -1,9 +1,10 @@
 //! Recipient lookup, case facts loading, channel posting, and feed recording.
 
+use super::messages::WhyTold;
 use super::*;
 use crate::security_case_ai_hold_words::{AiHoldAction, AiHoldBlock};
 use crate::security_case_targets::TargetMoments;
-use crate::security_case_values::CaseValues;
+use crate::security_case_values::{CaseValues, StateRow};
 use crate::security_data_hooks::common::{holds_any_of, table};
 use crate::security_data_hooks::security_case_feed::{
     write_security_case_feed_item, SecurityCaseFeedItem,
@@ -42,6 +43,15 @@ pub(super) struct Readers {
     pub(super) unknown: usize,
 }
 
+/// Who hears what the people on a case are to know, and why it is they who do.
+#[derive(Debug)]
+pub(super) struct Audience {
+    pub(super) readers: Readers,
+    pub(super) why: WhyTold,
+    /// From which priority on somebody who is not on the case is told about cases.
+    pub(super) minimums: HashMap<Uuid, StateRow>,
+}
+
 /// The people a notice is for, being told ([`Notifier::start_telling`]).
 #[derive(Debug, Default)]
 pub(super) struct Telling {
@@ -60,6 +70,8 @@ impl Telling {
 }
 
 impl<'a> Notifier<'a> {
+    // ---------- Who ----------
+
     /// The people on the case: its team's members, and its assignee (`getPeopleOnCase`).
     pub(super) async fn people_on_case(&self, case: &CaseRow) -> Result<Vec<Recipient>, String> {
         let mut on_case = Vec::new();
@@ -74,7 +86,42 @@ impl<'a> Notifier<'a> {
         Ok(on_case)
     }
 
-    // ---------- Who ----------
+    /// Who hears what the people on the case are to know: those of them who can read it, and
+    /// when there is nobody who can, the people told about cases at its priority. While the
+    /// database does not say whether somebody on it can, it goes to nobody in their place: the
+    /// next try asks again.
+    pub(super) async fn audience_of(
+        &self,
+        case: &CaseRow,
+        values: &CaseValues,
+    ) -> Result<Audience, String> {
+        let ids = CaseIds {
+            project_id: case.project_id,
+            case_id: case.id,
+        };
+        let on_case = self.people_on_case(case).await?;
+        let readers = self.who_can_read(ids, on_case, &[]).await;
+        if !readers.people.is_empty() || readers.unknown > 0 {
+            return Ok(Audience {
+                readers,
+                why: WhyTold::OnCase,
+                minimums: HashMap::new(),
+            });
+        }
+        let (watchers, minimums) = self
+            .priority_watchers(case.project_id, case.priority_id, values)
+            .await?;
+        let is_assigned = case.assigned_to_user_id.is_some() || case.assigned_to_team_id.is_some();
+        Ok(Audience {
+            readers: self.who_can_read(ids, watchers, &[]).await,
+            why: if is_assigned {
+                WhyTold::NobodyOnCaseSeesIt
+            } else {
+                WhyTold::NobodyOnCase
+            },
+            minimums,
+        })
+    }
 
     /// The people among `people` who can read the case - and hold one of `also_holding`, when
     /// given - by the check their own read goes through; anyone who has left the project reads

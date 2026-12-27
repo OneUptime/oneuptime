@@ -289,10 +289,10 @@ OneUptime gir folk beskjed om sju ting på en sak. Ingen trenger å sette opp no
 | Ny sikkerhetssak | Alle som kan se prosjektets saker, når en sak åpnes eller stiger, på prioriteten de har valgt eller høyere | E-post og push, for saker med High og Kritisk |
 | Sikkerhetssak tildelt meg | Personen saken er tildelt, og medlemmene av teamet den er tildelt | E-post og push |
 | Playbook-trinn venter på min godkjenning | Personene på saken som kan godkjenne steget: personen den er tildelt, og medlemmene av teamet dens. Kan ingen av dem godkjenne, alle i prosjektet som kan | E-post og push |
-| Responsmål for sikkerhetssak | De som er på saken: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| Responsmål for sikkerhetssak | De som er på saken: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
 | Oppgave i sikkerhetssak tildelt meg | Personen som får en oppgave i saken, med mindre vedkommende tok den selv | E-post og push |
-| Trinn i sikkerhetssak holder ikke lenger | De som er på saken, når et trinn OneUptime så utført, ikke lenger holder: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
-| OneUptime AI overleverte en sikkerhetssak til personer | De som er på saken, når OneUptime AI slutter å arbeide med den og sier hvorfor: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| Trinn i sikkerhetssak holder ikke lenger | De som er på saken, når et trinn OneUptime så utført, ikke lenger holder: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
+| OneUptime AI overleverte en sikkerhetssak til personer | De som er på saken, når OneUptime AI slutter å arbeide med den og sier hvorfor: personen den er tildelt, og medlemmene av teamet dens. Er ingen på den, eller kan ingen på den se den, de som får beskjed om nye saker med prioriteten dens | E-post og push |
 
 - Bare personer som kan se saken, får beskjed om den: Prosjekteiere, Prosjektadministratorer og rollene Sikkerhetsadministrator, Sikkerhetsmedlem og Sikkerhetsleser. En rolle som er begrenset til noen etiketter, får bare beskjed om sakene med de etikettene.
 - Ingen får beskjed om det de selv gjorde: den som åpner en sak manuelt, tildeler den eller starter en kjøring, blir ikke varslet om det.

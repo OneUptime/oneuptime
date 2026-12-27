@@ -13,10 +13,13 @@
 //!   newly reaches.
 //! - **Assigned**: a case is assigned to the person, or to a team they are on.
 //! - **TargetAlert**: a case is about to miss a response target, or misses it
-//!   (`security_case_targets`), told to the people on it - or, with nobody on it, to the people
-//!   told about cases at its priority. Never held back.
+//!   (`security_case_targets`), told to the people on it - or, when nobody on it can see it, to
+//!   the people told about cases at its priority. Never held back.
 //! - **TaskAssigned**: a task on a case is handed to the person.
-//! - **AiHandedOff**: OneUptime AI handed the case to people, and why.
+//! - **AiHandedOff**: OneUptime AI handed the case to people, and why; told to the same people
+//!   as a **TargetAlert**.
+//! - **StepRegressed**: a step of the case that OneUptime saw done stopped holding; told to
+//!   the same people as well.
 //! - **ApprovalRequested**: a playbook's step waits for somebody to approve it, asked of the
 //!   people on the case who may approve it (when nobody on it may, of every member who may),
 //!   never of the person whose run it is. Never held back. The approval, with its buttons, goes

@@ -184,7 +184,7 @@ OneUptime AI never stands down quietly. It hands the case to people, saying why 
 - a step it took does not hold, a step it started did not finish, or a person turned down or undid a step it took;
 - it cannot tell what to do next, or everything left on the case is a person's to do.
 
-The people on the case hear about it at once, or when nobody is on it, the people told about cases at its priority: **OneUptime AI handed a security case to people**, under **User Settings → Notification Settings**. A workspace notification rule for security cases posts it to its Slack or Microsoft Teams channel under **Handed to people by OneUptime AI**. **Take Over** hands the case over without telling anyone, since the person who pressed it has it.
+The people on the case hear about it at once, or when nobody is on it, or nobody on it can see it, the people told about cases at its priority: **OneUptime AI handed a security case to people**, under **User Settings → Notification Settings**. A workspace notification rule for security cases posts it to its Slack or Microsoft Teams channel under **Handed to people by OneUptime AI**. **Take Over** hands the case over without telling anyone, since the person who pressed it has it.
 
 If OneUptime AI cannot take a case up after its triage, because the database does not answer for a long time, the case's **Timeline** says that too: look at the case yourself, or start it with **Respond with AI**.
 
