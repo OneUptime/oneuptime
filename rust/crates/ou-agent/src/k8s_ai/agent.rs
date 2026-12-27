@@ -180,3 +180,89 @@ impl ReadyCommand for KubectlCommand {
         self.executor.execute(&self.job).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::k8s_ai::ServiceAccountPaths;
+    use crate::resource_ai::{AgentAiFixesMode, AgentAiSettings};
+    use serde_json::Map;
+    use std::path::PathBuf;
+
+    fn test_agent() -> KubernetesAgent {
+        KubernetesAgent {
+            executor: Arc::new(KubectlExecutor {
+                cluster_name: "prod".to_string(),
+                writes_off: None,
+                allow_node_operations: false,
+                write_namespaces: Vec::new(),
+                pod_namespace: None,
+                api_server: None,
+                service_account: ServiceAccountPaths {
+                    token: PathBuf::new(),
+                    ca: PathBuf::new(),
+                    namespace: PathBuf::new(),
+                },
+                kubectl_binary: "kubectl".to_string(),
+                tmp_dir: PathBuf::from("/tmp"),
+                spawn_path: "/usr/bin:/bin".to_string(),
+            }),
+            posture: K8sAgentPosture {
+                cluster_identifier: "prod".to_string(),
+                in_cluster: false,
+                allow_writes: false,
+                allow_node_operations: false,
+                write_namespaces: Vec::new(),
+                pod_namespace: None,
+                kubectl_version: None,
+                agent_chart_version: None,
+                ai_settings: AgentAiSettings {
+                    investigation: true,
+                    fixes: AgentAiFixesMode::Disabled,
+                    is_configured: false,
+                },
+            },
+            version: "1.0.0".to_string(),
+        }
+    }
+
+    #[test]
+    fn describe_refusal_formats_cluster_name_auth_and_generic_reasons() {
+        let agent = test_agent();
+
+        let mut bad_cluster_body = Map::new();
+        bad_cluster_body.insert("reason".to_string(), json!("cluster_name_invalid"));
+        let bad_cluster = IngestResponse {
+            kind: IngestOutcomeKind::Other,
+            status: Some(400),
+            body: Some(bad_cluster_body),
+            message: "bad cluster name".to_string(),
+            retry_after: None,
+        };
+        assert!(agent
+            .describe_refusal(&bad_cluster)
+            .contains("Fix clusterName on the Kubernetes agent chart."));
+
+        let auth = IngestResponse {
+            kind: IngestOutcomeKind::Auth,
+            status: Some(401),
+            body: None,
+            message: "unauthorized".to_string(),
+            retry_after: None,
+        };
+        assert!(agent
+            .describe_refusal(&auth)
+            .contains("Check oneuptime.apiKey on the Kubernetes agent chart"));
+
+        let generic = IngestResponse {
+            kind: IngestOutcomeKind::Other,
+            status: Some(403),
+            body: None,
+            message: "project suspended".to_string(),
+            retry_after: None,
+        };
+        let msg = agent.describe_refusal(&generic);
+        assert!(msg.contains("OneUptime refused the registration:"));
+        assert!(msg.contains("project suspended."));
+    }
+}

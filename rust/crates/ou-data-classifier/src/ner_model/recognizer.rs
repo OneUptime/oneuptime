@@ -652,6 +652,13 @@ pub fn load_name_address_recognizer_unverified(
 /// Failures are remembered for [`RETRY_AFTER_DURATION`] (15 minutes) so a server or probe without
 /// the model does not re-check the filesystem on every scan.
 pub fn get_name_address_recognizer(options: LoadOptions) -> RecognizerAvailability {
+    get_name_address_recognizer_with(options, check_model_files)
+}
+
+fn get_name_address_recognizer_with(
+    options: LoadOptions,
+    check_files: impl FnOnce(&str) -> ModelFilesCheck,
+) -> RecognizerAvailability {
     {
         let cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(state) = &cell.state {
@@ -671,7 +678,7 @@ pub fn get_name_address_recognizer(options: LoadOptions) -> RecognizerAvailabili
         .clone()
         .unwrap_or_else(|| model_directory(None));
 
-    match check_model_files(&dir) {
+    match check_files(&dir) {
         ModelFilesCheck::NotReady { reason } => {
             let mut cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(state) = &cell.state {
@@ -1185,6 +1192,80 @@ mod tests {
         }
 
         close_name_address_recognizer();
+
+        // Ready directory with missing/corrupt vocab records "the model could not start".
+        match get_name_address_recognizer_with(
+            LoadOptions {
+                directory: Some(dir.to_string_lossy().to_string()),
+                idle_release: None,
+            },
+            |d| ModelFilesCheck::Ready {
+                directory: d.to_string(),
+            },
+        ) {
+            RecognizerAvailability::Unavailable { reason } => {
+                assert_eq!(reason, "the model could not start");
+            }
+            RecognizerAvailability::Available(_) => {
+                return Err("expected load failure for missing vocab".to_string());
+            }
+        }
+        close_name_address_recognizer();
+
+        // Ready directory with synthetic valid model loads, caches, and closes cleanly.
+        let vocab = [
+            "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "Maria", "Gonzalez",
+        ];
+        let (cfg, onnx, vocab_text) =
+            build_synthetic_test_model_files(&vocab, &["Maria"], &["Gonzalez"], &[], &[]);
+        std::fs::write(dir.join(CONFIG_FILE_NAME), cfg).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(MODEL_FILE_NAME), onnx).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(VOCABULARY_FILE_NAME), vocab_text).map_err(|e| e.to_string())?;
+        let dir_ready = dir.to_string_lossy().to_string();
+
+        match get_name_address_recognizer_with(
+            LoadOptions {
+                directory: Some(dir_ready.clone()),
+                idle_release: Some(Duration::from_secs(60)),
+            },
+            |d| ModelFilesCheck::Ready {
+                directory: d.to_string(),
+            },
+        ) {
+            RecognizerAvailability::Available(_) => {
+                assert!(GLOBAL_MODEL
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.managed.is_running()));
+            }
+            RecognizerAvailability::Unavailable { reason } => {
+                return Err(format!("expected available recognizer, got {reason}"));
+            }
+        }
+        // Second call returns cached recognizer without re-running check_files.
+        match get_name_address_recognizer_with(
+            LoadOptions {
+                directory: Some(dir_ready),
+                idle_release: None,
+            },
+            |_| ModelFilesCheck::NotReady {
+                reason: "should not recheck".to_string(),
+            },
+        ) {
+            RecognizerAvailability::Available(_) => {}
+            RecognizerAvailability::Unavailable { reason } => {
+                return Err(format!("expected cached recognizer, got {reason}"));
+            }
+        }
+
+        close_name_address_recognizer();
+        assert!(GLOBAL_MODEL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

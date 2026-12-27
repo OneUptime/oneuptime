@@ -532,4 +532,19 @@ mod tests {
         );
         assert_eq!(shorten(&"x".repeat(501)), format!("{}...", "x".repeat(500)));
     }
+
+    #[test]
+    fn xo_json_visitor_handles_signed_owned_none_and_expecting() {
+        assert_eq!(parse_xo_json("-42"), Some(XoJson::Number(-42.0)));
+        assert_eq!(
+            parse_xo_json(r#""a\"b""#),
+            Some(XoJson::String("a\"b".to_string()))
+        );
+        let none_val: Result<XoJson, serde::de::value::Error> = XoJsonVisitor.visit_none();
+        assert_eq!(none_val, Ok(XoJson::Null));
+        let bad: Result<XoJson, serde::de::value::Error> = XoJsonVisitor.visit_bytes(b"raw");
+        assert!(bad
+            .err()
+            .is_some_and(|e| e.to_string().contains("a JSON value")));
+    }
 }

@@ -3851,3 +3851,122 @@ async fn cloud_ai_gcp_azure_aws_auth_whoami_and_posture_paths() -> TestResult {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn describe_failure_unexpected_errors_and_write_identity_token_failures() -> TestResult {
+    // 1. Unexpected CloudError variant before and after change_started.
+    let guarded = mk_guarded(
+        AiResourceType::AwsAccount,
+        "cloud reboot-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0",
+    )?;
+    let cmd = prepare(&guarded)?;
+    let settings = parse_cloud_agent_settings(&EnvSource::new(), CloudProvider::Aws);
+    let (rt, _) = runtime_fn(|_| Ok(ok("{}")));
+    let mut run = CloudCommandRun::new(rt, cmd, settings, 30_000, false);
+    let unexpected = CloudError::Api(CloudApiError {
+        status: 500,
+        code: Some("InternalFailure".to_string()),
+        description: "unexpected upstream fault".to_string(),
+        is_access_denied: false,
+    });
+
+    let before = describe_failure(&guarded, &run, &unexpected);
+    assert!(!before.success);
+    assert_eq!(before.exit_code, -1);
+    assert!(before.stdout.is_empty());
+    assert!(before
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("failed while running")));
+
+    run.change_started = true;
+    run.replaced = Some(BTreeMap::from([(
+        "state".to_string(),
+        "running".to_string(),
+    )]));
+    let after = describe_failure(&guarded, &run, &unexpected);
+    assert!(!after.success);
+    assert_eq!(after.exit_code, -1);
+    assert!(after
+        .stdout
+        .contains("The change may have been carried out"));
+
+    // 2. AzureChange::new when write identity token acquisition fails.
+    let az_write_id = format!(
+        "/subscriptions/{AZURE_SUB}/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/writer-mi"
+    );
+    let az_env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_CLOUD_OPERATIONS", "reboot-instance"),
+        ("ONEUPTIME_AI_AZURE_WRITE_IDENTITY", az_write_id.as_str()),
+    ]);
+    let az_cmd = parse_cloud_command(
+        CloudProvider::Azure,
+        &[
+            "cloud".to_string(),
+            "reboot-instance".to_string(),
+            format!(
+                "/subscriptions/{AZURE_SUB}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1"
+            ),
+        ],
+    )?;
+    let az_settings = parse_cloud_agent_settings(&az_env, CloudProvider::Azure);
+    let (rt_az_fail, _) = runtime_fn(|_| {
+        Ok(resp(
+            400,
+            r#"{"error_description":"identity not assigned"}"#,
+            &[],
+        ))
+    });
+    let mut az_run = CloudCommandRun::new(rt_az_fail, az_cmd, az_settings, 30_000, false);
+    let check_target = |_: &str| None;
+    let az_err = azure_change::AzureChange::new(&mut az_run, &az_env, AZURE_SUB, &check_target)
+        .await
+        .err()
+        .ok_or("expected azure write identity token failure")?;
+    assert!(
+        az_err
+            .to_string()
+            .contains("to sign in as the write identity writer-mi"),
+        "unexpected azure error: {az_err}"
+    );
+
+    // 3. GcpChange::new when generate_gcp_write_token fails.
+    let gcp_writer = "writer@prod-project.iam.gserviceaccount.com";
+    let gcp_env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_CLOUD_OPERATIONS", "reboot-instance"),
+        ("ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT", gcp_writer),
+    ]);
+    let gcp_cmd = parse_cloud_command(
+        CloudProvider::Gcp,
+        &[
+            "cloud".to_string(),
+            "reboot-instance".to_string(),
+            format!(
+                "//compute.googleapis.com/projects/{GCP_PROJ}/zones/us-central1-a/instances/vm-1"
+            ),
+        ],
+    )?;
+    let gcp_settings = parse_cloud_agent_settings(&gcp_env, CloudProvider::Gcp);
+    let (rt_gcp_fail, _) = runtime_fn(|req| {
+        if let Some(meta) = gcp_metadata_reply(req) {
+            return Ok(meta);
+        }
+        Ok(resp(
+            403,
+            r#"{"error":{"status":"PERMISSION_DENIED","message":"caller lacks tokenCreator"}}"#,
+            &[],
+        ))
+    });
+    let mut gcp_run = CloudCommandRun::new(rt_gcp_fail, gcp_cmd, gcp_settings, 30_000, false);
+    let gcp_err = gcp_change::GcpChange::new(&mut gcp_run, GCP_PROJ)
+        .await
+        .err()
+        .ok_or("expected gcp write token failure")?;
+    assert!(
+        gcp_err
+            .to_string()
+            .contains("to sign in as the write service account"),
+        "unexpected gcp error: {gcp_err}"
+    );
+    Ok(())
+}

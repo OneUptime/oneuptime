@@ -24,6 +24,7 @@ use serde_json::json;
 use std::future::IntoFuture;
 use std::io::Read;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpListener;
@@ -836,5 +837,81 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
     });
     assert!(!ok_stale);
     assert!(stale_reasons.iter().any(|r| r.contains("stale")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cost_ship_failure_records_health_error_without_advancing_window(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+    let app = Router::new()
+        .route(
+            "/model/allocation",
+            get(|| async {
+                axum::Json(json!({
+                    "code": 200,
+                    "data": [{
+                        "prod/api/web": {
+                            "name": "prod/api/web",
+                            "properties": {"namespace": "prod", "pod": "api-1", "container": "web"},
+                            "cpuCost": 1.0,
+                            "totalCost": 1.0
+                        }
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/telemetry/kubernetes-cost/ingest",
+            post(move || {
+                let hits = Arc::clone(&attempts_bg);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::INTERNAL_SERVER_ERROR, "ingest down")
+                }
+            }),
+        );
+
+    let base_url = format!("http://{}", serve(app).await?);
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_URL", &base_url);
+    env.set("ONEUPTIME_INGESTION_KEY", "cost-token");
+    env.set("CLUSTER_NAME", "eks-prod");
+    env.set("COST_ENGINE_URL", &base_url);
+    env.set("LOOKBACK_WINDOWS", "1");
+    env.set("EXPORT_MAX_RETRIES", "0");
+    let env = Arc::new(env);
+    let rt_cfg = Arc::new(AgentRuntimeConfig::from_env(
+        vec![CollectorKind::K8sCost],
+        &env,
+    )?);
+    let health = Arc::new(HealthState::new("test"));
+    let ctx = CollectorContext {
+        config: rt_cfg,
+        env,
+        otlp: Arc::new(OtlpExporter::new(OtlpExporterConfig::new(
+            &base_url,
+            "cost-token",
+        ))?),
+        health: Arc::clone(&health),
+        http: build_http_client(None, Duration::from_secs(5), true)?,
+    };
+
+    let col = K8sCostCollector::new().with_interval(Duration::from_millis(30));
+    let (tx, rx) = watch::channel(false);
+    let handle = tokio::spawn(async move { col.run(ctx, rx).await });
+    for _ in 0..40 {
+        if attempts.load(Ordering::SeqCst) >= 1 && health.snapshot().last_ship_error.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = tx.send(true);
+    joined(handle).await??;
+
+    let snap = health.snapshot();
+    assert!(snap.last_ship_error.is_some());
+    assert_eq!(snap.windows_completed, 0);
     Ok(())
 }

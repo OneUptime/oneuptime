@@ -327,4 +327,14 @@ mod tests {
         assert_eq!(shown(with_password), "https://prometheus.example.com/prom/");
         assert_eq!(shown("http://prometheus:9090"), "http://prometheus:9090");
     }
+
+    #[test]
+    fn prometheus_label_names_reject_empty_leading_digits_and_punctuation() {
+        assert!(is_label("cluster"));
+        assert!(is_label("_cluster_id_1"));
+        assert!(!is_label(""));
+        assert!(!is_label("1cluster"));
+        assert!(!is_label("cluster-name"));
+        assert!(!is_label("cluster.name"));
+    }
 }

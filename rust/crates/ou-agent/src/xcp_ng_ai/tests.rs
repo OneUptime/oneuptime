@@ -1286,3 +1286,25 @@ async fn the_posture_says_why_the_agent_cannot_use_xen_orchestra_or_its_write_to
     assert!(!details_of(&probe).contains_key("writeCredentialWorks"));
     Ok(())
 }
+
+#[test]
+fn limit_raw_text_cuts_oversized_bodies_on_line_boundaries() {
+    assert_eq!(limit_raw_text("short body"), "short body");
+
+    let line = format!("{}\n", "a".repeat(100));
+    let multi = line.repeat((XO_RENDER_BUDGET_BYTES / line.len()) + 5);
+    let limited = limit_raw_text(&multi);
+    assert!(limited.ends_with("\n... [the rest of the answer is not shown]"));
+    let kept = limited
+        .strip_suffix("\n... [the rest of the answer is not shown]")
+        .unwrap_or_default();
+    assert!(!kept.is_empty());
+    assert!(kept.len() < XO_RENDER_BUDGET_BYTES);
+    assert!(kept.lines().all(|l| l.len() == 100));
+
+    let single = "z".repeat(XO_RENDER_BUDGET_BYTES + 10);
+    assert_eq!(
+        limit_raw_text(&single),
+        "\n... [the rest of the answer is not shown]"
+    );
+}
