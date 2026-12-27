@@ -151,7 +151,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 OneUptime 的 Windows 預設設定只從 Security 事件記錄讀取[安全性事件](/docs/telemetry/security-events)讀取的事件：登入和登出、啟動的處理程序、對帳戶、群組、服務、排程工作和稽核原則的變更，以及記錄被清除。對於網域控制站，它還會讀取對群組原則、信任關係和密碼原則的變更、網域密碼雜湊的複製，以及可被破解的 RC4 Kerberos 票證。網路登入、服務登入以及其他所有 Kerberos 票證佔網域控制站或檔案伺服器記錄的大部分，它們會留在主機上。若要傳送整個記錄，請從 Windows 預設設定建立一個設定，並在其 `windows_event_log/security` 接收器中用 `channel: Security` 取代 `query` 和 `operators`：接收器只接受通道或查詢之一，不能兩者都設。
 
-對於網域控制站，OneUptime 的 Windows 預設設定還會傳送 Directory Service、DFS Replication 和 DNS Server 事件記錄中的錯誤和警告，每筆的記錄和事件識別碼位於屬性 `winlog.channel` 和 `winlog.event_id` 中；還會傳送目錄的五個數值：LDAP 工作階段數、每秒繫結數和搜尋數、最近一次成功繫結所花的時間，以及等待中的複寫作業數。其他 Windows 主機會傳送這三個記錄中自己有的記錄，例如 DNS 伺服器的記錄。一個都沒有的主機不會多傳送任何內容，其收集器的記錄會在啟動時指出缺少哪些。自行建立的收集器設定保持不變：若要把它們加進去，請從 Windows 預設設定的 **檢視設定** 中複製這四個接收器，並在設定的管線中寫上它們的名稱。
+對於網域控制站，OneUptime 的 Windows 預設設定還會傳送 Directory Service、DFS Replication 和 DNS Server 事件記錄中的錯誤和警告，每筆的記錄和事件識別碼位於屬性 `winlog.channel` 和 `winlog.event_id` 中；還會傳送目錄的五個數值：LDAP 工作階段數、每秒繫結數和搜尋數、最近一次成功繫結所花的時間，以及等待中的複寫作業數。其他 Windows 主機會傳送這三個記錄中自己有的記錄，例如 DNS 伺服器的記錄。一個都沒有的主機不會多傳送任何內容，其收集器的記錄會在啟動時指出缺少哪些。自行建立的收集器設定保持不變：若要把它們加進去，請從 Windows 預設設定的 **檢視設定** 中複製這四個接收器，並在設定的管線中寫上它們的名稱。[Active Directory](/docs/telemetry/active-directory) 指南會把它們變成儀表板、警示和安全性規則。
 
 ### 版本與還原
 

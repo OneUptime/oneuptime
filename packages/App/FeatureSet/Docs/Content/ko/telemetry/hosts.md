@@ -151,7 +151,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 Windows용 OneUptime 기본값은 Security 이벤트 로그에서 [보안 이벤트](/docs/telemetry/security-events)가 읽는 이벤트만 읽습니다. 로그인과 로그아웃, 시작된 프로세스, 계정·그룹·서비스·예약된 작업·감사 정책의 변경, 로그 지우기입니다. 도메인 컨트롤러에서는 그룹 정책·트러스트·암호 정책의 변경, 도메인 암호 해시의 복사, 해독될 수 있는 RC4 Kerberos 티켓도 읽습니다. 네트워크 및 서비스 로그온과 나머지 모든 Kerberos 티켓은 도메인 컨트롤러나 파일 서버 로그의 대부분을 차지하지만 호스트에 남습니다. 로그 전체를 보내려면 Windows 기본값에서 구성을 만들고, 그 `windows_event_log/security` 수신기에서 `channel: Security`를 `query`와 `operators` 대신 넣으세요. 수신기는 채널과 쿼리 중 하나만 받으며, 둘 다는 받지 않습니다.
 
-도메인 컨트롤러에서는 Windows용 OneUptime 기본값이 Directory Service, DFS Replication, DNS Server 이벤트 로그의 오류와 경고도 보내며, 각각의 로그와 이벤트 ID는 `winlog.channel`과 `winlog.event_id` 속성에 들어 있습니다. 디렉터리의 다섯 가지 수치도 보냅니다. LDAP 세션, 초당 바인드와 검색, 마지막으로 성공한 바인드에 걸린 시간, 대기 중인 복제 작업입니다. 다른 Windows 호스트는 이 세 로그 중 자신에게 있는 것을 보냅니다. DNS 서버의 로그가 그 예입니다. 하나도 없는 호스트는 더 보내는 것이 없고, 컬렉터의 로그가 시작할 때 없는 것을 알려 줍니다. 직접 만든 컬렉터 구성은 그대로 유지됩니다. 이것들을 추가하려면 Windows 기본값의 **구성 보기**에서 수신기 네 개를 복사하고 구성의 파이프라인에 그 이름을 적으세요.
+도메인 컨트롤러에서는 Windows용 OneUptime 기본값이 Directory Service, DFS Replication, DNS Server 이벤트 로그의 오류와 경고도 보내며, 각각의 로그와 이벤트 ID는 `winlog.channel`과 `winlog.event_id` 속성에 들어 있습니다. 디렉터리의 다섯 가지 수치도 보냅니다. LDAP 세션, 초당 바인드와 검색, 마지막으로 성공한 바인드에 걸린 시간, 대기 중인 복제 작업입니다. 다른 Windows 호스트는 이 세 로그 중 자신에게 있는 것을 보냅니다. DNS 서버의 로그가 그 예입니다. 하나도 없는 호스트는 더 보내는 것이 없고, 컬렉터의 로그가 시작할 때 없는 것을 알려 줍니다. 직접 만든 컬렉터 구성은 그대로 유지됩니다. 이것들을 추가하려면 Windows 기본값의 **구성 보기**에서 수신기 네 개를 복사하고 구성의 파이프라인에 그 이름을 적으세요. [Active Directory](/docs/telemetry/active-directory) 가이드는 이것들로 대시보드, 경고, 보안 규칙을 만듭니다.
 
 ### 버전과 되돌리기
 

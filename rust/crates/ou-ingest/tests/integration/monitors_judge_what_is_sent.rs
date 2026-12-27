@@ -2,6 +2,7 @@
 //! kept as this crate keeps it, and judged as the workers judge it, on live PostgreSQL and
 //! ClickHouse.
 
+use crate::otlp_service::Pipeline;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::RawQuery;
@@ -13,6 +14,7 @@ use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::IngestBuffer as _;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -25,6 +27,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState, PgMonitorKeys};
+use ou_ingest::otlp_bridge::synthetic_project_authorized;
 use ou_ingest::probe_ingest::{self, ProbeIngestState, ProbeRecord};
 use ou_ingest::probe_work::{DevicePollCapabilities, PgProbeWorkStore};
 use ou_ingest::secondary;
@@ -54,6 +57,7 @@ use ou_monitor::telemetry_monitor::{
 use ou_probe::config::ProbeConfig;
 use ou_probe::monitors::MonitorExecutor;
 use ou_security::ClientIpResolver;
+use ou_telemetry::otlp_codec::decode_logs_json;
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::JobDeadline;
@@ -644,6 +648,143 @@ async fn a_log_monitor_counts_the_syslog_of_a_device_that_is_not_on_utc() -> Tes
             .evaluate_monitor(monitor, Utc::now() + ChronoDuration::seconds(1))
             .await?;
         assert_eq!(project.incidents().await?, 1, "{hours} hours from UTC");
+    }
+    Ok(())
+}
+
+/// The guide that has people alert on a failed replication (#14357).
+const DIRECTORY_GUIDE: &str = include_str!(
+    "../../../../../packages/App/FeatureSet/Docs/Content/en/telemetry/active-directory.md"
+);
+
+/// The titles of the project's alerts `ids`, in order.
+async fn alert_titles(project: &Project, ids: &[Uuid]) -> TestResult<Vec<String>> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = ANY($1) ORDER BY "title""#)
+            .bind(ids)
+            .fetch_all(&project.pool)
+            .await?,
+    )
+}
+
+/// The monitor that the Active Directory guide has people make opens an alert for each domain
+/// controller that logs one of the guide's events, sent as OneUptime's default config for Windows
+/// sends them, and for nothing else its logs say. An alert resolves a day after the last of them.
+#[tokio::test]
+async fn a_domain_controller_that_cannot_replicate_has_an_alert_of_its_own() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3", "MonitorLogV4"]).await?);
+    let project = Project::new(pool.clone()).await?;
+    let events: Vec<&str> = DIRECTORY_GUIDE
+        .lines()
+        .find(|line| line.starts_with("1311 OR "))
+        .ok_or("the guide names the events")?
+        .split(" OR ")
+        .collect();
+    let title = "Active Directory replication fails on {{resource.host.name}}";
+    assert!(DIRECTORY_GUIDE.contains(title));
+    assert!(DIRECTORY_GUIDE
+        .contains("`winlog.channel` the same way, with `Directory Service OR DFS Replication`"));
+    let step = json!({ "logMonitor": {
+        "attributes": {
+            "winlog.event_id": { "_type": "Wildcard", "value": events },
+            "winlog.channel": {
+                "_type": "Wildcard",
+                "value": ["Directory Service", "DFS Replication"],
+            },
+        },
+        "groupByAttributes": ["resource.host.name"],
+        "lastXSecondsOfLogs": 86_400,
+    } });
+    let criteria = json!({
+        "id": Uuid::new_v4(),
+        "name": "A matching log arrived",
+        "filterCondition": "All",
+        "filters": [{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 }],
+        "createAlerts": true,
+        "alerts": [{
+            "id": "alert",
+            "title": title,
+            "description": "",
+            "alertSeverityId": project.alert_severity,
+            "autoResolveAlert": true,
+        }],
+    });
+    let monitor = project.monitor_judged_by("Logs", step, criteria).await?;
+
+    // A controller for each event, and what must stay quiet: a warning that says nothing of a copy,
+    // numbers that only hold one of the events, the DNS server's own event of one of the numbers,
+    // and a line that has the number in its text alone.
+    let sent = Utc::now();
+    let mut lines: Vec<(String, &str, Option<&str>)> = events
+        .iter()
+        .map(|event| {
+            let log = match *event {
+                "2213" | "4012" => "DFS Replication",
+                _ => "Directory Service",
+            };
+            (format!("dc-{event}"), log, Some(*event))
+        })
+        .collect();
+    for event in ["2886", "13110", "41864"] {
+        lines.push((format!("quiet-{event}"), "Directory Service", Some(event)));
+    }
+    lines.push(("dns01".to_string(), "DNS Server", Some("4012")));
+    lines.push(("web01".to_string(), "Directory Service", None));
+    let logs: Vec<Value> = lines
+        .iter()
+        .map(|(host, log, event)| {
+            let text =
+                |key: &str, value: &str| json!({ "key": key, "value": { "stringValue": value } });
+            let mut attributes = vec![text("winlog.channel", log)];
+            attributes.extend(event.map(|event| text("winlog.event_id", event)));
+            json!({
+                "resource": { "attributes": [text("host.name", host)] },
+                "scopeLogs": [{ "logRecords": [{
+                    "timeUnixNano": sent.timestamp_nanos_opt().unwrap_or_default().to_string(),
+                    "severityNumber": 13,
+                    "severityText": "Warning",
+                    "body": { "stringValue": "Event 1311: the directory was not copied." },
+                    "attributes": attributes,
+                }] }],
+            })
+        })
+        .collect();
+    let pipeline = Pipeline::in_memory().map_err(|error| error.to_string())?;
+    let key = synthetic_project_authorized(&project.id.to_string(), "k-otlp", None);
+    let logs = decode_logs_json(json!({ "resourceLogs": logs }).to_string().as_bytes())?;
+    pipeline
+        .service
+        .ingest_typed_logs(&key, &logs, None)
+        .await?;
+    let written = &pipeline.service.wal_writer;
+    written.flush_all_to_wal().await?;
+    for record in written.wal().read_pending().await? {
+        if record.table == "LogItemV3" {
+            clickhouse
+                .insert_json_each_row_bytes(&record.table, &record.payload)
+                .await?;
+        }
+    }
+
+    let mut all: Vec<String> = events
+        .iter()
+        .map(|event| format!("Active Directory replication fails on dc-{event}"))
+        .collect();
+    all.sort();
+    let none = Vec::new();
+    let evaluator = TelemetryMonitorEvaluator::new(pool, clickhouse, project.evaluator.clone());
+    for (after, opened, resolved) in [
+        (ChronoDuration::seconds(1), &all, &none),
+        (ChronoDuration::hours(23), &none, &none),
+        (ChronoDuration::hours(25), &none, &all),
+    ] {
+        let evaluation = evaluator.evaluate_monitor(monitor, sent + after).await?;
+        let titles = alert_titles(&project, &evaluation.alerts_opened).await?;
+        assert_eq!(&titles, opened, "opened after {after}");
+        let titles = alert_titles(&project, &evaluation.alerts_resolved).await?;
+        assert_eq!(&titles, resolved, "resolved after {after}");
     }
     Ok(())
 }
