@@ -177,7 +177,7 @@ const CHOOSE_A_PROJECT_OR_NAME_ONE: &str = "Choose a project for this purchase, 
 const CHOOSE_A_PLAN: &str = "Choose a plan for the new project.";
 
 /// `MarketplacePurchaseClaim.complete`: the purchase pays for a project the buyer is not in.
-const SET_UP_FOR_ANOTHER_PROJECT: &str = "This purchase is already set up for a project you are not a member of. Ask that project's owner to invite you.";
+const SET_UP_FOR_ANOTHER_PROJECT: &str = "This purchase is already set up for a project you are not a member of. Ask one of its Project Owners to invite you.";
 
 /// `ProjectService.onBeforeCreate`: only master admins make projects on this server.
 const PROJECT_CREATION_RESTRICTED: &str = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";

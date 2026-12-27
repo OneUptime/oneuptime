@@ -374,7 +374,9 @@ async fn a_full_project_takes_nobody_who_signs_in() -> TestResult {
     assert_eq!(status, StatusCode::FOUND);
     let (status, headers, page) = app.saml_sign_in(&idp, &bo.email).await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&page).contains("No room in this project."));
+    let body = String::from_utf8_lossy(&page);
+    assert!(body.contains("No room in this project."));
+    assert!(body.contains("Ask a Project Owner"));
     assert!(headers.get(header::SET_COOKIE).is_none());
     assert!(app.store.list_user_sessions(&bo.id).await?.is_empty());
     assert!(app.store.user_projects(&bo.id).await?.is_empty());

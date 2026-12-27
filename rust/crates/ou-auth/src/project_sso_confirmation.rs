@@ -697,7 +697,7 @@ pub fn outcome_page(
         }),
         ProjectSsoConfirmationOutcome::NoRoom => json!({
             "title": "No room in this project.",
-            "message": "This project's plan has no room for another person, so you were not added to it. Ask an admin of the project to free a seat or change its plan, then sign in again.",
+            "message": "This project's plan has no room for another person, so you were not added to it. Ask a Project Owner to free a seat or change its plan, then sign in again.",
         }),
         ProjectSsoConfirmationOutcome::AddressRefused(refusal) => json!({
             "title": DISPOSABLE_EMAIL_SIGN_IN_TITLE,

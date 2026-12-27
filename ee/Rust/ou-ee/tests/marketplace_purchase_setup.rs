@@ -1210,7 +1210,7 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
     .await?;
     assert_eq!(
         world.complete(google, project).await?,
-        refused("This purchase is already set up for a project you are not a member of. Ask that project's owner to invite you.")
+        refused("This purchase is already set up for a project you are not a member of. Ask one of its Project Owners to invite you.")
     );
     Ok(())
 }

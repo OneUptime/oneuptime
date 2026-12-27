@@ -576,9 +576,13 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     let (token, signature) =
         stored_link(&app, "next@example.com", "saml", PROVIDER, in_an_hour).await?;
     let body = json!({ "token": token, "signature": signature });
-    assert_eq!(
-        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
-        "No room in this project."
+    let page = confirm_page(&app, "saml", PROVIDER, body).await?;
+    assert_eq!(page["title"], "No room in this project.");
+    assert!(
+        page["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Ask a Project Owner")),
+        "{page}"
     );
     Ok(())
 }
