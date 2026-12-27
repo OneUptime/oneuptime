@@ -1,7 +1,7 @@
 //! Full linear-time port of Node's `Common/Utils/Markdown/OverLongText.ts`:
 //! holds back the middle of over-long lines (> 64 KiB) while preserving links,
 //! images, references, autolinks, bare addresses, code spans, escapes, and
-//! unmatched brackets across cuts (for both `marked` and `remark`), and holds
+//! unmatched brackets across cuts as `marked` reads them, and holds
 //! back continuation-line groups in over-long runs (> 64 KiB).
 
 mod link_text;
@@ -10,8 +10,8 @@ use crate::fit::utf16_len;
 use link_text::{
     count_unmatched_closers, find_address_across_end, find_link_text_across, get_label_open,
     get_reference_across_end, get_reference_end_across_start, read_definition_start,
-    read_link_text_as_marked, read_link_unit, CodeSpanSearch, FindLinkTextAcrossArgs, LinkPart,
-    LinkReading, LinkTextReading, ReferenceAcrossEnd, ReferenceAcrossEndArgs,
+    read_link_text, read_link_unit, CodeSpanSearch, FindLinkTextAcrossArgs, LinkPart, LinkReading,
+    LinkTextReading, ReferenceAcrossEnd, ReferenceAcrossEndArgs,
 };
 
 /// A line longer than this (in UTF-16 code units) has its middle held back.
@@ -34,18 +34,6 @@ pub(super) const MAX_KEPT_LINK_TEXT_LENGTH: usize = OVER_LONG_LINE_KEPT_LENGTH;
 pub(super) const MAX_KEPT_SEPARATOR_LENGTH: usize = 64;
 pub(super) const MAX_CROSSING_LINK_TEXTS: usize = 4;
 const MAX_KEPT_BRACKETS: usize = 8;
-
-/// Which Markdown parser will read the held-back text (`OverLongTextParser` in Node).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OverLongTextParser {
-    /// `marked` (used by emails): brackets nested one deep in link text,
-    /// single-backtick pairing in link labels.
-    #[default]
-    Marked,
-    /// `remark` / `micromark` (used by the dashboard viewer): arbitrary bracket
-    /// nesting, full CommonMark code spans, no nested links.
-    Remark,
-}
 
 pub(super) const fn is_space_or_tab(b: u8) -> bool {
     b == b' ' || b == b'\t'
@@ -174,19 +162,6 @@ fn get_cut_from(text: &str, line_start: usize, byte_pos: usize, rem: usize) -> u
 pub fn may_hold_back(text: &str) -> bool {
     let min_limit = OVER_LONG_LINE_LENGTH.min(OVER_LONG_RUN_LENGTH);
     text.len() > min_limit && utf16_len(text) > min_limit
-}
-
-/// Whether `text` has any line longer than [`OVER_LONG_LINE_LENGTH`] UTF-16 code units.
-pub fn has_over_long_line(text: &str) -> bool {
-    if !may_hold_back(text) {
-        return false;
-    }
-    for line in text.split('\n') {
-        if line.len() > OVER_LONG_LINE_LENGTH && utf16_len(line) > OVER_LONG_LINE_LENGTH {
-            return true;
-        }
-    }
-    false
 }
 
 /// Whether `line` (without its trailing `\n`) only continues the block it is in
@@ -421,7 +396,6 @@ fn keep_open_labels<F: FnMut(&str) -> String>(
     limit: usize,
     middle_end: usize,
     line_end: usize,
-    parser: OverLongTextParser,
 ) {
     if scan.labels_left_out > 0 {
         return;
@@ -448,18 +422,17 @@ fn keep_open_labels<F: FnMut(&str) -> String>(
         return;
     }
 
-    if parser == OverLongTextParser::Marked
-        && !label_opens.iter().all(|&label_open| {
-            let reading = LinkTextReading {
-                text: emitter.text,
-                from: label_open + 1,
-                cut: middle_end,
-                end: line_end,
-                line_end,
-            };
-            read_link_text_as_marked(&reading, || true).is_some()
-        })
-    {
+    let is_read = label_opens.iter().all(|&label_open| {
+        let reading = LinkTextReading {
+            text: emitter.text,
+            from: label_open + 1,
+            cut: middle_end,
+            end: line_end,
+            line_end,
+        };
+        read_link_text(&reading, || true).is_some()
+    });
+    if !is_read {
         return;
     }
 
@@ -474,7 +447,6 @@ struct MiddleEndArgs {
     middle_end: usize,
     line_end: usize,
     labels_open_in_view: usize,
-    parser: OverLongTextParser,
 }
 
 fn hold_back_to_end<F: FnMut(&str) -> String>(
@@ -562,7 +534,6 @@ fn hold_back_to_end_in_text<F: FnMut(&str) -> String>(
             cut: args.middle_end,
             end: args.line_end,
             line_end: args.line_end,
-            parser: args.parser,
         }) {
             let end = if args.middle_end > 0
                 && across.plain_before == args.middle_end - 1
@@ -586,7 +557,6 @@ fn hold_back_to_end_in_text<F: FnMut(&str) -> String>(
             position: emitter.position,
             middle_end: args.middle_end,
             line_end: args.line_end,
-            parser: args.parser,
         }) {
             match reference {
                 ReferenceAcrossEnd::KeepFrom(keep_from) => {
@@ -614,7 +584,6 @@ fn hold_back_to_end_in_text<F: FnMut(&str) -> String>(
             code_end,
             args.middle_end,
             args.line_end,
-            args.parser,
         );
         emitter.hold_to(code_end);
         return code_end;
@@ -634,7 +603,6 @@ fn hold_back_to_end_in_text<F: FnMut(&str) -> String>(
         address.map_or(cut, |(start, _)| start),
         args.middle_end,
         args.line_end,
-        args.parser,
     );
     if let Some((start, keep_end)) = address {
         emitter.hold_to(start);
@@ -712,7 +680,6 @@ struct MiddleArgs {
     middle_start: usize,
     middle_end: usize,
     line_end: usize,
-    parser: OverLongTextParser,
 }
 
 fn hold_back_middle<F: FnMut(&str) -> String>(
@@ -747,7 +714,6 @@ fn hold_back_middle<F: FnMut(&str) -> String>(
             cut: args.middle_start,
             end: args.middle_end,
             line_end: args.line_end,
-            parser: args.parser,
         })
     };
 
@@ -788,7 +754,6 @@ fn hold_back_middle<F: FnMut(&str) -> String>(
                     middle_end: args.middle_end,
                     line_end: args.line_end,
                     labels_open_in_view,
-                    parser: args.parser,
                 },
             );
         }
@@ -853,7 +818,6 @@ fn hold_back_middle<F: FnMut(&str) -> String>(
                 middle_end: args.middle_end,
                 line_end: args.line_end,
                 labels_open_in_view,
-                parser: args.parser,
             },
         );
     }
@@ -907,7 +871,6 @@ fn hold_back_middle<F: FnMut(&str) -> String>(
             middle_end: args.middle_end,
             line_end: args.line_end,
             labels_open_in_view,
-            parser: args.parser,
         },
     )
 }
@@ -972,12 +935,8 @@ fn hold_bare_word_after_start<F: FnMut(&str) -> String>(
 }
 
 /// Holds back the middle of every line longer than [`OVER_LONG_LINE_LENGTH`]
-/// UTF-16 code units, matching Node's `holdBackOverLongLines` for `parser`.
-pub fn hold_back_over_long_lines_for<F>(
-    text: &str,
-    mut hold: F,
-    parser: OverLongTextParser,
-) -> String
+/// UTF-16 code units, matching Node's `holdBackOverLongLines`.
+pub fn hold_back_over_long_lines<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
@@ -1011,7 +970,6 @@ where
                     middle_start,
                     middle_end,
                     line_end,
-                    parser,
                 },
                 &mut hold,
                 &mut pieces,
@@ -1029,15 +987,6 @@ where
     }
     pieces.push(text[copied_up_to..].to_owned());
     pieces.concat()
-}
-
-/// Holds back over-long lines using `OverLongTextParser::Marked` (Node's default).
-#[cfg(any(test, feature = "testkit"))]
-pub fn hold_back_over_long_lines<F>(text: &str, hold: F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    hold_back_over_long_lines_for(text, hold, OverLongTextParser::Marked)
 }
 
 fn is_blank_line(line: &str) -> bool {
@@ -1155,25 +1104,13 @@ where
     pieces.concat()
 }
 
-/// Holds back over-long lines and over-long continuation runs for `parser`.
-pub fn hold_back_over_long_text_for<F>(
-    text: &str,
-    mut hold: F,
-    parser: OverLongTextParser,
-) -> String
+/// Holds back over-long lines and over-long continuation runs.
+pub fn hold_back_over_long_text<F>(text: &str, mut hold: F) -> String
 where
     F: FnMut(&str) -> String,
 {
-    let after_lines = hold_back_over_long_lines_for(text, &mut hold, parser);
+    let after_lines = hold_back_over_long_lines(text, &mut hold);
     hold_back_over_long_runs(&after_lines, &mut hold)
-}
-
-/// Holds back over-long lines and over-long continuation runs using `OverLongTextParser::Marked`.
-pub fn hold_back_over_long_text<F>(text: &str, hold: F) -> String
-where
-    F: FnMut(&str) -> String,
-{
-    hold_back_over_long_text_for(text, hold, OverLongTextParser::Marked)
 }
 
 /// Cuts `text` to at most `max_length` UTF-16 code units, preferring the last

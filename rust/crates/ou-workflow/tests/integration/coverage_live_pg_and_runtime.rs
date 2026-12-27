@@ -67,8 +67,8 @@ use ou_workflow::{
     IntegrationBackend, LiveIntegrationBackend, PgRunQueue, PgWorkspaceAuthLoader, QueuedRun,
     RunQueueError, RunRequest, WorkflowDefinition, WorkflowEngine, WorkflowError, WorkflowGraph,
     WorkflowJobExecutor, WorkflowNode, WorkflowQuotaCache, WorkflowRunAs, WorkspaceAuthLoader,
-    WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS, MATTERMOST_MAX_MESSAGE_CHARS,
-    WORKFLOW_RUN_JOB_NAME, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
+    WorkspaceAuthRecord, MATTERMOST_MAX_MESSAGE_CHARS, WORKFLOW_RUN_JOB_NAME,
+    WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -188,7 +188,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
     assert!(card_plain
         .pointer("/attachments/0/content/body/1")
         .is_none());
-    assert_eq!(DISCORD_MAX_MESSAGE_CHARS, 2_000);
     assert_eq!(MATTERMOST_MAX_MESSAGE_CHARS, 16_383);
 
     let (mock_url, mock_state) = start_mock_http(

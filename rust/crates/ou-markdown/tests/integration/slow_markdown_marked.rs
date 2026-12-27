@@ -3,12 +3,10 @@
 //! `OrdinaryEmailMarkdown.ts`.
 
 use ou_markdown::{
-    get_inline_character_count, get_marked_definition_address_start, get_marked_line_work,
-    get_marked_link_end, get_word_punctuation_work, hold_back_slow_markdown,
-    measure_slow_markdown_runs, render_email_markdown, MarkedLineWork, SlowMarkdownLimits,
-    EMAIL_SLOW_MARKDOWN_LIMITS, MARKED_LIST_LINE_SHARE, MARKED_MASKED_ITEM_SHARE,
-    MARKED_TAIL_READING_SHARE, MAX_MARKED_LABEL_LENGTH, SLACK_SLOW_MARKDOWN_LIMITS,
-    SLOW_MARKDOWN_MAX_INLINE_WORK, VIEWER_SLOW_MARKDOWN_LIMITS,
+    get_marked_definition_address_start, get_marked_line_work, get_marked_link_end,
+    hold_back_slow_markdown, measure_slow_markdown_runs, render_email_markdown, MarkedLineWork,
+    MARKED_LIST_LINE_SHARE, MARKED_MASKED_ITEM_SHARE, MARKED_TAIL_READING_SHARE,
+    MAX_MARKED_LABEL_LENGTH, SLOW_MARKDOWN_MAX_INLINE_WORK,
 };
 
 const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -20,40 +18,29 @@ fn filler() -> String {
 }
 
 fn line_work(text: &str) -> MarkedLineWork {
-    get_marked_line_work(text, 0, text.len(), false, false)
+    get_marked_line_work(text, 0, text.len())
 }
 
 fn marked_work(text: &str) -> usize {
-    measure_slow_markdown_runs(text, EMAIL_SLOW_MARKDOWN_LIMITS)
+    measure_slow_markdown_runs(text)
         .into_iter()
         .map(|r| r.inline_work)
         .sum()
 }
 
 fn run_work(text: &str) -> Vec<usize> {
-    measure_slow_markdown_runs(text, EMAIL_SLOW_MARKDOWN_LIMITS)
+    measure_slow_markdown_runs(text)
         .into_iter()
         .map(|r| r.inline_work)
         .collect()
 }
 
-fn held_back(text: &str, limits: SlowMarkdownLimits) -> Vec<String> {
+fn held_back(text: &str) -> Vec<String> {
     let mut held = Vec::new();
-    let held_cell = std::cell::RefCell::new(&mut held);
-    hold_back_slow_markdown(
-        text,
-        limits,
-        |s| {
-            let mut h = held_cell.borrow_mut();
-            h.push(s.to_owned());
-            format!("\u{E005}{}\u{E006}", h.len() - 1)
-        },
-        |s| {
-            let mut h = held_cell.borrow_mut();
-            h.push(s.to_owned());
-            format!("\u{E005}{}\u{E006}", h.len() - 1)
-        },
-    );
+    hold_back_slow_markdown(text, |lines| {
+        held.push(lines.to_owned());
+        format!("\u{E005}{}\u{E006}", held.len() - 1)
+    });
     held
 }
 
@@ -120,7 +107,6 @@ fn marked_line_work_closed_labels_and_unclosed_shapes() {
         let lw = line_work(text);
         assert_eq!(lw.characters, 0, "{text}");
         assert_eq!(lw.masked_items, masked_items, "{text}");
-        assert!(get_inline_character_count(text, false, false) > 1);
     }
 
     assert_eq!(line_work("[a][b][c][d]").masked_items, 2);
@@ -245,20 +231,16 @@ fn marked_definitions_angles_at_runs_and_glued_badges_7599() {
         (1, 0)
     );
 
-    // `@` email runs
-    for (sample, runs) in [
-        ("x aaaa@", 4 * 4),
-        ("aaaa@bbb.cc", 4 * (4 + 6)),
-        ("a.b+c-d@e", 7 * (7 + 1)),
-        ("a@a@a@", 5),
-        ("aaaa\\@", 0),
-        ("@mention", 0),
+    // Each word's punctuation times its length, and the `@` email runs
+    for (sample, punctuation, runs) in [
+        ("x aaaa@", 5, 4 * 4),
+        ("aaaa@bbb.cc", 2 * 11, 4 * (4 + 6)),
+        ("a.b+c-d@e", 4 * 9, 7 * (7 + 1)),
+        ("a@a@a@", 3 * 6, 5),
+        ("aaaa\\@", 2 * 6, 0),
+        ("@mention", 8, 0),
     ] {
-        assert_eq!(
-            line_work(sample).work,
-            get_word_punctuation_work(sample) + runs,
-            "{sample:?}"
-        );
+        assert_eq!(line_work(sample).work, punctuation + runs, "{sample:?}");
     }
 
     // #7599 glued links, references, and badges
@@ -350,16 +332,12 @@ fn email_limits_allow_ordinary_marked_shapes_and_hold_back_slow_ones() {
     ];
     for text in &allowed {
         assert!(
-            held_back(text, EMAIL_SLOW_MARKDOWN_LIMITS).is_empty(),
+            held_back(text).is_empty(),
             "should NOT hold back (len={}): {:?}",
             text.len(),
             &text[..text.len().min(60)]
         );
     }
-
-    // Viewer & Slack profiles still count with count_as_marked = false.
-    assert!(!held_back(&references(1000, "\n"), VIEWER_SLOW_MARKDOWN_LIMITS).is_empty());
-    assert!(!held_back(&references(1000, "\n"), SLACK_SLOW_MARKDOWN_LIMITS).is_empty());
 
     let slow_shapes = [
         "[".repeat(4096),
@@ -385,7 +363,7 @@ fn email_limits_allow_ordinary_marked_shapes_and_hold_back_slow_ones() {
     ];
     for shape in &slow_shapes {
         let full = format!("{f}{shape}");
-        let held = held_back(&full, EMAIL_SLOW_MARKDOWN_LIMITS);
+        let held = held_back(&full);
         assert!(
             !held.is_empty(),
             "expected slow shape held back: {:?}",
@@ -422,7 +400,7 @@ fn list_item_setext_accounting_matches_node_7598() {
     // 1,000 references exact share
     let refs = references(1000, "\n");
     let para_len = refs.find("\n\n").unwrap_or(refs.len());
-    let ref_run = measure_slow_markdown_runs(&refs, EMAIL_SLOW_MARKDOWN_LIMITS);
+    let ref_run = measure_slow_markdown_runs(&refs);
     assert_eq!(
         ref_run[0].inline_work,
         (1000 * (para_len + 1)).div_ceil(MARKED_MASKED_ITEM_SHARE)
@@ -516,7 +494,7 @@ fn list_item_setext_accounting_matches_node_7598() {
     ];
     for (name, text) in &slow_items {
         assert!(
-            !held_back(text, EMAIL_SLOW_MARKDOWN_LIMITS).is_empty(),
+            !held_back(text).is_empty(),
             "SLOW_ITEM must be held back: {name}"
         );
     }
@@ -583,7 +561,7 @@ fn list_item_setext_accounting_matches_node_7598() {
     ];
     for (name, text) in &ordinary_items {
         assert!(
-            held_back(text, EMAIL_SLOW_MARKDOWN_LIMITS).is_empty(),
+            held_back(text).is_empty(),
             "ORDINARY_ITEM must NOT be held back: {name}"
         );
     }
@@ -675,7 +653,7 @@ fn all_twenty_ordinary_email_markdown_samples_pass_without_being_held_back() {
 
     for (name, md) in &samples {
         assert!(
-            held_back(md, EMAIL_SLOW_MARKDOWN_LIMITS).is_empty(),
+            held_back(md).is_empty(),
             "OrdinaryEmailMarkdown sample '{name}' was unexpectedly held back by SlowMarkdown"
         );
         let html = render_email_markdown(md);

@@ -201,15 +201,10 @@ fn huge_text_in_long_running_process() {
     let short_deep = format!("{}deep", "> ".repeat(20));
     assert!(short_deep.len() <= SLOW_MARKDOWN_MIN_LENGTH);
     let mut held_count = 0usize;
-    let guarded = hold_back_slow_markdown(
-        &short_deep,
-        EMAIL_SLOW_MARKDOWN_LIMITS,
-        |_| {
-            held_count += 1;
-            "HELD".to_owned()
-        },
-        |s| s.to_owned(),
-    );
+    let guarded = hold_back_slow_markdown(&short_deep, |_| {
+        held_count += 1;
+        "HELD".to_owned()
+    });
     assert_eq!(held_count, 1);
     assert_eq!(guarded, "HELD");
 }
@@ -485,10 +480,6 @@ fn guards_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert!(parse_inline_image_data_uri(&svg_as_png).is_none());
     assert!(parse_inline_image_data_uri("data:image/png;base64,not-valid!!!").is_none());
     assert!(parse_inline_image_data_uri("data:image/png;charset=utf-8;base64,AAAA").is_none());
-    assert!(is_inline_image_data_uri_prefix("data:image/PNG;base64,"));
-    assert!(!is_inline_image_data_uri_prefix(
-        "data:image/svg+xml;base64,"
-    ));
     assert_eq!(
         get_inline_image_type_of_base64(&STANDARD.encode(sample_png_bytes())),
         Some(InlineImageMimeType::Png)
@@ -540,39 +531,6 @@ fn guards_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(run_holds, 1);
     assert!(held_run.contains("  RUN_HELD"));
 
-    // SlowMarkdown surface profiles & code block content holding
-    let viewer_tables = format!("| a | b |\n{}\n", "|x".repeat(140));
-    let padded_tables = format!("{viewer_tables}{}", "plain ".repeat(400));
-    let mut held_lines = 0;
-    let _ = hold_back_slow_markdown(
-        &padded_tables,
-        VIEWER_SLOW_MARKDOWN_LIMITS,
-        |_| {
-            held_lines += 1;
-            "T".to_owned()
-        },
-        |c| c.to_owned(),
-    );
-    assert!(held_lines >= 1);
-
-    let big_code = format!(
-        "```txt\n{}```\n\n{}",
-        "line\n".repeat(2_200),
-        "after\n".repeat(10)
-    );
-    let mut held_code = 0;
-    let _ = hold_back_slow_markdown(
-        &big_code,
-        SLACK_SLOW_MARKDOWN_LIMITS,
-        |l| l.to_owned(),
-        |_| {
-            held_code += 1;
-            "CODE".to_owned()
-        },
-    );
-    assert_eq!(held_code, 1);
-    assert!(!measure_slow_markdown_runs(&padded_tables, VIEWER_SLOW_MARKDOWN_LIMITS).is_empty());
-
     // ChatInlineImages split & to_text
     let chat_md = format!(
         "Before\n\n![Login]({})\n\nInline ![Mid]({}) and [bad](data:text/plain,abc) and <data:image/png;base64,abc>\n\n[ref]: https://docs.example.com\n[dref]: data:text/plain,123\n\n```\n![code]({})\n```",
@@ -602,21 +560,9 @@ fn guards_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(parse_markdown_image_width("420"), Some(420));
     assert_eq!(parse_markdown_image_width("10"), None);
     assert_eq!(parse_markdown_image_width("9999"), None);
-    assert_eq!(clamp_markdown_image_width(10.0, None, None), 24);
-    assert_eq!(clamp_markdown_image_width(9999.0, None, None), 4096);
-    assert_eq!(clamp_markdown_image_width(f64::NAN, None, None), 24);
     let sz = parse_markdown_image_size("https://x.test/a.png#icon&width=500");
     assert_eq!(sz.url, "https://x.test/a.png#icon");
     assert_eq!(sz.width, Some(500));
-    assert_eq!(
-        with_markdown_image_size("https://x.test/a.png#icon", Some(300)),
-        "https://x.test/a.png#icon&width=300"
-    );
-    assert_eq!(
-        with_markdown_image_size("https://x.test/a.png#width=300", None),
-        "https://x.test/a.png"
-    );
-
     assert!(has_video_file_extension(
         "https://cdn.test/demo.mp4?sig=1#t=5"
     ));
@@ -624,27 +570,7 @@ fn guards_coverage() -> Result<(), Box<dyn std::error::Error>> {
     let vid = parse_markdown_video_url("https://x.test/file/abc#video&width=640&t=10");
     assert!(vid.is_video && vid.has_video_fragment && vid.width == Some(640));
     assert_eq!(vid.src, "https://x.test/file/abc#t=10");
-    assert!(is_markdown_video_url("https://cdn.test/clip.webm"));
-    assert_eq!(
-        with_markdown_video_fragment("https://x.test/f"),
-        "https://x.test/f#video"
-    );
-    assert_eq!(
-        resolve_video_mime_type(Some("video/webm;codecs=vp9"), None),
-        Some("video/webm")
-    );
-    assert_eq!(
-        resolve_video_mime_type(Some("video/x-m4v"), None),
-        Some("video/mp4")
-    );
-    assert_eq!(
-        resolve_video_mime_type(Some("application/octet-stream"), Some("a.mov")),
-        Some("video/quicktime")
-    );
-    assert_eq!(
-        resolve_video_mime_type(Some("application/pdf"), Some("a.mp4")),
-        None
-    );
+    assert!(parse_markdown_video_url("https://cdn.test/clip.webm").is_video);
     Ok(())
 }
 
@@ -705,15 +631,8 @@ fn email_and_plain_text_coverage() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!before_note.ends_with("<b"));
     assert!(!before_note.ends_with("&am"));
 
-    // Record link extraction & truncation note linking
-    let mut vars = HashMap::new();
-    vars.insert(
-        "incidentViewLink".to_owned(),
-        "https://oneuptime.com/inc/1".to_owned(),
-    );
-    let link = EmailSize::get_record_link(&vars);
-    assert_eq!(link.as_deref(), Some("https://oneuptime.com/inc/1"));
-    let linked = EmailSize::link_truncated_text_notes(&cut, link.as_deref());
+    // Truncation note linking
+    let linked = EmailSize::link_truncated_text_notes(&cut, Some("https://oneuptime.com/inc/1"));
     assert!(linked.contains(r#"href="https://oneuptime.com/inc/1""#));
 
     // EmailPlainText: strips hidden, style, script, head, comments; renders links & tables & labels
@@ -865,9 +784,6 @@ fn channel_fit_budgets_coverage() -> Result<(), Box<dyn std::error::Error>> {
             <= MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES
     );
 
-    let fitted_txt_teams =
-        MicrosoftTeamsMessageSize::fit_text_to_budget(&"line\n".repeat(10_000), 1_000, None);
-    assert!(MicrosoftTeamsMessageSize::get_size_in_bytes(&fitted_txt_teams) <= 1_000);
     Ok(())
 }
 
@@ -1016,36 +932,6 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     let emoji_cut = cut_to_length("hello\n🌍🌍🌍🌍🌍", 9);
     assert!(emoji_cut.len() <= "hello\n🌍🌍🌍🌍🌍".len());
 
-    // SlowMarkdown: greedy multi-run inline work eviction + max_lines eviction + unclosed fence + url literals + ordered list depth
-    let multi_slow = format!(
-        "1. 1. 1. ok\n\n{}\n\n{}\n\n```\nunclosed code",
-        "www.a.test https://b.test a@b.c a_b_c ".repeat(400),
-        "p\n".repeat(1500),
-    );
-    let mut slow_holds = 0usize;
-    let _ = hold_back_slow_markdown(
-        &multi_slow,
-        SlowMarkdownLimits {
-            max_inline_work: 50_000,
-            max_run_lines: 2_000,
-            max_lines: 500,
-            max_unit_lines: usize::MAX,
-            max_unit_length: usize::MAX,
-            max_nesting_depth: 16,
-            max_cells_per_line: 128,
-            hold_back_code_block_content: true,
-            count_url_literals: true,
-            count_word_underscores: true,
-            count_as_marked: false,
-        },
-        |_| {
-            slow_holds += 1;
-            "SLOW".to_owned()
-        },
-        |_| "C".to_owned(),
-    );
-    assert!(slow_holds >= 1);
-
     // ChatInlineImages edge branches
     assert!(ChatInlineImages::split("   \n  ").pieces.is_empty());
     let no_raster = ChatInlineImages::split("Hi [x](data:text/plain,abc)");
@@ -1074,45 +960,11 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
         parse_markdown_image_size("https://a.test/i.png#other=1").width,
         None
     );
-    assert_eq!(with_markdown_image_size("", Some(100)), "");
-    assert_eq!(
-        with_markdown_image_size("https://a.test/i.png#", Some(100)),
-        "https://a.test/i.png#width=100"
-    );
     assert!(!parse_markdown_video_url("").is_video);
-    assert!(is_markdown_video_url("oneuptime-uploading-video-123"));
-    assert!(is_markdown_video_url("https://a.test/f#video=true"));
-    assert_eq!(with_markdown_video_fragment(""), "");
-    assert_eq!(
-        with_markdown_video_fragment("https://a.test/f#video"),
-        "https://a.test/f#video"
-    );
-    assert_eq!(
-        with_markdown_video_fragment("https://a.test/f#"),
-        "https://a.test/f#video"
-    );
-    assert_eq!(
-        with_markdown_video_fragment("https://a.test/f#t=5"),
-        "https://a.test/f#t=5&video"
-    );
+    assert!(parse_markdown_video_url("oneuptime-uploading-video-123").is_video);
+    assert!(parse_markdown_video_url("https://a.test/f#video=true").is_video);
     assert!(!has_video_file_extension(""));
     assert!(!has_video_file_extension("https://a.test/.mp4"));
-    assert_eq!(
-        resolve_video_mime_type(None, Some("clip.ogv")),
-        Some("video/ogg")
-    );
-    assert_eq!(
-        resolve_video_mime_type(None, Some("clip.m4v")),
-        Some("video/mp4")
-    );
-    assert_eq!(
-        resolve_video_mime_type(None, Some("clip.mp4")),
-        Some("video/mp4")
-    );
-    assert_eq!(resolve_video_mime_type(None, Some("clip.txt")), None);
-    assert_eq!(resolve_video_mime_type(None, Some(".mp4")), None);
-    assert_eq!(resolve_video_mime_type(None, None), None);
-
     // ---- email.rs edge branches ----
     assert_eq!(render_email_markdown(""), "");
     let big_png_b64 = format!(
@@ -1200,17 +1052,6 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // EmailSize partial image fit & over-budget HTML cut dropping logo
-    assert_eq!(EmailSize::get_html_size_in_bytes("abc"), 3);
-    let mut vars = HashMap::new();
-    vars.insert(
-        "detailsUrl".to_owned(),
-        "https://status.test/inc/1".to_owned(),
-    );
-    assert_eq!(
-        EmailSize::get_record_link(&vars).as_deref(),
-        Some("https://status.test/inc/1")
-    );
-    assert_eq!(EmailSize::get_record_link(&HashMap::new()), None);
     assert_eq!(
         EmailSize::link_truncated_text_notes("<p>hi</p>", None),
         "<p>hi</p>"
@@ -1297,10 +1138,6 @@ fn edge_case_branch_coverage() -> Result<(), Box<dyn std::error::Error>> {
         no_body_card
     );
     assert!(MicrosoftTeamsMessageSize::get_incoming_webhook_json_size_in_bytes(&no_body_card) > 0);
-    let tiny_teams =
-        MicrosoftTeamsMessageSize::fit_text_to_budget("abcdefghij", 6, Some("TOO_LONG_NOTE"));
-    assert!(MicrosoftTeamsMessageSize::get_size_in_bytes(&tiny_teams) <= 6);
-
     Ok(())
 }
 
@@ -1372,51 +1209,7 @@ fn deep_branch_saturation_ou_markdown() -> Result<(), Box<dyn std::error::Error>
     let out_mr = hold_back_over_long_text(&mixed_run, |_| "R".to_owned());
     assert!(out_mr.contains("short cont"));
 
-    // 5. SlowMarkdown: greedy max_inline_work eviction across multiple medium runs (each < max_inline_work, sum > max_inline_work)
-    let mut multi_runs = String::new();
-    for _ in 0..10 {
-        multi_runs.push_str(&"*a ".repeat(400));
-        multi_runs.push_str("\n\n");
-    }
-    let mut evicted = 0usize;
-    let _ = hold_back_slow_markdown(
-        &multi_runs,
-        SlowMarkdownLimits {
-            max_inline_work: 1_500_000,
-            max_run_lines: usize::MAX,
-            max_lines: usize::MAX,
-            max_unit_lines: usize::MAX,
-            max_unit_length: usize::MAX,
-            max_nesting_depth: 16,
-            max_cells_per_line: usize::MAX,
-            hold_back_code_block_content: false,
-            count_url_literals: false,
-            count_word_underscores: false,
-            count_as_marked: false,
-        },
-        |_| {
-            evicted += 1;
-            "E".to_owned()
-        },
-        |c| c.to_owned(),
-    );
-    assert!(evicted >= 1);
-
-    // 6. SlowMarkdown: tilde fenced code block + code block kept as-written when hold_back_code_block_content saves nothing
-    let tilde_code = format!("~~~txt\n{}~~~\n\n{}", "ok\n".repeat(50), "p ".repeat(1_100));
-    let mut code_held_tilde = 0usize;
-    let _ = hold_back_slow_markdown(
-        &tilde_code,
-        VIEWER_SLOW_MARKDOWN_LIMITS,
-        |l| l.to_owned(),
-        |_| {
-            code_held_tilde += 1;
-            "C".to_owned()
-        },
-    );
-    assert_eq!(code_held_tilde, 0);
-
-    // 7. ChatInlineImages: nested brackets, escaped chars, paren in data URI, unclosed fence, multi-line def
+    // 5. ChatInlineImages: nested brackets, escaped chars, paren in data URI, unclosed fence, multi-line def
     let chat_tricky = format!(
         "A ![alt [1] \\]]({} \"t\") B [lnk](data:text/plain,(a)b) C [unclosed\n\nD ![](data:image/svg+xml;base64,PHN2Zz4=)\n\n```\nunclosed fence ![x]({})",
         png_data_uri(),
@@ -1428,7 +1221,7 @@ fn deep_branch_saturation_ou_markdown() -> Result<(), Box<dyn std::error::Error>
         .iter()
         .any(|p| matches!(p, ChatMarkdownPiece::Image(_))));
 
-    // 8. Fit: multi-pass water-level shrink on escaped JSON quotes, Teams fit_markdown_text short text that expands in JSON,
+    // 6. Fit: multi-pass water-level shrink on escaped JSON quotes, Teams fit_markdown_text short text that expands in JSON,
     //    Teams fit_adaptive_card multi-pass shrink, Telegram emoji boundary, Slack chunking with huge line inside code fence
     let quote_heavy = vec!["\"".repeat(300), "short".to_owned()];
     let fit_q = fit_texts_to_budget(
@@ -1469,7 +1262,7 @@ fn deep_branch_saturation_ou_markdown() -> Result<(), Box<dyn std::error::Error>
     assert!(sg_chunks.len() >= 4);
     assert!(sg_chunks[0].ends_with("```"));
 
-    // 9. Escape: empty-alt with escaped paren in URL, unclosed backticks in read_line_inline, non-matching link `[a]x`
+    // 7. Escape: empty-alt with escaped paren in URL, unclosed backticks in read_line_inline, non-matching link `[a]x`
     let esc_edge = FeedMarkdown::template(
         &[
             "`unclosed [notlink]x [bal](a\\)b ",

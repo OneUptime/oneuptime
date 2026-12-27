@@ -591,24 +591,6 @@ pub fn parse_markdown_image_width(raw: &str) -> Option<u32> {
     }
 }
 
-/// Clamps a pixel width into `24..=4096` (or custom sub-bounds).
-pub fn clamp_markdown_image_width(width: f64, min: Option<u32>, max: Option<u32>) -> u32 {
-    let lo = min
-        .unwrap_or(MIN_MARKDOWN_IMAGE_WIDTH_PX)
-        .max(MIN_MARKDOWN_IMAGE_WIDTH_PX);
-    // Node: Math.min(MAX, Math.max(min, max)) - the maximum wins over a
-    // minimum above it.
-    let hi = max
-        .unwrap_or(MAX_MARKDOWN_IMAGE_WIDTH_PX)
-        .max(lo)
-        .min(MAX_MARKDOWN_IMAGE_WIDTH_PX);
-    if !width.is_finite() {
-        return lo;
-    }
-    // Node: Math.min(max, Math.max(min, Math.round(width))).
-    width.round().max(f64::from(lo)).min(f64::from(hi)) as u32
-}
-
 /// Extracts `#width=24..4096` from a Markdown image URL while preserving other fragment params.
 pub fn parse_markdown_image_size(raw_url: &str) -> ParsedMarkdownImageSize {
     if raw_url.is_empty() {
@@ -661,24 +643,6 @@ pub fn parse_markdown_image_size(raw_url: &str) -> ParsedMarkdownImageSize {
     ParsedMarkdownImageSize {
         url: clean_url,
         width,
-    }
-}
-
-/// Sets or removes `#width=<px>` on `raw_url` while keeping unrelated fragments.
-#[cfg(any(test, feature = "testkit"))]
-pub fn with_markdown_image_size(raw_url: &str, width: Option<u32>) -> String {
-    if raw_url.is_empty() {
-        return String::new();
-    }
-    let clean = parse_markdown_image_size(raw_url).url;
-    let Some(w) = width else {
-        return clean;
-    };
-    let clamped = clamp_markdown_image_width(f64::from(w), None, None);
-    match clean.find('#') {
-        None => format!("{clean}#width={clamped}"),
-        Some(idx) if idx + 1 == clean.len() => format!("{clean}width={clamped}"),
-        Some(_) => format!("{clean}&width={clamped}"),
     }
 }
 
@@ -782,65 +746,5 @@ pub fn parse_markdown_video_url(raw_url: &str) -> ParsedMarkdownVideoUrl {
         canonical_url,
         width: sized.width,
         has_video_fragment,
-    }
-}
-
-/// Convenience predicate for video URLs.
-#[cfg(any(test, feature = "testkit"))]
-pub fn is_markdown_video_url(raw_url: &str) -> bool {
-    parse_markdown_video_url(raw_url).is_video
-}
-
-/// Appends `#video` if not already present, preserving unrelated fragments.
-#[cfg(any(test, feature = "testkit"))]
-pub fn with_markdown_video_fragment(raw_url: &str) -> String {
-    if raw_url.is_empty() || parse_markdown_video_url(raw_url).has_video_fragment {
-        return raw_url.to_owned();
-    }
-    match raw_url.find('#') {
-        None => format!("{raw_url}#video"),
-        Some(idx) if idx + 1 == raw_url.len() => format!("{raw_url}video"),
-        Some(_) => format!("{raw_url}&video"),
-    }
-}
-
-/// Resolves a browser MIME type or filename extension to a canonical supported video MIME.
-pub fn resolve_video_mime_type(
-    mime: Option<&str>,
-    file_name: Option<&str>,
-) -> Option<&'static str> {
-    if let Some(raw_mime) = mime {
-        let base = raw_mime
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !base.is_empty() {
-            return match base.as_str() {
-                "video/mp4" | "video/x-m4v" => Some("video/mp4"),
-                "video/webm" => Some("video/webm"),
-                "video/quicktime" => Some("video/quicktime"),
-                "video/ogg" => Some("video/ogg"),
-                "application/octet-stream" => resolve_video_mime_from_ext(file_name),
-                _ => None,
-            };
-        }
-    }
-    resolve_video_mime_from_ext(file_name)
-}
-
-pub(super) fn resolve_video_mime_from_ext(file_name: Option<&str>) -> Option<&'static str> {
-    let name = file_name?;
-    let dot = name.rfind('.')?;
-    if dot == 0 || dot + 1 >= name.len() {
-        return None;
-    }
-    match name[dot + 1..].to_ascii_lowercase().as_str() {
-        "mp4" | "m4v" => Some("video/mp4"),
-        "webm" => Some("video/webm"),
-        "mov" => Some("video/quicktime"),
-        "ogv" => Some("video/ogg"),
-        _ => None,
     }
 }

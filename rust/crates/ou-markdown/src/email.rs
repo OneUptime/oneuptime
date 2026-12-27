@@ -5,7 +5,6 @@ pub(super) use crate::escape::safe_html_escape;
 pub(super) use crate::guards::{
     floor_char_boundary, hold_back_base64_data, hold_back_over_long_text, hold_back_slow_markdown,
     parse_inline_image_data_uri, parse_markdown_video_url, InlineImageMimeType,
-    EMAIL_SLOW_MARKDOWN_LIMITS,
 };
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
@@ -449,7 +448,7 @@ fn write_img_tag(out: &mut String, src: &str, alt: &str, title: &str, width: Opt
 }
 
 /// Renders Markdown into safe email HTML in strictly linear time:
-/// - Applies `Base64Data`, `OverLongText`, and `SlowMarkdown(EMAIL_SLOW_MARKDOWN_LIMITS)`.
+/// - Applies `Base64Data`, `OverLongText` and `SlowMarkdown`.
 /// - Caps raw Markdown handed to `pulldown-cmark` to `MAX_MARKED_EMAIL_MARKDOWN_LENGTH` (1 MiB).
 /// - Enforces `{http, https, mailto}` link allowlist and `{http, https}` + raster `data:` image allowlist.
 /// - Makes a link of a web address that stands in the text by itself.
@@ -471,8 +470,7 @@ pub fn render_email_markdown(markdown: &str) -> String {
     // Guard 2: hold back over-long lines & runs.
     let step2 = hold_back_over_long_text(&step1, hold_text);
     // Guard 3: hold back slow Markdown shapes & deep nesting, written back a line on each line.
-    // (EMAIL_SLOW_MARKDOWN_LIMITS hold back no code block's content on its own.)
-    let step3 = hold_back_slow_markdown(&step2, EMAIL_SLOW_MARKDOWN_LIMITS, hold_lines, hold_text);
+    let step3 = hold_back_slow_markdown(&step2, hold_lines);
     let held = held.into_inner();
 
     let bounded = cut_markdown(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
@@ -1125,12 +1123,6 @@ fn escape_html_attribute(value: &str) -> String {
 pub struct EmailSize;
 
 impl EmailSize {
-    /// Returns the UTF-8 byte size of `html`.
-    #[cfg(any(test, feature = "testkit"))]
-    pub const fn get_html_size_in_bytes(html: &str) -> usize {
-        html.len()
-    }
-
     /// Returns total email size: HTML UTF-8 bytes plus attachment base64 bytes.
     pub fn get_size_in_bytes(email: &EmailHtmlWithInlineImages) -> usize {
         email.html.len()
@@ -1139,24 +1131,6 @@ impl EmailSize {
                 .iter()
                 .map(|img| img.base64.len())
                 .sum::<usize>()
-    }
-
-    /// Extracts the record link from email template variables (`detailsUrl` first,
-    /// then any `*ViewLink` holding an `http(s)://` URL).
-    pub fn get_record_link(vars: &HashMap<String, String>) -> Option<String> {
-        // Node takes the `*ViewLink` variables in the order they were set, which a HashMap
-        // does not keep: here they go by name.
-        let mut view_links: Vec<(&String, &String)> = vars
-            .iter()
-            .filter(|(name, _)| name.ends_with("ViewLink"))
-            .collect();
-        view_links.sort();
-        vars.get("detailsUrl")
-            .into_iter()
-            .chain(view_links.into_iter().map(|(_, link)| link))
-            .map(|candidate| js_trim(candidate))
-            .find(|link| is_web_address(link))
-            .map(str::to_owned)
     }
 
     /// Turns [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`] phrases into clickable links to `link`,

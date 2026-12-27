@@ -5,9 +5,7 @@
 
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use icu_properties::CodePointMapData;
-use ou_markdown::{
-    get_inline_character_count, get_marked_line_work, EmailPlainText, FeedMarkdown, MarkdownArg,
-};
+use ou_markdown::{get_marked_line_work, EmailPlainText, FeedMarkdown, MarkdownArg};
 use std::fs;
 use std::path::Path;
 
@@ -156,12 +154,13 @@ fn email_plain_text_and_feed_markdown_exclude_other_alphabetic_marks_and_symbols
 
 #[test]
 fn slow_markdown_uses_full_code_points_for_word_and_punctuation_classes() {
+    let characters = |line: &str| get_marked_line_work(line, 0, line.len()).characters;
     // Non-BMP letter (U+10400): SlowMarkdown's isWordCharacterAt reads surrogate pairs whole.
     let non_bmp_word = "\u{10400}_\u{10400}";
-    assert_eq!(get_inline_character_count(non_bmp_word, false, false), 0);
+    assert_eq!(characters(non_bmp_word), 0);
     // Devanagari vowel sign U+093E is a Mark (Mc), not Letter/Number, so underscore counts.
     let mark_underscore = "\u{093E}_\u{093E}";
-    assert_eq!(get_inline_character_count(mark_underscore, false, false), 1);
+    assert_eq!(characters(mark_underscore), 1);
     // Escaped punctuation/symbols in marked: ASCII, BMP symbol, BMP punctuation, non-BMP emoji.
     for (sample, expected_masked) in [
         ("\\*", 1),
@@ -172,7 +171,7 @@ fn slow_markdown_uses_full_code_points_for_word_and_punctuation_classes() {
         ("\\a", 0),
         ("\\\u{093E}", 0), // Combining mark is neither Punctuation nor Symbol
     ] {
-        let work = get_marked_line_work(sample, 0, sample.len(), false, false);
+        let work = get_marked_line_work(sample, 0, sample.len());
         assert_eq!(
             work.masked_items, expected_masked,
             "sample={sample:?} got {work:?}"

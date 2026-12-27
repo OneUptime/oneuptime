@@ -74,7 +74,7 @@ fn a_link_address_across_the_start_cut_ends_at_white_space() {
 // What Node's holdBackSlowMarkdown (Utils/Markdown/SlowMarkdown.ts) returns for the same text.
 
 #[test]
-fn a_list_of_short_items_is_left_for_the_viewer() {
+fn a_list_of_short_items_is_left_in_an_email() {
     let mut list = String::new();
     for i in 0..80 {
         list.push_str(&format!(
@@ -83,10 +83,7 @@ fn a_list_of_short_items_is_left_for_the_viewer() {
         list.push_str(&format!("  continuation line {i} | col1 | col2 | col3\n"));
     }
     let hold = |s: &str| format!("[HELD:{}]", s.len());
-    assert_eq!(
-        hold_back_slow_markdown(&list, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold),
-        list
-    );
+    assert_eq!(hold_back_slow_markdown(&list, hold), list);
 }
 
 #[test]
@@ -99,7 +96,7 @@ fn a_line_of_runs_of_emphasis_markers_is_held_back_from_an_email_whole() {
     );
     let hold = |s: &str| format!("[HELD:{}]", s.len());
     assert_eq!(
-        hold_back_slow_markdown(&noisy, EMAIL_SLOW_MARKDOWN_LIMITS, hold, hold),
+        hold_back_slow_markdown(&noisy, hold),
         format!("[HELD:{}]", noisy.len())
     );
 }
@@ -272,22 +269,9 @@ fn over_long_text_and_slow_markdown_complex_constructs() {
     rich.push_str("https://tail.example.com/");
     rich.push_str(&"p".repeat(1200));
 
-    for parser in [OverLongTextParser::Remark, OverLongTextParser::Marked] {
-        let mut count = 0usize;
-        let out = hold_back_over_long_text_for(
-            &rich,
-            |middle| {
-                count += 1;
-                format!("<H{count}:{}>", middle.len())
-            },
-            parser,
-        );
-        assert!(
-            count >= 1,
-            "expected over-long middle to be held for {parser:?}"
-        );
-        assert!(out.len() < rich.len());
-    }
+    let (out, held) = hold_back(&rich);
+    assert!(!held.is_empty(), "expected the over-long middle to be held");
+    assert!(out.len() < rich.len());
 
     // Reference link & code span crossing middle_end, plus backslash right at cut boundary.
     let ref_across_end = format!(
@@ -310,8 +294,8 @@ fn over_long_text_and_slow_markdown_complex_constructs() {
     assert!(!held_code.is_empty());
     assert!(out_code.len() < code_across_end.len());
 
-    // Slow markdown HTML blocks (kinds 1-5), non-matching <scriptfoo> & <!123>, fenced code block at EOF,
-    // and non-closing fence line with info string.
+    // Slow markdown: HTML blocks of all five kinds, and tags that open none. A line like a fence
+    // in one of them makes every later fence doubtful, so what they hold is measured as well.
     let slow_blocks = concat!(
         "<script>\n",
         "```not-a-fence\n",
@@ -331,9 +315,30 @@ fn over_long_text_and_slow_markdown_complex_constructs() {
         "~~~\n",
         "unclosed fence ending with newline\n",
     );
-    let hold = |s: &str| format!("[HELD:{}]", s.len());
-    let slow_out = hold_back_slow_markdown(slow_blocks, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold);
-    assert!(slow_out.contains("unclosed fence ending with newline"));
+    let first_lines = |text: &str| -> Vec<String> {
+        measure_slow_markdown_runs(text)
+            .iter()
+            .filter_map(|run| text[run.start..run.end].lines().next())
+            .map(str::to_owned)
+            .collect()
+    };
+    let html = [
+        "<script>",
+        "<scriptfoo>",
+        "<!--",
+        "<?",
+        "<![CDATA[",
+        "<!DOCTYPE",
+    ];
+    assert_eq!(
+        first_lines(slow_blocks),
+        [&html[..], &["```", "~~~"]].concat()
+    );
+    // Without that line the first fence is read, up to a line that may or may not close it.
+    assert_eq!(
+        first_lines(&slow_blocks.replace("```not-a-fence\n", "")),
+        [&html[..], &["```not-closing-info", "~~~"]].concat()
+    );
 
     // Untrusted markdown lexer & diagram word breaking edge cases.
     assert_eq!(
@@ -414,34 +419,24 @@ fn link_text_blocks_and_slow_markdown_deep_edge_paths() {
             suffix_case,
             "b".repeat(1_200)
         );
-        for parser in [OverLongTextParser::Remark, OverLongTextParser::Marked] {
-            let mut held = 0usize;
-            let out = hold_back_over_long_text_for(
-                &input,
-                |m| {
-                    held += 1;
-                    format!("[H:{held}:{}]", m.len())
-                },
-                parser,
-            );
-            assert!(held >= 1, "case {suffix_case} for {parser:?}");
-            assert!(out.len() < input.len());
-        }
+        let (out, held) = hold_back(&input);
+        assert!(!held.is_empty(), "case {suffix_case}");
+        assert!(out.len() < input.len());
     }
 
-    // Slow markdown adversarial patterns for both Marked and Remark paths:
-    // repeated punctuation/emphasis/brackets/pipes/backticks/angles and nested blockquotes.
-    let slow_inputs = [
-        "*_".repeat(4_000),
-        "[(".repeat(4_000),
-        "| a ".repeat(4_000),
-        "`".repeat(4_000),
-        "<a ".repeat(4_000),
-        "> ".repeat(500) + "deep quote",
-        "1. ".repeat(500) + "deep list",
-    ];
-    let hold = |s: &str| format!("[HELD:{}]", s.len());
-    for s in slow_inputs {
-        let _ = hold_back_slow_markdown(&s, VIEWER_SLOW_MARKDOWN_LIMITS, hold, hold);
+    // Slow markdown: a character repeated over a long line costs too much, a line nested too deep
+    // as well. A row of cells costs nothing, and a row of backticks opens a code block.
+    for (line, is_held) in [
+        ("*_".repeat(4_000), true),
+        ("[(".repeat(4_000), true),
+        ("| a ".repeat(4_000), false),
+        ("`".repeat(4_000), false),
+        ("<a ".repeat(4_000), true),
+        ("> ".repeat(500) + "deep quote", true),
+        ("1. ".repeat(500) + "deep list", true),
+    ] {
+        let left = hold_back_slow_markdown(&line, |_| "HELD".to_owned());
+        let expected = if is_held { "HELD" } else { line.as_str() };
+        assert_eq!(left, expected, "{}", &line[..8]);
     }
 }
