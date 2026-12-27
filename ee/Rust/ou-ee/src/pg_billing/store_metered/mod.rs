@@ -757,8 +757,29 @@ impl PgBillingStore {
                     if let Some(pid) = self.find_project_by_customer_id(cid).await? {
                         let method_type = obj["type"].as_str().unwrap_or("card");
                         let last4 = obj["card"]["last4"].as_str().unwrap_or("0000");
-                        self.upsert_payment_method(pid, cid, pm_id, method_type, last4, true, now)
-                            .await?;
+                        let has_other_default: bool = sqlx::query_scalar(
+                            r#"SELECT EXISTS(
+                                   SELECT 1 FROM "BillingPaymentMethod"
+                                   WHERE "projectId" = $1
+                                     AND "isDefault" = true
+                                     AND "paymentProviderPaymentMethodId" <> $2
+                                     AND "deletedAt" IS NULL
+                               )"#,
+                        )
+                        .bind(pid)
+                        .bind(pm_id)
+                        .fetch_one(&self.pool)
+                        .await?;
+                        self.upsert_payment_method(
+                            pid,
+                            cid,
+                            pm_id,
+                            method_type,
+                            last4,
+                            !has_other_default,
+                            now,
+                        )
+                        .await?;
                     }
                 }
             }
@@ -779,9 +800,9 @@ impl PgBillingStore {
             "invoice.payment_succeeded" | "invoice.paid" | "invoice.payment_failed" => {
                 if let (Some(cid), Some(inv_id)) = (obj["customer"].as_str(), obj["id"].as_str()) {
                     if let Some(pid) = self.find_project_by_customer_id(cid).await? {
-                        let amount_cents = obj["amount_paid"]
+                        let amount_cents = obj["amount_due"]
                             .as_i64()
-                            .or_else(|| obj["amount_due"].as_i64())
+                            .or_else(|| obj["amount_paid"].as_i64())
                             .unwrap_or(0);
                         let currency = obj["currency"].as_str().unwrap_or("usd");
                         let link = obj["invoice_pdf"]
@@ -789,11 +810,18 @@ impl PgBillingStore {
                             .filter(|s| !s.is_empty())
                             .or_else(|| obj["hosted_invoice_url"].as_str())
                             .unwrap_or("https://billing.stripe.com");
-                        let status = if event.event_type == "invoice.payment_failed" {
+                        let default_status = if event.event_type == "invoice.payment_failed" {
                             "open"
                         } else {
                             "paid"
                         };
+                        let status = obj["status"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(default_status);
+                        let invoice_date = obj["created"]
+                            .as_i64()
+                            .and_then(|ts| DateTime::from_timestamp(ts, 0));
                         self.upsert_invoice(
                             pid,
                             cid,
@@ -803,7 +831,7 @@ impl PgBillingStore {
                             currency,
                             link,
                             status,
-                            Some(now),
+                            invoice_date,
                             obj["number"].as_str(),
                         )
                         .await?;
