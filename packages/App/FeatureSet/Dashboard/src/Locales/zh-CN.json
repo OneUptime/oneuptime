@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "该规则在保存后一分钟内开始，每分钟写入一次其指标。",
   "The rule's LLM provider is no longer available, and there is no other to use": "该规则的 LLM 提供商已不可用，且没有其他可用的提供商",
   "The rule's exception for {{value}} was added": "已为规则添加 {{value}} 的例外",
+  "The rule's exceptions stay with the original.": "规则的例外保留在原规则中。",
   "The rule's filter, and every setting of its alert or incident.": "规则的筛选条件，以及其警报或事件的所有设置。",
   "The rule's lookup table has no row for it.": "规则的对照表中没有它对应的行。",
   "The rule, in a sentence": "用一句话描述规则",

@@ -123,6 +123,7 @@ import Label from "../../../../Models/DatabaseModels/Label";
 import Monitor from "../../../../Models/DatabaseModels/Monitor";
 import FilterCondition from "../../../../Types/Filter/FilterCondition";
 import RuleCriteria, {
+  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaFilter,
   RuleCriteriaOperator,
@@ -1407,6 +1408,28 @@ describe("RuleCriteriaBuilder", () => {
     expect(screen.getByTestId("rule-criteria-match-any")).toBeDisabled();
     expect(allAnswer()).toBeDisabled();
     expect(conditionsAnswer()).toBeDisabled();
+  });
+
+  test("a pattern the Dashboard left beside conditions that are gone opens as one to fill in", () => {
+    const onChange: ReturnType<typeof jest.fn> = jest.fn();
+
+    render(
+      <Harness
+        onChange={onChange}
+        legacyValues={{
+          labels: [],
+          namePattern: RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
+        }}
+      />,
+    );
+
+    expect(conditionsAnswer()).toBeChecked();
+    expect(latestCriteria(onChange)).toEqual(
+      criteriaOf([
+        filterOf("namePattern", RuleCriteriaOperator.MatchesPattern, ""),
+      ]),
+    );
+    expect(screen.getByTestId("rule-criteria-value-0")).toHaveValue("");
   });
 
   test("hydrates legacy values once but leaves stored criteria untouched", () => {

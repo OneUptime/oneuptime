@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "The rule writes its metric every minute, starting within a minute of being saved.",
   "The rule's LLM provider is no longer available, and there is no other to use": "The rule's LLM provider is no longer available, and there is no other to use",
   "The rule's exception for {{value}} was added": "The rule's exception for {{value}} was added",
+  "The rule's exceptions stay with the original.": "The rule's exceptions stay with the original.",
   "The rule's filter, and every setting of its alert or incident.": "The rule's filter, and every setting of its alert or incident.",
   "The rule's lookup table has no row for it.": "The rule's lookup table has no row for it.",
   "The rule, in a sentence": "The rule, in a sentence",

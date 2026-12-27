@@ -1,7 +1,7 @@
 import AutoRemediationTriggerEntity from "../AutoRemediation/AutoRemediationTriggerEntity";
 import { CLOUD_SAVINGS_AI_RULE_CRITERIA_FIELDS } from "../Cloud/CloudSavingsAi";
 import { DATA_SECURITY_AI_RULE_ISSUE_CRITERIA_FIELDS } from "../DataSecurity/DataSecurityAi";
-import { RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN } from "../Rules/RuleCriteria";
+import { isRuleCriteriaNeverMatchPattern } from "../Rules/RuleCriteria";
 
 /*
  * What an AI rule of the telemetry products can match on: the service the
@@ -129,7 +129,7 @@ const PATTERN_FIELDS: ReadonlyArray<string> = [
 /*
  * Whether a write gives a criterion a value: a list of records with
  * something in it, or a pattern with text in it. A pattern that can never
- * match (RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN, which the dashboard
+ * match (isRuleCriteriaNeverMatchPattern: the filler the dashboard
  * writes in a rule's own pattern column beside its conditions) says
  * nothing, nor does a list criterion given anything but a list.
  */
@@ -141,7 +141,7 @@ export function hasAiRuleCriterionValue(
     return (
       typeof value === "string" &&
       value.trim().length > 0 &&
-      value.trim() !== RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN
+      !isRuleCriteriaNeverMatchPattern(value)
     );
   }
 
