@@ -60,7 +60,8 @@ impl PageWords<'_> {
         }
     }
 
-    /// What happened, how bad it is, why the person is paged, and what they can do.
+    /// What happened, how bad it is, since when the record is open, for one that is not new, why
+    /// the person is paged, and what they can do.
     fn lines<'a>(
         &self,
         first_icon: &'static str,
@@ -82,6 +83,7 @@ impl PageWords<'_> {
             self.severity_line()
                 .map(|severity| Line::Words("⚠️", severity)),
         );
+        lines.extend(self.open_since_line().map(|since| Line::Words("🕒", since)));
         lines.extend(quoted.map(|message| Line::Words("💬", message)));
         lines.push(Line::Words("👤", self.chat_why()));
         lines.push(Line::Link("🔎", self.view(), links.view));
@@ -120,18 +122,22 @@ impl PageWords<'_> {
     /// incident assigned to you: INC-42 (High) — Checkout API is down". A long title is cut, so
     /// it comes last.
     pub(crate) fn chat_notification(&self) -> String {
-        let severity = self.severity.trim();
-        let severity = (!severity.is_empty()).then(|| format!("({severity})"));
-        let record: Vec<&str> = [self.number.trim(), severity.as_deref().unwrap_or_default()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect();
-        let headline = self.chat_headline();
-        let title = self.title_or_kind();
-        let line = if record.is_empty() {
+        let severity = match self.severity.trim() {
+            "" => String::new(),
+            severity => format!(" ({severity})"),
+        };
+        let (headline, title) = (self.chat_headline(), self.title_or_kind());
+        // What is new about a record names it already, as a new severity does how bad it is.
+        let has_news = self.news(self.translator).is_some();
+        let line = if has_news && self.has_severity_in_news() {
             format!("{headline}: {title}")
+        } else if has_news {
+            format!("{headline}{severity}: {title}")
         } else {
-            format!("{headline}: {} — {title}", record.join(" "))
+            match format!("{}{severity}", self.number.trim()).trim_start() {
+                "" => format!("{headline}: {title}"),
+                record => format!("{headline}: {record} — {title}"),
+            }
         };
         notification_line(&Line::Words("🚨", line).markdown())
     }

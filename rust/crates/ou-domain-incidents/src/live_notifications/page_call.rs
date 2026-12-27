@@ -246,6 +246,7 @@ mod tests {
                     project: "Acme Production Europe",
                     severity: "Critical",
                     again: None,
+                    open_since: None,
                     asked_for: Some(&asked_for),
                     is_observer,
                 };

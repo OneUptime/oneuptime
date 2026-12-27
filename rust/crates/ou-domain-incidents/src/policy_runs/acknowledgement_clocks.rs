@@ -202,6 +202,8 @@ pub(crate) struct Moved {
 pub(crate) struct LastMoves {
     pub(crate) acknowledgement: Option<Moved>,
     pub(crate) resolution: Option<Moved>,
+    /// When it was reopened after that resolution. None while it is resolved.
+    pub(crate) reopened_at: Option<DateTime<Utc>>,
 }
 
 /// When a record was acknowledged last, and by whom.
@@ -257,9 +259,15 @@ pub(crate) async fn read_last_moves(
             .last()
             .map(|&(_, at, by_user_id)| Moved { at, by_user_id })
     };
+    let resolution = last_move_to(is_resolved_among);
+    let first_since_resolved = latest_first
+        .iter()
+        .take_while(|(state_id, ..)| !is_resolved_among(&states, &state_id.to_string()))
+        .last();
     Ok(LastMoves {
         acknowledgement: last_move_to(is_acknowledged_among),
-        resolution: last_move_to(is_resolved_among),
+        resolution,
+        reopened_at: resolution.and(first_since_resolved).map(|(_, at, _)| *at),
     })
 }
 

@@ -5,11 +5,11 @@
 
 use crate::blocked_project_pages_pg::{written, EveryFeature};
 use crate::on_call_world::{
-    policies_json, run_sql, signed_in, Kind, OnCallWorld, Severity, TestResult, BOB, CAT, DAN,
-    PROJECT,
+    policies_json, run_sql, signed_in, Kind, OnCallWorld, Severity, State, TestResult, BOB, CAT,
+    DAN, PROJECT,
 };
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::State as AxumState;
 use axum::{Json, Router};
 use ou_db_pg::InteractionProps;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
@@ -53,7 +53,7 @@ fn said(body: &Value) -> String {
 }
 
 /// Takes a message, and answers what each of the services does.
-async fn take(State(services): State<Services>, body: Bytes) -> Json<Value> {
+async fn take(AxumState(services): AxumState<Services>, body: Bytes) -> Json<Value> {
     // Twilio is sent a form, and Expo a list of messages.
     let message: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
         url::form_urlencoded::parse(&body)
@@ -546,5 +546,261 @@ async fn a_page_of_a_policy_that_somebody_started_says_who_and_which() -> TestRe
         letters[0].contains(&format!("{started} in the project Acme. {why}")),
         "{letters:?}"
     );
+    Ok(())
+}
+
+/// A page about an incident that was raised in severity, is paged at a later level hours later,
+/// or was reopened says what is so and since when it is open instead of calling it new; a page
+/// about a brand-new incident keeps its words (#20883).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_about_an_old_raised_or_reopened_record_does_not_call_it_new() -> TestResult {
+    let mut world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let services = Services::stand_in(&mut world).await?;
+    run_sql(
+        &world.pool,
+        format!(r#"UPDATE "User" SET "language" = 'de' WHERE "_id" = '{BOB}';"#),
+    )
+    .await?;
+    reached_everywhere(&world, BOB, "1001", services.app).await?;
+    reached_everywhere(&world, CAT, "1002", services.app).await?;
+
+    // 1. An old Low incident raised to Critical: pages say it now has severity Critical and
+    // since when it has been open, on every channel and in the reader's language.
+    let raised_policy = world.policy("Raised", &[(&[BOB, CAT], 30)]).await?;
+    world
+        .on_call_rule(
+            Kind::Incident,
+            "On Critical",
+            "Right Away",
+            Severity::Critical,
+            &[raised_policy],
+        )
+        .await?;
+    let raised = world.open(Kind::Incident, Severity::Low, &[]).await?;
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "Incident"
+               SET "createdAt" = NOW() - interval '3 hours',
+                   "declaredAt" = NOW() - interval '3 hours'
+               WHERE "_id" = '{raised}'"#
+        ),
+    )
+    .await?;
+    world
+        .change(
+            "Incident",
+            raised,
+            json!({ "incidentSeverityId": Kind::Incident.severity(Severity::Critical) }),
+        )
+        .await?;
+    world.wait_for_people(Kind::Incident, raised, 2).await?;
+    world.person_page_job(5).await?;
+
+    let mut subjects = world.mail.sent();
+    subjects.sort();
+    assert_eq!(
+        subjects,
+        [
+            (
+                "bob".to_string(),
+                "HANDLUNG ERFORDERLICH: Vorfall #1 hat jetzt den Schweregrad Critical - Checkout down"
+                    .to_string(),
+            ),
+            (
+                "cat".to_string(),
+                "ACTION REQUIRED: Incident #1 now has severity Critical - Checkout down".to_string(),
+            ),
+        ]
+    );
+    let cat_mail = world.mail.read_by("cat").pop().ok_or("no cat email")?;
+    assert!(cat_mail.contains("Open Since"), "{cat_mail}");
+    assert!(
+        cat_mail.contains("Incident #1 now has severity Critical. Open since "),
+        "{cat_mail}"
+    );
+    assert!(!cat_mail.contains("has been created"), "{cat_mail}");
+
+    let bob_mail = world.mail.read_by("bob").pop().ok_or("no bob email")?;
+    assert!(bob_mail.contains("Offen seit"), "{bob_mail}");
+    assert!(
+        bob_mail.contains("Vorfall #1 hat jetzt den Schweregrad Critical. Offen seit "),
+        "{bob_mail}"
+    );
+    assert!(!bob_mail.contains("Neuer Vorfall"), "{bob_mail}");
+
+    for (name, news, since, forbidden) in [
+        (
+            "1001",
+            "Vorfall #1 hat jetzt den Schweregrad Critical",
+            "Offen seit ",
+            "Neuer Vorfall",
+        ),
+        (
+            "1002",
+            "Incident #1 now has severity Critical",
+            "Open since ",
+            "New Incident",
+        ),
+    ] {
+        let phone = services.sent(&format!("ExponentPushToken[{name}]"))?;
+        assert_eq!(phone["title"], format!("{news}: Checkout down"));
+        assert!(
+            phone["body"].as_str().unwrap_or_default().contains(since),
+            "{phone}"
+        );
+        assert!(
+            !phone["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(forbidden),
+            "{phone}"
+        );
+        let slack = services.sent(&format!("U-{name}"))?;
+        let slack_body = said(&slack);
+        assert!(slack_body.contains(news), "{slack_body}");
+        assert!(slack_body.contains(&format!("🕒 {since}")), "{slack_body}");
+        let telegram = services.sent(&format!("chat-{name}"))?;
+        let tg_body = telegram["text"].as_str().unwrap_or_default();
+        assert!(tg_body.contains(news), "{tg_body}");
+        assert!(tg_body.contains(&format!("🕒 {since}")), "{tg_body}");
+    }
+    let custom = services.sent("cat@example.com")?;
+    assert_eq!(
+        custom["title"],
+        "Incident #1 now has severity Critical: Checkout down"
+    );
+    assert!(
+        custom["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Open since "),
+        "{custom}"
+    );
+
+    // 2. Brand-new incident keeps its words (no Open Since row); once hours old, its second level
+    // says it is still not resolved and since when.
+    world.mail.empty();
+    let ladder = world.policy("Ladder", &[(&[BOB], 5), (&[CAT], 5)]).await?;
+    let inc2 = world.open(Kind::Incident, Severity::Low, &[ladder]).await?;
+    world.wait_for_people(Kind::Incident, inc2, 1).await?;
+    let fresh_subjects = world.mail.sent();
+    assert_eq!(
+        fresh_subjects,
+        [(
+            "bob".to_string(),
+            "HANDLUNG ERFORDERLICH: Vorfall #2 erstellt - Checkout down".to_string(),
+        )]
+    );
+    let fresh_bob = world
+        .mail
+        .read_by("bob")
+        .pop()
+        .ok_or("no fresh bob email")?;
+    assert!(!fresh_bob.contains("Offen seit"), "{fresh_bob}");
+
+    world.mail.empty();
+    let created = Kind::Incident.state(State::Created);
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "Incident"
+               SET "createdAt" = NOW() - interval '3 hours',
+                   "declaredAt" = NOW() - interval '3 hours'
+               WHERE "_id" = '{inc2}'"#
+        ),
+    )
+    .await?;
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "IncidentStateTimeline"
+               SET "startsAt" = NOW() - interval '3 hours'
+               WHERE "incidentId" = '{inc2}' AND "incidentStateId" = '{created}'"#
+        ),
+    )
+    .await?;
+    world.run_job(5).await?;
+    world.wait_for_people(Kind::Incident, inc2, 2).await?;
+    assert_eq!(
+        world.mail.sent(),
+        [(
+            "cat".to_string(),
+            "ACTION REQUIRED: Incident #2 still not resolved - Checkout down".to_string(),
+        )]
+    );
+    let level2_cat = world.mail.read_by("cat").pop().ok_or("no level2 email")?;
+    assert!(level2_cat.contains("Open Since"), "{level2_cat}");
+    assert!(
+        level2_cat.contains("Incident #2 in Acme is still not resolved. Open since "),
+        "{level2_cat}"
+    );
+    assert!(!level2_cat.contains("has been created"), "{level2_cat}");
+
+    // 3. Reopened after being resolved: a policy run started for it says it was reopened.
+    world.mail.empty();
+    let root = InteractionProps::root();
+    world
+        .move_to(Kind::Incident, inc2, State::Resolved, &root)
+        .await?;
+    let resolved = Kind::Incident.state(State::Resolved);
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "IncidentStateTimeline"
+               SET "startsAt" = NOW() - interval '1 hour'
+               WHERE "incidentId" = '{inc2}' AND "incidentStateId" = '{resolved}'"#
+        ),
+    )
+    .await?;
+    let reopen_id = Uuid::new_v4();
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "IncidentStateTimeline"
+               SET "endsAt" = NOW()
+               WHERE "incidentId" = '{inc2}' AND "incidentStateId" = '{resolved}'"#
+        ),
+    )
+    .await?;
+    run_sql(
+        &world.pool,
+        format!(
+            r#"INSERT INTO "IncidentStateTimeline" (
+                   "_id", "version", "projectId", "incidentId", "incidentStateId",
+                   "startsAt", "shouldStatusPageSubscribersBeNotified", "isOwnerNotified",
+                   "subscriberNotificationStatus"
+               ) VALUES ('{reopen_id}', 1, '{PROJECT}', '{inc2}', '{created}', NOW(), FALSE, TRUE, 'Success')"#
+        ),
+    )
+    .await?;
+    run_sql(
+        &world.pool,
+        format!(
+            r#"UPDATE "Incident"
+               SET "currentIncidentStateId" = '{created}'
+               WHERE "_id" = '{inc2}'"#
+        ),
+    )
+    .await?;
+    let after_reopen = world.policy("After reopen", &[(&[DAN], 30)]).await?;
+    world
+        .start_policy(Kind::Incident, inc2, after_reopen, &root)
+        .await?;
+    world.wait_for_people(Kind::Incident, inc2, 3).await?;
+    assert_eq!(
+        world.mail.sent(),
+        [(
+            "dan".to_string(),
+            "ACTION REQUIRED: Incident #2 was reopened - Checkout down".to_string(),
+        )]
+    );
+    let reopened_dan = world.mail.read_by("dan").pop().ok_or("no reopened email")?;
+    assert!(reopened_dan.contains("Open Since"), "{reopened_dan}");
+    assert!(
+        reopened_dan.contains("Incident #2 was reopened. Open since "),
+        "{reopened_dan}"
+    );
+    assert!(!reopened_dan.contains("has been created"), "{reopened_dan}");
     Ok(())
 }

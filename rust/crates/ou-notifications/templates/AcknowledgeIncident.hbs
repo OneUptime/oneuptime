@@ -14,6 +14,8 @@
 {{#if personPageMessage}}
 {{> InfoBlock plainInfo=personPageMessage}}
 {{/if}}
+{{else if openSinceInfo}}
+{{> InfoBlock plainInfo=openSinceInfo}}
 {{else}}
 {{> InfoBlock plainInfo=(tt "A new incident has been created in the project - {{projectName}}" projectName=projectName)}}
 {{/if}}
@@ -36,6 +38,9 @@
 {{> DetailBoxStart this }}
 {{> DetailBoxField title=(t "Incident Title") plainText=incidentTitle }}
 {{> DetailBoxField title=(t "Current State") plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
+{{#if openSince}}
+{{> DetailBoxField title=(t "Open Since") plainText=openSince }}
+{{/if}}
 {{> DetailBoxField title=(t "Resources Affected") plainText=resourcesAffected  }}
 {{> DetailBoxField title=(t "Severity") plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}
 {{> DetailBoxField title=(t "Root Cause") blockText=rootCause  }}

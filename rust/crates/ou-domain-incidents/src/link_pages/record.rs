@@ -83,12 +83,14 @@ pub(super) async fn read_details(
     (kind, record_id): (PendingRecordKind, Uuid),
     reader: &PersonInWords,
 ) -> Result<Vec<Detail>, sqlx::Error> {
-    let (side, table, since) = match kind {
-        PendingRecordKind::Incident => ("Incident", "Incident", "Declared At"),
-        PendingRecordKind::Alert => ("Alert", "Alert", "Raised At"),
-        PendingRecordKind::IncidentEpisode => ("Incident", "IncidentEpisode", "Declared At"),
-        PendingRecordKind::AlertEpisode => ("Alert", "AlertEpisode", "Started At"),
+    let (side, since) = match kind {
+        PendingRecordKind::Incident | PendingRecordKind::IncidentEpisode => {
+            ("Incident", "Declared At")
+        }
+        PendingRecordKind::Alert => ("Alert", "Raised At"),
+        PendingRecordKind::AlertEpisode => ("Alert", "Started At"),
     };
+    let table = kind.table();
     let name = side.to_lowercase();
     let is_episode = table != side;
     let members = if is_episode {
@@ -96,16 +98,11 @@ pub(super) async fn read_details(
     } else {
         r#"NULL::int AS "members", NULL::timestamptz AS "lastAt""#.to_string()
     };
-    // Whoever declares an incident may say that it happened earlier.
-    let since_column = if side == "Incident" {
-        r#"COALESCE(record."declaredAt", record."createdAt")"#
-    } else {
-        r#"record."createdAt""#
-    };
+    let began_at = kind.began_at_sql();
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT severity."name" AS "severity", severity."color" AS "severityColor",
                   state."name" AS "state", state."color" AS "stateColor",
-                  project."name" AS "project", {since_column} AS "since", {members}
+                  project."name" AS "project", {began_at} AS "since", {members}
            FROM "{table}" record
            LEFT JOIN "{side}Severity" severity
              ON severity."_id" = record."{name}SeverityId" AND severity."deletedAt" IS NULL

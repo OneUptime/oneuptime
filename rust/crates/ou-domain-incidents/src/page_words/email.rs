@@ -73,7 +73,11 @@ impl PageWords<'_> {
         let subject = self.email_subject();
         let again = self.again_line();
         let asked_for = self.asked_for_line().filter(|_| again.is_none());
-        let first_line = again.as_deref().or(asked_for.as_deref());
+        let open = self.open_line();
+        let first_line = again
+            .as_deref()
+            .or(asked_for.as_deref())
+            .or(open.as_deref());
         let preheader = email_preheader::build([
             first_line,
             Some(self.severity),
@@ -109,6 +113,10 @@ impl PageWords<'_> {
         vars.extend(template_variables("currentState", Some(record.state_color)));
         if let Some(again) = again {
             vars.push(("pageAgainInfo".to_string(), again));
+        }
+        vars.extend(open.map(|line| ("openSinceInfo".to_string(), line)));
+        if let Some(open) = self.open_since.filter(|open| !open.is_new()) {
+            vars.push(("openSince".to_string(), open.time(t.language())));
         }
         if let (Some(line), Some(asked)) = (asked_for, self.asked_for) {
             vars.push(("personPageInfo".to_string(), line));

@@ -2,16 +2,18 @@
 //! reaches them and what they can do (`Types/OnCallDutyPolicy/OnCallPageWords.ts`,
 //! `OnCallPersonPage.ts`, `OnCallObserverPage.ts`, `OnCallAcknowledgementTimeout.ts`). Its push
 //! message is here, its email in [`email`], its message in a chat in [`chat`], its text message in
-//! [`sms`], its call in [`call`]. A page that only tests how somebody is reached has words of its
-//! own ([`test_page`]).
+//! [`sms`], its call in [`call`]. What it says of a record that is not new is in [`open_since`]. A
+//! page that only tests how somebody is reached has words of its own ([`test_page`]).
 
 pub(crate) mod call;
 pub(crate) mod chat;
 pub(crate) mod email;
+pub(crate) mod open_since;
 pub(crate) mod sms;
 pub(crate) mod test_page;
 
 use crate::policy_runs::execute_pending::PendingRecordKind;
+use open_since::OpenSince;
 use ou_i18n::figures::format_number;
 use ou_i18n::{fill_placeholders, isolate_value_for_reader, ServerTranslator};
 use ou_notifications::installation_brand;
@@ -53,6 +55,8 @@ pub(crate) struct PageWords<'a> {
     /// What its severity is called, in the page's language where the name is OneUptime's own.
     pub(crate) severity: &'a str,
     pub(crate) again: Option<PagedAgain>,
+    /// Since when its record is open. None when that is not known.
+    pub(crate) open_since: Option<&'a OpenSince>,
     pub(crate) asked_for: Option<&'a AskedFor>,
     /// Paged to be kept informed: there is nothing to escalate.
     pub(crate) is_observer: bool,
@@ -349,27 +353,44 @@ impl PageWords<'_> {
         closed_up(&self.say(sentence, &values), since)
     }
 
+    /// The title of a page about a record that nobody resolved yet.
+    fn still_not_resolved(&self, title: &str) -> String {
+        let sentence = if self.number.trim().is_empty() {
+            "{Kind} still not resolved: {{title}}"
+        } else {
+            "{Kind} {{number}} still not resolved: {{title}}"
+        };
+        self.say(sentence, &[("number", self.number), ("title", title)])
+    }
+
     /// The subject of its email.
     pub(crate) fn email_subject(&self) -> String {
+        const WITH_NEWS: &str = "ACTION REQUIRED: {{what}} - {{title}}";
+        if let Some(news) = self.news(within(self.translator, WITH_NEWS)) {
+            return self
+                .translator
+                .translate_template(WITH_NEWS, &[("what", &news), ("title", self.title.trim())]);
+        }
         let lead_in = |sentence: &str| {
             self.asked_for
                 .map(|asked| asked.lead(within(self.translator, sentence)))
                 .unwrap_or_default()
         };
-        let sentence = match (self.is_observer, self.asked_for, self.again) {
+        let is_still_open = self.again.is_some() || self.is_of_open_record();
+        let sentence = match (self.is_observer, self.asked_for, is_still_open) {
             (true, Some(_), _) => "FYI (observer): {{lead}} about {{record}} - {{title}}",
             (true, None, _) => "FYI (observer): {{record}} - {{title}}",
-            (false, _, Some(_)) => {
+            (false, _, true) => {
                 return self.say(
                     "ACTION REQUIRED: {Kind} {{number}} still not resolved - {{title}}",
                     &[("number", self.number), ("title", self.title)],
                 )
             }
-            (false, Some(asked), None) if asked.is_policy() => {
+            (false, Some(asked), false) if asked.is_policy() => {
                 "ACTION REQUIRED: {{lead}} for {{record}} - {{title}}"
             }
-            (false, Some(_), None) => "ACTION REQUIRED: {{lead}} about {{record}} - {{title}}",
-            (false, None, None) => {
+            (false, Some(_), false) => "ACTION REQUIRED: {{lead}} about {{record}} - {{title}}",
+            (false, None, false) => {
                 return self.say(
                     "ACTION REQUIRED: {Kind} {{number}} created - {{title}}",
                     &[("number", self.number), ("title", self.title)],
@@ -409,7 +430,19 @@ impl PageWords<'_> {
         in_english.announcement(WHOLE)
     }
 
+    /// What happened, and since when the record is open, for one that is not new.
     fn announcement(&self, longest: Longest) -> PushWords {
+        let said = self.what_happened_in_short(longest);
+        match self.open_since_line() {
+            Some(since) => PushWords {
+                body: self.in_one_line(&since, &said.body),
+                ..said
+            },
+            None => said,
+        }
+    }
+
+    fn what_happened_in_short(&self, longest: Longest) -> PushWords {
         let (record, project) = (self.record(), self.project.trim());
         let title = &shortened(self.title.trim(), longest.title);
         if self.is_observer {
@@ -435,33 +468,69 @@ impl PageWords<'_> {
         if let Some(asked) = self.asked_for {
             return self.announcement_asked_for(asked, &record, title, longest);
         }
+        if self.is_of_open_record() {
+            return self.announcement_of_open_record(title);
+        }
         let identifier = match self.number.trim() {
             "" => title.clone(),
             number => format!("{number} ({title})"),
         };
-        let has_number = !self.number.trim().is_empty();
-        let (title_words, body) = match self.again {
-            None if has_number => ("New {Kind} {{number}}: {{title}}", "A new {kind} has been created: {{identifier}} in {{project}}. Click to view details."),
-            None => ("New {Kind}: {{title}}", "A new {kind} has been created: {{identifier}} in {{project}}. Click to view details."),
-            Some(again) => (
-                if has_number { "{Kind} {{number}} still not resolved: {{title}}" } else { "{Kind} still not resolved: {{title}}" },
-                if again.after_minutes.is_some() {
-                    "{Kind} {{identifier}} in {{project}} is still not resolved {{duration}} after it was acknowledged. Click to view details."
-                } else {
-                    "{Kind} {{identifier}} in {{project}} is still not resolved after it was acknowledged. Click to view details."
-                },
-            ),
+        let Some(again) = self.again else {
+            let sentence = if self.number.trim().is_empty() {
+                "New {Kind}: {{title}}"
+            } else {
+                "New {Kind} {{number}}: {{title}}"
+            };
+            return PushWords {
+                title: self.say(sentence, &[("number", self.number), ("title", title)]),
+                body: self.say(
+                    "A new {kind} has been created: {{identifier}} in {{project}}. Click to view details.",
+                    &[("identifier", &identifier), ("project", project)],
+                ),
+            };
         };
-        let since = self
-            .again
-            .map(|again| self.since(again, &about(self.kind, body)))
-            .unwrap_or_default();
+        let body = if again.after_minutes.is_some() {
+            "{Kind} {{identifier}} in {{project}} is still not resolved {{duration}} after it was acknowledged. Click to view details."
+        } else {
+            "{Kind} {{identifier}} in {{project}} is still not resolved after it was acknowledged. Click to view details."
+        };
+        let since = self.since(again, &about(self.kind, body));
         PushWords {
-            title: self.say(title_words, &[("number", self.number), ("title", title)]),
+            title: self.still_not_resolved(title),
             body: self.say_since(
                 body,
                 &since,
                 &[("identifier", &identifier), ("project", project)],
+            ),
+        }
+    }
+
+    fn announcement_of_open_record(&self, title: &str) -> PushWords {
+        const WITH_NEWS: &str = "{{lead}}: {{record}}";
+        let t = self.translator;
+        PushWords {
+            title: match self.news(within(t, WITH_NEWS)) {
+                Some(news) => {
+                    t.translate_template(WITH_NEWS, &[("lead", &news), ("record", title)])
+                }
+                None => self.still_not_resolved(title),
+            },
+            body: t.translate_template(
+                "{{text}} Click to view details.",
+                &[("text", &self.title_in_project(title))],
+            ),
+        }
+    }
+
+    /// "Checkout is down, in Acme."
+    fn title_in_project(&self, title: &str) -> String {
+        match self.project.trim() {
+            "" => self
+                .translator
+                .translate_template("{{title}}.", &[("title", title)]),
+            project => self.translator.translate_template(
+                "{{title}}, in {{project}}.",
+                &[("title", title), ("project", project)],
             ),
         }
     }
@@ -474,15 +543,7 @@ impl PageWords<'_> {
         longest: Longest,
     ) -> PushWords {
         let t = self.translator;
-        let project = self.project.trim();
-        let what = if project.is_empty() {
-            t.translate_template("{{title}}.", &[("title", title)])
-        } else {
-            t.translate_template(
-                "{{title}}, in {{project}}.",
-                &[("title", title), ("project", project)],
-            )
-        };
+        let what = self.title_in_project(title);
         let message = shortened(&asked.message(), longest.message);
         let text = if message.is_empty() {
             what
@@ -525,7 +586,10 @@ impl PageWords<'_> {
 
     /// The first line of its chat message.
     pub(crate) fn chat_headline(&self) -> String {
-        if self.again.is_some() {
+        if let Some(news) = self.news(self.translator) {
+            return news;
+        }
+        if self.again.is_some() || self.is_of_open_record() {
             // "Incident episode": of the two words only the first is a name here.
             let kind = match self.kind {
                 PendingRecordKind::Incident => "Incident",
