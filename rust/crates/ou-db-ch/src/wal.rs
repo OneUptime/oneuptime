@@ -1183,6 +1183,10 @@ mod tests {
         assert!(sealed_active > seg_after);
         wal.rewrite_sealed_segment(seg_after, Vec::new()).await?;
         assert!(!wal.compact_sealed_segment(seg_after).await?);
+        assert!(matches!(
+            protocol_err("corrupt frame"),
+            ClickHouseError::Protocol(ref msg) if msg == "corrupt frame"
+        ));
         Ok(())
     }
 }

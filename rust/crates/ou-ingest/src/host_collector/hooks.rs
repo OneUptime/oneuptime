@@ -371,3 +371,17 @@ impl ModelHooks for HostCollectorConfigHooks {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_version_table_reports_expected_table_name() {
+        let err = no_version_table();
+        assert!(matches!(
+            err,
+            DbError::Database(ref msg) if msg.contains(HOST_COLLECTOR_CONFIG_VERSION_TABLE)
+        ));
+    }
+}

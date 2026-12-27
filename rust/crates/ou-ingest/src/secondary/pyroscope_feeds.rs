@@ -1643,10 +1643,40 @@ mod tests {
         );
         let valid_opamp = Bytes::from_static(&[0x0a, 0x04, 1, 2, 3, 4]);
         assert_eq!(
-            opamp_ingest(State(err_state), opamp_hdrs, valid_opamp)
+            opamp_ingest(State(err_state.clone()), opamp_hdrs, valid_opamp)
                 .await
                 .err()
                 .map(|r| r.status()),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+
+        // Signed Fivetran webhook against FailingFeedStore returns 500 without leaking DB error
+        let fivetran_key_id = "00000000-0000-0000-0000-0000000000f1";
+        keys.upsert_key(TelemetryKeyPolicy {
+            id: fivetran_key_id.to_string(),
+            secret_key: "fivetran-secret".to_string(),
+            ..policy
+        });
+        let fivetran_body = br#"{"event":"sync_end"}"#;
+        let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(b"fivetran-secret")
+            .map_err(|_| "hmac key")?;
+        hmac::Mac::update(&mut mac, fivetran_body);
+        let sig_hex: String = hmac::Mac::finalize(mac)
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut fivetran_hdrs = HeaderMap::new();
+        fivetran_hdrs.insert("x-fivetran-signature-256", HeaderValue::from_str(&sig_hex)?);
+        let fivetran_resp = fivetran_webhook_ingest(
+            State(err_state),
+            Path(fivetran_key_id.to_string()),
+            fivetran_hdrs,
+            Body::from(&fivetran_body[..]),
+        )
+        .await;
+        assert_eq!(
+            fivetran_resp.err().map(|r| r.status()),
             Some(StatusCode::INTERNAL_SERVER_ERROR)
         );
         Ok(())

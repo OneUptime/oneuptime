@@ -279,3 +279,33 @@ fn frame_type_of(platform: &str) -> &'static str {
         _ => "",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_type_of_maps_every_supported_platform() {
+        for (platform, expected) in [
+            ("python", "cpython"),
+            ("node", "v8js"),
+            ("javascript", "v8js"),
+            ("java", "jvm"),
+            ("android", "jvm"),
+            ("kotlin", "jvm"),
+            ("cocoa", "native"),
+            ("native", "native"),
+            ("objc", "native"),
+            ("rust", "native"),
+            ("ruby", "ruby"),
+            ("php", "php"),
+            ("go", "go"),
+            ("csharp", "dotnet"),
+            ("dotnet", "dotnet"),
+            ("elixir", "beam"),
+            ("unknown", ""),
+        ] {
+            assert_eq!(frame_type_of(platform), expected, "{platform}");
+        }
+    }
+}

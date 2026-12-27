@@ -2634,6 +2634,28 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
     );
     buf.set_backpressure(None);
 
+    // Queue shedding rejects GCP Pub/Sub logs with 429 + Retry-After before touching the buffer
+    assert_eq!(state.shedding.writer_inflight_bytes(), 0);
+    state
+        .shedding
+        .set_shed(ou_ingest::auth::IngestSignal::Logs, Some(15));
+    let (shed_status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/gcp-pubsub/v1/logs")
+            .header("authorization", "Bearer tok-ok")
+            .body(Body::from(
+                json!({"message": {"messageId": "m-shed", "data": BASE64_STD.encode("hi")}})
+                    .to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(shed_status, StatusCode::TOO_MANY_REQUESTS);
+    state
+        .shedding
+        .set_shed(ou_ingest::auth::IngestSignal::Logs, None);
+
     // 6. Vercel edge cases: malformed array, valid NDJSON, NDJSON with a line that is no record
     let bad_arr = b"[{broken";
     assert_eq!(
