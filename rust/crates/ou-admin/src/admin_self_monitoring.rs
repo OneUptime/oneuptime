@@ -1,7 +1,6 @@
-//! `/api/admin/self-monitoring` (#12833, `App/API/AdminSelfMonitoring.ts` &
-//! `Common/Server/Utils/SelfMonitoring/SelfMonitoringStatusReader.ts`):
-//! master-admin self-monitoring configuration, linked project/dashboard/monitors,
-//! observed internal services, and live probe heartbeats from PostgreSQL.
+//! Admin Dashboard > Settings > Monitor This OneUptime (`/api/admin/self-monitoring`, #12833):
+//! whether OneUptime sends its own telemetry to a project of this server, what was made for it,
+//! and with which key its services send.
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
@@ -9,9 +8,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::answers::{exception_answer, express_body, request_id, unexplained_answer};
@@ -20,8 +19,6 @@ use crate::health_findings::{
 };
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::AdminState;
-use ou_cache::CacheBackend;
-use std::sync::Arc;
 
 mod setup;
 mod starter_monitors;
@@ -36,88 +33,52 @@ pub use setup::{
 pub const SELF_MONITORING_ENABLED_REQUIRED_MESSAGE: &str =
     "Say whether to turn Monitor This OneUptime on or off: enabled, true or false.";
 
-/// Lightweight `(id, name)` reference matching Node's `SelfMonitoringRecord`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelfMonitoringRecord {
-    /// Record UUID.
-    pub id: String,
-    /// Human-readable name.
-    pub name: String,
+/// One of the records that Monitor This OneUptime made (`SelfMonitoringRecord`).
+#[derive(Serialize)]
+struct SelfMonitoringRecord {
+    id: String,
+    name: String,
 }
 
-/// Internal service entry matching Node's `SelfMonitoringService`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One of OneUptime's own services, by its telemetry (`SelfMonitoringService`).
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SelfMonitoringService {
-    /// Service name.
-    pub name: String,
-    /// ISO-8601 timestamp when telemetry was last seen, if any.
-    pub last_seen_at: Option<String>,
+struct SelfMonitoringService {
+    name: String,
+    last_seen_at: Option<String>,
 }
 
-/// Live probe heartbeat summary read from PostgreSQL `"Probe"`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The heartbeat to someone outside this server (`SelfMonitoringOutsideHeartbeat`).
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProbeHeartbeatStatus {
-    /// Probe UUID.
-    pub id: String,
-    /// Probe name.
-    pub name: String,
-    /// Whether this probe is a global installation probe.
-    pub is_global_probe: bool,
-    /// Connection status (`"connected"` or `"disconnected"`).
-    pub connection_status: String,
-    /// ISO-8601 last heartbeat timestamp, if any.
-    pub last_alive: Option<String>,
-    /// Reported probe version.
-    pub probe_version: String,
+struct SelfMonitoringOutsideHeartbeat {
+    /// The host of `SELF_HEARTBEAT_URL`, never the rest of it: that holds a key.
+    host: Option<String>,
+    last_sent_at: Option<String>,
+    last_answered: Option<bool>,
 }
 
-/// External self-heartbeat status matching Node's `SelfMonitoringOutsideHeartbeat`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What Admin Dashboard > Settings > Monitor This OneUptime shows (`SelfMonitoringStatus`).
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SelfMonitoringOutsideHeartbeat {
-    /// Host extracted from `SELF_HEARTBEAT_URL` (never the secret path/query).
-    pub host: Option<String>,
-    /// ISO-8601 timestamp of the last recorded heartbeat attempt, if any.
-    pub last_sent_at: Option<String>,
-    /// Whether the last heartbeat attempt returned HTTP 2xx, if an attempt exists.
-    pub last_answered: Option<bool>,
-}
-
-/// Complete JSON response returned by `GET`/`POST /api/admin/self-monitoring`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelfMonitoringStatus {
-    /// Whether self-monitoring is available on this installation.
-    pub is_available: bool,
-    /// Whether OneUptime services currently send self-telemetry.
-    pub enabled: bool,
-    /// ISO-8601 timestamp when the toggle was last changed.
-    pub changed_at: Option<String>,
-    /// Name or email of the master admin who last changed it.
-    pub changed_by: Option<String>,
-    /// Self-monitoring project, when created.
-    pub project: Option<SelfMonitoringRecord>,
-    /// Self-monitoring dashboard, when created.
-    pub dashboard: Option<SelfMonitoringRecord>,
-    /// Self-monitoring monitors, when created.
-    pub monitors: Vec<SelfMonitoringRecord>,
-    /// Self-monitoring telemetry ingestion key record, when created.
-    pub ingestion_key: Option<SelfMonitoringRecord>,
-    /// Whether the ingestion key exists, is enabled, and is not expired.
-    pub is_ingestion_key_usable: bool,
-    /// Internal services observed in the self-monitoring project.
-    pub services: Vec<SelfMonitoringService>,
-    /// Whether an external OTLP exporter endpoint env var is set.
-    pub is_environment_endpoint_set: bool,
-    /// Whether telemetry ingestion is globally disabled.
-    pub is_telemetry_ingestion_disabled: bool,
-    /// External heartbeat status.
-    pub heartbeat: SelfMonitoringOutsideHeartbeat,
-    /// Live probe heartbeats from `"Probe"` (global probes first).
-    pub probe_heartbeats: Vec<ProbeHeartbeatStatus>,
+struct SelfMonitoringStatus {
+    /// Not on OneUptime Cloud, which its own team watches.
+    is_available: bool,
+    enabled: bool,
+    changed_at: Option<String>,
+    /// The name or the email of the master admin who turned it on or off last.
+    changed_by: Option<String>,
+    /// What it made, while each is there: null, or none, once deleted.
+    project: Option<SelfMonitoringRecord>,
+    dashboard: Option<SelfMonitoringRecord>,
+    monitors: Vec<SelfMonitoringRecord>,
+    ingestion_key: Option<SelfMonitoringRecord>,
+    is_ingestion_key_usable: bool,
+    services: Vec<SelfMonitoringService>,
+    /// Whether this server's environment names where its telemetry goes instead.
+    is_environment_endpoint_set: bool,
+    is_telemetry_ingestion_disabled: bool,
+    heartbeat: SelfMonitoringOutsideHeartbeat,
 }
 
 #[derive(Debug, Default)]
@@ -131,7 +92,7 @@ pub(super) struct StoredSelfMonitoringSettings {
     pub(super) changed_by_user_id: Option<Uuid>,
 }
 
-pub(super) fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringSettings {
+fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringSettings {
     let Some(Value::Object(obj)) = val else {
         return StoredSelfMonitoringSettings::default();
     };
@@ -166,267 +127,192 @@ pub(super) fn parse_stored_settings(val: Option<Value>) -> StoredSelfMonitoringS
     }
 }
 
-async fn read_probe_heartbeats(pool: &PgPool) -> Vec<ProbeHeartbeatStatus> {
-    let rows = sqlx::query(
-        r#"
-        SELECT "_id", "name", "isGlobalProbe", "connectionStatus", "lastAlive",
-               COALESCE("reportedVersion", "probeVersion") AS "version"
-        FROM "Probe"
-        WHERE "deletedAt" IS NULL
-        ORDER BY "isGlobalProbe" DESC, "lastAlive" DESC NULLS LAST, "name" ASC
-        LIMIT 100
-        "#,
+/// The settings that Monitor This OneUptime keeps: off where it never was on.
+async fn read_settings(pool: &PgPool) -> Result<StoredSelfMonitoringSettings, sqlx::Error> {
+    let stored: Option<Option<Value>> = sqlx::query_scalar(
+        r#"SELECT "selfMonitoring" FROM "GlobalConfig" WHERE "deletedAt" IS NULL
+           ORDER BY "createdAt" LIMIT 1"#,
     )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    rows.into_iter()
-        .filter_map(|row| {
-            let id: Uuid = row.try_get("_id").ok()?;
-            let name: String = row.try_get("name").ok()?;
-            let is_global_probe: bool = row.try_get("isGlobalProbe").unwrap_or(false);
-            let conn: String = row
-                .try_get::<Option<String>, _>("connectionStatus")
-                .ok()
-                .flatten()
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_else(|| "disconnected".to_string());
-            let last_alive: Option<DateTime<Utc>> = row.try_get("lastAlive").ok().flatten();
-            let probe_version: String = row.try_get("version").unwrap_or_default();
-            Some(ProbeHeartbeatStatus {
-                id: id.to_string(),
-                name,
-                is_global_probe,
-                connection_status: conn,
-                last_alive: last_alive.map(|dt| dt.to_rfc3339()),
-                probe_version,
-            })
-        })
-        .collect()
+    .fetch_optional(pool)
+    .await?;
+    Ok(parse_stored_settings(stored.flatten()))
 }
 
-async fn read_outside_heartbeat(
-    host: Option<&str>,
-    cache: Option<&Arc<dyn CacheBackend>>,
-) -> SelfMonitoringOutsideHeartbeat {
-    let Some(host) = host.filter(|h| !h.is_empty()) else {
-        return SelfMonitoringOutsideHeartbeat {
-            host: None,
-            last_sent_at: None,
-            last_answered: None,
-        };
+/// The ingestion key that Monitor This OneUptime made, while it is there.
+struct OwnIngestionKey {
+    record: SelfMonitoringRecord,
+    /// What OneUptime's own services send with. None while the key is turned off, has expired or
+    /// cannot be decrypted: each request would be refused.
+    secret: Option<String>,
+}
+
+/// A stored secret as this server reads it, if it can.
+fn reveal(state: &AdminState, stored: &str) -> Option<String> {
+    let stored = Some(stored.to_string());
+    state.encryption_secrets().decrypt(stored).ok().flatten()
+}
+
+/// The key that `settings` name, its secret read with `reveal`.
+async fn read_ingestion_key(
+    pool: &PgPool,
+    settings: &StoredSelfMonitoringSettings,
+    reveal: impl Fn(&str) -> Option<String>,
+) -> Result<Option<OwnIngestionKey>, sqlx::Error> {
+    let (Some(project), Some(id)) = (settings.project_id, settings.telemetry_ingestion_key_id)
+    else {
+        return Ok(None);
     };
-    let attempt = match cache {
-        Some(cache) => cache
-            .get(SELF_HEARTBEAT_CACHE_KEY)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|raw| parse_self_heartbeat_attempt(&raw)),
+    let key: Option<(String, String, bool)> = sqlx::query_as(
+        r#"SELECT "name", "secretKey", "isEnabled" AND COALESCE("expiresAt" > now(), true)
+           FROM "TelemetryIngestionKey"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .bind(project)
+    .fetch_optional(pool)
+    .await?;
+    Ok(key.map(|(name, stored, is_on)| {
+        let secret = if is_on { reveal(&stored) } else { None };
+        let id = id.to_string();
+        OwnIngestionKey {
+            record: SelfMonitoringRecord { id, name },
+            secret: secret
+                .map(|secret| secret.trim().to_string())
+                .filter(|secret| !secret.is_empty()),
+        }
+    }))
+}
+
+/// The key that OneUptime's own services and its global probes send their telemetry with now
+/// (`SelfMonitoringSettingsReader.readSendingKey`), read with `reveal`: none while Monitor This
+/// OneUptime is off, and while its key cannot be sent with. A failed read is an error, for the
+/// caller to go on as it was.
+pub async fn read_sending_key(
+    pool: &PgPool,
+    reveal: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, sqlx::Error> {
+    let settings = read_settings(pool).await?;
+    if !settings.enabled {
+        return Ok(None);
+    }
+    let key = read_ingestion_key(pool, &settings, reveal).await?;
+    Ok(key.and_then(|key| key.secret))
+}
+
+/// Those of `ids` that `table` still has in `project`.
+async fn read_records(
+    pool: &PgPool,
+    table: &'static str,
+    project: Uuid,
+    ids: &[Uuid],
+) -> Result<Vec<SelfMonitoringRecord>, sqlx::Error> {
+    let there: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "name" FROM "{table}"
+           WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL ORDER BY "name""#
+    )))
+    .bind(project)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    let record = |(id, name): (Uuid, String)| {
+        let id = id.to_string();
+        SelfMonitoringRecord { id, name }
+    };
+    Ok(there.into_iter().map(record).collect())
+}
+
+/// The services that sent telemetry to `project`, the ones heard from last first.
+async fn read_services(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<Vec<SelfMonitoringService>, sqlx::Error> {
+    let services: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        r#"SELECT "name", "lastSeenAt" FROM "Service"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "lastSeenAt" DESC NULLS LAST, "name" LIMIT 50"#,
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let service = |(name, last_seen_at): (String, Option<DateTime<Utc>>)| SelfMonitoringService {
+        name,
+        last_seen_at: last_seen_at.map(|at| at.to_rfc3339()),
+    };
+    Ok(services.into_iter().map(service).collect())
+}
+
+async fn read_outside_heartbeat(state: &AdminState) -> SelfMonitoringOutsideHeartbeat {
+    let Some(host) = state.self_heartbeat_host().filter(|host| !host.is_empty()) else {
+        return SelfMonitoringOutsideHeartbeat::default();
+    };
+    let kept = match state.cache_backend() {
+        Some(cache) => cache.get(SELF_HEARTBEAT_CACHE_KEY).await.ok().flatten(),
         None => None,
     };
+    let attempt = kept.and_then(|kept| parse_self_heartbeat_attempt(&kept));
     SelfMonitoringOutsideHeartbeat {
         host: Some(host.to_string()),
-        last_sent_at: attempt.as_ref().map(|a| a.at.clone()),
         last_answered: attempt.as_ref().map(is_self_heartbeat_taken),
+        last_sent_at: attempt.map(|attempt| attempt.at),
     }
 }
 
-/// Reads the live [`SelfMonitoringStatus`] from PostgreSQL `"GlobalConfig"` and `"Probe"`.
-pub async fn read_self_monitoring_status(
+/// What the page shows now. What cannot be read is an error: the page would say of a record that
+/// it is gone.
+async fn read_status(
+    state: &AdminState,
     pool: &PgPool,
-    is_environment_endpoint_set: bool,
-    is_telemetry_ingestion_disabled: bool,
 ) -> Result<SelfMonitoringStatus, sqlx::Error> {
-    read_self_monitoring_status_with_heartbeat(
-        pool,
-        is_environment_endpoint_set,
-        is_telemetry_ingestion_disabled,
-        None,
-        None,
-    )
-    .await
-}
-
-/// Reads the live [`SelfMonitoringStatus`] including external heartbeat status
-/// cached by `SelfHeartbeat:Send` under [`SELF_HEARTBEAT_CACHE_KEY`].
-pub async fn read_self_monitoring_status_with_heartbeat(
-    pool: &PgPool,
-    is_environment_endpoint_set: bool,
-    is_telemetry_ingestion_disabled: bool,
-    self_heartbeat_host: Option<&str>,
-    cache: Option<&Arc<dyn CacheBackend>>,
-) -> Result<SelfMonitoringStatus, sqlx::Error> {
-    let raw_settings: Option<Value> = sqlx::query_scalar(
-        r#"
-        SELECT "selfMonitoring"
-        FROM "GlobalConfig"
-        WHERE "deletedAt" IS NULL
-        ORDER BY "createdAt" ASC
-        LIMIT 1
-        "#,
-    )
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-
-    let settings = parse_stored_settings(raw_settings);
-
-    let project = match settings.project_id {
-        Some(pid) => sqlx::query(
-            r#"SELECT "_id", "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    let settings = read_settings(pool).await?;
+    let mut project = None;
+    let mut dashboard = None;
+    let mut monitors = Vec::new();
+    let mut services = Vec::new();
+    if let Some(id) = settings.project_id {
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
-        .bind(pid)
+        .bind(id)
         .fetch_optional(pool)
-        .await?
-        .and_then(|row| {
-            Some(SelfMonitoringRecord {
-                id: row.try_get::<Uuid, _>("_id").ok()?.to_string(),
-                name: row.try_get("name").ok()?,
-            })
-        }),
-        None => None,
-    };
-
-    let dashboard = match (settings.project_id, settings.dashboard_id) {
-        (Some(pid), Some(did)) => sqlx::query(
-            r#"SELECT "_id", "name" FROM "Dashboard" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(did)
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            Some(SelfMonitoringRecord {
-                id: row.try_get::<Uuid, _>("_id").ok()?.to_string(),
-                name: row.try_get("name").ok()?,
-            })
-        }),
-        _ => None,
-    };
-
-    let monitors = match settings.project_id {
-        Some(pid) if !settings.monitor_ids.is_empty() => sqlx::query(
-            r#"SELECT "_id", "name" FROM "Monitor" WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .bind(&settings.monitor_ids)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|row| {
-            Some(SelfMonitoringRecord {
-                id: row.try_get::<Uuid, _>("_id").ok()?.to_string(),
-                name: row.try_get("name").ok()?,
-            })
-        })
-        .collect(),
-        _ => Vec::new(),
-    };
-
-    let (ingestion_key, is_ingestion_key_usable) = match settings.telemetry_ingestion_key_id {
-        Some(kid) => {
-            let row = sqlx::query(
-                r#"
-                SELECT "_id", "name", "isEnabled", "expiresAt"
-                FROM "TelemetryIngestionKey"
-                WHERE "_id" = $1 AND "deletedAt" IS NULL
-                "#,
-            )
-            .bind(kid)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            match row {
-                Some(r) => {
-                    let id = r
-                        .try_get::<Uuid, _>("_id")
-                        .map(|u| u.to_string())
-                        .unwrap_or_else(|_| kid.to_string());
-                    let name: String = r.try_get("name").unwrap_or_else(|_| id.clone());
-                    let enabled: bool = r.try_get("isEnabled").unwrap_or(false);
-                    let expires: Option<DateTime<Utc>> = r.try_get("expiresAt").ok().flatten();
-                    let not_expired = expires.is_none_or(|exp| exp > Utc::now());
-                    (
-                        Some(SelfMonitoringRecord { id, name }),
-                        enabled && not_expired,
-                    )
-                }
-                None => (None, false),
-            }
+        .await?;
+        project = name.map(|name| SelfMonitoringRecord {
+            id: id.to_string(),
+            name,
+        });
+        if let Some(made) = settings.dashboard_id {
+            dashboard = read_records(pool, "Dashboard", id, &[made]).await?.pop();
         }
-        None => (None, false),
-    };
-
-    let changed_by = match settings.changed_by_user_id {
-        Some(uid) => sqlx::query(
-            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(uid)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            row.try_get::<Option<String>, _>("name")
-                .ok()
-                .flatten()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| row.try_get::<Option<String>, _>("email").ok().flatten())
-        }),
+        monitors = read_records(pool, "Monitor", id, &settings.monitor_ids).await?;
+        services = read_services(pool, id).await?;
+    }
+    let key = read_ingestion_key(pool, &settings, |stored| reveal(state, stored)).await?;
+    let changed_by: Option<String> = match settings.changed_by_user_id {
+        Some(user) => {
+            sqlx::query_scalar(
+                r#"SELECT COALESCE(NULLIF(btrim("name"), ''), "email") FROM "User"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(user)
+            .fetch_optional(pool)
+            .await?
+        }
         None => None,
     };
-
-    let services = match settings.project_id {
-        Some(pid) => sqlx::query(
-            r#"
-            SELECT "name", "lastSeenAt"
-            FROM "Service"
-            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-            ORDER BY "lastSeenAt" DESC NULLS LAST, "name" ASC
-            LIMIT 50
-            "#,
-        )
-        .bind(pid)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|row| {
-            let name: String = row.try_get("name").ok()?;
-            let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt").ok().flatten();
-            Some(SelfMonitoringService {
-                name,
-                last_seen_at: last_seen.map(|dt| dt.to_rfc3339()),
-            })
-        })
-        .collect(),
-        None => Vec::new(),
-    };
-
-    let probe_heartbeats = read_probe_heartbeats(pool).await;
-    let heartbeat = read_outside_heartbeat(self_heartbeat_host, cache).await;
-
+    let (is_environment_endpoint_set, is_telemetry_ingestion_disabled) = state.telemetry_flags();
     Ok(SelfMonitoringStatus {
-        is_available: true,
+        is_available: !state.health_settings().is_billing_enabled,
         enabled: settings.enabled,
         changed_at: settings.changed_at,
         changed_by,
         project,
         dashboard,
         monitors,
-        ingestion_key,
-        is_ingestion_key_usable,
+        is_ingestion_key_usable: key.as_ref().is_some_and(|key| key.secret.is_some()),
+        ingestion_key: key.map(|key| key.record),
         services,
         is_environment_endpoint_set,
         is_telemetry_ingestion_disabled,
-        heartbeat,
-        probe_heartbeats,
+        heartbeat: read_outside_heartbeat(state).await,
     })
 }
 
@@ -447,27 +333,20 @@ fn failed(why: &dyn std::fmt::Display, req_id: &str) -> Response {
     unexplained_answer(req_id)
 }
 
+/// The page as it is now.
+async fn status_answer(state: &AdminState, pool: &PgPool, req_id: &str) -> Response {
+    match read_status(state, pool).await {
+        Ok(status) => json_ok_no_store(&status),
+        Err(err) => failed(&err, req_id),
+    }
+}
+
 /// `GET /api/admin/self-monitoring`.
 pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderMap) -> Response {
     let req_id = request_id(&headers);
-    let Some(pool) = state.postgres_pool() else {
-        return failed(&"this server has no database", &req_id);
-    };
-    let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
-    match read_self_monitoring_status_with_heartbeat(
-        pool,
-        env_endpoint,
-        telemetry_disabled,
-        state.self_heartbeat_host(),
-        state.cache_backend(),
-    )
-    .await
-    {
-        Ok(mut status) => {
-            status.is_available = !state.health_settings().is_billing_enabled;
-            json_ok_no_store(&status)
-        }
-        Err(err) => failed(&err, &req_id),
+    match state.postgres_pool() {
+        Some(pool) => status_answer(&state, pool, &req_id).await,
+        None => failed(&"this server has no database", &req_id),
     }
 }
 
@@ -513,21 +392,5 @@ pub(crate) async fn handle_post(
         };
     }
     ou_runtime::own_telemetry::notify_self_monitoring_changed();
-
-    let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
-    match read_self_monitoring_status_with_heartbeat(
-        pool,
-        env_endpoint,
-        telemetry_disabled,
-        state.self_heartbeat_host(),
-        state.cache_backend(),
-    )
-    .await
-    {
-        Ok(mut status) => {
-            status.is_available = !state.health_settings().is_billing_enabled;
-            json_ok_no_store(&status)
-        }
-        Err(err) => failed(&err, &req_id),
-    }
+    status_answer(&state, pool, &req_id).await
 }

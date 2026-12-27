@@ -5,7 +5,7 @@
 //! - `GET /api/admin/health` & `GET /status/health` with real `PgInstallationHealthFindings`
 //! - `GET`/`POST /api/admin/log-level` & `POST /api/admin/log-level/end`
 //! - `GET /api/admin/configuration` secret redaction & placeholder detection
-//! - `GET`/`POST /api/admin/self-monitoring` with live `"GlobalConfig"` & `"Probe"` heartbeats
+//! - `GET`/`POST /api/admin/self-monitoring` with live `"GlobalConfig"`
 
 use std::io::Read as _;
 use std::sync::Arc;
@@ -1433,13 +1433,6 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
     assert_eq!(st, StatusCode::OK, "self-monitoring GET failed: {sm_body}");
     assert_eq!(sm_body["enabled"], false);
     assert_eq!(sm_body["isEnvironmentEndpointSet"], true);
-    let heartbeats = sm_body["probeHeartbeats"]
-        .as_array()
-        .ok_or("missing probeHeartbeats")?;
-    assert_eq!(heartbeats.len(), 1);
-    assert_eq!(heartbeats[0]["name"], "Global-1");
-    assert_eq!(heartbeats[0]["isGlobalProbe"], true);
-    assert_eq!(heartbeats[0]["connectionStatus"], "connected");
 
     // Missing `enabled` boolean -> 400 with exact message.
     let (st, _, err_body) = send(

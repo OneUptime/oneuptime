@@ -1,6 +1,7 @@
 //! Provisioning and lifecycle for Admin Dashboard > Settings > Monitor This OneUptime
 //! (#12833, matching Node's `SelfMonitoringSetup.ts` & `SelfMonitoringAlertRules.ts`).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -11,14 +12,14 @@ use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, relation_id, CreateBy, DbError, InteractionProps, PgService};
 use ou_model_hooks::dashboard::TEMPLATE_KEY;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::instance_health_log::InstanceHealthLogEntry;
 use crate::AdminState;
 
 use super::starter_monitors::{starter_monitors, AlertSeeds};
-use super::{parse_stored_settings, StoredSelfMonitoringSettings};
+use super::{read_ingestion_key, read_settings, reveal, StoredSelfMonitoringSettings};
 
 /// Project name created for self-monitoring (`SELF_MONITORING_PROJECT_NAME`).
 pub const SELF_MONITORING_PROJECT_NAME: &str = "OneUptime (this instance)";
@@ -46,9 +47,13 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 const AUDIT_TURNED_ON_TEMPLATE: &str = "Master admin {{userId}} turned on Monitor This OneUptime: OneUptime's own services send their metrics, traces and logs (INFO and above) to project {{projectId}} within a minute.";
 const AUDIT_TURNED_OFF_TEMPLATE: &str = "Master admin {{userId}} turned off Monitor This OneUptime: OneUptime's own services stop sending their telemetry within a minute. Its project, dashboard and monitors are kept.";
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(super) enum SelfMonitoringError {
+    /// Words for the master admin.
+    #[error("{0}")]
     BadData(String),
+    /// Words for the log.
+    #[error("{0}")]
     Internal(String),
 }
 
@@ -58,6 +63,12 @@ impl From<DbError> for SelfMonitoringError {
             DbError::BadData(why) => Self::BadData(why),
             error => Self::Internal(error.to_string()),
         }
+    }
+}
+
+impl From<sqlx::Error> for SelfMonitoringError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Internal(error.to_string())
     }
 }
 
@@ -147,22 +158,6 @@ fn settings_to_json(settings: &StoredSelfMonitoringSettings) -> Value {
     })
 }
 
-async fn read_stored_settings(pool: &PgPool) -> Result<StoredSelfMonitoringSettings, sqlx::Error> {
-    let raw: Option<Value> = sqlx::query_scalar(
-        r#"
-        SELECT "selfMonitoring"
-        FROM "GlobalConfig"
-        WHERE "deletedAt" IS NULL
-        ORDER BY "createdAt" ASC
-        LIMIT 1
-        "#,
-    )
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    Ok(parse_stored_settings(raw))
-}
-
 async fn write_stored_settings(
     pool: &PgPool,
     settings: &StoredSelfMonitoringSettings,
@@ -210,29 +205,6 @@ async fn write_stored_settings(
     Ok(())
 }
 
-async fn is_ingestion_key_usable(pool: &PgPool, project_id: Uuid, key_id: Uuid) -> bool {
-    let row = sqlx::query(
-        r#"
-        SELECT "isEnabled", "expiresAt"
-        FROM "TelemetryIngestionKey"
-        WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(key_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let Some(row) = row else {
-        return false;
-    };
-    let is_enabled: bool = row.try_get("isEnabled").unwrap_or(false);
-    let expires: Option<chrono::DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
-    is_enabled && expires.is_none_or(|exp| exp > Utc::now())
-}
-
 async fn create_ingestion_key(maker: &Maker<'_>, project_id: Uuid) -> Result<Uuid, DbError> {
     let key = [
         ("name", json!(SELF_MONITORING_INGESTION_KEY_NAME)),
@@ -243,128 +215,100 @@ async fn create_ingestion_key(maker: &Maker<'_>, project_id: Uuid) -> Result<Uui
     maker.make(table, Some(project_id), key, numbered()).await
 }
 
-async fn create_dashboard(maker: &Maker<'_>, pool: &PgPool, project_id: Uuid) -> Option<Uuid> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"
-        SELECT "_id"
-        FROM "Dashboard"
-        WHERE "projectId" = $1 AND "name" = $2 AND "deletedAt" IS NULL
-        LIMIT 1
-        "#,
+/// Makes the dashboard. Names are unique in a project, so one of that name is it already.
+async fn create_dashboard(
+    maker: &Maker<'_>,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Uuid, SelfMonitoringError> {
+    let there: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Dashboard"
+           WHERE "projectId" = $1 AND "name" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
     )
     .bind(project_id)
     .bind(SELF_MONITORING_DASHBOARD_NAME)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    if let Some(id) = existing {
-        return Some(id);
+    .await?;
+    if let Some(id) = there {
+        return Ok(id);
     }
-
     let dashboard = [
         ("name", json!(SELF_MONITORING_DASHBOARD_NAME)),
         ("description", json!("OneUptime's own requests, queues, databases, telemetry ingestion and processes, as it sends them to this project.")),
     ];
     let template = Some((TEMPLATE_KEY, json!(SELF_MONITORING_DASHBOARD_TEMPLATE)));
-    match maker
-        .make("Dashboard", Some(project_id), dashboard, template)
-        .await
-    {
-        Ok(dashboard_id) => Some(dashboard_id),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                project_id = %project_id,
-                "Monitor This OneUptime: could not make its dashboard. Make one from the OneUptime template in this project."
-            );
-            None
-        }
-    }
+    let made = maker.make("Dashboard", Some(project_id), dashboard, template);
+    Ok(made.await?)
 }
 
-async fn read_alert_seeds(pool: &PgPool, project_id: Uuid) -> Option<AlertSeeds> {
-    let statuses = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"
-        SELECT "_id", "isOperationalState", "isOfflineState"
-        FROM "MonitorStatus"
-        WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false
-        ORDER BY {}
-        "#,
+/// The statuses and severities the monitors use: those that are not archived, in their order. None
+/// without a status marked as operational and one marked as offline.
+async fn read_alert_seeds(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<AlertSeeds>, sqlx::Error> {
+    let statuses: Vec<(Uuid, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "isOperationalState", "isOfflineState" FROM "MonitorStatus"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
+           ORDER BY {}"#,
         in_list_order("MonitorStatus")
     )))
     .bind(project_id)
     .fetch_all(pool)
-    .await
-    .ok()?;
-
-    let mut operational = None;
-    let mut degraded = None;
-    let mut offline = None;
-    for row in statuses {
-        let id: Uuid = row.try_get("_id").ok()?;
-        let is_op: bool = row.try_get("isOperationalState").unwrap_or(false);
-        let is_off: bool = row.try_get("isOfflineState").unwrap_or(false);
-        if is_op && operational.is_none() {
-            operational = Some(id);
-        } else if is_off && offline.is_none() {
-            offline = Some(id);
-        } else if !is_op && !is_off && degraded.is_none() {
-            degraded = Some(id);
-        }
-    }
-    let operational_status_id = operational?;
-    let offline_status_id = offline?;
-    let degraded_status_id = degraded.unwrap_or(offline_status_id);
-
-    let alert_severities: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"
-        SELECT "_id"
-        FROM "AlertSeverity"
-        WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false
-        ORDER BY {}
-        "#,
+    .await?;
+    let first = |is_it: fn(bool, bool) -> bool| {
+        let found = statuses.iter().find(|(_, up, down)| is_it(*up, *down));
+        found.map(|(id, _, _)| *id)
+    };
+    let (Some(operational_status_id), Some(offline_status_id)) =
+        (first(|up, _| up), first(|_, down| down))
+    else {
+        return Ok(None);
+    };
+    let severities: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id" FROM "AlertSeverity"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND NOT "isArchived"
+           ORDER BY {}"#,
         in_list_order("AlertSeverity")
     )))
     .bind(project_id)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let critical_alert_severity_id = alert_severities.first().copied();
-    let warning_alert_severity_id = alert_severities
-        .get(1)
-        .copied()
-        .or(critical_alert_severity_id);
-
-    Some(AlertSeeds {
+    .await?;
+    let critical_alert_severity_id = severities.first().copied();
+    Ok(Some(AlertSeeds {
         operational_status_id,
-        degraded_status_id,
+        degraded_status_id: first(|up, down| !up && !down).unwrap_or(offline_status_id),
         critical_alert_severity_id,
-        warning_alert_severity_id,
-    })
+        warning_alert_severity_id: severities.get(1).copied().or(critical_alert_severity_id),
+    }))
 }
 
-async fn create_starter_monitors(maker: &Maker<'_>, pool: &PgPool, project_id: Uuid) -> Vec<Uuid> {
-    let Some(seeds) = read_alert_seeds(pool, project_id).await else {
-        tracing::warn!(
-            project_id = %project_id,
-            "Monitor This OneUptime: made no monitors, as the project has no monitor status marked as operational, or none marked as offline. Add them under Monitors > Settings > Monitor Status, then turn Monitor This OneUptime off and on again."
-        );
-        return Vec::new();
+/// Makes a monitor for each alert to start from, all but the ones that a setup which stopped half
+/// way made before.
+async fn create_starter_monitors(
+    maker: &Maker<'_>,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, SelfMonitoringError> {
+    let Some(seeds) = read_alert_seeds(pool, project_id).await? else {
+        let why = "The project has no monitor status marked as operational, or none marked as offline. Add them under Monitors > Settings > Monitor Status, then turn Monitor This OneUptime off and on again.";
+        return Err(SelfMonitoringError::BadData(why.to_string()));
     };
-
-    let monitors = match starter_monitors(&seeds) {
-        Ok(monitors) => monitors,
-        Err(error) => {
-            tracing::warn!(%error, "Monitor This OneUptime: made no monitors.");
-            return Vec::new();
-        }
-    };
-
-    let mut created_ids = Vec::new();
+    let monitors = starter_monitors(&seeds)
+        .map_err(|error| SelfMonitoringError::Internal(error.to_string()))?;
+    let there: Vec<(String, Uuid)> = sqlx::query_as(
+        r#"SELECT "name", "_id" FROM "Monitor" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    let there: HashMap<String, Uuid> = there.into_iter().collect();
+    let mut ids = Vec::new();
     for monitor in monitors {
+        if let Some(id) = there.get(&monitor.name) {
+            ids.push(*id);
+            continue;
+        }
         let record = [
             ("name", json!(monitor.name)),
             ("description", json!(monitor.description)),
@@ -375,7 +319,7 @@ async fn create_starter_monitors(maker: &Maker<'_>, pool: &PgPool, project_id: U
             .make("Monitor", Some(project_id), record, numbered())
             .await
         {
-            Ok(id) => created_ids.push(id),
+            Ok(id) => ids.push(id),
             Err(err) => {
                 tracing::warn!(
                     error = %err,
@@ -385,7 +329,7 @@ async fn create_starter_monitors(maker: &Maker<'_>, pool: &PgPool, project_id: U
             }
         }
     }
-    created_ids
+    Ok(ids)
 }
 
 async fn record_self_monitoring_audit(
@@ -414,15 +358,6 @@ async fn record_self_monitoring_audit(
     };
     tracing::info!(operator_notice = true, "{}", entry.message());
 
-    let table_exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'InstanceHealthLog')"#,
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false);
-    if !table_exists {
-        return;
-    }
     if let Err(err) = entry.write(pool).await {
         tracing::error!(
             error = %err,
@@ -461,22 +396,20 @@ async fn turn_on_locked(
         service,
         user_id: user_uuid,
     };
-    let mut settings = read_stored_settings(pool)
-        .await
-        .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    let mut settings = read_settings(pool).await?;
 
     let existing_project: Option<Uuid> = match settings.project_id {
-        Some(pid) => sqlx::query_scalar(
-            r#"SELECT "_id" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(pid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?,
+        Some(pid) => {
+            sqlx::query_scalar(
+                r#"SELECT "_id" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await?
+        }
         None => None,
     };
 
-    let is_new_project = existing_project.is_none();
     let project_id = match existing_project {
         Some(pid) => pid,
         None => {
@@ -486,50 +419,50 @@ async fn turn_on_locked(
             settings.telemetry_ingestion_key_id = None;
             settings.dashboard_id = None;
             settings.monitor_ids.clear();
-            write_stored_settings(pool, &settings)
-                .await
-                .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+            write_stored_settings(pool, &settings).await?;
             pid
         }
     };
 
-    let key_usable = match settings.telemetry_ingestion_key_id {
-        Some(kid) => is_ingestion_key_usable(pool, project_id, kid).await,
-        None => false,
-    };
-    if !key_usable {
+    let key = read_ingestion_key(pool, &settings, |stored| reveal(state, stored)).await?;
+    if key.is_none_or(|key| key.secret.is_none()) {
         let key_id = create_ingestion_key(&maker, project_id).await?;
         settings.telemetry_ingestion_key_id = Some(key_id);
-        write_stored_settings(pool, &settings)
-            .await
-            .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+        write_stored_settings(pool, &settings).await?;
     }
 
-    if is_new_project || settings.dashboard_id.is_none() {
-        if let Some(dashboard_id) = create_dashboard(&maker, pool, project_id).await {
-            settings.dashboard_id = Some(dashboard_id);
-            write_stored_settings(pool, &settings)
-                .await
-                .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    if settings.dashboard_id.is_none() {
+        match create_dashboard(&maker, pool, project_id).await {
+            Ok(dashboard_id) => {
+                settings.dashboard_id = Some(dashboard_id);
+                write_stored_settings(pool, &settings).await?;
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                %project_id,
+                "Monitor This OneUptime: could not make its dashboard. Make one from the OneUptime template in this project."
+            ),
         }
     }
 
-    if is_new_project || settings.monitor_ids.is_empty() {
-        let monitor_ids = create_starter_monitors(&maker, pool, project_id).await;
-        if !monitor_ids.is_empty() {
-            settings.monitor_ids = monitor_ids;
-            write_stored_settings(pool, &settings)
-                .await
-                .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    if settings.monitor_ids.is_empty() {
+        match create_starter_monitors(&maker, pool, project_id).await {
+            Ok(monitor_ids) => {
+                settings.monitor_ids = monitor_ids;
+                write_stored_settings(pool, &settings).await?;
+            }
+            Err(error) => tracing::warn!(
+                %error,
+                %project_id,
+                "Monitor This OneUptime: made no monitors."
+            ),
         }
     }
 
     settings.enabled = true;
     settings.changed_at = Some(Utc::now().to_rfc3339());
     settings.changed_by_user_id = user_uuid;
-    write_stored_settings(pool, &settings)
-        .await
-        .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    write_stored_settings(pool, &settings).await?;
 
     record_self_monitoring_audit(
         pool,
@@ -555,16 +488,12 @@ pub(super) async fn turn_off(
 
 async fn turn_off_locked(pool: &PgPool, user_id: Option<&str>) -> Result<(), SelfMonitoringError> {
     let user_uuid = user_id.and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let mut settings = read_stored_settings(pool)
-        .await
-        .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    let mut settings = read_settings(pool).await?;
 
     settings.enabled = false;
     settings.changed_at = Some(Utc::now().to_rfc3339());
     settings.changed_by_user_id = user_uuid;
-    write_stored_settings(pool, &settings)
-        .await
-        .map_err(|err| SelfMonitoringError::Internal(err.to_string()))?;
+    write_stored_settings(pool, &settings).await?;
 
     record_self_monitoring_audit(
         pool,

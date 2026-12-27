@@ -22,8 +22,8 @@
 //!   ([`raised_log_level_audit`]);
 //! - `GET /api/admin/configuration`: master-admin redacted server
 //!   configuration inspection (`App/API/AdminConfiguration.ts`);
-//! - `GET`/`POST /api/admin/self-monitoring`: master-admin self-monitoring
-//!   status, toggle, and probe heartbeats (`App/API/AdminSelfMonitoring.ts`).
+//! - `GET`/`POST /api/admin/self-monitoring`: Monitor This OneUptime, what it is
+//!   now and to turn it on or off (`App/API/AdminSelfMonitoring.ts`).
 //!
 //! [`build_admin_router`] gives them to the app's router.
 
