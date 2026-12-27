@@ -1,8 +1,8 @@
-//! `oneuptime doctor --kubernetes` (`Scripts/Install/KubernetesDoctor.js`):
-//! the doctor of a OneUptime Helm release, from any computer with kubectl,
-//! with the ids, levels and words `diagnose.sh` gives its findings, printed
-//! as `npm run doctor` prints its own (DoctorOutput.js), and with `--json`
-//! the report of `DoctorReport.schema.json` (`tool: "oneuptime-doctor"`):
+//! `oneuptime doctor --kubernetes`: the doctor of a OneUptime Helm release,
+//! from any computer with kubectl, with the ids, levels and words
+//! `diagnose.sh` gives its findings, printed as `npm run doctor` prints its
+//! own (DoctorOutput.js), and with `--json` the report of
+//! `DoctorReport.schema.json` (`tool: "oneuptime-doctor"`):
 //!
 //! - whether kubectl reaches the cluster, the namespace OneUptime runs in
 //!   (the one whose pods are labelled `appname=oneuptime`, when none is
@@ -23,6 +23,10 @@
 //!   in-container otlp-grpc`, as `diagnose.sh` asks it), and from this
 //!   computer when the Service has an external address (#13104);
 //! - with `--logs`, the errors each component logged.
+//!
+//! A check the server can make itself goes into OneUptime Health, not here:
+//! this doctor and `diagnose.sh` both print what OneUptime Health finds
+//! (#13105).
 //!
 //! It exits 0 when nothing is to fix, 1 when something is, and 2 when a
 //! check could not run, or none could, as `diagnose.sh` does.
@@ -193,11 +197,10 @@ impl Default for KubernetesDoctorArgs {
 /// reference in, a Docker Compose host.
 const COMPOSE_OPTIONS: [&str; 3] = ["--fix", "--yes", "--reference"];
 
-/// `optionsOf`: the options of a run, from its arguments as `oneuptime
-/// doctor` passes them on (`InstallationDoctor.ts`'s `doctorArgvOf`). One
-/// it does not take, or with no value, is the run's `problem`, and then
-/// only `--json` and `--quiet` are read, as the run reads them. `--json`
-/// wins over `--quiet`.
+/// The options of a run, from its arguments as `oneuptime doctor` passes
+/// them on. One it does not take, or with no value, is the run's `problem`,
+/// and then only `--json` and `--quiet` are read, as the run reads them.
+/// `--json` wins over `--quiet`.
 pub fn options_of(argv: &[String]) -> KubernetesDoctorArgs {
     let mut options = KubernetesDoctorArgs::default();
     let refused = |problem: String, fix: Option<String>| {

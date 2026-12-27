@@ -5,10 +5,9 @@
  *
  * WHY
  *
- * `npm run doctor` (Doctor.js), `oneuptime doctor --kubernetes`
- * (KubernetesDoctor.js, in the CLI's bundle), HelmChart/Public/diagnose.sh
- * and the standalone quickstart's doctor (QuickstartDoctor.js, #12818) each
- * turned the server's answer into findings, and the copies drifted:
+ * `npm run doctor` (Doctor.js), HelmChart/Public/diagnose.sh and the
+ * standalone quickstart's doctor (QuickstartDoctor.js, #12818) each turned
+ * the server's answer into findings, and the copies drifted:
  * diagnose.sh said "the app answered HTTP 404" where npm run doctor said the
  * server was too old to answer, and dropped the links to where each finding
  * is fixed; the quickstart's dropped the server's notes and guides. Now each
@@ -204,8 +203,8 @@ const answeredPathOf = (value) => {
 /*
  * Where a finding the server answered is fixed: its page of the Admin
  * Dashboard, on the OneUptime at publicUrl, else its guide; null when it
- * names neither. Every doctor links a finding so - the CLI's server-health
- * check too (packages/CLI/Utils/ServerHealth.ts).
+ * names neither. Every doctor links a finding so, the CLI's too
+ * (rust/crates/ou-ops/src/doctor/server.rs).
  */
 const serverLinkOf = (entry, publicUrl) => {
   const adminPath = answeredPathOf(entry && entry.adminPath);

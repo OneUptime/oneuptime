@@ -145,7 +145,6 @@ describe("the self-hosted pages on a server without a Valkey", () => {
 describe("the checks of a Kubernetes install say the same", () => {
   it.each([
     "HelmChart/Public/diagnose.sh",
-    "Scripts/Install/KubernetesDoctor.js",
     "rust/crates/ou-ops/src/doctor/kubernetes/findings.rs",
   ])("%s: a pod waits for PostgreSQL alone", (file: string) => {
     expect(repoFile(file)).toContain(
