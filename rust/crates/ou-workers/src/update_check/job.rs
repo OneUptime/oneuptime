@@ -74,9 +74,6 @@ pub const SECURITY_ADVISORY_TEMPLATE: &str = "SecurityAdvisoryAffectsInstallatio
 /// How long one email may take to be handed over (`SEND_TIMEOUT_IN_MS`).
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The master admins read per page (`LIMIT_MAX`).
-const RECIPIENTS_PER_PAGE: u32 = ou_wire::LIMIT_MAX;
-
 /// `GlobalConfig`'s one row.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
@@ -555,39 +552,28 @@ pub async fn security_advisory_recipients(
 ) -> Result<Vec<Recipient>, sqlx::Error> {
     let mut recipients: Vec<Recipient> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let mut skip: i64 = 0;
-    loop {
-        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-            r#"SELECT "_id", "email"
-               FROM "User"
-               WHERE "deletedAt" IS NULL
-                 AND "isMasterAdmin" = TRUE
-                 AND "isDisabled" = FALSE
-                 AND "isBlocked" = FALSE
-               ORDER BY "createdAt" DESC, "_id" ASC
-               LIMIT $1 OFFSET $2"#,
-        )
-        .bind(i64::from(RECIPIENTS_PER_PAGE))
-        .bind(skip)
-        .fetch_all(pool)
-        .await?;
-        let read = rows.len();
-        for (id, email) in rows {
-            let address = email.unwrap_or_default();
-            let lowered = address.to_lowercase();
-            if address.is_empty() || seen.contains(&lowered) {
-                continue;
-            }
-            seen.push(lowered);
-            recipients.push(Recipient {
-                email: address,
-                user_id: Some(id),
-            });
+    let master_admins: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "email"
+           FROM "User"
+           WHERE "deletedAt" IS NULL
+             AND "isMasterAdmin" = TRUE
+             AND "isDisabled" = FALSE
+             AND "isBlocked" = FALSE
+           ORDER BY "createdAt" DESC, "_id" ASC"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    for (id, email) in master_admins {
+        let address = email.unwrap_or_default();
+        let lowered = address.to_lowercase();
+        if address.is_empty() || seen.contains(&lowered) {
+            continue;
         }
-        if read < RECIPIENTS_PER_PAGE as usize {
-            break;
-        }
-        skip += read as i64;
+        seen.push(lowered);
+        recipients.push(Recipient {
+            email: address,
+            user_id: Some(id),
+        });
     }
     let notification_address = js::trim(admin_notification_email.unwrap_or_default());
     if !notification_address.is_empty()

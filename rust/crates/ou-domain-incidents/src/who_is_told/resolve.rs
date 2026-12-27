@@ -39,12 +39,10 @@ use crate::grouping::NamedAfter;
 use crate::readiness::PersonReadiness;
 use crate::rules::PrivacyRules;
 use crate::state::{DomainError, IncidentsDomainState};
+use futures::TryStreamExt;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
-
-/// How many monitors one read takes (`SETUP_HEALTH_MONITOR_PAGE_SIZE`).
-const MONITOR_PAGE_SIZE: i64 = 1_000;
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
     move |error| DomainError::Internal(format!("Who is told could not read {what}: {error}"))
@@ -58,61 +56,48 @@ pub async fn read_chain_monitors(
     project: Uuid,
 ) -> Result<Vec<MonitorOfChain>, DomainError> {
     let mut monitors: Vec<MonitorOfChain> = Vec::new();
-    let mut skip: i64 = 0;
-    loop {
-        let rows = sqlx::query(
-            r#"SELECT m."_id"::text AS "id", m."name", m."description", m."slug", m."monitorType",
-                      m."monitorSteps", m."disableActiveMonitoring",
-                      COALESCE((SELECT array_agg(l."labelId"::text ORDER BY l."labelId")
-                                FROM "MonitorLabel" l WHERE l."monitorId" = m."_id"),
-                               ARRAY[]::text[]) AS "labelIds"
-               FROM "Monitor" m
-               WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
-                 AND NOT COALESCE(m."isArchived", false)
-               ORDER BY m."createdAt" ASC, m."_id" ASC
-               LIMIT $2 OFFSET $3"#,
-        )
-        .bind(project)
-        .bind(MONITOR_PAGE_SIZE)
-        .bind(skip)
-        .fetch_all(pool)
-        .await
-        .map_err(failed("the monitors"))?;
-        let read = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-        for row in &rows {
-            let text = |column: &str| {
-                row.try_get::<Option<String>, _>(column)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-            };
-            let is_turned_off = row
-                .try_get::<Option<bool>, _>("disableActiveMonitoring")
+    let mut rows = sqlx::query(
+        r#"SELECT m."_id"::text AS "id", m."name", m."description", m."slug", m."monitorType",
+                  m."monitorSteps", m."disableActiveMonitoring",
+                  COALESCE((SELECT array_agg(l."labelId"::text ORDER BY l."labelId")
+                            FROM "MonitorLabel" l WHERE l."monitorId" = m."_id"),
+                           ARRAY[]::text[]) AS "labelIds"
+           FROM "Monitor" m
+           WHERE m."projectId" = $1 AND m."deletedAt" IS NULL
+             AND NOT COALESCE(m."isArchived", false)
+           ORDER BY m."createdAt" ASC, m."_id" ASC"#,
+    )
+    .bind(project)
+    .fetch(pool);
+    while let Some(row) = rows.try_next().await.map_err(failed("the monitors"))? {
+        let text = |column: &str| {
+            row.try_get::<Option<String>, _>(column)
                 .ok()
                 .flatten()
-                .unwrap_or(false);
-            let monitor_type = text("monitorType");
-            if is_turned_off || monitor_type == "Manual" {
-                continue;
-            }
-            monitors.push(MonitorOfChain {
-                id: text("id"),
-                name: text("name"),
-                description: text("description"),
-                slug: text("slug"),
-                monitor_type,
-                monitor_steps: row.try_get("monitorSteps").ok().flatten(),
-                label_ids: row
-                    .try_get::<Option<Vec<String>>, _>("labelIds")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            });
+                .unwrap_or_default()
+        };
+        let is_turned_off = row
+            .try_get::<Option<bool>, _>("disableActiveMonitoring")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        let monitor_type = text("monitorType");
+        if is_turned_off || monitor_type == "Manual" {
+            continue;
         }
-        if read < MONITOR_PAGE_SIZE {
-            break;
-        }
-        skip = skip.saturating_add(read);
+        monitors.push(MonitorOfChain {
+            id: text("id"),
+            name: text("name"),
+            description: text("description"),
+            slug: text("slug"),
+            monitor_type,
+            monitor_steps: row.try_get("monitorSteps").ok().flatten(),
+            label_ids: row
+                .try_get::<Option<Vec<String>>, _>("labelIds")
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        });
     }
     Ok(monitors)
 }

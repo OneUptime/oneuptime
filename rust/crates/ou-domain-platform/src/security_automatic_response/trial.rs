@@ -217,16 +217,17 @@ pub async fn read_trial_rows(
 /// it twice for one minute. How many moved (`pauseRunningTrials`).
 async fn pause_running_trials(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut moved = 0;
-    let mut skip = 0;
+    let mut after: Option<Uuid> = None;
     loop {
         let running: Vec<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
             r#"SELECT "_id", "trialEndsAt" FROM "SecurityAutomaticResponsePolicy"
                WHERE "mode" = $1 AND "trialFinishedAt" IS NULL AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC
-               OFFSET $2 LIMIT $3"#,
+                 AND ($2::uuid IS NULL OR "_id" > $2)
+               ORDER BY "_id"
+               LIMIT $3"#,
         )
         .bind(MODE_TRIAL_RUN)
-        .bind(skip)
+        .bind(after)
         .bind(PAUSE_PAGE_SIZE)
         .fetch_all(pool)
         .await?;
@@ -256,7 +257,7 @@ async fn pause_running_trials(pool: &PgPool) -> Result<u64, sqlx::Error> {
         if (running.len() as i64) < PAUSE_PAGE_SIZE {
             return Ok(moved);
         }
-        skip += PAUSE_PAGE_SIZE;
+        after = running.last().map(|(id, _)| *id);
     }
 }
 

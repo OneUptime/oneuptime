@@ -127,23 +127,23 @@ pub fn bi_refresh_metric_rows(
         .collect()
 }
 
-/// The Power BI tools turned on that keep failed refreshes, after `skip`,
-/// [`CONNECTIONS_PER_PAGE`] of them, oldest first.
+/// The next [`CONNECTIONS_PER_PAGE`] Power BI tools turned on that keep failed refreshes, after
+/// the one with the id `after`.
 pub async fn find_connections_page(
     pool: &PgPool,
-    skip: i64,
+    after: Option<Uuid>,
 ) -> Result<Vec<BiConnectionRow>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "name", "failedRefreshes"
            FROM "DataBiConnection"
            WHERE "tool" = $1 AND "isEnabled" = true AND "failedRefreshes" IS NOT NULL
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $2 OFFSET $3"#,
+             AND "deletedAt" IS NULL AND ($3::uuid IS NULL OR "_id" > $3)
+           ORDER BY "_id"
+           LIMIT $2"#,
     )
     .bind(POWER_BI)
     .bind(CONNECTIONS_PER_PAGE)
-    .bind(skip)
+    .bind(after)
     .fetch_all(pool)
     .await?;
     rows.iter()
@@ -168,9 +168,9 @@ pub async fn check_all_bi_refreshes(
 ) -> Result<u64, CheckError> {
     let retention_days = retention.retention_days(pool, Utc::now()).await;
     let mut written = 0;
-    let mut skip = 0;
+    let mut after = None;
     loop {
-        let connections = find_connections_page(pool, skip).await?;
+        let connections = find_connections_page(pool, after).await?;
         for connection in &connections {
             let rows = bi_refresh_metric_rows(connection, now, retention_days);
             if rows.is_empty() {
@@ -199,7 +199,7 @@ pub async fn check_all_bi_refreshes(
         if (connections.len() as i64) < CONNECTIONS_PER_PAGE {
             break;
         }
-        skip += connections.len() as i64;
+        after = connections.last().map(|connection| connection.id);
     }
     Ok(written)
 }

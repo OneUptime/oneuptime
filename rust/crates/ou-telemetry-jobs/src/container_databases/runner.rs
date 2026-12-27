@@ -1,6 +1,7 @@
 //! Per-parent container database discovery runner and PostgreSQL upsert loop.
 
 use super::*;
+use futures::TryStreamExt;
 use ou_runtime::job_failures::one_failed;
 
 /// What one run works with.
@@ -627,8 +628,8 @@ impl Run<'_> {
         seen
     }
 
-    /// `loadContainerRows`: a host's containers that are not stopped, paged by name; whether the
-    /// cap cut them short comes with them.
+    /// `loadContainerRows`: a host's containers that are not stopped, by name; whether the cap cut
+    /// them short comes with them.
     async fn load_container_rows(
         &self,
         parent: &DiscoveryParent,
@@ -643,56 +644,45 @@ impl Run<'_> {
                FROM "{table}"
                WHERE "projectId" = $1 AND "{column}" = $2 AND kind = 'Container'
                  AND (state NOT IN ('exited', 'dead', 'created')) AND "deletedAt" IS NULL
-               ORDER BY name ASC, _id ASC
-               OFFSET $3 LIMIT $4"#
+               ORDER BY name ASC, _id ASC"#
         );
+        let mut running = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(parent.project_id)
+            .bind(parent.id)
+            .fetch(&self.deps.pool);
         let mut rows: Vec<ContainerRow> = Vec::new();
-        let mut skip: i64 = 0;
-        loop {
-            let page = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-                .bind(parent.project_id)
-                .bind(parent.id)
-                .bind(skip)
-                .bind(CONTAINER_PAGE_SIZE)
-                .fetch_all(&self.deps.pool)
-                .await?;
-            let count = i64::try_from(page.len()).unwrap_or(i64::MAX);
-            for row in page {
-                rows.push(ContainerRow {
-                    name: row
-                        .try_get::<Option<String>, _>("name")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
-                    container_id: row.try_get("containerId").ok().flatten(),
-                    image_name: row.try_get("imageName").ok().flatten(),
-                    state: row.try_get("state").ok().flatten(),
-                    labels: row
-                        .try_get::<Option<Value>, _>("labels")
-                        .ok()
-                        .flatten()
-                        .unwrap_or(Value::Null),
-                    timing: MemberTiming {
-                        last_seen_at: millis(row.try_get("lastSeenAt").ok().flatten()),
-                        resource_creation_timestamp: millis(
-                            row.try_get("resourceCreationTimestamp").ok().flatten(),
-                        ),
-                        created_at: millis(row.try_get("createdAt").ok().flatten()),
-                    },
-                });
-            }
-            if count < CONTAINER_PAGE_SIZE {
-                return Ok((rows, false));
-            }
-            if skip + CONTAINER_PAGE_SIZE >= MAX_CONTAINERS_PER_HOST {
+        while let Some(row) = running.try_next().await? {
+            if rows.len() == MAX_CONTAINERS_PER_HOST {
                 tracing::warn!(
-                    "{JOB_NAME}: {} has at least {MAX_CONTAINERS_PER_HOST} containers that are not stopped; only the first {MAX_CONTAINERS_PER_HOST} were classified this run",
+                    "{JOB_NAME}: {} has more than {MAX_CONTAINERS_PER_HOST} containers that are not stopped; only the first {MAX_CONTAINERS_PER_HOST} were classified this run",
                     parent_label(parent)
                 );
                 return Ok((rows, true));
             }
-            skip += CONTAINER_PAGE_SIZE;
+            rows.push(ContainerRow {
+                name: row
+                    .try_get::<Option<String>, _>("name")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                container_id: row.try_get("containerId").ok().flatten(),
+                image_name: row.try_get("imageName").ok().flatten(),
+                state: row.try_get("state").ok().flatten(),
+                labels: row
+                    .try_get::<Option<Value>, _>("labels")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Value::Null),
+                timing: MemberTiming {
+                    last_seen_at: millis(row.try_get("lastSeenAt").ok().flatten()),
+                    resource_creation_timestamp: millis(
+                        row.try_get("resourceCreationTimestamp").ok().flatten(),
+                    ),
+                    created_at: millis(row.try_get("createdAt").ok().flatten()),
+                },
+            });
         }
+        Ok((rows, false))
     }
 
     /// `discoverContainerHost`.

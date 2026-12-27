@@ -23,7 +23,9 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::infra_jobs::openstack_notices_send::OPENSTACK_SEND_NOTICES_JOB;
+use ou_domain_core::infra_jobs::openstack_notices_send::{
+    NOTICES_PER_RUN, OPENSTACK_SEND_NOTICES_JOB,
+};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -648,6 +650,88 @@ async fn what_was_not_taken_is_tried_again_and_what_was_lost_is_not() -> TestRes
         )
     );
     assert!(world.outbox.0.lock().is_empty());
+    Ok(())
+}
+
+/// What waits for its next try holds up nobody: a notice that is due goes out however many older
+/// ones wait.
+#[tokio::test]
+async fn a_notice_that_is_due_goes_out_however_many_older_ones_wait() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let world = world(pool).await?;
+    let notice = world
+        .notice("p1", json!({ "email": "web@example.com" }), true)
+        .await?;
+    let waits = world.opened(notice, "p1", world.incident().await?).await?;
+    sqlx::query(
+        r#"UPDATE "OpenStackProjectNoticeDelivery"
+           SET "attempts" = 1, "nextAttemptAt" = NOW() + INTERVAL '5 minutes',
+               "createdAt" = NOW() - INTERVAL '1 hour'
+           WHERE "_id" = $1"#,
+    )
+    .bind(waits)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OpenStackProjectNoticeDelivery"
+           ("_id", "version", "projectId", "openStackCloudId", "openStackProjectNoticeId",
+            "openStackProjectId", "event", "dedupeKey", "partKey", "incidentId", "facts",
+            "status", "attempts", "nextAttemptAt", "createdAt")
+           SELECT gen_random_uuid(), 1, "projectId", "openStackCloudId", "openStackProjectNoticeId",
+                  "openStackProjectId", "event", "dedupeKey" || another, "partKey", "incidentId",
+                  "facts", "status", "attempts", "nextAttemptAt", "createdAt"
+           FROM "OpenStackProjectNoticeDelivery", generate_series(1, $2) another
+           WHERE "_id" = $1"#,
+    )
+    .bind(waits)
+    .bind(NOTICES_PER_RUN)
+    .execute(&world.pool)
+    .await?;
+    let due = world.opened(notice, "p1", world.incident().await?).await?;
+
+    world.run().await?;
+    assert_eq!(world.delivery(due).await?.0, "Sent");
+    assert_eq!(world.delivery(waits).await?.0, "Pending");
+    Ok(())
+}
+
+/// What was opened is closed once its end is written down to be told. A run that stops before
+/// leaves both to the next one, and nobody who was told it began is left without its end.
+#[tokio::test]
+async fn an_end_that_could_not_be_written_down_is_told_by_the_next_run() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let world = world(pool).await?;
+    let notice = world
+        .notice("p1", json!({ "email": "web@example.com" }), true)
+        .await?;
+    let incident = world.incident().await?;
+    world.opened(notice, "p1", incident).await?;
+    world.run().await?;
+    assert_eq!(world.outbox.0.lock().len(), 1);
+
+    world.resolve(incident).await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_a_notice() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
+           CREATE TRIGGER refuse_a_notice BEFORE INSERT ON "OpenStackProjectNoticeDelivery"
+             FOR EACH ROW EXECUTE FUNCTION refuse_a_notice();"#,
+    )
+    .execute(&world.pool)
+    .await?;
+    assert!(world.run().await.is_err());
+    assert_eq!(world.outbox.0.lock().len(), 1);
+
+    sqlx::raw_sql(r#"DROP TRIGGER refuse_a_notice ON "OpenStackProjectNoticeDelivery""#)
+        .execute(&world.pool)
+        .await?;
+    world.run().await?;
+    assert_eq!(world.outbox.0.lock().len(), 2);
+    let told = world.deliveries_of(notice).await?;
+    assert!(told
+        .iter()
+        .any(|(event, _, status, _)| event != "Incident Opened" && status == "Sent"));
+    world.run().await?;
+    assert_eq!(world.outbox.0.lock().len(), 2);
     Ok(())
 }
 

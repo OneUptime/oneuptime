@@ -253,13 +253,12 @@ impl SchedulePass {
     }
 }
 
-/// The pipelines of `pass` after `skip`, [`PIPELINES_PER_PAGE`] of them,
-/// oldest first.
+/// The next [`PIPELINES_PER_PAGE`] pipelines of `pass` after the one with the id `after`.
 pub async fn find_pipelines_page(
     pool: &PgPool,
     pass: SchedulePass,
     since: DateTime<Utc>,
-    skip: i64,
+    after: Option<Uuid>,
 ) -> Result<Vec<DataPipelineRow>, sqlx::Error> {
     let filter = match pass {
         SchedulePass::Schedules => r#""lastRunStartedAt" >= $1"#,
@@ -270,14 +269,14 @@ pub async fn find_pipelines_page(
                   "typicalRunDurationInSeconds", "expectedRunIntervalInSeconds",
                   "circuitBreakerCheckedAt", "circuitBreakerStoppedAt"
            FROM "DataPipeline"
-           WHERE {filter} AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $2 OFFSET $3"#
+           WHERE {filter} AND "deletedAt" IS NULL AND ($3::uuid IS NULL OR "_id" > $3)
+           ORDER BY "_id"
+           LIMIT $2"#
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(since)
         .bind(PIPELINES_PER_PAGE)
-        .bind(skip)
+        .bind(after)
         .fetch_all(pool)
         .await?;
     rows.iter()
@@ -314,9 +313,9 @@ pub async fn write_pass(
 ) -> Result<u64, CheckError> {
     let since = now - Duration::seconds(MAX_LATENESS_WATCH_IN_SECONDS);
     let mut written = 0;
-    let mut skip = 0;
+    let mut after = None;
     loop {
-        let pipelines = find_pipelines_page(pool, pass, since, skip).await?;
+        let pipelines = find_pipelines_page(pool, pass, since, after).await?;
         let mut by_project = RowsByProject::default();
         for pipeline in &pipelines {
             for value in pass.values_of(pipeline, now) {
@@ -350,7 +349,7 @@ pub async fn write_pass(
         if (pipelines.len() as i64) < PIPELINES_PER_PAGE {
             break;
         }
-        skip += pipelines.len() as i64;
+        after = pipelines.last().map(|pipeline| pipeline.id);
     }
     Ok(written)
 }

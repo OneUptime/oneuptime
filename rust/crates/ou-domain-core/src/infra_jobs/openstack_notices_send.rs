@@ -74,8 +74,6 @@ const USER_AGENT: &str = "OneUptime-Webhook/1.0";
 const ANNOUNCEMENT_TITLE_LENGTH: usize = 95;
 /// How long a status message may be.
 const STATUS_MESSAGE_LENGTH: usize = 490;
-/// The open deliveries one run weighs closing.
-const OPEN_DELIVERIES_READ: i64 = 10_000;
 /// The open deliveries a page's row is weighed against.
 const OPEN_ON_A_PAGE_READ: i64 = 1_000;
 
@@ -146,14 +144,13 @@ struct Delivery {
     scheduled_maintenance_id: Option<Uuid>,
     facts: Value,
     attempts: i32,
-    next_attempt_at: Option<DateTime<Utc>>,
     closed_at: Option<DateTime<Utc>>,
 }
 
 const DELIVERY_COLUMNS: &str = r#""_id", "projectId", "openStackCloudId",
     "openStackProjectNoticeId", "openStackProjectId", "event", "dedupeKey", "partKey",
     "incidentId", "scheduledMaintenanceId", "facts", COALESCE("attempts", 0) AS "attempts",
-    "nextAttemptAt", "closedAt""#;
+    "closedAt""#;
 
 fn delivery_of(row: &sqlx::postgres::PgRow) -> Result<Delivery, sqlx::Error> {
     // A row without one reads as naming nothing, and is told nothing.
@@ -185,7 +182,6 @@ fn delivery_of(row: &sqlx::postgres::PgRow) -> Result<Delivery, sqlx::Error> {
             .try_get::<Option<Value>, _>("facts")?
             .unwrap_or_else(|| json!({})),
         attempts: row.try_get("attempts")?,
-        next_attempt_at: row.try_get("nextAttemptAt")?,
         closed_at: row.try_get("closedAt")?,
     })
 }
@@ -362,25 +358,15 @@ async fn not_over(pool: &PgPool, ids: &[Uuid], kind: &OverIn) -> Result<Vec<Uuid
     Ok(not_over)
 }
 
-/// `readSubjectsThatAreOver`: the incidents resolved and the maintenance events over, each by its
-/// project's own list of states; one not found was deleted, and is over too.
+/// `readSubjectsThatAreOver`: the incidents resolved and the maintenance events over, of those
+/// `named` in pairs, each by its project's own list of states; one not found was deleted, and is
+/// over too.
 async fn subjects_that_are_over(
     pool: &PgPool,
-    open: &[Delivery],
+    named: &[(Option<Uuid>, Option<Uuid>)],
 ) -> Result<HashSet<Uuid>, sqlx::Error> {
-    let mut incidents: Vec<Uuid> = Vec::new();
-    let mut events: Vec<Uuid> = Vec::new();
-    for row in open {
-        if let Some(id) = row.incident_id.filter(|id| !incidents.contains(id)) {
-            incidents.push(id);
-        }
-        if let Some(id) = row
-            .scheduled_maintenance_id
-            .filter(|id| !events.contains(id))
-        {
-            events.push(id);
-        }
-    }
+    let incidents: Vec<Uuid> = named.iter().filter_map(|(incident, _)| *incident).collect();
+    let events: Vec<Uuid> = named.iter().filter_map(|(_, event)| *event).collect();
     let mut over: HashSet<Uuid> = incidents.iter().chain(&events).copied().collect();
     for id in not_over(pool, &incidents, &INCIDENTS_OVER).await? {
         over.remove(&id);
@@ -391,52 +377,63 @@ async fn subjects_that_are_over(
     Ok(over)
 }
 
-/// `closeWhatIsOver`: an incident resolved or a maintenance event over: what was opened is closed,
-/// and when nothing else still holds the part, whoever was told it opened is told it is over.
+/// `closeWhatIsOver`: an incident resolved or a maintenance event over: when nothing else still
+/// holds the part, whoever was told it opened is told it is over, and what was opened is closed.
 /// Nobody is told something ended who was never told it began.
+///
+/// It is closed last: nothing looks at a closed opening again, so a run that stops before it told
+/// of the end leaves that to the next one.
 async fn close_what_is_over(pool: &PgPool, now: fn() -> DateTime<Utc>) -> Result<u64, sqlx::Error> {
-    let open: Vec<Delivery> = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT {DELIVERY_COLUMNS} FROM "OpenStackProjectNoticeDelivery"
-           WHERE "closedAt" IS NULL AND "event" = ANY($1) AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC, "_id" ASC
-           LIMIT $2"#
-    )))
-    .bind(OPENING_EVENTS.map(str::to_string).to_vec())
-    .bind(OPEN_DELIVERIES_READ)
+    let opening = OPENING_EVENTS.map(str::to_string).to_vec();
+    let named: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT DISTINCT "incidentId", "scheduledMaintenanceId"
+           FROM "OpenStackProjectNoticeDelivery"
+           WHERE "closedAt" IS NULL AND "event" = ANY($1) AND "deletedAt" IS NULL"#,
+    )
+    .bind(&opening)
     .fetch_all(pool)
-    .await?
-    .iter()
-    .map(delivery_of)
-    .collect::<Result<_, _>>()?;
-    if open.is_empty() {
+    .await?;
+    let over = Vec::from_iter(subjects_that_are_over(pool, &named).await?);
+    if over.is_empty() {
         return Ok(0);
     }
-    let over = subjects_that_are_over(pool, &open).await?;
-    let is_over = |row: &Delivery| {
-        row.incident_id
-            .or(row.scheduled_maintenance_id)
-            .is_some_and(|id| over.contains(&id))
-    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {DELIVERY_COLUMNS}, EXISTS (
+               SELECT 1 FROM "OpenStackProjectNoticeDelivery" other
+               WHERE other."openStackProjectNoticeId" = opened."openStackProjectNoticeId"
+                 AND other."partKey" = opened."partKey"
+                 AND other."closedAt" IS NULL AND other."event" = ANY($1)
+                 AND other."deletedAt" IS NULL
+                 AND (COALESCE(other."incidentId", other."scheduledMaintenanceId") = ANY($2))
+                     IS NOT TRUE
+           ) AS "isStillHeld"
+           FROM "OpenStackProjectNoticeDelivery" opened
+           WHERE "closedAt" IS NULL AND "event" = ANY($1) AND "deletedAt" IS NULL
+             AND COALESCE("incidentId", "scheduledMaintenanceId") = ANY($2)
+           ORDER BY "createdAt" DESC, "_id" ASC"#
+    )))
+    .bind(&opening)
+    .bind(&over)
+    .fetch_all(pool)
+    .await?;
     let now = now();
+    let mut ended = Vec::with_capacity(rows.len());
+    let mut handled: HashSet<(Uuid, String)> = HashSet::new();
+    for row in &rows {
+        let opened = delivery_of(row)?;
+        let is_still_held: bool = row.try_get("isStillHeld")?;
+        if handled.insert((opened.notice_id, opened.part_key.clone())) && !is_still_held {
+            tell_it_is_over(pool, &opened, now).await?;
+        }
+        ended.push(opened.id);
+    }
     let mut closed = 0;
-    for row in open.iter().filter(|row| is_over(row)) {
+    for id in ended {
         let update = DeliveryUpdate {
             closed_at: Some(now),
             ..DeliveryUpdate::default()
         };
-        closed += update_delivery(pool, row.id, update).await?;
-    }
-    let mut handled: HashSet<(Uuid, &str)> = HashSet::new();
-    for row in open.iter().filter(|row| is_over(row)) {
-        if !handled.insert((row.notice_id, row.part_key.as_str())) {
-            continue;
-        }
-        let is_still_held = open.iter().any(|other| {
-            !is_over(other) && other.part_key == row.part_key && other.notice_id == row.notice_id
-        });
-        if !is_still_held {
-            tell_it_is_over(pool, row, now).await?;
-        }
+        closed += update_delivery(pool, id, update).await?;
     }
     Ok(closed)
 }
@@ -597,14 +594,15 @@ async fn send_what_is_due(
     deps: &ExecutorDeps,
     now: fn() -> DateTime<Utc>,
 ) -> Result<(u64, u64), sqlx::Error> {
-    let at = now();
     let waiting: Vec<Delivery> = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT {DELIVERY_COLUMNS} FROM "OpenStackProjectNoticeDelivery"
            WHERE "status" = 'Pending' AND "deletedAt" IS NULL
+             AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $2)
            ORDER BY "createdAt" ASC, "_id" ASC
            LIMIT $1"#
     )))
     .bind(NOTICES_PER_RUN)
+    .bind(now())
     .fetch_all(&deps.pool)
     .await?
     .iter()
@@ -612,9 +610,6 @@ async fn send_what_is_due(
     .collect::<Result<_, _>>()?;
     let mut lanes: Vec<(Uuid, Vec<Delivery>)> = Vec::new();
     for row in waiting {
-        if row.next_attempt_at.is_some_and(|next| next > at) {
-            continue;
-        }
         match lanes
             .iter_mut()
             .find(|(notice, _)| *notice == row.notice_id)
@@ -1560,7 +1555,6 @@ mod tests {
                 scheduled_maintenance_id: None,
                 facts: json!({}),
                 attempts: 0,
-                next_attempt_at: None,
                 closed_at: None,
             };
             let notice = NoticeMessage {
