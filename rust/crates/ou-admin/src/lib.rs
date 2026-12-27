@@ -117,9 +117,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::{Request, State};
-use axum::middleware::Next;
-use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use ou_base_api::AuthResolver;
@@ -165,7 +162,8 @@ pub struct AdminState {
     pub status_health: Arc<StatusHealthReader>,
     /// Whether it is this state's own checks: [`Self::with_pg_installation_health`].
     is_status_health_own: bool,
-    /// The cluster key the ingress's route takes.
+    /// The check of the cluster key, which what the ingress and the installation's own tools
+    /// ask is behind.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     postgres: Option<PgPool>,
     read_replica: Option<ReplicaReads>,
@@ -458,7 +456,7 @@ pub struct AdminSettings {
 /// The parts of [`AdminState`] that are not read from PostgreSQL.
 #[derive(Debug, Clone)]
 pub struct AdminServices {
-    /// The cluster key the ingress's route takes: the app's own.
+    /// The check of the installation's cluster key.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     /// The counter OneUptime's rate limits keep in Valkey, or `None` without
     /// one: then nothing is refused.
@@ -1101,68 +1099,49 @@ impl AdminState {
     }
 }
 
-/// Node's `ClusterKeyAuthorization.isAuthorizedServiceMiddleware`: the request
-/// names this installation's cluster key in its header, or is refused before
-/// its route reads it.
-async fn require_cluster_key(
-    State(state): State<AdminState>,
-    request: Request,
-    next: Next,
-) -> Response {
-    Arc::clone(&state.cluster_key)
-        .authorize_request(request, next)
-        .await
-}
-
 /// The routes, at the paths the Node app serves them.
 pub fn build_admin_router(mut state: AdminState) -> Router {
     state.read_own_status_health();
-    let cluster_key_only = Router::new()
-        .route(
-            "/api/ingress/certificates",
-            post(ingress_certificates::handle),
-        )
-        .route(
-            "/api/admin/health/backup-run",
-            post(admin_health_routes::handle_post_backup_run),
-        )
-        .route(
-            "/api/admin/health/host-checks",
-            post(admin_health_routes::handle_post_host_checks),
-        )
-        .route(
-            "/api/admin/health/address-check",
-            post(admin_health_routes::handle_post_address_check),
-        )
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            require_cluster_key,
-        ));
-
-    // Dual-auth paths: GET accepts master admin session or master API key;
-    // POST accepts the installation's cluster key (`Doctor.js`, `SupportBundle.js`, `ou-ops`).
-    let doctor_route = get(admin_health::handle_get_doctor)
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            require_master_admin_or_api_key,
-        ))
-        .merge(post(admin_health::handle_post_doctor).route_layer(
-            axum::middleware::from_fn_with_state(state.clone(), require_cluster_key),
-        ));
-
-    let support_bundle_route = get(admin_health_routes::handle_support_bundle)
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            require_master_admin_or_api_key,
-        ))
-        .merge(
-            post(admin_health_routes::handle_support_bundle).route_layer(
-                axum::middleware::from_fn_with_state(state.clone(), require_cluster_key),
+    // What the ingress and the installation's own tools (`Doctor.js`, `SupportBundle.js`,
+    // `ou-ops`) ask.
+    let from_own_services = state.cluster_key.guard(
+        Router::new()
+            .route(
+                "/api/ingress/certificates",
+                post(ingress_certificates::handle),
+            )
+            .route(
+                "/api/admin/health/backup-run",
+                post(admin_health_routes::handle_post_backup_run),
+            )
+            .route(
+                "/api/admin/health/host-checks",
+                post(admin_health_routes::handle_post_host_checks),
+            )
+            .route(
+                "/api/admin/health/address-check",
+                post(admin_health_routes::handle_post_address_check),
+            )
+            .route(
+                "/api/admin/health/doctor",
+                post(admin_health::handle_post_doctor),
+            )
+            .route(
+                "/api/admin/health/support-bundle",
+                post(admin_health_routes::handle_support_bundle),
             ),
-        );
+    );
 
     let admin_health_or_api_key_routes = Router::new()
         .route("/api/admin/health", get(admin_health::handle_get_health))
+        .route(
+            "/api/admin/health/doctor",
+            get(admin_health::handle_get_doctor),
+        )
+        .route(
+            "/api/admin/health/support-bundle",
+            get(admin_health_routes::handle_support_bundle),
+        )
         .route(
             "/api/admin/health/clickhouse-capacity",
             get(admin_health_routes::handle_get_clickhouse_capacity),
@@ -1294,9 +1273,7 @@ pub fn build_admin_router(mut state: AdminState) -> Router {
         )
         .route("/status/health", get(status_health::handle))
         .route("/metrics/probe-scheduling", get(probe_scheduling::handle))
-        .route("/api/admin/health/doctor", doctor_route)
-        .route("/api/admin/health/support-bundle", support_bundle_route)
-        .merge(cluster_key_only)
+        .merge(from_own_services)
         .merge(admin_health_or_api_key_routes)
         .merge(admin_session_routes)
         .with_state(state)

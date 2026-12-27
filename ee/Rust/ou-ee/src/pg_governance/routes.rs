@@ -29,6 +29,7 @@ use ou_model_hooks::audit_log_export::{
     read_record_version, ExportSettings, NEWEST_RECORD_VERSION,
 };
 use ou_notifications::custom_channel::CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE;
+use ou_security::ClusterKeyAuthorization;
 use serde_json::{Map, Value};
 use std::fmt;
 use std::sync::Arc;
@@ -40,8 +41,9 @@ pub struct PgGovernanceApiState {
     pub is_billing_enabled: bool,
     /// Enterprise license provider.
     pub license: Arc<LicenseProvider>,
-    /// Internal cluster secret verified on `/notification/custom-channel/send`.
-    pub internal_service_secret: String,
+    /// The check of the installation's cluster key, behind which the custom channels' send
+    /// route stands.
+    pub cluster_key: Arc<ClusterKeyAuthorization>,
     /// PostgreSQL/ClickHouse governance store.
     pub store: Arc<PgGovernanceStore>,
 }
@@ -145,17 +147,14 @@ pub fn build_pg_help_and_support_router(state: Arc<PgGovernanceApiState>, auth: 
     with_callers(router, auth)
 }
 
-/// Builds the PostgreSQL-backed CustomNotificationChannels router
-/// (`/notification/custom-channel/send` + `/custom-channel/send`).
-pub fn build_pg_custom_channel_router(state: Arc<PgGovernanceApiState>, auth: EeAuth) -> Router {
-    let router = Router::new()
-        .route(
-            "/notification/custom-channel/send",
-            post(pg_custom_channel_send),
-        )
-        .route("/custom-channel/send", post(pg_custom_channel_send))
-        .with_state(state);
-    with_callers(router, auth)
+/// The page of a custom notification channel, which OneUptime's own services alone ask for:
+/// a Node server that still runs while the installation is updated sends its pages here.
+pub fn build_pg_custom_channel_router(state: Arc<PgGovernanceApiState>) -> Router {
+    let send = Router::new().route(
+        "/notification/custom-channel/send",
+        post(pg_custom_channel_send),
+    );
+    state.cluster_key.guard(send).with_state(state)
 }
 
 /// Builds the live PostgreSQL/ClickHouse/Valkey-backed AdminHealth router
@@ -786,12 +785,8 @@ fn bad_request_str(msg: String) -> Response {
 
 async fn pg_custom_channel_send(
     State(state): State<Arc<PgGovernanceApiState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Response, Response> {
-    if !verify_internal_cluster_key(&state.internal_service_secret, &headers) {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
-    }
     let Some(channel_id) = body["customNotificationChannelId"]
         .as_str()
         .and_then(|s| Uuid::parse_str(s.trim()).ok())

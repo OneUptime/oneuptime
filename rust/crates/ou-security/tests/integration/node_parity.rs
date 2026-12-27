@@ -42,40 +42,10 @@ async fn json_body(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn cluster_key_app(auth: Arc<ClusterKeyAuthorization>) -> Router {
-    Router::new()
-        .route("/internal", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            auth.clone().authorize_request(req, next)
-        }))
-}
-
-fn cluster_key_auth(secret: &str) -> Arc<ClusterKeyAuthorization> {
-    let store = Arc::new(InMemoryRateLimitStore::new());
-    Arc::new(ClusterKeyAuthorization::new(
-        Some(secret.to_string()),
-        "install-signing-key",
-        Arc::new(WrongClusterKeyLimit::new(store)),
-        ClientIpResolver::default(),
-    ))
-}
-
 /// `Response.sendErrorResponse` answers `{ "message": ... }`; every refusal these
 /// middlewares port from it says what it says under `message`.
 #[tokio::test]
 async fn refusals_carry_their_text_under_message_as_send_error_response_does() -> TestResult {
-    let app = cluster_key_app(cluster_key_auth("a-long-random-cluster-key"));
-    let response = app
-        .oneshot(Request::post("/internal").body(Body::empty())?)
-        .await?;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        json_body(response).await?,
-        serde_json::json!({
-            "message": "Cluster key not found. OneUptime's services send it in the \"clusterkey\" request header."
-        })
-    );
-
     let limiter = IdentityRateLimit::new(
         Arc::new(InMemoryRateLimitStore::new()),
         IdentityRateLimitConfig::default(),
@@ -142,43 +112,119 @@ async fn disabled_ingestion_reads_its_switch_as_node_does_and_answers_an_empty_o
     Ok(())
 }
 
-/// `getPresentedClusterKey` (`ClusterKeyAuthorization.ts`) takes the first of
-/// `clusterkey` and `x-clusterkey` that holds a value: an empty header is no key.
+/// `getInstallationClusterKey` (`ClusterKeyAuthorization.ts`): the operator's own
+/// `ONEUPTIME_SECRET`, URI-encoded as it travels, and one derived from the token signing key
+/// for an installation without. The derived one was printed by Node's `crypto.createHmac`.
+#[test]
+fn an_installations_cluster_key_is_its_secret_or_one_derived_from_its_signing_key() {
+    let derived = "5deca9314f05076c01d5cab28358d74ab5f7ed7d9d5df2b728e889bfcd086fec";
+    for (configured, key, travels_as) in [
+        (
+            Some("a key with / and +"),
+            "a key with / and +",
+            "a%20key%20with%20%2F%20and%20%2B",
+        ),
+        (None, derived, derived),
+        (Some(""), derived, derived),
+        (Some(" "), derived, derived),
+        (Some("secret"), derived, derived),
+        (Some("please-change-this-to-random-value"), derived, derived),
+    ] {
+        assert_eq!(
+            installation_cluster_key(configured, "install-signing-key"),
+            key,
+            "{configured:?}"
+        );
+        let check = ClusterKeyAuthorization::in_memory(configured, "install-signing-key");
+        assert_eq!(check.expected_wire_key(), travels_as, "{configured:?}");
+    }
+}
+
+/// `ClusterKeyAuthorization.ts` `authorize`: a key named in the URL is refused whatever else
+/// is sent; the key is the first of `clusterkey` and `x-clusterkey` that holds a value; a
+/// value the repository ships is refused as such, raw or URI-decoded; and every refusal is a
+/// 400 in Node's words, under `message`.
 #[tokio::test]
-async fn an_empty_cluster_key_header_is_no_key_and_the_prefixed_one_is_read() -> TestResult {
-    let auth = cluster_key_auth("a-long-random-cluster-key");
-    let app = cluster_key_app(auth.clone());
+async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
+    let in_url = r#"OneUptime takes the cluster key only in the "clusterkey" request header, never in the URL, which proxies and access logs keep. Send it in the header, and if it was sent in a URL, change ONEUPTIME_SECRET on the OneUptime app and on every service that uses it."#;
+    let not_found = r#"Cluster key not found. OneUptime's services send it in the "clusterkey" request header."#;
+    let shipped = r#"This cluster key is a value the OneUptime repository ships ("secret", or a "please-change-this-to-random-value" placeholder), so OneUptime does not accept it. Set ONEUPTIME_SECRET to the same long random value on the OneUptime app and on this service."#;
+    let invalid = "Invalid cluster key provided";
 
-    let only_empty = app
-        .clone()
-        .oneshot(
-            Request::post("/internal")
-                .header("clusterkey", "")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(only_empty.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        json_body(only_empty).await?["message"],
-        "Cluster key not found. OneUptime's services send it in the \"clusterkey\" request header."
-    );
-
-    let empty_then_prefixed = app
-        .oneshot(
-            Request::post("/internal")
-                .header("clusterkey", "")
-                .header("x-clusterkey", auth.expected_wire_key())
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(empty_then_prefixed.status(), StatusCode::OK);
-
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("clusterkey", axum::http::HeaderValue::from_static(""));
-    assert_eq!(
-        ClusterKeyAuthorization::presented_cluster_key(&headers),
-        None
-    );
+    let auth = ClusterKeyAuthorization::in_memory(Some("a-long-random/cluster-key"), "unused");
+    let key = auth.expected_wire_key();
+    let app = auth.guard(Router::new().route("/internal", post(|| async { StatusCode::OK })));
+    // Each with the headers it is sent with, and its refusal, or `None` for the route's answer.
+    let cases = [
+        ("/internal", vec![("clusterkey", key)], None),
+        ("/internal", vec![("x-clusterkey", key)], None),
+        (
+            "/internal",
+            vec![("clusterkey", ""), ("x-clusterkey", key)],
+            None,
+        ),
+        (
+            "/internal?clusterkey=x",
+            vec![("clusterkey", key)],
+            Some(in_url),
+        ),
+        (
+            "/internal?a=1&X-Cluster_Key",
+            vec![("clusterkey", key)],
+            Some(in_url),
+        ),
+        ("/internal", vec![], Some(not_found)),
+        ("/internal", vec![("clusterkey", "")], Some(not_found)),
+        ("/internal", vec![("clusterkey", "secret")], Some(shipped)),
+        (
+            "/internal",
+            vec![("x-clusterkey", "please%2Dchange%2Dthis%2Dkey")],
+            Some(shipped),
+        ),
+        (
+            "/internal",
+            vec![("clusterkey", "wrong-key")],
+            Some(invalid),
+        ),
+        // As it is set, and not as it travels.
+        (
+            "/internal",
+            vec![("clusterkey", "a-long-random/cluster-key")],
+            Some(invalid),
+        ),
+        (
+            "/internal",
+            vec![("clusterkey", "wrong-key"), ("x-clusterkey", key)],
+            Some(invalid),
+        ),
+        // Two keys are one header to Node, "key, key", which is no key.
+        (
+            "/internal",
+            vec![("clusterkey", key), ("clusterkey", key)],
+            Some(invalid),
+        ),
+    ];
+    for (uri, headers, refusal) in cases {
+        let mut request = Request::post(uri);
+        for (name, value) in &headers {
+            request = request.header(*name, *value);
+        }
+        let response = app.clone().oneshot(request.body(Body::empty())?).await?;
+        let Some(refusal) = refusal else {
+            assert_eq!(response.status(), StatusCode::OK, "{uri} {headers:?}");
+            continue;
+        };
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "{uri} {headers:?}"
+        );
+        assert_eq!(
+            json_body(response).await?,
+            serde_json::json!({ "message": refusal }),
+            "{uri} {headers:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1478,14 +1524,7 @@ fn a_cluster_key_header_is_read_and_digested_as_node_reads_it() -> TestResult {
     assert_eq!(read(&[("x-other", b"k")])?, None);
 
     let secret = ["cluster", "key with / and ?"].join(" ");
-    let auth = ClusterKeyAuthorization::new(
-        Some(secret),
-        "unused",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::default(),
-    );
+    let auth = ClusterKeyAuthorization::in_memory(Some(&secret), "unused");
     assert_eq!(
         auth.expected_wire_key(),
         "cluster%20key%20with%20%2F%20and%20%3F"
@@ -1504,7 +1543,7 @@ fn a_cluster_key_header_is_read_and_digested_as_node_reads_it() -> TestResult {
             "04985114fe495b6016f7ef17d851c8ce8d24b61a7f0586ad3609fdd68e572db5",
         ),
     ] {
-        assert_eq!(auth.wrong_key_digest(Some(presented)), digest);
+        assert_eq!(auth.wrong_key_digest(presented), digest);
     }
     Ok(())
 }

@@ -55,7 +55,7 @@ fn no_verifier_prints_its_secret() -> TestResult {
     assert_eq!(
         printed,
         [
-            "ClusterKeyAuthorization { has_configured_secret: true, ip_resolver: ClientIpResolver { trusted_proxy_hops: 0 }, .. }",
+            "ClusterKeyAuthorization { ip_resolver: ClientIpResolver { trusted_proxy_hops: 0 }, .. }",
             "McpDelegationAuthorization { enabled: true, .. }",
             "SlackAuthorization { has_signing_secret: true, .. }",
             "WhatsAppAuthorization { has_app_secret: true }",

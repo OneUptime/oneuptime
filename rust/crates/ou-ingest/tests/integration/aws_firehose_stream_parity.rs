@@ -30,9 +30,7 @@ use ou_ingest::auth::{
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::secondary;
 use ou_ingest::wire::ProtoWriter;
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::aws_stream_stack::{
     CLOUD_STREAM_METRICS_ATTRIBUTE, CLOUD_STREAM_TEMPLATE_ATTRIBUTE,
 };
@@ -171,14 +169,8 @@ async fn firehose_otlp10_and_json_deliveries_store_in_read_shape_and_keep_their_
         admission,
         clock,
     ));
-    let cluster_key = Arc::new(ClusterKeyAuthorization::new(
-        Some("fh-cluster-secret".to_string()),
-        "fh-signing-secret",
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::default(),
-    ));
+    let cluster_key =
+        ClusterKeyAuthorization::in_memory(Some("fh-cluster-secret"), "fh-signing-secret");
     let pg_key_store = Arc::new(PgTelemetryKeyStore::new(keys, None, None, cluster_key));
     let state = TelemetryState::postgres(
         pg_key_store.clone(),

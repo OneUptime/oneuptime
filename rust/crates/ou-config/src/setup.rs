@@ -352,13 +352,21 @@ impl SetupConfig {
     }
 }
 
+/// What the secrets were in the first files the repository shipped.
+pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
+
+/// What every placeholder of `config.example.env` holds.
+pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "please-change-this";
+
 /// Whether `value` is unset, blank, `secret`, or holds `please-change-this`:
 /// a value the OneUptime repository ships, which is public
 /// (`EnvironmentConfig.isShippedSecretValue`).
 pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
     value.is_none_or(|raw| {
         let value = js::trim(raw);
-        value.is_empty() || value == "secret" || value.contains("please-change-this")
+        value.is_empty()
+            || value == SHIPPED_SECRET_FALLBACK
+            || value.contains(SHIPPED_SECRET_PLACEHOLDER_MARK)
     })
 }
 

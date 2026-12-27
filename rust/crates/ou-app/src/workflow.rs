@@ -31,9 +31,6 @@ use ou_model_hooks::runbook_access::check_may_start;
 use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_runbook::{PgRunbookQueueDispatcher, QueuedRunbookJob, RunbookQueueDispatcher};
-use ou_security::{
-    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
-};
 use ou_workers::ExecutorDeps;
 use ou_workflow::model_store::{finds_record, refused_or_failed};
 use ou_workflow::oauth2_token::{
@@ -54,6 +51,7 @@ use uuid::Uuid;
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
 use crate::features::{Context, WiredParts, WiringParts};
+use crate::keys;
 use crate::left_in_valkey::Approvals;
 
 mod ai_text;
@@ -208,7 +206,7 @@ fn build_parts(parts: WiringParts<'_>, ai_service: Arc<AiService>) -> WorkflowPa
     let mut integration_backend = LiveIntegrationBackend::new()
         .with_pg_workspace_auth_with_secrets(
             pool,
-            crate::keys::encryption_secret(env),
+            keys::encryption_secret(env),
             env.previous_encryption_secret(),
         )
         .with_ssrf_policy(webhook_ssrf_policy(env))
@@ -354,21 +352,12 @@ pub(crate) fn router(context: &Context<'_>, ai_service: Arc<AiService>) -> (Rout
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let parts = build_parts(WiringParts::of(context), ai_service);
     let app_cache = context.datastores.app_cache();
-    let limits = Arc::new(CacheRateLimitStore::new(Arc::clone(&app_cache)));
-    // The cluster key and its wrong-key limit, which every route that takes the key keeps.
-    let cluster_key_authorization = Arc::new(ClusterKeyAuthorization::new(
-        context.env.get_non_empty("ONEUPTIME_SECRET"),
-        context.signing_key.active_key(),
-        Arc::new(WrongClusterKeyLimit::new(limits)),
-        ClientIpResolver::from_env(context.env),
-    ));
-    let cluster_key = cluster_key_authorization.installation_cluster_key();
     // The products' warnings are said where the incidents' routes read them.
     let mut warnings = Vec::new();
     let server_products =
         ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     let state = WorkflowState {
-        cluster_key,
+        cluster_key: keys::cluster_key_check(context.env, context.datastores, context.signing_key),
         server_products: Some(server_products),
         store: parts.store,
         queue: parts.queue,
@@ -378,7 +367,6 @@ pub(crate) fn router(context: &Context<'_>, ai_service: Arc<AiService>) -> (Rout
         huntress_deliveries: app_cache,
         member_tokens: Mutex::new(BTreeMap::new()),
         auth_resolver: Some(resolver),
-        cluster_key_authorization: Some(cluster_key_authorization),
     };
     let wiring = vec![
         (
@@ -388,10 +376,6 @@ pub(crate) fn router(context: &Context<'_>, ai_service: Arc<AiService>) -> (Rout
         (
             "refuses_while_workflows_off",
             state.server_products.is_some(),
-        ),
-        (
-            "limits_wrong_cluster_keys",
-            state.cluster_key_authorization.is_some(),
         ),
     ];
     (ou_workflow::api::build_router(Arc::new(state)), wiring)

@@ -29,9 +29,7 @@ use ou_ingest::session_replay::{
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::{compatible, secondary};
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::BROWSER_KEY_WITHOUT_ORIGIN_MESSAGE;
 use ou_telemetry::ingestion_keys::{
     IngestionKeyError, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
@@ -303,14 +301,8 @@ async fn ingest(backend: Backend) -> Result<Option<Ingest>, Box<dyn std::error::
                 admission,
                 Arc::new(SystemClock),
             ));
-            let cluster_key = Arc::new(ClusterKeyAuthorization::new(
-                None,
-                concat!("signing-", "fixture"),
-                Arc::new(WrongClusterKeyLimit::new(Arc::new(
-                    InMemoryRateLimitStore::new(),
-                ))),
-                ClientIpResolver::new(1),
-            ));
+            let cluster_key =
+                ClusterKeyAuthorization::in_memory(None, concat!("signing-", "fixture"));
             let store = Arc::new(PgTelemetryKeyStore::new(
                 ingestion_keys,
                 None,

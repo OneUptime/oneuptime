@@ -33,6 +33,7 @@ use ou_app::datastores::Datastores;
 use ou_app::enterprise::{
     EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount, EnterpriseRouter,
 };
+use ou_app::keys::cluster_key_check;
 use ou_app::licensing::EnterpriseLicensing;
 use ou_auth::request_origin::RequestOriginReader;
 use ou_auth::session_length::SessionLengthSource;
@@ -752,10 +753,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let gov_state = Arc::new(PgGovernanceApiState {
             is_billing_enabled: billing,
             license: Arc::clone(license_provider),
-            internal_service_secret: context
-                .env
-                .get_non_empty("ONEUPTIME_SECRET")
-                .unwrap_or_default(),
+            cluster_key: cluster_key_check(context.env, context.datastores, context.signing_key),
             store: Arc::clone(governance_store),
         });
 
@@ -805,7 +803,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     build_pg_backup_router(Arc::clone(&gov_state), auth.clone())
                 }
                 EnterpriseRouterKind::CustomNotificationChannels => {
-                    build_pg_custom_channel_router(Arc::clone(&gov_state), auth.clone())
+                    build_pg_custom_channel_router(Arc::clone(&gov_state))
                 }
                 EnterpriseRouterKind::SessionLength => {
                     build_pg_session_length_router(Arc::clone(&gov_state), auth.clone())

@@ -1,7 +1,7 @@
 //! Core OneUptime Health routes served by `ou-admin` (#14023), matching
 //! `packages/App/API/AdminHealth.ts` for every edition (Community & Enterprise):
 //!
-//! Cluster-key authenticated (`require_cluster_key`):
+//! Behind the check of the cluster key (`ClusterKeyAuthorization::guard`):
 //! - `POST /api/admin/health/support-bundle`
 //! - `POST /api/admin/health/backup-run`
 //! - `POST /api/admin/health/host-checks`

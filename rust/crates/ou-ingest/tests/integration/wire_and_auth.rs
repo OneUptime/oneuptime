@@ -508,14 +508,7 @@ async fn auth_store_shedding_job_queue_and_buffer() -> TestResult {
         );
     }
 
-    // Cluster key, IoT device, CloudStream, OIDC
-    assert!(!store.verify_cluster_key("anything"));
-    store.set_cluster_key("secret"); // shipped placeholder refused
-    assert!(!store.verify_cluster_key("secret"));
-    store.set_cluster_key("prod-cluster+key/99");
-    assert!(store.verify_cluster_key("prod-cluster%2Bkey%2F99"));
-    assert!(!store.verify_cluster_key("wrong"));
-
+    // IoT device, CloudStream, OIDC
     let cred = IoTDeviceCredential::new("c1", "proj-1", "fleet-a", "dev-1", "dev-secret");
     store.upsert_iot_device(cred);
     assert!(store.find_iot_device("C1").await?.is_some());

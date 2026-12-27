@@ -10,9 +10,16 @@
 //! cluster key the services call each other with is derived from it when
 //! `ONEUPTIME_SECRET` is unset or shipped.
 
+use std::sync::Arc;
+
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_config::EnvSource;
+use ou_security::{
+    CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
+};
 use sqlx::PgPool;
+
+use crate::datastores::Datastores;
 
 /// What Node's `EncryptionSecret` is when `ENCRYPTION_SECRET` is not set.
 pub const DEFAULT_ENCRYPTION_SECRET: &str = "secret";
@@ -28,6 +35,29 @@ pub const MALFORMED_STORED_KEY: &str = "The InstanceTokenSigningKey table holds 
 pub fn encryption_secret(env: &EnvSource) -> String {
     env.encryption_secret()
         .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string())
+}
+
+/// The key this installation's services name to each other's internal routes
+/// (`ClusterKeyAuthorization.getInstallationClusterKey`).
+pub(crate) fn installation_cluster_key(env: &EnvSource, signing_key: &TokenSigningKey) -> String {
+    let configured = env.get_non_empty("ONEUPTIME_SECRET");
+    ou_security::installation_cluster_key(configured.as_deref(), signing_key.active_key())
+}
+
+/// The check of that key, behind which stands every route only OneUptime's own services call
+/// (`ClusterKeyAuthorization::guard`). Wrong keys are counted for all servers together.
+pub fn cluster_key_check(
+    env: &EnvSource,
+    datastores: &Datastores,
+    signing_key: &TokenSigningKey,
+) -> Arc<ClusterKeyAuthorization> {
+    let wrong_keys = CacheRateLimitStore::new(datastores.app_cache());
+    Arc::new(ClusterKeyAuthorization::new(
+        env.get_non_empty("ONEUPTIME_SECRET"),
+        signing_key.active_key(),
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(wrong_keys))),
+        ClientIpResolver::from_env(env),
+    ))
 }
 
 /// What the log says when the installation's own key signs (Node's

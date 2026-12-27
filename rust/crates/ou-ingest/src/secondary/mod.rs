@@ -350,17 +350,6 @@ pub(super) fn secondary_ingest_route(method: &Method, path: &str) -> Option<Inge
     )
 }
 
-pub(super) async fn authorize_cluster_key_middleware(
-    State(key_store): State<Arc<dyn TelemetryKeyStore>>,
-    req: Request,
-    next: Next,
-) -> Response {
-    key_store
-        .cluster_key_authorization()
-        .authorize_request(req, next)
-        .await
-}
-
 /// Builds the secondary telemetry router with an explicitly configured `MqttBroker`, or without
 /// MQTT for `None`.
 pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Option<Arc<MqttBroker>>) -> Router {
@@ -402,13 +391,13 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Option<Arc<MqttBroke
         .route("/metrics/queue-size", get(metrics_queue_size))
         .with_state(state.clone());
 
-    let writer_insert = Router::new()
-        .route("/telemetry-writer/insert", post(telemetry_writer_insert))
-        .route("/telemetry-writer/handoff", post(telemetry_wal_handoff))
-        .layer(axum::middleware::from_fn_with_state(
-            key_store.clone(),
-            authorize_cluster_key_middleware,
-        ))
+    let from_other_servers = key_store
+        .cluster_key_authorization()
+        .guard(
+            Router::new()
+                .route("/telemetry-writer/insert", post(telemetry_writer_insert))
+                .route("/telemetry-writer/handoff", post(telemetry_wal_handoff)),
+        )
         .with_state(state.clone());
 
     let internal_metrics = Router::new()
@@ -428,7 +417,7 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Option<Arc<MqttBroke
     Router::new()
         .nest("/telemetry", prefixed.clone().merge(telemetry_only))
         .merge(prefixed)
-        .merge(writer_insert)
+        .merge(from_other_servers)
         .merge(internal_metrics)
         .merge(ws_mqtt)
         .layer(axum::middleware::from_fn_with_state(

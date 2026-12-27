@@ -35,9 +35,7 @@ use ou_ingest::session_replay::{self, SessionReplayChunkStorage, SessionReplaySt
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
-use ou_security::{
-    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
-};
+use ou_security::ClusterKeyAuthorization;
 use ou_telemetry::auth::{
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
     MISSING_INGESTION_TOKEN_MESSAGE, UNEXPLAINED_SERVER_ERROR_MESSAGE,
@@ -210,20 +208,11 @@ impl PayAsYouGo for Billing {
     }
 }
 
-/// The installation's cluster key, as an installation configures it.
-fn cluster_key_value() -> String {
-    concat!("cluster-", "fixture-", "value").to_string()
-}
-
 fn cluster_key() -> Arc<ClusterKeyAuthorization> {
-    Arc::new(ClusterKeyAuthorization::new(
-        Some(cluster_key_value()),
+    ClusterKeyAuthorization::in_memory(
+        Some(concat!("cluster-", "fixture-", "value")),
         concat!("signing-", "fixture"),
-        Arc::new(WrongClusterKeyLimit::new(Arc::new(
-            InMemoryRateLimitStore::new(),
-        ))),
-        ClientIpResolver::new(1),
-    ))
+    )
 }
 
 /// What a store is built with.
@@ -420,11 +409,6 @@ async fn a_key_node_wrote_is_the_ingests_key_by_its_secret_and_by_its_id() -> Te
     let printed = format!("{store:?}");
     assert!(printed.contains("PgTelemetryKeyStore"));
     assert!(!printed.contains(SERVER) && !printed.contains(&node_secret()));
-
-    // The cluster key is the installation's.
-    assert!(store.verify_cluster_key(&cluster_key_value()));
-    assert!(!store.verify_cluster_key("another-value"));
-    assert!(!store.verify_cluster_key(""));
     Ok(())
 }
 

@@ -44,6 +44,7 @@ use ou_ee::session_length::{
     get_session_length_setting_problem, parse_session_length_preview,
     SEPARATE_SSO_SESSION_LENGTHS_PROBLEM, SESSION_IDLE_TIMEOUT_PROBLEM, SESSION_LENGTH_PROBLEM,
 };
+use ou_security::ClusterKeyAuthorization;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -355,7 +356,7 @@ async fn session_length_preview_validation_idle_and_sso_rules() -> TestResult {
     let state = Arc::new(PgGovernanceApiState {
         is_billing_enabled: false,
         license: make_license(true)?,
-        internal_service_secret: String::new(),
+        cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
         store: Arc::clone(&store),
     });
     let app = build_pg_session_length_router(state, ids.auth());

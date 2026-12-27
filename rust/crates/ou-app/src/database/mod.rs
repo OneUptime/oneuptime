@@ -935,14 +935,8 @@ pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDep
     let key_source: ClusterKeySource = Arc::new(move || {
         let (env, pool) = (env.clone(), pool.clone());
         Box::pin(async move {
-            let secret = env.get_non_empty("ONEUPTIME_SECRET");
-            let configured = secret.filter(|s| !ou_config::setup::is_shipped_secret_value(Some(s)));
-            if let Some(secret) = configured {
-                return Ok(secret);
-            }
             let signing_key = keys::token_signing_key(&pool, &env).await?;
-            let label = ou_security::INSTALLATION_CLUSTER_KEY_LABEL;
-            Ok(hex::encode(signing_key.derive_key(label)))
+            Ok(keys::installation_cluster_key(&env, &signing_key))
         })
     });
     WorkflowHookDeps::new(

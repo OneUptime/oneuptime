@@ -9,14 +9,16 @@
 use crate::client_ip::ClientIpResolver;
 use crate::node_text::{is_hyphenated_uuid, is_javascript_space};
 use crate::rate_limit::{
-    build_rate_limit_response, Clock, RateLimitStore, SystemClock, WrongClusterKeyLimit,
+    build_rate_limit_response, Clock, InMemoryRateLimitStore, RateLimitStore, SystemClock,
+    WrongClusterKeyLimit,
 };
 use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
+use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
-use axum::middleware::Next;
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_config::EnvSource;
@@ -27,8 +29,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
-/// Key derivation label for fallback installation cluster keys (`ClusterKeyAuthorization.ts`).
-pub const INSTALLATION_CLUSTER_KEY_LABEL: &str = "oneuptime-installation-cluster-key";
+/// What the key of an installation without one of its own is derived under
+/// (`ClusterKeyAuthorization.ts`).
+const INSTALLATION_CLUSTER_KEY_LABEL: &str = "oneuptime-installation-cluster-key";
 
 /// Request header carrying an MCP OAuth API delegation token.
 pub const MCP_DELEGATION_HEADER: &str = "x-oneuptime-mcp-delegation";
@@ -133,44 +136,82 @@ fn hex_digest(value: &str) -> Option<[u8; 32]> {
 // 1. ClusterKeyAuthorization
 // ============================================================================
 
-/// Server-side verification configuration for internal OneUptime cluster-key routes.
+/// The key this installation's services present to each other: its `ONEUPTIME_SECRET`, or,
+/// where that is unset or a value the repository ships, one derived from the key the
+/// installation signs its tokens with (`getInstallationClusterKey`).
+pub fn installation_cluster_key(
+    configured_secret: Option<&str>,
+    token_signing_key: &str,
+) -> String {
+    match configured_secret {
+        Some(secret) if !is_shipped_secret_value(Some(secret)) => secret.to_string(),
+        _ => hex::encode(derive_purpose_key(
+            token_signing_key,
+            INSTALLATION_CLUSTER_KEY_LABEL,
+        )),
+    }
+}
+
+/// The check of the installation's cluster key, which every route that OneUptime's services
+/// alone call is behind ([`Self::guard`]).
 #[derive(Clone)]
 pub struct ClusterKeyAuthorization {
-    /// Configured `ONEUPTIME_SECRET`, if set.
-    configured_secret: Option<String>,
-    /// Installation token signing key used to derive the fallback key when
-    /// `ONEUPTIME_SECRET` is unset or a shipped placeholder.
-    token_signing_key: String,
+    /// The installation's key as a request carries it (`encodeURIComponent`).
+    wire_key: String,
     /// Distinct wrong-key limiter (`cluster-key:wrong-keys:`).
     wrong_key_limit: Arc<WrongClusterKeyLimit>,
     /// Trusted proxy IP resolver.
     ip_resolver: ClientIpResolver,
 }
 
-/// The cluster key and the key it falls back to are secrets: neither is printed.
+/// The cluster key is a secret: it is not printed.
 impl std::fmt::Debug for ClusterKeyAuthorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClusterKeyAuthorization")
-            .field("has_configured_secret", &self.configured_secret.is_some())
             .field("ip_resolver", &self.ip_resolver)
             .finish_non_exhaustive()
     }
 }
 
 impl ClusterKeyAuthorization {
-    /// Creates a new `ClusterKeyAuthorization` verifier.
+    /// The check of the key [`installation_cluster_key`] makes of the installation's two
+    /// secrets, whose wrong keys `wrong_key_limit` counts.
     pub fn new(
         configured_secret: Option<String>,
         token_signing_key: impl Into<String>,
         wrong_key_limit: Arc<WrongClusterKeyLimit>,
         ip_resolver: ClientIpResolver,
     ) -> Self {
+        let key = installation_cluster_key(configured_secret.as_deref(), &token_signing_key.into());
         Self {
-            configured_secret,
-            token_signing_key: token_signing_key.into(),
+            wire_key: encode_cluster_key_header_value(&key).unwrap_or(key),
             wrong_key_limit,
             ip_resolver,
         }
+    }
+
+    /// The check of a server on its own, which counts wrong keys in its memory alone.
+    pub fn in_memory(configured_secret: Option<&str>, token_signing_key: &str) -> Arc<Self> {
+        let limits = Arc::new(InMemoryRateLimitStore::new());
+        Arc::new(Self::new(
+            configured_secret.map(str::to_string),
+            token_signing_key,
+            Arc::new(WrongClusterKeyLimit::new(limits)),
+            ClientIpResolver::default(),
+        ))
+    }
+
+    /// `routes`, which OneUptime's own services alone call: each is reached with the
+    /// installation's cluster key in the request's header, and refuses any other request
+    /// before it reads its body.
+    pub fn guard<S>(self: &Arc<Self>, routes: Router<S>) -> Router<S>
+    where
+        S: Clone + Send + Sync + 'static,
+    {
+        routes.route_layer(from_fn_with_state(
+            Arc::clone(self),
+            Self::authorize_request,
+        ))
     }
 
     /// Returns the prefixed alternate header name (`x-` + `CLUSTER_KEY_HEADER`).
@@ -178,22 +219,10 @@ impl ClusterKeyAuthorization {
         format!("x-{CLUSTER_KEY_HEADER}")
     }
 
-    /// Returns the raw installation cluster key (configured secret if non-shipped,
-    /// otherwise `HMAC-SHA256(token_signing_key, "oneuptime-installation-cluster-key")` hex).
-    pub fn installation_cluster_key(&self) -> String {
-        match self.configured_secret.as_deref() {
-            Some(secret) if !is_shipped_secret_value(Some(secret)) => secret.to_string(),
-            _ => hex::encode(derive_purpose_key(
-                &self.token_signing_key,
-                INSTALLATION_CLUSTER_KEY_LABEL,
-            )),
-        }
-    }
-
-    /// Returns the wire-encoded cluster key (`encodeURIComponent(installation_cluster_key)`).
-    pub fn expected_wire_key(&self) -> String {
-        let raw = self.installation_cluster_key();
-        encode_cluster_key_header_value(&raw).unwrap_or(raw)
+    /// The installation's cluster key as a request carries it
+    /// (`encodeURIComponent(getInstallationClusterKey())`).
+    pub fn expected_wire_key(&self) -> &str {
+        &self.wire_key
     }
 
     /// Returns `true` if `presented` is a shipped placeholder secret (raw or URL-decoded).
@@ -257,49 +286,29 @@ impl ClusterKeyAuthorization {
         out
     }
 
-    /// Constant-time SHA-256 verification against the installation's wire cluster key,
-    /// always refusing empty and shipped placeholder values first.
-    pub fn is_accepted_key(&self, presented: &str) -> bool {
-        if presented.is_empty() || Self::is_shipped_presented_key(presented) {
-            return false;
-        }
-        let expected = self.expected_wire_key();
-        timing_safe_equal(presented, &expected)
-    }
-
-    /// Computes the HMAC-SHA256 digest of a wrong key under the installation's key
-    /// so raw wrong keys are never stored in Redis/Valkey.
-    pub fn wrong_key_digest(&self, presented: Option<&str>) -> String {
-        match presented {
-            Some(s) => {
-                let expected = self.expected_wire_key();
-                hex::encode(hmac_sha256_bytes(expected.as_bytes(), s.as_bytes()))
-            }
-            None => "not-text".to_string(),
-        }
+    /// The digest a wrong key is counted as: made under the installation's key, so that no key
+    /// is ever kept.
+    pub fn wrong_key_digest(&self, presented: &str) -> String {
+        hex::encode(hmac_sha256_bytes(
+            self.expected_wire_key().as_bytes(),
+            presented.as_bytes(),
+        ))
     }
 
     /// The wrong-key limit's step for a request that presented `presented`, once it was
-    /// compared (`is_accepted`), as `ClusterKeyAuthorization` takes it for every route that
-    /// takes the cluster key: the 429 to answer it with when its client is over the limit -
+    /// compared (`is_accepted`): the 429 to answer it with when its client is over the limit -
     /// a wrong key counted first, as its digest - or `None` when it may be answered as its key
-    /// deserves (`WrongClusterKeyLimit`). The client is the address the proxies
-    /// `TRUSTED_PROXY_HOPS` counts wrote, else `peer`, else `"unknown"`.
-    pub async fn refusal_for_wrong_keys(
+    /// deserves (`WrongClusterKeyLimit`).
+    async fn refusal_for_wrong_keys(
         &self,
-        headers: &HeaderMap,
-        peer: Option<std::net::IpAddr>,
+        client_ip: &str,
         presented: &str,
         is_accepted: bool,
     ) -> Option<Response<Body>> {
-        let client_ip = self
-            .ip_resolver
-            .resolve(headers, peer)
-            .unwrap_or_else(|| "unknown".to_string());
-        let digest = (!is_accepted).then(|| self.wrong_key_digest(Some(presented)));
+        let digest = (!is_accepted).then(|| self.wrong_key_digest(presented));
         let refusal = self
             .wrong_key_limit
-            .check(&client_ip, digest.as_deref())
+            .check(client_ip, digest.as_deref())
             .await?;
         Some(build_rate_limit_response(
             StatusCode::TOO_MANY_REQUESTS,
@@ -308,9 +317,10 @@ impl ClusterKeyAuthorization {
         ))
     }
 
-    /// Axum middleware enforcing cluster-key header authentication and distinct wrong-key limits.
-    pub async fn authorize_request(
-        self: Arc<Self>,
+    /// Node's `isAuthorizedServiceMiddleware`, which each route behind [`Self::guard`] asks
+    /// first.
+    async fn authorize_request(
+        State(this): State<Arc<Self>>,
         req: Request<Body>,
         next: Next,
     ) -> Response<Body> {
@@ -339,19 +349,22 @@ impl ClusterKeyAuthorization {
             );
         }
 
-        let is_accepted = self.is_accepted_key(&presented);
-
+        let is_accepted = timing_safe_equal(&presented, this.expected_wire_key());
+        // The address the proxies `TRUSTED_PROXY_HOPS` counts wrote, else the connection's.
         let peer = req
             .extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|info| info.0.ip());
-        if let Some(refusal) = self
-            .refusal_for_wrong_keys(req.headers(), peer, &presented, is_accepted)
+        let client_ip = this
+            .ip_resolver
+            .resolve(req.headers(), peer)
+            .unwrap_or_else(|| "unknown".to_string());
+        if let Some(refusal) = this
+            .refusal_for_wrong_keys(&client_ip, &presented, is_accepted)
             .await
         {
             return refusal;
         }
-
         if !is_accepted {
             return json_error(StatusCode::BAD_REQUEST, "Invalid cluster key provided");
         }

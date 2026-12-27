@@ -13,6 +13,9 @@
 use crate::connect::connecting_within;
 use crate::metrics::MeasuredRequestExt;
 use crate::tls::trusting_process_roots;
+pub use ou_config::setup::{
+    is_shipped_secret_value, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
+};
 use ou_runtime::app_metrics::http::ClientTarget;
 use serde_json::Value;
 use std::time::Duration;
@@ -20,12 +23,6 @@ use thiserror::Error;
 
 /// HTTP header carrying the cluster key between OneUptime's own internal services.
 pub const CLUSTER_KEY_HEADER: &str = "clusterkey";
-
-/// Legacy fallback secret value shipped in older configurations.
-pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
-
-/// Substring present in every placeholder secret shipped in `config.example.env`.
-pub const SHIPPED_SECRET_PLACEHOLDER_MARK: &str = "please-change-this";
 
 /// Errors returned when presenting the cluster key on an internal request.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -41,18 +38,6 @@ pub enum ClusterKeyError {
     /// Upstream internal service returned a non-2xx HTTP status (including 3xx redirects).
     #[error("notification service status {0}")]
     UpstreamStatus(u16),
-}
-
-/// Returns `true` when `value` is unset, blank, `"secret"`, or contains
-/// `"please-change-this"` (exact parity with `EnvironmentConfig.isShippedSecretValue`).
-pub fn is_shipped_secret_value(value: Option<&str>) -> bool {
-    let Some(raw) = value else {
-        return true;
-    };
-    let trimmed = raw.trim();
-    trimmed.is_empty()
-        || trimmed == SHIPPED_SECRET_FALLBACK
-        || trimmed.contains(SHIPPED_SECRET_PLACEHOLDER_MARK)
 }
 
 /// URI-encodes `raw_key` with exact ECMAScript `encodeURIComponent` semantics,

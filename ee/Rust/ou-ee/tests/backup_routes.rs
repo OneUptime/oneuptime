@@ -27,6 +27,7 @@ use ou_ee::backup_storage::BackupStorage;
 use ou_ee::governance::{build_pg_backup_router, PgGovernanceApiState};
 use ou_http_kit::{ProxyConfig, SsrfPolicy};
 use ou_jobs::PgJobQueue;
+use ou_security::ClusterKeyAuthorization;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -49,7 +50,7 @@ impl Page {
             Arc::new(PgGovernanceApiState {
                 is_billing_enabled: false,
                 license: Arc::clone(&acme.license),
-                internal_service_secret: "secret".to_string(),
+                cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
                 store: Arc::clone(&acme.store),
             }),
             ids.auth(),

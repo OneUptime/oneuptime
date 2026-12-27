@@ -19,6 +19,7 @@ use ou_db_pg::{
     UserTenantAccessPermission,
 };
 use ou_jobs::PgJobQueue;
+use ou_security::ClusterKeyAuthorization;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
     build_router, BaseModelStore, PgBaseModelStore, PgWorkflowQueue, PgWorkflowStore,
@@ -104,8 +105,7 @@ impl Server {
         let mut engine = WorkflowEngine::in_memory(Arc::clone(&store), Arc::clone(&queue));
         engine.model_store = Arc::clone(&model_store);
         let state = WorkflowState {
-            cluster_key: "cluster-key".to_string(),
-            cluster_key_authorization: None,
+            cluster_key: ClusterKeyAuthorization::in_memory(Some("cluster-key"), "unused"),
             server_products: None,
             store,
             queue,
