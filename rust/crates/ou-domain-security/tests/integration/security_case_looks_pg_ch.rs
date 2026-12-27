@@ -854,3 +854,75 @@ async fn after_it_closes_a_case_that_was_no_threat_the_blocks_are_lifted_and_an_
     assert_eq!(shop.ai.runs(case, TRIAGE).await?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_existing_unfinished_ai_run_with_different_target_case_or_padding_is_reused(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) =
+        ou_testkit::or_skip!(fresh_clickhouse_tables(&["SecurityEventItemV1"]).await?);
+    let shop = Shop::over(&pool, clickhouse).await?;
+
+    let address = "2a03:2880:f11c:8083::1";
+    let case = shop.triaged_case(address, "malicious").await?;
+    let existing_run_id = Uuid::new_v4();
+    let steps = json!([{
+        "id": "s1",
+        "action": "Block Address",
+        "requiresApproval": true,
+        "config": { "blockAction": "Block", "duration": "OneDay" }
+    }]);
+    let step_results = json!([{
+        "stepId": "s1",
+        "status": "Waiting for Approval",
+        "targets": [{
+            "type": "IP Address",
+            "value": " 2A03:2880:F11C:8083:0:0:0:1 ",
+            "reason": "On the Case",
+            "state": "Proposed"
+        }]
+    }]);
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" (
+               "_id", "version", "projectId", "securityCaseId", "playbookName",
+               "trigger", "status", "steps", "stepResults", "currentStepIndex",
+               "threatIntelMatched", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, 'Block the address',
+               'OneUptime AI', 'Waiting for Approval', $4, $5, 0,
+               FALSE, NOW(), NOW()
+           )"#,
+    )
+    .bind(existing_run_id)
+    .bind(shop.ai.id)
+    .bind(case)
+    .bind(&steps)
+    .bind(&step_results)
+    .execute(&pool)
+    .await?;
+
+    shop.look(case).await?;
+    assert_eq!(
+        shop.log(case).await?,
+        ["TakeCase Done OnItsOwn", "BlockAddress Asked SettingAsks"]
+    );
+    assert_eq!(shop.stands(case).await?, "WaitingForPeople");
+
+    let linked_run_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "securityPlaybookRunId" FROM "SecurityCaseAiAction"
+           WHERE "securityCaseId" = $1 AND "kind" = 'BlockAddress'"#,
+    )
+    .bind(case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(linked_run_id, Some(existing_run_id));
+
+    let run_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "SecurityPlaybookRun" WHERE "securityCaseId" = $1"#,
+    )
+    .bind(case)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(run_count, 1);
+    Ok(())
+}
