@@ -1,6 +1,6 @@
 # Hosts ohne Agent
 
-Überwachen Sie Linux- und BSD-Server, Windows-Server, SNMP-fähige Hosts und Appliances sowie Bare-Metal-BMCs, ohne Software auf dem Zielsystem zu installieren. Eine OneUptime-Sonde fragt jeden Host mit schreibgeschützten Befehlen ab und wandelt die erfassten Werte in dieselben OpenTelemetry-Metriken um, die der [OpenTelemetry Collector](/docs/telemetry/hosts) sendet. So funktionieren jede **Hosts**-Seite, jede Integritätsregel und jede Vorlage für den [Host-Monitor](/docs/monitor/host-monitor) genauso wie gewohnt.
+Überwachen Sie Linux-, FreeBSD-, OpenBSD- und Windows-Server, SNMP-fähige Hosts und Appliances sowie Bare-Metal-BMCs, ohne Software auf dem Zielsystem zu installieren. Eine OneUptime-Sonde fragt jeden Host mit schreibgeschützten Befehlen ab und wandelt die erfassten Werte in dieselben OpenTelemetry-Metriken um, die der [OpenTelemetry Collector](/docs/telemetry/hosts) sendet. So funktionieren jede **Hosts**-Seite, jede Integritätsregel und jede Vorlage für den [Host-Monitor](/docs/monitor/host-monitor) genauso wie gewohnt.
 
 :::cards
 - [Collector oder Sonde?](#collector-oder-sonde): Agentenlose Abfrage mit dem OpenTelemetry Collector vergleichen.
@@ -26,7 +26,7 @@ Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung f�
 | | OpenTelemetry Collector | Sonde (diese Seite) |
 | --- | --- | --- |
 | Software auf dem Host | `otelcol-contrib` und `opampsupervisor` | Keine |
-| CPU, Arbeitsspeicher, Datenträger, Netzwerk, Prozesse, Dienste | Enthalten | Enthalten (SSH, WinRM, SNMP) |
+| CPU, Arbeitsspeicher, Datenträger, Netzwerk, Prozesse, Dienste | Enthalten | Was [das Protokoll liest](#was-jedes-protokoll-liest) |
 | Bare-Metal-Hardware (Netzteile, Lüfter, Temperatur, RAID) | Nicht enthalten | Enthalten (Redfish BMC) |
 | Systemlogs, Windows-Ereignisprotokolle, kontinuierliche Profile | Enthalten | Nicht enthalten (jederzeit zum Collector wechseln) |
 | Netzwerkrichtung | Ausgehendes HTTPS von jedem Host | Eingehend von Ihrer Sonde zu jedem Host |
@@ -35,13 +35,29 @@ Alle 10 Sekunden fragt Ihre Sonde bei OneUptime nach Hosts, die zur Erfassung f�
 
 Sie können jeden Host auf seiner Seite **Einstellungen** jederzeit zwischen **Agentenlos (Sonde)** und **OpenTelemetry Collector** umstellen und dabei seinen Verlauf, seine Monitore, Beschriftungen und Verantwortlichen behalten.
 
+### Was jedes Protokoll liest
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, Arbeitsspeicher, Swap, Laufzeit | Ja | Ja | Ja | Ja |
+| Lastdurchschnitt | Ja | Ja | Nein | Mit `UCD-SNMP-MIB` |
+| Speicherplatz der Dateisysteme | Ja | Ja | Ja | Ja |
+| Inodes der Dateisysteme | Ja | Ja | Nein | Nein |
+| Netzwerkverkehr | Ja | Ja | Ja | Ja |
+| Lesen und Schreiben auf Datenträgern | Ja | Ja | Ja | Nein |
+| Anzahl der Prozesse | Nach Zustand | Nach Zustand | Insgesamt | Insgesamt |
+| Top-Prozesse, sobald eingeschaltet | Ja | Ja | Ja | Nein |
+| Dienste | systemd-Units | Nein | Windows-Dienste | Nein |
+
+Redfish liest die Hardware eines Servers und nichts von seinem Betriebssystem. Bei SSH und WinRM steht im Ergebnis des Verbindungstests und auf der Seite **Einstellungen** des Hosts, was er nicht geliefert hat und warum.
+
 ## Bevor Sie beginnen
 
 - **Eine Sonde, die Ihre Hosts erreichen kann.** Nutzen Sie eine [benutzerdefinierte Sonde](/docs/probe/custom-probe) in Ihrem privaten Netzwerk. In OneUptime Cloud erhalten gemeinsam genutzte Sonden niemals Host-Zugangsdaten. In einer selbst gehosteten Installation können auch die eigenen Sonden Ihrer Instanz Daten erfassen.
 - **Schreibgeschützte Zugangsdaten für jedes Protokoll, das Sie nutzen möchten.** Erstellen Sie ein dediziertes Konto mit minimalen Rechten statt `root` oder einem Domänenadministrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Erstellen Sie einen dedizierten schreibgeschützten Benutzer ohne `sudo`, fügen Sie den öffentlichen Teil eines Ed25519-Schlüsselpaars zu seiner Datei `authorized_keys` hinzu und notieren Sie den SSH-Fingerabdruck des Hosts, damit Sie ihn bei der ersten Verbindung prüfen können:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Die Sonde führt ausschließlich schreibgeschützte Befehle aus, die `/proc`, `df`, `systemctl` und `ps` über TCP-Port `22` lesen.
+Unter FreeBSD und OpenBSD legen Sie den Benutzer als root mit den Befehlen des Systems an:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Über TCP-Port `22` führt die Sonde nur lesende Befehle aus und nie `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` und `head`. Sie liest Dateien in `/proc` sowie `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` und `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` und `cat`.
 
 @tab Windows (WinRM)
 Aktivieren Sie WinRM über HTTPS auf TCP-Port `5986` und erstellen Sie ein dediziertes lokales oder Active-Directory-Konto. Für CPU, Arbeitsspeicher, Datenträger, Netzwerk und Prozesse braucht es keine Administratorrechte:
@@ -99,7 +131,7 @@ Wählen Sie **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** oder **Ba
 
 ### Verbindung testen und Fingerabdruck vertrauen
 
-Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme. Unter Windows sagt sie auch, wenn das Konto Dienste oder Leistungsindikatoren nicht lesen darf.
+Klicken Sie auf **Verbindung testen**. Die Sonde verbindet sich mit dem Host, prüft die Authentifizierung und meldet das erkannte Betriebssystem, CPU-Kerne, Arbeitsspeicher und Dateisysteme. Sie zeigt auch, was sie nicht lesen konnte und warum, etwa Dienste auf einem Host ohne systemd oder unter Windows ohne das Recht dazu.
 
 Bei SSH-Hosts sowie selbstsignierten WinRM-HTTPS- oder Redfish-Zertifikaten stoppt der erste Test vor dem Senden der Zugangsdaten (oder die Zertifikatsprüfung schlägt fehl) und zeigt den SHA-256-Fingerabdruck des Hosts an. Vergleichen Sie den Fingerabdruck mit dem Host und klicken Sie auf **Diesem Fingerabdruck vertrauen und erneut testen**.
 

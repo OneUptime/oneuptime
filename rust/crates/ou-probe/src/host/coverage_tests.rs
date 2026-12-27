@@ -1030,18 +1030,15 @@ async fn redfish_ssh_router_tls_and_types_cover_remaining_branches() -> TestResu
     let _ = build_redfish_host_snapshot(&RedfishCollectedData::default(), "bm-empty", 1000);
 
     // 2. SSH command builder, parser fallbacks (df -k, mountpoint filters, UnsupportedOs), LiveSshCommandExecutor cred & closed-port checks
-    let cmd_all = build_ssh_read_only_command(
-        &HostCollectionOptions {
-            collect_processes: Some(true),
-            collect_services: Some(false),
-            max_processes: Some(10),
-            ..Default::default()
-        },
-        false,
-    );
+    let cmd_all = build_ssh_read_only_command(&HostCollectionOptions {
+        collect_processes: Some(true),
+        collect_services: Some(false),
+        max_processes: Some(10),
+        ..Default::default()
+    });
     assert!(cmd_all.contains("TOP_PROCESSES") && !cmd_all.contains("SYSTEMD_UNITS"));
-    let cmd_light = build_ssh_read_only_command(&HostCollectionOptions::default(), true);
-    assert!(!cmd_light.contains("PROC_NET_DEV"));
+    let cmd_test = build_ssh_read_only_command(&HostCollectionOptions::default());
+    assert!(cmd_test.contains("PROC_NET_DEV") && !cmd_test.contains("TOP_PROCESSES"));
     assert!(parse_proc_stat("cpu  1 2").is_none());
     let _ = compute_cpu_utilization_from_counters(
         RawCpuCounters {

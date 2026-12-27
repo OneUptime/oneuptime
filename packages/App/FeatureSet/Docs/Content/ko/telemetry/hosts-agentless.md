@@ -1,6 +1,6 @@
 # 에이전트 없는 호스트
 
-대상 머신에 소프트웨어를 설치하지 않고도 Linux 및 BSD 서버, Windows 서버, SNMP 지원 호스트와 어플라이언스, 베어메탈 BMC를 모니터링합니다. OneUptime 프로브가 읽기 전용 명령으로 각 호스트를 폴링하고 수집한 데이터를 [OpenTelemetry Collector](/docs/telemetry/hosts)가 보내는 것과 동일한 OpenTelemetry 메트릭으로 변환하므로, 모든 **호스트** 페이지, 상태 규칙, [호스트 모니터](/docs/monitor/host-monitor) 템플릿이 똑같이 작동합니다.
+대상 머신에 소프트웨어를 설치하지 않고도 Linux, FreeBSD, OpenBSD, Windows 서버, SNMP 지원 호스트와 어플라이언스, 베어메탈 BMC를 모니터링합니다. OneUptime 프로브가 읽기 전용 명령으로 각 호스트를 폴링하고 수집한 데이터를 [OpenTelemetry Collector](/docs/telemetry/hosts)가 보내는 것과 동일한 OpenTelemetry 메트릭으로 변환하므로, 모든 **호스트** 페이지, 상태 규칙, [호스트 모니터](/docs/monitor/host-monitor) 템플릿이 똑같이 작동합니다.
 
 :::cards
 - [컬렉터와 프로브 비교](#컬렉터와-프로브-비교): 에이전트 없는 폴링과 OpenTelemetry Collector를 비교합니다.
@@ -26,7 +26,7 @@ flowchart TB
 | | OpenTelemetry Collector | 프로브(이 페이지) |
 | --- | --- | --- |
 | 호스트에 설치하는 소프트웨어 | `otelcol-contrib` 및 `opampsupervisor` | 없음 |
-| CPU, 메모리, 디스크, 네트워크, 프로세스, 서비스 | 포함 | 포함(SSH, WinRM, SNMP) |
+| CPU, 메모리, 디스크, 네트워크, 프로세스, 서비스 | 포함 | [프로토콜이 읽는 항목](#프로토콜별로-읽는-항목) |
 | 베어메탈 하드웨어(PSU, 팬, 온도, RAID) | 미포함 | 포함(Redfish BMC) |
 | 시스템 로그, Windows 이벤트 로그, 연속 프로파일 | 포함 | 미포함(언제든 컬렉터로 전환 가능) |
 | 네트워크 방향 | 각 호스트에서 나가는 HTTPS | 프로브에서 각 호스트로 들어가는 연결 |
@@ -35,13 +35,29 @@ flowchart TB
 
 호스트의 **설정** 페이지에서 기록, 모니터, 레이블, 소유자를 유지한 채 언제든지 **에이전트 없음 (프로브)** 과 **OpenTelemetry Collector** 간에 전환할 수 있습니다.
 
+### 프로토콜별로 읽는 항목
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, 메모리, 스왑, 가동 시간 | 예 | 예 | 예 | 예 |
+| 평균 부하 | 예 | 예 | 아니요 | `UCD-SNMP-MIB`가 있는 경우 |
+| 파일 시스템 공간 | 예 | 예 | 예 | 예 |
+| 파일 시스템 inode | 예 | 예 | 아니요 | 아니요 |
+| 네트워크 트래픽 | 예 | 예 | 예 | 예 |
+| 디스크 읽기와 쓰기 | 예 | 예 | 예 | 아니요 |
+| 프로세스 수 | 상태별 | 상태별 | 합계 | 합계 |
+| 상위 프로세스(켠 경우) | 예 | 예 | 예 | 아니요 |
+| 서비스 | systemd 유닛 | 아니요 | Windows 서비스 | 아니요 |
+
+Redfish는 서버의 하드웨어를 읽으며 운영 체제에서는 아무것도 읽지 않습니다. SSH와 WinRM에서는 호스트가 주지 않은 항목이 이유와 함께 연결 테스트 결과와 호스트의 **설정** 페이지에 표시됩니다.
+
 ## 시작하기 전에
 
 - **호스트에 연결할 수 있는 프로브.** 프라이빗 네트워크에 배포한 [사용자 지정 프로브](/docs/probe/custom-probe)를 사용하세요. OneUptime Cloud에서는 공유 프로브가 호스트 자격 증명을 받지 않습니다. 자체 호스팅 설치에서는 인스턴스 자체의 프로브로도 수집할 수 있습니다.
 - **사용할 각 프로토콜용 읽기 전용 자격 증명.** `root`나 도메인 관리자 대신 전용 최소 권한 계정을 만드세요.
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 `sudo` 권한이 없는 전용 읽기 전용 사용자를 만들고, Ed25519 키 쌍의 공개 키를 `authorized_keys`에 추가한 다음, 첫 연결 시 검증할 수 있도록 호스트의 SSH 지문을 기록해 두세요.
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-프로브는 TCP 포트 `22`를 통해 `/proc`, `df`, `systemctl`, `ps`를 읽는 엄격한 읽기 전용 명령만 실행합니다.
+FreeBSD와 OpenBSD에서는 root로 시스템 자체 명령을 사용해 사용자를 만드세요.
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+프로브는 TCP 포트 `22`를 통해 읽기 명령만 실행하며 `sudo`는 사용하지 않습니다.
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat`, `head`. `/proc`의 파일과 `/etc/os-release`를 읽습니다.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id`, `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date`, `cat`.
 
 @tab Windows (WinRM)
 TCP 포트 `5986`에서 HTTPS를 통한 WinRM을 활성화하고, 전용 로컬 또는 Active Directory 계정을 만드세요. CPU, 메모리, 디스크, 네트워크, 프로세스를 읽는 데는 관리자 권한이 필요하지 않습니다.
@@ -99,7 +131,7 @@ TCP 포트 `443`으로 연결할 수 있는 서버의 BMC 웹 인터페이스(De
 
 ### 연결 테스트 및 지문 신뢰
 
-**연결 테스트** 를 클릭합니다. 프로브가 호스트에 연결해 인증을 검증하고 감지된 OS, CPU 코어 수, 메모리, 파일 시스템을 보고합니다. Windows에서는 계정이 서비스나 성능 카운터를 읽을 수 없는 경우에도 알려 줍니다.
+**연결 테스트** 를 클릭합니다. 프로브가 호스트에 연결해 인증을 검증하고 감지된 OS, CPU 코어 수, 메모리, 파일 시스템을 보고합니다. 읽지 못한 항목과 그 이유도 보여 줍니다. 예를 들어 systemd가 없는 호스트의 서비스나 권한이 없는 Windows의 서비스입니다.
 
 SSH 호스트와 자체 서명된 WinRM HTTPS 또는 Redfish 인증서의 경우 첫 테스트는 자격 증명을 보내기 전에 중지되거나(또는 인증서 검증에 실패하고) 호스트의 SHA-256 지문을 표시합니다. 대상 호스트에서 지문을 확인한 뒤 **이 지문 신뢰 및 다시 테스트** 를 클릭합니다.
 

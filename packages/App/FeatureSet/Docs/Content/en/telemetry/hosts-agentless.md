@@ -1,6 +1,6 @@
 # Hosts Without an Agent
 
-Monitor Linux and BSD servers, Windows servers, SNMP-capable hosts and appliances, and bare-metal BMCs without installing software on the target machine. A OneUptime probe polls each host using read-only commands and converts what it collects into the same OpenTelemetry metrics the [OpenTelemetry Collector](/docs/telemetry/hosts) sends, so every **Hosts** page, health status rule, and [Host Monitor](/docs/monitor/host-monitor) template works the same way.
+Monitor Linux, FreeBSD, OpenBSD and Windows servers, SNMP-capable hosts and appliances, and bare-metal BMCs without installing software on the target machine. A OneUptime probe polls each host using read-only commands and converts what it collects into the same OpenTelemetry metrics the [OpenTelemetry Collector](/docs/telemetry/hosts) sends, so every **Hosts** page, health status rule, and [Host Monitor](/docs/monitor/host-monitor) template works the same way.
 
 :::cards
 - [Collector or probe?](#collector-or-probe): Compare agentless polling with the OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Every 10 seconds, your probe asks OneUptime for hosts due for collection and pen
 | | OpenTelemetry Collector | Probe (this page) |
 | --- | --- | --- |
 | Software on the host | `otelcol-contrib` and `opampsupervisor` | None |
-| CPU, memory, disk, network, processes, services | Included | Included (SSH, WinRM, SNMP) |
+| CPU, memory, disk, network, processes, services | Included | What [the protocol reads](#what-each-protocol-reads) |
 | Bare-metal hardware (PSU, fans, thermal, RAID) | Not included | Included (Redfish BMC) |
 | System logs, Windows Event Logs, continuous profiles | Included | Not included (switch to Collector anytime) |
 | Network direction | Outbound HTTPS from each host | Inbound from your probe to each host |
@@ -35,13 +35,29 @@ Every 10 seconds, your probe asks OneUptime for hosts due for collection and pen
 
 You can switch any host between **Agentless (Probe)** and **OpenTelemetry Collector** at any time on the host's **Settings** page while keeping its history, monitors, labels, and owners.
 
+### What each protocol reads
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, memory, swap, uptime | Yes | Yes | Yes | Yes |
+| Load average | Yes | Yes | No | With `UCD-SNMP-MIB` |
+| Space on file systems | Yes | Yes | Yes | Yes |
+| Inodes of file systems | Yes | Yes | No | No |
+| Network traffic | Yes | Yes | Yes | Yes |
+| Disk reads and writes | Yes | Yes | Yes | No |
+| Number of processes | By state | By state | In total | In total |
+| Top processes, once switched on | Yes | Yes | Yes | No |
+| Services | systemd units | No | Windows services | No |
+
+Redfish reads the hardware of a server and nothing of its operating system. Over SSH and WinRM, what a host did not give is listed with the reason, in the result of its connection test and on its **Settings** page.
+
 ## Before you begin
 
 - **A probe that can reach your hosts.** Use a [custom probe](/docs/probe/custom-probe) deployed in your private network. On OneUptime Cloud, shared probes never receive host credentials. On a self-hosted installation, your instance's own probes can collect as well.
 - **Read-only credentials for each protocol you plan to use.** Create a dedicated least-privilege account instead of `root` or a domain administrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Create a dedicated read-only user without `sudo`, add the public half of an Ed25519 key pair to its `authorized_keys`, and note the host's SSH fingerprint so you can verify it on first connect:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-The probe runs strictly read-only commands reading `/proc`, `df`, `systemctl`, and `ps` over TCP port `22`.
+On FreeBSD and OpenBSD, create the user as root with the system's own commands:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Over TCP port `22`, the probe runs only commands that read, and never `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` and `head`. It reads files in `/proc`, and `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` and `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` and `cat`.
 
 @tab Windows (WinRM)
 Enable WinRM over HTTPS on TCP port `5986` and create a dedicated local or Active Directory account. For CPU, memory, disks, network and processes, it needs no administrator rights:
@@ -99,7 +131,7 @@ Choose **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, or **Bare-Met
 
 ### Test connection and trust the fingerprint
 
-Click **Test Connection**. The probe connects to the host, verifies authentication, and reports the detected OS, CPU cores, memory, and filesystems. On Windows, it also says when the account may not read services or performance counters.
+Click **Test Connection**. The probe connects to the host, verifies authentication, and reports the detected OS, CPU cores, memory, and filesystems. It also lists what it could not read and why, such as services on a host without systemd, or on Windows without the right to them.
 
 For SSH hosts and self-signed WinRM HTTPS or Redfish certificates, the first test stops before sending credentials (or fails certificate validation) and displays the host's SHA-256 fingerprint. Verify the fingerprint against the host and click **Trust this fingerprint & re-test**.
 
