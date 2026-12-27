@@ -1,0 +1,31 @@
+name: Lane test
+on:
+  push:
+    branches: ["lane-test/w2-windows-dc"]
+permissions:
+  contents: read
+concurrency:
+  group: lane-test-w2-windows-dc
+  cancel-in-progress: true
+jobs:
+  events:
+    name: events ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            lane
+      - name: The events of a domain
+        shell: pwsh
+        run: .\lane\dc_events.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: events-${{ matrix.os }}
+          path: out
