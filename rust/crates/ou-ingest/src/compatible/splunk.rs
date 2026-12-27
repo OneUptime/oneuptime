@@ -582,6 +582,7 @@ fn splunk_metric_value(value: &Value) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::node_fixtures::{self, TestResult};
+    use crate::otlp_bridge::materialize_otlp_logs_to_json;
 
     /// Events and lines of text, and what the last Node server's own code made of them, but for a
     /// message that is no text (#18775): around it Node kept the whole event as the body, and it

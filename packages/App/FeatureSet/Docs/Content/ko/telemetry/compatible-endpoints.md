@@ -86,7 +86,7 @@ remote write 1.0과 2.0을 모두 받으며, 모든 발신자가 보내는 대�
 
 - **이름과 레이블은 그대로 유지됩니다.** `http_requests_total{job="checkout", code="500"}`은 속성 `job`과 `code`가 있는 메트릭 `http_requests_total`이 되므로, Grafana에서 옮겨 온 쿼리도 이를 찾습니다.
 - **job이 서비스가 됩니다.** OpenTelemetry의 Prometheus 매핑 규칙대로 각 `job`은 서비스가 되고, 각 `instance`는 그 서비스 인스턴스가 됩니다.
-- **유형이 유지됩니다.** 카운터, 그리고 히스토그램의 버킷과 카운트는 누적 합계가 되므로 rate가 차트에 올바르게 그려집니다. 유형은 발신자가 포함한 메타데이터에서 정해지며, 메타데이터가 없으면 이름이 `_total`로 끝나는 것은 카운터, `le` 레이블이 있는 `_bucket`은 히스토그램 버킷이 됩니다.
+- **유형이 유지됩니다.** 카운터, 그리고 히스토그램의 버킷과 카운트는 누적 합계가 되므로 rate가 차트에 올바르게 그려집니다. 유형은 발신자가 포함한 메타데이터에서 정해지며, 메타데이터가 없으면 이름이 `_total`로 끝나는 것은 카운터, `le` 레이블이 있는 `_bucket`은 히스토그램 버킷이 됩니다. Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
 - **클래식 히스토그램은 백분위수를 차트로 그립니다.** 클래식 히스토그램은 `_bucket`, `_count`, `_sum` 시리즈로 유지됩니다. [메트릭 탐색기](/docs/telemetry/metrics-explorer)에서 그 `_bucket` 메트릭을 P50부터 P99로 차트에 그리거나 [메트릭 모니터](/docs/monitor/metrics-monitor)로 지켜보면, 각 버킷이 어느 요청으로 도착했든 한 스크레이프에서 다음 스크레이프까지 버킷이 늘어난 만큼이 하나의 히스토그램으로 읽힙니다. [PromQL](/docs/telemetry/promql)에서는 `histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))`가 Prometheus와 같은 값을 돌려줍니다.
 - **네이티브 히스토그램**은 지수 히스토그램이 되고, 사용자 지정 버킷이 있는 네이티브 히스토그램은 히스토그램이 됩니다.
 - **Exemplar는 트레이스로 연결됩니다.** `trace_id`(또는 `traceID`) 레이블이 있는 exemplar는 데이터 포인트를 그 트레이스와 스팬에 연결합니다. 메트릭 차트에서 그 점을 클릭하면 트레이스나 그 로그를 볼 수 있습니다. exemplar의 값과 다른 레이블은 유지되지 않으며, 데이터 포인트가 다른 요청으로 도착한 exemplar도 유지되지 않습니다.
