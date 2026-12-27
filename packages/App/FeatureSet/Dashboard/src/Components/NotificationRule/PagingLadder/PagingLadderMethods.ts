@@ -58,6 +58,12 @@ export interface PagingMethodChoice {
    * as a device or a number nobody has given.
    */
   isChannelOnly?: boolean | undefined;
+  /*
+   * A custom channel that an administrator turned off (#20730). It is in the
+   * person's rules still and pages them again once it is on: until then its
+   * steps are not sent, and none is added for it.
+   */
+  isTurnedOff?: boolean | undefined;
 }
 
 /*
@@ -135,13 +141,14 @@ export const getMemberMethodChoices: (
 
 /*
  * Whether a page reaches the method a step names: verified, or a number
- * an administrator added that this server pages before it is verified.
- * Exactly what the server lets a step name (PagingLadderService).
+ * an administrator added that this server pages before it is verified, and
+ * no channel that is turned off. What the server lets a new step name
+ * (PagingLadderService).
  */
 export const isPagedMethodChoice: (choice: PagingMethodChoice) => boolean = (
   choice: PagingMethodChoice,
 ): boolean => {
-  return isPagedMethod(choice);
+  return isPagedMethod(choice) && !choice.isTurnedOff;
 };
 
 /*
@@ -167,6 +174,26 @@ export const findMethodChoice: (
   return choices.find((choice: PagingMethodChoice): boolean => {
     return getPagingLadderMethodKey(choice) === key;
   });
+};
+
+/*
+ * The methods a ladder is read with: the person's, and the custom channels
+ * of their rules that are not among those, as one that is turned off is not
+ * (#20730).
+ */
+export const withChannelsOfRules: (
+  methods: ReadonlyArray<PagingMethodChoice>,
+  channels: ReadonlyArray<PagingMethodChoice>,
+) => Array<PagingMethodChoice> = (
+  methods: ReadonlyArray<PagingMethodChoice>,
+  channels: ReadonlyArray<PagingMethodChoice>,
+): Array<PagingMethodChoice> => {
+  return [
+    ...methods,
+    ...channels.filter((channel: PagingMethodChoice): boolean => {
+      return !findMethodChoice(methods, channel);
+    }),
+  ];
 };
 
 /*

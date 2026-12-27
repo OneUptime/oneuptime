@@ -243,9 +243,14 @@ export const StepChip: FunctionComponent<{
 }): ReactElement => {
   const translator: Translator = useTranslator();
   const pushSettings: string = describePushSettings(translator, props.step);
+  const choice: PagingMethodChoice | undefined = findMethodChoice(
+    props.methods,
+    props.step,
+  );
   const isNotSentNow: boolean = isStepNotSentNow(
     props.step,
     props.channelsNotSentNow || [],
+    choice,
   );
 
   const toneClassName: string =
@@ -273,7 +278,7 @@ export const StepChip: FunctionComponent<{
       ) : (
         <></>
       )}
-      <MethodLabel choice={findMethodChoice(props.methods, props.step)} />
+      <MethodLabel choice={choice} />
       <span className="text-gray-400" aria-hidden="true">
         <InlineSeparator markOnly />
       </span>
