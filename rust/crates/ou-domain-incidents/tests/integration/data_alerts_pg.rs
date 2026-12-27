@@ -28,7 +28,7 @@ const STARTED_ACKNOWLEDGED: &str = " is open on what this alert's table or pipel
 const PAGES_ITSELF: &str = " is open on what this alert's table or pipeline is built from. Nobody was paged for it, so this alert pages as any other does. It recovers on its own once its data does.";
 
 /// Writes a row of the project; its ID.
-async fn row(pool: &PgPool, table: &str, mut columns: Value) -> TestResult<Uuid> {
+pub(super) async fn row(pool: &PgPool, table: &str, mut columns: Value) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     for (column, value) in [
         ("_id", json!(id)),

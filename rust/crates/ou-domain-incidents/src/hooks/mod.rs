@@ -9,6 +9,7 @@
 
 mod analytics;
 mod calendar_feeds;
+mod data_checks;
 mod episode_roles;
 mod escalation_rule_entries;
 mod external_calendars;
@@ -430,6 +431,7 @@ pub fn register_model_hooks(
     lifecycle::register(registry, deps)?;
     monitor_holds::register(registry, deps)?;
     held_pages::register(registry, deps)?;
+    data_checks::register(registry, deps)?;
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;
