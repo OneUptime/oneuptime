@@ -7,6 +7,10 @@
 //! invited to the record's channels whose rules add the people given a role, and the channels'
 //! topic is set again ([`invite_holder`], [`refresh_topic`]).
 //!
+//! A role is given and handed on only to a member of the project, somebody who has accepted their
+//! invitation. A request for anybody else is refused, and what OneUptime gives by itself leaves
+//! them out.
+//!
 //! A role that takes one person has one at a time on a record. Where OneUptime gives it by itself -
 //! from the episode, for a page, by a rule, a monitor or a first answer - whoever has it keeps it
 //! ([`IncidentRole::give`]); a request for a second person is told who that is
@@ -97,13 +101,12 @@ pub(super) struct RoleTable {
     pub tells_holder: bool,
     /// A role given to somebody who holds it already.
     pub already_given: &'static str,
+    /// A role given or handed on to somebody who is not a member of the project.
+    pub not_a_member: &'static str,
     /// A Reassign that names nobody.
     pub holder_required: &'static str,
     /// A Reassign of more than one row.
     pub reassign_one_at_a_time: &'static str,
-    /// A Reassign to somebody who is not a member of the project. None where the project's
-    /// reference check is all Node asked: it takes somebody whose invitation still waits.
-    pub not_a_member: Option<&'static str>,
     /// A Reassign to somebody who holds the role already.
     pub already_holds: &'static str,
     /// A move to no role.
@@ -178,7 +181,8 @@ impl IncidentRole {
     }
 
     /// Gives it to `user_id` on a record of `roles`, named by its project and its id, as OneUptime
-    /// does by itself: where it is free for them. Answers whether it was given.
+    /// does by itself: to a member of the project, where it is free for them. Answers whether it
+    /// was given.
     pub(super) async fn give(
         &self,
         ctx: HookContext<'_>,
@@ -211,6 +215,10 @@ impl IncidentRole {
             return Ok(true);
         };
         if error.is_refusal() {
+            // They have not joined the project yet, or have left it.
+            if !is_project_member(ctx, project_id, user_id).await? {
+                return Ok(false);
+            }
             // Somebody was given it a moment before.
             let holders = holders_of(ctx, roles, record_id, &self.id).await?;
             if !self.is_free_for(user_id, &holders) {
@@ -243,9 +251,10 @@ impl IncidentRole {
     }
 }
 
-/// Refuses the role `on_create` gives on a record of `roles` to somebody who holds it there
-/// already, and to a second person where it takes one. What it read holds until the row is written:
-/// the role is given there by nobody else before [`role_is_written`], or before the create failed.
+/// Refuses the role `on_create` gives on a record of `roles` to somebody who is no member of the
+/// project, or holds it there already, and to a second person where it takes one. Who holds it
+/// stays the same until the row is written: the role is given there by nobody else before
+/// [`role_is_written`], or before the create failed.
 pub(super) async fn check_role_given(
     ctx: HookContext<'_>,
     roles: &RoleTable,
@@ -263,6 +272,9 @@ pub(super) async fn check_role_given(
         // A row that lacks one of them is refused as it is written.
         return Ok(());
     };
+    if !is_project_member(ctx, &project_id, &user_id).await? {
+        return refuse(roles.not_a_member);
+    }
     let name = LockName::new(ROLE_LOCK, format!("{record_id}-{role_id}").to_lowercase());
     let lock = RecordLock::take(name, ROLE_LOCK_TIMES).outside().await;
     on_create.carry_forward = CarryForward::new(lock);
@@ -444,12 +456,10 @@ pub(super) async fn check_role_change(
     if !is_whole || (!change.is_handed_on() && !change.is_moved()) {
         return Ok(None);
     }
-    if let Some(not_a_member) = roles.not_a_member {
-        if change.is_handed_on()
-            && !is_project_member(ctx, &change.project_id, &change.to_user_id).await?
-        {
-            return refuse(not_a_member);
-        }
+    if change.is_handed_on()
+        && !is_project_member(ctx, &change.project_id, &change.to_user_id).await?
+    {
+        return refuse(roles.not_a_member);
     }
     let holders = holders_of(ctx, roles, &change.record_id, &change.to_role_id).await?;
     if is_among(&holders, &change.to_user_id) {

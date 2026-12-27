@@ -9,8 +9,7 @@ pub(super) use super::records::add_owners;
 use super::role_feed_text::RoleCause;
 use super::roles::IncidentRole;
 pub(super) use super::{
-    columns, id_of, is_project_member, moment_of, now_text, object, project_of, refuse, table,
-    IncidentsHookDeps,
+    columns, id_of, moment_of, now_text, object, project_of, refuse, table, IncidentsHookDeps,
 };
 pub(super) use crate::maintenance_phase::EventPhase;
 pub(super) use crate::maintenance_schedule::{
@@ -778,10 +777,6 @@ async fn auto_assign_incident_commander(
     .await
     .map_err(|e| DbError::Database(e.to_string()))?;
     if holds_role_of_their_own {
-        return Ok(());
-    }
-
-    if !is_project_member(ctx, &project_id.to_string(), &user_id.to_string()).await? {
         return Ok(());
     }
 

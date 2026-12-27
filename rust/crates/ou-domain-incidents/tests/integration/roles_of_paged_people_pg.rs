@@ -2,7 +2,7 @@
 
 use crate::on_call_world::{
     run_sql, signed_in, without_links, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA,
-    BOB, CAT, DAN, PROJECT,
+    BOB, CAT, DAN, EVE, PROJECT, TEAM,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -355,6 +355,37 @@ async fn whoever_acknowledges_takes_command_though_their_page_gave_them_a_role()
     assert_eq!(
         holders(&w, Kind::Incident, incident).await?,
         hold([paged[0], paged[1], ("Scribe", "Bob")])
+    );
+    Ok(())
+}
+
+/// Eve was invited, and has not joined the project. A policy that names her gives its role to
+/// Ada alone, and Eve is not made commander by acknowledging.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn somebody_who_has_not_joined_the_project_is_given_no_role() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    role(&w, "Incident Commander", true, false).await?;
+    let owner = role(&w, "Service Owner", false, true).await?;
+    w.add_to_team(TEAM, EVE, false).await?;
+    let policy = w.policy("Payments", &[(&[EVE, ADA], 5)]).await?;
+    give(&w, policy, owner).await?;
+    let kind = Kind::Incident;
+    let incident = open(&w, kind, &[policy]).await?;
+    let episode = open(&w, Kind::IncidentEpisode, &[policy]).await?;
+    w.move_to(kind, incident, State::Acknowledged, &signed_in(EVE))
+        .await?;
+    w.settle().await;
+    let adas = hold([("Service Owner", "Ada")]);
+    assert_eq!(holders(&w, kind, incident).await?, adas);
+    assert_eq!(holders(&w, Kind::IncidentEpisode, episode).await?, adas);
+    // Dan, who has, is.
+    let incident = open(&w, kind, &[policy]).await?;
+    w.move_to(kind, incident, State::Acknowledged, &signed_in(DAN))
+        .await?;
+    w.settle().await;
+    assert_eq!(
+        holders(&w, kind, incident).await?,
+        hold([("Incident Commander", "Dan"), ("Service Owner", "Ada")])
     );
     Ok(())
 }
