@@ -98,9 +98,13 @@ fn snowflake_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn read_snowflake_rows(body: &Map<String, Value>) -> Vec<Map<String, Value>> {
+fn read_snowflake_rows(
+    body: &Map<String, Value>,
+    fallback_metadata: Option<&Value>,
+) -> Vec<Map<String, Value>> {
     let names: Vec<String> = body
         .get("resultSetMetaData")
+        .or(fallback_metadata)
         .and_then(|m| m.get("rowType"))
         .and_then(Value::as_array)
         .map(|cols| {
@@ -298,6 +302,8 @@ impl SnowflakeApiClient {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let encoded_handle: String =
+            url::form_urlencoded::byte_serialize(handle.as_bytes()).collect();
         for _ in 0..MAX_POLLS {
             if status != 202 {
                 break;
@@ -311,7 +317,7 @@ impl SnowflakeApiClient {
             let next = self
                 .send_api(
                     Method::GET,
-                    &format!("/api/v2/statements/{handle}"),
+                    &format!("/api/v2/statements/{encoded_handle}"),
                     None,
                     operation,
                 )
@@ -323,9 +329,9 @@ impl SnowflakeApiClient {
             return Err("Snowflake statement did not finish in time.".to_string());
         }
 
-        let mut rows = read_snowflake_rows(&body);
-        let partitions = body
-            .get("resultSetMetaData")
+        let metadata = body.get("resultSetMetaData");
+        let mut rows = read_snowflake_rows(&body, None);
+        let partitions = metadata
             .and_then(|m| m.get("partitionInfo"))
             .and_then(Value::as_array)
             .map(Vec::len)
@@ -336,12 +342,12 @@ impl SnowflakeApiClient {
                 let (_, part_body) = self
                     .send_api(
                         Method::GET,
-                        &format!("/api/v2/statements/{handle}?partition={part}"),
+                        &format!("/api/v2/statements/{encoded_handle}?partition={part}"),
                         None,
                         operation,
                     )
                     .await?;
-                rows.extend(read_snowflake_rows(&part_body));
+                rows.extend(read_snowflake_rows(&part_body, metadata));
             }
         }
         Ok(rows)
@@ -626,4 +632,175 @@ async fn collect_snowflake_at(
         work,
         secrets,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::serve;
+    use aws_lc_rs::rsa::KeySize;
+    use axum::{
+        extract::Query,
+        http::{StatusCode, Uri},
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    fn test_rsa_pem() -> Result<String, Box<dyn std::error::Error>> {
+        let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
+        let pkcs8 = key_pair.as_der().map_err(|_| "pkcs8 encode failed")?;
+        let b64 = STANDARD.encode(pkcs8.as_ref());
+        Ok(format!(
+            "-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n"
+        ))
+    }
+
+    fn test_connection() -> Result<SnowflakeConnection, Box<dyn std::error::Error>> {
+        Ok(SnowflakeConnection {
+            account: "acme-prod.us-east-1".to_string(),
+            user: "OU_READER".to_string(),
+            private_key: test_rsa_pem()?,
+            database: "ANALYTICS".to_string(),
+            warehouse: Some("COMPUTE_WH".to_string()),
+            role: Some("READER_ROLE".to_string()),
+        })
+    }
+
+    #[tokio::test]
+    async fn query_preserves_metadata_across_partitions_and_percent_encodes_handle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let part_hits = Arc::new(AtomicUsize::new(0));
+        let part_hits_bg = Arc::clone(&part_hits);
+        let app = Router::new()
+            .route(
+                "/api/v2/statements",
+                post(|| async {
+                    Json(json!({
+                        "statementHandle": "h/part:1",
+                        "resultSetMetaData": {
+                            "rowType": [
+                                { "name": "schema_name" },
+                                { "name": "name" }
+                            ],
+                            "partitionInfo": [{}, {}]
+                        },
+                        "data": [["PUBLIC", "ORDERS"]]
+                    }))
+                }),
+            )
+            .route(
+                "/api/v2/statements/{handle}",
+                get(
+                    move |uri: Uri, Query(query): Query<HashMap<String, String>>| {
+                        let hits = Arc::clone(&part_hits_bg);
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(uri.path(), "/api/v2/statements/h%2Fpart%3A1");
+                            assert_eq!(query.get("partition").map(String::as_str), Some("1"));
+                            // Snowflake omits resultSetMetaData on partitions 1..N.
+                            Json(json!({
+                                "data": [["PUBLIC", "INVOICES"], ["SALES", "ACCOUNTS"]]
+                            }))
+                        }
+                    },
+                ),
+            );
+
+        let addr = serve(app).await?;
+        let mut client = SnowflakeApiClient::new(
+            test_connection()?,
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+        let rows = client
+            .query("SHOW TABLES", &[], "listing tables")
+            .await
+            .map_err(|e| format!("snowflake query failed: {e}"))?;
+
+        assert_eq!(part_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].get("name"), Some(&json!("ORDERS")));
+        assert_eq!(rows[1].get("schema_name"), Some(&json!("PUBLIC")));
+        assert_eq!(rows[1].get("name"), Some(&json!("INVOICES")));
+        assert_eq!(rows[2].get("schema_name"), Some(&json!("SALES")));
+        assert_eq!(rows[2].get("name"), Some(&json!("ACCOUNTS")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn send_api_reports_http_errors_redirects_and_non_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/json-err",
+                get(|| async {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "message": "SQL compilation error" })),
+                    )
+                }),
+            )
+            .route(
+                "/plain-err",
+                get(|| async { (StatusCode::BAD_GATEWAY, "upstream unavailable") }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "https://example.com")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route("/not-json", get(|| async { (StatusCode::OK, "not-json") }));
+
+        let addr = serve(app).await?;
+        let mut client = SnowflakeApiClient::new(
+            test_connection()?,
+            format!("http://{addr}"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+            Duration::ZERO,
+        );
+
+        let err_json = client
+            .send_api(Method::GET, "/json-err", None, "testing 422")
+            .await
+            .err()
+            .ok_or("expected 422 error")?;
+        assert!(err_json.contains("HTTP 422"));
+        assert!(err_json.contains("SQL compilation error"));
+
+        let err_plain = client
+            .send_api(Method::GET, "/plain-err", None, "testing 502")
+            .await
+            .err()
+            .ok_or("expected 502 error")?;
+        assert!(err_plain.contains("HTTP 502"));
+        assert!(err_plain.contains("upstream unavailable"));
+
+        let err_redir = client
+            .send_api(Method::GET, "/redirect", None, "testing 302")
+            .await
+            .err()
+            .ok_or("expected 302 error")?;
+        assert!(err_redir.contains("redirect"));
+
+        let err_non_json = client
+            .send_api(Method::GET, "/not-json", None, "testing non-json")
+            .await
+            .err()
+            .ok_or("expected non-json error")?;
+        assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
 }
