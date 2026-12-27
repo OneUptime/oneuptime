@@ -103,7 +103,7 @@ Enregistrer une version demande le rôle Propriétaire du projet, Administrateur
 
 ### Appliquer un modèle
 
-**Appliquer le modèle** apparaît dès que le projet a un modèle de post-mortem. Vous les créez sous **Incidents → Paramètres → Modèles de post-mortem** : voir [Modèles de post-mortem](/docs/incidents/settings#modèles-de-post-mortem). Sur OneUptime Cloud, les modèles nécessitent le plan Growth.
+**Appliquer le modèle** apparaît dès que le projet a un modèle de post-mortem. Vous les créez sous **Incidents → Paramètres → Modèles et notes → Modèles de post-mortem** : voir [Modèles de post-mortem](/docs/incidents/settings#modèles-de-post-mortem). Sur OneUptime Cloud, les modèles nécessitent le plan Growth.
 
 Cliquez sur **Appliquer le modèle**, choisissez-en un sous **Sélectionner le modèle** dans la boîte de dialogue **Appliquer le modèle de post-mortem**, puis cliquez sur **Appliquer le modèle**. Un projet qui n'a qu'un modèle l'a déjà sélectionné.
 
@@ -196,7 +196,7 @@ Cliquez sur le statut, sur la page **Post-mortem** de l'incident ou sur sa ligne
 
 ### Adapter les statuts à votre équipe
 
-Si votre processus a une étape à lui, comme une relecture, ajoutez-lui un statut. Ouvrez **Incidents → Paramètres → Statuts de post-mortem**, cliquez sur **Créer : Statut du post-mortem** et donnez-lui un nom, comme **En relecture**, une couleur et une description. Un nouveau statut se place juste au-dessus de **Achevé** ; faites glisser un statut pour changer sa position. Sur OneUptime Cloud, ajouter ou modifier un statut nécessite l'offre **Growth** ou supérieure.
+Si votre processus a une étape à lui, comme une relecture, ajoutez-lui un statut. Ouvrez **Incidents → Paramètres → Modèles et notes → Statuts de post-mortem**, cliquez sur **Créer : Statut du post-mortem** et donnez-lui un nom, comme **En relecture**, une couleur et une description. Un nouveau statut se place juste au-dessus de **Achevé** ; faites glisser un statut pour changer sa position. Sur OneUptime Cloud, ajouter ou modifier un statut nécessite l'offre **Growth** ou supérieure.
 
 La position d'un statut détermine ce qu'il vaut, affiché sous **Compte comme** : au-dessus de **Brouillon**, **Non démarré** ; à partir de **Brouillon** et en dessous, **En cours** ; à partir de **Achevé** et en dessous, **Terminé**, et il ne reste plus à faire. **En relecture**, entre les deux, reste à faire ; **Pas nécessaire**, sous **Achevé**, non.
 
@@ -290,7 +290,7 @@ Les actions à mener d'un post-mortem sont des enregistrements à part entière,
 :::
 
 :::details Appliquer le modèle n'est pas sur la carte
-Le projet n'a pas encore de modèle de post-mortem, ou votre rôle ne peut pas les lire. Créez-en un sous **Incidents → Paramètres → Modèles de post-mortem**. Sur OneUptime Cloud, les modèles nécessitent le plan Growth.
+Le projet n'a pas encore de modèle de post-mortem, ou votre rôle ne peut pas les lire. Créez-en un sous **Incidents → Paramètres → Modèles et notes → Modèles de post-mortem**. Sur OneUptime Cloud, les modèles nécessitent le plan Growth.
 :::
 
 :::details Générer avec l'IA indique que l'IA est désactivée, ou que vous n'avez pas l'autorisation

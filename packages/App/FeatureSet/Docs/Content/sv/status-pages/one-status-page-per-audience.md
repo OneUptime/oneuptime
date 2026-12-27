@@ -86,7 +86,7 @@ Väljaren listar bara de statussidor som personen kan läsa, och incidentrollern
 
 ### Bestäm vad varje meddelande säger
 
-Under **Incidenter → Inställningar → Anpassade fält** definierar du de anpassade incidentfält som ditt team svarar på varje gång, till exempel `Impact` (en listruta), `Expected Resolution` (ett datum och en tid) och `Acknowledgement` (ett ja/nej-reglage). Dra dem i den **Ordning** du vill att de ska efterfrågas och listas i, och slå på **Visa vid skapande** så att formuläret för att deklarera frågar efter dem, **Obligatoriskt vid skapande** där ett svar är ett måste, och **Ta med i aviseringar till prenumeranter** för dem som alla målgrupper får läsa. De finns då med i varje sidas standardmeddelande via e-post. Se [Anpassade fält](/docs/incidents/settings#anpassade-fält).
+Under **Incidenter → Inställningar → Fält och arbetsflöde → Anpassade fält** definierar du de anpassade incidentfält som ditt team svarar på varje gång, till exempel `Impact` (en listruta), `Expected Resolution` (ett datum och en tid) och `Acknowledgement` (ett ja/nej-reglage). Dra dem i den **Ordning** du vill att de ska efterfrågas och listas i, och slå på **Visa vid skapande** så att formuläret för att deklarera frågar efter dem, **Obligatoriskt vid skapande** där ett svar är ett måste, och **Ta med i aviseringar till prenumeranter** för dem som alla målgrupper får läsa. De finns då med i varje sidas standardmeddelande via e-post. Se [Anpassade fält](/docs/incidents/settings#anpassade-fält).
 
 ### Ge varje sidas e-post ett eget varumärke (valfritt)
 
@@ -115,7 +115,7 @@ Formuläret varnar dig:
 
 Steget **Detaljer**, direkt efter **Berörda resurser**, frågar efter de anpassade incidentfält som är markerade med **Visa vid skapande** (se [Deklarera en incident](/docs/incidents/declaring-incidents)). Dess svar går till varje sida som incidenten når: värden i anpassade fält tillhör incidenten, inte en statussida.
 
-**Skapa från mall** fyller i fältet från mallen. En malls sidor anges i dess steg **Berörda resurser** när du skapar den, och efteråt på dess kort **Statussideomfång** (**Incidenter → Inställningar → Incidentmallar**). Som med mallens andra fält vinner en lista som du anger själv. En malls sidor fylls i även för den som hanterar incidenter och inte kan läsa statussidor: den som satte upp mallen valde dem åt alla som deklarerar utifrån den.
+**Skapa från mall** fyller i fältet från mallen. En malls sidor anges i dess steg **Berörda resurser** när du skapar den, och efteråt på dess kort **Statussideomfång** (**Incidenter → Inställningar → Mallar och anteckningar → Incidentmallar**). Som med mallens andra fält vinner en lista som du anger själv. En malls sidor fylls i även för den som hanterar incidenter och inte kan läsa statussidor: den som satte upp mallen valde dem åt alla som deklarerar utifrån den.
 
 ### Vem som kommer att aviseras
 

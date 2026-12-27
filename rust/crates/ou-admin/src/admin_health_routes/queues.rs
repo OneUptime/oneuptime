@@ -509,7 +509,7 @@ pub(super) async fn record_failed_jobs_audit(
             error = %err,
             queue = %queue,
             action = %action,
-            "Could not record failed-jobs action in OneUptime Health > Instance Logs."
+            "Could not record failed-jobs action in OneUptime Health > Health log."
         );
     }
 }

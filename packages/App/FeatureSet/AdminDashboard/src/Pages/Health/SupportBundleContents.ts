@@ -137,7 +137,7 @@ export const SUPPORT_BUNDLE_CONTENTS: ReadonlyArray<SupportBundleContent> = [
   {
     keys: ["history", "receivingHistory"],
     title: translationKey(
-      "The last 30 days of health history: instance logs, outages & lost telemetry",
+      "The last 30 days of health history: health log, outages & lost telemetry",
     ),
   },
   {

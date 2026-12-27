@@ -133,7 +133,7 @@ Cette distinction compte plus qu'il n'y paraît :
 > [!NOTE]
 > Le premier état créé d'office s'appelle **Identifié**, même si plusieurs descriptions dans le produit l'appellent encore l'état de création (« created »). Si vous cherchez « Created » dans la liste des états de votre projet, c'est la ligne nommée **Identifié**.
 
-Vous pouvez ajouter vos propres états dans **Incidents → Paramètres → État de l'incident**. Un nouvel état est ajouté juste au-dessus de l'état résolu, et vous réordonnez les lignes en les faisant glisser ; la colonne **Compte comme** indique ce que compte un incident dans chaque état — non pris en compte, pris en compte ou résolu. Les trois états marqués portent l'étiquette **Intégré** : ils gardent leur ordre et ne peuvent pas être supprimés, mais vous pouvez les renommer, les recolorer et les déplacer, ce qui explique pourquoi l'interface lit les noms d'état dynamiquement.
+Vous pouvez ajouter vos propres états dans **Incidents → Paramètres → États et gravités → État de l'incident**. Un nouvel état est ajouté juste au-dessus de l'état résolu, et vous réordonnez les lignes en les faisant glisser ; la colonne **Compte comme** indique ce que compte un incident dans chaque état — non pris en compte, pris en compte ou résolu. Les trois états marqués portent l'étiquette **Intégré** : ils gardent leur ordre et ne peuvent pas être supprimés, mais vous pouvez les renommer, les recolorer et les déplacer, ce qui explique pourquoi l'interface lit les noms d'état dynamiquement.
 
 L'ordre est appliqué, pas décoratif : un incident ne peut pas passer à un état situé plus tôt dans l'ordre que son état courant. Tous les détails se trouvent dans [États et sévérités des incidents](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Chaque nouveau projet reçoit aussi trois gravités :
 
 Les gravités ont un `name`, une `description`, une `color` et un `order`, et rien d'autre. Il n'y a pas d'indicateurs, et aucun chemin de code ne traite « Incident critique » différemment d'une autre ligne. La gravité sert aux humains à trier, et elle est disponible comme critère de correspondance quand vous écrivez des règles d'astreinte — mais choisir une gravité n'alerte, à elle seule, personne.
 
-Modifiez ou ajoutez des gravités dans **Incidents → Paramètres → Gravité de l'incident**. Les descriptions complètes créées d'office se trouvent dans [États et sévérités des incidents](/docs/incidents/states-and-severities).
+Modifiez ou ajoutez des gravités dans **Incidents → Paramètres → États et gravités → Gravité de l'incident**. Les descriptions complètes créées d'office se trouvent dans [États et sévérités des incidents](/docs/incidents/states-and-severities).
 
 ## Où se trouvent les incidents dans le tableau de bord
 

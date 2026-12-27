@@ -65,7 +65,7 @@ En tilstand, du tilføjer, er et trin, dit team går igennem, som de tre forudop
 :::steps
 ### Åbn listen over tilstande
 
-Gå til **Advarsler → Indstillinger → Advarselsstatus**. Kortet **Advarselsstatusser** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en advarsel i den **Tæller som**, og sin beskrivelse.
+Gå til **Advarsler → Indstillinger → Tilstande og alvorlighed → Advarselsstatus**. Kortet **Advarselsstatusser** viser dine tilstande i deres rækkefølge. Hver række viser sin farve og sit navn, hvad en advarsel i den **Tæller som**, og sin beskrivelse.
 
 ### Opret tilstanden
 
@@ -106,7 +106,7 @@ Hændelser starter med tre alvorsgrader og advarsler med to. Når skabelonen i e
 
 ## Rediger alvorsgrader
 
-Gå til **Advarsler → Indstillinger → Advarselsalvor**. Kortet **Alvorlighedsgrader for advarsler** viser dem med den mest alvorlige først; træk en række for at ændre dens rang. **Opret Advarselsalvor** tilføjer en sidst i listen, som den mindst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farve** som en tilstand.
+Gå til **Advarsler → Indstillinger → Tilstande og alvorlighed → Advarselsalvor**. Kortet **Alvorlighedsgrader for advarsler** viser dem med den mest alvorlige først; træk en række for at ændre dens rang. **Opret Advarselsalvor** tilføjer en sidst i listen, som den mindst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farve** som en tilstand.
 
 Rangen afgør, hvilken alvorsgrad der vinder, hvor OneUptime sammenligner dem: En episodes alvorsgrad stiger til den mest alvorlige advarsel, der slutter sig til den. Alvorsgrader har ingen flag og ingen slettelås: Enhver alvorsgrad kan slettes, også de to forudoprettede.
 

@@ -176,7 +176,7 @@ export function useUserOnCallContext(): UserOnCallContextValue {
 
   if (!value) {
     throw new Error(
-      "useUserOnCallContext must be used inside the Users > View > On-Call layout.",
+      "useUserOnCallContext must be used inside the Users/View/OnCall layout.",
     );
   }
 

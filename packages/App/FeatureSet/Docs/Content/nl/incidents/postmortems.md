@@ -103,7 +103,7 @@ Een versie opslaan vereist de rol Projecteigenaar, Projectbeheerder, Projectlid,
 
 ### Een sjabloon toepassen
 
-**Sjabloon toepassen** verschijnt zodra het project een postmortem-sjabloon heeft. Sjablonen maakt u onder **Incidenten → Instellingen → Postmortem-sjablonen**: zie [Postmortem-sjablonen](/docs/incidents/settings#postmortem-sjablonen). In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
+**Sjabloon toepassen** verschijnt zodra het project een postmortem-sjabloon heeft. Sjablonen maakt u onder **Incidenten → Instellingen → Sjablonen en notities → Postmortem-sjablonen**: zie [Postmortem-sjablonen](/docs/incidents/settings#postmortem-sjablonen). In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
 
 Klik op **Sjabloon toepassen**, kies er een onder **Selecteer sjabloon** in het dialoogvenster **Postmortemsjabloon toepassen** en klik op **Sjabloon toepassen**. Heeft het project maar één sjabloon, dan is dat al gekozen.
 
@@ -196,7 +196,7 @@ Klik op de status, op de pagina **Postmortem** van het incident of in de rij in 
 
 ### Eigen statussen maken
 
-Heeft uw proces een eigen stap, zoals een beoordeling, voeg er dan een status voor toe. Open **Incidenten → Instellingen → Postmortem-statussen**, klik op **Postmortem-status aanmaken** en geef de status een naam, zoals **Ter beoordeling**, een kleur en een beschrijving. Een nieuwe status komt direct boven **Voltooid**; sleep een status om de plaats ervan te wijzigen. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
+Heeft uw proces een eigen stap, zoals een beoordeling, voeg er dan een status voor toe. Open **Incidenten → Instellingen → Sjablonen en notities → Postmortem-statussen**, klik op **Postmortem-status aanmaken** en geef de status een naam, zoals **Ter beoordeling**, een kleur en een beschrijving. Een nieuwe status komt direct boven **Voltooid**; sleep een status om de plaats ervan te wijzigen. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
 
 Waar een status staat, bepaalt waarvoor hij telt, getoond onder **Telt als**: boven **Concept** telt hij als **Niet gestart**, vanaf **Concept** omlaag als **Bezig**, vanaf **Voltooid** omlaag als **Klaar**, en dan staat het niet meer open. **Ter beoordeling**, daartussen, staat nog open; **Niet nodig**, onder **Voltooid**, niet.
 
@@ -290,7 +290,7 @@ De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postm
 :::
 
 :::details Sjabloon toepassen staat niet op de kaart
-Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maak er een onder **Incidenten → Instellingen → Postmortem-sjablonen**. In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
+Het project heeft nog geen postmortem-sjabloon, of uw rol kan ze niet lezen. Maak er een onder **Incidenten → Instellingen → Sjablonen en notities → Postmortem-sjablonen**. In OneUptime Cloud vereisen sjablonen het Growth-abonnement.
 :::
 
 :::details Generate with AI meldt dat AI uit staat, of dat u de machtiging mist

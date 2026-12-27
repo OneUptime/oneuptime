@@ -495,7 +495,7 @@ impl CustomFields {
         } else if !self.copied.is_empty() {
             format!("Every custom field of this incident is copied from its monitor, so there is nothing to edit here. Change them on the monitor in {product}.")
         } else {
-            format!("This project has no incident custom fields yet. Add them in {product} under Incidents → Settings → Custom Fields.")
+            format!("This project has no incident custom fields yet. Add them in {product} under Incidents → Settings → Fields & Workflow → Custom Fields.")
         }
     }
 }

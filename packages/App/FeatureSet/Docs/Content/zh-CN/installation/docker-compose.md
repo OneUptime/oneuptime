@@ -1931,7 +1931,7 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details 你需要某个服务的 DEBUG 日志行
-在 Admin Dashboard 中，打开 **OneUptime 健康状况 > 诊断日志**，提高某个服务的日志级别：应用、worker（连同 critical worker）、telemetry writer、全局探测器或全局 Runner。选择一个级别和持续时间：15 分钟、1 小时或 4 小时。不会重启任何东西，因此你正在调试的问题会保持原样。应用、worker 和 telemetry writer 会在 10 秒内以该级别记录日志；自带的探测器和全局 Runner 会从下一次签到开始（一分钟之内）这样做。时间到了，或者你选择 **立即恢复为 LOG_LEVEL** 时，每个服务都会自行回到 `LOG_LEVEL`。**实例日志** 会记录谁提高了哪个级别，以及何时恢复。DEBUG 行可能包含敏感数据，因此只在需要的时间内提高级别。
+在 Admin Dashboard 中，打开 **OneUptime 健康状况 > 诊断日志**，提高某个服务的日志级别：应用、worker（连同 critical worker）、telemetry writer、全局探测器或全局 Runner。选择一个级别和持续时间：15 分钟、1 小时或 4 小时。不会重启任何东西，因此你正在调试的问题会保持原样。应用、worker 和 telemetry writer 会在 10 秒内以该级别记录日志；自带的探测器和全局 Runner 会从下一次签到开始（一分钟之内）这样做。时间到了，或者你选择 **立即恢复为 LOG_LEVEL** 时，每个服务都会自行回到 `LOG_LEVEL`。**健康日志** 会记录谁提高了哪个级别，以及何时恢复。DEBUG 行可能包含敏感数据，因此只在需要的时间内提高级别。
 
 要让某个服务保持在它自己的级别，请在 `config.env` 中设置它的变量，然后运行 `npm start`：`APP_LOG_LEVEL`、`GLOBAL_PROBE_1_LOG_LEVEL`、`GLOBAL_PROBE_2_LOG_LEVEL` 或 `GLOBAL_RUNNER_LOG_LEVEL`，使用 `docker-compose.scale.yml` 时还有 `WORKER_LOG_LEVEL`、`CRITICAL_WORKER_LOG_LEVEL` 和 `TELEMETRY_WRITER_LOG_LEVEL`。为空时，每个变量都跟随 `LOG_LEVEL`。
 :::

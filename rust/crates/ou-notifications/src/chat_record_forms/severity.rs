@@ -49,7 +49,7 @@ impl FormAbout<'_> {
             .map_err(|error| unreadable(&error))?;
         if severities.choices.is_empty() {
             return Err(ChatRefusal::Said(format!(
-                "This project has no incident severities you can pick. Add one in {} under Incidents → Settings → Incident Severity, or ask a Project Admin for access to them.",
+                "This project has no incident severities you can pick. Add one in {} under Incidents → Settings → States & Severities → Incident Severity, or ask a Project Admin for access to them.",
                 self.forms.product_name
             )));
         }

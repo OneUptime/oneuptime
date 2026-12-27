@@ -37,7 +37,7 @@ Em **Incidentes de membros**, **Remover** em uma linha, ou nas linhas selecionad
 
 ## Um só episódio por incidente
 
-Um incidente pode estar em vários episódios ao mesmo tempo. Para manter cada incidente em no máximo um episódio, ative **Um incidente só pode estar em um episódio** em **Incidentes → Configurações → Participação em episódios**. Para alertas, o interruptor é **Um alerta só pode estar em um episódio**, em **Alertas → Configurações → Participação em episódios**. Os dois ficam desativados até você ativá-los, e só Proprietários do projeto e Administradores do projeto podem alterá-los.
+Um incidente pode estar em vários episódios ao mesmo tempo. Para manter cada incidente em no máximo um episódio, ative **Um incidente só pode estar em um episódio** em **Incidentes → Configurações → Campos e fluxo de trabalho → Participação em episódios**. Para alertas, o interruptor é **Um alerta só pode estar em um episódio**, em **Alertas → Configurações → Modelos e campos → Participação em episódios**. Os dois ficam desativados até você ativá-los, e só Proprietários do projeto e Administradores do projeto podem alterá-los.
 
 Enquanto ele está ativado, um incidente que está em um episódio não é adicionado a nenhum outro:
 

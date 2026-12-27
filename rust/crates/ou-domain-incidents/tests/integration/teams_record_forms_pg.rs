@@ -440,7 +440,7 @@ async fn custom_fields_are_filled_in_in_teams() -> TestResult {
     let opens = "ViewEditIncidentCustomFields";
     assert_eq!(
         told(&teams.opens(ADA, opens, incident).await?),
-        "This project has no incident custom fields yet. Add them in OneUptime under Incidents → Settings → Custom Fields."
+        "This project has no incident custom fields yet. Add them in OneUptime under Incidents → Settings → Fields & Workflow → Custom Fields."
     );
     for (name, kind) in [
         ("Customer", "Text"),

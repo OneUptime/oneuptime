@@ -165,9 +165,9 @@ async fn read_first_data_reached(ctx: &SetupActionContext) -> Option<Vec<String>
 /// (`MISSING_DEFAULT_SENTENCES`).
 const OPERATIONAL_STATUS_MISSING: &str = "This project has no operational monitor status. Add one under Monitors > Settings > Monitor Status.";
 const OFFLINE_STATUS_MISSING: &str = "This project has no offline monitor status. Add one under Monitors > Settings > Monitor Status.";
-const INCIDENT_SEVERITY_MISSING: &str = "This project has no incident severity. Add one under Incidents > Settings > Incident Severity.";
+const INCIDENT_SEVERITY_MISSING: &str = "This project has no incident severity. Add one under Incidents > Settings > States & Severities > Incident Severity.";
 const ALERT_SEVERITY_MISSING: &str =
-    "This project has no alert severity. Add one under Alerts > Settings > Alert Severity.";
+    "This project has no alert severity. Add one under Alerts > Settings > States & Severities > Alert Severity.";
 
 /// The statuses and severities a recommended monitor is built on, read as the person and picked
 /// as a Recommendations tab picks them (`readServiceMonitorDefaults`, `pickServiceMonitorDefaults`):

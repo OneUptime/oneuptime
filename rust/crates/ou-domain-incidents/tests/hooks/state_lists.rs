@@ -418,7 +418,7 @@ async fn a_value_is_archived_only_as_node_lets_it_be() -> TestResult {
     match create(&service, "IncidentSeverity", namesake, &ada).await {
         Err(DbError::NameTaken { message, .. }) => assert_eq!(
             message,
-            "An archived incident severity is already called \"retired\". Unarchive it in Incidents > Settings > Incident Severity, or choose another name."
+            "An archived incident severity is already called \"retired\". Unarchive it in Incidents > Settings > States & Severities > Incident Severity, or choose another name."
         ),
         other => return Err(format!("{other:?}").into()),
     }

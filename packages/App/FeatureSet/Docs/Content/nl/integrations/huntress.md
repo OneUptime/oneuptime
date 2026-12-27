@@ -91,7 +91,7 @@ Het is een workflow zoals elke andere, dus u kunt aanpassen wat hij doet: alleen
 
 ### Ernst
 
-Huntress geeft elke incidentmelding een van drie ernstniveaus. De **ID van incidentenernst** van de trigger is de incidenternst waarmee de melding opent: de ernst die de instelling ervoor kiest, of anders de volgorde van uw incidentniveaus, zoals **Incidenten → Instellingen → Ernst van incident** ze toont:
+Huntress geeft elke incidentmelding een van drie ernstniveaus. De **ID van incidentenernst** van de trigger is de incidenternst waarmee de melding opent: de ernst die de instelling ervoor kiest, of anders de volgorde van uw incidentniveaus, zoals **Incidenten → Instellingen → Statussen en ernst → Ernst van incident** ze toont:
 
 | Ernst in Huntress | Wat Huntress ermee bedoelt | Instelling | Incidenternst als de instelling leeg is |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ De workflow is verwijderd of gearchiveerd, zijn trigger is niet meer **Huntress-
 :::
 
 :::details Er werd geen incident geopend
-Open de uitvoeringen van de workflow en de uitvoering van de melding. Mislukte **Incident uit een andere tool** met `This project has no incident severities to put the incident at.`, voeg er dan een toe onder **Incidenten → Instellingen → Ernst van incident**.
+Open de uitvoeringen van de workflow en de uitvoering van de melding. Mislukte **Incident uit een andere tool** met `This project has no incident severities to put the incident at.`, voeg er dan een toe onder **Incidenten → Instellingen → Statussen en ernst → Ernst van incident**.
 :::
 
 :::details Niemand werd opgeroepen

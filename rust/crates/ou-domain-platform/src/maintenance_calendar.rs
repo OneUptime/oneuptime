@@ -79,11 +79,11 @@ pub const MAINTENANCE_CALENDAR_TRUNCATED_NOTE: &str = "There are more events tha
 
 /// Empty-calendar reason when a project's team calendar link is turned off
 /// (`TEAM_CALENDAR_TURNED_OFF_REASON`).
-pub const TEAM_CALENDAR_TURNED_OFF_REASON: &str = "This calendar link is turned off, so it shows no events. Turn it on again from Scheduled Maintenance > Events > Subscribe to calendar.";
+pub const TEAM_CALENDAR_TURNED_OFF_REASON: &str = "This calendar link is turned off, so it shows no events. Turn it on again from Scheduled Maintenance > Overview > Maintenance Calendar.";
 
 /// Empty-calendar reason when a rotated-out team calendar link is fetched within its grace window
 /// (`TEAM_CALENDAR_REPLACED_REASON`).
-pub const TEAM_CALENDAR_REPLACED_REASON: &str = "This calendar link was replaced by a new one, so it shows no events. Subscribe again with the new link from Scheduled Maintenance > Events > Subscribe to calendar.";
+pub const TEAM_CALENDAR_REPLACED_REASON: &str = "This calendar link was replaced by a new one, so it shows no events. Subscribe again with the new link from Scheduled Maintenance > Overview > Maintenance Calendar.";
 
 const ELLIPSIS: char = '…';
 
@@ -1091,7 +1091,7 @@ mod tests {
         assert!(!unfolded.contains("LAST-MODIFIED:"));
         assert!(!unfolded.contains("BEGIN:VEVENT"));
         assert!(unfolded.contains(
-            "Every maintenance event in Acme Production. Calendar apps refresh subscribed calendars on their own schedule (Google Calendar every 12 to 24 hours)\\, so a change can take a while to appear. This calendar link is turned off\\, so it shows no events. Turn it on again from Scheduled Maintenance > Events > Subscribe to calendar."
+            "Every maintenance event in Acme Production. Calendar apps refresh subscribed calendars on their own schedule (Google Calendar every 12 to 24 hours)\\, so a change can take a while to appear. This calendar link is turned off\\, so it shows no events. Turn it on again from Scheduled Maintenance > Overview > Maintenance Calendar."
         ));
 
         // Truncated calendar appends Node's truncation note and falls back to 1-hour end.

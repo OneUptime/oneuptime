@@ -37,7 +37,7 @@ En **Incidentes miembro**, **Eliminar** en una fila, o en las filas seleccionada
 
 ## Un solo episodio por incidente
 
-Un incidente puede estar en varios episodios a la vez. Para que cada incidente esté como mucho en un episodio, activa **Un incidente solo puede estar en un episodio** en **Incidentes → Ajustes → Pertenencia a episodios**. Para las alertas, el interruptor es **Una alerta solo puede estar en un episodio**, en **Alertas → Ajustes → Pertenencia a episodios**. Los dos están desactivados hasta que los actives, y solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlos.
+Un incidente puede estar en varios episodios a la vez. Para que cada incidente esté como mucho en un episodio, activa **Un incidente solo puede estar en un episodio** en **Incidentes → Ajustes → Campos y flujo de trabajo → Pertenencia a episodios**. Para las alertas, el interruptor es **Una alerta solo puede estar en un episodio**, en **Alertas → Ajustes → Plantillas y campos → Pertenencia a episodios**. Los dos están desactivados hasta que los actives, y solo los Propietarios del proyecto y los Administradores del proyecto pueden cambiarlos.
 
 Mientras está activado, un incidente que está en un episodio no se añade a ningún otro:
 

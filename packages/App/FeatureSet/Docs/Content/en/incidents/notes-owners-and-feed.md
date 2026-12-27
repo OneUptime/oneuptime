@@ -162,7 +162,7 @@ Placeholders in a template — `{{incident.title}}`, `{{incident.state}}`, `{{in
 > [!IMPORTANT]
 > Read the filled-in note before posting a public one: `{{incident.affectedStatusPages}}` names every status page the incident reaches, and the subscribers of all of them read it.
 
-You manage them at **Incidents → Settings → Note Templates** — the card is titled **Public or Private Note Templates for Incidents** and its form is one page: **Template Name** and **Template Description**, both required, then the body. Before you have any, the **Templates** menu says so and links there.
+You manage them at **Incidents → Settings → Templates & Notes → Note Templates** — the card is titled **Public or Private Note Templates for Incidents** and its form is one page: **Template Name** and **Template Description**, both required, then the body. Before you have any, the **Templates** menu says so and links there.
 
 ## Posting notes from Slack or Microsoft Teams
 
@@ -244,7 +244,7 @@ The actual message subscribers get is templated per status page and per channel 
 
 ## Public note approval
 
-A project can have its public notes approved before customers read them, so that somebody checks an update, such as one about a breach, before it goes out. It is off until a Project Owner or Project Admin turns it on and chooses who approves: at **Incidents → Settings → Public Note Approval** for incidents and incident episodes, and at **Scheduled Maintenance → Settings → Public Note Approval** for maintenance events. See [Public note approval](/docs/incidents/settings#public-note-approval).
+A project can have its public notes approved before customers read them, so that somebody checks an update, such as one about a breach, before it goes out. It is off until a Project Owner or Project Admin turns it on and chooses who approves: at **Incidents → Settings → Templates & Notes → Public Note Approval** for incidents and incident episodes, and at **Scheduled Maintenance → Settings → Public Note Approval** for maintenance events. See [Public note approval](/docs/incidents/settings#public-note-approval).
 
 While it is on, the composer says the note is published once it is approved and names who approves it, and **Post update** reads **Send for approval**. The note is saved with a **Waiting for approval** badge, and says under it who can approve it, and which step it waits for when there are several. Until it is approved, a note:
 

@@ -25,7 +25,7 @@ const ADMIN: &str = "33333333-3333-4333-8333-333333333333";
 const KEY: &str = "44444444-4444-4444-8444-444444444444";
 const WORKFLOW: &str = "66666666-6666-4666-8666-666666666666";
 
-const MINOR: &str = "\"Minor\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity.";
+const MINOR: &str = "\"Minor\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident Severity.";
 const OLD: &str = "\"Old\" is an archived label and can't be picked. Choose another, or unarchive it in Project Settings > Labels.";
 
 /// `props`, allowed everything in the project.
@@ -247,7 +247,7 @@ async fn a_new_record_with_archived_values_is_refused_with_their_names() -> Test
         });
         assert_eq!(
             refusal(made(several).await)?,
-            format!("\"Closed\" is an archived incident state and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident State. {MINOR} \"Old\" and \"Legacy\" are archived labels and can't be picked. Choose others, or unarchive them in Project Settings > Labels.")
+            format!("\"Closed\" is an archived incident state and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident State. {MINOR} \"Old\" and \"Legacy\" are archived labels and can't be picked. Choose others, or unarchive them in Project Settings > Labels.")
         );
     }
     assert_eq!(world.count("Incident").await?, 0);
@@ -268,7 +268,7 @@ async fn a_new_record_with_archived_values_is_refused_with_their_names() -> Test
         .await;
     assert_eq!(
         refusal(refused)?,
-        "\"Closed\" is an archived incident state and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident State."
+        "\"Closed\" is an archived incident state and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident State."
     );
     Ok(())
 }
@@ -308,7 +308,7 @@ async fn a_record_keeps_the_archived_values_it_has_and_gets_no_others() -> TestR
         let another_severity = json!({ "title": "Mild", "incidentSeverityId": mild });
         let another_label = json!({ "title": "Old", "labels": [legacy, payments, old] });
         for (change, message) in [
-            (another_severity, "\"Mild\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity."),
+            (another_severity, "\"Mild\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident Severity."),
             (another_label, OLD),
         ] {
             let refused = world.update("Incident", incident, row(change), &by).await;

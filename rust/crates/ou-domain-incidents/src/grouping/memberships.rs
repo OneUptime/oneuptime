@@ -114,7 +114,7 @@ const INCIDENTS: RecordWords = RecordWords {
     plural: "incidents",
     title: "Incident",
     rule: "an incident can be in only one episode in this project",
-    switch: "Incidents > Settings > Episode Membership",
+    switch: "Incidents > Settings > Fields & Workflow > Episode Membership",
 };
 
 const ALERTS: RecordWords = RecordWords {
@@ -122,7 +122,7 @@ const ALERTS: RecordWords = RecordWords {
     plural: "alerts",
     title: "Alert",
     rule: "an alert can be in only one episode in this project",
-    switch: "Alerts > Settings > Episode Membership",
+    switch: "Alerts > Settings > Templates & Fields > Episode Membership",
 };
 
 const fn words_of(kind: EpisodeKind) -> &'static RecordWords {
@@ -207,13 +207,13 @@ mod tests {
             add_refusal(EpisodeKind::Incident, "INC-12", "IE-3"),
             "Incident INC-12 is already in episode IE-3, and an incident can be in only one \
              episode in this project. Remove it from episode IE-3 first, or turn this off in \
-             Incidents > Settings > Episode Membership."
+             Incidents > Settings > Fields & Workflow > Episode Membership."
         );
         assert_eq!(
             add_refusal(EpisodeKind::Alert, "", ""),
             "This alert is already in another episode, and an alert can be in only one episode in \
              this project. Remove it from that episode first, or turn this off in Alerts > \
-             Settings > Episode Membership."
+             Settings > Templates & Fields > Episode Membership."
         );
         assert_eq!(
             rejoin_refusal(EpisodeKind::Alert),

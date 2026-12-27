@@ -162,7 +162,7 @@ Les variables d'un modèle — `{{incident.title}}`, `{{incident.state}}`, `{{in
 > [!IMPORTANT]
 > Relisez la note remplie avant d'en publier une publique : `{{incident.affectedStatusPages}}` nomme chaque page de statut que l'incident atteint, et les abonnés de toutes ces pages la lisent.
 
-Vous les gérez dans **Incidents → Paramètres → Modèles de notes** — la carte s'intitule **Modèles de notes publiques ou privées pour les incidents** et son formulaire tient sur une page : **Nom du modèle** et **Description du modèle**, tous deux obligatoires, puis le corps. Tant que vous n'en avez aucun, le menu **Modèles** le dit et renvoie vers cette page.
+Vous les gérez dans **Incidents → Paramètres → Modèles et notes → Modèles de notes** — la carte s'intitule **Modèles de notes publiques ou privées pour les incidents** et son formulaire tient sur une page : **Nom du modèle** et **Description du modèle**, tous deux obligatoires, puis le corps. Tant que vous n'en avez aucun, le menu **Modèles** le dit et renvoie vers cette page.
 
 ## Publier des notes depuis Slack ou Microsoft Teams
 
@@ -244,7 +244,7 @@ Le message que reçoivent réellement les abonnés est construit à partir d'un 
 
 ## Approbation des notes publiques
 
-Un projet peut faire approuver ses notes publiques avant que les clients les lisent, pour que quelqu'un vérifie une mise à jour, par exemple sur une faille de sécurité, avant qu'elle ne parte. L'approbation est désactivée tant qu'un Propriétaire du projet ou un Administrateur du projet ne l'active pas et ne choisit pas qui approuve : dans **Incidents → Paramètres → Approbation des notes publiques** pour les incidents et les épisodes d'incident, et dans **Maintenance planifiée → Paramètres → Approbation des notes publiques** pour les événements de maintenance. Voir [Approbation des notes publiques](/docs/incidents/settings#approbation-des-notes-publiques).
+Un projet peut faire approuver ses notes publiques avant que les clients les lisent, pour que quelqu'un vérifie une mise à jour, par exemple sur une faille de sécurité, avant qu'elle ne parte. L'approbation est désactivée tant qu'un Propriétaire du projet ou un Administrateur du projet ne l'active pas et ne choisit pas qui approuve : dans **Incidents → Paramètres → Modèles et notes → Approbation des notes publiques** pour les incidents et les épisodes d'incident, et dans **Maintenance planifiée → Paramètres → Approbation des notes publiques** pour les événements de maintenance. Voir [Approbation des notes publiques](/docs/incidents/settings#approbation-des-notes-publiques).
 
 Tant qu'elle est activée, l'éditeur indique que la note est publiée une fois approuvée et nomme qui l'approuve, et **Publier la mise à jour** devient **Envoyer pour approbation**. La note est enregistrée avec le badge **En attente d'approbation** et indique en dessous qui peut l'approuver et, s'il y a plusieurs étapes, celle qu'elle attend. Tant qu'elle n'est pas approuvée, une note :
 

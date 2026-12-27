@@ -82,7 +82,7 @@ Omdat de interface statusnamen dynamisch leest, verandert het hernoemen van een 
 Elk nieuw incident begint in je aanmaakstatus en wacht daar tot het wordt bevestigd. Meld je er zelf een, dan ben jij meestal degene die reageert: je wordt de Incident Commander ervan zodra je het meldt, en bevestigen kost je dan nog maar één klik. Een project kan die incidenten in plaats daarvan al bevestigd laten beginnen.
 
 :::steps
-1. Open **Incidenten → Instellingen → Status incident** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Open **Incidenten → Instellingen → Statussen en ernst → Status incident** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Zet onder de lijst met statussen **Handmatig gemelde incidenten als bevestigd starten** aan. Hij wordt opgeslagen zodra je hem omzet.
 :::
 
@@ -106,7 +106,7 @@ Een status die je toevoegt, is een stap in je respons die de drie vooraf aangema
 :::steps
 ### Open de statuslijst
 
-Ga naar **Incidenten → Instellingen → Status incident**. De kaart **Incidentstatussen** toont je statussen in hun volgorde, één rij per status: een greep om hem aan te slepen, zijn kleur en naam, waarvoor een incident erin **Telt als**, en zijn beschrijving. De zin onder de titel zegt het duidelijk: incidenten gaan in deze lijst alleen omlaag.
+Ga naar **Incidenten → Instellingen → Statussen en ernst → Status incident**. De kaart **Incidentstatussen** toont je statussen in hun volgorde, één rij per status: een greep om hem aan te slepen, zijn kleur en naam, waarvoor een incident erin **Telt als**, en zijn beschrijving. De zin onder de titel zegt het duidelijk: incidenten gaan in deze lijst alleen omlaag.
 
 ### Maak de status aan
 
@@ -172,7 +172,7 @@ Ernst is verplicht als je een incident meldt, en is verplicht in elke incidentsp
 
 ## Ernstniveaus bewerken
 
-Ga naar **Incidenten → Instellingen → Ernst van incident**. Dezelfde vorm als de statuspagina — één rij per ernst, het ernstigste eerst, sleep een rij om de rang te wijzigen, **Ernst van incident aanmaken** voegt er een toe aan het eind (de minst ernstige), met **Naam**, **Beschrijving** en **Kleur** op het formulier, de kleur al gekozen zoals op het statusformulier.
+Ga naar **Incidenten → Instellingen → Statussen en ernst → Ernst van incident**. Dezelfde vorm als de statuspagina — één rij per ernst, het ernstigste eerst, sleep een rij om de rang te wijzigen, **Ernst van incident aanmaken** voegt er een toe aan het eind (de minst ernstige), met **Naam**, **Beschrijving** en **Kleur** op het formulier, de kleur al gekozen zoals op het statusformulier.
 
 De rang doet ertoe overal waar OneUptime ernstniveaus vergelijkt: een episode neemt de ernst van zijn ernstigste incident aan, en Critical en Warning in een aanbeveling voor een monitor komen overeen met je eerste en tweede ernst.
 

@@ -133,7 +133,7 @@ Det skillet betyr mer enn det høres ut som:
 > [!NOTE]
 > Den første forhåndsopprettede tilstanden heter **Identifisert**, selv om flere beskrivelser i produktet fortsatt kaller den opprettelsestilstanden («created»). Ser du etter «Created» i prosjektets liste over tilstander, er det raden som heter **Identifisert**.
 
-Du kan legge til dine egne tilstander under **Hendelser → Innstillinger → Hendelsesstatus**. En ny tilstand legges til rett over den løste tilstanden, og du drar radene for å endre rekkefølgen; kolonnen **Teller som** viser hva en hendelse i hver tilstand teller som — ikke bekreftet, bekreftet eller løst. De tre tilstandene med flagg har merket **Innebygd**: de beholder rekkefølgen sin og kan ikke slettes, men du kan gi dem nytt navn og ny farge og flytte dem, og derfor leser grensesnittet tilstandsnavn dynamisk.
+Du kan legge til dine egne tilstander under **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus**. En ny tilstand legges til rett over den løste tilstanden, og du drar radene for å endre rekkefølgen; kolonnen **Teller som** viser hva en hendelse i hver tilstand teller som — ikke bekreftet, bekreftet eller løst. De tre tilstandene med flagg har merket **Innebygd**: de beholder rekkefølgen sin og kan ikke slettes, men du kan gi dem nytt navn og ny farge og flytte dem, og derfor leser grensesnittet tilstandsnavn dynamisk.
 
 Rekkefølgen håndheves og er ikke kosmetisk: en hendelse kan ikke gå til en tilstand som står tidligere i rekkefølgen enn den nåværende. Alle detaljer står i [Hendelsestilstander og alvorlighetsgrader](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Hvert nytt prosjekt får også tre alvorlighetsgrader:
 
 Alvorlighetsgrader har `name`, `description`, `color` og `order` og ingenting annet. Det finnes ingen flagg, og ingen kodebane behandler «Kritisk hendelse» annerledes enn noen annen rad. Alvorlighetsgraden er hvordan mennesker prioriterer, og den kan brukes som treffkriterium når du skriver vaktregler — men å velge en alvorlighetsgrad tilkaller ikke i seg selv noen.
 
-Rediger eller legg til alvorlighetsgrader under **Hendelser → Innstillinger → Hendelsesalvor**. De fullstendige forhåndsopprettede beskrivelsene står i [Hendelsestilstander og alvorlighetsgrader](/docs/incidents/states-and-severities).
+Rediger eller legg til alvorlighetsgrader under **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesalvor**. De fullstendige forhåndsopprettede beskrivelsene står i [Hendelsestilstander og alvorlighetsgrader](/docs/incidents/states-and-severities).
 
 ## Hvor hendelsene ligger i dashbordet
 

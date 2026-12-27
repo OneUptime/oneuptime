@@ -91,7 +91,7 @@ Depois do gatilho, **Incidente de outra ferramenta** faz o que cada **Evento** p
 
 ### Severidades
 
-O Huntress dá a cada relatório de incidente uma de três severidades. A **ID da gravidade do incidente** do gatilho é a severidade de incidente com que o relatório abre: a que a configuração dela escolhe, ou então a ordem das suas severidades de incidente, como **Incidentes → Configurações → Severidade do incidente** as lista:
+O Huntress dá a cada relatório de incidente uma de três severidades. A **ID da gravidade do incidente** do gatilho é a severidade de incidente com que o relatório abre: a que a configuração dela escolhe, ou então a ordem das suas severidades de incidente, como **Incidentes → Configurações → Estados e gravidades → Severidade do incidente** as lista:
 
 | Severidade no Huntress | O que o Huntress quer dizer | Configuração | Severidade de incidente quando a configuração está vazia |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ O workflow foi excluído ou arquivado, o gatilho dele não é mais **Relatório 
 :::
 
 :::details Nenhum incidente foi aberto
-Abra as execuções do workflow e a execução do relatório. Se **Incidente de outra ferramenta** falhou com `This project has no incident severities to put the incident at.`, adicione uma em **Incidentes → Configurações → Severidade do incidente**.
+Abra as execuções do workflow e a execução do relatório. Se **Incidente de outra ferramenta** falhou com `This project has no incident severities to put the incident at.`, adicione uma em **Incidentes → Configurações → Estados e gravidades → Severidade do incidente**.
 :::
 
 :::details Ninguém foi acionado

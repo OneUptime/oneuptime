@@ -86,7 +86,7 @@ Die Auswahl listet nur die Statusseiten, die die Person lesen darf, und die Vorf
 
 ### Festlegen, was jede Nachricht sagt
 
-Definieren Sie unter **Vorfälle → Einstellungen → Benutzerdefinierte Felder** die benutzerdefinierten Vorfallfelder, die Ihr Team jedes Mal beantwortet, zum Beispiel `Impact` (eine Auswahlliste), `Expected Resolution` (ein Datum mit Uhrzeit) und `Acknowledgement` (ein Ja/Nein-Schalter). Ziehen Sie sie in die **Reihenfolge**, in der sie abgefragt und aufgelistet werden sollen, und schalten Sie **Beim Erstellen anzeigen** ein, damit das Meldeformular danach fragt, **Beim Erstellen erforderlich**, wo eine Antwort Pflicht ist, und **In Abonnentenbenachrichtigungen aufnehmen** für die, die jede Zielgruppe lesen darf. Die stehen dann in der Standard-E-Mail jeder Seite. Siehe [Benutzerdefinierte Felder](/docs/incidents/settings#benutzerdefinierte-felder).
+Definieren Sie unter **Vorfälle → Einstellungen → Felder & Workflow → Benutzerdefinierte Felder** die benutzerdefinierten Vorfallfelder, die Ihr Team jedes Mal beantwortet, zum Beispiel `Impact` (eine Auswahlliste), `Expected Resolution` (ein Datum mit Uhrzeit) und `Acknowledgement` (ein Ja/Nein-Schalter). Ziehen Sie sie in die **Reihenfolge**, in der sie abgefragt und aufgelistet werden sollen, und schalten Sie **Beim Erstellen anzeigen** ein, damit das Meldeformular danach fragt, **Beim Erstellen erforderlich**, wo eine Antwort Pflicht ist, und **In Abonnentenbenachrichtigungen aufnehmen** für die, die jede Zielgruppe lesen darf. Die stehen dann in der Standard-E-Mail jeder Seite. Siehe [Benutzerdefinierte Felder](/docs/incidents/settings#benutzerdefinierte-felder).
 
 ### Die E-Mail jeder Seite gestalten (optional)
 
@@ -115,7 +115,7 @@ Das Formular warnt Sie:
 
 Der Schritt **Details**, direkt nach **Betroffene Ressourcen**, fragt nach den benutzerdefinierten Vorfallfeldern, die mit **Beim Erstellen anzeigen** markiert sind (siehe [Einen Vorfall melden](/docs/incidents/declaring-incidents)). Seine Antworten gehen an jede Seite, die der Vorfall erreicht: Werte benutzerdefinierter Felder gehören zum Vorfall, nicht zu einer Statusseite.
 
-**Aus Vorlage erstellen** füllt das Feld aus der Vorlage. Die Seiten einer Vorlage werden beim Erstellen in ihrem Schritt **Betroffene Ressourcen** gesetzt und danach auf ihrer Karte **Statusseiten-Umfang** (**Vorfälle → Einstellungen → Vorfall-Vorlagen**). Wie bei den anderen Vorlagenfeldern gewinnt eine Liste, die Sie selbst setzen. Die Seiten einer Vorlage werden auch für eine Einsatzkraft ausgefüllt, die keine Statusseiten lesen darf: Wer die Vorlage eingerichtet hat, hat sie für alle gewählt, die daraus melden.
+**Aus Vorlage erstellen** füllt das Feld aus der Vorlage. Die Seiten einer Vorlage werden beim Erstellen in ihrem Schritt **Betroffene Ressourcen** gesetzt und danach auf ihrer Karte **Statusseiten-Umfang** (**Vorfälle → Einstellungen → Vorlagen & Notizen → Vorfall-Vorlagen**). Wie bei den anderen Vorlagenfeldern gewinnt eine Liste, die Sie selbst setzen. Die Seiten einer Vorlage werden auch für eine Einsatzkraft ausgefüllt, die keine Statusseiten lesen darf: Wer die Vorlage eingerichtet hat, hat sie für alle gewählt, die daraus melden.
 
 ### Wer benachrichtigt wird
 

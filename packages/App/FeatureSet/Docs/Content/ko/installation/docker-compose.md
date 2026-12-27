@@ -1931,7 +1931,7 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details 한 서비스의 DEBUG 줄이 필요함
-Admin Dashboard에서 **OneUptime 상태 > 진단 로그**를 열고 한 서비스의 로그 수준을 올리세요. 앱, 워커(크리티컬 워커도 함께), 텔레메트리 라이터, 글로벌 프로브 또는 글로벌 Runner입니다. 수준과 기간을 고르세요. 15분, 1시간 또는 4시간입니다. 아무것도 다시 시작되지 않으므로 디버깅하는 상황이 그대로 유지됩니다. 앱, 워커, 텔레메트리 라이터는 10초 안에 그 수준으로 로그를 남기고, 함께 제공되는 프로브와 글로벌 Runner는 다음 체크인부터, 1분 안에 그렇게 합니다. 각 서비스는 시간이 다 되거나 **지금 LOG_LEVEL로 되돌리기**를 선택하면 스스로 `LOG_LEVEL`로 돌아갑니다. **인스턴스 로그**에는 누가 어떤 수준을 올렸는지, 언제 되돌아갔는지 기록됩니다. DEBUG 줄에는 민감한 데이터가 들어 있을 수 있으므로 필요한 동안만 수준을 올리세요.
+Admin Dashboard에서 **OneUptime 상태 > 진단 로그**를 열고 한 서비스의 로그 수준을 올리세요. 앱, 워커(크리티컬 워커도 함께), 텔레메트리 라이터, 글로벌 프로브 또는 글로벌 Runner입니다. 수준과 기간을 고르세요. 15분, 1시간 또는 4시간입니다. 아무것도 다시 시작되지 않으므로 디버깅하는 상황이 그대로 유지됩니다. 앱, 워커, 텔레메트리 라이터는 10초 안에 그 수준으로 로그를 남기고, 함께 제공되는 프로브와 글로벌 Runner는 다음 체크인부터, 1분 안에 그렇게 합니다. 각 서비스는 시간이 다 되거나 **지금 LOG_LEVEL로 되돌리기**를 선택하면 스스로 `LOG_LEVEL`로 돌아갑니다. **상태 로그**에는 누가 어떤 수준을 올렸는지, 언제 되돌아갔는지 기록됩니다. DEBUG 줄에는 민감한 데이터가 들어 있을 수 있으므로 필요한 동안만 수준을 올리세요.
 
 한 서비스를 자체 수준으로 유지하려면 `config.env`에 그 변수를 설정하고 `npm start`를 실행하세요. `APP_LOG_LEVEL`, `GLOBAL_PROBE_1_LOG_LEVEL`, `GLOBAL_PROBE_2_LOG_LEVEL` 또는 `GLOBAL_RUNNER_LOG_LEVEL`이고, `docker-compose.scale.yml`을 쓴다면 `WORKER_LOG_LEVEL`, `CRITICAL_WORKER_LOG_LEVEL`, `TELEMETRY_WRITER_LOG_LEVEL`입니다. 비어 있으면 각각 `LOG_LEVEL`을 따릅니다.
 :::

@@ -133,7 +133,7 @@ Dat onderscheid doet er meer toe dan het lijkt:
 > [!NOTE]
 > De eerste vooraf aangemaakte status heet **Geïdentificeerd**, ook al noemen verschillende beschrijvingen in het product hem nog de aanmaakstatus ("created"). Zoek je "Created" in de statuslijst van je project, dan is dat de rij met de naam **Geïdentificeerd**.
 
-Je kunt eigen statussen toevoegen onder **Incidenten → Instellingen → Status incident**. Een nieuwe status wordt net boven de opgeloste status toegevoegd, en je sleept de rijen om ze anders te ordenen; de kolom **Telt als** laat zien waarvoor een incident in elke status telt — niet bevestigd, bevestigd of opgelost. De drie statussen met een vlag hebben het label **Ingebouwd**: ze houden hun volgorde en kunnen niet worden verwijderd, maar je kunt ze hernoemen, een andere kleur geven en verplaatsen, en daarom leest de interface statusnamen dynamisch.
+Je kunt eigen statussen toevoegen onder **Incidenten → Instellingen → Statussen en ernst → Status incident**. Een nieuwe status wordt net boven de opgeloste status toegevoegd, en je sleept de rijen om ze anders te ordenen; de kolom **Telt als** laat zien waarvoor een incident in elke status telt — niet bevestigd, bevestigd of opgelost. De drie statussen met een vlag hebben het label **Ingebouwd**: ze houden hun volgorde en kunnen niet worden verwijderd, maar je kunt ze hernoemen, een andere kleur geven en verplaatsen, en daarom leest de interface statusnamen dynamisch.
 
 De volgorde wordt afgedwongen en is niet cosmetisch: een incident kan niet naar een status gaan die eerder in de volgorde staat dan zijn huidige status. Alle details staan in [Incidentstatussen en ernstniveaus](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Elk nieuw project krijgt ook drie ernstniveaus:
 
 Ernstniveaus hebben `name`, `description`, `color` en `order`, en verder niets. Er zijn geen vlaggen, en geen enkel codepad behandelt "Kritiek incident" anders dan een andere rij. Ernst is hoe mensen triëren, en het is beschikbaar als criterium wanneer je bereikbaarheidsregels schrijft — maar een ernst kiezen roept op zichzelf niemand op.
 
-Bewerk of voeg ernstniveaus toe onder **Incidenten → Instellingen → Ernst van incident**. De volledige vooraf ingevulde beschrijvingen staan in [Incidentstatussen en ernstniveaus](/docs/incidents/states-and-severities).
+Bewerk of voeg ernstniveaus toe onder **Incidenten → Instellingen → Statussen en ernst → Ernst van incident**. De volledige vooraf ingevulde beschrijvingen staan in [Incidentstatussen en ernstniveaus](/docs/incidents/states-and-severities).
 
 ## Waar incidenten in het dashboard staan
 

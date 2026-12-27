@@ -65,7 +65,7 @@ En tilstand du legger til, er et trinn teamet ditt går gjennom som de tre forh�
 :::steps
 ### Åpne listen over tilstander
 
-Gå til **Varsler → Innstillinger → Varselsstatus**. Kortet **Varselsstatuser** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsstatus**. Kortet **Varselsstatuser** viser tilstandene dine i rekkefølge. Hver rad viser farge og navn, hva et varsel i den **Teller som**, og beskrivelsen.
 
 ### Opprett tilstanden
 
@@ -106,7 +106,7 @@ Hendelser starter med tre alvorlighetsgrader og varsler med to. Når malen i en 
 
 ## Rediger alvorlighetsgrader
 
-Gå til **Varsler → Innstillinger → Varselsalvor**. Kortet **Alvorlighetsgrader for varsler** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsalvor**. Kortet **Alvorlighetsgrader for varsler** viser dem med den mest alvorlige først; dra en rad for å endre rangen. **Opprett Varselsalvor** legger til en sist i listen, som den minst alvorlige, med de samme **Navn**, **Beskrivelse** og **Farge** som en tilstand.
 
 Rangen avgjør hvilken alvorlighetsgrad som vinner der OneUptime sammenligner dem: En episodes alvorlighetsgrad stiger til det mest alvorlige varselet som blir med i den. Alvorlighetsgrader har ingen flagg og ingen slettelås: Enhver alvorlighetsgrad kan slettes, også de to forhåndsopprettede.
 

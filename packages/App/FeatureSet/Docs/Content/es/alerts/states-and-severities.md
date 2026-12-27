@@ -65,7 +65,7 @@ Un estado que añades es un paso por el que pasa tu equipo y que los tres predef
 :::steps
 ### Abrir la lista de estados
 
-Ve a **Alertas → Ajustes → Estado de la alerta**. La tarjeta **Estados de alerta** muestra tus estados en su orden. Cada fila muestra su color y su nombre, cómo **Cuenta como** una alerta que está en él, y su descripción.
+Ve a **Alertas → Ajustes → Estados y gravedades → Estado de la alerta**. La tarjeta **Estados de alerta** muestra tus estados en su orden. Cada fila muestra su color y su nombre, cómo **Cuenta como** una alerta que está en él, y su descripción.
 
 ### Crear el estado
 
@@ -106,7 +106,7 @@ Los incidentes empiezan con tres gravedades y las alertas con dos. Cuando la pla
 
 ## Editar las gravedades
 
-Ve a **Alertas → Ajustes → Gravedad de la alerta**. La tarjeta **Gravedades de alerta** las muestra de la más grave a la menos; arrastra una fila para cambiar su rango. **Crear Gravedad de la alerta** añade una al final de la lista, la menos grave, con los mismos **Nombre**, **Descripción** y **Color** que un estado.
+Ve a **Alertas → Ajustes → Estados y gravedades → Gravedad de la alerta**. La tarjeta **Gravedades de alerta** las muestra de la más grave a la menos; arrastra una fila para cambiar su rango. **Crear Gravedad de la alerta** añade una al final de la lista, la menos grave, con los mismos **Nombre**, **Descripción** y **Color** que un estado.
 
 El rango decide qué gravedad gana allí donde OneUptime las compara: la gravedad de un episodio sube hasta la de la alerta más grave que se le une. Las gravedades no tienen indicadores ni bloqueo de eliminación: cualquier gravedad se puede eliminar, incluidas las dos predefinidas.
 

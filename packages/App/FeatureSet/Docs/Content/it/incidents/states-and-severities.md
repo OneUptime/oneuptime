@@ -82,7 +82,7 @@ Poiché l'interfaccia legge i nomi degli stati in modo dinamico, rinominare uno 
 Ogni nuovo incidente parte nel vostro stato di creazione e lì aspetta di essere riconosciuto. Quando ne dichiarate uno voi stessi, di solito siete voi a rispondere: ne diventate il Comandante dell'incidente mentre lo dichiarate, e riconoscerlo è solo un clic in più. Un progetto può invece far partire quegli incidenti già riconosciuti.
 
 :::steps
-1. Aprite **Incidenti → Impostazioni → Stato incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Aprite **Incidenti → Impostazioni → Stati e gravità → Stato incidente** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Sotto l'elenco degli stati, attivate **Avvia gli incidenti dichiarati manualmente come confermati**. L'interruttore si salva non appena lo cambiate.
 :::
 
@@ -106,7 +106,7 @@ Uno stato che aggiungete è un passaggio della vostra risposta che i tre predefi
 :::steps
 ### Aprire l'elenco degli stati
 
-Andate in **Incidenti → Impostazioni → Stato incidente**. La scheda **Stati incidente** elenca i vostri stati nel loro ordine, una riga ciascuno: una maniglia per trascinarlo, il suo colore e il suo nome, come **Conta come** un incidente in esso, e la sua descrizione. La frase sotto il titolo lo dice chiaramente: gli incidenti scendono soltanto lungo questo elenco.
+Andate in **Incidenti → Impostazioni → Stati e gravità → Stato incidente**. La scheda **Stati incidente** elenca i vostri stati nel loro ordine, una riga ciascuno: una maniglia per trascinarlo, il suo colore e il suo nome, come **Conta come** un incidente in esso, e la sua descrizione. La frase sotto il titolo lo dice chiaramente: gli incidenti scendono soltanto lungo questo elenco.
 
 ### Creare lo stato
 
@@ -172,7 +172,7 @@ La gravità è obbligatoria quando dichiarate un incidente, ed è obbligatoria s
 
 ## Modificare le gravità
 
-Andate in **Incidenti → Impostazioni → Gravità incidente**. La stessa forma della pagina degli stati — una riga per gravità, dalla più grave, trascinate una riga per cambiarne il grado, **Crea: Gravità incidente** ne aggiunge una in fondo (la meno grave), con **Nome**, **Descrizione** e **Colore** nel modulo, e il colore già scelto come nel modulo degli stati.
+Andate in **Incidenti → Impostazioni → Stati e gravità → Gravità incidente**. La stessa forma della pagina degli stati — una riga per gravità, dalla più grave, trascinate una riga per cambiarne il grado, **Crea: Gravità incidente** ne aggiunge una in fondo (la meno grave), con **Nome**, **Descrizione** e **Colore** nel modulo, e il colore già scelto come nel modulo degli stati.
 
 Il grado conta ovunque OneUptime confronti le gravità: un episodio prende la gravità del suo incidente più grave, e i valori Critical e Warning di una raccomandazione di monitor corrispondono alla vostra prima e alla vostra seconda gravità.
 

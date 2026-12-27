@@ -103,7 +103,7 @@ Saving a version takes the Project Owner, Project Admin, Project Member, Inciden
 
 ### Apply a template
 
-**Apply Template** appears once the project has a postmortem template. You make them under **Incidents → Settings → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the Growth plan.
+**Apply Template** appears once the project has a postmortem template. You make them under **Incidents → Settings → Templates & Notes → Postmortem Templates**: see [Postmortem templates](/docs/incidents/settings#postmortem-templates). On OneUptime Cloud, templates need the Growth plan.
 
 Click **Apply Template**, pick one under **Select Template** in the **Apply Postmortem Template** dialog, and click **Apply Template**. A project with one template has it picked already.
 
@@ -196,7 +196,7 @@ Click the status, on the incident's **Postmortem** page or on its row of the pos
 
 ### Make the statuses your own
 
-If your process has a step of its own, such as a review, add a status for it. Open **Incidents → Settings → Postmortem Statuses**, click **Create Postmortem Status**, and give it a name, such as **In Review**, a color and a description. A new status goes just above **Completed**; drag a status to change where it sits. On OneUptime Cloud, adding or changing a status takes the **Growth** plan or above.
+If your process has a step of its own, such as a review, add a status for it. Open **Incidents → Settings → Templates & Notes → Postmortem Statuses**, click **Create Postmortem Status**, and give it a name, such as **In Review**, a color and a description. A new status goes just above **Completed**; drag a status to change where it sits. On OneUptime Cloud, adding or changing a status takes the **Growth** plan or above.
 
 Where a status sits decides what it counts as, shown under **Counts as**: above **Draft**, **Not started**; from **Draft** down, **In progress**; from **Completed** down, **Done**, and no longer owed. **In Review**, between them, is still owed; **Not Needed**, below **Completed**, is not.
 
@@ -290,7 +290,7 @@ A postmortem's action items are records of their own, at `/api/incident-postmort
 :::
 
 :::details Apply Template is not on the card
-The project has no postmortem template yet, or your role cannot read them. Create one under **Incidents → Settings → Postmortem Templates**. On OneUptime Cloud, templates need the Growth plan.
+The project has no postmortem template yet, or your role cannot read them. Create one under **Incidents → Settings → Templates & Notes → Postmortem Templates**. On OneUptime Cloud, templates need the Growth plan.
 :::
 
 :::details Generate with AI says AI is off, or that you lack permission

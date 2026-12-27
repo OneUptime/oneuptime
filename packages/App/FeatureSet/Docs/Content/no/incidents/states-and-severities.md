@@ -82,7 +82,7 @@ Fordi grensesnittet leser tilstandsnavn dynamisk, endrer et nytt navn det du ser
 Hver ny hendelse starter i opprettelsestilstanden din og venter der på å bli bekreftet. Når du erklærer en selv, er det som regel du som tar deg av den: du blir Hendelsesleder for den idet du erklærer den, og å bekrefte den er bare ett klikk til. Et prosjekt kan i stedet la slike hendelser starte som bekreftet.
 
 :::steps
-1. Åpne **Hendelser → Innstillinger → Hendelsesstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Åpne **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Slå på **Start manuelt erklærte hendelser som bekreftet** under listen over tilstander. Den lagres så snart du slår den om.
 :::
 
@@ -106,7 +106,7 @@ En tilstand du legger til, er et trinn i responsen din som de tre forhåndsoppre
 :::steps
 ### Åpne listen over tilstander
 
-Gå til **Hendelser → Innstillinger → Hendelsesstatus**. Kortet **Hendelsesstatuser** viser tilstandene dine i rekkefølge, én rad hver: et grep å dra den i, fargen og navnet, hva en hendelse i den **Teller som**, og beskrivelsen. Setningen under tittelen sier det rett ut: hendelser beveger seg bare nedover i denne listen.
+Gå til **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus**. Kortet **Hendelsesstatuser** viser tilstandene dine i rekkefølge, én rad hver: et grep å dra den i, fargen og navnet, hva en hendelse i den **Teller som**, og beskrivelsen. Setningen under tittelen sier det rett ut: hendelser beveger seg bare nedover i denne listen.
 
 ### Opprett tilstanden
 
@@ -172,7 +172,7 @@ Alvorlighetsgraden er påkrevd når du erklærer en hendelse, og den er påkrevd
 
 ## Rediger alvorlighetsgrader
 
-Gå til **Hendelser → Innstillinger → Hendelsesalvor**. Samme form som tilstandssiden — én rad per alvorlighetsgrad, den mest alvorlige først, dra en rad for å endre rangen, **Opprett Hendelsesalvor** legger til en på slutten (den minst alvorlige), med **Navn**, **Beskrivelse** og **Farge** på skjemaet, fargen allerede valgt som på tilstandsskjemaet.
+Gå til **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesalvor**. Samme form som tilstandssiden — én rad per alvorlighetsgrad, den mest alvorlige først, dra en rad for å endre rangen, **Opprett Hendelsesalvor** legger til en på slutten (den minst alvorlige), med **Navn**, **Beskrivelse** og **Farge** på skjemaet, fargen allerede valgt som på tilstandsskjemaet.
 
 Rangen betyr noe overalt der OneUptime sammenligner alvorlighetsgrader: en episode tar alvorlighetsgraden til den mest alvorlige hendelsen sin, og Critical og Warning i en anbefaling for en monitor tilsvarer den første og andre alvorlighetsgraden din.
 

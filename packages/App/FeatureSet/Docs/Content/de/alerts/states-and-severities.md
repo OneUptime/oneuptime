@@ -65,7 +65,7 @@ Ein Status, den Sie hinzufügen, ist ein Schritt, den Ihr Team durchläuft und d
 :::steps
 ### Die Statusliste öffnen
 
-Gehen Sie zu **Warnungen → Einstellungen → Warnungsstatus**. Die Karte **Warnungsstatus** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Namen, als was eine Warnung in ihr **Zählt als**, und ihre Beschreibung.
+Gehen Sie zu **Warnungen → Einstellungen → Status & Schweregrade → Warnungsstatus**. Die Karte **Warnungsstatus** listet Ihre Status in ihrer Reihenfolge. Jede Zeile zeigt Farbe und Namen, als was eine Warnung in ihr **Zählt als**, und ihre Beschreibung.
 
 ### Den Status anlegen
 
@@ -106,7 +106,7 @@ Vorfälle beginnen mit drei Schweregraden, Warnungen mit zwei. Wenn die Vorlage 
 
 ## Schweregrade bearbeiten
 
-Gehen Sie zu **Warnungen → Einstellungen → Warnungsschweregrad**. Die Karte **Warnungsschweregrade** listet sie, den schwersten zuerst; ziehen Sie eine Zeile, um ihren Rang zu ändern. **Warnungsschweregrad erstellen** fügt einen am Ende der Liste hinzu, als leichtesten, mit denselben Feldern **Name**, **Beschreibung** und **Farbe** wie ein Status.
+Gehen Sie zu **Warnungen → Einstellungen → Status & Schweregrade → Warnungsschweregrad**. Die Karte **Warnungsschweregrade** listet sie, den schwersten zuerst; ziehen Sie eine Zeile, um ihren Rang zu ändern. **Warnungsschweregrad erstellen** fügt einen am Ende der Liste hinzu, als leichtesten, mit denselben Feldern **Name**, **Beschreibung** und **Farbe** wie ein Status.
 
 Der Rang entscheidet, welcher Schweregrad gewinnt, wo OneUptime sie vergleicht: Der Schweregrad einer Episode steigt auf den der schwersten Warnung, die ihr beitritt. Schweregrade haben keine Flags und keine Löschsperre: Jeder Schweregrad lässt sich löschen, auch die beiden vorangelegten.
 

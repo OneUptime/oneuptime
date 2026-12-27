@@ -250,7 +250,7 @@ impl DynamicLogLevelController {
         if let Err(error) = recorded {
             tracing::error!(
                 %error,
-                "Could not record in OneUptime Health > Instance Logs that the log level of the {} went back to LOG_LEVEL at {}.",
+                "Could not record in OneUptime Health > Health log that the log level of the {} went back to LOG_LEVEL at {}.",
                 raise.service,
                 raise.until
             );
@@ -423,7 +423,7 @@ async fn record_in_instance_logs(state: &AdminState, what: &str, entry: &Instanc
     if let Err(error) = raised_log_level_audit::record(state.postgres_pool(), entry).await {
         tracing::error!(
             %error,
-            "Could not record in OneUptime Health > Instance Logs that {what}: the server's log above says so."
+            "Could not record in OneUptime Health > Health log that {what}: the server's log above says so."
         );
     }
 }

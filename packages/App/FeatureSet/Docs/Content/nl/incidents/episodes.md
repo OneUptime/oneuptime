@@ -37,7 +37,7 @@ Onder **Lidincidenten** haalt **Verwijderen** op een rij, of op de geselecteerde
 
 ## Eén episode per incident
 
-Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen ze wijzigen.
+Een incident kan tegelijk in meerdere episodes zitten. Om elk incident in hooguit één episode te houden, zet u **Een incident kan maar in één episode zitten** aan onder **Incidenten → Instellingen → Velden en workflow → Lidmaatschap van episodes**. Voor waarschuwingen heet de schakelaar **Een waarschuwing kan maar in één episode zitten**, onder **Waarschuwingen → Instellingen → Sjablonen en velden → Lidmaatschap van episodes**. Beide staan uit tot u ze aanzet, en alleen Projecteigenaren en Projectbeheerders kunnen ze wijzigen.
 
 Zolang hij aanstaat, wordt een incident dat in een episode zit aan geen andere toegevoegd:
 

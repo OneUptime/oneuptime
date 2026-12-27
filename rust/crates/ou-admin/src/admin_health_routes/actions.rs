@@ -645,7 +645,7 @@ async fn record_health_action_with(
         return;
     };
     if let Err(err) = entry.write(pool).await {
-        tracing::error!(error = %err, "Could not record in OneUptime Health > Instance Logs that a master admin ran {kind}: the server's log above says so.");
+        tracing::error!(error = %err, "Could not record in OneUptime Health > Health log that a master admin ran {kind}: the server's log above says so.");
     }
 }
 

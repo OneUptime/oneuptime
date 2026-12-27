@@ -82,7 +82,7 @@ Como a interface lê os nomes dos estados de forma dinâmica, renomear um estado
 Todo incidente novo começa no seu estado de criação e espera ali até ser confirmado. Quando você mesmo declara um, em geral é você quem está respondendo a ele: você se torna o Comandante do incidente ao declará-lo, e confirmá-lo é só mais um clique. Em vez disso, um projeto pode fazer esses incidentes começarem confirmados.
 
 :::steps
-1. Abra **Incidentes → Configurações → Estado do incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Abra **Incidentes → Configurações → Estados e gravidades → Estado do incidente** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Abaixo da lista de estados, ative **Iniciar incidentes declarados manualmente como reconhecidos**. Ele é salvo assim que você o altera.
 :::
 
@@ -106,7 +106,7 @@ Um estado que você adiciona é uma etapa da sua resposta que os três iniciais 
 :::steps
 ### Abrir a lista de estados
 
-Vá em **Incidentes → Configurações → Estado do incidente**. O cartão **Estados do incidente** lista seus estados na ordem deles, uma linha cada: uma alça para arrastá-lo, sua cor e seu nome, como **Conta como** um incidente nele, e sua descrição. A frase abaixo do título diz isso claramente: os incidentes só descem por esta lista.
+Vá em **Incidentes → Configurações → Estados e gravidades → Estado do incidente**. O cartão **Estados do incidente** lista seus estados na ordem deles, uma linha cada: uma alça para arrastá-lo, sua cor e seu nome, como **Conta como** um incidente nele, e sua descrição. A frase abaixo do título diz isso claramente: os incidentes só descem por esta lista.
 
 ### Criar o estado
 
@@ -172,7 +172,7 @@ A severidade é obrigatória quando você declara um incidente, e é obrigatóri
 
 ## Editar severidades
 
-Vá em **Incidentes → Configurações → Severidade do incidente**. Mesmo formato da página de estados — uma linha por severidade, da mais severa para a menos, arraste uma linha para mudar sua posição, **Criar: Severidade do incidente** adiciona uma no final (a menos severa), com **Nome**, **Descrição** e **Cor** no formulário, e a cor já escolhida como no formulário de estados.
+Vá em **Incidentes → Configurações → Estados e gravidades → Severidade do incidente**. Mesmo formato da página de estados — uma linha por severidade, da mais severa para a menos, arraste uma linha para mudar sua posição, **Criar: Severidade do incidente** adiciona uma no final (a menos severa), com **Nome**, **Descrição** e **Cor** no formulário, e a cor já escolhida como no formulário de estados.
 
 A posição importa onde quer que o OneUptime compare severidades: um episódio assume a severidade do seu incidente mais severo, e os valores Critical e Warning de uma recomendação de monitor correspondem à sua primeira e à sua segunda severidade.
 

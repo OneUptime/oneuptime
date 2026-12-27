@@ -108,7 +108,7 @@ Das Flag **Auf der Statusseite sichtbar?** (`isVisibleOnStatusPage`) steht nicht
 
 ### Details — Ihre benutzerdefinierten Vorfallfelder
 
-Dieser Schritt erscheint nur, wenn bei mindestens einem benutzerdefinierten Vorfallfeld unter **Vorfälle → Einstellungen → Benutzerdefinierte Felder** **Beim Erstellen anzeigen** eingeschaltet ist – oder, wenn Sie aus einer Vorlage melden, wenn die **Benutzerdefinierte Felder beim Erstellen** der Vorlage eines abfragen. Er fragt diese Felder in ihrer **Reihenfolge** ab – der Reihenfolge, in die sie auf dieser Einstellungsseite gezogen wurden –, mit der Eingabe, die ihr Typ verlangt: einem Dropdown, einer Zahl, einem Datum, einem Ja/Nein-Schalter, langem Text oder formatiertem Text im Markdown-Editor. Er entfällt auch für alle, die die benutzerdefinierten Vorfallfelder des Projekts nicht lesen dürfen: In OneUptime Cloud brauchen sie den Tarif **Growth** oder höher und eine Rolle, die benutzerdefinierte Vorfallfelder sehen darf.
+Dieser Schritt erscheint nur, wenn bei mindestens einem benutzerdefinierten Vorfallfeld unter **Vorfälle → Einstellungen → Felder & Workflow → Benutzerdefinierte Felder** **Beim Erstellen anzeigen** eingeschaltet ist – oder, wenn Sie aus einer Vorlage melden, wenn die **Benutzerdefinierte Felder beim Erstellen** der Vorlage eines abfragen. Er fragt diese Felder in ihrer **Reihenfolge** ab – der Reihenfolge, in die sie auf dieser Einstellungsseite gezogen wurden –, mit der Eingabe, die ihr Typ verlangt: einem Dropdown, einer Zahl, einem Datum, einem Ja/Nein-Schalter, langem Text oder formatiertem Text im Markdown-Editor. Er entfällt auch für alle, die die benutzerdefinierten Vorfallfelder des Projekts nicht lesen dürfen: In OneUptime Cloud brauchen sie den Tarif **Growth** oder höher und eine Rolle, die benutzerdefinierte Vorfallfelder sehen darf.
 
 - Ein als **Beim Erstellen erforderlich** markiertes Feld muss ausgefüllt sein, bevor Sie melden können. Ein erforderliches Ja/Nein-Feld – etwa eine Bestätigung – muss eingeschaltet sein.
 - Eine 0 oder ein ausgeschalteter Schalter ist eine Antwort und wird als solche gespeichert.
@@ -125,7 +125,7 @@ Dieser Schritt erscheint nur, wenn bei mindestens einem benutzerdefinierten Vorf
 
 Dies ist die einzige Stelle, an der eine Bereitschaftsrichtlinie direkt an einen Vorfall gehängt wird. Schweregrade tragen keine Bereitschaftsrichtlinie – der Schweregrad ist eine Beschriftung und beeinflusst die Alarmierung nur als *Kriterium* in einer Bereitschaftsregel. Regeln unter **Vorfälle → Regeln → Bereitschaftsregeln** fügen ihre Richtlinien zu dem hinzu, was Sie hier wählen; ausgeführt wird die Vereinigung beider, ohne Duplikate. Ein in einem späteren Status gemeldeter Vorfall führt keine davon aus – siehe [Bereits bestätigt oder behoben gemeldet](#bereits-bestätigt-oder-behoben-gemeldet). In einem Projekt, das von Hand gemeldete Vorfälle bestätigt beginnen lässt, beginnt Ihr Vorfall gerade dadurch bestätigt, dass Sie hier keine Richtlinie wählen, und solange keine gewählt ist, sagt eine Zeile unter dem Feld das: Wählen Sie eine, damit ihre Personen alarmiert werden.
 
-Die Rollen selbst konfigurieren Sie unter **Vorfälle → Einstellungen → Vorfallsrollen**. Ein neues Projekt hat eine, Vorfall-Kommandant; ergänzen Sie dort Responder, Kommunikationsverantwortlicher oder was Ihr Prozess sonst braucht. Wählen Sie niemanden als Vorfall-Kommandant, werden Sie es beim Melden des Vorfalls selbst.
+Die Rollen selbst konfigurieren Sie unter **Vorfälle → Einstellungen → Felder & Workflow → Vorfallsrollen**. Ein neues Projekt hat eine, Vorfall-Kommandant; ergänzen Sie dort Responder, Kommunikationsverantwortlicher oder was Ihr Prozess sonst braucht. Wählen Sie niemanden als Vorfall-Kommandant, werden Sie es beim Melden des Vorfalls selbst.
 
 ### Wem der Vorfall gehören wird
 
@@ -143,7 +143,7 @@ Wenn Sie immer wieder dieselbe Art von Vorfall melden – dasselbe Titelmuster, 
 3. Ändern Sie, was diesmal anders ist, gehen Sie dann die Schritte durch und melden Sie wie gewohnt.
 :::
 
-Hat Ihr Projekt noch keine Vorlagen, erhalten Sie stattdessen einen Dialog **Keine Vorfallvorlagen** mit einer Schaltfläche **Vorlage erstellen**, die Sie zu **Vorfälle → Einstellungen → Vorfall-Vorlagen** bringt.
+Hat Ihr Projekt noch keine Vorlagen, erhalten Sie stattdessen einen Dialog **Keine Vorfallvorlagen** mit einer Schaltfläche **Vorlage erstellen**, die Sie zu **Vorfälle → Einstellungen → Vorlagen & Notizen → Vorfall-Vorlagen** bringt.
 
 Vorlagen werden mit einem eigenen vierstufigen Assistenten gebaut – **Vorlageninformationen**, **Vorfalldetails**, **Betroffene Ressourcen**, **Bereitschaft** –, dazu die Schritte **Benutzerdefinierte Felder** und **Benutzerdefinierte Felder beim Erstellen** nach **Betroffene Ressourcen**, wenn Ihr Projekt benutzerdefinierte Vorfallfelder hat. **Anfänglicher Vorfallstatus**, **Eigentümer** und **Beschriftungen** der Vorlage stehen unter **Weitere Felder** am Ende von **Vorfalldetails**. **Betroffene Ressourcen** fragt wie das Meldeformular – **Monitore**, dann **Monitor-Status ändern in**, dann **Andere betroffene Ressourcen**, mit **Auf diese Statusseiten beschränken** unter **Weitere Felder** –, nur fragt eine Vorlage den Monitorstatus immer ab: Er gilt auch für die Monitore, die beim Melden aus der Vorlage gewählt werden. Das sind die Felder:
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["Keine Gruppierung,<br/>Runbooks, KI, kein<br/>Kanal, kein SLA"]
 ```
 
-- **In Ihrem bestätigten Status oder danach** – **Bestätigt** oder ein Status, der unter **Vorfälle → Einstellungen → Vorfallsstatus** darunter steht – läuft keine Bereitschaftsrichtlinie, es wird also niemand alarmiert. Der Vorfall listet seine Richtlinien weiterhin auf, die gewählten und die von Bereitschaftsregeln hinzugefügten, und sein Feed sagt in einer Zeile, warum: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Sein SLA, falls eine Regel ihm eines gibt, beginnt bereits als beantwortet. Alles Weitere unten läuft wie bei jedem neuen Vorfall.
+- **In Ihrem bestätigten Status oder danach** – **Bestätigt** oder ein Status, der unter **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** darunter steht – läuft keine Bereitschaftsrichtlinie, es wird also niemand alarmiert. Der Vorfall listet seine Richtlinien weiterhin auf, die gewählten und die von Bereitschaftsregeln hinzugefügten, und sein Feed sagt in einer Zeile, warum: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Sein SLA, falls eine Regel ihm eines gibt, beginnt bereits als beantwortet. Alles Weitere unten läuft wie bei jedem neuen Vorfall.
 - **In Ihrem behobenen Status oder danach** – **Behoben** oder ein Status darunter – ist der Vorfall vorbei; zusätzlich läuft also nichts, was auf einen laufenden Vorfall reagiert:
   - er wird keiner Episode zugeordnet, die erneut alarmieren könnte;
   - keine Runbook-Regel und keine KI-Regel wirkt auf ihn;

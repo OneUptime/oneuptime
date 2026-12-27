@@ -82,7 +82,7 @@ Eftersom gränssnittet läser tillståndsnamn dynamiskt ändrar ett namnbyte det
 Varje ny incident börjar i ditt skapandetillstånd och väntar där på att bekräftas. När du deklarerar en själv är det oftast du som tar hand om den: du blir dess Incidentansvarig när du deklarerar den, och att bekräfta den är bara ett klick till. Ett projekt kan i stället låta de incidenterna börja som bekräftade.
 
 :::steps
-1. Öppna **Incidenter → Inställningar → Incidentstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Öppna **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Slå på **Starta manuellt rapporterade incidenter som bekräftade** under listan över tillstånd. Det sparas så snart du slår om reglaget.
 :::
 
@@ -106,7 +106,7 @@ Ett tillstånd som du lägger till är ett steg i din insats som de tre förskap
 :::steps
 ### Öppna listan över tillstånd
 
-Gå till **Incidenter → Inställningar → Incidentstatus**. Kortet **Incidentstatusar** visar dina tillstånd i deras ordning, en rad var: ett grepp att dra det i, dess färg och namn, vad en incident i det **Räknas som**, och dess beskrivning. Meningen under titeln säger det rakt ut: incidenter rör sig bara nedåt i den här listan.
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus**. Kortet **Incidentstatusar** visar dina tillstånd i deras ordning, en rad var: ett grepp att dra det i, dess färg och namn, vad en incident i det **Räknas som**, och dess beskrivning. Meningen under titeln säger det rakt ut: incidenter rör sig bara nedåt i den här listan.
 
 ### Skapa tillståndet
 
@@ -172,7 +172,7 @@ Allvarlighetsgraden är obligatorisk när du deklarerar en incident, och den är
 
 ## Redigera allvarlighetsgrader
 
-Gå till **Incidenter → Inställningar → Incidentallvar**. Samma form som tillståndssidan — en rad per allvarlighetsgrad, den allvarligaste först, dra en rad för att ändra dess rang, **Skapa Incidentallvar** lägger till en sist (den minst allvarliga), med **Namn**, **Beskrivning** och **Färg** på formuläret, färgen redan vald som på tillståndsformuläret.
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentallvar**. Samma form som tillståndssidan — en rad per allvarlighetsgrad, den allvarligaste först, dra en rad för att ändra dess rang, **Skapa Incidentallvar** lägger till en sist (den minst allvarliga), med **Namn**, **Beskrivning** och **Färg** på formuläret, färgen redan vald som på tillståndsformuläret.
 
 Rangen spelar roll överallt där OneUptime jämför allvarlighetsgrader: en episod tar allvarlighetsgraden från sin allvarligaste incident, och Critical och Warning i en rekommendation för en monitor motsvarar din första och andra allvarlighetsgrad.
 

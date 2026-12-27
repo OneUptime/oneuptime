@@ -91,7 +91,7 @@ C'est un flux de travail comme un autre, vous pouvez donc changer ce qu'il fait 
 
 ### Gravités
 
-Huntress donne à chaque rapport d'incident l'une de trois gravités. L'**ID de la gravité de l'incident** du déclencheur est la gravité d'incident avec laquelle le rapport s'ouvre : celle que choisit son paramètre, ou sinon l'ordre de vos gravités d'incident, tel que **Incidents → Paramètres → Gravité de l'incident** les liste :
+Huntress donne à chaque rapport d'incident l'une de trois gravités. L'**ID de la gravité de l'incident** du déclencheur est la gravité d'incident avec laquelle le rapport s'ouvre : celle que choisit son paramètre, ou sinon l'ordre de vos gravités d'incident, tel que **Incidents → Paramètres → États et gravités → Gravité de l'incident** les liste :
 
 | Gravité Huntress | Ce que Huntress entend par là | Paramètre | Gravité d'incident quand le paramètre est vide |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ Le flux de travail a été supprimé ou archivé, son déclencheur n'est plus **
 :::
 
 :::details Aucun incident n'a été ouvert
-Ouvrez les exécutions du flux de travail et l'exécution du rapport. Si **Incident depuis un autre outil** a échoué avec `This project has no incident severities to put the incident at.`, ajoutez-en une sous **Incidents → Paramètres → Gravité de l'incident**.
+Ouvrez les exécutions du flux de travail et l'exécution du rapport. Si **Incident depuis un autre outil** a échoué avec `This project has no incident severities to put the incident at.`, ajoutez-en une sous **Incidents → Paramètres → États et gravités → Gravité de l'incident**.
 :::
 
 :::details Personne n'a été alerté

@@ -32,7 +32,7 @@ Fäll ut **Regler**, så får du nio sidor till: **Grupperingsregler**, **Jourre
 En incidentmall är ett sparat skelett av en incident. I stället för att skriva samma titel, samma lista över monitorer och samma jourpolicy igen varje gång betalningsklustret vacklar sparar du den en gång och deklarerar från den. På OneUptime Cloud kräver incidentmallar planen **Growth** eller högre.
 
 :::steps
-1. Gå till **Incidenter → Inställningar → Incidentmallar** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Incidentmallar**.
+1. Gå till **Incidenter → Inställningar → Mallar och anteckningar → Incidentmallar** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Incidentmallar**.
 2. Klicka på **Skapa Incidentmall**. Namnge mallen på **Mallinformation** och fyll sedan i incidenten som den deklarerar på **Incidentdetaljer**: en **Titel**, en **Incidentallvar** och en **Beskrivning**.
 3. Tryck **Nästa** genom de valfria stegen — resurserna som den påverkar, dess anpassade fält och dess jourpolicyer — och fyll i det som varje incident av den sorten har gemensamt.
 4. Klicka på **Skapa Incidentmall** på det sista steget. Från och med nu erbjuds mallen av **Skapa från mall** i listan över incidenter.
@@ -56,7 +56,7 @@ Några snabba regler:
 - Alla som kan redigera en mall kan ändra dess detaljer och dess berörda resurser, **Inledande incidenttillstånd** och **Ändra övervakningsstatus till** inräknade: Projektägare, Projektadministratörer och Projektmedlemmar, Incidentadministratörer och Incidentmedlemmar, och en roll med **Edit Incident Template**.
 - Mallar stöder import och export i JSON, så att du kan flytta en mellan projekt.
 - Utan mallar säger listan **Inga incidentmallar ännu** med **Skapa Incidentmall** direkt under.
-- Utan mallar öppnar också **Skapa från mall** i listan över incidenter en dialog **Inga incidentmallar** som säger var mallar skapas, och dess knapp **Create Template** öppnar **Incidenter → Inställningar → Incidentmallar**.
+- Utan mallar öppnar också **Skapa från mall** i listan över incidenter en dialog **Inga incidentmallar** som säger var mallar skapas, och dess knapp **Create Template** öppnar **Incidenter → Inställningar → Mallar och anteckningar → Incidentmallar**.
 
 ### Så tillämpas en mall
 
@@ -121,7 +121,7 @@ Ett fält som inte finns i listan följer sina egna inställningar, som med `Def
 Anteckningsmallar ger de som ingriper färdig text till uppdateringar om incidenten, så att en uppdatering på statussidan klockan tre på natten inte skrivs från grunden av någon som är halvsovande. På OneUptime Cloud kräver anteckningsmallar planen **Growth** eller högre.
 
 :::steps
-1. Gå till **Incidenter → Inställningar → Anteckningsmallar** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Mallar för offentliga eller privata anteckningar för incidenter** — ett enda bibliotek tjänar båda sorternas anteckningar.
+1. Gå till **Incidenter → Inställningar → Mallar och anteckningar → Anteckningsmallar** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Mallar för offentliga eller privata anteckningar för incidenter** — ett enda bibliotek tjänar båda sorternas anteckningar.
 2. Klicka på **Skapa Anteckningsmall för incidenter** och fyll i dess enda sida: **Mallnamn** och **Mallbeskrivning**, båda obligatoriska, och sedan själva **Anteckning**, i Markdown, obligatorisk: texten som en anteckning börjar med när mallen väljs.
 3. Spara den. Mallen erbjuds av **Mallar** på båda anteckningssidorna, och av **Välj anteckningsmall** i dialogerna **Bekräfta incident** och **Lös incident**.
 :::
@@ -161,7 +161,7 @@ Anteckningsmallar dyker upp där du faktiskt behöver dem: bekräftelsedialogern
 **Godkännande av offentliga anteckningar** låter offentliga anteckningar på incidenter och incidentepisoder godkännas innan de publiceras, för de uppdateringar som behöver ett extra par ögon innan kunderna läser dem. Det är avstängt i varje projekt tills du slår på det.
 
 :::steps
-1. Gå till **Incidenter → Inställningar → Godkännande av offentliga anteckningar** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Gå till **Incidenter → Inställningar → Mallar och anteckningar → Godkännande av offentliga anteckningar** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klicka på **Lägg till Godkännandesteg** under **Vem godkänner** och välj stegets **Godkännare**: personer, team eller båda, där vem som helst av dem kan godkänna en anteckning för steget. Ett **Namn**, som Juridik, är valfritt: anteckningar som väntar på steget visar det.
 3. Slå på **Kräv godkännande innan offentliga anteckningar publiceras**. Från och med då väntar en ny offentlig anteckning, liksom en redigering av en publicerad, tills den har godkänts.
 :::
@@ -178,7 +178,7 @@ Bara Projektägare och Projektadministratörer kan ändra de här inställningar
 
 ## Aviseringar till prenumeranter
 
-När någon deklarerar en incident börjar **Meddela statussideprenumeranter** ikryssad, så statussidans prenumeranter får höra om incidenten om inte den som deklarerar den kryssar ur rutan. Om ditt team arbetar med en incident innan någon utanför får höra om den kan du i stället låta rutan börja oikryssad: gå till **Incidenter → Inställningar → Aviseringar till prenumeranter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) och slå av **Meddela statussideprenumeranter som standard**. Det är påslaget i alla projekt tills du slår av det, och sparas så snart du slår om det. Bara Projektägare och Projektadministratörer kan ändra det; för alla andra är reglaget låst och säger vilken behörighet det kräver.
+När någon deklarerar en incident börjar **Meddela statussideprenumeranter** ikryssad, så statussidans prenumeranter får höra om incidenten om inte den som deklarerar den kryssar ur rutan. Om ditt team arbetar med en incident innan någon utanför får höra om den kan du i stället låta rutan börja oikryssad: gå till **Incidenter → Inställningar → Mallar och anteckningar → Aviseringar till prenumeranter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) och slå av **Meddela statussideprenumeranter som standard**. Det är påslaget i alla projekt tills du slår av det, och sparas så snart du slår om det. Bara Projektägare och Projektadministratörer kan ändra det; för alla andra är reglaget låst och säger vilken behörighet det kräver.
 
 Så länge det är avslaget börjar rutan oikryssad på **Deklarera ny incident**, oavsett om incidenten deklareras från incidentlistan, en mall, ett larm eller en monitor, och beskrivningen säger att den inte är markerad som standard i det här projektet. Prenumeranterna meddelas bara om den som deklarerar kryssar i den. På sammanfattningen, innan du skickar, står **Ändra till Ja** bredvid dess **Nej** och kryssar i rutan utan att du går tillbaka till **Berörda resurser**. Det erbjuds inte för en privat incident, som ingen statussida visar. Reglaget ändrar bara hur rutan börjar: incidenten sparar hur rutan lämnades, och en incident som deklarerades utan avisering förblir tyst, som [Deklarera en incident](/docs/incidents/declaring-incidents) beskriver.
 
@@ -189,7 +189,7 @@ Incidentformulären i Slack och Microsoft Teams frågar också: deras ruta börj
 En mall för efteranalys är skelettet till rapporten som du tar fram efter en incident — dina rubriker, dina uppmaningar, dina återkommande frågor — så att varje genomgång i projektet följer samma form. På OneUptime Cloud kräver mallar för efteranalys planen **Growth** eller högre.
 
 :::steps
-1. Gå till **Incidenter → Inställningar → Postmortem-mallar** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-mallar**.
+1. Gå till **Incidenter → Inställningar → Mallar och anteckningar → Postmortem-mallar** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-mallar**.
 2. Klicka på **Skapa Mall för efteranalys av incidenter** och fyll i dess enda sida: **Mallnamn** och **Mallbeskrivning**, båda obligatoriska, och sedan **Mall för efteranalys**, själva texten, i Markdown, obligatorisk.
 3. Spara den. Varje incidents sida **Efteranalys** erbjuder nu **Tillämpa mall**: i menyn **⋯** på kortet **Efteranalys**, och i **Börja med**, under efteranalysen, så länge den är tom.
 :::
@@ -198,7 +198,7 @@ Du tillämpar en från incidenten, inte från inställningarna. Öppna en incide
 
 ## Efteranalysstatusar
 
-Varje incidents efteranalys har en av projektets efteranalysstatusar, så att **Incidenter → Efteranalyser** kan visa vilka efteranalyser som fortfarande saknas. Redigera dem under **Incidenter → Inställningar → Efteranalysstatusar** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): ett nytt projekt har **Inte påbörjad**, **Utkast**, **Slutförd** och **Behövs inte**, och du lägger till egna, till exempel **Under granskning**, med **Skapa Efteranalysstatus**. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en status.
+Varje incidents efteranalys har en av projektets efteranalysstatusar, så att **Incidenter → Efteranalyser** kan visa vilka efteranalyser som fortfarande saknas. Redigera dem under **Incidenter → Inställningar → Mallar och anteckningar → Efteranalysstatusar** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): ett nytt projekt har **Inte påbörjad**, **Utkast**, **Slutförd** och **Behövs inte**, och du lägger till egna, till exempel **Under granskning**, med **Skapa Efteranalysstatus**. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en status.
 
 **Inte påbörjad**, **Utkast** och **Slutförd** är inbyggda: OneUptime flyttar efteranalyser till dem allteftersom de skrivs och publiceras, så de kan byta namn men inte tas bort eller arkiveras. Var en status står avgör om en efteranalys i den fortfarande saknas, vilket visas under **Räknas som**. Se [Efteranalyser](/docs/incidents/postmortems#följ-hur-långt-varje-efteranalys-har-kommit).
 
@@ -207,7 +207,7 @@ Varje incidents efteranalys har en av projektets efteranalysstatusar, så att **
 Med anpassade fält bär du dina egna metadata på varje incident — namnet på en intern tjänst, en referens till ett ändringsärende, en kundnivå — och ställer samma frågor varje gång en incident deklareras, som dess påverkan och när den väntas vara löst. På OneUptime Cloud kräver anpassade fält planen **Growth** eller högre.
 
 :::steps
-1. Gå till **Incidenter → Inställningar → Anpassade fält** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Sidan heter **Anpassade incidentfält** och listar fälten i deras **Ordning**, vart och ett bara med sitt **Fältnamn** och sin **Fälttyp**.
+1. Gå till **Incidenter → Inställningar → Fält och arbetsflöde → Anpassade fält** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Sidan heter **Anpassade incidentfält** och listar fälten i deras **Ordning**, vart och ett bara med sitt **Fältnamn** och sin **Fälttyp**.
 2. Klicka på **Skapa Anpassat fält för incidenter** och fyll i dess **Fältnamn**, **Fältbeskrivning** och **Fälttyp** — och, för en rullgardinsmenytyp, dess alternativ, direkt under typen.
 3. För att fråga efter fältet varje gång en incident deklareras öppnar du **Fler fält** och slår på **Visa vid skapande**, och **Obligatoriskt vid skapande** om det måste besvaras.
 4. Spara det och dra sedan raden i dess grepp dit där fältet ska stå. **Redigera** på ett fälts rad öppnar resten av dess inställningar.
@@ -380,7 +380,7 @@ Utelämna `sort_order`, så hamnar ett nytt fält sist i listan. Ett tal du ange
 
 En mätning är tiden mellan två ögonblick i en incident. **Tid till bekräftelse** är tiden från att en incident deklareras tills någon bekräftar den; **tid till lösning** löper från att den deklareras tills den är löst. Du konfigurerar en mätning en gång, och OneUptime räknar ut den för varje incident, även tidigare incidenter, och visar den i ett diagram, så att du kan se om ditt team blir snabbare.
 
-Gå till **Incidenter → Inställningar → Mätningar** (`/dashboard/{projectId}/incidents/settings/measurements`) och välj **Skapa Incident Measurement**. Varje definition har ett **namn**, en **startpunkt** och en **slutpunkt**. Dess permanenta **nyckel** bildas från namnet medan du skriver det — "Time to Detect" får `time-to-detect` — så det finns inget att fylla i. För att välja en egen nyckel väljer du **Redigera** bredvid den innan du skapar mätningen.
+Gå till **Incidenter → Inställningar → Fält och arbetsflöde → Mätningar** (`/dashboard/{projectId}/incidents/settings/measurements`) och välj **Skapa Incident Measurement**. Varje definition har ett **namn**, en **startpunkt** och en **slutpunkt**. Dess permanenta **nyckel** bildas från namnet medan du skriver det — "Time to Detect" får `time-to-detect` — så det finns inget att fylla i. För att välja en egen nyckel väljer du **Redigera** bredvid den innan du skapar mätningen.
 
 ```mermaid title="En mätning är tiden mellan två ögonblick"
 flowchart TB
@@ -389,7 +389,7 @@ flowchart TB
     resolved -->|"Tid till efteranalys"| postmortem["Efteranalysen publiceras"]
 ```
 
-Larm och underhållshändelser har samma funktion, under **Larm → Inställningar → Mätningar** och **Schemalagt underhåll → Inställningar → Mätningar**. Allt nedan gäller för alla tre, var och en med sina egna ögonblick.
+Larm och underhållshändelser har samma funktion, under **Larm → Inställningar → Mallar och fält → Mätningar** och **Schemalagt underhåll → Inställningar → Mätningar**. Allt nedan gäller för alla tre, var och en med sina egna ögonblick.
 
 ### Färdiga mätningar
 
@@ -513,14 +513,14 @@ Kommer du från ett verktyg med deklarativa definitioner av mätningar går de a
 | Time to Mitigate        | **Något annat**: **Incidenten deklareras** → **Incidenten går in i ett tillstånd du väljer**, ett tillstånd **Mitigated** som du lägger till mellan Bekräftad och Löst |
 | Time to Resolve         | Den färdiga **Tid till lösning**                                                                    |
 
-Time to Mitigate behöver ett tillstånd som inte finns som standard. Lägg till det under **Incidenter → Inställningar → Incidentstatus** — ett nytt tillstånd läggs till precis ovanför det lösta tillståndet, och du kan dra det var som helst mellan de andra.
+Time to Mitigate behöver ett tillstånd som inte finns som standard. Lägg till det under **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** — ett nytt tillstånd läggs till precis ovanför det lösta tillståndet, och du kan dra det var som helst mellan de andra.
 
 > [!NOTE]
 > **En sak att veta om historiken.** En mätning som du skapar i dag räknas också ut för tidigare incidenter, i bakgrunden: värdet på varje incident och dess punkt i diagrammet. Att ändra var en mätning startar eller slutar, eller dess enhet, räknar ut den igen för varje incident. Vill du behålla de gamla talen skapar du en ny mätning i stället.
 
 ## Incidentroller
 
-Incidentroller är de namngivna uppgifterna som du tilldelar personer under en insats. Definiera dem under **Incidenter → Inställningar → Incidentroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen listar varje rolls namn och beskrivning.
+Incidentroller är de namngivna uppgifterna som du tilldelar personer under en insats. Definiera dem under **Incidenter → Inställningar → Fält och arbetsflöde → Incidentroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen listar varje rolls namn och beskrivning.
 
 Ett nytt projekt börjar med en roll, **Incidentansvarig**, personen som leder insatsen. OneUptime fyller i den åt dig: deklarerar du en incident från instrumentpanelen utan att välja någon till rollen blir du dess Incidentansvarig, och en incident som fortfarande saknar en får den första personen som ändrar dess tillstånd, om inte den personen redan har en annan roll på den. Incidentansvarig kan byta namn men inte tas bort, och innehas alltid av en person. Dess **Ta bort** är låst och säger varför.
 
@@ -586,7 +586,7 @@ Larm och underhållshändelser har samma kort på sina sidor **Numrering**: **N�
 
 ## Reglage för länkade larm
 
-Att länka larm till en incident ändrar aldrig i sig deras tillstånd. Tre projektreglage, på kortet **Länkade larm** under **Incidenter → Inställningar → Länkade larm** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), håller incidenten och dess länkade larm i takt: de två första låter incidenten ta med sig sina länkade larm, och det tredje låter larmen lösa incidenten:
+Att länka larm till en incident ändrar aldrig i sig deras tillstånd. Tre projektreglage, på kortet **Länkade larm** under **Incidenter → Inställningar → Fält och arbetsflöde → Länkade larm** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), håller incidenten och dess länkade larm i takt: de två första låter incidenten ta med sig sina länkade larm, och det tredje låter larmen lösa incidenten:
 
 - **Bekräfta länkade larm när incidenten bekräftas** — att bekräfta incidenten bekräftar varje länkat larm som inte har bekräftats än, vilket stoppar jourens eskaleringar för de larmen.
 - **Lös länkade larm när incidenten löses** — att lösa incidenten löser varje länkat larm som inte har lösts än, förutom ett larm som fortfarande är länkat till en annan incident som inte är löst.
@@ -596,7 +596,7 @@ De två första är påslagna i nya projekt; ett projekt som skapades innan de v
 
 ## Medlemskap i episoder
 
-En incident kan finnas i flera episoder samtidigt. **Incidenter → Inställningar → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har ett reglage, **En incident kan bara ingå i en episod**: så länge det är påslaget läggs en incident som finns i en episod inte till i någon annan, varken från instrumentpanelen eller via API:t, ett arbetsflöde eller en grupperingsregel, förrän den har tagits ut ur den episoden. Det är avslaget tills du slår på det, och sparas så snart du slår om det. Bara Projektägare och Projektadministratörer kan ändra det; för alla andra är reglaget låst och säger vilken behörighet det kräver. Att slå på det tar inte ut någon incident ur en episod. [En episod per incident](/docs/incidents/episodes#en-episod-per-incident) beskriver vad varje sätt att lägga till gör så länge det är påslaget.
+En incident kan finnas i flera episoder samtidigt. **Incidenter → Inställningar → Fält och arbetsflöde → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har ett reglage, **En incident kan bara ingå i en episod**: så länge det är påslaget läggs en incident som finns i en episod inte till i någon annan, varken från instrumentpanelen eller via API:t, ett arbetsflöde eller en grupperingsregel, förrän den har tagits ut ur den episoden. Det är avslaget tills du slår på det, och sparas så snart du slår om det. Bara Projektägare och Projektadministratörer kan ändra det; för alla andra är reglaget låst och säger vilken behörighet det kräver. Att slå på det tar inte ut någon incident ur en episod. [En episod per incident](/docs/incidents/episodes#en-episod-per-incident) beskriver vad varje sätt att lägga till gör så länge det är påslaget.
 
 ## Jourpolicy
 

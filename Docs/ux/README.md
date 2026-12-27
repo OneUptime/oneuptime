@@ -987,6 +987,13 @@ what was further down.
   by the page within it (On-Call's policies and schedules) is listed in the guard with why. Enforced
   by
   [MenuEntriesNameTheirPagesGuard](../../packages/Common/Tests/App/Dashboard/MenuEntriesNameTheirPagesGuard.test.tsx).
+- **A path in copy walks the menus and tabs as drawn.** Any sentence in the server, Common, the
+  Dashboards or the docs that tells a person where to find a page or setting names each menu step
+  from left to right, including the consolidated settings page before its tab (such as
+  `Alerts > Settings > States & Severities > Alert Severity`) and the current menu title (`Health
+  log`, not `Instance Logs`). External products' consoles are told apart by a reasoned allowlist.
+  Enforced by
+  [MenuPathsInCopyGuard](../../packages/App/Tests/Dashboard/MenuPathsInCopyGuard.test.ts).
 - **Signing in is "Sign in" and signing out is "Sign out", never "log in", "login" or "log out".**
   One flow once said "Log Out" in the status page's nav, "Log out" and "Sign Out" in the Dashboard,
   and "Please login again" from the server (#9212). Now it is **Sign Out** in every menu, and

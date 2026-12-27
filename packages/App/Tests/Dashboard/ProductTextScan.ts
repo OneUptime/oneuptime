@@ -106,7 +106,7 @@ export function relative(file: string): string {
 function isUndrawnAttribute(node: ts.Node): boolean {
   let current: ts.Node | undefined = node.parent;
 
-  for (let depth: number = 0; current && depth < 3; depth++) {
+  for (let depth: number = 0; current && depth < 6; depth++) {
     if (ts.isJsxAttribute(current)) {
       return current.name.getText() === "name";
     }

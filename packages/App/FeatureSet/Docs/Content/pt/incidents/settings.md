@@ -32,7 +32,7 @@ Expanda **Regras** e você ganha mais nove páginas: **Regras de agrupamento**, 
 Um modelo de incidente é o esqueleto salvo de um incidente. Em vez de digitar de novo o mesmo título, a mesma lista de monitores e a mesma política de plantão toda vez que o cluster de pagamentos oscila, você o salva uma vez e declara a partir dele. No OneUptime Cloud, os modelos de incidentes requerem o plano **Growth** ou superior.
 
 :::steps
-1. Vá em **Incidentes → Configurações → Modelos de incidentes** (`/dashboard/{projectId}/incidents/settings/templates`). O cartão se chama **Modelos de incidentes**.
+1. Vá em **Incidentes → Configurações → Modelos e notas → Modelos de incidentes** (`/dashboard/{projectId}/incidents/settings/templates`). O cartão se chama **Modelos de incidentes**.
 2. Clique em **Criar: Modelo de incidente**. Dê um nome ao modelo em **Informações do modelo** e depois preencha em **Detalhes do incidente** o incidente que ele declara: um **Título**, uma **Severidade do incidente** e uma **Descrição**.
 3. Pressione **Próximo** para percorrer as etapas opcionais — os recursos que ele afeta, seus campos personalizados e suas políticas de plantão — preenchendo o que todo incidente desse tipo tem em comum.
 4. Clique em **Criar: Modelo de incidente** na última etapa. A partir de agora, o modelo é oferecido por **Criar a partir de modelo** na lista de incidentes.
@@ -56,7 +56,7 @@ Algumas regras rápidas:
 - Quem pode editar um modelo pode alterar seus detalhes e seus recursos afetados, incluindo **Estado Inicial do Incidente** e **Alterar status do monitor para**: Proprietários do projeto, Administradores do projeto e Membros do projeto, Administradores de incidentes e Membros de incidentes, e uma função com **Edit Incident Template**.
 - Os modelos aceitam importação e exportação em JSON, então você pode levar um de um projeto para outro.
 - Sem modelos, a lista diz **Ainda não há modelos de incidente** com **Criar: Modelo de incidente** logo abaixo.
-- Sem modelos também, **Criar a partir de modelo** na lista de incidentes abre uma caixa de diálogo **Nenhum modelo de incidente** que diz onde os modelos são criados, e seu botão **Create Template** abre **Incidentes → Configurações → Modelos de incidentes**.
+- Sem modelos também, **Criar a partir de modelo** na lista de incidentes abre uma caixa de diálogo **Nenhum modelo de incidente** que diz onde os modelos são criados, e seu botão **Create Template** abre **Incidentes → Configurações → Modelos e notas → Modelos de incidentes**.
 
 ### Como um modelo é aplicado
 
@@ -121,7 +121,7 @@ Um campo que não está listado segue suas próprias configurações, como com `
 Os modelos de notas dão aos respondedores texto pronto para as atualizações do incidente, para que uma atualização da página de status às 3 da manhã não seja escrita do zero por alguém meio dormindo. No OneUptime Cloud, os modelos de notas requerem o plano **Growth** ou superior.
 
 :::steps
-1. Vá em **Incidentes → Configurações → Modelos de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). O cartão se chama **Modelos de nota pública ou privada para incidentes** — uma única biblioteca atende aos dois tipos de nota.
+1. Vá em **Incidentes → Configurações → Modelos e notas → Modelos de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). O cartão se chama **Modelos de nota pública ou privada para incidentes** — uma única biblioteca atende aos dois tipos de nota.
 2. Clique em **Criar: Modelo de nota de incidente** e preencha sua única página: **Nome do modelo** e **Descrição do modelo**, ambos obrigatórios, e depois a própria **Nota**, em Markdown, obrigatória: o texto com que uma nota começa quando o modelo é escolhido.
 3. Salve-o. O modelo é oferecido por **Modelos** nas duas páginas de notas, e por **Selecionar Modelo de Nota** nas caixas de diálogo **Confirmar incidente** e **Resolver incidente**.
 :::
@@ -161,7 +161,7 @@ Os modelos de notas aparecem onde você realmente precisa deles: as caixas de di
 **Aprovação de notas públicas** faz com que as notas públicas de incidentes e de episódios de incidente sejam aprovadas antes de serem publicadas, para as atualizações que precisam de um segundo par de olhos antes que os clientes as leiam. Ela fica desativada em todo projeto até você ativá-la.
 
 :::steps
-1. Vá em **Incidentes → Configurações → Aprovação de notas públicas** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Vá em **Incidentes → Configurações → Modelos e notas → Aprovação de notas públicas** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Em **Quem aprova**, clique em **Adicionar: Etapa de aprovação** e escolha os **Aprovadores** da etapa: pessoas, equipes ou ambos, qualquer um dos quais pode aprovar uma nota para a etapa. Um **Nome**, como Jurídico, é opcional: as notas que aguardam a etapa o mostram.
 3. Ative **Exigir aprovação antes de publicar notas públicas**. A partir daí, uma nota pública nova, assim como a edição de uma publicada, aguarda até ser aprovada.
 :::
@@ -178,7 +178,7 @@ Só os Proprietários do projeto e os Administradores do projeto podem mudar ess
 
 ## Notificações aos assinantes
 
-Quando alguém declara um incidente, **Notificar assinantes da página de status** começa marcada, então os assinantes da página de status ficam sabendo do incidente, a menos que quem o declara desmarque a caixa. Se a sua equipe trabalha em um incidente antes que alguém de fora fique sabendo, faça a caixa começar desmarcada: vá em **Incidentes → Configurações → Notificações aos assinantes** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) e desative **Notificar assinantes da página de status por padrão**. Ele fica ativado em todos os projetos até você desativá-lo e é salvo assim que você o altera. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária.
+Quando alguém declara um incidente, **Notificar assinantes da página de status** começa marcada, então os assinantes da página de status ficam sabendo do incidente, a menos que quem o declara desmarque a caixa. Se a sua equipe trabalha em um incidente antes que alguém de fora fique sabendo, faça a caixa começar desmarcada: vá em **Incidentes → Configurações → Modelos e notas → Notificações aos assinantes** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) e desative **Notificar assinantes da página de status por padrão**. Ele fica ativado em todos os projetos até você desativá-lo e é salvo assim que você o altera. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária.
 
 Enquanto ele está desativado, a caixa começa desmarcada em **Declarar novo incidente**, seja o incidente declarado pela lista de incidentes, por um modelo, por um alerta ou por um monitor, e a descrição dela diz que ela fica desmarcada por padrão neste projeto. Os assinantes só são avisados se quem declara marcar a caixa. No resumo, antes do envio, o **Não** dela tem **Mudar para Sim** ao lado, que marca a caixa sem voltar a **Recursos afetados**. Isso não é oferecido para um incidente privado, que nenhuma página de status mostra. O interruptor muda só como a caixa começa: o incidente registra como a caixa foi deixada, e um incidente declarado sem notificação continua silencioso, como [Declarar um incidente](/docs/incidents/declaring-incidents) descreve.
 
@@ -189,7 +189,7 @@ Os formulários de incidente do Slack e do Microsoft Teams também perguntam: a 
 Um modelo de post-mortem é o esqueleto do relatório que você produz depois de um incidente — seus títulos, suas provocações, suas perguntas de sempre — para que toda revisão do projeto siga a mesma forma. No OneUptime Cloud, os modelos de post-mortem requerem o plano **Growth** ou superior.
 
 :::steps
-1. Vá em **Incidentes → Configurações → Modelos de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). O cartão se chama **Modelos de post-mortem**.
+1. Vá em **Incidentes → Configurações → Modelos e notas → Modelos de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). O cartão se chama **Modelos de post-mortem**.
 2. Clique em **Criar: Modelo de análise pós-incidente** e preencha sua única página: **Nome do modelo** e **Descrição do modelo**, ambos obrigatórios, e depois **Modelo de análise pós-incidente**, o próprio corpo, em Markdown, obrigatório.
 3. Salve-o. A página **Post-mortem** de cada incidente agora oferece **Aplicar modelo**: no menu **⋯** do cartão **Post-mortem**, e em **Começar com**, abaixo do post-mortem, enquanto ele estiver vazio.
 :::
@@ -198,7 +198,7 @@ Você aplica um a partir do incidente, não das configurações. Abra um inciden
 
 ## Status de post-mortem
 
-O post-mortem de cada incidente está em um dos status de post-mortem do projeto, então **Incidentes → Post-mortems** pode mostrar quais post-mortems ainda estão pendentes. Edite-os em **Incidentes → Configurações → Status de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): um projeto novo tem **Não iniciado**, **Rascunho**, **Concluído** e **Não necessário**, e você adiciona os seus, como **Em revisão**, com **Criar: Status do post-mortem**. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
+O post-mortem de cada incidente está em um dos status de post-mortem do projeto, então **Incidentes → Post-mortems** pode mostrar quais post-mortems ainda estão pendentes. Edite-os em **Incidentes → Configurações → Modelos e notas → Status de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): um projeto novo tem **Não iniciado**, **Rascunho**, **Concluído** e **Não necessário**, e você adiciona os seus, como **Em revisão**, com **Criar: Status do post-mortem**. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
 
 **Não iniciado**, **Rascunho** e **Concluído** são integrados: o OneUptime move os post-mortems para eles conforme são escritos e publicados, então podem ser renomeados, mas não excluídos nem arquivados. A posição de um status define se um post-mortem nele ainda está pendente, mostrado em **Conta como**. Veja [Post-mortems](/docs/incidents/postmortems#acompanhar-em-que-ponto-está-cada-post-mortem).
 
@@ -207,7 +207,7 @@ O post-mortem de cada incidente está em um dos status de post-mortem do projeto
 Os campos personalizados deixam você levar seus próprios metadados em todo incidente — o nome de um serviço interno, a referência de um ticket de mudança, um nível de cliente — e fazer as mesmas perguntas toda vez que um incidente é declarado, como o impacto dele e quando se espera resolvê-lo. No OneUptime Cloud, os campos personalizados requerem o plano **Growth** ou superior.
 
 :::steps
-1. Vá em **Incidentes → Configurações → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). A página se chama **Campos personalizados do incidente** e lista os campos na **Ordem** deles, cada um só com seu **Nome do campo** e seu **Tipo do campo**.
+1. Vá em **Incidentes → Configurações → Campos e fluxo de trabalho → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). A página se chama **Campos personalizados do incidente** e lista os campos na **Ordem** deles, cada um só com seu **Nome do campo** e seu **Tipo do campo**.
 2. Clique em **Criar: Campo personalizado de incidente** e preencha o **Nome do campo**, a **Descrição do campo** e o **Tipo do campo** — e, para um tipo lista suspensa, as opções dele, logo abaixo do tipo.
 3. Para perguntar o campo sempre que um incidente for declarado, abra **Mais campos** e ative **Mostrar na criação**, e **Obrigatório na criação** se ele precisar ser respondido.
 4. Salve-o e depois arraste a linha pela alça até onde o campo deve ser listado. **Editar** na linha de um campo abre o resto das configurações dele.
@@ -380,7 +380,7 @@ Omita `sort_order` e um campo novo vai para o fim da lista. Um número que você
 
 Uma medição é o tempo entre dois momentos de um incidente. O **tempo até a confirmação** é o tempo desde que um incidente é declarado até alguém confirmá-lo; o **tempo até a resolução** vai de quando ele é declarado até ser resolvido. Você configura uma medição uma vez, e o OneUptime a calcula para todo incidente, incluindo os passados, e a coloca em um gráfico, para você ver se sua equipe está ficando mais rápida.
 
-Vá em **Incidentes → Configurações → Medições** (`/dashboard/{projectId}/incidents/settings/measurements`) e escolha **Criar: Incident Measurement**. Cada definição tem um **nome**, um **ponto de início** e um **ponto de fim**. A **chave** permanente dela é formada a partir do nome enquanto você digita — «Time to Detect» gera `time-to-detect` — então não há nada a preencher. Para escolher uma chave própria, escolha **Editar** ao lado dela antes de criar a medição.
+Vá em **Incidentes → Configurações → Campos e fluxo de trabalho → Medições** (`/dashboard/{projectId}/incidents/settings/measurements`) e escolha **Criar: Incident Measurement**. Cada definição tem um **nome**, um **ponto de início** e um **ponto de fim**. A **chave** permanente dela é formada a partir do nome enquanto você digita — «Time to Detect» gera `time-to-detect` — então não há nada a preencher. Para escolher uma chave própria, escolha **Editar** ao lado dela antes de criar a medição.
 
 ```mermaid title="Uma medição é o tempo entre dois momentos"
 flowchart TB
@@ -389,7 +389,7 @@ flowchart TB
     resolved -->|"Tempo até o post-mortem"| postmortem["O post-mortem é publicado"]
 ```
 
-Alertas e eventos de manutenção têm o mesmo recurso, em **Alertas → Configurações → Medições** e **Manutenção programada → Configurações → Medições**. Tudo o que vem abaixo vale para os três, cada um com seus próprios momentos.
+Alertas e eventos de manutenção têm o mesmo recurso, em **Alertas → Configurações → Modelos e campos → Medições** e **Manutenção programada → Configurações → Medições**. Tudo o que vem abaixo vale para os três, cada um com seus próprios momentos.
 
 ### Medições prontas
 
@@ -513,14 +513,14 @@ Se você vem de uma ferramenta com definições declarativas de medições, elas
 | Time to Mitigate        | **Outra coisa**: **O incidente é declarado** → **O incidente entra em um estado que você escolher**, um estado **Mitigado** que você adiciona entre Confirmado e Resolvido |
 | Time to Resolve         | O **Tempo até a resolução** pronto                                                                  |
 
-Time to Mitigate precisa de um estado que não existe por padrão. Adicione-o em **Incidentes → Configurações → Estado do incidente** — um estado novo é adicionado logo acima do estado resolvido, e você pode arrastá-lo para qualquer lugar entre os outros.
+Time to Mitigate precisa de um estado que não existe por padrão. Adicione-o em **Incidentes → Configurações → Estados e gravidades → Estado do incidente** — um estado novo é adicionado logo acima do estado resolvido, e você pode arrastá-lo para qualquer lugar entre os outros.
 
 > [!NOTE]
 > **Uma coisa a saber sobre o histórico.** Uma medição que você cria hoje também é calculada para os incidentes passados, em segundo plano: o valor em cada incidente e o ponto dele no gráfico. Mudar onde uma medição começa ou termina, ou a unidade dela, a recalcula para todo incidente. Para manter os números antigos, crie uma medição nova em vez disso.
 
 ## Funções de incidente
 
-As funções de incidente são os papéis com nome a que você atribui pessoas durante uma resposta. Defina-as em **Incidentes → Configurações → Funções de incidente** (`/dashboard/{projectId}/incidents/settings/roles`). A tabela lista o nome e a descrição de cada função.
+As funções de incidente são os papéis com nome a que você atribui pessoas durante uma resposta. Defina-as em **Incidentes → Configurações → Campos e fluxo de trabalho → Funções de incidente** (`/dashboard/{projectId}/incidents/settings/roles`). A tabela lista o nome e a descrição de cada função.
 
 Um projeto novo começa com uma função, **Comandante do incidente**, a pessoa responsável pela resposta. O OneUptime a preenche para você: quando você declara um incidente pelo painel sem escolher ninguém para a função, você se torna o Comandante do incidente dele, e um incidente que ainda não tem um recebe a primeira pessoa que muda o estado dele, a menos que ela já tenha outra função nele. Comandante do incidente pode ser renomeada, mas não excluída, e é sempre ocupada por uma pessoa. O **Excluir** dela fica bloqueado, e diz por quê.
 
@@ -586,7 +586,7 @@ Alertas e eventos de manutenção têm o mesmo cartão em suas páginas **Numera
 
 ## Interruptores de alertas vinculados
 
-Vincular alertas a um incidente nunca muda o estado deles por si só. Três interruptores do projeto, no cartão **Alertas vinculados** de **Incidentes → Configurações → Alertas vinculados** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), mantêm o incidente e seus alertas vinculados em sincronia: os dois primeiros deixam o incidente levar consigo seus alertas vinculados, e o terceiro deixa os alertas resolverem o incidente:
+Vincular alertas a um incidente nunca muda o estado deles por si só. Três interruptores do projeto, no cartão **Alertas vinculados** de **Incidentes → Configurações → Campos e fluxo de trabalho → Alertas vinculados** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), mantêm o incidente e seus alertas vinculados em sincronia: os dois primeiros deixam o incidente levar consigo seus alertas vinculados, e o terceiro deixa os alertas resolverem o incidente:
 
 - **Confirmar alertas vinculados quando o incidente for confirmado** — confirmar o incidente confirma todo alerta vinculado que ainda não está confirmado, o que interrompe os escalonamentos de plantão desses alertas.
 - **Resolver alertas vinculados quando o incidente for resolvido** — resolver o incidente resolve todo alerta vinculado que ainda não está resolvido, exceto um alerta que ainda esteja vinculado a outro incidente não resolvido.
@@ -596,7 +596,7 @@ Os dois primeiros vêm ativados em projetos novos; um projeto criado antes de el
 
 ## Participação em episódios
 
-Um incidente pode estar em vários episódios ao mesmo tempo. **Incidentes → Configurações → Participação em episódios** (`/dashboard/{projectId}/incidents/settings/episode-membership`) tem um único interruptor, **Um incidente só pode estar em um episódio**: enquanto ele está ativado, um incidente que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo e é salvo assim que você o altera. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária. Ativá-lo não tira nenhum incidente de um episódio. [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente) explica o que cada forma de adicionar faz enquanto ele está ativado.
+Um incidente pode estar em vários episódios ao mesmo tempo. **Incidentes → Configurações → Campos e fluxo de trabalho → Participação em episódios** (`/dashboard/{projectId}/incidents/settings/episode-membership`) tem um único interruptor, **Um incidente só pode estar em um episódio**: enquanto ele está ativado, um incidente que está em um episódio não é adicionado a nenhum outro, nem pelo painel, nem pela API, por um fluxo de trabalho ou por uma regra de agrupamento, até ser tirado desse episódio. Ele fica desativado até você ativá-lo e é salvo assim que você o altera. Só Proprietários do projeto e Administradores do projeto podem alterá-lo; para todos os outros, o interruptor fica bloqueado e diz qual permissão é necessária. Ativá-lo não tira nenhum incidente de um episódio. [Um só episódio por incidente](/docs/incidents/episodes#um-só-episódio-por-incidente) explica o que cada forma de adicionar faz enquanto ele está ativado.
 
 ## Política de plantão
 

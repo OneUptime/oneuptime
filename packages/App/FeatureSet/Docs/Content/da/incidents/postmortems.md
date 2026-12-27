@@ -103,7 +103,7 @@ At gemme en version kræver rollen Projektejer, Projektadministrator, Projektmed
 
 ### Anvend en skabelon
 
-**Anvend skabelon** vises, så snart projektet har en postmortem-skabelon. Du opretter dem under **Hændelser → Indstillinger → Postmortem-skabeloner**: se [Postmortem-skabeloner](/docs/incidents/settings#postmortem-skabeloner). På OneUptime Cloud kræver skabeloner Growth-planen.
+**Anvend skabelon** vises, så snart projektet har en postmortem-skabelon. Du opretter dem under **Hændelser → Indstillinger → Skabeloner og noter → Postmortem-skabeloner**: se [Postmortem-skabeloner](/docs/incidents/settings#postmortem-skabeloner). På OneUptime Cloud kræver skabeloner Growth-planen.
 
 Klik på **Anvend skabelon**, vælg en under **Vælg skabelon** i dialogen **Anvend postmortem-skabelon**, og klik på **Anvend skabelon**. Har projektet kun én skabelon, er den allerede valgt.
 
@@ -196,7 +196,7 @@ Klik på statussen, på hændelsens side **Postmortem** eller i dens række på 
 
 ### Lav dine egne statusser
 
-Har din proces et trin for sig selv, for eksempel en gennemgang, så tilføj en status til det. Åbn **Hændelser → Indstillinger → Postmortem-statusser**, klik på **Opret Postmortem-status**, og giv den et navn, for eksempel **Til gennemgang**, en farve og en beskrivelse. En ny status kommer lige over **Fuldført**; træk en status for at ændre dens placering. På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre en status.
+Har din proces et trin for sig selv, for eksempel en gennemgang, så tilføj en status til det. Åbn **Hændelser → Indstillinger → Skabeloner og noter → Postmortem-statusser**, klik på **Opret Postmortem-status**, og giv den et navn, for eksempel **Til gennemgang**, en farve og en beskrivelse. En ny status kommer lige over **Fuldført**; træk en status for at ændre dens placering. På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre en status.
 
 Hvor en status står, afgør, hvad den tæller som, vist under **Tæller som**: over **Kladde** som **Ikke startet**, fra **Kladde** og nedad som **I gang**, fra **Fuldført** og nedad som **Færdig**, og så mangler den ikke længere. **Til gennemgang**, imellem dem, mangler stadig; **Ikke nødvendig**, under **Fuldført**, gør ikke.
 
@@ -290,7 +290,7 @@ En postmortems handlingspunkter er selvstændige poster under `/api/incident-pos
 :::
 
 :::details Anvend skabelon er ikke på kortet
-Projektet har endnu ingen postmortem-skabelon, eller din rolle kan ikke læse dem. Opret en under **Hændelser → Indstillinger → Postmortem-skabeloner**. På OneUptime Cloud kræver skabeloner Growth-planen.
+Projektet har endnu ingen postmortem-skabelon, eller din rolle kan ikke læse dem. Opret en under **Hændelser → Indstillinger → Skabeloner og noter → Postmortem-skabeloner**. På OneUptime Cloud kræver skabeloner Growth-planen.
 :::
 
 :::details Generate with AI siger, at AI er slået fra, eller at du mangler tilladelse

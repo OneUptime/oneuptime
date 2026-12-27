@@ -549,7 +549,7 @@ async fn what_a_monitor_names_already_does_not_stop_a_change_of_something_else()
             answer,
             (
                 StatusCode::BAD_REQUEST,
-                json!({ "error": format!("\"Old {}\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity.", anew[0]) })
+                json!({ "error": format!("\"Old {}\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident Severity.", anew[0]) })
             )
         );
     }

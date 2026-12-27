@@ -162,7 +162,7 @@ Os marcadores de um modelo — `{{incident.title}}`, `{{incident.state}}`, `{{in
 > [!IMPORTANT]
 > Leia a nota preenchida antes de publicar uma pública: `{{incident.affectedStatusPages}}` nomeia cada página de status que o incidente alcança, e os assinantes de todas elas a leem.
 
-Você os gerencia em **Incidentes → Configurações → Modelos de notas** — o cartão se chama **Modelos de nota pública ou privada para incidentes** e seu formulário tem uma única página: **Nome do modelo** e **Descrição do modelo**, ambos obrigatórios, e depois o corpo. Antes de você ter algum, o menu **Modelos** diz isso e leva até lá.
+Você os gerencia em **Incidentes → Configurações → Modelos e notas → Modelos de notas** — o cartão se chama **Modelos de nota pública ou privada para incidentes** e seu formulário tem uma única página: **Nome do modelo** e **Descrição do modelo**, ambos obrigatórios, e depois o corpo. Antes de você ter algum, o menu **Modelos** diz isso e leva até lá.
 
 ## Publicar notas pelo Slack ou pelo Microsoft Teams
 
@@ -244,7 +244,7 @@ A mensagem que os assinantes realmente recebem vem de um modelo por página de s
 
 ## Aprovação de notas públicas
 
-Um projeto pode exigir que suas notas públicas sejam aprovadas antes que os clientes as leiam, para que alguém revise uma atualização, por exemplo sobre uma violação de segurança, antes que ela saia. A aprovação fica desativada até que um Proprietário do projeto ou Administrador do projeto a ative e escolha quem aprova: em **Incidentes → Configurações → Aprovação de notas públicas** para incidentes e episódios de incidente, e em **Manutenção programada → Configurações → Aprovação de notas públicas** para eventos de manutenção. Veja [Aprovação de notas públicas](/docs/incidents/settings#aprovação-de-notas-públicas).
+Um projeto pode exigir que suas notas públicas sejam aprovadas antes que os clientes as leiam, para que alguém revise uma atualização, por exemplo sobre uma violação de segurança, antes que ela saia. A aprovação fica desativada até que um Proprietário do projeto ou Administrador do projeto a ative e escolha quem aprova: em **Incidentes → Configurações → Modelos e notas → Aprovação de notas públicas** para incidentes e episódios de incidente, e em **Manutenção programada → Configurações → Aprovação de notas públicas** para eventos de manutenção. Veja [Aprovação de notas públicas](/docs/incidents/settings#aprovação-de-notas-públicas).
 
 Enquanto ela está ativada, o editor diz que a nota é publicada depois de aprovada e indica quem a aprova, e **Publicar atualização** passa a ser **Enviar para aprovação**. A nota é salva com o selo **Aguardando aprovação** e mostra abaixo dele quem pode aprová-la e, quando há várias etapas, qual ela aguarda. Até ser aprovada, uma nota:
 

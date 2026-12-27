@@ -270,7 +270,7 @@ Bare statussidene du kan se, forhåndsvises; de andre telles. E-posten vises i e
 
 #### Egendefinerte hendelsesfelt i varslinger
 
-Egendefinerte hendelsesfelt med **Ta med i abonnentvarslinger** på (under **Hendelser → Innstillinger → Egendefinerte felt**) sendes med hendelsens meldinger — opprettet, tilstand endret, offentlig notat publisert eller oppdatert, og etteranalyse. Dette fungerer på alle abonnementer som har egendefinerte felt; det krever verken en egendefinert mal eller egendefinert SMTP.
+Egendefinerte hendelsesfelt med **Ta med i abonnentvarslinger** på (under **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt**) sendes med hendelsens meldinger — opprettet, tilstand endret, offentlig notat publisert eller oppdatert, og etteranalyse. Dette fungerer på alle abonnementer som har egendefinerte felt; det krever verken en egendefinert mal eller egendefinert SMTP.
 
 - **E-post** viser dem i detaljboksen, under hendelsens egne rader, i feltenes **Rekkefølge**. Et felt hendelsen ikke har en verdi for, utelates. Et ja/nei-felt lyder **Ja** eller **Nei**, en dato er dagen som ble valgt (den samme dagen for hver mottaker, uansett hvor de er, for en dato som er valgt i en hvilken som helst tidssone fra UTC−10:59 til UTC+13), en dato og et klokkeslett vises i statussidens tidssoner for abonnenter, lang tekst beholder linjene sine, og rik tekst vises formatert, med de samme reglene for lenker som notater. De innebygde bildene gjøres synlige for personene den sendes til, når den første meldingen som inneholder den, sendes.
 - **Slack** og **Microsoft Teams** viser dem på samme måte, ett per linje.

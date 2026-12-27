@@ -37,7 +37,7 @@ Under **Medlemsincidenter** tar **Ta bort** på en rad, eller på de markerade r
 
 ## En episod per incident
 
-En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Projektägare och Projektadministratörer kan ändra dem.
+En incident kan finnas i flera episoder samtidigt. För att hålla varje incident i högst en episod slår du på **En incident kan bara ingå i en episod** under **Incidenter → Inställningar → Fält och arbetsflöde → Medlemskap i episoder**. För larm heter reglaget **Ett larm kan bara ingå i en episod**, under **Larm → Inställningar → Mallar och fält → Medlemskap i episoder**. Båda är avslagna tills du slår på dem, och bara Projektägare och Projektadministratörer kan ändra dem.
 
 Så länge det är påslaget läggs en incident som finns i en episod inte till i någon annan:
 

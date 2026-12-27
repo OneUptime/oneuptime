@@ -91,7 +91,7 @@ Det er en arbejdsgang som alle andre, så du kan ændre, hvad den gør: tilkald 
 
 ### Alvorligheder
 
-Huntress giver hver hændelsesrapport én af tre alvorligheder. Triggerens **Id for hændelsesalvorlighed** er den hændelsesalvorlighed, rapporten åbner med: den, dens indstilling vælger, eller ellers rækkefølgen af dine hændelsesalvorligheder, som **Hændelser → Indstillinger → Hændelsesalvor** viser dem:
+Huntress giver hver hændelsesrapport én af tre alvorligheder. Triggerens **Id for hændelsesalvorlighed** er den hændelsesalvorlighed, rapporten åbner med: den, dens indstilling vælger, eller ellers rækkefølgen af dine hændelsesalvorligheder, som **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesalvor** viser dem:
 
 | Alvorlighed i Huntress | Hvad Huntress mener med den | Indstilling | Hændelsesalvorlighed, når indstillingen er tom |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ Arbejdsgangen er slettet eller arkiveret, dens trigger er ikke længere **Huntre
 :::
 
 :::details Der blev ikke åbnet nogen hændelse
-Åbn arbejdsgangens kørsler og rapportens kørsel. Hvis **Hændelse fra et andet værktøj** mislykkedes med `This project has no incident severities to put the incident at.`, så tilføj en under **Hændelser → Indstillinger → Hændelsesalvor**.
+Åbn arbejdsgangens kørsler og rapportens kørsel. Hvis **Hændelse fra et andet værktøj** mislykkedes med `This project has no incident severities to put the incident at.`, så tilføj en under **Hændelser → Indstillinger → Tilstande og alvorlighed → Hændelsesalvor**.
 :::
 
 :::details Ingen blev tilkaldt

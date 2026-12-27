@@ -58,7 +58,7 @@ pub const INCIDENT_STATE: ArchivableValueDefinition = ArchivableValueDefinition 
     table: "IncidentState",
     singular: "incident state",
     plural: "incident states",
-    settings_path: "Incidents > Settings > Incident State",
+    settings_path: "Incidents > Settings > States & Severities > Incident State",
     protections: &[
         protection(
             "isCreatedState",
@@ -84,7 +84,7 @@ pub const INCIDENT_SEVERITY: ArchivableValueDefinition = ArchivableValueDefiniti
     table: "IncidentSeverity",
     singular: "incident severity",
     plural: "incident severities",
-    settings_path: "Incidents > Settings > Incident Severity",
+    settings_path: "Incidents > Settings > States & Severities > Incident Severity",
     protections: &[],
     keeps_one_live_reason: Some(
         "Every new incident needs a severity, so keep at least one that is not archived.",
@@ -96,7 +96,7 @@ pub const ALERT_STATE: ArchivableValueDefinition = ArchivableValueDefinition {
     table: "AlertState",
     singular: "alert state",
     plural: "alert states",
-    settings_path: "Alerts > Settings > Alert State",
+    settings_path: "Alerts > Settings > States & Severities > Alert State",
     protections: &[
         protection(
             "isCreatedState",
@@ -122,7 +122,7 @@ pub const ALERT_SEVERITY: ArchivableValueDefinition = ArchivableValueDefinition 
     table: "AlertSeverity",
     singular: "alert severity",
     plural: "alert severities",
-    settings_path: "Alerts > Settings > Alert Severity",
+    settings_path: "Alerts > Settings > States & Severities > Alert Severity",
     protections: &[],
     keeps_one_live_reason: Some(
         "Every new alert needs a severity, so keep at least one that is not archived.",
@@ -196,7 +196,7 @@ pub const INCIDENT_ROLE: ArchivableValueDefinition = ArchivableValueDefinition {
     table: "IncidentRole",
     singular: "incident role",
     plural: "incident roles",
-    settings_path: "Incidents > Settings > Incident Roles",
+    settings_path: "Incidents > Settings > Fields & Workflow > Incident Roles",
     protections: &[
         protection(
             "isPrimaryRole",
@@ -217,7 +217,7 @@ pub const INCIDENT_POSTMORTEM_STATUS: ArchivableValueDefinition = ArchivableValu
     table: "IncidentPostmortemStatus",
     singular: "postmortem status",
     plural: "postmortem statuses",
-    settings_path: "Incidents > Settings > Postmortem Statuses",
+    settings_path: "Incidents > Settings > Templates & Notes > Postmortem Statuses",
     protections: &[
         protection(
             "isNotStartedStatus",
@@ -489,7 +489,7 @@ mod tests {
     fn a_refusal_names_each_value_once() {
         assert_eq!(
             archived_refusal(&INCIDENT_SEVERITY, &[" Critical "]),
-            "\"Critical\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity."
+            "\"Critical\" is an archived incident severity and can't be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident Severity."
         );
         assert_eq!(
             archived_refusal(&LABEL, &["Old", "Beta", "Old", "Legacy"]),

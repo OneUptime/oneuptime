@@ -270,7 +270,7 @@ Só são pré-visualizadas as páginas de status que você pode ver; as outras s
 
 #### Campos personalizados de incidentes nas notificações
 
-Os campos personalizados de incidentes com **Incluir nas notificações aos assinantes** ligado (em **Incidentes → Configurações → Campos personalizados**) saem com as mensagens do incidente — criado, mudança de estado, nota pública publicada ou atualizada, e post-mortem. Isso funciona em todo plano que tem campos personalizados; não precisa nem de um modelo personalizado nem de SMTP personalizado.
+Os campos personalizados de incidentes com **Incluir nas notificações aos assinantes** ligado (em **Incidentes → Configurações → Campos e fluxo de trabalho → Campos personalizados**) saem com as mensagens do incidente — criado, mudança de estado, nota pública publicada ou atualizada, e post-mortem. Isso funciona em todo plano que tem campos personalizados; não precisa nem de um modelo personalizado nem de SMTP personalizado.
 
 - **E-mail** os lista na caixa de detalhes, abaixo das linhas do próprio incidente, na **Ordem** dos campos. Um campo para o qual o incidente não tem valor fica de fora. Um campo sim/não diz **Sim** ou **Não**, uma data é o dia escolhido (o mesmo dia para todo destinatário, esteja onde estiver, para uma data escolhida em qualquer fuso horário de UTC−10:59 a UTC+13), uma data e hora é mostrada nos fusos horários de assinante da página de status, o texto longo mantém as linhas dele, e o rich text é mostrado formatado, com as mesmas regras de links das notas. As imagens embutidas dele ficam visíveis para as pessoas a quem é enviado, quando a primeira mensagem que o traz é enviada.
 - **Slack** e **Microsoft Teams** os listam da mesma forma, um por linha.

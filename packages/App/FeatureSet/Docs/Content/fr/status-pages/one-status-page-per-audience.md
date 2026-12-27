@@ -86,7 +86,7 @@ Le sélecteur ne liste que les pages de statut que la personne peut lire, et les
 
 ### Décider de ce que dit chaque message
 
-Dans **Incidents → Paramètres → Champs personnalisés**, définissez les champs personnalisés d'incident auxquels votre équipe répond à chaque fois, par exemple `Impact` (une liste déroulante), `Expected Resolution` (une date et heure) et `Acknowledgement` (un interrupteur oui/non). Faites-les glisser dans l'**Ordre** dans lequel vous voulez qu'ils soient demandés et listés, et activez **Afficher à la création** pour que le formulaire de déclaration les demande, **Obligatoire à la création** quand une réponse est indispensable, et **Inclure dans les notifications aux abonnés** pour ceux que chaque public peut lire. Ils figurent alors dans l'e-mail par défaut de chaque page. Voir [Champs personnalisés](/docs/incidents/settings#champs-personnalisés).
+Dans **Incidents → Paramètres → Champs et flux de travail → Champs personnalisés**, définissez les champs personnalisés d'incident auxquels votre équipe répond à chaque fois, par exemple `Impact` (une liste déroulante), `Expected Resolution` (une date et heure) et `Acknowledgement` (un interrupteur oui/non). Faites-les glisser dans l'**Ordre** dans lequel vous voulez qu'ils soient demandés et listés, et activez **Afficher à la création** pour que le formulaire de déclaration les demande, **Obligatoire à la création** quand une réponse est indispensable, et **Inclure dans les notifications aux abonnés** pour ceux que chaque public peut lire. Ils figurent alors dans l'e-mail par défaut de chaque page. Voir [Champs personnalisés](/docs/incidents/settings#champs-personnalisés).
 
 ### Personnaliser l'e-mail de chaque page (facultatif)
 
@@ -115,7 +115,7 @@ Le formulaire vous avertit :
 
 L'étape **Détails**, juste après **Ressources affectées**, demande les champs personnalisés d'incident marqués **Afficher à la création** (voir [Déclarer un incident](/docs/incidents/declaring-incidents)). Ses réponses partent vers chaque page qu'atteint l'incident : les valeurs des champs personnalisés appartiennent à l'incident, pas à une page de statut.
 
-**Créer à partir d'un modèle** remplit le champ à partir du modèle. Les pages d'un modèle se définissent à son étape **Ressources affectées** quand vous le créez, puis sur sa carte **Portée des pages de statut** (**Incidents → Paramètres → Modèles d'incident**). Comme pour les autres champs de modèle, une liste que vous définissez vous-même l'emporte. Les pages d'un modèle sont remplies même pour un intervenant qui ne peut pas lire les pages de statut : la personne qui a configuré le modèle les a choisies pour tous ceux qui déclarent à partir de lui.
+**Créer à partir d'un modèle** remplit le champ à partir du modèle. Les pages d'un modèle se définissent à son étape **Ressources affectées** quand vous le créez, puis sur sa carte **Portée des pages de statut** (**Incidents → Paramètres → Modèles et notes → Modèles d'incident**). Comme pour les autres champs de modèle, une liste que vous définissez vous-même l'emporte. Les pages d'un modèle sont remplies même pour un intervenant qui ne peut pas lire les pages de statut : la personne qui a configuré le modèle les a choisies pour tous ceux qui déclarent à partir de lui.
 
 ### Qui sera notifié
 

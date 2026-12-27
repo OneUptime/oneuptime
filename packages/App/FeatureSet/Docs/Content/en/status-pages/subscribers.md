@@ -270,7 +270,7 @@ Only the status pages you can see are previewed; the others are counted. The ema
 
 #### Incident custom fields in notifications
 
-Incident custom fields with **Include in Subscriber Notifications** turned on (at **Incidents → Settings → Custom Fields**) go out with the incident's messages — created, state changed, public note posted or updated, and postmortem. This works on every plan that has custom fields; it needs neither a custom template nor custom SMTP.
+Incident custom fields with **Include in Subscriber Notifications** turned on (at **Incidents → Settings → Fields & Workflow → Custom Fields**) go out with the incident's messages — created, state changed, public note posted or updated, and postmortem. This works on every plan that has custom fields; it needs neither a custom template nor custom SMTP.
 
 - **Email** lists them in the details box, below the incident's own rows, in the fields' **Order**. A field the incident has no value for is left out. A yes/no field reads **Yes** or **No**, a date is the day that was picked (the same day for every recipient, wherever they are, for a date picked in any time zone from UTC−10:59 to UTC+13), a date and time is shown in the status page's subscriber time zones, long text keeps its lines, and rich text is shown formatted, with the same link rules as notes. Its inline images are made viewable for the people it is sent to, when the first message that carries it is sent.
 - **Slack** and **Microsoft Teams** list them the same way, one per line.
