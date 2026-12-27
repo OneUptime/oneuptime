@@ -1,6 +1,5 @@
 //! What the reader of a lineage drawing may read (Node's `DataLineageReadable`,
-//! `withNamedReadable`, `DataLineageReadableCache` and `scopeDataLineageReader`, at
-//! `9d77202ce4e`).
+//! `DataLineageReadableCache` and `scopeDataLineageReader`, at `9d77202ce4e`).
 //!
 //! A role limited to what its members own, or to some labels, never learns the name of a table or
 //! pipeline it may not read, nor that one is there: such a table is never read, so it is not
@@ -65,82 +64,6 @@ impl Readable for ScopeReadable<'_> {
             found.extend(self.scope.readable_pipelines(self.service, chunk).await?);
         }
         Ok(found)
-    }
-}
-
-/// The tables and pipelines a record names itself (`DataLineageNamed`): a data alert's own table,
-/// or its pipeline. Everyone who may see the alert reads their names on it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Named {
-    /// Tables.
-    pub data_asset_ids: Vec<Uuid>,
-    /// Pipelines.
-    pub data_pipeline_ids: Vec<Uuid>,
-}
-
-/// A scope, with what the record it reads for names itself besides (`withNamedReadable`).
-pub struct NamedReadable<R> {
-    readable: R,
-    tables: HashSet<Uuid>,
-    pipelines: HashSet<Uuid>,
-}
-
-impl<R> std::fmt::Debug for NamedReadable<R> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NamedReadable")
-            .field("tables", &self.tables)
-            .field("pipelines", &self.pipelines)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<R: Readable> NamedReadable<R> {
-    /// `readable`, reading `named` whatever it says of them.
-    pub fn new(readable: R, named: &Named) -> Self {
-        Self {
-            readable,
-            tables: named.data_asset_ids.iter().copied().collect(),
-            pipelines: named.data_pipeline_ids.iter().copied().collect(),
-        }
-    }
-}
-
-async fn readable_of<'a, F>(
-    ids: &[Uuid],
-    named: &HashSet<Uuid>,
-    read: F,
-) -> Result<HashSet<Uuid>, DbError>
-where
-    F: FnOnce(Vec<Uuid>) -> futures::future::BoxFuture<'a, Result<HashSet<Uuid>, DbError>>,
-{
-    let others: Vec<Uuid> = ids
-        .iter()
-        .copied()
-        .filter(|id| !named.contains(id))
-        .collect();
-    let mut found = if others.is_empty() {
-        HashSet::new()
-    } else {
-        read(others).await?
-    };
-    found.extend(ids.iter().copied().filter(|id| named.contains(id)));
-    Ok(found)
-}
-
-#[async_trait]
-impl<R: Readable> Readable for NamedReadable<R> {
-    async fn readable_table_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
-        readable_of(ids, &self.tables, |others| {
-            Box::pin(async move { self.readable.readable_table_ids(&others).await })
-        })
-        .await
-    }
-
-    async fn readable_pipeline_ids(&self, ids: &[Uuid]) -> Result<HashSet<Uuid>, DbError> {
-        readable_of(ids, &self.pipelines, |others| {
-            Box::pin(async move { self.readable.readable_pipeline_ids(&others).await })
-        })
-        .await
     }
 }
 
@@ -484,54 +407,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn named_readable_cache_and_scoped_reader_filter_tables_pipelines_and_columns(
-    ) -> Result<(), DbError> {
-        let allowed_t = Uuid::new_v4();
-        let named_t = Uuid::new_v4();
-        let secret_t = Uuid::new_v4();
-        let allowed_p = Uuid::new_v4();
-        let named_p = Uuid::new_v4();
-        let secret_p = Uuid::new_v4();
-
-        let base_readable = StaticReadable {
-            tables: HashSet::from([allowed_t]),
+    async fn cache_and_scoped_reader_filter_tables_pipelines_and_columns() -> Result<(), DbError> {
+        let [upstream_t, downstream_t, secret_t] = [(); 3].map(|()| Uuid::new_v4());
+        let [allowed_p, secret_p] = [(); 2].map(|()| Uuid::new_v4());
+        let readable = StaticReadable {
+            tables: HashSet::from([upstream_t, downstream_t]),
             pipelines: HashSet::from([allowed_p]),
         };
-        let named = NamedReadable::new(
-            base_readable,
-            &Named {
-                data_asset_ids: vec![named_t],
-                data_pipeline_ids: vec![named_p],
-            },
-        );
-        assert!(format!("{named:?}").contains("NamedReadable"));
-
-        // Named ids bypass underlying readable lookup when they are the only ones asked.
-        assert_eq!(
-            named.readable_table_ids(&[named_t]).await?,
-            HashSet::from([named_t])
-        );
-        assert_eq!(
-            named
-                .readable_table_ids(&[allowed_t, named_t, secret_t])
-                .await?,
-            HashSet::from([allowed_t, named_t])
-        );
-        assert_eq!(
-            named.readable_pipeline_ids(&[named_p]).await?,
-            HashSet::from([named_p])
-        );
-        assert_eq!(
-            named
-                .readable_pipeline_ids(&[allowed_p, named_p, secret_p])
-                .await?,
-            HashSet::from([allowed_p, named_p])
-        );
 
         // Cache debug + keep_readable_writes empty fast path.
-        let cache = ReadableCache::new(&named);
+        let cache = ReadableCache::new(&readable);
         assert!(format!("{cache:?}").contains("ReadableCache"));
-        assert!(keep_readable_writes(Vec::new(), Some(&named))
+        assert!(keep_readable_writes(Vec::new(), Some(&readable))
             .await?
             .is_empty());
 
@@ -539,33 +426,33 @@ mod tests {
         let mut memory = MemoryGraph::default();
         memory
             .column_orders
-            .insert(allowed_t, vec!["id".to_string()]);
+            .insert(upstream_t, vec!["id".to_string()]);
         memory
             .column_orders
             .insert(secret_t, vec!["ssn".to_string()]);
         let pair_ok = TablePair {
-            upstream: allowed_t,
-            downstream: named_t,
+            upstream: upstream_t,
+            downstream: downstream_t,
         };
         let pair_secret = TablePair {
-            upstream: allowed_t,
+            upstream: upstream_t,
             downstream: secret_t,
         };
         memory.column_rows.push(ColumnRow {
             pair: pair_ok,
             mappings: json!([{"upstreamColumn": "id", "downstreamColumn": "order_id"}]),
-            data_pipeline_id: Some(named_p),
+            data_pipeline_id: Some(allowed_p),
         });
         memory.column_rows.push(ColumnRow {
             pair: pair_secret,
             mappings: json!([{"upstreamColumn": "id", "downstreamColumn": "secret_id"}]),
-            data_pipeline_id: Some(named_p),
+            data_pipeline_id: Some(allowed_p),
         });
 
-        let scoped = ScopedReader::new(&memory, &named);
+        let scoped = ScopedReader::new(&memory, &readable);
         assert!(format!("{scoped:?}").contains("ScopedReader"));
         assert!(scoped.reads_column_order());
-        assert_eq!(scoped.read_column_order(allowed_t).await?, vec!["id"]);
+        assert_eq!(scoped.read_column_order(upstream_t).await?, vec!["id"]);
         assert!(scoped.read_column_order(secret_t).await?.is_empty());
 
         // Unreadable pipeline filter returns empty column mappings.
@@ -575,7 +462,7 @@ mod tests {
             .is_empty());
         // Readable pipeline filters out secret pairs and keeps readable ones.
         let kept_maps = scoped
-            .read_column_mappings(&[pair_ok, pair_secret], Some(named_p))
+            .read_column_mappings(&[pair_ok, pair_secret], Some(allowed_p))
             .await?;
         assert!(kept_maps.contains_key(&pair_ok));
         assert!(!kept_maps.contains_key(&pair_secret));

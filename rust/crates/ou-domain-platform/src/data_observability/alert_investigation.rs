@@ -132,7 +132,8 @@ pub async fn describe(
 struct DataAlert<'a> {
     reads: Reads<'a>,
     audience: &'a ReadAudience,
-    /// What all of them may read of the project's data.
+    /// What all of them may read of the project's data, and the alert's own table or pipeline
+    /// whatever sets it apart: the audience names it.
     scope: &'a ReadScope<'a>,
     own: AlertRow,
     /// The time whose runs, deploys and changes are told.
