@@ -1117,3 +1117,127 @@ async fn an_answer_is_read_up_to_a_size_and_no_further() -> Result<(), Box<dyn s
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn wide_span_backfill_is_isolated_and_sliced_across_direct_and_wal_inserts(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let make_log_row = |day_offset: i64, id: usize| -> String {
+        let base = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(chrono::NaiveDate::MIN);
+        let date = base + chrono::Duration::days(day_offset);
+        format!(
+            "{{\"_id\":\"id-{id}\",\"time\":\"{} 10:00:00.000000000\",\"body\":\"msg\"}}\n",
+            date.format("%Y-%m-%d")
+        )
+    };
+
+    // 1. Direct `insert_received_telemetry` (backing /telemetry-writer/insert & compatible ingest):
+    //    - 150-day batch -> 1 synchronous insert (`async_insert=0`)
+    //    - 1,250-day unsorted batch -> 2 synchronous inserts (`async_insert=0`, 1,000 + 250 days)
+    //    - Normal 1-day batch -> `async_insert=1`, retrying synchronously if ClickHouse returns
+    //      Code 252 `Too many partitions for single insert block`.
+    let recorded: Arc<parking_lot::Mutex<Vec<(String, usize)>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let recorded_srv = Arc::clone(&recorded);
+    let fail_first_async = Arc::new(AtomicUsize::new(0));
+    let fail_first_async_srv = Arc::clone(&fail_first_async);
+    let (url, handle) = spawn_custom_ch_server(move |request_line, body| {
+        let rows = body.lines().filter(|l| !l.trim().is_empty()).count();
+        recorded_srv.lock().push((request_line.to_string(), rows));
+        if request_line.contains("async_insert=1")
+            && fail_first_async_srv.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            return (
+                "400 Bad Request",
+                b"Code: 252. DB::Exception: Too many partitions for single insert block (more than 100). (TOO_MANY_PARTITIONS_PER_INSERT_BLOCK)".to_vec(),
+            );
+        }
+        ("200 OK", Vec::new())
+    })
+    .await?;
+
+    let mut cfg = ClickHouseConfig::new(url.clone());
+    cfg.insert_settings.async_insert = true;
+    cfg.insert_settings.max_partitions_per_insert_block = 1_000;
+    let client = ClickHouseClient::new(cfg)?;
+
+    let mut medium = String::new();
+    for day in 0..150 {
+        medium.push_str(&make_log_row(day, day as usize));
+    }
+    client
+        .insert_received_telemetry("LogItemV3", medium.as_bytes())
+        .await?;
+
+    let mut wide = String::new();
+    for day in (0..1_250).rev() {
+        wide.push_str(&make_log_row(day, 10_000 + day as usize));
+    }
+    client
+        .insert_received_telemetry("LogItemV3", wide.as_bytes())
+        .await?;
+
+    let normal = make_log_row(2_000, 99_001);
+    client
+        .insert_received_telemetry("LogItemV3", normal.as_bytes())
+        .await?;
+
+    let calls = recorded.lock().clone();
+    assert_eq!(calls.len(), 5, "expected 1 + 2 + 2 requests, got {calls:?}");
+    // 150-day batch: single sync insert.
+    assert!(calls[0].0.contains("async_insert=0"), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains("max_partitions_per_insert_block=1000"),
+        "{}",
+        calls[0].0
+    );
+    assert_eq!(calls[0].1, 150);
+    // 1,250-day batch: 2 sync slices (1,000 + 250).
+    assert!(calls[1].0.contains("async_insert=0"), "{}", calls[1].0);
+    assert_eq!(calls[1].1, 1_000);
+    assert!(calls[2].0.contains("async_insert=0"), "{}", calls[2].0);
+    assert_eq!(calls[2].1, 250);
+    // Normal 1-day batch: tried async first, retried sync on Code 252.
+    assert!(calls[3].0.contains("async_insert=1"), "{}", calls[3].0);
+    assert_eq!(calls[3].1, 1);
+    assert!(calls[4].0.contains("async_insert=0"), "{}", calls[4].0);
+    assert_eq!(calls[4].1, 1);
+
+    // 2. WAL coalescing & flush: a 1,250-day backfill WAL record placed between two normal
+    //    today records is NEVER merged with them and flushes in 2 isolated synchronous inserts.
+    recorded.lock().clear();
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: make_log_row(2_100, 1).into_bytes(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: wide.into_bytes(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: make_log_row(2_100, 2).into_bytes(),
+    })?;
+
+    let report = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(report.dead_lettered_records, 0);
+    assert_eq!(report.flushed_records, 3);
+    let wal_calls = recorded.lock().clone();
+    assert_eq!(
+        wal_calls.len(),
+        4,
+        "expected today(async) + backfill(2 sync) + today(async), got {wal_calls:?}"
+    );
+    assert!(wal_calls[0].0.contains("async_insert=1"));
+    assert_eq!(wal_calls[0].1, 1);
+    assert!(wal_calls[1].0.contains("async_insert=0"));
+    assert_eq!(wal_calls[1].1, 1_000);
+    assert!(wal_calls[2].0.contains("async_insert=0"));
+    assert_eq!(wal_calls[2].1, 250);
+    assert!(wal_calls[3].0.contains("async_insert=1"));
+    assert_eq!(wal_calls[3].1, 1);
+
+    handle.abort();
+    Ok(())
+}

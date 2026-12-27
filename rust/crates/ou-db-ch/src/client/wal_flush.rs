@@ -2,8 +2,11 @@
 
 use super::deserializer::*;
 use super::*;
+use crate::insert_partitions::{
+    slice_ndjson_by_partition, split_ndjson_by_partition_halves, table_rows_partition,
+    MERGEABLE_MAX_PARTITIONS, SLICE_MAX_PARTITIONS,
+};
 use crate::insert_refusals::of_kept_rows;
-use crate::settings::DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK;
 use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
@@ -53,6 +56,9 @@ pub(super) struct MergedWalBatch {
     pub(super) payload: Vec<u8>,
     pub(super) source_records: usize,
     pub(super) rows: usize,
+    /// True when this batch came from a wide-span backfill (> `MERGEABLE_MAX_PARTITIONS`) and
+    /// must be written synchronously without coalescing with normal records (#21223).
+    pub(super) isolated_by_partition: bool,
 }
 
 /// The rows of an NDJSON payload: its lines that hold anything.
@@ -109,6 +115,32 @@ pub(super) fn coalesce_segment_records_by_table(
             table_order.push(rec.table.clone());
         }
         let batches = by_table.entry(rec.table.clone()).or_default();
+        // A wide-span backfill (> 100 distinct partitions) is sliced by partition key and kept
+        // isolated from normal records so it never enters an async flush with today's rows.
+        if let Some(partition_slices) = table_rows_partition(&rec.table).and_then(|partition| {
+            slice_ndjson_by_partition(
+                &rec.payload,
+                partition,
+                MERGEABLE_MAX_PARTITIONS,
+                SLICE_MAX_PARTITIONS,
+            )
+        }) {
+            let mut is_first = true;
+            for slice in partition_slices {
+                for (payload, rows) in split_ndjson_rows(slice, row_cap) {
+                    let source_records = usize::from(is_first);
+                    is_first = false;
+                    batches.push(MergedWalBatch {
+                        table: rec.table.clone(),
+                        payload,
+                        source_records,
+                        rows,
+                        isolated_by_partition: true,
+                    });
+                }
+            }
+            continue;
+        }
         // A record of more rows than an insert holds goes as several; the
         // record counts once, with its first piece.
         for (index, (payload, rows)) in split_ndjson_rows(rec.payload, row_cap)
@@ -118,7 +150,8 @@ pub(super) fn coalesce_segment_records_by_table(
             let source_records = usize::from(index == 0);
             let incoming_len = payload.len();
             let can_append = batches.last().is_some_and(|last| {
-                last.payload.len().saturating_add(incoming_len) <= cap
+                !last.isolated_by_partition
+                    && last.payload.len().saturating_add(incoming_len) <= cap
                     && last.rows.saturating_add(rows) <= row_cap
             });
             if can_append {
@@ -136,6 +169,7 @@ pub(super) fn coalesce_segment_records_by_table(
                     payload,
                     source_records,
                     rows,
+                    isolated_by_partition: false,
                 });
             }
         }
@@ -318,31 +352,36 @@ impl ClickHouseClient {
         &self,
         table: &str,
         chunk: &[u8],
+        isolated_by_partition: bool,
     ) -> Result<(), ClickHouseError> {
         if let Some(writer) = &self.writer {
+            if !isolated_by_partition {
+                if let Some(slices) = table_rows_partition(table).and_then(|partition| {
+                    slice_ndjson_by_partition(
+                        chunk,
+                        partition,
+                        MERGEABLE_MAX_PARTITIONS,
+                        SLICE_MAX_PARTITIONS,
+                    )
+                }) {
+                    for slice in slices {
+                        writer.insert(table, &slice).await?;
+                        self.notify_insert_accepted(table, &slice);
+                    }
+                    return Ok(());
+                }
+            }
             writer.insert(table, chunk).await?;
             self.notify_insert_accepted(table, chunk);
             return Ok(());
         }
-        match self.insert_json_each_row_bytes(table, chunk).await {
-            Ok(()) => Ok(()),
-            Err(err)
-                if self.config.insert_settings.async_insert
-                    && is_too_many_partitions_error(&err) =>
-            {
-                telemetry_ingest::FANIN_TOO_MANY_PARTITIONS_ROWS.add(
-                    ndjson_row_count(chunk) as f64,
-                    &[("db.collection.name", collection_name(table))],
-                );
-                let mut sync_settings = self.config.insert_settings.synchronous();
-                sync_settings.max_partitions_per_insert_block = sync_settings
-                    .max_partitions_per_insert_block
-                    .max(DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK);
-                self.insert_json_each_row_bytes_with_settings(table, chunk, &sync_settings)
-                    .await
-            }
-            Err(err) => Err(err),
+        if isolated_by_partition {
+            let sync_settings = self.isolated_sync_insert_settings();
+            return self
+                .insert_json_each_row_bytes_with_settings(table, chunk, &sync_settings)
+                .await;
         }
+        self.insert_ndjson_partition_aware(table, chunk).await
     }
 
     /// Inserts `payload`, rows of `table`, telling `on_flushed` of each part ClickHouse takes.
@@ -356,6 +395,18 @@ impl ClickHouseClient {
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
         on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
     ) -> Result<InsertedParts, (Bytes, ClickHouseError)> {
+        self.insert_in_parts_isolated(table, payload, false, on_flushed, on_refused)
+            .await
+    }
+
+    pub(super) async fn insert_in_parts_isolated(
+        &self,
+        table: &str,
+        payload: Bytes,
+        isolated_by_partition: bool,
+        on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
+        on_refused: &(dyn Fn(Vec<u8>, &ClickHouseError) + Send + Sync),
+    ) -> Result<InsertedParts, (Bytes, ClickHouseError)> {
         const MAX_SPLITS_PER_RECORD: usize = 64;
 
         let mut pending_chunks = VecDeque::from([payload]);
@@ -363,7 +414,7 @@ impl ClickHouseClient {
         let mut splits_performed = 0usize;
 
         while let Some(chunk) = pending_chunks.pop_front() {
-            match of_kept_rows(self.insert_wal_chunk(table, &chunk)).await {
+            match of_kept_rows(self.insert_wal_chunk(table, &chunk, isolated_by_partition)).await {
                 Ok(()) => {
                     on_flushed(table, &chunk);
                     parts.flushed += 1;
@@ -371,9 +422,18 @@ impl ClickHouseClient {
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
                     let can_split = !is_table_level_clickhouse_error(&err)
                         && splits_performed < MAX_SPLITS_PER_RECORD;
-                    if let Some((left, right)) =
-                        can_split.then(|| split_ndjson_bytes(&chunk)).flatten()
-                    {
+                    let split = if !can_split {
+                        None
+                    } else if is_too_many_partitions_error(&err) {
+                        table_rows_partition(table)
+                            .and_then(|partition| {
+                                split_ndjson_by_partition_halves(&chunk, partition)
+                            })
+                            .or_else(|| split_ndjson_bytes(&chunk))
+                    } else {
+                        split_ndjson_bytes(&chunk)
+                    };
+                    if let Some((left, right)) = split {
                         splits_performed += 1;
                         pending_chunks.push_front(right.into());
                         pending_chunks.push_front(left.into());
@@ -398,6 +458,7 @@ impl ClickHouseClient {
         &self,
         wal: &LocalDiskWal,
         record: WalRecord,
+        isolated_by_partition: bool,
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
         let WalRecord { table, payload } = record;
@@ -408,9 +469,15 @@ impl ClickHouseClient {
             on_flushed(table, rows);
         };
         let delivered = self
-            .insert_in_parts(&table, payload.into(), &on_received, &|payload, reason| {
-                refused.lock().push((payload, reason.to_string()));
-            })
+            .insert_in_parts_isolated(
+                &table,
+                payload.into(),
+                isolated_by_partition,
+                &on_received,
+                &|payload, reason| {
+                    refused.lock().push((payload, reason.to_string()));
+                },
+            )
             .await;
         for (payload, reason) in refused.into_inner() {
             let payload_bytes = payload.len();
@@ -536,12 +603,15 @@ impl ClickHouseClient {
                             break;
                         };
                         let source_records = batch.source_records;
+                        let isolated_by_partition = batch.isolated_by_partition;
                         let rec = WalRecord {
                             table: batch.table,
                             payload: batch.payload,
                         };
                         let flushing = FlushedBatch::start(&rec);
-                        let delivered = self.deliver_wal_record(wal, rec, on_flushed).await;
+                        let delivered = self
+                            .deliver_wal_record(wal, rec, isolated_by_partition, on_flushed)
+                            .await;
                         flushing.finish(&delivered);
                         match delivered {
                             Ok(RecordDelivery::Flushed) => {

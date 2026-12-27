@@ -3,6 +3,8 @@
 //! type a statement binds, a statement that brings its own `SETTINGS`, and
 //! the ways a query fails or runs out of time.
 
+use chrono::{Duration as ChronoDuration, NaiveDate, Utc};
+use ou_db_ch::wal::{LocalDiskWal, WalConfig, WalRecord};
 use ou_db_ch::{
     ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError, ParamOptions, QuerySettings,
     SettingValue, Statement,
@@ -415,4 +417,121 @@ async fn a_clickhouse_that_does_not_answer_is_away() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// Regression test for #21223 (#12716): a real ClickHouse server with `async_insert = true`
+/// accepts an unsorted backfill spanning more than 1,000 days (1,200 distinct day partitions)
+/// through both `insert_received_telemetry` and `LocalDiskWal::flush_wal_detailed` without
+/// failing with `TOO_MANY_PARTITIONS_PER_INSERT_BLOCK` or dead-lettering any rows.
+#[tokio::test]
+async fn a_backfill_over_one_thousand_days_lands_in_real_clickhouse() -> TestResult {
+    let server = ou_testkit::or_skip!(ClickHouseServer::from_env()?);
+    let db_name = format!(
+        "ou_backfill_part_{}_{}",
+        std::process::id(),
+        Utc::now().timestamp_micros().unsigned_abs()
+    );
+    let mut admin_cfg = ClickHouseConfig::new(server.base_url.clone());
+    admin_cfg.database = "system".to_string();
+    admin_cfg.username = server.username.clone();
+    admin_cfg.password = server.password.clone();
+    admin_cfg.request_timeout = Duration::from_secs(60);
+    let admin = ClickHouseClient::new(admin_cfg)?;
+
+    admin
+        .execute(&format!("CREATE DATABASE IF NOT EXISTS {db_name}"))
+        .await?;
+
+    let run = async {
+        let mut cfg = ClickHouseConfig::new(server.base_url);
+        cfg.database = db_name.clone();
+        cfg.username = server.username;
+        cfg.password = server.password;
+        cfg.request_timeout = Duration::from_secs(60);
+        cfg.insert_settings.async_insert = true;
+        cfg.insert_settings.wait_for_async_insert = true;
+        cfg.insert_settings.max_partitions_per_insert_block = 1_000;
+        let client = ClickHouseClient::new(cfg)?;
+
+        client
+            .execute(
+                "CREATE TABLE LogItemV3 ( \
+                     _id String, \
+                     projectId String, \
+                     time DateTime64(9), \
+                     body String \
+                 ) ENGINE = MergeTree() \
+                 PARTITION BY toYYYYMMDD(time) \
+                 ORDER BY (projectId, time, _id)",
+            )
+            .await?;
+
+        let base = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap_or(NaiveDate::MIN);
+        let project_id = "11111111-1111-4111-8111-111111111111";
+
+        // 1. Direct `insert_received_telemetry` with 1,200 unsorted days.
+        let mut direct_ndjson = String::new();
+        for day in (0..1_200).rev() {
+            let date = base + ChronoDuration::days(day);
+            direct_ndjson.push_str(&format!(
+                "{{\"_id\":\"direct-{day}\",\"projectId\":\"{project_id}\",\"time\":\"{} 12:00:00.000000000\",\"body\":\"direct\"}}\n",
+                date.format("%Y-%m-%d")
+            ));
+        }
+        client
+            .insert_received_telemetry("LogItemV3", direct_ndjson.as_bytes())
+            .await?;
+
+        // 2. WAL flush with an unsorted 1,200-day backfill sandwiched between today's rows.
+        let dir = tempfile::tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+        let today_row = format!(
+            "{{\"_id\":\"today-1\",\"projectId\":\"{project_id}\",\"time\":\"2026-12-27 12:00:00.000000000\",\"body\":\"today\"}}\n"
+        );
+        let mut wal_backfill = String::new();
+        for day in (0..1_200).rev() {
+            let date = base + ChronoDuration::days(day);
+            wal_backfill.push_str(&format!(
+                "{{\"_id\":\"wal-{day}\",\"projectId\":\"{project_id}\",\"time\":\"{} 13:00:00.000000000\",\"body\":\"wal\"}}\n",
+                date.format("%Y-%m-%d")
+            ));
+        }
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".into(),
+            payload: today_row.into_bytes(),
+        })?;
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".into(),
+            payload: wal_backfill.into_bytes(),
+        })?;
+
+        let report = client.flush_wal_detailed(&wal).await?;
+        assert_eq!(report.dead_lettered_records, 0);
+        assert_eq!(report.flushed_records, 2);
+
+        let rows: Vec<serde_json::Value> = client
+            .query_json_rows(&format!(
+                "SELECT count() AS cnt, uniqExact(toYYYYMMDD(time)) AS days FROM {db_name}.LogItemV3"
+            ))
+            .await?;
+        let cnt = rows
+            .first()
+            .and_then(|r| r.get("cnt"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .unwrap_or(0);
+        let days = rows
+            .first()
+            .and_then(|r| r.get("days"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .unwrap_or(0);
+        assert_eq!(cnt, 2_401);
+        assert_eq!(days, 1_201);
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+
+    let _ = admin
+        .execute(&format!("DROP DATABASE IF EXISTS {db_name}"))
+        .await;
+    run
 }

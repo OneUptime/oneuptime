@@ -19,10 +19,16 @@ mod on_cluster;
 pub(crate) use on_cluster::late_hosts;
 use on_cluster::on_cluster_settings;
 
+use crate::insert_partitions::{
+    slice_ndjson_by_partition, table_rows_partition, MERGEABLE_MAX_PARTITIONS,
+};
 use crate::read_refusals::{
     error_at_the_end, exception_of, no_answer, ReadBounds, ReadLimit, EXCEPTION_MARKER,
 };
-use crate::settings::{ClickHouseInsertSettings, InsertCompression, QuerySettings};
+use crate::settings::{
+    ClickHouseInsertSettings, InsertCompression, QuerySettings,
+    DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
+};
 use crate::statement::{bare_identifier, Statement};
 use crate::telemetry_writer::TelemetryWriterClient;
 use crate::tls::words;
@@ -1668,6 +1674,58 @@ impl ClickHouseClient {
         .await
     }
 
+    /// Synchronous insert settings with at least [`DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK`]
+    /// partitions allowed, used for isolated wide-span backfills and `TOO_MANY_PARTITIONS`
+    /// synchronous retries.
+    pub(crate) fn isolated_sync_insert_settings(&self) -> ClickHouseInsertSettings {
+        let mut sync_settings = self.config.insert_settings.synchronous();
+        sync_settings.max_partitions_per_insert_block = sync_settings
+            .max_partitions_per_insert_block
+            .max(DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK);
+        sync_settings
+    }
+
+    /// Inserts `ndjson_bytes` into `table` with partition-span isolation (#12716, #21223):
+    /// - Batches spanning more than [`MERGEABLE_MAX_PARTITIONS`] distinct partitions are grouped
+    ///   by partition key and written synchronously in slices of at most
+    ///   `max_partitions_per_insert_block` (at least 1,000) partitions so they never merge into
+    ///   ClickHouse's async insert flush or fail with `TOO_MANY_PARTITIONS_PER_INSERT_BLOCK`.
+    /// - Normal batches use this client's configured settings and fall back to one synchronous
+    ///   insert if another pod's backfill pushed a shared ClickHouse async flush over the limit.
+    pub(crate) async fn insert_ndjson_partition_aware(
+        &self,
+        table: &str,
+        ndjson_bytes: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        let sync_settings = self.isolated_sync_insert_settings();
+        let max_slice =
+            usize::try_from(sync_settings.max_partitions_per_insert_block).unwrap_or(usize::MAX);
+        if let Some(slices) = table_rows_partition(table).and_then(|partition| {
+            slice_ndjson_by_partition(ndjson_bytes, partition, MERGEABLE_MAX_PARTITIONS, max_slice)
+        }) {
+            for slice in slices {
+                self.insert_json_each_row_bytes_with_settings(table, &slice, &sync_settings)
+                    .await?;
+            }
+            return Ok(());
+        }
+        match self.insert_json_each_row_bytes(table, ndjson_bytes).await {
+            Ok(()) => Ok(()),
+            Err(err)
+                if self.config.insert_settings.async_insert
+                    && is_too_many_partitions_error(&err) =>
+            {
+                telemetry_ingest::FANIN_TOO_MANY_PARTITIONS_ROWS.add(
+                    ndjson_row_count(ndjson_bytes) as f64,
+                    &[("db.collection.name", collection_name(table))],
+                );
+                self.insert_json_each_row_bytes_with_settings(table, ndjson_bytes, &sync_settings)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// [`Self::insert_json_each_row_bytes`] of telemetry somebody sent to OneUptime, by an ingest
     /// path that does not keep it in a write-ahead log first.
     pub async fn insert_received_telemetry(
@@ -1675,7 +1733,8 @@ impl ClickHouseClient {
         table: &str,
         ndjson_bytes: &[u8],
     ) -> Result<(), ClickHouseError> {
-        self.insert_json_each_row_bytes(table, ndjson_bytes).await?;
+        self.insert_ndjson_partition_aware(table, ndjson_bytes)
+            .await?;
         self.note_received_telemetry(table, ndjson_bytes);
         Ok(())
     }
