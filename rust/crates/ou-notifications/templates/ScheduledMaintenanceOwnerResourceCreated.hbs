@@ -4,12 +4,12 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat "Scheduled Maintenance " scheduledMaintenanceNumber ": " scheduledMaintenanceTitle) }}
 
-{{> InfoBlock info=(concat "A new maintenance event has been created in the project - " projectName)}}
+{{> InfoBlock plainInfo=(concat "A new maintenance event has been created in the project - " projectName)}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Scheduled Maintenance Title:" text=scheduledMaintenanceTitle }}
+{{> DetailBoxField title="Scheduled Maintenance Title:" plainText=scheduledMaintenanceTitle }}
 {{> DetailBoxField title="Current State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
 {{> DetailBoxField title="Description: " text=scheduledMaintenanceDescription  }}
 {{> DetailBoxEnd this }}

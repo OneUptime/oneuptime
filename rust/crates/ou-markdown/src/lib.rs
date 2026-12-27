@@ -20,7 +20,7 @@ pub use email::{
     decode_character_references, render_email_markdown, to_carried_logo, CarriedLogo,
     EmailCarriedLogos, EmailHtmlWithInlineImages, EmailInlineImage, EmailInlineImageLimits,
     EmailInlineImages, EmailLogo, EmailOwnImage, EmailPlainText, EmailSize, EmailWithCarriedLogos,
-    EmailWithinLimit, EMAIL_LOGO_FILE_NAME, EMAIL_TRUNCATED_TEXT_NOTE,
+    EmailWithinLimit, SafeHtml, EMAIL_LOGO_FILE_NAME, EMAIL_TRUNCATED_TEXT_NOTE,
     EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_ADDRESSES_READ_PER_EMAIL, MAX_CARRIED_LOGOS_PER_EMAIL,
     MAX_CARRIED_LOGO_BYTES, MAX_EMAIL_BYTES, MAX_EMAIL_FIELD_HTML_BYTES,
     MAX_EMAIL_TEXT_PART_LENGTH, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGE_COUNT,
@@ -31,7 +31,7 @@ pub use escape::{
     markdown_table_cell, neutralize_ai_written_markdown, neutralize_chat_control_sequences,
     neutralize_chat_link_sequences, neutralize_untrusted_markdown, neutralize_untrusted_value,
     safe_html_escape, FeedMarkdown, FeedMarkdownBuilder, MarkdownArg, MarkdownText,
-    NumberedListItem, SafeHtml, ValuePlace, LEXED_TEXT_MAX_LENGTH, WORD_JOINER, WORD_JOINER_STR,
+    NumberedListItem, ValuePlace, LEXED_TEXT_MAX_LENGTH, WORD_JOINER, WORD_JOINER_STR,
 };
 pub use feed_lead::lead_with_author;
 pub use fit::{

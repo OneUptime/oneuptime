@@ -663,7 +663,7 @@ fn mattermost_buttons(input: &WorkflowApprovalCardInput, place: MattermostPlace<
     drawn
 }
 
-/// Builds the plain-text email body for an email `RequestApproval` notification.
+/// What the email about a `RequestApproval` step says, as plain text of several lines.
 pub(crate) fn build_approval_email_body(input: &WorkflowApprovalCardInput) -> String {
     let review_url = input.url();
     let mut lines = vec![

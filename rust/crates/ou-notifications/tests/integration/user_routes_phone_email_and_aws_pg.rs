@@ -1291,7 +1291,7 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &mail,
         &PrivateUserInvitationEmail {
             to_email: "priv@example.test",
-            resource_name: "Status",
+            resource_name: "Status <EU> {{x}}",
             resource_type: "StatusPage",
             invitation_link: "https://oneuptime.test/priv",
             home_url: PUBLIC_BASE,

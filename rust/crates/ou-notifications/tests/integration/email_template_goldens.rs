@@ -112,6 +112,385 @@ fn renders_as_node(
     Ok(same_body && subject == case["subject"].as_str().ok_or("subject")?)
 }
 
+/// The values that Node put into a slot for HTML (`text=`, `info=`) and that we now show as the
+/// text they are (`plainText=`, `plainInfo=`, `textWithLinksHtml`), so names with `<` or `&` are
+/// shown whole (#20904). Reverted to Node's HTML slots, every template still renders byte for byte
+/// as Node's fixture.
+const NOW_AS_TEXT: [(&str, &[&str]); 59] = [
+    (
+        "AIAgentConnectionStatusChange.hbs",
+        &[
+            "aiAgentName",
+            "aiAgentDescription",
+            "aiAgentStatus",
+            "projectName",
+        ],
+    ),
+    (
+        "AIAgentOwnerAdded.hbs",
+        &["aiAgentName", "aiAgentDescription"],
+    ),
+    ("AlertEpisodeOwnerAdded.hbs", &["episodeTitle"]),
+    (
+        "AlertEpisodeOwnerAlertAdded.hbs",
+        &[
+            "alertCount",
+            "alertCountLabel",
+            "episodeNumber",
+            "episodeTitle",
+            "projectName",
+            "remainingCount",
+        ],
+    ),
+    ("AlertEpisodeOwnerNotePosted.hbs", &["episodeTitle"]),
+    (
+        "AlertEpisodeOwnerResourceCreated.hbs",
+        &["projectName", "episodeTitle", "declaredBy"],
+    ),
+    (
+        "AlertEpisodeOwnerStateChanged.hbs",
+        &["previousStateDurationText", "episodeTitle"],
+    ),
+    ("AlertOwnerAdded.hbs", &["alertTitle"]),
+    ("AlertOwnerNotePosted.hbs", &["alertTitle"]),
+    (
+        "AlertOwnerUnresolvedReminder.hbs",
+        &["alertTitle", "openDuration"],
+    ),
+    ("IncidentEpisodeOwnerAdded.hbs", &["episodeTitle"]),
+    (
+        "IncidentEpisodeOwnerIncidentAdded.hbs",
+        &[
+            "incidentCount",
+            "incidentCountLabel",
+            "episodeNumber",
+            "episodeTitle",
+            "projectName",
+            "remainingCount",
+        ],
+    ),
+    ("IncidentEpisodeOwnerNotePosted.hbs", &["episodeTitle"]),
+    (
+        "IncidentEpisodeOwnerResourceCreated.hbs",
+        &["projectName", "episodeTitle", "declaredBy"],
+    ),
+    (
+        "IncidentEpisodeOwnerStateChanged.hbs",
+        &["previousStateDurationText", "episodeTitle"],
+    ),
+    (
+        "IncidentMemberAdded.hbs",
+        &["incidentRole", "incidentTitle"],
+    ),
+    ("IncidentOwnerAdded.hbs", &["incidentTitle"]),
+    ("IncidentOwnerNotePosted.hbs", &["incidentTitle"]),
+    (
+        "IncidentOwnerResourceCreated.hbs",
+        &["projectName", "incidentTitle", "declaredBy"],
+    ),
+    (
+        "IncidentOwnerStateChanged.hbs",
+        &["previousStateDurationText", "incidentTitle"],
+    ),
+    (
+        "IncidentOwnerUnresolvedReminder.hbs",
+        &["incidentTitle", "openDuration"],
+    ),
+    (
+        "Invoice.hbs",
+        &["invoiceNumber", "invoiceDate", "amount", "description"],
+    ),
+    (
+        "MonitorOwnerAdded.hbs",
+        &["monitorName", "requestType", "monitorDestination"],
+    ),
+    (
+        "MonitorOwnerResourceCreated.hbs",
+        &[
+            "projectName",
+            "monitorName",
+            "requestType",
+            "monitorDestination",
+        ],
+    ),
+    (
+        "MonitorOwnerStatusChanged.hbs",
+        &[
+            "previousStatusDurationText",
+            "monitorName",
+            "requestType",
+            "monitorDestination",
+        ],
+    ),
+    (
+        "MonitorProbesStatus.hbs",
+        &[
+            "monitorName",
+            "requestType",
+            "monitorDestination",
+            "currentStatus",
+        ],
+    ),
+    (
+        "PostgresHealthWarning.hbs",
+        &[
+            "oneuptimeHost",
+            "detail1Text",
+            "detail2Text",
+            "detail3Text",
+            "detail4Text",
+            "detail5Text",
+            "detail6Text",
+            "remediation",
+        ],
+    ),
+    (
+        "ProbeConnectionStatusChange.hbs",
+        &[
+            "probeName",
+            "probeDescription",
+            "probeStatus",
+            "projectName",
+        ],
+    ),
+    ("ProbeOffline.hbs", &["emailReason"]),
+    ("ProbeOwnerAdded.hbs", &["probeName", "probeDescription"]),
+    (
+        "ProjectSubscriptionOverdue.hbs",
+        &["projectName", "projectId"],
+    ),
+    (
+        "RedisHealthWarning.hbs",
+        &[
+            "oneuptimeHost",
+            "detail1Text",
+            "detail2Text",
+            "detail3Text",
+            "detail4Text",
+            "detail5Text",
+            "detail6Text",
+            "remediation",
+        ],
+    ),
+    (
+        "ScheduledMaintenanceOwnerAdded.hbs",
+        &["scheduledMaintenanceTitle"],
+    ),
+    (
+        "ScheduledMaintenanceOwnerNotePosted.hbs",
+        &["scheduledMaintenanceTitle"],
+    ),
+    (
+        "ScheduledMaintenanceOwnerResourceCreated.hbs",
+        &["projectName", "scheduledMaintenanceTitle"],
+    ),
+    (
+        "ScheduledMaintenanceOwnerStateChanged.hbs",
+        &["previousStateDurationText", "scheduledMaintenanceTitle"],
+    ),
+    (
+        "ScheduledMaintenanceOwnerUnresolvedReminder.hbs",
+        &["scheduledMaintenanceTitle", "openDuration"],
+    ),
+    ("StatusPageOwnerAdded.hbs", &["statusPageName"]),
+    ("StatusPageOwnerAnnouncementPosted.hbs", &["statusPageName"]),
+    (
+        "StatusPageOwnerResourceCreated.hbs",
+        &["projectName", "statusPageName"],
+    ),
+    (
+        "StatusPageSubscriberReport.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    ("StatusPageWelcomeEmail.hbs", &["statusPageName"]),
+    (
+        "SubscriberAnnouncementCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberAnnouncementUpdated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberEpisodeCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberEpisodeNoteCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberEpisodeNoteUpdated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberEpisodeStateChanged.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberIncidentCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberIncidentNoteCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberIncidentNoteUpdated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberIncidentPostmortemCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberIncidentStateChanged.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberScheduledMaintenanceEventCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberScheduledMaintenanceEventNoteCreated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberScheduledMaintenanceEventNoteUpdated.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "SubscriberScheduledMaintenanceEventStateChanged.hbs",
+        &["subscriberEmailNotificationFooterText"],
+    ),
+    (
+        "TwoFactorBackupCodesCreated.hbs",
+        &["generatedAt", "newCodeCount"],
+    ),
+    (
+        "TwoFactorBackupCodesRegenerated.hbs",
+        &["generatedAt", "newCodeCount"],
+    ),
+];
+
+/// Whether `expr` names any of `values` outside double-quoted string literals.
+fn expr_names_any(expr: &str, values: &[&str]) -> bool {
+    let mut in_quote = false;
+    let mut word = String::new();
+    for ch in expr.chars() {
+        if ch == '"' {
+            in_quote = !in_quote;
+            if !word.is_empty() && values.contains(&word.as_str()) {
+                return true;
+            }
+            word.clear();
+            continue;
+        }
+        if in_quote {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            word.push(ch);
+        } else {
+            if !word.is_empty() && values.contains(&word.as_str()) {
+                return true;
+            }
+            word.clear();
+        }
+    }
+    !word.is_empty() && values.contains(&word.as_str())
+}
+
+/// The byte end of a Handlebars parameter value starting at `start` (`(concat ...)` or a single
+/// token).
+fn param_end(source: &str, start: usize) -> usize {
+    let rest = source.get(start..).unwrap_or_default();
+    if rest.starts_with('(') {
+        let mut depth = 0usize;
+        let mut in_quote = false;
+        for (offset, ch) in rest.char_indices() {
+            if ch == '"' {
+                in_quote = !in_quote;
+            } else if !in_quote {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        return start + offset + 1;
+                    }
+                }
+            }
+        }
+        source.len()
+    } else {
+        rest.find([' ', '}', '\t', '\r', '\n'])
+            .map_or(source.len(), |offset| start + offset)
+    }
+}
+
+/// `source` with only the slots of `values` turned back into Node's HTML slots (`text=`, `info=`,
+/// raw `subscriberEmailNotificationFooterText`).
+fn with_node_html_slots(source: &str, values: &[&str]) -> String {
+    const FOOTER_CALL: &str = "(textWithLinksHtml subscriberEmailNotificationFooterText)";
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    while at < source.len() {
+        let rest = source.get(at..).unwrap_or_default();
+        let mut reverted = false;
+        for (ours, nodes) in [(" plainText=", " text="), (" plainInfo=", " info=")] {
+            if rest.starts_with(ours) {
+                let end = param_end(source, at + ours.len());
+                let arg = source.get(at + ours.len()..end).unwrap_or_default();
+                if expr_names_any(arg, values) {
+                    out.push_str(nodes);
+                    at += ours.len();
+                    reverted = true;
+                    break;
+                }
+            }
+        }
+        if reverted {
+            continue;
+        }
+        if values.contains(&"subscriberEmailNotificationFooterText")
+            && rest.starts_with(FOOTER_CALL)
+        {
+            out.push_str("subscriberEmailNotificationFooterText");
+            at += FOOTER_CALL.len();
+            continue;
+        }
+        if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            at += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// A case's envelope rendered with `NOW_AS_TEXT` slots put back as Node had them, so the rest of
+/// every template stays pinned byte for byte to Node's fixture.
+fn rendered_as_node_slots(envelope: &Value) -> Result<RenderedEmail, Box<dyn std::error::Error>> {
+    let mut envelope: EmailEnvelope = serde_json::from_value(envelope.clone())?;
+    if let Some(template) = envelope.template_type.as_deref() {
+        if let Some((_, values)) = NOW_AS_TEXT.iter().find(|(name, _)| *name == template) {
+            let source = TEMPLATE_SOURCES
+                .iter()
+                .find_map(|(name, source)| (*name == template).then_some(*source))
+                .ok_or_else(|| format!("missing template {template}"))?;
+            envelope.template_type = None;
+            envelope.body = Some(with_node_html_slots(source, values));
+        }
+    }
+    Ok(render_email(
+        &envelope,
+        &EmailRenderSettings::default(),
+        true,
+    )?)
+}
+
 /// The templates that say something else than Node's, and why. None of their renders is Node's.
 const WRITTEN_ANEW: [(&str, &str); 2] = [
     (
@@ -145,11 +524,22 @@ fn every_template_renders_as_nodes() -> TestResult {
     assert!(cases.len() > 600, "{} cases", cases.len());
     let mut templates = BTreeSet::new();
     let mut differ = Vec::new();
+    let mut still_same = Vec::new();
     for case in cases {
         let name = case["name"].as_str().ok_or("name")?;
-        let email = rendered(&case["envelope"]).map_err(|error| format!("{name}: {error}"))?;
+        let email = rendered_as_node_slots(&case["envelope"])
+            .map_err(|error| format!("{name}: {error}"))?;
         if let Some(template) = case["envelope"]["templateType"].as_str() {
             templates.insert(template.to_string());
+            if name == format!("{template} rich")
+                && NOW_AS_TEXT.iter().any(|(listed, _)| *listed == template)
+            {
+                let ours =
+                    rendered(&case["envelope"]).map_err(|error| format!("{name}: {error}"))?;
+                if renders_as_node(&ours, case, placeholder)? {
+                    still_same.push(template.to_string());
+                }
+            }
         }
         if renders_as_node(&email, case, placeholder)? == is_written_anew(name) {
             differ.push(name.to_string());
@@ -159,6 +549,11 @@ fn every_template_renders_as_nodes() -> TestResult {
         differ,
         Vec::<String>::new(),
         "rendered other than Node renders them, or written anew and still Node's"
+    );
+    assert_eq!(
+        still_same,
+        Vec::<String>::new(),
+        "listed in NOW_AS_TEXT yet its rich render still matches Node's raw HTML"
     );
     let ours = TEMPLATE_SOURCES.iter().map(|(name, _)| *name);
     let without: Vec<&str> = ours.filter(|name| !templates.contains(*name)).collect();
@@ -232,7 +627,8 @@ fn every_template_renders_in_german_and_arabic_as_nodes_but_for_numbers() -> Tes
         let language = case["language"].as_str().ok_or("language")?;
         let mut envelope = (*envelopes.get(name).ok_or(name)?).clone();
         envelope["language"] = Value::from(language);
-        let email = rendered(&envelope).map_err(|error| format!("{name}: {error}"))?;
+        let email =
+            rendered_as_node_slots(&envelope).map_err(|error| format!("{name}: {error}"))?;
         if renders_as_node(&email, case, placeholder)? == is_written_anew(name) {
             differ.push(format!("{name} [{language}]"));
         }

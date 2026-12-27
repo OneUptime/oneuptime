@@ -13,13 +13,13 @@
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Scheduled Maintenance Title:" text=scheduledMaintenanceTitle }}
+{{> DetailBoxField title="Scheduled Maintenance Title:" plainText=scheduledMaintenanceTitle }}
 {{> DetailBoxField title="Current State:" plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
 {{#if startsAt}}
 {{> DetailBoxField title="Starts In:" plainText=startsIn }}
 {{> DetailBoxField title="Starts At:" text=startsAt }}
 {{else}}
-{{> DetailBoxField title="Open For:" text=openDuration }}
+{{> DetailBoxField title="Open For:" plainText=openDuration }}
 {{> DetailBoxField title="Started At:" text=openedAt }}
 {{/if}}
 {{> DetailBoxField title="Resources Affected:" plainText=resourcesAffected }}

@@ -7,6 +7,7 @@ use axum::Router;
 use chrono::{TimeZone, Utc};
 use ou_db_pg::DbError;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_markdown::SafeHtml;
 use ou_notifications::InstallationBrand;
 use uuid::Uuid;
 
@@ -138,7 +139,8 @@ fn formatting_helpers_and_notices_cover_edge_cases() {
     );
 
     assert!(
-        AiBalanceRechargeOwnerNotice::body(Some("P"), 10.0, 2500, Some("AWS"))
+        AiBalanceRechargeOwnerNotice::message(Some("P"), 10.0, 2500, Some("AWS"))
+            .as_str()
             .contains("AWS Marketplace")
     );
     assert!(
@@ -187,8 +189,7 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
         project_id: pid,
         recipients: Vec::new(),
         subject: "S".to_string(),
-        body: "B".to_string(),
-        is_html: false,
+        message: SafeHtml::new().text("B"),
     };
     NoopAiNotificationSender
         .send_owner_email(email.clone())

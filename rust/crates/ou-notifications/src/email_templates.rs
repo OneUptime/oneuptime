@@ -21,6 +21,8 @@ use std::sync::LazyLock;
 
 use ou_i18n::ServerTranslator;
 use ou_markdown::email::{EmailLogo, EmailSize};
+/// What an email of [`EmailEnvelope::simple_message`] says.
+pub use ou_markdown::SafeHtml;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -330,7 +332,11 @@ pub const EMAIL_HELPERS: [&str; 19] = [
     "emailHtmlValue",
 ];
 
-/// Node's email helpers.
+/// The helpers of our own, for what people typed: `linesHtml` shows a text as it is, on the lines
+/// it has, and `textWithLinksHtml` does so too, but for the links typed in it, which stay links.
+const TYPED_TEXT_HELPERS: [&str; 2] = ["linesHtml", "textWithLinksHtml"];
+
+/// The email helpers: Node's, and the two for typed text (`linesHtml`, `textWithLinksHtml`).
 ///
 /// A JavaScript helper is given its parameters and then Handlebars' `options`, so a
 /// call with fewer parameters than the helper takes reads `options` as a parameter,
@@ -583,9 +589,16 @@ fn if_cond<'a>(call: &HelperCall<'a, '_>, same: bool) -> Result<String, Handleba
     }
 }
 
+/// `text` escaped as Handlebars escapes it, with a line break for each of its own but the last.
+fn lines_html(text: &str) -> String {
+    escape_html(text.trim_end_matches(['\r', '\n']))
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], "<br/>")
+}
+
 impl Helpers for EmailHelpers {
     fn has(&self, name: &str) -> bool {
-        EMAIL_HELPERS.contains(&name)
+        EMAIL_HELPERS.contains(&name) || TYPED_TEXT_HELPERS.contains(&name)
     }
 
     fn call<'a>(
@@ -683,6 +696,11 @@ impl Helpers for EmailHelpers {
                     &arg(call, 0),
                 ))))
             }
+            "linesHtml" => return Ok(JsValue::safe(lines_html(&as_text(&arg(call, 0))))),
+            "textWithLinksHtml" => {
+                let html = SafeHtml::new().text_with_links(&as_text(&arg(call, 0)));
+                return Ok(JsValue::safe(html.into_string()));
+            }
             _ => return Err(HandlebarsError::new(format!("Missing helper: \"{name}\""))),
         };
         Ok(JsValue::string(text))
@@ -718,6 +736,22 @@ pub struct EmailEnvelope {
     /// The language its own words are in.
     #[serde(default)]
     pub language: Option<String>,
+}
+
+impl EmailEnvelope {
+    /// An email that says `message` below its `subject`, which is sent as it is.
+    pub fn simple_message(subject: &str, message: &SafeHtml) -> Self {
+        Self {
+            subject: subject.to_owned(),
+            is_subject_literal: true,
+            template_type: Some("SimpleMessage.hbs".to_owned()),
+            vars: Map::from_iter([
+                ("subject".to_owned(), Value::from(subject)),
+                ("message".to_owned(), Value::from(message.as_str())),
+            ]),
+            ..Self::default()
+        }
+    }
 }
 
 /// An email's subject and HTML body, as it is sent (Node's `RenderedEmail`).

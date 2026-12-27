@@ -713,13 +713,12 @@ impl AiBilling {
                 project_id,
                 recipients,
                 subject: AiBalanceRechargeOwnerNotice::subject(project.name.as_deref()),
-                body: AiBalanceRechargeOwnerNotice::body(
+                message: AiBalanceRechargeOwnerNotice::message(
                     project.name.as_deref(),
                     amount_in_usd,
                     updated_amount,
                     project.billing_marketplace.as_deref(),
                 ),
-                is_html: false,
             };
             if let Err(error) = self.notifier.send_owner_email(email).await {
                 tracing::error!(

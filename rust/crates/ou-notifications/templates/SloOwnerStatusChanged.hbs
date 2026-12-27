@@ -4,27 +4,27 @@
 {{> Logo this}}
 {{> EmailTitle title=subject }}
 
-{{> InfoBlock info=(concat "SLO status has changed in the project - " projectName)}}
+{{> InfoBlock plainInfo=(concat "SLO status has changed in the project - " projectName)}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="SLO Name:" text=sloName }}
-{{> DetailBoxField title="Current Status:" text=sloStatus }}
-{{> DetailBoxField title="Target:" text=(concat targetPercentage "%") }}
-{{> DetailBoxField title="Current SLI:" text=(concat currentSliPercentage "%") }}
-{{> DetailBoxField title="Error Budget Remaining:" text=(concat errorBudgetRemainingPercentage "%") }}
+{{> DetailBoxField title="SLO Name:" plainText=sloName }}
+{{> DetailBoxField title="Current Status:" plainText=sloStatus }}
+{{> DetailBoxField title="Target:" plainText=(concat targetPercentage "%") }}
+{{> DetailBoxField title="Current SLI:" plainText=(concat currentSliPercentage "%") }}
+{{> DetailBoxField title="Error Budget Remaining:" plainText=(concat errorBudgetRemainingPercentage "%") }}
 {{!--
   A Monitor Uptime SLO's budget is time, a request SLO's is the failed or
   slow requests it still allows ("1,234 failed requests"): the worker sends
   one of the two.
 --}}
 {{#if errorBudgetRemainingRequests}}
-{{> DetailBoxField title="Error Budget Remaining (Requests):" text=errorBudgetRemainingRequests }}
+{{> DetailBoxField title="Error Budget Remaining (Requests):" plainText=errorBudgetRemainingRequests }}
 {{else}}
-{{> DetailBoxField title="Error Budget Remaining (Minutes):" text=errorBudgetRemainingMinutes }}
+{{> DetailBoxField title="Error Budget Remaining (Minutes):" plainText=errorBudgetRemainingMinutes }}
 {{/if}}
-{{> DetailBoxField title="Project Name:" text=projectName }}
+{{> DetailBoxField title="Project Name:" plainText=projectName }}
 {{> DetailBoxEnd this }}
 
 

@@ -462,7 +462,7 @@ mod tests {
         assert!(rendered.contains("cannot reach the internet"));
         assert!(rendered.contains("probe-us-east-1.internal"));
         assert!(rendered.contains("This is a global probe."));
-        assert!(rendered.contains(GLOBAL_PROBE_OFFLINE_EMAIL_REASON));
+        assert!(rendered.contains(&GLOBAL_PROBE_OFFLINE_EMAIL_REASON.replace('>', "&gt;")));
         Ok(())
     }
 

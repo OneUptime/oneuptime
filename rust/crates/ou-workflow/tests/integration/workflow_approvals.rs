@@ -652,7 +652,10 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     engine.integration_backend = Arc::new(live);
 
     let mut wf = approval_workflow(true);
-    wf.graph.nodes[1].arguments.insert(
+    let arguments = &mut wf.graph.nodes[1].arguments;
+    arguments.insert("title".to_owned(), json!("Deploy <EU>"));
+    arguments.insert("summary".to_owned(), json!("Roll out 1.5\nto <b>both</b>"));
+    arguments.insert(
         "notify-channels".to_owned(),
         json!("slack:#ops, teams:19:ops-channel@thread.tacv2, mattermost:#oncall, email:approver@example.com"),
     );
@@ -790,11 +793,17 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     let sent_emails = mail.sent.lock().clone();
     assert_eq!(sent_emails.len(), 1);
     assert_eq!(sent_emails[0].to, "approver@example.com");
-    assert!(sent_emails[0].subject.contains("Deploy"));
+    assert!(sent_emails[0].subject.contains("Deploy <EU>"));
     assert!(sent_emails[0]
         .text
         .as_deref()
         .is_some_and(|b| b.contains("https://oneuptime.example/dashboard/")));
+    // Names are shown as they were typed, each thing to decide by on its line.
+    let html = &sent_emails[0].html;
+    let begins = "A workflow is waiting for your approval: Deploy &lt;EU&gt;<br/><br/>\
+         Roll out 1.5<br/>to &lt;b&gt;both&lt;/b&gt;<br/><br/>Risk Level: ";
+    assert!(html.starts_with(begins), "{html}");
+    assert!(html.contains("<br/>Required Approvals: 2<br/>"), "{html}");
     Ok(())
 }
 

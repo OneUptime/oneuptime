@@ -382,6 +382,36 @@ fn every_email_says_what_happened_and_what_is_new() -> TestResult {
     Ok(())
 }
 
+/// A page's own footer is shown as it was typed, on the lines it has, and a link in it is one.
+#[test]
+fn every_email_ends_with_the_footer_that_was_typed() -> TestResult {
+    let page = LoadedStatusPage {
+        footer_text: "Shop & Co. <Berlin>\n<a href=\"https://example.com/help\">Get help</a>"
+            .to_owned(),
+        ..page_dated_in(&json!(["UTC"]))
+    };
+    let shown =
+        "Shop &amp; Co. &lt;Berlin&gt;<br/><a href=\"https://example.com/help\">Get help</a>";
+    let affected = core_and_website();
+    let english = ServerTranslator::for_reader(Some("en"));
+    for kind in KINDS {
+        let payload = event(kind);
+        let event = EventOnPage::new(kind, &payload, &page, &affected);
+        let email = own_email(&event, UNSUBSCRIBE, &english);
+        let template = email.template_type.as_deref().ok_or("no template")?;
+        let html = render_email_template(template, &Value::Object(email.vars))?;
+        assert!(html.contains(shown), "{kind:?}: {html}");
+    }
+
+    // The one event whose own template has a name for it.
+    let kind = Kind::ScheduledMaintenanceCreated;
+    let payload = event(kind);
+    let values = EventOnPage::new(kind, &payload, &page, &affected).template_values("");
+    let placeholder = "{{subscriberEmailNotificationFooterText}}";
+    assert_eq!(values.in_email(placeholder, UNSUBSCRIBE), shown);
+    Ok(())
+}
+
 /// #20881: what is over when subscribers hear of it for the first time is told as over, not as
 /// new: in OneUptime's own email, text message and chat message. Their filters go by the start of
 /// the subject, which stays.

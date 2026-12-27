@@ -7,11 +7,11 @@
 {{> InfoBlock info="A new invoice has been generated for your account. Here are the details:"}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Invoice Number:" text=invoiceNumber }}
-{{> DetailBoxField title="Invoice Date:" text=invoiceDate }}
-{{> DetailBoxField title="Amount:" text=amount }}
+{{> DetailBoxField title="Invoice Number:" plainText=invoiceNumber }}
+{{> DetailBoxField title="Invoice Date:" plainText=invoiceDate }}
+{{> DetailBoxField title="Amount:" plainText=amount }}
 {{#if description}}
-{{> DetailBoxField title="Description:" text=description }}
+{{> DetailBoxField title="Description:" plainText=description }}
 {{/if}}
 {{> DetailBoxEnd this }}
 

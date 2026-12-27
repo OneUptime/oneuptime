@@ -22,6 +22,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use http::{HeaderMap, HeaderValue, Method};
 pub use ou_billing::cloud_marketplace_display_name;
 use ou_http_kit::{send_pinned_request, RetryConfig, SsrfPolicy};
+use ou_markdown::SafeHtml;
 use ou_notifications::{installation_brand, InstallationBrand};
 use parking_lot::Mutex;
 use serde_json::json;
@@ -87,10 +88,8 @@ pub struct OwnerEmailMessage {
     pub recipients: Vec<ProjectOwnerRecipient>,
     /// Email subject.
     pub subject: String,
-    /// Email body (HTML when `is_html` is true, plain text otherwise).
-    pub body: String,
-    /// Whether `body` is pre-escaped HTML for the `SimpleMessage` info block.
-    pub is_html: bool,
+    /// What it says.
+    pub message: SafeHtml,
 }
 
 /// One message posted to an operator Slack incoming webhook (`OperatorSlackNotice.post`).
@@ -359,12 +358,12 @@ impl AiBalanceRechargeOwnerNotice {
 
     /// Exact Node confirmation sentence with non-breaking space before `USD` and optional
     /// cloud marketplace billing sentence.
-    pub fn body(
+    pub fn message(
         project_name: Option<&str>,
         amount_in_usd: f64,
         updated_balance_in_usd_cents: i64,
         billing_marketplace: Option<&str>,
-    ) -> String {
+    ) -> SafeHtml {
         let name = project_name.unwrap_or("");
         let amount = format_js_usd_number(amount_in_usd);
         let balance = format_js_usd_number(updated_balance_in_usd_cents as f64 / 100.0);
@@ -378,9 +377,9 @@ impl AiBalanceRechargeOwnerNotice {
                 )
             })
             .unwrap_or_default();
-        format!(
+        SafeHtml::new().text(&format!(
             "We have successfully recharged your AI balance for project - {name} by {amount}\u{00A0}USD. Your current balance is {balance}\u{00A0}USD.{marketplace_suffix}"
-        )
+        ))
     }
 }
 

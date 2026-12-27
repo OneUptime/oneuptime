@@ -30,6 +30,7 @@ mod named_links;
 mod nested_images;
 mod over_long_text;
 mod over_long_text_link_texts;
+mod safe_html;
 mod slack_fit;
 mod slow_markdown;
 mod slow_markdown_marked;

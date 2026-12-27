@@ -344,20 +344,6 @@ fn escape_primitives_and_untrusted_markdown_coverage() {
     assert_eq!(markdown_table_cell("l1\r\nl2\rl3\nl4"), "l1 l2 l3 l4");
     assert_eq!(markdown_table_cell("plain"), "plain");
 
-    // SafeHtml
-    let sh_trusted = SafeHtml::from_trusted_html("<b>ok</b>");
-    let sh_plain = SafeHtml::from_plain_text("a & <b \"c\" 'd'>");
-    assert_eq!(sh_trusted.as_str(), "<b>ok</b>");
-    assert_eq!(sh_trusted.to_string(), "<b>ok</b>");
-    assert_eq!(
-        sh_plain.as_ref(),
-        "a &amp; &lt;b &quot;c&quot; &#39;d&#39;&gt;"
-    );
-    assert_eq!(
-        sh_plain.into_string(),
-        "a &amp; &lt;b &quot;c&quot; &#39;d&#39;&gt;"
-    );
-
     // FeedMarkdown helpers: code, join, bullet_list, numbered_list, link, multiline_text, text_with_code, table cell, line starts
     assert_eq!(FeedMarkdown::code("x").as_str(), "`x`");
     assert_eq!(FeedMarkdown::join(&[], ", ").as_str(), "");

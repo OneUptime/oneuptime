@@ -7,8 +7,8 @@
 {{> InfoBlock info=(concat "You set up two factor authentication on your " (brandNameHtml) " account, so a set of single-use backup codes was created at the same time. They are what signs you in if your authenticator app or security key is ever unavailable, and they were shown to you once, in the browser where you set it up.")}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Created at:" text=generatedAt }}
-{{> DetailBoxField title="Codes issued:" text=newCodeCount }}
+{{> DetailBoxField title="Created at:" plainText=generatedAt }}
+{{> DetailBoxField title="Codes issued:" plainText=newCodeCount }}
 {{> RequestOriginFields this }}
 {{> DetailBoxEnd this }}
 

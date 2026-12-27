@@ -4,13 +4,13 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat "Incident " incidentNumber ": " incidentTitle) }}
 
-{{> InfoBlock info=(concat "You have been assigned as " incidentRole " to this incident.")}}
+{{> InfoBlock plainInfo=(concat "You have been assigned as " incidentRole " to this incident.")}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Incident Title:" text=incidentTitle }}
-{{> DetailBoxField title="Your Role: " text=incidentRole  }}
+{{> DetailBoxField title="Incident Title:" plainText=incidentTitle }}
+{{> DetailBoxField title="Your Role: " plainText=incidentRole  }}
 {{> DetailBoxField title="Current State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
 {{> DetailBoxField title="Resources Affected: " plainText=resourcesAffected  }}
 {{> DetailBoxField title="Severity: " plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}

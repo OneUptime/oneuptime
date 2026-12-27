@@ -4,13 +4,13 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat incidentCount " new " incidentCountLabel " added to Episode " episodeNumber) }}
 
-{{> InfoBlock info=(concat incidentCount " new " incidentCountLabel " added to incident episode " episodeNumber " (" episodeTitle ") in project - " projectName) }}
+{{> InfoBlock plainInfo=(concat incidentCount " new " incidentCountLabel " added to incident episode " episodeNumber " (" episodeTitle ") in project - " projectName) }}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Episode Title:" text=episodeTitle }}
-{{> DetailBoxField title="Episode Number:" text=episodeNumber }}
+{{> DetailBoxField title="Episode Title:" plainText=episodeTitle }}
+{{> DetailBoxField title="Episode Number:" plainText=episodeNumber }}
 {{> DetailBoxField title="Current Episode State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
-{{> DetailBoxField title="Incidents Added: " text=incidentCount  }}
+{{> DetailBoxField title="Incidents Added: " plainText=incidentCount  }}
 {{> DetailBoxEnd this }}
 
 {{> InfoBlock info="Incidents added in this update:"}}
@@ -41,7 +41,7 @@
 </table>
 
 {{#ifCond hasMore "true"}}
-{{> InfoBlock info=(concat "...and " remainingCount " more. Open the episode on the dashboard to see the full list.")}}
+{{> InfoBlock plainInfo=(concat "...and " remainingCount " more. Open the episode on the dashboard to see the full list.")}}
 {{/ifCond}}
 
 {{> InfoBlock info="Open this incident episode to see everything in one place:"}}
