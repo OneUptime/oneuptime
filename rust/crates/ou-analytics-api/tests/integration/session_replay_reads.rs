@@ -3,7 +3,7 @@
 //! there are of an error, and its events, in as few bytes as they take (#17235).
 
 use crate::audit_p0_security::{
-    add_user, build_live_router, seed_labeled_project_resources, APP_A,
+    add_user, build_live_router, seed_labeled_project_resources, APP_A, APP_B,
 };
 use crate::common::TEST_TENANT_ID;
 use crate::session_replay_access::{
@@ -19,6 +19,7 @@ use ou_db_ch::{format_clickhouse_datetime64, ClickHouseClient};
 use ou_telemetry::pinned_replays::pinned_copies_kept_until;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::io::Read;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -437,6 +438,60 @@ async fn a_recording_says_when_it_goes_and_a_pinned_one_when_its_pin_ends() -> T
         let header = &player["header"];
         assert_eq!(header.get("expiresAtUnixMs"), goes_at.as_ref(), "{body}");
     }
+    Ok(())
+}
+
+/// A person's page offers a session to watch while the server has its recording: neither the pin
+/// that it once had counts, nor a recording of another application (#20697).
+#[tokio::test]
+async fn a_persons_page_offers_to_watch_what_is_still_kept() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let began = Utc::now() - Duration::minutes(5);
+    let past = clickhouse_time(Utc::now() - Duration::minutes(1));
+    for (session_id, more) in [
+        ("s-kept", json!({})),
+        ("s-once-pinned", json!({ "retentionDate": past })),
+        ("s-of-another", json!({ "rumApplicationId": APP_B })),
+    ] {
+        record(&clickhouse, session_id, began, more).await?;
+    }
+    let person = "0f".repeat(16);
+    for session_id in ["s-gone", "s-kept", "s-of-another", "s-once-pinned"] {
+        let session = json!({
+            "projectId": TEST_TENANT_ID,
+            "rumApplicationId": APP_A,
+            "startTime": clickhouse_time(began),
+            "endTime": clickhouse_time(began),
+            "sessionId": session_id,
+            "visitorId": person,
+            "isFinalized": true,
+            "replayRetentionDate": "2100-01-01 00:00:00",
+        });
+        insert(&clickhouse, "RumProductAnalyticsSessionV1", session).await?;
+    }
+
+    let asked = json!({ "rumApplicationId": APP_A, "personKey": format!("v:{person}") });
+    let path = "product-analytics/person";
+    let (status, body) = ask(&router, &token, path, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page: Value = serde_json::from_str(&body)?;
+    let sessions = page["sessions"].as_array().ok_or("no sessions")?;
+    let offered: BTreeMap<_, _> = sessions
+        .iter()
+        .map(|session| (session["sessionId"].as_str(), &session["isReplayKept"]))
+        .collect();
+    assert_eq!(
+        json!(offered.into_iter().collect::<Vec<_>>()),
+        json!([
+            ["s-gone", false],
+            ["s-kept", true],
+            ["s-of-another", false],
+            ["s-once-pinned", false],
+        ])
+    );
     Ok(())
 }
 

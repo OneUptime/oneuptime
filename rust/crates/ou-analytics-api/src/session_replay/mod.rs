@@ -38,6 +38,7 @@ use ou_telemetry::pinned_replays::pinned_recording_expires_at;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub(super) use std::path::Path;
 pub(super) use std::sync::{Arc, OnceLock};
@@ -209,6 +210,29 @@ pub(super) fn push_application_rows(
     stmt.push_sql(" AND rumApplicationId = ");
     stmt.push_param(ChParamType::String, rum_application_id.to_string());
     stmt.push_sql(" AND retentionDate >= now()");
+}
+
+/// Those of an application's sessions `session_ids` that the server still has a recording of.
+pub(crate) async fn kept_recordings(
+    state: &AnalyticsApiState,
+    project_id: &str,
+    rum_application_id: &str,
+    session_ids: &[String],
+) -> Result<HashSet<String>, AnalyticsApiError> {
+    if session_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut stmt = Statement::from_sql("SELECT DISTINCT sessionId FROM ");
+    let table = "RumSessionV1";
+    push_application_rows(&mut stmt, state, table, project_id, rum_application_id);
+    stmt.push_sql(" AND sessionId IN ");
+    stmt.push_param(ChParamType::ArrayString, to_array_text(session_ids));
+    let rows = state
+        .client
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await?;
+    let ids = rows.iter().filter_map(|row| row["sessionId"].as_str());
+    Ok(ids.map(str::to_string).collect())
 }
 
 /// [`push_application_rows`] of `RumSessionV1`, for the sessions that started in a window.
