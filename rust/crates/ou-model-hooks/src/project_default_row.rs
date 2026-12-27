@@ -1,6 +1,6 @@
 //! A project uses one row of some kinds by default: its LLM provider, its AI agent, its saved
-//! trace, metric and exception view, and the saved log view of each of its pages (Node's
-//! `ProjectDefaultRow`). Making one the default takes the default from the project's others.
+//! trace and exception view, and the saved log and metric view of each of their pages (Node's
+//! `ProjectDefaultRow`). Making one the default takes the default from the others.
 //!
 //! That is done from a table's `on_create_success` and `on_update_success`: once the row is
 //! saved as the default, so a create or an update that is refused, or that fails for any other
@@ -21,52 +21,63 @@ use uuid::Uuid;
 pub struct ProjectDefaultRow {
     /// The column that marks the default one.
     default_column: &'static str,
-    /// The columns that split a project's rows into groups with a default each; a row whose
-    /// column is empty is in the group of those whose column is empty.
-    group_by: &'static [&'static str],
+    /// What splits a project's rows into groups with a default each.
+    group_by: Option<GroupColumn>,
 }
 
-/// A row's project and its values in the columns that make its group.
-type Group = (String, Vec<Option<String>>);
+/// The column that names a row's group.
+#[derive(Debug, Clone, Copy)]
+struct GroupColumn {
+    name: &'static str,
+    /// The group of the rows that name none; without one they are a group of their own.
+    unnamed: Option<&'static str>,
+}
+
+/// A row's project and its group there.
+type Group = (String, Option<String>);
 
 impl ProjectDefaultRow {
     /// One default a project, marked in `default_column`.
     pub const fn new(default_column: &'static str) -> Self {
         Self {
             default_column,
-            group_by: &[],
+            group_by: None,
         }
     }
 
-    /// One default for each group `columns` make of a project's rows.
+    /// One default for each group of a project's rows that `column` names. Rows that name none
+    /// are in the group `unnamed`, or, without one, in a group of their own.
     #[must_use]
-    pub const fn per(mut self, columns: &'static [&'static str]) -> Self {
-        self.group_by = columns;
+    pub const fn per(mut self, column: &'static str, unnamed: Option<&'static str>) -> Self {
+        self.group_by = Some(GroupColumn {
+            name: column,
+            unnamed,
+        });
         self
     }
 
     /// The project and group of `row`; `None` for a row of no project.
     fn group_of(&self, row: &PgRow) -> Option<Group> {
         let project_id = row.get("projectId").and_then(relation_id::read)?;
-        let values = self
-            .group_by
-            .iter()
-            .map(|column| group_value(row.get(*column)))
-            .collect();
-        Some((project_id, values))
+        let group = self.group_by.and_then(|column| {
+            let named = group_value(row.get(column.name));
+            named.or_else(|| column.unnamed.map(str::to_string))
+        });
+        Some((project_id, group))
     }
 
     /// The query that names the default rows of `group`.
-    fn defaults_of(&self, (project_id, values): &Group) -> Map<String, Value> {
+    fn defaults_of(&self, (project_id, group): &Group) -> Map<String, Value> {
         let mut query = Map::new();
-        for (column, value) in self.group_by.iter().zip(values) {
-            query.insert(
-                (*column).to_string(),
-                match value {
-                    Some(value) => json!(value),
-                    None => json!({ "_type": "IsNull" }),
-                },
-            );
+        if let Some(column) = self.group_by {
+            let in_the_group = match group.as_deref() {
+                None => json!({ "_type": "IsNull" }),
+                unnamed if unnamed == column.unnamed => {
+                    json!({ "_type": "EqualToOrNull", "value": unnamed })
+                }
+                named => json!(named),
+            };
+            query.insert(column.name.to_string(), in_the_group);
         }
         query.insert("projectId".to_string(), json!(project_id));
         query.insert(self.default_column.to_string(), Value::Bool(true));
@@ -118,27 +129,33 @@ impl ProjectDefaultRow {
         }
     }
 
-    /// For `on_update_success`: when `update_by` made rows the default, no other row of their
-    /// projects and groups stays the default (`afterUpdate`). Only `updated_ids`, the rows the
-    /// update wrote, count.
+    /// For `on_update_success`: when `update_by` made rows the default, or moved a default one
+    /// to another group, no other row of their projects and groups stays the default
+    /// (`afterUpdate`). Only `updated_ids`, the rows the update wrote, count.
     pub async fn after_update(
         &self,
         ctx: &HookContext<'_>,
         update_by: &UpdateBy,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if update_by.data.get(self.default_column) != Some(&Value::Bool(true))
-            || updated_ids.is_empty()
-        {
+        let data = &update_by.data;
+        let makes_default = data.get(self.default_column) == Some(&Value::Bool(true));
+        let moves = |column: GroupColumn| data.contains_key(column.name);
+        if !(makes_default || self.group_by.is_some_and(moves)) || updated_ids.is_empty() {
             return Ok(());
         }
         let ids: Vec<String> = updated_ids.iter().map(Uuid::to_string).collect();
-        let query = Map::from_iter([(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        )]);
-        let mut select = columns(self.group_by);
-        select.extend(columns(&["_id", "projectId"]));
+        let query = Map::from_iter([
+            (
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids }),
+            ),
+            (self.default_column.to_string(), Value::Bool(true)),
+        ]);
+        let mut select = columns(&["_id", "projectId"]);
+        if let Some(column) = self.group_by {
+            select.extend(columns(&[column.name]));
+        }
         let limit = u32::try_from(updated_ids.len()).unwrap_or(u32::MAX);
         let updated = ctx
             .service
@@ -191,7 +208,7 @@ impl ProjectDefaultRow {
     }
 }
 
-/// A row's value in a column that makes its group: an empty one is none.
+/// A row's value in the column that names its group: an empty one is none.
 fn group_value(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::Null => None,
@@ -208,44 +225,50 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
-    #[test]
-    fn rows_are_grouped_by_project_and_by_the_group_columns() {
-        let plain = ProjectDefaultRow::new("isDefault");
-        assert_eq!(
-            plain.group_of(&row(json!({ "projectId": "p", "scope": "a" }))),
-            Some(("p".to_string(), Vec::new()))
-        );
-        assert_eq!(plain.group_of(&row(json!({ "scope": "a" }))), None);
+    const PLAIN: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
+    const BY_SCOPE: ProjectDefaultRow = PLAIN.per("scope", None);
+    const BY_TYPE: ProjectDefaultRow = PLAIN.per("viewType", Some("list"));
 
-        let by_scope = ProjectDefaultRow::new("isDefault").per(&["scope"]);
+    #[test]
+    fn rows_are_grouped_by_project_and_by_the_groups_column() {
+        let in_group = |name: Option<&str>| Some(("p".to_string(), name.map(str::to_string)));
+        assert_eq!(
+            PLAIN.group_of(&row(json!({ "projectId": "p", "scope": "a" }))),
+            in_group(None)
+        );
+        assert_eq!(PLAIN.group_of(&row(json!({ "scope": "a" }))), None);
+
         for empty in [json!(null), json!("")] {
-            assert_eq!(
-                by_scope.group_of(&row(json!({ "projectId": "p", "scope": empty }))),
-                Some(("p".to_string(), vec![None]))
-            );
+            let unnamed = row(json!({ "projectId": "p", "scope": empty, "viewType": empty }));
+            assert_eq!(BY_SCOPE.group_of(&unnamed), in_group(None));
+            assert_eq!(BY_TYPE.group_of(&unnamed), in_group(Some("list")));
         }
-        let scoped = by_scope.group_of(&row(json!({
+        let named = row(json!({
             "projectId": { "_type": "ObjectID", "value": "p" },
             "scope": "host:1",
-        })));
-        assert_eq!(
-            scoped,
-            Some(("p".to_string(), vec![Some("host:1".to_string())]))
-        );
+            "viewType": "explorer",
+        }));
+        assert_eq!(BY_SCOPE.group_of(&named), in_group(Some("host:1")));
+        assert_eq!(BY_TYPE.group_of(&named), in_group(Some("explorer")));
     }
 
     #[test]
-    fn a_groups_defaults_are_the_rows_of_its_project_and_columns() {
-        let by_scope = ProjectDefaultRow::new("isDefault").per(&["scope"]);
-        assert_eq!(
-            Value::Object(by_scope.defaults_of(&("p".to_string(), vec![None]))),
-            json!({ "projectId": "p", "scope": { "_type": "IsNull" }, "isDefault": true })
-        );
-        assert_eq!(
-            Value::Object(
-                by_scope.defaults_of(&("p".to_string(), vec![Some("host:1".to_string())]))
+    fn a_groups_defaults_are_the_rows_of_its_project_and_name() {
+        for (rows, name, query) in [
+            (PLAIN, None, json!({})),
+            (BY_SCOPE, None, json!({ "scope": { "_type": "IsNull" } })),
+            (BY_SCOPE, Some("host:1"), json!({ "scope": "host:1" })),
+            (
+                BY_TYPE,
+                Some("list"),
+                json!({ "viewType": { "_type": "EqualToOrNull", "value": "list" } }),
             ),
-            json!({ "projectId": "p", "scope": "host:1", "isDefault": true })
-        );
+            (BY_TYPE, Some("explorer"), json!({ "viewType": "explorer" })),
+        ] {
+            let mut query = row(query);
+            query.extend(row(json!({ "projectId": "p", "isDefault": true })));
+            let group = ("p".to_string(), name.map(str::to_string));
+            assert_eq!(rows.defaults_of(&group), query, "{rows:?}");
+        }
     }
 }
