@@ -152,18 +152,6 @@ const KNOWN_FILES: Record<string, KnownFile> = {
       role: "other",
       why: "writes the board an import from Grafana or Datadog builds into the dashboard it creates; the server's create reads it",
     },
-  "Common/Utils/Dashboard/KubernetesClusterCpuTileRepair.ts": {
-    role: "other",
-    why: "that migration's repair, on the template's own stored shape",
-  },
-  "Common/Utils/Dashboard/TemplateVariableResourceScopeRepair.ts": {
-    role: "other",
-    why: "that migration's repair, on the templates' own stored variables and widgets",
-  },
-  "Common/Utils/Dashboard/HostsDashboardChartGroupingRepair.ts": {
-    role: "other",
-    why: "that migration's repair, on the Hosts template's own stored charts",
-  },
 };
 
 function toKey(absolutePath: string): string {

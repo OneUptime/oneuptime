@@ -142,12 +142,12 @@ describe("Apps and deploys, on Cloud Environments", () => {
     expect(
       fs.readFileSync(
         path.join(
-          PACKAGES,
-          "Common/Types/DatabaseServer/DatabaseTelemetryResolver.ts",
+          REPO_ROOT,
+          "rust/crates/ou-telemetry/src/discovery/cloud_platform.rs",
         ),
         "utf8",
       ),
-    ).toContain('value.startsWith("unknown_service")');
+    ).toContain('.starts_with("unknown_service")');
   });
 
   it("says a stream's CloudWatch Logs reach their environment and make no app", () => {

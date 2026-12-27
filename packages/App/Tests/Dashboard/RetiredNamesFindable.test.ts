@@ -9,7 +9,7 @@ import {
   DocsGlossaryEntry,
   parseGlossary,
 } from "../../FeatureSet/Docs/Utils/Glossary";
-import { RETIRED_NAMES, RetiredName } from "Common/Types/Docs/RetiredNames";
+import { RETIRED_NAMES, RetiredName } from "Common/Tests/Helpers/RetiredNames";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import {
   filterPaletteCommands,

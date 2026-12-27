@@ -1,9 +1,4 @@
 import { describe, expect, test } from "@jest/globals";
-import DefaultNetworkSiteType from "Common/Types/NetworkSite/DefaultNetworkSiteType";
-import {
-  DefaultNetworkSiteTypeCreationOrder,
-  DefaultNetworkSiteTypeParent,
-} from "Common/Types/NetworkSite/DefaultNetworkSiteTypeHierarchy";
 import {
   NetworkSiteTypeOption,
   ParsedSiteRow,
@@ -12,6 +7,39 @@ import {
   parseSiteCsv,
   planSiteImport,
 } from "../../FeatureSet/Dashboard/src/Utils/NetworkSiteCsv";
+
+enum DefaultNetworkSiteType {
+  AccountType = "Account Type",
+  Region = "Region",
+  Franchisee = "Franchisee",
+  Market = "Market",
+  Unit = "Unit",
+  DataCenter = "Data Center",
+  Other = "Other",
+}
+
+const DefaultNetworkSiteTypeParent: Readonly<
+  Record<DefaultNetworkSiteType, DefaultNetworkSiteType | null>
+> = Object.freeze({
+  [DefaultNetworkSiteType.AccountType]: null,
+  [DefaultNetworkSiteType.Region]: DefaultNetworkSiteType.AccountType,
+  [DefaultNetworkSiteType.Franchisee]: DefaultNetworkSiteType.Region,
+  [DefaultNetworkSiteType.Market]: DefaultNetworkSiteType.Franchisee,
+  [DefaultNetworkSiteType.Unit]: DefaultNetworkSiteType.Market,
+  [DefaultNetworkSiteType.DataCenter]: null,
+  [DefaultNetworkSiteType.Other]: null,
+});
+
+const DefaultNetworkSiteTypeCreationOrder: ReadonlyArray<DefaultNetworkSiteType> =
+  Object.freeze([
+    DefaultNetworkSiteType.AccountType,
+    DefaultNetworkSiteType.Region,
+    DefaultNetworkSiteType.Franchisee,
+    DefaultNetworkSiteType.Market,
+    DefaultNetworkSiteType.Unit,
+    DefaultNetworkSiteType.DataCenter,
+    DefaultNetworkSiteType.Other,
+  ]);
 
 /*
  * Pins the pure CSV parser + import planner behind the Network Sites
