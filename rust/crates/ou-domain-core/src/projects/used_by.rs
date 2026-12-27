@@ -11,6 +11,7 @@ use super::used_by_catalog::{
     MemberQuery, MemberSpec, UsedByRelationSpec,
 };
 use super::*;
+use ou_db_pg::rule_emptied_limits::lists_of;
 
 /// An ID as a text names it.
 const ID_IN_TEXT: &str = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}";
@@ -147,7 +148,7 @@ async fn fetch_member_matching_ids(
     let tbl_sql =
         quote_table_ident(member.row_table).map_err(|e| DomainError::Internal(e.to_string()))?;
 
-    match member.query {
+    let sql = match member.query {
         MemberQuery::M2mJoin {
             join_table,
             owner_col,
@@ -157,20 +158,41 @@ async fn fetch_member_matching_ids(
                 quote_table_ident(join_table).map_err(|e| DomainError::Internal(e.to_string()))?;
             let oc = quote_ident(owner_col).map_err(|e| DomainError::Internal(e.to_string()))?;
             let rc = quote_ident(ref_col).map_err(|e| DomainError::Internal(e.to_string()))?;
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {jt} j
                    JOIN {tbl_sql} t ON t."_id" = j.{oc}
                    WHERE j.{rc} = ANY($1::uuid[])
                      AND t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
+        }
+        MemberQuery::MonitorRule => {
+            let lists = lists_of(member.row_table);
+            let list = lists.into_iter().find(|list| list.list == "monitors");
+            let list = list.ok_or_else(|| {
+                DomainError::Internal(format!("{} names no monitors", member.row_table))
+            })?;
+            let jt = quote_table_ident(list.join_table)
+                .map_err(|e| DomainError::Internal(e.to_string()))?;
+            let oc =
+                quote_ident(&list.rule_column).map_err(|e| DomainError::Internal(e.to_string()))?;
+            // Its list, where it goes by its settings, or its conditions.
+            format!(
+                r#"SELECT t."_id"
+                   FROM {tbl_sql} t
+                   WHERE t."projectId" = $2
+                     AND t."deletedAt" IS NULL{archived_filter}
+                     AND (
+                       EXISTS (
+                         SELECT 1 FROM {jt} j
+                         WHERE j.{oc} = t."_id" AND j."monitorId" = ANY($1::uuid[])
+                       ) OR EXISTS (
+                         SELECT 1 FROM regexp_matches(t."criteria"::text, '{ID_IN_TEXT}', 'g') AS named
+                         WHERE named[1]::uuid = ANY($1::uuid[])
+                       )
+                     )"#
+            )
         }
         MemberQuery::AnyM2mJoin(joins) => {
             let mut clauses = Vec::with_capacity(joins.len());
@@ -185,19 +207,13 @@ async fn fetch_member_matching_ids(
                 ));
             }
             let union_sql = clauses.join(" UNION ");
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM ({union_sql}) refs
                    JOIN {tbl_sql} t ON t."_id" = refs.rid
                    WHERE t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
         }
         MemberQuery::OwnerTeam {
             join_table,
@@ -206,7 +222,7 @@ async fn fetch_member_matching_ids(
             let jt =
                 quote_table_ident(join_table).map_err(|e| DomainError::Internal(e.to_string()))?;
             let oc = quote_ident(owner_col).map_err(|e| DomainError::Internal(e.to_string()))?;
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {jt} ot
                    JOIN {tbl_sql} t ON t."_id" = ot.{oc}
@@ -215,35 +231,23 @@ async fn fetch_member_matching_ids(
                      AND ot."deletedAt" IS NULL
                      AND t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
         }
         MemberQuery::DirectFk { fk_col } => {
             let fc = quote_ident(fk_col).map_err(|e| DomainError::Internal(e.to_string()))?;
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {tbl_sql} t
                    WHERE t.{fc} = ANY($1::uuid[])
                      AND t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
         }
         MemberQuery::JsonContains { json_col } => {
             let jc = quote_ident(json_col).map_err(|e| DomainError::Internal(e.to_string()))?;
             // Each text is read once, and the IDs it names are looked up among the records asked
             // about. To look for one record after the other in it takes minutes for a selection.
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {tbl_sql} t
                    WHERE t."projectId" = $2
@@ -252,13 +256,7 @@ async fn fetch_member_matching_ids(
                        SELECT 1 FROM regexp_matches(t.{jc}::text, '{ID_IN_TEXT}', 'g') AS named
                        WHERE named[1]::uuid = ANY($1::uuid[])
                      )"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
         }
         MemberQuery::EscalationJoin {
             join_table,
@@ -267,7 +265,7 @@ async fn fetch_member_matching_ids(
             let jt =
                 quote_table_ident(join_table).map_err(|e| DomainError::Internal(e.to_string()))?;
             let rc = quote_ident(ref_col).map_err(|e| DomainError::Internal(e.to_string()))?;
-            let sql = format!(
+            format!(
                 r#"SELECT DISTINCT t."_id"
                    FROM {jt} j
                    JOIN {tbl_sql} t ON t."_id" = j."onCallDutyPolicyId"
@@ -276,16 +274,9 @@ async fn fetch_member_matching_ids(
                      AND j."deletedAt" IS NULL
                      AND t."projectId" = $2
                      AND t."deletedAt" IS NULL{archived_filter}"#
-            );
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(target_ids)
-                .bind(ctx.pid)
-                .fetch_all(ctx.pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))
+            )
         }
-        MemberQuery::MonitorStatusPages => sqlx::query_scalar(
-            r#"SELECT DISTINCT sp."_id"
+        MemberQuery::MonitorStatusPages => r#"SELECT DISTINCT sp."_id"
                FROM "StatusPageResource" spr
                JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId"
                WHERE spr."projectId" = $2
@@ -303,34 +294,23 @@ async fn fetch_member_matching_ids(
                        AND mgr."deletedAt" IS NULL
                        AND mgr."monitorGroupId" IS NOT NULL
                    )
-                 )"#,
-        )
-        .bind(target_ids)
-        .bind(ctx.pid)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string())),
-        MemberQuery::MonitorGroups => sqlx::query_scalar(
-            r#"SELECT DISTINCT mg."_id"
+                 )"#
+        .to_string(),
+        MemberQuery::MonitorGroups => r#"SELECT DISTINCT mg."_id"
                FROM "MonitorGroupResource" mgr
                JOIN "MonitorGroup" mg ON mg."_id" = mgr."monitorGroupId"
                WHERE mgr."monitorId" = ANY($1::uuid[])
                  AND mgr."projectId" = $2
                  AND mgr."deletedAt" IS NULL
                  AND mg."projectId" = $2
-                 AND mg."deletedAt" IS NULL"#,
-        )
-        .bind(target_ids)
-        .bind(ctx.pid)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string())),
+                 AND mg."deletedAt" IS NULL"#
+            .to_string(),
         MemberQuery::MonitorScheduledMaintenance => {
             let state_ids = upcoming_or_ongoing_maintenance_state_ids(ctx.pool, ctx.pid).await?;
             if state_ids.is_empty() {
                 return Ok(Vec::new());
             }
-            sqlx::query_scalar(
+            return sqlx::query_scalar(
                 r#"SELECT DISTINCT sm."_id"
                    FROM "ScheduledMaintenanceMonitor" smm
                    JOIN "ScheduledMaintenance" sm ON sm."_id" = smm."scheduledMaintenanceId"
@@ -344,10 +324,9 @@ async fn fetch_member_matching_ids(
             .bind(&state_ids)
             .fetch_all(ctx.pool)
             .await
-            .map_err(|e| DomainError::Internal(e.to_string()))
+            .map_err(|e| DomainError::Internal(e.to_string()));
         }
-        MemberQuery::ServiceSlos => sqlx::query_scalar(
-            r#"SELECT DISTINCT slo."_id"
+        MemberQuery::ServiceSlos => r#"SELECT DISTINCT slo."_id"
                FROM "MonitorService" ms
                JOIN "Monitor" m ON m."_id" = ms."monitorId"
                JOIN "ServiceLevelObjectiveMonitor" slom ON slom."monitorId" = m."_id"
@@ -358,22 +337,17 @@ async fn fetch_member_matching_ids(
                  AND COALESCE(m."isArchived", false) = false
                  AND slo."projectId" = $2
                  AND slo."deletedAt" IS NULL
-                 AND COALESCE(slo."isArchived", false) = false"#,
-        )
-        .bind(target_ids)
-        .bind(ctx.pid)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string())),
+                 AND COALESCE(slo."isArchived", false) = false"#
+            .to_string(),
         MemberQuery::StatusPageOpenIncidents => {
-            fetch_status_page_open_incidents(ctx, target_ids).await
+            return fetch_status_page_open_incidents(ctx, target_ids).await;
         }
         MemberQuery::StatusPageMaintenance => {
             let state_ids = upcoming_or_ongoing_maintenance_state_ids(ctx.pool, ctx.pid).await?;
             if state_ids.is_empty() {
                 return Ok(Vec::new());
             }
-            sqlx::query_scalar(
+            return sqlx::query_scalar(
                 r#"SELECT DISTINCT sm."_id"
                    FROM "ScheduledMaintenanceStatusPage" smsp
                    JOIN "StatusPage" sp ON sp."_id" = smsp."statusPageId"
@@ -393,10 +367,9 @@ async fn fetch_member_matching_ids(
             .bind(&state_ids)
             .fetch_all(ctx.pool)
             .await
-            .map_err(|e| DomainError::Internal(e.to_string()))
+            .map_err(|e| DomainError::Internal(e.to_string()));
         }
-        MemberQuery::MonitorGroupStatusPages => sqlx::query_scalar(
-            r#"SELECT DISTINCT sp."_id"
+        MemberQuery::MonitorGroupStatusPages => r#"SELECT DISTINCT sp."_id"
                FROM "StatusPageResource" spr
                JOIN "StatusPage" sp ON sp."_id" = spr."statusPageId"
                WHERE spr."monitorGroupId" = ANY($1::uuid[])
@@ -404,15 +377,9 @@ async fn fetch_member_matching_ids(
                  AND spr."deletedAt" IS NULL
                  AND sp."projectId" = $2
                  AND sp."deletedAt" IS NULL
-                 AND COALESCE(sp."isArchived", false) = false"#,
-        )
-        .bind(target_ids)
-        .bind(ctx.pid)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string())),
-        MemberQuery::MonitorGroupSlos => sqlx::query_scalar(
-            r#"SELECT DISTINCT slo."_id"
+                 AND COALESCE(sp."isArchived", false) = false"#
+            .to_string(),
+        MemberQuery::MonitorGroupSlos => r#"SELECT DISTINCT slo."_id"
                FROM "MonitorGroupResource" mgr
                JOIN "ServiceLevelObjectiveMonitor" slom ON slom."monitorId" = mgr."monitorId"
                JOIN "ServiceLevelObjective" slo ON slo."_id" = slom."serviceLevelObjectiveId"
@@ -421,14 +388,15 @@ async fn fetch_member_matching_ids(
                  AND mgr."deletedAt" IS NULL
                  AND slo."projectId" = $2
                  AND slo."deletedAt" IS NULL
-                 AND COALESCE(slo."isArchived", false) = false"#,
-        )
+                 AND COALESCE(slo."isArchived", false) = false"#
+            .to_string(),
+    };
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(target_ids)
         .bind(ctx.pid)
         .fetch_all(ctx.pool)
         .await
-        .map_err(|e| DomainError::Internal(e.to_string())),
-    }
+        .map_err(|e| DomainError::Internal(e.to_string()))
 }
 
 async fn fetch_status_page_open_incidents(

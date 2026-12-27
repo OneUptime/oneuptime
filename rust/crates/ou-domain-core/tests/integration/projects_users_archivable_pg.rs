@@ -63,7 +63,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const JWT_SECRET: &str = "projects-users-archivable-pg-jwt-secret";
 const ENCRYPTION_SECRET: &str = "projects-users-archivable-pg-enc-secret";
 
-const PROJECT_A: &str = "11111111-1111-4111-8111-111111111111";
+pub(super) const PROJECT_A: &str = "11111111-1111-4111-8111-111111111111";
 const PROJECT_B: &str = "22222222-2222-4222-8222-222222222222";
 
 const MASTER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -238,18 +238,18 @@ impl BillingProvider for FailingMeteredTrialBilling {
     }
 }
 
-struct TestHarness {
-    app: Router,
+pub(super) struct TestHarness {
+    pub(super) app: Router,
     master_jwt: String,
     master_session_id: String,
     reauthentication: Arc<dyn ou_domain_core::reauthentication::ReauthenticationStore>,
-    owner_jwt: String,
+    pub(super) owner_jwt: String,
     editor_jwt: String,
     scoped_remover_jwt: String,
     monitor_reader_jwt: String,
 }
 
-async fn seed_and_build(
+pub(super) async fn seed_and_build(
     pool: &PgPool,
     billing_provider: Option<Arc<dyn BillingProvider>>,
 ) -> Result<TestHarness, Box<dyn std::error::Error>> {
@@ -503,7 +503,7 @@ async fn seed_and_build_with(
     })
 }
 
-async fn send_json(
+pub(super) async fn send_json(
     app: &Router,
     method: Method,
     uri: &str,
