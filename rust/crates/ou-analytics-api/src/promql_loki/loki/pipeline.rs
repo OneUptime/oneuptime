@@ -51,7 +51,7 @@ pub(super) fn series_of<'a, T: Default>(
 
 /// LogQL line filter operator (`|=`, `!=`, `|~`, `!~`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineFilterOp {
+pub(super) enum LineFilterOp {
     /// `|=`
     Contains,
     /// `!=`
@@ -60,30 +60,6 @@ pub enum LineFilterOp {
     Regex,
     /// `!~`
     NotRegex,
-}
-
-/// One public LogQL line filter stage (`|= "error"`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogLineFilter {
-    /// Filter operator.
-    pub op: LineFilterOp,
-    /// Pattern text.
-    pub pattern: String,
-}
-
-/// Public LogQL pipeline stage (retained for backwards-compatible public API).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LogPipelineStage {
-    /// `| json` — parse JSON object body into extracted labels.
-    Json,
-    /// `| logfmt` — parse `key=value` logfmt body into extracted labels.
-    Logfmt,
-    /// `| label <op> "val"` — filter lines by extracted or stream label values.
-    LabelFilter(LabelMatcher),
-    /// `| line_format "{{.label}}"` — format log body from labels.
-    LineFormat(String),
-    /// `| unwrap <label>` — extract a numeric value from a label for metric aggregations.
-    Unwrap(String),
 }
 
 /// Rich line filter supporting Loki 3 `or`-joined values (`|= "error" or "fatal"`).

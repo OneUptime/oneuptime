@@ -77,15 +77,6 @@ impl CodeHostCiSummary {
 }
 
 impl FixPullRequestCiStatus {
-    /// Every conclusion, in Node's order.
-    pub const ALL: [Self; 5] = [
-        Self::Pending,
-        Self::Green,
-        Self::Red,
-        Self::ExpectedFailureObserved,
-        Self::NoCiConfigured,
-    ];
-
     /// Its value in the `ciStatus` column.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -95,13 +86,6 @@ impl FixPullRequestCiStatus {
             Self::ExpectedFailureObserved => "ExpectedFailureObserved",
             Self::NoCiConfigured => "NoCiConfigured",
         }
-    }
-
-    /// The conclusion a stored value names exactly, if any.
-    pub fn from_known(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|status| status.as_str() == value)
     }
 
     /// One pull request's check-run counts rolled into one conclusion, in this order: no
@@ -128,12 +112,6 @@ impl FixPullRequestCiStatus {
             (Self::Red, CodeFixTaskType::WriteRegressionTest) => Self::ExpectedFailureObserved,
             _ => conclusion,
         }
-    }
-
-    /// Whether a pull request counts as verified by its CI: only on Green or
-    /// ExpectedFailureObserved.
-    pub fn is_verified(status: Option<Self>) -> bool {
-        matches!(status, Some(Self::Green | Self::ExpectedFailureObserved))
     }
 
     /// The line the run's progress log shows for the conclusion.
@@ -213,20 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn only_green_and_an_expected_failure_are_verified() {
-        assert!(S::is_verified(Some(S::Green)));
-        assert!(S::is_verified(Some(S::ExpectedFailureObserved)));
-        for status in [
-            Some(S::NoCiConfigured),
-            Some(S::Pending),
-            Some(S::Red),
-            None,
-        ] {
-            assert!(!S::is_verified(status));
-        }
-    }
-
-    #[test]
     fn each_conclusion_has_its_progress_line_and_stored_value() {
         let read = counts(4, 3, 1, 1);
         assert_eq!(
@@ -249,9 +213,5 @@ mod tests {
             S::describe_for_progress_log(S::NoCiConfigured, read),
             "CI on the fix PR: no check runs found \u{2014} the repository runs no CI on this branch, so the fix is unverified"
         );
-        for status in S::ALL {
-            assert_eq!(S::from_known(status.as_str()), Some(status));
-        }
-        assert_eq!(S::from_known("green"), None);
     }
 }

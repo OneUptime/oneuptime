@@ -868,8 +868,6 @@ fn slack_spans(line: &str) -> Vec<(usize, usize)> {
 
 /// Adaptive card UTF-16 size retry ladder (`[40 KiB, 20 KiB, 0]`).
 pub const MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES: [usize; 3] = [40 * 1024, 20 * 1024, 0];
-/// Plain text reply UTF-16 byte budget (`40 KiB`).
-pub const MICROSOFT_TEAMS_TEXT_MESSAGE_BUDGET_IN_BYTES: usize = 40 * 1024;
 /// Single Markdown block UTF-16 byte budget (`80 KiB`).
 pub const MICROSOFT_TEAMS_MARKDOWN_TEXT_BUDGET_IN_BYTES: usize = 80 * 1024;
 /// Incoming Webhook `MessageCard` strict byte budget (`24 KiB`, `max(utf16, utf8)`).

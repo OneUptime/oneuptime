@@ -39,5 +39,6 @@ tracing-subscriber.workspace = true
 rustix = { workspace = true, features = ["process", "time"] }
 
 [dev-dependencies]
+ou-runtime = { path = ".", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

@@ -460,11 +460,6 @@ impl ProcessRegistry {
         &self.identity
     }
 
-    /// Its stall watch.
-    pub fn stalls(&self) -> &Arc<StallWatch> {
-        &self.stalls
-    }
-
     /// This process's view as it stands at `now`: the reports taken so far,
     /// and the memory it holds now (`getOwnView`).
     pub fn own_view(&self, now: DateTime<Utc>) -> ProcessView {

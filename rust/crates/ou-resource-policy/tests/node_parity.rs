@@ -5,12 +5,12 @@
 //! `packages/Common/Utils/AiRemediation/Resource`) for every command its own tests name, every
 //! example in its guides and a set of odd argvs: the tier, the reason, the verb, the targets,
 //! whether a person must approve, the arguments and the display command; what an allowlist entry
-//! of the same words is refused with, and whether it is broad; and what the agent's write scope
+//! of the same words is refused with; and what the agent's write scope
 //! says of a change read-only, with its first target protected, and outside its write targets.
 
 use ou_resource_policy::{
     describe_allowlist_pattern_problem, evaluate_argv, evaluate_command, get_read_command_guide,
-    get_write_command_guide, get_write_scope_refusal, has_tool_policy, is_broad_allowlist_pattern,
+    get_write_command_guide, get_write_scope_refusal, has_tool_policy,
     render_resource_display_command, tokenize_resource_command, AiResourceType,
     ResourceCommandPolicyResult,
 };
@@ -50,7 +50,6 @@ struct CommandCase {
     #[serde(flatten)]
     verdict: Verdict,
     allowlist_problem: Option<String>,
-    broad: bool,
     scope: Option<Scope>,
 }
 
@@ -197,13 +196,6 @@ fn holds_to_node(fixture_text: &str) -> TestResult {
                 mismatches.push(format!(
                     "{label}\n    allowlist: node {:?}\n    allowlist: rust {problem:?}",
                     case.allowlist_problem
-                ));
-            }
-            let broad = is_broad_allowlist_pattern(resource_type, &case.command);
-            if broad != case.broad {
-                mismatches.push(format!(
-                    "{label}\n    broad: node {} rust {broad}",
-                    case.broad
                 ));
             }
             if let Some(scope) = &case.scope {

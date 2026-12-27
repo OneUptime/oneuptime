@@ -920,6 +920,7 @@ impl Routes {
     }
 
     /// What was mounted, once the boot has mounted them or `limit` passes.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn mounted_within(&self, limit: Duration) -> Option<Arc<FeatureMounts>> {
         let mut mounted = self.mounted.subscribe();
         let _ = tokio::time::timeout(limit, mounted.wait_for(Option::is_some)).await;

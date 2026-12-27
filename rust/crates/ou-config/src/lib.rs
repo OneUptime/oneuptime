@@ -1327,23 +1327,6 @@ impl AppConfig {
         self.enabled_features.contains(&feature)
     }
 
-    /// Returns `true` when worker role runs without the notification feature set.
-    pub fn needs_notification_hooks(&self) -> bool {
-        self.is_feature_enabled(FeatureSet::Workers)
-            && !self.is_feature_enabled(FeatureSet::Notification)
-    }
-
-    /// Returns `true` when worker role runs without the docs feature set.
-    pub fn needs_docs_reader(&self) -> bool {
-        self.is_feature_enabled(FeatureSet::Workers) && !self.is_feature_enabled(FeatureSet::Docs)
-    }
-
-    /// Returns `true` when worker role runs without the runbook feature set.
-    pub fn needs_runbook_hooks(&self) -> bool {
-        self.is_feature_enabled(FeatureSet::Workers)
-            && !self.is_feature_enabled(FeatureSet::Runbook)
-    }
-
     /// Returns `true` if Valkey/Redis HA mode is configured.
     pub fn has_valkey_configured(&self) -> bool {
         self.valkey_host.is_some()
@@ -1363,6 +1346,26 @@ fn lossy(text: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl AppConfig {
+        /// Returns `true` when worker role runs without the notification feature set.
+        fn needs_notification_hooks(&self) -> bool {
+            self.is_feature_enabled(FeatureSet::Workers)
+                && !self.is_feature_enabled(FeatureSet::Notification)
+        }
+
+        /// Returns `true` when worker role runs without the docs feature set.
+        fn needs_docs_reader(&self) -> bool {
+            self.is_feature_enabled(FeatureSet::Workers)
+                && !self.is_feature_enabled(FeatureSet::Docs)
+        }
+
+        /// Returns `true` when worker role runs without the runbook feature set.
+        fn needs_runbook_hooks(&self) -> bool {
+            self.is_feature_enabled(FeatureSet::Workers)
+                && !self.is_feature_enabled(FeatureSet::Runbook)
+        }
+    }
 
     /// People reach a server over https where `HTTP_PROTOCOL` says exactly `https`, else over
     /// http, for every address of the server. Another spelling is said as the server starts.

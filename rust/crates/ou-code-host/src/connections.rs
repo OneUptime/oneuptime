@@ -10,7 +10,6 @@ use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::kind::CodeRepositoryType;
 use crate::{millis_text, object, table, uuid_of};
 
 /// The table connections are kept in.
@@ -232,13 +231,4 @@ async fn update(db: &PgService, id: Uuid, data: PgRow) -> Result<(), DbError> {
     db.update_one_by_id(table(CONNECTION_TABLE)?, id, data, None, &props)
         .await
         .map(|_| ())
-}
-
-/// Whether a connection is of a provider that has connections at all: GitLab, Forgejo
-/// and Git. A GitHub repository is reached through the GitHub App instead.
-pub fn is_connection_provider(provider: Option<&str>) -> bool {
-    matches!(
-        provider.and_then(CodeRepositoryType::from_known),
-        Some(CodeRepositoryType::GitLab | CodeRepositoryType::Forgejo | CodeRepositoryType::Git)
-    )
 }

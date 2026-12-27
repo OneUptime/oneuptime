@@ -277,6 +277,7 @@ impl DataTypeDetector {
     }
 
     /// Whether the pattern is one this crate compiled; a project's own is the caller's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_compiled(&self) -> bool {
         match &self.0.candidates {
             Candidates::Pattern(regex) => regex.is_compiled(),
@@ -285,6 +286,7 @@ impl DataTypeDetector {
     }
 
     /// The capture group that holds the value; the whole match for 0.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn value_group(&self) -> usize {
         self.0.value_group
     }
@@ -295,6 +297,7 @@ impl DataTypeDetector {
     }
 
     /// The lower-case words that, near a candidate, say it is something else.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn negative_keywords(&self) -> Vec<String> {
         self.0
             .negative_keywords
@@ -310,6 +313,7 @@ impl DataTypeDetector {
     }
 
     /// How sure a validated candidate is with nothing around it.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn confidence_without_context(&self) -> DataConfidence {
         self.0.confidence_without_context
     }

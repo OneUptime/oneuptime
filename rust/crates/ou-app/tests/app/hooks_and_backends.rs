@@ -1320,7 +1320,6 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
 
     // 1. AppCache::Valkey exercises ALL 4 cache/atomic/lock/pubsub traits against real Valkey
     let app_cache = ds.app_cache();
-    assert!(app_cache.is_valkey());
     assert!(app_cache.as_valkey().is_some());
     let prefix = format!("ou-test-app-cache:{}", Uuid::new_v4());
     let k1 = format!("{prefix}:k1");
@@ -1394,7 +1393,6 @@ async fn billing_hooks_read_replica_valkey_cache_and_code_webhooks_cover_product
 
     // Also cover AppCache::Local methods not previously exercised
     let local_app_cache = AppCache::Local(Arc::new(LocalCacheBackend::new(32)));
-    assert!(!local_app_cache.is_valkey());
     assert!(local_app_cache.as_valkey().is_none());
     local_app_cache
         .set("lk", "lv".into(), Duration::from_secs(30))

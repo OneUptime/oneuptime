@@ -44,6 +44,7 @@ pub use catalog::{
 use kept::{Kept, KEPT_PAGES_BYTES};
 use navigation::Navigation;
 use ou_config::escape::escape_xml;
+#[cfg(any(test, feature = "testing"))]
 pub use resource_endpoints::ReferenceExample;
 pub use resource_fields::ReferenceField;
 use views::ReferenceViews;
@@ -221,6 +222,7 @@ impl ApiReferenceEngine {
     /// settings (`views/partials/nav.ejs`): OneUptime's community Slack, the server's own chat
     /// for a signed-in reader, or none; the server's help page, or none; GitHub none once it is
     /// hidden. Without the settings the bar links to what it always did.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn render_page_html(
         &self,
         lang: &str,

@@ -118,17 +118,6 @@ pub struct SlowMarkdownRun {
     pub cells_per_line: usize,
 }
 
-/// Measured span of a top-level fenced code block (`measureSlowMarkdownCodeBlocks`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlowMarkdownCodeBlock {
-    /// Byte offset where the opening fence starts.
-    pub start: usize,
-    /// Byte offset where the closing fence (or EOF) ends.
-    pub end: usize,
-    /// Number of content lines inside the fence.
-    pub content_lines: usize,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) struct InlineCounting {
     pub(super) count_url_literals: bool,
@@ -195,6 +184,7 @@ pub(super) fn starts_with_www(bytes: &[u8], idx: usize, end: usize) -> bool {
 
 /// Counts inline Markdown trigger characters in `text`, matching Node's
 /// `getInlineCharacterCount`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn get_inline_character_count(
     text: &str,
     count_url_literals: bool,
@@ -278,6 +268,7 @@ fn get_inline_character_count_slice(
 
 /// Computes sum over each whitespace-delimited word of `(ascii_punctuation_count * word_utf16_len)`,
 /// matching Node's `getWordPunctuationWork`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn get_word_punctuation_work(text: &str) -> usize {
     get_word_punctuation_work_slice(text, 0, text.len())
 }
@@ -1010,27 +1001,6 @@ pub fn measure_slow_markdown_runs(text: &str, limits: SlowMarkdownLimits) -> Vec
         .filter_map(|seg| match seg {
             Segment::Run(run) => Some(run),
             Segment::Code(_) => None,
-        })
-        .collect()
-}
-
-/// Measures all top-level fenced code blocks recognized by `SlowMarkdown`,
-/// matching Node's `measureSlowMarkdownCodeBlocks`.
-pub fn measure_slow_markdown_code_blocks(text: &str) -> Vec<SlowMarkdownCodeBlock> {
-    let counting = InlineCounting {
-        count_url_literals: false,
-        count_word_underscores: false,
-        count_as_marked: false,
-    };
-    read_segments(text, counting)
-        .into_iter()
-        .filter_map(|seg| match seg {
-            Segment::Code(b) => Some(SlowMarkdownCodeBlock {
-                start: b.start,
-                end: b.end,
-                content_lines: b.content_lines,
-            }),
-            Segment::Run(_) => None,
         })
         .collect()
 }

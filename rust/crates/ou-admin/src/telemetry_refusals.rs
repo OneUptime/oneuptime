@@ -347,6 +347,7 @@ impl Default for TelemetryRefusalsKeys {
 
 impl TelemetryRefusalsKeys {
     /// The Node release's keys, each after `prefix`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn prefixed(prefix: &str) -> Self {
         let keys = Self::default();
         Self {
@@ -408,14 +409,10 @@ impl TelemetryIngestRefusalsFleet {
     }
 
     /// As another process, named `process`: a test's.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_process_name(mut self, process: &str) -> Self {
         self.process = process.to_string();
         self
-    }
-
-    /// This process's name in the fleet.
-    pub fn process_name(&self) -> &str {
-        &self.process
     }
 
     /// After each time it decides: what this process refuses, written

@@ -35,14 +35,15 @@ pub use crate::core::{
     ALLOWLIST_WILDCARD_TOKEN, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
     RESOURCE_SHELL_SYNTAX_RULE,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use crate::policy::has_tool_policy;
 pub use crate::policy::{
-    describe_allowlist_pattern_problem, describe_allowlist_problems, describe_target_entry_problem,
-    evaluate_argv, evaluate_command, evaluate_for_auto_execution, get_read_command_guide,
-    get_write_command_guide, get_write_scope_refusal, has_tool_policy, is_broad_allowlist_pattern,
-    is_protected_target, is_read_only, matches_allowlist, tool_policy, ResourceToolPolicy,
-    RESOURCE_ALLOWLIST_MAX_PATTERNS, RESOURCE_ALLOWLIST_MAX_PATTERN_LENGTH,
+    describe_allowlist_pattern_problem, describe_target_entry_problem, evaluate_argv,
+    evaluate_command, evaluate_for_auto_execution, get_read_command_guide, get_write_command_guide,
+    get_write_scope_refusal, is_protected_target, matches_allowlist, tool_policy,
+    ResourceToolPolicy, RESOURCE_ALLOWLIST_MAX_PATTERNS, RESOURCE_ALLOWLIST_MAX_PATTERN_LENGTH,
 };
 pub use crate::types::{
     AiResourceType, AiResourceTypeInfo, AutoExecutionVerdict, ResourceCommandTier,
-    RESOURCE_AI_ALLOW_WRITES_ENV, RESOURCE_AI_PROTECTED_TARGETS_ENV, RESOURCE_AI_WRITE_TARGETS_ENV,
+    RESOURCE_AI_ALLOW_WRITES_ENV, RESOURCE_AI_WRITE_TARGETS_ENV,
 };

@@ -75,6 +75,7 @@ pub static LOG_QUEUE_CAPACITY: Metric = gauge(
 );
 
 /// Every metric of the page's health checks, logs and faults table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 12] = [
     &CHECK_SUCCESS,
     &READY_SUCCESS,
@@ -89,9 +90,6 @@ pub static ALL: [&Metric; 12] = [
     &LOG_QUEUE_SIZE,
     &LOG_QUEUE_CAPACITY,
 ];
-
-/// Every health-check, log, fault and OTLP log export metric is recorded.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// A datastore `/status/...` checks (`dependency`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

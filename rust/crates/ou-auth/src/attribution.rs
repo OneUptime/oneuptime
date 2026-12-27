@@ -35,22 +35,6 @@ pub const AD_CLICK_ID_KEYS: [&str; 8] = [
     "rdt_cid",
 ];
 
-/// Mapping of URL snake_case UTM/Google-Ads keys to camelCase `User` column
-/// names (`UtmWireKeyToPropertyKey`).
-pub const UTM_WIRE_TO_PROPERTY: [(&str, &str); 11] = [
-    ("utm_source", "utmSource"),
-    ("utm_medium", "utmMedium"),
-    ("utm_campaign", "utmCampaign"),
-    ("utm_term", "utmTerm"),
-    ("utm_content", "utmContent"),
-    ("utm_id", "utmId"),
-    ("utm_source_platform", "utmSourcePlatform"),
-    ("utm_creative_format", "utmCreativeFormat"),
-    ("utm_marketing_tactic", "utmMarketingTactic"),
-    ("gad_source", "gadSource"),
-    ("gad_campaignid", "gadCampaignId"),
-];
-
 /// Allowlisted string keys inside `firstTouchAttribution` (`FirstTouchStringKeys`).
 pub const FIRST_TOUCH_STRING_KEYS: [&str; 14] = [
     "utmSource",

@@ -453,6 +453,7 @@ impl BillingProvider for BillingProviderRelay {
 /// refused), among the rest. A crate that ports its models' hooks adds its
 /// line here; a crate without any yet registers nothing. The workflow models'
 /// hooks take `workflow`, what they need beside the service.
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &ModelHookDeps,
@@ -1048,6 +1049,7 @@ impl AppDatabase {
     /// model changes published on the realtime bus when there is a Valkey,
     /// every crate's model hooks, and the permission checks of an install
     /// that bills its projects or not, as Node reads `BILLING_ENABLED`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(env: &EnvSource, datastores: &Datastores) -> Result<Self, HookRegistryError> {
         Self::with_enterprise(env, datastores, None)
     }
@@ -1055,6 +1057,7 @@ impl AppDatabase {
     /// The same, with the hooks and the audit log recorder of the
     /// Enterprise Edition's `module`, where the server runs one
     /// ([`crate::enterprise`]).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_enterprise(
         env: &EnvSource,
         datastores: &Datastores,

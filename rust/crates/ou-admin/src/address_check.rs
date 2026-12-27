@@ -525,17 +525,6 @@ pub fn reason_of_error(error: Option<&str>) -> AddressCheckReason {
     }
 }
 
-/// How many addresses an X-Forwarded-For header holds: "a, b" is two. A header
-/// that came more than once, as Node joins it, counts each (`countForwardedFor`).
-pub fn count_forwarded_for(header: Option<&str>) -> u64 {
-    let count = header
-        .unwrap_or_default()
-        .split(',')
-        .filter(|entry| !entry.trim().is_empty())
-        .count();
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
 /// Whether `word` stands on its own in `text`, as `\bword\b` finds it.
 fn has_word(text: &str, word: &str) -> bool {
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -1687,6 +1676,7 @@ impl AddressCheckStore {
     }
 
     /// The answer kept under `key`: a test's own.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_key(mut self, key: &str) -> Self {
         self.key = key.to_string();

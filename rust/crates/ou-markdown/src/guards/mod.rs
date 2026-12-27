@@ -172,6 +172,7 @@ fn match_inline_image_prefix(url: &str) -> Option<usize> {
 }
 
 /// Returns `true` when `prefix` is an exact allowed inline raster image `data:` prefix.
+#[cfg(any(test, feature = "testkit"))]
 pub fn is_inline_image_data_uri_prefix(prefix: &str) -> bool {
     match_inline_image_prefix(prefix).is_some_and(|len| len == prefix.len())
 }

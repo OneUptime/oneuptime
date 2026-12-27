@@ -60,10 +60,6 @@ const SHORT_TEXT_LENGTH: usize = 100;
 /// What a connection that is not the project's is answered with.
 pub const CONNECTION_NOT_FOUND_MESSAGE: &str = "That connection is not one of this project's.";
 
-/// What a token that cannot push is told (`NO_PUSH_ACCESS_MESSAGE`).
-pub const NO_PUSH_ACCESS_MESSAGE: &str =
-    "The access token cannot push to this repository, so AI could not work in it.";
-
 /// Why a connection was not made, as the routes answer it (Node's `BadDataException` - a
 /// `CodeHostHttpError` among them - and `NotFoundException`).
 #[derive(Debug)]

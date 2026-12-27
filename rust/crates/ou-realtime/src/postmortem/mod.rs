@@ -531,6 +531,7 @@ fn compacted(document: &[u8]) -> Result<Vec<u8>, PostmortemDocumentRefusal> {
 }
 
 /// The document of an empty note (`createYDocFromMarkdown("")`): one empty paragraph.
+#[cfg(any(test, feature = "testkit"))]
 pub fn empty_note_document() -> Vec<u8> {
     let doc = Doc::new();
     let fragment = doc.get_or_insert_xml_fragment(COLLABORATIVE_DOCUMENT_FIELD);

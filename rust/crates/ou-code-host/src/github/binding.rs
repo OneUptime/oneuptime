@@ -15,10 +15,6 @@ use crate::{object, table};
 /// The table a project's installation is kept on.
 const PROJECT_TABLE: &str = "Project";
 
-/// What a caller is told when the installation is not its project's - the same whether
-/// it is another project's or no installation at all.
-pub const INSTALLATION_NOT_BOUND_MESSAGE: &str = "This GitHub App installation is not connected to this project. Please connect the repository from Project Settings using the GitHub App.";
-
 /// The installation the project owns, or `None` if it has none.
 pub async fn bound_installation_id(
     db: &PgService,
@@ -88,17 +84,4 @@ pub async fn is_repository_installation_bound(
         }
         _ => Ok(false),
     }
-}
-
-/// Refuses an installation that is not the project's, where going on would hand out
-/// another project's access.
-pub async fn assert_installation_bound_to_project(
-    db: &PgService,
-    project_id: Uuid,
-    installation_id: &str,
-) -> Result<(), DbError> {
-    if is_installation_bound_to_project(db, project_id, installation_id).await? {
-        return Ok(());
-    }
-    Err(DbError::BadData(INSTALLATION_NOT_BOUND_MESSAGE.to_string()))
 }

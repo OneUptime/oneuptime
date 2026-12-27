@@ -142,11 +142,6 @@ impl CompatibleQueryRateLimit {
         Self::new(store, limit)
     }
 
-    /// A minute's queries per project and API.
-    pub fn limit_per_minute(&self) -> u64 {
-        self.limit_per_minute
-    }
-
     /// A minute's requests per project and API.
     pub fn request_limit_per_minute(&self) -> u64 {
         self.limit_per_minute
@@ -232,6 +227,13 @@ mod tests {
     use async_trait::async_trait;
     use ou_security::{DistinctRefusal, InMemoryRateLimitStore, RateLimitStoreError};
     use std::sync::atomic::AtomicU64;
+
+    impl CompatibleQueryRateLimit {
+        /// A minute's queries per project and API.
+        fn limit_per_minute(&self) -> u64 {
+            self.limit_per_minute
+        }
+    }
 
     #[derive(Debug)]
     struct FailingStore {

@@ -131,6 +131,7 @@ impl PgRealtimeAuthProvider {
     }
 
     /// This provider, telling the time by `clock` (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn RealtimeClock>) -> Self {
         self.clock = clock;

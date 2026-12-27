@@ -252,11 +252,6 @@ pub struct PinnedRequest<'a> {
 }
 
 impl PinnedRequest<'_> {
-    /// Attaches per-request TLS options to this pinned request.
-    pub fn with_tls_options(mut self, tls_options: TlsOptions) -> Self {
-        self.tls_options = tls_options;
-        self
-    }
     /// Sends it as [`send_pinned_request`] does, through the outbound proxy the
     /// environment names where there is one, and keeps why it failed, as
     /// [`PinnedRequestError`] tells it.

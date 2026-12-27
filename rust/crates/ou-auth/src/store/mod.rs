@@ -2,44 +2,33 @@
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 
+#[cfg(any(test, feature = "testing"))]
 mod in_memory;
+#[cfg(any(test, feature = "testing"))]
 mod in_memory_store;
 mod trait_def;
 
+#[cfg(any(test, feature = "testing"))]
 pub use in_memory::InMemoryIdentityStore;
 pub use trait_def::{IdentityStore, SessionRenewal};
 
-use in_memory::{insert_account, write_account, InMemoryInvitationMeta};
-
 use crate::attribution::SignUpAttribution;
-use crate::crypto_tokens::{
-    generate_opaque_token, successor_of_refresh_token, REPLACED_REFRESH_TOKEN_HOURS,
-};
 use crate::identity_provider_sign_out::{is_usable_saml_sign_out_value, OidcSessionSignIn};
 use crate::passkeys::StoredWebAuthnCredential;
-use crate::request_origin::{
-    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
-    EmailReader, RequestDeviceInfo, RequestOrigin, SessionSignIn, SignedInFrom, SHORT_TEXT_LIMIT,
-};
+use crate::request_origin::{EmailReader, RequestDeviceInfo, RequestOrigin, SessionSignIn};
 use crate::saml::{GlobalSsoAttachment, SamlNameId, SamlSigningKey, SsoTeamMembershipOutcome};
-use crate::server_sending::{
-    can_send_email_publicly as eval_can_send_email_publicly,
-    is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
-};
 use crate::sso_hooks::{DEFAULT_OIDC_EMAIL_CLAIM, DEFAULT_OIDC_SCOPES};
 use crate::AuthError;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_config::{js, EnvSource};
-use parking_lot::RwLock;
+use chrono::{DateTime, Utc};
+use ou_config::js;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// What a simulated outage answers a count of backup codes with.
+#[cfg(any(test, feature = "testing"))]
 pub const BACKUP_CODES_UNCOUNTED: &str = "The backup codes could not be counted.";
-use std::sync::Arc;
-use uuid::Uuid;
 
 /// A project's provider that a discovery by email offers
 /// (`ProjectSsoDiscovery`'s `PROVIDER_SELECT`).
@@ -68,6 +57,7 @@ pub enum DiscoveredProtocol {
 
 /// A project's domain, and the providers it is named for (`Domain`,
 /// `ProjectSsoDomain`, `ProjectOidcDomain`).
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SsoDomainRecord {
     /// The project that owns it.
@@ -272,17 +262,9 @@ impl std::fmt::Debug for TotpAuthenticatorRecord {
     }
 }
 
-/// One of an account's backup codes (`UserTwoFactorBackupCode`), kept as its
-/// digest ([`crate::crypto_tokens::hash_backup_code`]).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct BackupCodeRecord {
-    user_id: String,
-    code_hash: String,
-    used_at: Option<DateTime<Utc>>,
-}
-
 /// When a session signed in, when its person was last active, and when its
 /// refresh token expires: what tests of sessions that have lasted move.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionTimes {
     /// When it signed in (`createdAt`).

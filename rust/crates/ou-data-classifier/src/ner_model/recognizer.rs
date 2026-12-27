@@ -14,7 +14,9 @@ use crate::field_classifier::ModelRecognitions;
 use crate::recognized_entity::{reading_for_model, ModelReading, RecognizedEntity};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "testkit"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -575,6 +577,7 @@ impl ManagedModelRunner {
         }
     }
 
+    #[cfg(test)]
     fn is_running(&self) -> bool {
         self.slot
             .lock()
@@ -628,6 +631,7 @@ static GLOBAL_MODEL: LazyLock<Mutex<GlobalModelCell>> =
 ///
 /// Intended for deterministic synthetic ONNX model tests; production code must use
 /// [`get_name_address_recognizer`], which verifies every pinned file first.
+#[cfg(any(test, feature = "testkit"))]
 pub fn load_name_address_recognizer_unverified(
     directory: &Path,
     idle_release: Option<Duration>,
@@ -746,16 +750,9 @@ fn get_name_address_recognizer_with(
     }
 }
 
-/// Whether the process currently holds the model's weights in memory (`isNameAddressModelRunning`).
-pub fn is_name_address_model_running() -> bool {
-    let cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
-    cell.state
-        .as_ref()
-        .is_some_and(|state| state.managed.is_running())
-}
-
-/// Releases the model's weights and clears cached availability (`closeNameAddressRecognizer`).
-pub fn close_name_address_recognizer() {
+/// Lets go of the model and of what was found out about it, as a process that starts.
+#[cfg(test)]
+pub(super) fn close_name_address_recognizer() {
     let previous = {
         let mut cell = GLOBAL_MODEL.lock().unwrap_or_else(|e| e.into_inner());
         cell.failure = None;

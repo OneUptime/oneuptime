@@ -134,6 +134,7 @@ impl DynamicLogLevelController {
 
     /// Sets a custom Valkey key prefix (useful for isolated tests on shared Valkey): the
     /// raises are kept under it, and the claims on how they went back too.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_key_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.key_prefix = prefix.into();
         self

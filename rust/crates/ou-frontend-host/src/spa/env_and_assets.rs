@@ -218,6 +218,7 @@ pub const UNHASHED_ENTRY_SCRIPT_FILE_NAME: &str = "Index.js";
 pub const BUILD_MANIFEST_FILE_NAME: &str = "build.json";
 
 /// The Tailwind runtime a page loads where its build compiled no stylesheet.
+#[cfg(test)]
 pub const TAILWIND_RUNTIME_FILE: &str = "tailwind-3.4.5.js";
 
 /// Where the image keeps the App's files when `ONEUPTIME_FILES_ROOT` does not say (the Node
@@ -324,6 +325,7 @@ pub(super) fn escape_html(s: &str) -> String {
 }
 
 /// Default in-memory domain resolver for standalone / test setups.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default)]
 pub struct InMemoryFrontendResolver {
     /// Custom domain map (`lowercase host -> CustomDomainKind`).
@@ -349,6 +351,7 @@ pub struct InMemoryFrontendResolver {
     pub maintenance_calendars: HashMap<String, StatusPageMaintenanceFeedData>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl FrontendDomainResolver for InMemoryFrontendResolver {
     async fn resolve_custom_domain(&self, raw_host: &str) -> Option<CustomDomainKind> {

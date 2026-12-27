@@ -152,6 +152,7 @@ impl CodeHostApiClient {
     }
 
     /// Waits between retries as `back_off` says: a test's seam.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_back_off(mut self, back_off: BackOff) -> Self {
         self.back_off = back_off;
         self

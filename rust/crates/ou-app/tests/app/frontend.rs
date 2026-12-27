@@ -151,7 +151,7 @@ async fn the_frontends_are_told_the_edition_the_server_runs() -> TestResult {
     };
     let module: std::sync::Arc<dyn ou_app::EnterpriseModule> = std::sync::Arc::new(EnterpriseBuild);
     let enterprise = ou_app::edition::decide(&env, Some(module))?;
-    let script = told(&env, &enterprise)?.script().await;
+    let script = told(&env, &enterprise)?.script_for(false).await;
     assert!(
         script.contains(r#""IS_ENTERPRISE_EDITION":"true""#),
         "{script}"
@@ -163,7 +163,7 @@ async fn the_frontends_are_told_the_edition_the_server_runs() -> TestResult {
     let community = ou_app::edition::decide(&env, None)?;
     let asking =
         EnvSource::from_pairs(pairs.into_iter().chain([("IS_ENTERPRISE_EDITION", "true")]));
-    let script = told(&asking, &community)?.script().await;
+    let script = told(&asking, &community)?.script_for(false).await;
     assert!(script.contains(r#""IS_ENTERPRISE_EDITION":"false""#));
     assert!(script.contains(r#""ENTERPRISE_EDITION_REQUESTED_BUT_NOT_LOADED":"true""#));
     Ok(())
@@ -185,7 +185,10 @@ async fn the_environment_carries_the_stored_browser_push_key() -> TestResult {
         &names,
         unreachable_pool()?,
     );
-    assert!(configured.script().await.contains("configured-public"));
+    assert!(configured
+        .script_for(false)
+        .await
+        .contains("configured-public"));
     let unread = FrontendEnvironment::new(&EnvSource::new(), &names, unreachable_pool()?);
     assert!(!unread
         .inline_script_for(false)
@@ -618,7 +621,7 @@ async fn branding_in_env_js(branding: Option<ProductBranding>) -> TestResult<Opt
     let edition = ou_app::edition::decide(&env, Some(module))?;
     let frontend =
         FrontendEnvironment::new(&env, &[], unreachable_pool()?).with_edition(&env, &edition);
-    let script = frontend.script().await;
+    let script = frontend.script_for(false).await;
     let variables = frontend.variables().await;
     let carried = variables.get(PRODUCT_BRANDING_ENVIRONMENT_KEY);
     assert_eq!(

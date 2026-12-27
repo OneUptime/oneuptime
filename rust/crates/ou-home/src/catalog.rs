@@ -382,6 +382,7 @@ fn with_blog_sections(
 const LLMS_TXT_OPTIONAL_SECTION: &str = "\n\n## Optional\n";
 
 /// Verification report for OpenTelemetry framework guides (`#13772`).
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtelVerificationReport {
     pub total_guides: usize,
@@ -645,37 +646,39 @@ impl HomeCatalog {
         }
         content
     }
-
-    /// Verifies that every published OpenTelemetry guide has a verification record in
-    /// `Verifications.json` (`#13772`).
-    pub fn verify_opentelemetry_guides(&self) -> OtelVerificationReport {
-        let parsed = parse_raw_json(&self.integrations.verifications);
-        let records = parsed
-            .get("guides")
-            .and_then(Value::as_object)
-            .or_else(|| parsed.as_object());
-
-        let mut verified = 0usize;
-        let mut missing = Vec::new();
-        for slug in &self.integrations.guide_slugs {
-            let is_present = records.is_some_and(|map| map.contains_key(slug));
-            if is_present {
-                verified += 1;
-            } else {
-                missing.push(slug.clone());
-            }
-        }
-        OtelVerificationReport {
-            total_guides: self.integrations.guide_slugs.len(),
-            verified_guides: verified,
-            missing_verifications: missing,
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl HomeCatalog {
+        /// Verifies that every published OpenTelemetry guide has a verification record in
+        /// `Verifications.json` (`#13772`).
+        fn verify_opentelemetry_guides(&self) -> OtelVerificationReport {
+            let parsed = parse_raw_json(&self.integrations.verifications);
+            let records = parsed
+                .get("guides")
+                .and_then(Value::as_object)
+                .or_else(|| parsed.as_object());
+
+            let mut verified = 0usize;
+            let mut missing = Vec::new();
+            for slug in &self.integrations.guide_slugs {
+                let is_present = records.is_some_and(|map| map.contains_key(slug));
+                if is_present {
+                    verified += 1;
+                } else {
+                    missing.push(slug.clone());
+                }
+            }
+            OtelVerificationReport {
+                total_guides: self.integrations.guide_slugs.len(),
+                verified_guides: verified,
+                missing_verifications: missing,
+            }
+        }
+    }
 
     /// A post as `BlogPostUtil.getBlogPostList` lists it, with what llms.txt reads of it.
     fn post(file_name: &str, title: &str, description: &str, tags: &[&str]) -> BlogPostHeader {

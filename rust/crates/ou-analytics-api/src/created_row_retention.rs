@@ -63,11 +63,6 @@ fn retention_on_create(table: &str) -> Option<RetentionOnCreate> {
     })
 }
 
-/// Whether `table`'s service gives a row created without a `retentionDate` one of its own.
-pub fn gives_retention_on_create(table: &str) -> bool {
-    retention_on_create(table).is_some()
-}
-
 /// When `row` of `table`, written at `written_at`, stops being kept; none when its service gives
 /// none (another table), or when the row lacks what it is worked out from (its project, the
 /// resource it names, its window's start).
@@ -234,6 +229,11 @@ async fn monitor_log_retention_days(pool: &PgPool) -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Whether `table`'s service gives a row created without a `retentionDate` one of its own.
+    fn gives_retention_on_create(table: &str) -> bool {
+        retention_on_create(table).is_some()
+    }
 
     #[test]
     fn each_table_with_a_service_of_its_own_gives_a_retention() {

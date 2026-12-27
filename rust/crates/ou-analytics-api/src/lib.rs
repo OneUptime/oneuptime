@@ -78,11 +78,6 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
-/// Default maximum bytes of source maps loaded in one resolve-stack-trace request
-/// (512 MiB, Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` default).
-pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize =
-    ou_telemetry::source_maps::DEFAULT_MAX_BYTES_PER_RESOLVE;
-
 tokio::task_local! {
     static CURRENT_REQUEST_ID: Option<String>;
 }
@@ -219,13 +214,6 @@ impl AnalyticsApiState {
         &self.clickhouse_cluster
     }
 
-    /// Overrides the per-project daily byte budget for session replay
-    /// (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
-    pub fn with_session_replay_daily_byte_limit(mut self, limit: u64) -> Self {
-        self.session_replay_daily_byte_limit = limit.max(1);
-        self
-    }
-
     /// Returns the per-project daily byte budget for session replay.
     pub const fn session_replay_daily_byte_limit(&self) -> u64 {
         self.session_replay_daily_byte_limit
@@ -314,6 +302,7 @@ impl AnalyticsApiState {
     }
 
     /// Configures the maximum source-map byte budget per resolve-stack-trace call.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_source_map_max_bytes(mut self, max_bytes: usize) -> Self {
         self.source_map_max_bytes = max_bytes.max(1);
         self

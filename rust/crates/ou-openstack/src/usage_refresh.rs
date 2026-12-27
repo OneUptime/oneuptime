@@ -764,3 +764,41 @@ pub fn refresh_reading(inputs: &RefreshInputs<'_>) -> Reading {
         summary,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `getOpenStackSpendDay` of the Node server, over seeded random months.
+    #[test]
+    fn a_day_adds_what_node_said_it_added() -> Result<(), Box<dyn std::error::Error>> {
+        let node: Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+            &include_bytes!("../tests/fixtures/node_spend.json.gz")[..],
+        ))?;
+        let days = node["days"].as_array().ok_or("no days")?;
+        assert!(!days.is_empty());
+        for case in days {
+            let day = case["day"].as_str().ok_or("no day")?;
+            let at_midnight: UsageTotals = serde_json::from_value(case["monthAtMidnight"].clone())?;
+            let before = Some(&case["monthAtLastMidnight"])
+                .filter(|before| !before.is_null())
+                .map(|before| Midnight::Kept(before.clone()));
+            let ours = serde_json::to_value(spend_day_since(day, &at_midnight, before.as_ref()))?;
+            assert_eq!(ours["day"], case["output"]["day"]);
+            for hours in [
+                "vcpuHours",
+                "memoryGbHours",
+                "volumeGbHours",
+                "floatingIpHours",
+            ] {
+                let (ours, node) = (ours[hours].as_f64(), case["output"][hours].as_f64());
+                let (ours, node) = (ours.ok_or("no hours")?, node.ok_or("no hours in Node")?);
+                assert!(
+                    (ours - node).abs() < 1e-9,
+                    "{day} {hours}: {ours}, not {node}"
+                );
+            }
+        }
+        Ok(())
+    }
+}

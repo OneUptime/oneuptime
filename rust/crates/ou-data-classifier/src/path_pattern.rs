@@ -84,11 +84,6 @@ pub(crate) fn without_gzip_suffix(name: JsStr<'_>) -> JsStr<'_> {
     }
 }
 
-/// Whether a name says its object is gzipped.
-pub fn is_gzip_name(name: &str) -> bool {
-    name.to_lowercase().ends_with(".gz")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +118,5 @@ mod tests {
         ] {
             assert_eq!(object_extension(name), extension, "{name}");
         }
-        assert!(is_gzip_name("A.GZ") && !is_gzip_name("a.gzip"));
     }
 }

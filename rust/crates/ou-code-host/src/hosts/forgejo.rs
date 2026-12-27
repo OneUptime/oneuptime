@@ -10,7 +10,9 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 
 use super::address::encode_path;
-use super::api::{BackOff, CodeHostApiClient};
+#[cfg(any(test, feature = "testing"))]
+use super::api::BackOff;
+use super::api::CodeHostApiClient;
 use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
@@ -88,6 +90,7 @@ impl ForgejoApi {
     }
 
     /// The API, waiting between retries as `back_off` says.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_back_off(mut self, back_off: BackOff) -> Self {
         self.client = self.client.with_back_off(back_off);
         self

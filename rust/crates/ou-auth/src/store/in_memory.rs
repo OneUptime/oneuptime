@@ -1,7 +1,12 @@
 //! In-memory `IdentityStore` state struct and test/seed helpers.
 
 use super::*;
+use crate::server_sending::ServerEmailConfig;
+use ou_config::EnvSource;
+use parking_lot::RwLock;
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 // ============================================================================
 // In-Memory Test Store (for Unit & Integration Tests)
@@ -12,6 +17,15 @@ pub(super) struct InMemoryInvitationMeta {
     pub(super) inviter_user_id: Option<String>,
     pub(super) invitee_name: Option<String>,
     pub(super) seq: u64,
+}
+
+/// One of an account's backup codes (`UserTwoFactorBackupCode`), kept as its
+/// digest ([`crate::crypto_tokens::hash_backup_code`]).
+#[derive(Clone)]
+pub(super) struct BackupCodeRecord {
+    pub(super) user_id: String,
+    pub(super) code_hash: String,
+    pub(super) used_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]

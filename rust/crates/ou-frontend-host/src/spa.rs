@@ -30,12 +30,13 @@ mod feeds;
 mod install_scripts;
 mod routing;
 
+#[cfg(any(test, feature = "testing"))]
+pub use branding_and_resolver::StaticProductBrandingProvider;
 pub use branding_and_resolver::{
     apply_product_branding_to_manifest, replace_product_name_words, request_access_token,
     CustomDomainKind, DefaultProductBrandingProvider, FrontendDomainResolver, ProductBranding,
     ProductBrandingProvider, PublicDashboardDocumentMeta, RequestSession, SessionReadError,
-    StaticProductBrandingProvider, StatusPageDocumentMeta, DEFAULT_PRODUCT_NAME,
-    NOT_A_MASTER_ADMIN_MESSAGE,
+    StatusPageDocumentMeta, DEFAULT_PRODUCT_NAME, NOT_A_MASTER_ADMIN_MESSAGE,
 };
 pub use env_and_assets::*;
 pub use install_scripts::{
@@ -60,6 +61,7 @@ struct SpaHtmlDocument<'a> {
 impl SpaHostState {
     /// Renders the served `env.js` payload, its JSON plain as getFrontendEnvironmentScript
     /// writes it: a script file of its own, no HTML around it.
+    #[cfg(any(test, feature = "testing"))]
     pub fn render_env_js(&self) -> String {
         frontend_environment_script(&self.public_env_json().to_string())
     }
@@ -246,6 +248,7 @@ impl SpaHostState {
     }
 
     /// Handles a request for a specific SPA path or custom-domain fallback (GET semantics).
+    #[cfg(any(test, feature = "testing"))]
     pub async fn handle_request(
         &self,
         headers: &HeaderMap,
@@ -258,6 +261,7 @@ impl SpaHostState {
 
     /// Handles a request with its HTTP method (`GET` / `HEAD`), preserving headers and status
     /// while stripping the response body on `HEAD`.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn handle_request_with_method(
         &self,
         method: &Method,

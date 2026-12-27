@@ -87,12 +87,6 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-/// Checks whether `path` is one of the 29 explicit redirect paths.
-pub fn is_explicit_redirect_path(path: &str) -> bool {
-    let norm = normalize_path(path);
-    EXPLICIT_REDIRECTS.iter().any(|(from, _)| *from == norm)
-}
-
 /// Looks up a legacy redirect destination for `path` (exact or section prefix).
 pub fn legacy_redirect_target(path: &str) -> Option<&'static str> {
     let norm = normalize_path(path);
@@ -136,6 +130,12 @@ pub fn redirect_preserving_query(uri: &Uri, target: &str, status: StatusCode) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Checks whether `path` is one of the 29 explicit redirect paths.
+    fn is_explicit_redirect_path(path: &str) -> bool {
+        let norm = normalize_path(path);
+        EXPLICIT_REDIRECTS.iter().any(|(from, _)| *from == norm)
+    }
 
     #[test]
     fn explicit_and_legacy_redirects_preserve_query_and_case_insensitivity(

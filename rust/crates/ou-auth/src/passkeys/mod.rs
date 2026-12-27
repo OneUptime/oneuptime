@@ -13,14 +13,18 @@ use aws_lc_rs::signature::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_cache::{AtomicCacheBackend, CacheBackend};
+#[cfg(any(test, feature = "testing"))]
 use parking_lot::Mutex;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(any(test, feature = "testing"))]
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(test, feature = "testing"))]
+use std::time::Instant;
 use subtle::ConstantTimeEq;
 use url::Url;
 use uuid::Uuid;
@@ -234,6 +238,7 @@ pub trait ChallengeStore: Send + Sync + std::fmt::Debug {
     async fn take_if_equals(&self, key: &str, expected: &str) -> Result<bool, AuthError>;
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 struct MemEntry {
     value: String,
@@ -241,11 +246,13 @@ struct MemEntry {
 }
 
 /// In-memory atomic `ChallengeStore` suitable for single-node deployments and unit tests.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryChallengeStore {
     entries: Arc<Mutex<HashMap<String, MemEntry>>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl InMemoryChallengeStore {
     /// Creates an empty in-memory challenge store.
     pub fn new() -> Self {
@@ -253,6 +260,7 @@ impl InMemoryChallengeStore {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl ChallengeStore for InMemoryChallengeStore {
     async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), AuthError> {
@@ -408,9 +416,11 @@ where
 }
 
 /// Fail-closed test double that always returns `503 ServiceUnavailable`.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, Default)]
 pub struct FailingChallengeStore;
 
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl ChallengeStore for FailingChallengeStore {
     async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), AuthError> {

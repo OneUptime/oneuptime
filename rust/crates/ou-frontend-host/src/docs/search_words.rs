@@ -604,6 +604,7 @@ pub struct DocsVocabulary {
 
 impl DocsVocabulary {
     /// A vocabulary of `words` and how many pages hold each.
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(words: impl IntoIterator<Item = (String, u32)>) -> Self {
         let mut pairs: Vec<(String, u32)> = words.into_iter().collect();
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -640,6 +641,7 @@ impl DocsVocabulary {
     }
 
     /// The word at `place` in sorted order.
+    #[cfg(any(test, feature = "testing"))]
     pub fn term_at(&self, place: usize) -> Option<&str> {
         self.sorted.get(place).map(|term| &**term)
     }

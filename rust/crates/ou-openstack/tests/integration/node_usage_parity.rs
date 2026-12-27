@@ -7,7 +7,7 @@
 //! Node iterated them.
 
 use chrono::{DateTime, Utc};
-use ou_openstack::price_list::{read_price_list, usage_cost, PriceList};
+use ou_openstack::price_list::{read_price_list_text, usage_cost, PriceList};
 use ou_openstack::usage::{
     apply_usage_reading, has_usage, project_holdings, sum_usage_quantities, usage_interval,
     usage_totals, ProjectHolding, UsageByPeriod, UsageQuantities, UsageRows,
@@ -196,7 +196,7 @@ fn a_reading_adds_up_and_costs_what_node_s_did() -> TestResult {
         let holdings: Vec<ProjectHolding> =
             serde_json::from_str(case["holdingsFrom"].as_str().unwrap_or("[]"))?;
         let months = by_period(&case["months"])?;
-        let price_list = read_price_list(Some(&case["priceList"]));
+        let price_list = read_price_list_text(&case["priceList"].to_string());
         let applied = apply_usage_reading(&months, &holdings, &interval);
         let output = &case["output"];
         assert_periods(
@@ -259,7 +259,7 @@ fn a_row_s_quantities_are_read_as_node_read_them() -> TestResult {
 #[test]
 fn a_price_list_is_read_as_node_read_it() -> TestResult {
     for case in section("priceLists")? {
-        let ours = serde_json::to_value(read_price_list(Some(&case["value"])))?;
+        let ours = serde_json::to_value(read_price_list_text(&case["value"].to_string()))?;
         assert_same(&ours, &case["output"], &case["value"].to_string());
     }
     Ok(())

@@ -135,12 +135,6 @@ pub enum WireValue {
     },
 }
 
-/// Decodes a JSON text string as a OneUptime wire object (root level).
-pub fn parse_wire_json(input: &str) -> Result<WireValue, WireError> {
-    let parsed: Value = serde_json::from_str(input).map_err(|e| WireError::Json(e.to_string()))?;
-    deserialize_value(&parsed, false)
-}
-
 /// Deserializes a `serde_json::Value` into a typed `WireValue` matching
 /// `JSONFunctions.deserialize` / `deserializeAnyValue`.
 pub fn deserialize_value(value: &Value, is_nested: bool) -> Result<WireValue, WireError> {

@@ -548,6 +548,7 @@ impl RealtimeServerBuilder {
 
     /// Keeps which page speaks for each cursor of a postmortem in `ownership`, in place of the
     /// shared cache's: a test's, with keys and times of its own.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn awareness_ownership(mut self, ownership: AwarenessOwnershipStore) -> Self {
         self.awareness_ownership = Some(ownership);
@@ -563,6 +564,7 @@ impl RealtimeServerBuilder {
     }
 
     /// Keeps its Engine.IO sessions by `timings`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn timings(mut self, timings: EngineTimings) -> Self {
         self.timings = timings;
@@ -570,6 +572,7 @@ impl RealtimeServerBuilder {
     }
 
     /// Configures per-socket payload, outbound queue, and room membership caps.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn socket_limits(mut self, limits: SocketLimits) -> Self {
         self.limits = limits;
@@ -577,6 +580,7 @@ impl RealtimeServerBuilder {
     }
 
     /// Configures collaborative postmortem write-back and session-close timings.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn postmortem_timings(mut self, timings: PostmortemWriteBackTimings) -> Self {
         self.postmortem_timings = timings;
@@ -584,6 +588,7 @@ impl RealtimeServerBuilder {
     }
 
     /// Looks for sessions to renew or end every `every` once started (every second by default).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn session_tick(mut self, every: Duration) -> Self {
         self.session_tick = every;
@@ -650,6 +655,7 @@ impl RealtimeServer {
 
     /// Creates a `RealtimeServer` with explicit bus (e.g. `RealtimeBus::with_pubsub` for HA),
     /// reader cache, session tracker, and postmortem store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_components(
         provider: Arc<dyn RealtimeAuthProvider>,
         bus: RealtimeBus,
@@ -1194,11 +1200,13 @@ impl RealtimeServer {
     }
 
     /// Returns the `RealtimeSessions` tracker.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn sessions(&self) -> &RealtimeSessions {
         &self.sessions
     }
 
     /// Returns the `RealtimeBus`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn bus(&self) -> &RealtimeBus {
         &self.bus
     }
@@ -1209,6 +1217,7 @@ impl RealtimeServer {
     }
 
     /// Returns count of `MasterApiKeyChanged` invalidations received.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn master_api_key_invalidation_count(&self) -> u64 {
         self.master_api_key_invalidations.load(Ordering::SeqCst)
     }

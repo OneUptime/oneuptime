@@ -87,12 +87,6 @@ impl fmt::Debug for RenewableLockGuard {
 }
 
 impl RenewableLockGuard {
-    /// Wraps an already-acquired `lease` and begins extending it every 80% of
-    /// `ttl` whenever `lock.supports_extend()` is true.
-    pub fn start(lock: Arc<dyn DistributedLock>, lease: LockLease, ttl: Duration) -> Self {
-        Self::start_with_options(lock, lease, ttl, RenewableLockOptions::default())
-    }
-
     /// Wraps an already-acquired `lease` with custom renewal options.
     pub fn start_with_options(
         lock: Arc<dyn DistributedLock>,
@@ -228,6 +222,7 @@ impl RenewableLockGuard {
     /// Explicitly extends the held lease for another `ttl` from now
     /// (compare-and-set). Returns `Ok(false)` without contacting the backend
     /// once released or already known lost.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn extend_now(&self) -> Result<bool, CacheError> {
         if !self.is_held() {
             return Ok(false);

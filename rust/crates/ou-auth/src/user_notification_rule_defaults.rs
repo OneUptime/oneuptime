@@ -568,6 +568,7 @@ pub(crate) async fn insert_default_rules(
 /// `Project.defaultPagingLadder` from `pool`, and answers how many it added.
 /// A ladder that cannot be read never counts as none: nothing is added, and this
 /// fails.
+#[cfg(any(test, feature = "testing"))]
 pub async fn add_default_notification_rules_for_verified_method(
     pool: &PgPool,
     service: &PgService,

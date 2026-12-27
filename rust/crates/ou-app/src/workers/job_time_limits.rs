@@ -24,6 +24,7 @@ use ou_telemetry_jobs::rum::replay_budget_metrics;
 use ou_telemetry_jobs::telemetry_usage::meter::METER_TELEMETRY_USAGE_DEADLINE_IN_MINUTES;
 use ou_telemetry_jobs::telemetry_usage::usage_metrics;
 use ou_telemetry_jobs::{container_databases, liveness_sweeps};
+#[cfg(any(test, feature = "testkit"))]
 use ou_workers::catalog::find_job_spec;
 
 use super::ai_executors::{AI_INSIGHT_SCAN_JOB_NAME, AI_INSIGHT_SCAN_START_RESERVE_MS};

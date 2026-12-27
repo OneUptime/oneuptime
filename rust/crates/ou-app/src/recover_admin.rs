@@ -32,7 +32,7 @@ pub async fn recover_admin(
     let datastores = Datastores::connect(env, VALKEY_HAS)
         .await
         .map_err(|error| error.to_string())?;
-    let database = AppDatabase::with_enterprise(env, &datastores, edition.module())
+    let database = AppDatabase::with_enterprise_env(env, &[], &datastores, edition.module())
         .map_err(|error| error.to_string())?;
     let signing_key = keys::token_signing_key(&datastores.postgres, env).await?;
     let resolver = auth::resolver(

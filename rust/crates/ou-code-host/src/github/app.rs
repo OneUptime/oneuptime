@@ -364,6 +364,7 @@ impl GitHubApp {
 
     /// The same App, asking the REST API at `api_base` (a GitHub Enterprise Server, or a
     /// test's server).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();

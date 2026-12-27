@@ -10,8 +10,6 @@
 //! look, and to fix within three days or when it is as short of room as the
 //! fullest disk's fix.
 
-use std::collections::HashMap;
-
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
 
@@ -21,8 +19,8 @@ use crate::clickhouse_growth::{
 use crate::health_catalogue::{catalogue, finding, format_bytes, HealthFinding};
 use crate::health_findings::ClickHouseDiskStatus;
 use crate::instance_capacity::{
-    clickhouse_disk_scope, sample_forecast, series_key, CapacityCheck, CapacityForecast, Growth,
-    TrendPoint, CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS, CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
+    clickhouse_disk_scope, CapacityForecast, Growth, CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS,
+    CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS,
 };
 use crate::status_health::InstallationHealthLevel;
 
@@ -91,33 +89,6 @@ fn pick_sooner(
     }
 }
 
-/// The disk that fills soonest, within
-/// [`CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS`], each forecast from its
-/// trend in `trends` (`readClickhouseDiskOutlooks`, by sample).
-pub fn soonest_to_fill(
-    disks: &[ClickHouseDiskStatus],
-    trends: &HashMap<String, Vec<TrendPoint>>,
-    now: DateTime<Utc>,
-) -> Option<SoonestToFill> {
-    let mut soonest: Option<SoonestToFill> = None;
-    for disk in disks {
-        if disk.total_bytes == 0 {
-            continue;
-        }
-        let used = disk.total_bytes.saturating_sub(disk.free_bytes) as f64;
-        let trend = trends
-            .get(&series_key(
-                CapacityCheck::ClickhouseDisk.as_str(),
-                &disk.name,
-            ))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let forecast = sample_forecast(trend, used, Some(disk.total_bytes as f64), now);
-        soonest = pick_sooner(soonest, disk, &forecast);
-    }
-    soonest
-}
-
 /// The finding of the disk that fills soonest (`diskForecastFinding`): to
 /// fix within [`CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS`], or when its free
 /// room is below `fix_free_percent`, worth a look otherwise. Its fix is the
@@ -171,7 +142,36 @@ pub fn forecast_finding(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance_capacity::{sample_forecast, series_key, CapacityCheck, TrendPoint};
     use chrono::Duration;
+    use std::collections::HashMap;
+
+    /// The disk that fills soonest, within
+    /// [`CLICKHOUSE_DISK_FORECAST_NEAR_LIMIT_DAYS`], each forecast from its
+    /// trend in `trends` (`readClickhouseDiskOutlooks`, by sample).
+    fn soonest_to_fill(
+        disks: &[ClickHouseDiskStatus],
+        trends: &HashMap<String, Vec<TrendPoint>>,
+        now: DateTime<Utc>,
+    ) -> Option<SoonestToFill> {
+        let mut soonest: Option<SoonestToFill> = None;
+        for disk in disks {
+            if disk.total_bytes == 0 {
+                continue;
+            }
+            let used = disk.total_bytes.saturating_sub(disk.free_bytes) as f64;
+            let trend = trends
+                .get(&series_key(
+                    CapacityCheck::ClickhouseDisk.as_str(),
+                    &disk.name,
+                ))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let forecast = sample_forecast(trend, used, Some(disk.total_bytes as f64), now);
+            soonest = pick_sooner(soonest, disk, &forecast);
+        }
+        soonest
+    }
 
     const GB: u64 = 1_000_000_000;
 

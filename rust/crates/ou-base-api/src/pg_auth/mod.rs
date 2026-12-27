@@ -268,6 +268,7 @@ impl PgAuthResolver {
     }
 
     /// Reads the time from `clock`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_clock(mut self, clock: Arc<dyn AuthClock>) -> Self {
         self.clock = clock;
         self
@@ -276,6 +277,7 @@ impl PgAuthResolver {
     /// Goes by a generation of API key permissions it read from Valkey for
     /// `ttl`, rather than what the server set
     /// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_shared_read_ttl(mut self, ttl: std::time::Duration) -> Self {
         self.explicit_shared_read_ttl_ms = Some(duration_ms(ttl));
         self

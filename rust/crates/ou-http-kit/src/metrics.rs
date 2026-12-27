@@ -97,19 +97,6 @@ where
     hosts
 }
 
-/// Replaces the process-wide internal host set used to classify `http.client.target`.
-pub fn configure_internal_hosts(hosts: BTreeSet<String>) {
-    let mut cleaned = BTreeSet::new();
-    for raw in hosts {
-        if let Some(host) = normalize_host(&raw) {
-            if !is_loopback_host(&host) {
-                cleaned.insert(host);
-            }
-        }
-    }
-    *internal_hosts_store().write() = cleaned;
-}
-
 /// Configures the process-wide internal host set from the given `(key, value)` environment pairs.
 pub fn configure_internal_hosts_from_pairs<'a, I>(pairs: I)
 where
@@ -237,6 +224,19 @@ mod tests {
     use axum::{http::StatusCode, routing::get, Router};
     use ou_runtime::app_metrics::http::{CLIENT_REQUEST_COUNT, CLIENT_REQUEST_DURATION};
     use tokio::net::TcpListener;
+
+    /// Replaces the process-wide internal host set used to classify `http.client.target`.
+    fn configure_internal_hosts(hosts: BTreeSet<String>) {
+        let mut cleaned = BTreeSet::new();
+        for raw in hosts {
+            if let Some(host) = normalize_host(&raw) {
+                if !is_loopback_host(&host) {
+                    cleaned.insert(host);
+                }
+            }
+        }
+        *internal_hosts_store().write() = cleaned;
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

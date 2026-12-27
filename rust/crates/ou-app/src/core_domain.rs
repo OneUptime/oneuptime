@@ -315,15 +315,6 @@ fn server_alert_tests(
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))
 }
 
-/// Builds `ou-domain-core`'s Axum router for the composed app, leaving
-/// `/api/user-webauthn/*` to `ou-auth`'s real passkey registration routes.
-pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<C>) -> Router
-where
-    C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
-{
-    router_with_providers(context, auth, cache, None, None, None, None).0
-}
-
 /// Builds `ou-domain-core`'s Axum router wired with optional live
 /// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`), Code's tasks, which a
 /// saving's pull request starts (#14929), and the incidents domain, whose On-Call Readiness

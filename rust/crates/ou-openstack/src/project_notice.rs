@@ -15,7 +15,7 @@
 //! - IDs match exactly: a project whose ID begins another's is not that project.
 //! - One address is told once per project, however many times it is configured.
 
-use crate::blast_radius::{BlastRadius, BlastRadiusProject, Count, Holdings, SomeHoldings, COUNTS};
+use crate::blast_radius::{BlastRadius, BlastRadiusProject, Holdings, SomeHoldings, COUNTS};
 use crate::health_rules::short_host_name;
 use crate::js::iso;
 use crate::status_page_service::{describe_part_to_a_project, status_page_service_of_part};
@@ -525,13 +525,4 @@ pub fn notice_facts(told: &ProjectTold, of: &FactsOf<'_>) -> NoticeFacts {
         starts_at: of.starts_at.map(iso),
         ends_at: of.ends_at.map(iso),
     }
-}
-
-/// The counts a project's facts may name, for a reader of them.
-pub fn holdings_count(holdings: &SomeHoldings, count: Count) -> f64 {
-    holdings
-        .0
-        .iter()
-        .find(|(known, _)| *known == count)
-        .map_or(0.0, |(_, amount)| *amount)
 }

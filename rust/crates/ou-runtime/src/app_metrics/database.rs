@@ -80,6 +80,7 @@ pub static QUEUE_JOB_CONNECTIONS_WAITING: Metric = gauge(
 );
 
 /// Every metric of the page's Databases table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 10] = [
     &OPERATION_COUNT,
     &OPERATION_DURATION,
@@ -92,9 +93,6 @@ pub static ALL: [&Metric; 10] = [
     &QUEUE_JOB_CONNECTIONS_RUNNING,
     &QUEUE_JOB_CONNECTIONS_WAITING,
 ];
-
-/// Those this release does not record yet: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// Which of OneUptime's own datastores answered (`db.system.name`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

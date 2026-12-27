@@ -24,6 +24,17 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_rustls::TlsAcceptor;
 
+/// How many addresses an X-Forwarded-For header holds: "a, b" is two. A header
+/// that came more than once, as Node joins it, counts each (`countForwardedFor`).
+fn count_forwarded_for(header: Option<&str>) -> u64 {
+    let count = header
+        .unwrap_or_default()
+        .split(',')
+        .filter(|entry| !entry.trim().is_empty())
+        .count();
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 const PROOF: &str = "0123456789abcdef0123456789abcdef.abababababababababababababababababababababababababababababababab";

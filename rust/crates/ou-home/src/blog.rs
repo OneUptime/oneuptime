@@ -360,11 +360,6 @@ pub struct BlogPostHistory {
 }
 
 impl BlogPostHistory {
-    /// Creates an empty history accumulator.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Adds commits (listed newest-first) up to `head_commit`.
     pub fn add_commits(&mut self, commits: &[BlogHistoryCommit], head_commit: &str) {
         let mut place = self.commits_read + commits.len() + 1;
@@ -967,12 +962,6 @@ impl BlogStore {
         }
     }
 
-    /// Runs `program` instead of the `git` found on `PATH` when syncing the blog checkout.
-    pub fn with_git_program(mut self, program: impl Into<PathBuf>) -> Self {
-        self.git_program = program.into();
-        self
-    }
-
     /// Clears all file-derived caches after a git pull while preserving accumulated git history.
     pub fn clear_caches_after_pull(&self) {
         let mut c = self.cache.write();
@@ -1447,6 +1436,21 @@ mod tests {
     use flate2::Compression;
     use std::io::Write;
     use tempfile::tempdir;
+
+    impl BlogPostHistory {
+        /// Creates an empty history accumulator.
+        fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl BlogStore {
+        /// Runs `program` instead of the `git` found on `PATH` when syncing the blog checkout.
+        fn with_git_program(mut self, program: impl Into<PathBuf>) -> Self {
+            self.git_program = program.into();
+            self
+        }
+    }
 
     #[test]
     fn blog_tag_slugifier_matches_ts_spec() {

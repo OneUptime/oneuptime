@@ -10,8 +10,6 @@ pub const DEFAULT_LIMIT: u32 = 10;
 pub const LIMIT_PER_PROJECT: u32 = 10_000;
 /// Maximum page size allowed on `BaseAPI` (`LIMIT_MAX`).
 pub const LIMIT_MAX: u32 = 10_000;
-/// Sentinel unlimited constant (`LIMIT_INFINITY`).
-pub const LIMIT_INFINITY: u32 = 999_999_999;
 
 /// Request header carrying tenant/project ID.
 pub const HEADER_TENANT_ID: &str = "tenantid";

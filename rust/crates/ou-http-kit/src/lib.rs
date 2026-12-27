@@ -75,9 +75,8 @@ pub use tls::{
 pub use uri::encode_uri_component;
 pub use user_agent::{outbound_user_agent, program_user_agent};
 pub use webhook::{
-    is_within_timestamp_tolerance, sign_oneuptime_webhook, sign_timestamped_v1,
-    verify_sha256_signature, verify_slack_signature, verify_standard_webhook,
-    verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
+    is_within_timestamp_tolerance, sign_oneuptime_webhook, verify_sha256_signature,
+    verify_standard_webhook, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 pub use webhook_allowlist::WebhookAllowlist;
 
@@ -475,55 +474,6 @@ mod tests {
         assert!(!verify_sha256_signature("sec", body, "bad-prefix"));
         assert!(!verify_sha256_signature("sec", body, "sha256=not-hex!"));
 
-        let timed = sign_timestamped_v1("sec", now, body);
-        assert!(verify_timestamped_v1("sec", body, &timed, now + 60, 300));
-        assert!(!verify_timestamped_v1("sec", body, &timed, now + 400, 300));
-        assert!(!verify_timestamped_v1("sec", body, "v1=abcd", now, 300));
-        assert!(!verify_timestamped_v1(
-            "sec",
-            body,
-            "t=1700000000",
-            now,
-            300
-        ));
-
-        // Slack v0
-        let slack_msg = format!("v0:{now}:{}", std::str::from_utf8(body).unwrap_or(""));
-        let slack_sig =
-            sign_oneuptime_webhook("slack-sec", slack_msg.as_bytes()).replacen("sha256=", "v0=", 1);
-        assert!(verify_slack_signature(
-            "slack-sec",
-            body,
-            &now.to_string(),
-            &slack_sig,
-            now,
-            300
-        ));
-        assert!(!verify_slack_signature(
-            "slack-sec",
-            body,
-            "notanint",
-            &slack_sig,
-            now,
-            300
-        ));
-        assert!(!verify_slack_signature(
-            "slack-sec",
-            body,
-            &now.to_string(),
-            &slack_sig,
-            now + 500,
-            300
-        ));
-        assert!(!verify_slack_signature(
-            "slack-sec",
-            body,
-            &now.to_string(),
-            "bad",
-            now,
-            300
-        ));
-
         // Standard Webhooks / Svix
         let raw_key = [7u8; 32];
         let whsec = format!("whsec_{}", STANDARD.encode(raw_key));
@@ -579,14 +529,6 @@ mod tests {
             &now.to_string(),
             many_sigs,
             body,
-            now,
-            300
-        ));
-        // > MAX_DIGESTS_PER_SIGNATURE in verify_timestamped_v1
-        assert!(!verify_timestamped_v1(
-            "sec",
-            body,
-            &format!("t={now},v1=a,v1=b,v1=c,v1=d,v1=e,v1=f,unknown=1"),
             now,
             300
         ));
@@ -816,13 +758,6 @@ mod tests {
         );
         assert_eq!(way(&proxy_cfg, "https://svc.ns.svc.custom.local/")?, None);
 
-        assert!(!verify_timestamped_v1(
-            "secret",
-            b"body",
-            "t=100,v1=aa,v1=bb,v1=cc,v1=dd,v1=ee,v1=ff",
-            100,
-            300
-        ));
         assert!(!verify_standard_webhook(
             "whsec_MDEyMzQ1Njc4OWFiY2RlZg==",
             "msg",
@@ -1109,23 +1044,7 @@ mod tests {
         ] {
             assert!(!is_within_timestamp_tolerance(now, bad_ts, 300));
 
-            let timed = sign_timestamped_v1("sec", bad_ts, body);
-            assert!(
-                !verify_timestamped_v1("sec", body, &timed, now, 300),
-                "verify_timestamped_v1 accepted {bad_ts}"
-            );
-
             let ts_str = bad_ts.to_string();
-            let mut slack_msg = format!("v0:{ts_str}:").into_bytes();
-            slack_msg.extend_from_slice(body);
-            let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(b"slack-sec")?;
-            mac.update(&slack_msg);
-            let slack_sig = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
-            assert!(
-                !verify_slack_signature("slack-sec", body, &ts_str, &slack_sig, now, 300),
-                "verify_slack_signature accepted {bad_ts}"
-            );
-
             let raw_key = STANDARD.decode("dGVzdC1zZWNyZXQtMTIzNDU2Nzg5MDEyMzQ1Ng==")?;
             let mut std_msg = format!("msg_1.{ts_str}.").into_bytes();
             std_msg.extend_from_slice(body);
@@ -1137,10 +1056,6 @@ mod tests {
                 "verify_standard_webhook accepted {bad_ts}"
             );
         }
-
-        // Negative tolerance must reject even an exact timestamp match.
-        let exact = sign_timestamped_v1("sec", now, body);
-        assert!(!verify_timestamped_v1("sec", body, &exact, now, -5));
         Ok(())
     }
 

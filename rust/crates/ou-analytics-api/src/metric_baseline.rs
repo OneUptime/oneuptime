@@ -24,8 +24,6 @@ use crate::telemetry_api::json_to_f64;
 
 /// The fewest samples of an hour it is judged on (`DEFAULT_MIN_SAMPLES`).
 pub const MIN_SAMPLES: f64 = 5.0;
-/// How many days back a baseline reads when none is named, and at most.
-pub const DEFAULT_WINDOW_DAYS: u32 = 14;
 pub const MAX_WINDOW_DAYS: u32 = 90;
 
 /// How many earlier weeks of an hour a baseline asks for.

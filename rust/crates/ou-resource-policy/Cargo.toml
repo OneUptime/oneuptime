@@ -15,6 +15,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 # What a shell command is refused for (shell).
@@ -26,4 +30,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # The fixtures the TypeScript policy wrote (Scripts/RustCodegen/GenerateResourcePolicyFixtures.js).
+ou-resource-policy = { path = ".", features = ["testkit"] }
 serde_json.workspace = true

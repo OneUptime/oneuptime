@@ -73,6 +73,7 @@ pub struct ParsedX509Info {
     pub san_ip_addrs: Vec<IpAddr>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl ParsedX509Info {
     /// Human-readable issuer label (`O`, else `CN`, else `"an unnamed issuer"`).
     pub fn issuer_display(&self) -> &str {

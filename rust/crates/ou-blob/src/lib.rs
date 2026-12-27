@@ -139,12 +139,6 @@ impl std::fmt::Debug for BlobBackendConfig {
 }
 
 impl BlobBackendConfig {
-    /// Resolves `BlobBackendConfig` from environment variables (`BLOB_STORE_BACKEND`),
-    /// defaulting to `LocalFs` at `BLOB_STORE_LOCAL_DIR` (default `./data/blobs`).
-    pub fn from_env(env: &EnvSource) -> Result<Self, BlobError> {
-        Self::from_env_with_explicit(env).map(|(config, _)| config)
-    }
-
     /// Resolves `BlobBackendConfig` from environment variables alongside whether
     /// the caller explicitly configured `BLOB_STORE_BACKEND` or `BLOB_STORE_LOCAL_DIR`.
     pub fn from_env_with_explicit(env: &EnvSource) -> Result<(Self, bool), BlobError> {
@@ -305,6 +299,7 @@ impl BlobStore {
     }
 
     /// Returns the active backend label (`local-fs`, `memory`, `s3`, `gcs`, `azure`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn backend_name(&self) -> &'static str {
         self.backend_name
     }
@@ -386,6 +381,14 @@ impl BlobStore {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    impl BlobBackendConfig {
+        /// Resolves `BlobBackendConfig` from environment variables (`BLOB_STORE_BACKEND`),
+        /// defaulting to `LocalFs` at `BLOB_STORE_LOCAL_DIR` (default `./data/blobs`).
+        fn from_env(env: &EnvSource) -> Result<Self, BlobError> {
+            Self::from_env_with_explicit(env).map(|(config, _)| config)
+        }
+    }
 
     #[tokio::test]
     async fn local_fs_and_memory_round_trip_and_path_traversal_refusal(

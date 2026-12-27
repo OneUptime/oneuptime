@@ -6,8 +6,11 @@
 //! multi-head self-attention with padding mask, exact `GELU` via `erf`) with `#![forbid(unsafe_code)]`
 //! and zero native or external ML runtime dependencies.
 
+#[cfg(any(test, feature = "testkit"))]
 use super::decoder::LABELS;
-use super::onnx_proto::{parse_onnx_model, writer, OnnxGraph, OnnxTensor};
+#[cfg(any(test, feature = "testkit"))]
+use super::onnx_proto::writer;
+use super::onnx_proto::{parse_onnx_model, OnnxGraph, OnnxTensor};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -787,6 +790,7 @@ fn erf_approx(x: f32) -> f32 {
 /// - `b_loc_tokens` -> high `B-LOC` logit
 /// - `i_loc_tokens` -> high `I-LOC` logit
 /// - everything else -> high `O` logit
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_synthetic_test_model_files(
     vocab: &[&str],
     b_per_tokens: &[&str],

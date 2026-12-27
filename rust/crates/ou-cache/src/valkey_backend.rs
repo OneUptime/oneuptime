@@ -111,6 +111,7 @@ impl std::fmt::Debug for ValkeyCacheBackend {
 impl ValkeyCacheBackend {
     /// Connects to Valkey/Redis at `url` (e.g. `redis://127.0.0.1:6379`, or
     /// `rediss://...` for TLS, trusting the web PKI roots).
+    #[cfg(any(test, feature = "testing"))]
     pub async fn connect(url: &str) -> Result<Self, CacheError> {
         Self::connect_with_tls(url, &ValkeyTls::default()).await
     }

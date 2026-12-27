@@ -182,6 +182,7 @@ pub enum ParsedRoom {
     },
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ParsedRoom {
     /// Returns the tenant/project ID that owns this room (lowercased).
     pub fn tenant_id_lower(&self) -> String {

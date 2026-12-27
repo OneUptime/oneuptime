@@ -42,9 +42,13 @@ uuid.workspace = true
 yrs.workspace = true
 
 [dev-dependencies]
+ou-admin = { workspace = true, features = ["testkit"] }
+ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-realtime = { path = ".", features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true

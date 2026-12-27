@@ -187,6 +187,7 @@ pub struct FieldsClassification {
 
 /// Whether a text holds a value the scan would report with some confidence
 /// (`holdsSensitiveValue`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn holds_sensitive_value(text: &str, scanner: &Scanner) -> bool {
     holds_sensitive_value_in(JsString::from(text).as_js(), scanner)
 }

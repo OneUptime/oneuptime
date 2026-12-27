@@ -29,6 +29,7 @@ pub static SKIPPED_COUNT: Metric = counter(
 );
 
 /// Every scheduled-job metric the Monitor OneUptime page lists, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 3] = [&RUN_COUNT, &RUN_DURATION, &SKIPPED_COUNT];
 
 /// The `reason` of a run skipped because the previous run still held the job's lock.

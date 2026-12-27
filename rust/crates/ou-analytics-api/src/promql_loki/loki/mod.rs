@@ -10,9 +10,6 @@ mod source;
 mod windows;
 
 pub use labels::{detect_logql_level, label_name_of_attribute, to_logql_label_name};
-pub use parser::{parse_logql, LogMetricFn, LogPipeline, LogQLExpr};
-pub use pipeline::{LineFilterOp, LogLineFilter, LogPipelineStage};
-pub use source::build_logql_where_sql;
 
 pub(super) use http::{
     loki_buildinfo, loki_eval_error_response, loki_query, loki_query_range, loki_text_error,
@@ -21,16 +18,23 @@ pub(super) use lists::{loki_label_values, loki_labels, loki_series};
 #[cfg(test)]
 pub(super) use pipeline::parse_logfmt_pairs;
 
+/// Why `query` is no LogQL, if it is none.
+#[cfg(any(test, feature = "testkit"))]
+pub fn check_logql(query: &str) -> Result<(), String> {
+    parser::parse_logql_ast(query).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::promql_loki::loki::labels::logql_labels_of;
-    use crate::promql_loki::loki::parser::{parse_logql_ast, LogQLAst};
+    use crate::promql_loki::loki::parser::{parse_logql_ast, LogMetricFn, LogQLAst};
     use crate::promql_loki::loki::pipeline::{
         parse_logql_bytes, parse_logql_duration_secs, room_for_lines, run_log_unwrap,
         run_rich_pipeline, series_of,
     };
-    use crate::promql_loki::LabelMap;
+    use crate::promql_loki::promql_parser::RichPromExpr;
+    use crate::promql_loki::{Grouping, LabelMap, PromAggOp};
     use ou_config::TextRoom;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -328,6 +332,69 @@ mod tests {
                 .collect();
             assert_eq!(labels, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_no_query_is_refused() {
+        for query in [
+            "",
+            "{job=\"a\"} x",
+            "bad_func({a=\"b\"}[5m])",
+            "rate(x[1m])",
+            "rate {a=\"b\"}",
+            "rate {a=\"b\"}[1m])",
+            "rate({a=\"b\"})",
+            "rate({a=\"b\"}[1m",
+            "rate({a=\"b\"}[1m)",
+            "rate({a=\"b\"}[1m]",
+            "rate({a=\"b\"}[1m]) x",
+            "rate({a=\"b\"}[1m]) atan2 1",
+            "sum {a=\"b\"}",
+            "sum rate({a=\"b\"}[1m])",
+            "sum(rate({a=\"b\"}[1m])",
+            "sum(rate({a=\"b\"}[1m])) x",
+            "topk(notnum, rate({a=\"b\"}[5m]))",
+            "topk(5 rate({a=\"b\"}[5m]))",
+            "{a=\"b\"} | env badop \"prod\"",
+        ] {
+            assert!(check_logql(query).is_err(), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_metric_query_is_a_range_of_lines_within_what_is_made_of_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let query = r#"sum by (detected_level) (rate({level="error"} |= "500" [5m]))"#;
+        let LogQLAst::Metric(summed) = parse_logql_ast(query)? else {
+            return Err("a metric query".into());
+        };
+        assert!(matches!(
+            summed.expr,
+            RichPromExpr::Aggregation {
+                op: PromAggOp::Sum,
+                grouping: Some(Grouping::By(_)),
+                param: None,
+                ..
+            }
+        ));
+        let [range] = &summed.ranges[..] else {
+            return Err("one range".into());
+        };
+        assert_eq!((range.op, range.range_ms), (LogMetricFn::Rate, 300_000));
+
+        let LogQLAst::Metric(plain) = parse_logql_ast(r#"count_over_time({service="api"}[1m])"#)?
+        else {
+            return Err("a metric query".into());
+        };
+        assert!(matches!(plain.expr, RichPromExpr::VectorSelector(_)));
+        let [range] = &plain.ranges[..] else {
+            return Err("one range".into());
+        };
+        assert_eq!(
+            (range.op, range.range_ms),
+            (LogMetricFn::CountOverTime, 60_000)
+        );
         Ok(())
     }
 

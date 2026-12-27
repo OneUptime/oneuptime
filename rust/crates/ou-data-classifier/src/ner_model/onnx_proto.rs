@@ -482,6 +482,7 @@ fn skip_field(bytes: &[u8], pos: &mut usize, wire: u8) -> Result<(), String> {
 
 /// Minimal ONNX protobuf writer for constructing deterministic synthetic test models.
 pub mod writer {
+    #[cfg(any(test, feature = "testkit"))]
     pub fn push_varint(out: &mut Vec<u8>, mut value: u64) {
         loop {
             let byte = (value & 0x7f) as u8;
@@ -494,20 +495,24 @@ pub mod writer {
         }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn push_tag(out: &mut Vec<u8>, field: u32, wire: u8) {
         push_varint(out, (u64::from(field) << 3) | u64::from(wire));
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn push_bytes_field(out: &mut Vec<u8>, field: u32, data: &[u8]) {
         push_tag(out, field, 2);
         push_varint(out, data.len() as u64);
         out.extend_from_slice(data);
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn push_str_field(out: &mut Vec<u8>, field: u32, text: &str) {
         push_bytes_field(out, field, text.as_bytes());
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_node(op_type: &str, name: &str, inputs: &[&str], outputs: &[&str]) -> Vec<u8> {
         let mut buf = Vec::new();
         for inp in inputs {
@@ -521,6 +526,7 @@ pub mod writer {
         buf
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_f32_tensor(name: &str, dims: &[usize], values: &[f32]) -> Vec<u8> {
         let mut buf = Vec::new();
         for &d in dims {
@@ -538,6 +544,7 @@ pub mod writer {
         buf
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_u8_tensor(name: &str, dims: &[usize], values: &[u8]) -> Vec<u8> {
         let mut buf = Vec::new();
         for &d in dims {
@@ -551,6 +558,7 @@ pub mod writer {
         buf
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_i8_tensor(name: &str, dims: &[usize], values: &[i8]) -> Vec<u8> {
         let mut buf = Vec::new();
         for &d in dims {
@@ -565,6 +573,7 @@ pub mod writer {
         buf
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn encode_model(nodes: &[Vec<u8>], initializers: &[Vec<u8>]) -> Vec<u8> {
         let mut graph = Vec::new();
         for n in nodes {

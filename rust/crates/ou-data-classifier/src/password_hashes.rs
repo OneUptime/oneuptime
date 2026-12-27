@@ -321,12 +321,6 @@ fn is_hash(value: JsStr<'_>) -> bool {
         || is_base64_digest(hash)
 }
 
-/// Whether a value is a password hash - of any scheme a store is likely to hold - rather than a
-/// password (`isPasswordHash`).
-pub fn is_password_hash(value: &str) -> bool {
-    is_hash(JsString::from(value).as_js().trim())
-}
-
 fn is_wrapped(value: JsStr<'_>, open: &str, close: &str) -> bool {
     value.len() > open.len() + close.len() && value.starts_with(open) && value.ends_with(close)
 }
@@ -436,6 +430,7 @@ fn is_after_word(word: &str) -> bool {
 /// Whether a field's name says it holds a password (`isPasswordFieldName`): `password`,
 /// `user_password`, `passwordHash`, `hashed_password`, `pwd`, `DB_PASSWORD`, `pass_hash` - and not
 /// `password_changed_at` or `boarding_pass`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn is_password_field_name(field_path: &str) -> bool {
     is_password_name(JsString::from(field_path).as_js())
 }

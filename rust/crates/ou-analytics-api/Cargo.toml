@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -50,6 +54,7 @@ uuid.workspace = true
 [dev-dependencies]
 base64.workspace = true
 http-body-util.workspace = true
+ou-analytics-api = { path = ".", features = ["testkit"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
 # What is read from the server's cache is tested with a Valkey and without one.
 ou-cache = { workspace = true, features = ["testing"] }
@@ -61,6 +66,9 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # What is queued as a row is created.
 ou-jobs.workspace = true
+ou-security = { workspace = true, features = ["testkit"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true

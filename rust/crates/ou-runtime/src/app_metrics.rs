@@ -11,12 +11,14 @@
 //! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
 //! id or an address. A metric keeps at most [`MOST_SERIES`] series, whatever it is recorded with.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+#[cfg(any(test, feature = "testing"))]
+use std::collections::BTreeSet;
 
 /// What kind of instrument a metric is, as the Monitor OneUptime page names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,18 +31,6 @@ pub enum MetricKind {
     Histogram,
     /// A value read when the metrics are sent.
     Gauge,
-}
-
-impl MetricKind {
-    /// The kind as the page's Type column says it.
-    pub fn page_name(self) -> &'static str {
-        match self {
-            Self::Counter => "Counter",
-            Self::UpDownCounter => "Up-down counter",
-            Self::Histogram => "Histogram",
-            Self::Gauge => "Gauge",
-        }
-    }
 }
 
 /// One of OneUptime's metrics about itself.
@@ -229,6 +219,7 @@ impl Metric {
     }
 
     /// The sum of a counter's series of `attributes` (`0` when none was recorded).
+    #[cfg(any(test, feature = "testing"))]
     pub fn sum_of(&'static self, attributes: &[(&str, &str)]) -> f64 {
         match self.series_of(attributes) {
             Some(Series::Sum(sum)) => sum,
@@ -256,6 +247,7 @@ impl Metric {
     }
 
     /// The attribute keys of every series recorded so far.
+    #[cfg(any(test, feature = "testing"))]
     pub fn recorded_attribute_keys(&'static self) -> BTreeSet<String> {
         let series = registry().series.lock();
         let mut keys: BTreeSet<String> = series
@@ -592,12 +584,6 @@ pub const SEMAPHORE_ACQUIRE_DURATION_BUCKETS_IN_MS: &[f64] = &[
     1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0,
 ];
 
-/// Bucket bounds of an answer from the other servers to who follows a change, in ms
-/// (`REALTIME_CLUSTER_RPC_BUCKETS_IN_MS`).
-pub const REALTIME_CLUSTER_RPC_BUCKETS_IN_MS: &[f64] = &[
-    1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
-];
-
 /// Bucket bounds of a write's wait to learn who could read what it changes, in ms
 /// (`getRealtimeBeforeWriteDecisionDuration`'s).
 pub const REALTIME_BEFORE_WRITE_DECISION_BUCKETS_IN_MS: &[f64] = &[
@@ -740,6 +726,18 @@ pub mod worker;
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    impl MetricKind {
+        /// The kind as the page's Type column says it.
+        fn page_name(self) -> &'static str {
+            match self {
+                Self::Counter => "Counter",
+                Self::UpDownCounter => "Up-down counter",
+                Self::Histogram => "Histogram",
+                Self::Gauge => "Gauge",
+            }
+        }
+    }
 
     static TEST_COUNTER: Metric = Metric {
         name: "test.app_metrics.count",
@@ -1146,18 +1144,86 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_http_metrics() {
-        for (language, note) in notes_before_each_table("| `http.server.request.count`") {
-            for metric in http::ALL {
+    /// The notes before a table name those of its metrics that a Rust server has nothing to record
+    /// of, and no other. A table without any says of none that this release leaves it out.
+    fn assert_notes_leave_out(
+        notes: Vec<(String, String)>,
+        metrics: &[&Metric],
+        no_counterpart: &[&Metric],
+    ) {
+        for (language, note) in notes {
+            for metric in metrics {
                 let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = http::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
+                let left_out = no_counterpart.iter().any(|other| other.name == metric.name);
                 assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
             }
-            if http::NOT_RECORDED.is_empty() {
-                assert!(!note.contains("not yet"), "{language}: {note}");
+            assert!(!note.contains("not yet"), "{language}: {note}");
+            if no_counterpart.is_empty() {
+                for leaves_out in ["This release", "over OTLP yet", "does not record"] {
+                    assert!(!note.contains(leaves_out), "{language}: {note}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_which_metrics_a_rust_server_has_nothing_to_record_of() {
+        let tables: [(&str, &[&Metric], &[&Metric]); 11] = [
+            ("http.server.request.count", &http::ALL, &[]),
+            ("worker.job.count", &worker::ALL, &[]),
+            ("db.client.operation.count", &database::ALL, &[]),
+            ("status.check.success", &health::ALL, &[]),
+            (
+                "telemetry.ingest.request.count",
+                &telemetry_ingest::ALL,
+                &telemetry_ingest::NO_COUNTERPART,
+            ),
+            ("oneuptime.workflow.run.count", &automation::ALL, &[]),
+            ("oneuptime.auth.attempt.count", &access::ALL, &[]),
+            (
+                "oneuptime.redis.reconnect.count",
+                &cache::ALL,
+                &cache::NO_COUNTERPART,
+            ),
+            (
+                "oneuptime.realtime.connections.active",
+                &realtime::ALL,
+                &realtime::NO_COUNTERPART,
+            ),
+            (
+                "notification.trigger.count",
+                &notification::ALL,
+                &notification::NO_COUNTERPART,
+            ),
+            // The note before the probe table names `probe.dispatch.lag` and
+            // `probe.monitor_test.wait` to say that `app` servers record them instead of probes.
+            ("probe.monitor.check.count", &[], &[]),
+        ];
+        for (first, metrics, no_counterpart) in tables {
+            let notes = notes_before_each_table(&format!("| `{first}`"));
+            assert_notes_leave_out(notes, metrics, no_counterpart);
+        }
+        // Nor does the backlog alert, which reads `queue.size`, say it is not recorded.
+        for language in languages_of("self-hosted/monitor-oneuptime.md") {
+            let text = page_text(&language);
+            assert!(!text.contains("does not record `queue.size`"), "{language}");
+        }
+    }
+
+    #[test]
+    fn each_notification_delivery_metrics_page_says_of_no_metric_that_it_is_left_out() {
+        let notes = notes_before_each_table_on(
+            "self-hosted/notification-delivery-metrics.md",
+            "| `notification.trigger.count`",
+        );
+        let metrics: Vec<&Metric> = notification::ALL
+            .into_iter()
+            .filter(|metric| metric.name.starts_with("notification."))
+            .collect();
+        for (language, note) in notes {
+            for metric in &metrics {
+                let name = format!("`{}`", metric.name);
+                assert!(!note.contains(&name), "{language}: {name}\n{note}");
             }
         }
     }
@@ -1173,24 +1239,6 @@ mod tests {
                 !metric.bounds.is_empty(),
                 "{}",
                 metric.name
-            );
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_worker_metrics() {
-        for (language, note) in notes_before_each_table("| `worker.job.count`") {
-            for metric in worker::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = worker::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-            // Nor does the backlog alert, which reads `queue.size`, say it is not recorded.
-            assert!(
-                !page_text(&language).contains("does not record `queue.size`"),
-                "{language}"
             );
         }
     }
@@ -1399,20 +1447,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_telemetry_ingestion() {
-        for (language, note) in notes_before_each_table("| `telemetry.ingest.request.count`") {
-            for metric in telemetry_ingest::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = telemetry_ingest::NOT_RECORDED
-                    .iter()
-                    .chain(telemetry_ingest::NO_COUNTERPART.iter())
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-        }
-    }
-
     /// People write alerts from these rows, so a value that is counted and not named stays unseen.
     #[test]
     fn each_monitor_oneuptime_page_names_what_a_replay_chunk_is_counted_under() {
@@ -1497,37 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_workflows_and_ai() {
-        for (language, note) in notes_before_each_table("| `oneuptime.workflow.run.count`") {
-            for metric in automation::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = automation::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-            if automation::NOT_RECORDED.is_empty() {
-                for leaves_out in ["This release", "not yet"] {
-                    assert!(!note.contains(leaves_out), "{language}: {note}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn runner_job_helpers_track_active_count_and_duration_and_every_table_is_recorded() {
-        assert!(http::NOT_RECORDED.is_empty());
-        assert!(worker::NOT_RECORDED.is_empty());
-        assert!(database::NOT_RECORDED.is_empty());
-        assert!(health::NOT_RECORDED.is_empty());
-        assert!(telemetry_ingest::NOT_RECORDED.is_empty());
-        assert!(automation::NOT_RECORDED.is_empty());
-        assert!(access::NOT_RECORDED.is_empty());
-        assert!(cache::NOT_RECORDED.is_empty());
-        assert!(realtime::NOT_RECORDED.is_empty());
-        assert!(notification::NOT_RECORDED.is_empty());
-        assert!(probe::NOT_RECORDED.is_empty());
-
+    fn runner_job_helpers_track_active_count_and_duration() {
         let active_before = automation::RUNNER_JOB_ACTIVE.sum_of(&[("job.kind", "runbook")]);
         {
             let _guard = automation::start_runner_job(automation::RunnerJobKind::Runbook);
@@ -1593,24 +1597,6 @@ mod tests {
     }
 
     #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_sign_ins_and_billing() {
-        for (language, note) in notes_before_each_table("| `oneuptime.auth.attempt.count`") {
-            for metric in access::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = access::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-            if access::NOT_RECORDED.is_empty() {
-                for leaves_out in ["This release", "not yet"] {
-                    assert!(!note.contains(leaves_out), "{language}: {note}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn each_valkey_cache_and_lock_metric_is_the_one_the_monitor_oneuptime_page_lists() {
         assert_eq!(
             rows_under("### Valkey, caches and locks"),
@@ -1623,20 +1609,6 @@ mod tests {
                 "{}",
                 metric.name
             );
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_valkey_and_locks() {
-        for (language, note) in notes_before_each_table("| `oneuptime.redis.reconnect.count`") {
-            for metric in cache::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = cache::NOT_RECORDED
-                    .iter()
-                    .chain(cache::NO_COUNTERPART.iter())
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
         }
     }
 
@@ -1897,54 +1869,6 @@ mod tests {
     }
 
     #[test]
-    fn each_notification_delivery_metrics_page_says_what_this_release_leaves_out() {
-        for (language, note) in notes_before_each_table_on(
-            "self-hosted/notification-delivery-metrics.md",
-            "| `notification.trigger.count`",
-        ) {
-            for metric in notification::ALL
-                .iter()
-                .filter(|metric| metric.name.starts_with("notification."))
-            {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = notification::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_notifications() {
-        for (language, note) in notes_before_each_table("| `notification.trigger.count`") {
-            for metric in notification::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = notification::NOT_RECORDED
-                    .iter()
-                    .chain(notification::NO_COUNTERPART.iter())
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_live_updates() {
-        for (language, note) in notes_before_each_table("| `oneuptime.realtime.connections.active`")
-        {
-            for metric in realtime::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = realtime::NOT_RECORDED
-                    .iter()
-                    .chain(realtime::NO_COUNTERPART.iter())
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-        }
-    }
-
-    #[test]
     fn the_pages_live_updates_hold_and_what_they_are_told_are_counted_as_node_counted_them() {
         realtime::observe_live_updates(|| {
             Some(realtime::LiveUpdatesNow {
@@ -2049,24 +1973,6 @@ mod tests {
         );
         for metric in health::ALL {
             assert!(metric.bounds.is_empty(), "{}", metric.name);
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_health_metrics() {
-        for (language, note) in notes_before_each_table("| `status.check.success`") {
-            for metric in health::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = health::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-            if health::NOT_RECORDED.is_empty() {
-                for leaves_out in ["This release", "not yet"] {
-                    assert!(!note.contains(leaves_out), "{language}: {note}");
-                }
-            }
         }
     }
 
@@ -2307,53 +2213,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_probe_metrics() {
-        let mut languages: Vec<String> = std::fs::read_dir(content_dir())
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter(|entry| {
-                        entry
-                            .path()
-                            .join("self-hosted/monitor-oneuptime.md")
-                            .is_file()
-                    })
-                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        languages.sort();
-        assert!(languages.len() >= 17, "{languages:?}");
-        for language in languages {
-            let text = page_text(&language);
-            let at = text
-                .find("| `probe.monitor.check.count`")
-                .unwrap_or_default();
-            let before_table: Vec<&str> = text[..at]
-                .lines()
-                .rev()
-                .skip_while(|line| line.starts_with('|') || line.trim().is_empty())
-                .take(3)
-                .collect();
-            let note = before_table.join("\n");
-            for metric in probe::NOT_RECORDED {
-                assert!(
-                    note.contains(&format!("`{}`", metric.name)),
-                    "{language}: {}",
-                    metric.name
-                );
-            }
-            // With every probe metric recorded, and sent over OTLP by the probes and the
-            // `app` servers alike, no page says this release leaves one out.
-            if probe::NOT_RECORDED.is_empty() {
-                for leaves_out in ["This release", "over OTLP yet", "does not record"] {
-                    assert!(!note.contains(leaves_out), "{language}: {note}");
-                }
-            }
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn ee_access_and_otlp_log_queue_helpers_record_exact_attributes() {
         access::count_license_sync(access::LicenseSyncOutcome::Success);
@@ -2481,22 +2340,6 @@ mod tests {
                 "{}",
                 metric.name
             );
-        }
-    }
-
-    #[test]
-    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_databases() {
-        for (language, note) in notes_before_each_table("| `db.client.operation.count`") {
-            for metric in database::ALL {
-                let named = note.contains(&format!("`{}`", metric.name));
-                let left_out = database::NOT_RECORDED
-                    .iter()
-                    .any(|not_recorded| not_recorded.name == metric.name);
-                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
-            }
-            if database::NOT_RECORDED.is_empty() {
-                assert!(!note.contains("not yet"), "{language}: {note}");
-            }
         }
     }
 

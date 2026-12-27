@@ -453,6 +453,7 @@ impl std::fmt::Debug for CallerContext {
 
 impl CallerContext {
     /// Creates an unrestricted root caller scoped to `tenant_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn root(tenant_id: impl Into<String>) -> Self {
         Self {
             tenant_id: Some(tenant_id.into()),
@@ -463,6 +464,7 @@ impl CallerContext {
     }
 
     /// Creates a project owner caller for `tenant_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn project_owner(tenant_id: impl Into<String>, user_id: impl Into<String>) -> Self {
         let mut perms = BTreeSet::new();
         perms.insert("ProjectOwner".to_string());

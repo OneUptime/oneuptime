@@ -77,6 +77,7 @@ pub static MARKETPLACE_USAGE_REPORT_COUNT: Metric = counter(
 );
 
 /// Every metric of the page's sign-ins, limits, billing and integrations table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 11] = [
     &AUTH_ATTEMPT_COUNT,
     &RATE_LIMIT_REJECTED_COUNT,
@@ -90,10 +91,6 @@ pub static ALL: [&Metric; 11] = [
     &BILLING_METERED_REPORT_PASS_PROJECTS_LEFT,
     &MARKETPLACE_USAGE_REPORT_COUNT,
 ];
-
-/// Every sign-in, rate-limit, integration-read, license, billing and marketplace metric
-/// is recorded.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// How a sign-in attempt was made (`auth.method`, Node's `AuthMetricMethod`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

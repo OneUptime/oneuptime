@@ -228,13 +228,6 @@ pub async fn within<T, E: std::fmt::Display>(
         .map_err(|error| error.to_string())
 }
 
-/// Asks PostgreSQL for `SELECT 1`.
-pub async fn check_postgres(pool: &PgPool) -> Result<(), String> {
-    within(CHECK_TIMEOUT, sqlx::query("SELECT 1").execute(pool))
-        .await
-        .map(|_| ())
-}
-
 /// Asks PostgreSQL for `SELECT 1`: what its client said when it does not answer, or, of a
 /// certificate that was refused, how to put that right (`#14274`). For the log.
 pub async fn check_postgres_with_tls(pool: &PgPool, tls: &PostgresTlsInfo) -> Result<(), String> {

@@ -5,7 +5,7 @@
 use crate::common::{ndjson, owner_headers, send_json, MockClickHouse};
 use axum::http::{Method, StatusCode};
 use ou_analytics_api::llm_conversations::read_call_content;
-use ou_analytics_api::promql_loki::{parse_logql, parse_promql, LogQLExpr};
+use ou_analytics_api::promql_loki::{check_logql, parse_promql};
 use ou_testkit::{block_on_a_server_thread, on_a_server_thread};
 use serde_json::{json, Map, Value};
 
@@ -21,8 +21,8 @@ fn deepest(query: impl Fn(usize) -> String, is_read: impl Fn(&str) -> bool) -> S
 }
 
 /// What `query` is read as on a server's thread.
-fn read_logql(query: String) -> std::io::Result<Result<LogQLExpr, String>> {
-    on_a_server_thread(move || parse_logql(&query))
+fn read_logql(query: String) -> std::io::Result<Result<(), String>> {
+    on_a_server_thread(move || check_logql(&query))
 }
 
 /// `inner` between `count` of `open` and as many of `close`.
@@ -98,8 +98,8 @@ fn a_query_of_terms_in_the_parameters_of_parameters_is_refused() -> TestResult {
         [
             parse_promql(&short_promql).err(),
             parse_promql(&promql).err(),
-            parse_logql(&short_logql).err(),
-            parse_logql(&logql).err(),
+            check_logql(&short_logql).err(),
+            check_logql(&logql).err(),
         ]
     })?;
     let too_deep = |language: &str| Some(format!("{language} is nested too deeply"));
@@ -202,7 +202,7 @@ fn the_deepest_queries_that_are_read_are_answered() -> TestResult {
             let metric = r#"rate({app="api"} | logfmt [5m])"#;
             format!("{}{metric}{}", before.repeat(levels), after.repeat(levels))
         };
-        let query = deepest(nested, |query| parse_logql(query).is_ok());
+        let query = deepest(nested, |query| check_logql(query).is_ok());
         let asked = json!({"query": query, "time": 1_577_836_800});
         let (status, answer) = answered("/loki/loki/api/v1/query", point.clone(), asked)?;
         assert_eq!(status, StatusCode::OK, "{query}: {answer}");

@@ -441,6 +441,7 @@ impl ActiveRoomRegistry {
     }
 
     /// Returns the number of active rooms with at least one listener.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn active_room_count(&self) -> usize {
         self.maps.lock().room_to_sockets.len()
     }
@@ -557,6 +558,7 @@ impl ModelEventBatcher {
     }
 
     /// Drains up to `max_per_delivery` model IDs for `key`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn drain_next(&self, key: &BatchKey) -> Vec<String> {
         self.drain_next_with_owners(key).0
     }
@@ -636,6 +638,7 @@ pub struct RealtimeBus {
 
 impl RealtimeBus {
     /// Creates the default zero-Valkey single-node in-memory broadcast bus.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> Self {
         let (cluster_tx, _) = broadcast::channel(512);
         let (access_tx, _) = broadcast::channel(512);
@@ -669,6 +672,7 @@ impl RealtimeBus {
 
     /// Creates a sibling peer sharing this bus's in-memory broadcast channels under a fresh
     /// `node_id` (returns `None` when using an external `PubSubBackend`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn peer_in_memory(&self) -> Option<Self> {
         match &self.backend {
             RealtimeBusBackend::InMemory {
@@ -698,6 +702,7 @@ impl RealtimeBus {
     }
 
     /// Returns `true` when operating in multi-replica `ou-cache` Pub/Sub mode.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_ha_pubsub(&self) -> bool {
         matches!(self.backend, RealtimeBusBackend::PubSub(_))
     }

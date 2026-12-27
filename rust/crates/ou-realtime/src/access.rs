@@ -63,11 +63,13 @@ impl RealtimeClock for SystemRealtimeClock {
 }
 
 /// Controllable clock for unit and integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct ManualRealtimeClock {
     now_ms: AtomicU64,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ManualRealtimeClock {
     /// Creates a clock starting at `initial_ms`.
     pub fn new(initial_ms: u64) -> Self {
@@ -87,6 +89,7 @@ impl ManualRealtimeClock {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl RealtimeClock for ManualRealtimeClock {
     fn now_ms(&self) -> u64 {
         self.now_ms.load(Ordering::SeqCst)
@@ -192,6 +195,7 @@ impl HandshakeCredentials {
     }
 
     /// Returns the project-specific SSO token for `project_id`, if present.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn sso_token_for(&self, project_id: &str) -> Option<&str> {
         self.sso_tokens
             .get(&project_id.trim().to_ascii_lowercase())
@@ -401,6 +405,7 @@ pub struct AnalyticsReadScope {
 
 impl AnalyticsReadScope {
     /// Scope permitting every resource in the project (no allow-list and no blocks).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn project_wide() -> Self {
         Self {
             readable_ids: None,
@@ -409,6 +414,7 @@ impl AnalyticsReadScope {
     }
 
     /// Scope permitting no resources.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn nothing() -> Self {
         Self {
             readable_ids: Some(HashSet::new()),
@@ -886,6 +892,7 @@ impl RealtimeAudience {
 
     /// Resolves readable lowercased record IDs per distinct `RealtimeReaders::key_for`
     /// identity. Never errors: a listener whose lookup fails reads nothing (fail-closed).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn get_readable_ids(
         &self,
         provider: Arc<dyn RealtimeAuthProvider>,
@@ -1280,11 +1287,13 @@ impl RealtimeSessions {
     }
 
     /// Number of currently tracked live sessions.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn live_count(&self) -> usize {
         self.live.lock().len()
     }
 
     /// Number of ended-session entries currently retained in the LRU.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn ended_count(&self) -> usize {
         self.ended.lock().len()
     }

@@ -132,6 +132,7 @@ pub fn postmortem_store(composition: &Composition) -> PgPostmortemDocumentStore 
 
 /// The socket's routes for `composition`'s server, on `bus`, with no Enterprise
 /// session length limits.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn router(
     composition: &Composition,
     signing_key: &TokenSigningKey,

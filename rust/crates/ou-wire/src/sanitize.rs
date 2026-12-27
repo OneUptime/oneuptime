@@ -16,17 +16,6 @@ fn is_object_or_array(value: &Value) -> bool {
     matches!(value, Value::Object(_) | Value::Array(_))
 }
 
-fn contains_unsafe_path(segments: &[&str], terminal_value: &Value) -> bool {
-    for (idx, seg) in segments.iter().enumerate() {
-        if is_unsafe_path_segment(seg)
-            && (idx + 1 < segments.len() || is_object_or_array(terminal_value))
-        {
-            return true;
-        }
-    }
-    false
-}
-
 /// Recursively copies a JSON value while dropping any object/array stored at an
 /// unsafe key (`__proto__`, `prototype`, `constructor`), preserving primitives.
 pub fn copy_safe_json_value(value: &Value) -> Value {
@@ -44,42 +33,6 @@ pub fn copy_safe_json_value(value: &Value) -> Value {
         }
         primitive => primitive.clone(),
     }
-}
-
-/// Converts dotted keys into nested JSON objects with exact parity to
-/// `JSONFunctions.nestJson` (dropping unsafe intermediate segments and
-/// object/array terminal values under unsafe keys, while keeping primitive
-/// terminal values).
-pub fn nest_json(flat: &Map<String, Value>) -> Map<String, Value> {
-    let mut root = Map::new();
-
-    for (raw_key, value) in flat {
-        let segments: Vec<&str> = raw_key.split('.').filter(|s| !s.is_empty()).collect();
-        if segments.is_empty() || contains_unsafe_path(&segments, value) {
-            continue;
-        }
-
-        let safe_val = copy_safe_json_value(value);
-        insert_nested(&mut root, &segments, safe_val);
-    }
-
-    root
-}
-
-fn insert_nested(current: &mut Map<String, Value>, segments: &[&str], value: Value) {
-    if let [last] = segments {
-        current.insert((*last).to_string(), value);
-        return;
-    }
-
-    let head = segments[0];
-    let tail = &segments[1..];
-    let mut child = match current.remove(head) {
-        Some(Value::Object(map)) => map,
-        _ => Map::new(),
-    };
-    insert_nested(&mut child, tail, value);
-    current.insert(head.to_string(), Value::Object(child));
 }
 
 /// Flattens nested JSON objects into dot-separated keys, skipping unsafe paths.

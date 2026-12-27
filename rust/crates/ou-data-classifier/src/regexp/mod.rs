@@ -76,6 +76,7 @@ impl Regex {
     }
 
     /// Whether the pattern compiled.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_compiled(&self) -> bool {
         self.program.is_some()
     }

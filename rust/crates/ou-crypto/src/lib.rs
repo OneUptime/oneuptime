@@ -70,11 +70,6 @@ pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> String {
     hex::encode(hmac_sha256_bytes(key, data))
 }
 
-/// Standard base64 RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
-pub fn hmac_sha256_base64(key: &[u8], data: &[u8]) -> String {
-    STANDARD.encode(hmac_sha256_bytes(key, data))
-}
-
 /// Base64url (no padding) RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
 pub fn hmac_sha256_base64url(key: &[u8], data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(hmac_sha256_bytes(key, data))
@@ -451,23 +446,6 @@ pub fn verify_password(
     Ok(timing_safe_equal(&legacy_hash_bare(plain, secret), stored))
 }
 
-/// Verifies a password against `current_secret`, falling back to `previous_secret` during rotation.
-pub fn verify_password_with_rotation(
-    plain: &str,
-    stored: &str,
-    salt: Option<&str>,
-    current_secret: &str,
-    previous_secret: Option<&str>,
-) -> Result<bool, CryptoError> {
-    if verify_password(plain, stored, salt, current_secret)? {
-        return Ok(true);
-    }
-    if let Some(prev) = previous_secret.filter(|p| !p.is_empty() && *p != current_secret) {
-        return verify_password(plain, stored, salt, prev);
-    }
-    Ok(false)
-}
-
 // ============================================================================
 // 3. Constant-Time Comparison, TokenSigningKey & InlineImageAccessTokenSync
 // ============================================================================
@@ -565,15 +543,20 @@ pub fn verify_hs256_jwt<T: for<'de> Deserialize<'de>>(
         .map_err(|e| CryptoError::InvalidJwt(format!("invalid payload JSON: {e}")))
 }
 
-/// Generates a 64-lowercase-hex-char CSPRNG image access token matching `FileService.ts`.
-pub fn generate_inline_image_access_token() -> String {
-    generate_password_salt()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// Standard base64 RFC 2104 HMAC-SHA256 of `data` keyed by `key`.
+    fn hmac_sha256_base64(key: &[u8], data: &[u8]) -> String {
+        STANDARD.encode(hmac_sha256_bytes(key, data))
+    }
+
+    /// Generates a 64-lowercase-hex-char CSPRNG image access token matching `FileService.ts`.
+    fn generate_inline_image_access_token() -> String {
+        generate_password_salt()
+    }
 
     const GOLDEN_CRYPTO_JSON: &str = include_str!("../fixtures/golden_crypto.json");
 
@@ -627,7 +610,6 @@ mod tests {
         let plain = pw["plaintext"].as_str().ok_or("pw plain")?;
         let salt = pw["salt"].as_str().ok_or("pw salt")?;
         let scrypt_cur = pw["scryptHashCurrent"].as_str().ok_or("scrypt cur")?;
-        let scrypt_prev = pw["scryptHashPrevious"].as_str().ok_or("scrypt prev")?;
         let legacy_v2 = pw["legacyV2Hash"].as_str().ok_or("v2")?;
         let legacy_bare = pw["legacyBareHash"].as_str().ok_or("bare")?;
 
@@ -640,34 +622,19 @@ mod tests {
         let rust_scrypt = hash_password(plain, salt, current)?;
         assert_eq!(rust_scrypt, scrypt_cur);
 
-        // Rotation verification against previous secret
-        assert!(verify_password_with_rotation(
+        // Hashed with the secret before this one, it is verified with that one alone.
+        let previous_scrypt = hash_password(plain, salt, previous)?;
+        assert!(verify_password(
             plain,
-            scrypt_prev,
+            &previous_scrypt,
             Some(salt),
-            current,
-            Some(previous)
+            previous
         )?);
-        assert!(!verify_password_with_rotation(
-            "wrong",
-            scrypt_prev,
-            Some(salt),
-            current,
-            Some(previous)
-        )?);
-        assert!(verify_password_with_rotation(
+        assert!(!verify_password(
             plain,
-            scrypt_cur,
+            &previous_scrypt,
             Some(salt),
-            current,
-            Some(previous)
-        )?);
-        assert!(!verify_password_with_rotation(
-            "wrong",
-            scrypt_cur,
-            Some(salt),
-            current,
-            Some(current)
+            current
         )?);
 
         // Legacy SHA-256 parity

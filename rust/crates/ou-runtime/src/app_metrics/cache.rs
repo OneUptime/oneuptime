@@ -28,6 +28,7 @@ pub static CACHE_EVICTION_COUNT: Metric = counter(
     &["cache.tier", "reason"],
     "Number of in-memory cache evictions or rejections, partitioned by tier and reason (capacity, ttl, oversized).",
 );
+#[cfg(test)]
 pub static CACHE_RULE_SET_GENERATION_COUNT: Metric = counter(
     "oneuptime.cache.rule_set.generation.count",
     "1",
@@ -55,6 +56,7 @@ pub static SEMAPHORE_LOCK_LOST_COUNT: Metric = counter(
 );
 
 /// Every metric of the page's Valkey, caches and locks table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 8] = [
     &REDIS_RECONNECT_COUNT,
     &REDIS_CONNECTED,
@@ -66,11 +68,9 @@ pub static ALL: [&Metric; 8] = [
     &SEMAPHORE_LOCK_LOST_COUNT,
 ];
 
-/// Those this release does not record yet: none.
-pub static NOT_RECORDED: [&Metric; 0] = [];
-
 /// Those a Rust server has nothing to record of: it keeps no project's rules between the
 /// incidents and alerts it creates, reading them each time, so no generation of them starts.
+#[cfg(test)]
 pub static NO_COUNTERPART: [&Metric; 1] = [&CACHE_RULE_SET_GENERATION_COUNT];
 
 /// Counts a reconnection of the Valkey client `client` (`redis.client`: `primary`).

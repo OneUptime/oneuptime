@@ -6,7 +6,6 @@
 //! caller's read scope narrows each read, as it narrows every read of the
 //! table.
 
-use super::numbers::sum_of;
 use super::summary::is_usd;
 use crate::caller::caller_of;
 use crate::read_scope::{PgResourceScopeStore, ReadScopes};
@@ -388,16 +387,6 @@ impl<'a> CloudCostReader<'a> {
                 }
             })
             .collect())
-    }
-
-    /// What the scope's costs came to.
-    pub async fn total(&self, scope: &CostScope) -> Result<f64, AnalyticsApiError> {
-        Ok(sum_of(
-            self.sums(scope, &[], false)
-                .await?
-                .iter()
-                .map(|sum| sum.value),
-        ))
     }
 }
 

@@ -18,7 +18,7 @@ use ou_app::licensing::{
     EnterpriseLicenseTokenSource, EnterpriseLicenseVerification, EnterpriseLicensing,
     EnterpriseMarketplaceBillingState, LicenseResponseAudience, LicenseResponseConfig,
     LicenseResponseData, LicenseResponseSettings, LicenseRoute, ReleaseChannel, SeatUsage,
-    LICENSE_PATH, LICENSE_RESPONSE_CONFIG_SELECT, NO_LICENSE_MESSAGE,
+    LICENSE_PATH, LICENSE_RESPONSE_CONFIG_SELECT,
 };
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::session_length::{SessionLengthSource, SessionLengths};
@@ -177,7 +177,10 @@ fn the_snapshot_names_and_reads_as_nodes_does() -> TestResult {
         missing.features,
         EnterpriseLicenseFeatures::Listed(Vec::new())
     );
-    assert_eq!(missing.message.as_deref(), Some(NO_LICENSE_MESSAGE));
+    assert_eq!(
+        missing.message.as_deref(),
+        Some("No OneUptime Enterprise license is installed.")
+    );
     assert_eq!(
         EnterpriseLicenseSnapshot::missing(Some(""))
             .message

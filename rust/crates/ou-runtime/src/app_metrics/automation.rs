@@ -142,6 +142,7 @@ pub static MCP_TOOL_CALL_DURATION: Metric = histogram(
 );
 
 /// Every metric of the page's workflows, runbooks, runner and AI table, in its order.
+#[cfg(test)]
 pub static ALL: [&Metric; 18] = [
     &WORKFLOW_RUN_COUNT,
     &WORKFLOW_RUN_DURATION,
@@ -162,9 +163,6 @@ pub static ALL: [&Metric; 18] = [
     &MCP_TOOL_CALL_COUNT,
     &MCP_TOOL_CALL_DURATION,
 ];
-
-/// Every workflow, runbook, runner and AI metric is recorded.
-pub static NOT_RECORDED: [&Metric; 0] = [];
 
 /// Kind of job executed by the OneUptime Runner (`job.kind` on `oneuptime.runner.job.*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

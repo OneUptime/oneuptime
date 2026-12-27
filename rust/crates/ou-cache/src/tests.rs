@@ -14,6 +14,14 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+impl RenewableLockGuard {
+    /// Wraps an already-acquired `lease` and begins extending it every 80% of
+    /// `ttl` whenever `lock.supports_extend()` is true.
+    fn start(lock: Arc<dyn DistributedLock>, lease: LockLease, ttl: Duration) -> Self {
+        Self::start_with_options(lock, lease, ttl, RenewableLockOptions::default())
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A certificate made for one test, and its key, as PEM.

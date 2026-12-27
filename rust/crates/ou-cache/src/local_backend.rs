@@ -308,6 +308,7 @@ impl LocalCacheBackend {
     }
 
     /// Runs pending `moka` maintenance tasks (such as capacity eviction callbacks) immediately.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn run_pending_tasks(&self) {
         self.cache.run_pending_tasks();
     }

@@ -425,11 +425,6 @@ impl MigrationLockSettings {
 /// PostgreSQL's own `statement_timeout` win first where it applies, #15434).
 pub const NODE_QUERY_TIMEOUT_SLACK_MS: u64 = 5_000;
 
-/// Default client-side PostgreSQL query timeout when both
-/// `DATABASE_STATEMENT_TIMEOUT_MS` and `DATABASE_QUERY_TIMEOUT_MS` are unset:
-/// Node's 35 s (`30_000 + 5_000`).
-pub const NODE_QUERY_TIMEOUT_MS: u64 = NODE_STATEMENT_TIMEOUT_MS + NODE_QUERY_TIMEOUT_SLACK_MS;
-
 /// How long a statement of the server waits for a lock when
 /// `DATABASE_LOCK_TIMEOUT_MS` is unset: Node's 3 s, the `lock_timeout` the
 /// PostgreSQL of Docker Compose and of the chart sets.

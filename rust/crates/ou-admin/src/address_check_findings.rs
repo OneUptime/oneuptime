@@ -202,17 +202,6 @@ pub fn step_finding(
     Some(builder.build())
 }
 
-/// The finding of a step the check made, by its step: for a page that shows
-/// each (`getFindingOf`).
-pub fn finding_of(
-    result: Option<&AddressCheckResult>,
-    step: AddressCheckStep,
-    install_kind: InstallKind,
-) -> Option<HealthFinding> {
-    let result = result?;
-    step_finding(result, result.step(step)?, install_kind)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,7 +379,6 @@ mod tests {
         );
         assert!(address_check_findings(Some(&checked), InstallKind::DockerCompose).is_empty());
         assert!(address_check_findings(None, InstallKind::DockerCompose).is_empty());
-        assert!(finding_of(Some(&checked), AddressCheckStep::Host, InstallKind::Unknown).is_none());
         let _ = AddressCheckStepResult::of(AddressCheckStep::Dns, AddressCheckOutcome::Ok);
     }
 

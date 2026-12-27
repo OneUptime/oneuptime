@@ -7,12 +7,9 @@ use axum::http::{Method, StatusCode};
 use base64::Engine;
 use chrono::{TimeZone, Utc};
 use ou_analytics_api::promql_loki::{
-    build_logql_where_sql, compute_histogram_quantile, parse_duration_ms, parse_logql,
-    parse_promql, BinaryOp, EvalSeries, Grouping, LineFilterOp, LogMetricFn, LogQLExpr, MatchOp,
-    PromAggOp, PromExpr, SamplePoint,
+    compute_histogram_quantile, parse_duration_ms, parse_promql, BinaryOp, EvalSeries, Grouping,
+    MatchOp, PromAggOp, PromExpr, SamplePoint,
 };
-use ou_analytics_api::scope::TelemetryServiceFilter;
-use ou_db_ch::Statement;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -142,72 +139,6 @@ fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std
     assert!(
         p_over[0].samples[0].value.is_infinite() && p_over[0].samples[0].value.is_sign_positive()
     );
-
-    Ok(())
-}
-
-#[test]
-fn logql_parser_and_sql_compiler() -> Result<(), Box<dyn std::error::Error>> {
-    let q1 = parse_logql(
-        r#"{detected_level="error", service!="health", host=~"web-.*", env!~"dev"} |= "timeout" != "retry" |~ "err[0-9]+" !~ "ignore""#,
-    )?;
-    match &q1 {
-        LogQLExpr::Logs(pl) => {
-            assert_eq!(pl.matchers.len(), 4);
-            assert_eq!(pl.line_filters.len(), 4);
-            assert_eq!(pl.line_filters[0].op, LineFilterOp::Contains);
-            assert_eq!(pl.line_filters[1].op, LineFilterOp::NotContains);
-            assert_eq!(pl.line_filters[2].op, LineFilterOp::Regex);
-            assert_eq!(pl.line_filters[3].op, LineFilterOp::NotRegex);
-
-            let mut stmt = Statement::from_sql("SELECT * FROM oneuptime.LogItemV3");
-            let start = Utc
-                .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
-                .single()
-                .ok_or("s")?;
-            let end = Utc
-                .with_ymd_and_hms(2026, 5, 1, 11, 0, 0)
-                .single()
-                .ok_or("e")?;
-            build_logql_where_sql(
-                &mut stmt,
-                common::TEST_TENANT_ID,
-                &TelemetryServiceFilter::default(),
-                pl,
-                start,
-                end,
-            )?;
-            assert!(stmt.sql.contains("lowerUTF8(coalesce(severityText"));
-            assert!(stmt.sql.contains("position(coalesce(body, '')"));
-            assert!(stmt.sql.contains("match(coalesce(body"));
-        }
-        other => return Err(format!("expected Logs, got {other:?}").into()),
-    }
-
-    let q2 = parse_logql(r#"sum by (detected_level) (rate({level="error"} |= "500" [5m]))"#)?;
-    assert!(matches!(
-        q2,
-        LogQLExpr::Metric {
-            outer_agg: Some((PromAggOp::Sum, Some(Grouping::By(_)), None)),
-            func: LogMetricFn::Rate,
-            range_ms: 300_000,
-            ..
-        }
-    ));
-
-    let q3 = parse_logql(r#"count_over_time({service="api"}[1m])"#)?;
-    assert!(matches!(
-        q3,
-        LogQLExpr::Metric {
-            outer_agg: None,
-            func: LogMetricFn::CountOverTime,
-            range_ms: 60_000,
-            ..
-        }
-    ));
-
-    assert!(parse_logql("").is_err());
-    assert!(parse_logql("bad_func({a=\"b\"}[5m])").is_err());
 
     Ok(())
 }
@@ -574,36 +505,6 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     assert!(parse_promql(r#"metric[bad]"#).is_err());
     assert!(parse_promql(r#"(1 + 2"#).is_err());
     assert!(parse_promql(r#"metric offset bad"#).is_err());
-
-    // LogQL all level matcher ops (!=, =~, !~) and outer agg without grouping
-    for lq in [
-        r#"{level!="debug", service="api"}"#,
-        r#"{level=~"err|warn"}"#,
-        r#"{severity!~"info|debug", service="api"}"#,
-        r#"sum(count_over_time({service="api"}[2m]))"#,
-        r#"avg without (detected_level) (rate({service="api"}[1m]))"#,
-    ] {
-        let parsed = parse_logql(lq)?;
-        if let LogQLExpr::Logs(pl) = parsed {
-            let mut st = Statement::from_sql("SELECT * FROM oneuptime.LogItemV3");
-            let s = Utc
-                .with_ymd_and_hms(2026, 5, 1, 10, 0, 0)
-                .single()
-                .ok_or("s")?;
-            let e = Utc
-                .with_ymd_and_hms(2026, 5, 1, 11, 0, 0)
-                .single()
-                .ok_or("e")?;
-            build_logql_where_sql(
-                &mut st,
-                common::TEST_TENANT_ID,
-                &TelemetryServiceFilter::default(),
-                &pl,
-                s,
-                e,
-            )?;
-        }
-    }
 
     // Evaluator edge cases via HTTP: comparisons (==, !=, >, >=, <, <=, %), scalar-op-vector, vector-op-vector, histogram_quantile, counter reset, bad function args, anonymous 401
     for expr in [
@@ -1329,8 +1230,7 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
 }
 
 #[test]
-fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn std::error::Error>>
-{
+fn the_promql_parser_reads_and_refuses_its_edges() -> Result<(), Box<dyn std::error::Error>> {
     // A malformed number, and one too long for any unit.
     assert_eq!(parse_duration_ms("1.2.3"), None);
     assert_eq!(parse_duration_ms(&"9".repeat(400)), None);
@@ -1404,22 +1304,6 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
         return Err("a selector".into());
     };
     assert_eq!(escaped.matchers[0].value, "x\ry");
-
-    for query in [
-        "{job=\"a\"} x",
-        "rate(x[1m])",
-        "sum rate({a=\"b\"}[1m])",
-        "sum(rate({a=\"b\"}[1m])",
-        "sum(rate({a=\"b\"}[1m])) x",
-        "rate({a=\"b\"}[1m]) x",
-        "rate({a=\"b\"}[1m]) atan2 1",
-        "rate {a=\"b\"}",
-        "rate({a=\"b\"})",
-        "rate({a=\"b\"}[1m",
-        "rate({a=\"b\"}[1m]",
-    ] {
-        assert!(parse_logql(query).is_err(), "{query}");
-    }
     Ok(())
 }
 
@@ -3024,26 +2908,7 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
 #[tokio::test]
 async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // 1. LogQL parser error branches (invalid aggs, functions, ranges, pipeline operators, trailing input).
-    for bad in [
-        r#"{service="api"} trailing"#,
-        r#"sum {service="api"}"#,
-        r#"topk(notnum, rate({service="api"}[5m]))"#,
-        r#"topk(5 rate({service="api"}[5m]))"#,
-        r#"sum(rate({service="api"}[5m])"#,
-        r#"sum(rate({service="api"}[5m])) trailing"#,
-        r#"unknown_fn({service="api"}[5m])"#,
-        r#"rate {service="api"}[5m])"#,
-        r#"rate({service="api"})"#,
-        r#"rate({service="api"}[5m)"#,
-        r#"rate({service="api"}[5m]"#,
-        r#"rate({service="api"}[5m]) trailing"#,
-        r#"{service="api"} | env badop "prod""#,
-    ] {
-        assert!(parse_logql(bad).is_err(), "expected LogQL error for {bad}");
-    }
-
-    // 2. MockClickHouse router exercising slow-path pipeline metric evaluation across all 8 LogMetricFn
+    // MockClickHouse router exercising slow-path pipeline metric evaluation across all 8 LogMetricFn
     //    variants, line_format, regex label filters, topk/bottomk, timeouts (504), and 400/500 errors.
     let log_rows = ndjson(&[
         json!({

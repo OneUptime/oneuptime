@@ -257,6 +257,7 @@ impl PostHogDocsAnalyticsSink {
     }
 
     /// The resolved PostHog capture endpoint URL (`{host}/capture/`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn capture_url(&self) -> &str {
         &self.capture_url
     }

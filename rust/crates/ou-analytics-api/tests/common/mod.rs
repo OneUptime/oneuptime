@@ -192,12 +192,17 @@ pub async fn most_rows_read(
     Ok(rows.trim().parse()?)
 }
 
+/// The table whose records are asked for at `path`.
+pub fn table_at(path: &str) -> Option<&'static ou_schema_ir::ChTableDescriptor> {
+    ou_schema_ir::ch_tables()
+        .iter()
+        .find(|table| table.crud_api_path == Some(path))
+}
+
 /// The smallest row that a create at `path` takes, with `more` of its table's columns.
 pub fn smallest_row(path: &str, more: Value) -> Value {
     let by_server = ["projectId", "_id", "createdAt", "retentionDate"];
-    let columns = ou_schema_ir::ch_tables()
-        .iter()
-        .find(|table| table.crud_api_path == Some(path))
+    let columns = table_at(path)
         .map(|table| table.columns())
         .unwrap_or_default();
     let mut row: Map<String, Value> = columns

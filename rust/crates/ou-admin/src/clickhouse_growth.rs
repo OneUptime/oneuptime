@@ -688,6 +688,7 @@ fn default_partition_cache() -> &'static PartitionFootprintCache {
 
 /// Forgets cached ClickHouse disk partitions across the process (for tests;
 /// Node's `forgetClickhouseDiskPartitions`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn forget_clickhouse_disk_partitions() {
     default_partition_cache().forget();
 }

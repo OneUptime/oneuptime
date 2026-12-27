@@ -7,31 +7,13 @@ use std::sync::Arc;
 use ou_auth::account_mail::AccountMailer;
 use ou_cache::CacheBackend;
 use ou_config::{AppConfig, EnvSource};
-use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::PgService;
 use ou_notifications::email_service::MailService;
 use ou_notifications::server_mail::ServerMail;
 use ou_notifications::NotificationAccountMailer;
 
 use crate::database::AppDatabase;
-
-/// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
-/// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
-/// in `cache` (Valkey in HA mode, or `LocalCacheBackend` in single-node mode).
-pub fn mail_service_from_parts(
-    env: &EnvSource,
-    pg_service: Arc<PgService>,
-    cache: Option<Arc<dyn CacheBackend>>,
-    public_base_url: &str,
-) -> MailService {
-    mail_service_from_parts_with_features(
-        env,
-        pg_service,
-        cache,
-        public_base_url,
-        Arc::new(CommunityEditionFeatures),
-    )
-}
 
 /// Same as [`mail_service_from_parts`], with live [`EnterpriseFeatures`] gating
 /// `GlobalConfig.helpAndSupport` email support addresses (`#14825`).
@@ -92,10 +74,29 @@ pub fn account_mailer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::enterprise_features::CommunityEditionFeatures;
     use ou_db_pg::{InMemoryPgExecutor, PgServiceConfig};
     use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
     use ou_notifications::email_settings::{EmailServer, MailTransportType};
     use ou_notifications::email_templates::EmailEnvelope;
+
+    /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
+    /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
+    /// in `cache` (Valkey in HA mode, or `LocalCacheBackend` in single-node mode).
+    fn mail_service_from_parts(
+        env: &EnvSource,
+        pg_service: Arc<PgService>,
+        cache: Option<Arc<dyn CacheBackend>>,
+        public_base_url: &str,
+    ) -> MailService {
+        mail_service_from_parts_with_features(
+            env,
+            pg_service,
+            cache,
+            public_base_url,
+            Arc::new(CommunityEditionFeatures),
+        )
+    }
 
     #[tokio::test]
     async fn mail_service_blocks_private_smtp_when_billing_enabled_even_if_env_false(

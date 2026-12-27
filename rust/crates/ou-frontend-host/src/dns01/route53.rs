@@ -187,6 +187,7 @@ impl Route53Dns {
 
     /// The same, asked at `api_url`, and about a change every `change_poll` for `change_wait`
     /// (a test's).
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn with_api(
         mut self,
