@@ -438,6 +438,111 @@ async fn an_incident_declared_in_an_alerts_slack_channel_is_linked_to_it() -> Te
     Ok(())
 }
 
+/// The alert is read again as its form is sent. One that became private, or that cannot be read,
+/// makes its incident private: what the form started from is not for the whole project. One the
+/// person may not read is not linked, and they are told so and nothing of the alert.
+#[tokio::test]
+async fn an_alert_is_read_again_as_its_incident_is_declared() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let guests = w.team("Guests", &[EVE]).await?;
+    let member = json!({
+        "projectId": PROJECT, "teamId": guests, "permission": "ProjectMember",
+        "isBlockPermission": false,
+    });
+    w.create_row("TeamPermission", member).await?;
+    chat.connect(EVE, "U0EVE").await?;
+    let fields = json!({
+        "incidentDescription": "No order is saved.",
+        "incidentSeverity": "Critical",
+    });
+    // Its form, for an alert whose channel she opens it in.
+    let form_of = async |title: &str, channel: &str| -> TestResult<(Uuid, Form)> {
+        let alert = w.open_called(Kind::Alert, title).await?;
+        w.give_channel(Kind::Alert, alert, &channel_of_record(channel))
+            .await?;
+        Ok((
+            alert,
+            chat.window_for(chat.command("U0EVE", channel, "incident"))
+                .await?,
+        ))
+    };
+    let declared = async |title: &str| -> TestResult<(bool, Vec<Uuid>)> {
+        let incident = w.record_called("Incident", title).await?;
+        let of_it = r#"SELECT "isPrivate", ARRAY(SELECT "alertId" FROM "IncidentAlert" WHERE "incidentId" = $1)
+                       FROM "Incident" WHERE "_id" = $1"#;
+        let row = sqlx::query_as(of_it).bind(incident);
+        Ok(row.fetch_one(&w.pool).await?)
+    };
+
+    const HIDE: &str = r#"ALTER TABLE "Alert" RENAME COLUMN "isPrivate" TO "hidden""#;
+    const SHOW: &str = r#"ALTER TABLE "Alert" RENAME COLUMN "hidden" TO "isPrivate""#;
+    let may_not = "You do not have permission to link this alert to an incident:";
+    for (number, title, meanwhile, afterwards, is_private, why) in [
+        (
+            1,
+            "Became private",
+            r#"UPDATE "Alert" SET "isPrivate" = TRUE"#,
+            None,
+            true,
+            format!("{may_not} this alert is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner. Like the alert, it is private."),
+        ),
+        (
+            2,
+            "Is gone",
+            r#"DELETE FROM "Alert""#,
+            None,
+            false,
+            format!("{may_not} your access in this project does not include this alert. Ask a Project Admin for access to it."),
+        ),
+        (
+            3,
+            "Cannot be read",
+            HIDE,
+            Some(SHOW),
+            true,
+            "It could not be read just now. Like the alert, it is private.".to_string(),
+        ),
+    ] {
+        let (_, form) = form_of(title, &format!("C0ALERT{number}")).await?;
+        let linked = format!("This incident will be linked to Alert #{number}.");
+        assert_eq!(said(&form.0), linked);
+        let sent = form.filled_in("U0EVE", &fields)?;
+        run_sql(&w.pool, meanwhile.to_string()).await?;
+        assert_eq!(chat.interacts(&sent).await?, closed());
+        let told = chat.whispered(number).await?;
+        let not_linked = format!("The incident #{number} is not linked to this channel's alert.");
+        assert_eq!(told.last(), Some(&format!("{not_linked} {why}")));
+        assert_eq!(declared(title).await?, (is_private, Vec::new()), "{title}");
+        if let Some(afterwards) = afterwards {
+            run_sql(&w.pool, afterwards.to_string()).await?;
+        }
+    }
+
+    // A private alert of hers is linked, and its incident is as private.
+    let title = "Is hers";
+    let alert = w.open_called(Kind::Alert, title).await?;
+    w.change("Alert", alert, json!({ "isPrivate": true }))
+        .await?;
+    let owner = json!({ "projectId": PROJECT, "alertId": alert, "userId": EVE });
+    w.create_row("AlertOwnerUser", owner).await?;
+    w.give_channel(Kind::Alert, alert, &channel_of_record(WAR_ROOM))
+        .await?;
+    let typed = chat.command("U0EVE", WAR_ROOM, "incident");
+    let form = chat.window_for(typed).await?;
+    assert_eq!(
+        said(&form.0),
+        "This incident will be linked to Alert #4. Like the alert, it will be private."
+    );
+    let sent = form.filled_in("U0EVE", &fields)?;
+    assert_eq!(chat.interacts(&sent).await?, closed());
+    let told = chat.message(WAR_ROOM, "✅ Incident #4").await?;
+    assert!(told.contains("Linked to Alert #4."), "{told}");
+    assert_eq!(declared(title).await?, (true, vec![alert]));
+    chat.whispered(3).await?;
+    Ok(())
+}
+
 /// `incident` with a number shows that incident with its buttons, and alone the one whose
 /// channel it is typed in.
 #[tokio::test]
