@@ -324,117 +324,27 @@ pub(super) async fn load_excluded_exception_fingerprints(
         .filter_map(|s| Uuid::parse_str(s.trim()).ok())
         .collect();
 
-    let rows: Vec<String> = match (!include_resolved, !include_archived, service_uuids.is_empty()) {
-        (true, true, true) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND ("isResolved" = true OR "isArchived" = true)
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .fetch_all(pool)
-            .await
-        }
-        (true, true, false) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND ("isResolved" = true OR "isArchived" = true)
-                         AND "primaryEntityId" = ANY($2)
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .bind(&service_uuids)
-            .fetch_all(pool)
-            .await
-        }
-        (true, false, true) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND "isResolved" = true
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .fetch_all(pool)
-            .await
-        }
-        (true, false, false) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND "isResolved" = true
-                         AND "primaryEntityId" = ANY($2)
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .bind(&service_uuids)
-            .fetch_all(pool)
-            .await
-        }
-        (false, true, true) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND "isArchived" = true
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .fetch_all(pool)
-            .await
-        }
-        (false, true, false) => {
-            sqlx::query_scalar::<_, String>(
-                r#"WITH survivors AS (
-                       SELECT "_id", "fingerprint" FROM "TelemetryException"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND "isArchived" = true
-                         AND "primaryEntityId" = ANY($2)
-                   )
-                   SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
-                   UNION
-                   SELECT m."fingerprint" FROM "TelemetryException" m
-                   INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
-                   WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
-            )
-            .bind(project_uuid)
-            .bind(&service_uuids)
-            .fetch_all(pool)
-            .await
-        }
-        (false, false, _) => return Ok(HashSet::new()),
-    }
+    let exclude_resolved = !include_resolved;
+    let exclude_archived = !include_archived;
+    let rows: Vec<String> = sqlx::query_scalar::<_, String>(
+        r#"WITH survivors AS (
+               SELECT "_id", "fingerprint" FROM "TelemetryException"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND (($2 AND "isResolved" = true) OR ($3 AND "isArchived" = true))
+                 AND (cardinality($4::uuid[]) = 0 OR "primaryEntityId" = ANY($4::uuid[]))
+           )
+           SELECT "fingerprint" FROM survivors WHERE "fingerprint" IS NOT NULL
+           UNION
+           SELECT m."fingerprint" FROM "TelemetryException" m
+           INNER JOIN survivors s ON m."mergedIntoTelemetryExceptionId" = s."_id"
+           WHERE m."projectId" = $1 AND m."deletedAt" IS NULL AND m."fingerprint" IS NOT NULL"#,
+    )
+    .bind(project_uuid)
+    .bind(exclude_resolved)
+    .bind(exclude_archived)
+    .bind(&service_uuids)
+    .fetch_all(pool)
+    .await
     .map_err(|err| {
         AnalyticsApiError::Internal(format!(
             "Failed to load excluded exception fingerprints: {err}"
@@ -547,13 +457,16 @@ fn extract_sort_columns(
     out
 }
 
+/// Merges the monitor's filter fields into `query`. Returns `false` when an include/exclude
+/// combination leaves nothing that can match (so ClickHouse is not sent an empty `Includes`,
+/// which drops the predicate instead of matching nothing).
 fn merge_exception_monitor_into_query(
     query: &mut Map<String, Value>,
     monitor_obj: &Map<String, Value>,
     req: &ScopedSignalRequest,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) {
+) -> bool {
     query.insert("projectId".into(), json!(req.project_id));
     query.insert("duplicateOf".into(), json!(""));
     if !query.contains_key("time") {
@@ -568,6 +481,9 @@ fn merge_exception_monitor_into_query(
     }
     // Enforce RBAC + monitor service scope on `primaryEntityId`.
     if let Some(allowed) = &req.service_filter.service_ids {
+        if allowed.is_empty() {
+            return false;
+        }
         query.insert(
             "primaryEntityId".into(),
             json!({ "_type": "Includes", "value": allowed }),
@@ -591,19 +507,29 @@ fn merge_exception_monitor_into_query(
         }
     }
     if !query.contains_key("environment") {
-        if let Some(envs) =
-            extract_opt_string_vec(monitor_obj, "environments").filter(|v| !v.is_empty())
-        {
+        let envs = extract_opt_string_vec(monitor_obj, "environments").unwrap_or_default();
+        let excluded_envs: HashSet<String> =
+            extract_opt_string_vec(monitor_obj, "excludedEnvironments")
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+        if !envs.is_empty() {
+            let effective: Vec<String> = envs
+                .into_iter()
+                .filter(|env| !excluded_envs.contains(env))
+                .collect();
+            if effective.is_empty() {
+                return false;
+            }
             query.insert(
                 "environment".into(),
-                json!({ "_type": "Includes", "value": envs }),
+                json!({ "_type": "Includes", "value": effective }),
             );
-        } else if let Some(ex) =
-            extract_opt_string_vec(monitor_obj, "excludedEnvironments").filter(|v| !v.is_empty())
-        {
+        } else if !excluded_envs.is_empty() {
+            let ex_vec: Vec<String> = excluded_envs.into_iter().collect();
             query.insert(
                 "environment".into(),
-                json!({ "_type": "IncludesNone", "value": ex }),
+                json!({ "_type": "IncludesNone", "value": ex_vec }),
             );
         }
     }
@@ -617,6 +543,9 @@ fn merge_exception_monitor_into_query(
         if !kept.is_empty() {
             let effective: Vec<String> =
                 kept.into_iter().filter(|t| !excluded.contains(t)).collect();
+            if effective.is_empty() {
+                return false;
+            }
             query.insert(
                 "exceptionType".into(),
                 json!({ "_type": "Includes", "value": effective }),
@@ -668,6 +597,74 @@ fn merge_exception_monitor_into_query(
             );
         }
     }
+    true
+}
+
+/// Applies the window's resolved/archived fingerprint exclusions to `query`, staying under
+/// `limit` fingerprints per parameter (`withExcludedOf`, #12264). Returns `false` when every
+/// fingerprint in the window is excluded and no rows can match.
+fn apply_window_fingerprint_exclusion(
+    query: &mut Map<String, Value>,
+    window_fps: Vec<String>,
+    excluded_fps: &HashSet<String>,
+    limit: usize,
+) -> bool {
+    let left_out: Vec<String> = window_fps
+        .iter()
+        .filter(|fp| excluded_fps.contains(*fp))
+        .cloned()
+        .collect();
+    if left_out.is_empty() {
+        return true;
+    }
+    if left_out.len() <= limit {
+        query.insert(
+            "fingerprint".into(),
+            json!({ "_type": "IncludesNone", "value": left_out }),
+        );
+        return true;
+    }
+    let kept: Vec<String> = window_fps
+        .into_iter()
+        .filter(|fp| !excluded_fps.contains(fp))
+        .collect();
+    if kept.is_empty() {
+        return false;
+    }
+    if kept.len() <= limit {
+        query.insert(
+            "fingerprint".into(),
+            json!({ "_type": "Includes", "value": kept }),
+        );
+    } else {
+        tracing::warn!(
+            excluded = left_out.len(),
+            kept = kept.len(),
+            "Exception monitor preview window exceeded WINDOW_FINGERPRINT_LIST_LIMIT"
+        );
+        query.insert(
+            "fingerprint".into(),
+            json!({
+                "_type": "IncludesNone",
+                "value": left_out[..limit].to_vec(),
+            }),
+        );
+    }
+    true
+}
+
+fn empty_preview_list_response(skip: u64, limit: u32) -> Response {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "data": [],
+            "count": 0,
+            "skip": skip,
+            "limit": limit,
+            "hasMore": false,
+        })),
+    )
+        .into_response()
 }
 
 pub(super) async fn exceptions_monitor_preview_list(
@@ -711,22 +708,14 @@ pub(super) async fn exceptions_monitor_preview_list(
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
 
     if req.service_filter.denies_all() {
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "data": [],
-                "count": 0,
-                "skip": skip,
-                "limit": limit,
-                "hasMore": false,
-            })),
-        )
-            .into_response());
+        return Ok(empty_preview_list_response(skip, limit));
     }
 
     let table = schema_table("ExceptionItemV3")?;
     let mut query = caller_query;
-    merge_exception_monitor_into_query(&mut query, monitor_obj, &req, start, end);
+    if !merge_exception_monitor_into_query(&mut query, monitor_obj, &req, start, end) {
+        return Ok(empty_preview_list_response(skip, limit));
+    }
 
     let excluded_fps =
         load_excluded_exception_fingerprints(&st, &req.project_id, monitor_obj).await?;
@@ -754,42 +743,13 @@ pub(super) async fn exceptions_monitor_preview_list(
         window_fps.sort();
         window_fps.dedup();
 
-        let left_out: Vec<String> = window_fps
-            .iter()
-            .filter(|fp| excluded_fps.contains(*fp))
-            .cloned()
-            .collect();
-        if !left_out.is_empty() {
-            if left_out.len() <= WINDOW_FINGERPRINT_LIST_LIMIT {
-                query.insert(
-                    "fingerprint".into(),
-                    json!({ "_type": "IncludesNone", "value": left_out }),
-                );
-            } else {
-                let kept: Vec<String> = window_fps
-                    .into_iter()
-                    .filter(|fp| !excluded_fps.contains(fp))
-                    .collect();
-                if kept.len() <= WINDOW_FINGERPRINT_LIST_LIMIT {
-                    query.insert(
-                        "fingerprint".into(),
-                        json!({ "_type": "Includes", "value": kept }),
-                    );
-                } else {
-                    tracing::warn!(
-                        excluded = left_out.len(),
-                        kept = kept.len(),
-                        "Exception monitor preview window exceeded WINDOW_FINGERPRINT_LIST_LIMIT"
-                    );
-                    query.insert(
-                        "fingerprint".into(),
-                        json!({
-                            "_type": "IncludesNone",
-                            "value": left_out[..WINDOW_FINGERPRINT_LIST_LIMIT].to_vec(),
-                        }),
-                    );
-                }
-            }
+        if !apply_window_fingerprint_exclusion(
+            &mut query,
+            window_fps,
+            &excluded_fps,
+            WINDOW_FINGERPRINT_LIST_LIMIT,
+        ) {
+            return Ok(empty_preview_list_response(skip, limit));
         }
     }
 
@@ -1008,4 +968,204 @@ pub(super) async fn profiles_get_pprof(
         compressed,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry_api::TelemetryServiceFilter;
+
+    fn sample_req(service_filter: TelemetryServiceFilter) -> ScopedSignalRequest {
+        let now = Utc::now();
+        ScopedSignalRequest {
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            scope: crate::scope::TelemetryReadScope {
+                readable_ids: None,
+                blocked_ids: Vec::new(),
+            },
+            start: now - ChronoDuration::hours(1),
+            end: now,
+            service_filter,
+            resource_scopes: Vec::new(),
+            body: Map::new(),
+            hashed_addresses: None,
+        }
+    }
+
+    #[test]
+    fn apply_window_fingerprint_exclusion_handles_empty_and_over_limit_windows() {
+        let excluded: HashSet<String> = ["fp-1", "fp-2", "fp-3"]
+            .into_iter()
+            .map(ToString::to_string)
+            .collect();
+
+        // No overlap leaves query untouched.
+        let mut q = Map::new();
+        assert!(apply_window_fingerprint_exclusion(
+            &mut q,
+            vec!["fp-open".to_string()],
+            &excluded,
+            2,
+        ));
+        assert!(!q.contains_key("fingerprint"));
+
+        // Excluded within limit uses IncludesNone.
+        let mut q = Map::new();
+        assert!(apply_window_fingerprint_exclusion(
+            &mut q,
+            vec![
+                "fp-1".to_string(),
+                "fp-2".to_string(),
+                "fp-open".to_string()
+            ],
+            &excluded,
+            2,
+        ));
+        assert_eq!(
+            q.get("fingerprint"),
+            Some(&json!({ "_type": "IncludesNone", "value": ["fp-1", "fp-2"] }))
+        );
+
+        // Over limit with nothing remaining returns false instead of empty Includes (#21140).
+        let mut q = Map::new();
+        assert!(!apply_window_fingerprint_exclusion(
+            &mut q,
+            vec!["fp-1".to_string(), "fp-2".to_string(), "fp-3".to_string()],
+            &excluded,
+            2,
+        ));
+        assert!(!q.contains_key("fingerprint"));
+
+        // Over limit with kept within limit switches to Includes(kept).
+        let mut q = Map::new();
+        assert!(apply_window_fingerprint_exclusion(
+            &mut q,
+            vec![
+                "fp-1".to_string(),
+                "fp-2".to_string(),
+                "fp-3".to_string(),
+                "fp-open-1".to_string(),
+                "fp-open-2".to_string(),
+            ],
+            &excluded,
+            2,
+        ));
+        assert_eq!(
+            q.get("fingerprint"),
+            Some(&json!({ "_type": "Includes", "value": ["fp-open-1", "fp-open-2"] }))
+        );
+
+        // Over limit on both sides falls back to the first `limit` excluded fingerprints.
+        let mut q = Map::new();
+        assert!(apply_window_fingerprint_exclusion(
+            &mut q,
+            vec![
+                "fp-1".to_string(),
+                "fp-2".to_string(),
+                "fp-3".to_string(),
+                "fp-open-1".to_string(),
+                "fp-open-2".to_string(),
+                "fp-open-3".to_string(),
+            ],
+            &excluded,
+            2,
+        ));
+        assert_eq!(
+            q.get("fingerprint"),
+            Some(&json!({ "_type": "IncludesNone", "value": ["fp-1", "fp-2"] }))
+        );
+    }
+
+    #[test]
+    fn merge_exception_monitor_rejects_contradictory_includes_and_subtracts_excluded_envs() {
+        let req = sample_req(TelemetryServiceFilter {
+            service_ids: None,
+            excluded_service_ids: Some(vec!["svc-blocked".to_string()]),
+        });
+        let end = Utc::now();
+        let start = end - ChronoDuration::hours(1);
+
+        let empty = Map::new();
+        // Every included exceptionType also excluded -> false (matches nothing, #21140).
+        let monitor = json!({
+            "exceptionTypes": ["TypeError"],
+            "excludedExceptionTypes": ["TypeError"],
+        });
+        let mut q = Map::new();
+        assert!(!merge_exception_monitor_into_query(
+            &mut q,
+            monitor.as_object().unwrap_or(&empty),
+            &req,
+            start,
+            end,
+        ));
+
+        // Every included environment also excluded -> false (#21140).
+        let monitor = json!({
+            "environments": ["prod"],
+            "excludedEnvironments": ["prod"],
+        });
+        let mut q = Map::new();
+        assert!(!merge_exception_monitor_into_query(
+            &mut q,
+            monitor.as_object().unwrap_or(&empty),
+            &req,
+            start,
+            end,
+        ));
+
+        // Partial overlap keeps only non-excluded values and applies remaining filters.
+        let monitor = json!({
+            "environments": ["prod", "staging"],
+            "excludedEnvironments": ["staging"],
+            "exceptionTypes": ["TypeError", "RangeError"],
+            "excludedExceptionTypes": ["RangeError"],
+            "unhandledOnly": true,
+            "messageContains": "timeout",
+            "attributes": { "service.tier": "critical" },
+        });
+        let mut q = Map::new();
+        assert!(merge_exception_monitor_into_query(
+            &mut q,
+            monitor.as_object().unwrap_or(&empty),
+            &req,
+            start,
+            end,
+        ));
+        assert_eq!(
+            q.get("environment"),
+            Some(&json!({ "_type": "Includes", "value": ["prod"] }))
+        );
+        assert_eq!(
+            q.get("exceptionType"),
+            Some(&json!({ "_type": "Includes", "value": ["TypeError"] }))
+        );
+        assert_eq!(q.get("escaped"), Some(&json!(true)));
+        assert_eq!(
+            q.get("message"),
+            Some(&json!({ "_type": "Search", "value": "timeout" }))
+        );
+        assert_eq!(
+            q.get("primaryEntityId"),
+            Some(&json!({ "_type": "IncludesNone", "value": ["svc-blocked"] }))
+        );
+        assert_eq!(
+            q.get("attributes"),
+            Some(&json!({ "service.tier": "critical" }))
+        );
+
+        // Empty allowed service_ids returns false.
+        let denied_req = sample_req(TelemetryServiceFilter {
+            service_ids: Some(Vec::new()),
+            excluded_service_ids: None,
+        });
+        let mut q = Map::new();
+        assert!(!merge_exception_monitor_into_query(
+            &mut q,
+            &Map::new(),
+            &denied_req,
+            start,
+            end,
+        ));
+    }
 }

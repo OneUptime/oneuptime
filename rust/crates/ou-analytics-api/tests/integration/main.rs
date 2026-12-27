@@ -21,6 +21,7 @@ mod cut_off_conversations;
 mod drop_filter_estimate;
 mod error_patterns;
 mod exception_ai;
+mod exception_monitor_preview;
 mod hashed_addresses;
 mod insights;
 mod logql_counts;
