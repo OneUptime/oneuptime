@@ -2833,3 +2833,37 @@ async fn oneuptime_ai_s_run_is_one_step_of_an_action_it_takes_once_at_a_time() -
     assert_eq!(w.runs_without_playbook().await?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn page_on_call_clips_overlong_security_case_title() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let _ = w.alert_values().await?;
+    let policy = w.on_call_policy("Long Title On-Call").await?;
+    sqlx::query(r#"UPDATE "SecurityCase" SET "title" = $1 WHERE "_id" = $2"#)
+        .bind("z".repeat(500))
+        .bind(w.case)
+        .execute(&pool)
+        .await?;
+    let playbook = w
+        .playbook(
+            "Page Long",
+            json!([step(
+                "page",
+                "Page On-Call",
+                json!({ "onCallPolicyId": policy })
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"]);
+
+    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "projectId" = $1"#)
+        .bind(w.project)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title.chars().count(), 500);
+    assert!(title.starts_with("Security case SEC-1: "), "{title}");
+    Ok(())
+}

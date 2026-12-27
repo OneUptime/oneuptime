@@ -1568,3 +1568,50 @@ async fn r2_t4_04_blocklist_reconciler_ignores_db_host_overrides_and_plaintext_c
 
     Ok(())
 }
+
+#[tokio::test]
+async fn declare_incident_clips_overlong_security_case_title() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let (project, user) = seed_project_and_user(&pool, "Long Title Tenant").await?;
+    let (status_id, priority_id) = seed_case_taxonomy(&pool, project).await?;
+    let (sev_id, _state_id) = seed_incident_taxonomy(&pool, project).await?;
+    let long_title = "x".repeat(500);
+    let case_id = seed_case(
+        &pool,
+        SeedCase {
+            project_id: project,
+            status_id,
+            priority_id,
+            incident_id: None,
+            number: 42,
+            title: &long_title,
+            entities: json!([]),
+        },
+    )
+    .await?;
+
+    let (_state, router) = build_hooked_platform(&pool)?;
+    let pid = project.to_string();
+    let uid = user.to_string();
+    let owner = common::user_headers(&uid, &pid);
+    let resp = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-case/{case_id}/declare-incident"),
+        &owner,
+        &json!({ "incidentSeverityId": sev_id.to_string() }),
+    )
+    .await?;
+    assert_eq!(resp.status, StatusCode::OK, "body: {}", resp.text()?);
+
+    let title: String =
+        sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "projectId" = $1"#)
+            .bind(project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(title.chars().count(), 500);
+    assert!(title.starts_with("CASE-42: ") || title.starts_with("#42: ") || title.contains("42: "));
+    Ok(())
+}
