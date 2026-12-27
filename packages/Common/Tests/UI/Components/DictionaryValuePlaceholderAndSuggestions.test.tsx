@@ -4,6 +4,7 @@ import DictionaryForm, {
 } from "../../../UI/Components/Dictionary/Dictionary";
 import { DictionaryEntryValue } from "../../../UI/Components/Dictionary/DictionaryFilterOperator";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import Dictionary from "../../../Types/Dictionary";
 /*
  * The main entry, not "/extend-expect": the latter no longer ships type
@@ -186,6 +187,15 @@ const selectOption: SelectOptionFunction = (
   const option: HTMLElement = screen.getByText(optionText);
   fireEvent.mouseDown(option);
   fireEvent.click(option);
+};
+
+// Types a value into a list and takes it with Enter.
+const typeIntoSelect: SelectOptionFunction = (
+  combobox: HTMLElement,
+  text: string,
+): void => {
+  fireEvent.change(combobox, { target: { value: text } });
+  fireEvent.keyDown(combobox, { key: "Enter" });
 };
 
 /*
@@ -520,6 +530,66 @@ describe("Dictionary — the value box", () => {
       fireEvent.keyDown(valueSelect(), { key: "ArrowDown" });
 
       expect(openOptions()).toEqual(["staging", "development"]);
+    });
+
+    test.each([
+      { operator: "is any of", type: Includes },
+      { operator: "is none of", type: IncludesNone },
+    ])(
+      "$operator takes values that nothing sent yet, beside one on offer",
+      ({ operator, type }: { operator: string; type: unknown }) => {
+        const rendered: RenderResult = renderDictionary({
+          enableOperators: true,
+        });
+        addRowWithKey("env");
+
+        selectOption(operatorSelect(), operator);
+        typeIntoSelect(valueSelect(), "canary");
+        selectOption(valueSelect(), "production");
+        typeIntoSelect(valueSelect(), "  blue green ");
+
+        const emittedValue: DictionaryEntryValue =
+          rendered.lastEmitted()!["env"]!;
+        expect(emittedValue).toBeInstanceOf(type);
+        expect((emittedValue as Includes).values).toEqual([
+          "canary",
+          "production",
+          "blue green",
+        ]);
+        expect(screen.getByText("canary")).toBeInTheDocument();
+      },
+    );
+
+    test("a value typed for a key with no list of its own is taken too", () => {
+      const rendered: RenderResult = renderDictionary({
+        enableOperators: true,
+      });
+      addRowWithKey("some.unknown.attribute");
+
+      selectOption(operatorSelect(), "is any of");
+      typeIntoSelect(valueSelect(), "1864");
+
+      const emittedValue: DictionaryEntryValue =
+        rendered.lastEmitted()!["some.unknown.attribute"]!;
+      expect((emittedValue as Includes).values).toEqual(["1864"]);
+    });
+
+    test("typing a value on offer picks it, and adds no second one", () => {
+      const rendered: RenderResult = renderDictionary({
+        enableOperators: true,
+      });
+      addRowWithKey("env");
+
+      selectOption(operatorSelect(), "is any of");
+      fireEvent.change(valueSelect(), { target: { value: "staging" } });
+      expect(openOptions()).toEqual(["staging"]);
+      fireEvent.keyDown(valueSelect(), { key: "Enter" });
+      fireEvent.change(valueSelect(), { target: { value: "staging" } });
+      expect(openOptions()).toEqual([]);
+
+      const emittedValue: DictionaryEntryValue =
+        rendered.lastEmitted()!["env"]!;
+      expect((emittedValue as Includes).values).toEqual(["staging"]);
     });
 
     test("a stored value that is no longer suggested is still shown", () => {
