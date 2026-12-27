@@ -576,6 +576,49 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
     Ok(())
 }
 
+/// A store whose connection string asks for the sign-in of the machine that connects is not
+/// connected to at all, though its host may be reached, and says why.
+#[tokio::test]
+async fn a_store_that_signs_in_as_the_machine_that_connects_is_refused_unasked() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let database = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let named = format!(
+        "mongodb://127.0.0.1:{}/shop?authMechanism=MONGODB-OIDC&authMechanismProperties=ENVIRONMENT:k8s",
+        database.local_addr()?.port()
+    );
+    let store_id = store(&pool, project_id, "MongoDB", Some(&named)).await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        cache: &LocalCacheBackend::new(16),
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &ThisMachine,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+        transport: None,
+        env: None,
+    };
+    assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
+    let state = store_state(&pool, store_id).await?;
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref(),
+        Some("OneUptime's servers sign in to MongoDB only with a user name and password: SCRAM-SHA-256, SCRAM-SHA-1 or PLAIN. Connect it through a probe to sign in another way.")
+    );
+    let moment = std::time::Duration::from_millis(50);
+    let connected = tokio::time::timeout(moment, database.accept()).await;
+    assert!(connected.is_err(), "it was connected to");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> TestResult {
     let Some((_db, pool)) = database().await? else {

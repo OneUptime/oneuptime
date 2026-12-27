@@ -1,6 +1,7 @@
 //! The MongoDB driver and a server, with the relay between them.
 
 use mongodb::bson::{doc, Document};
+use mongodb::options::AuthMechanism;
 use mongodb::Client;
 use ou_http_kit::testing::run_again;
 use ou_mongodb_relay::testing::{answer_all, nested_answer, serve};
@@ -97,6 +98,29 @@ async fn what_the_server_says_itself_is_kept() -> TestResult {
     let refused = refused.ok_or("it was refused")?;
     assert!(refused.contains("not authorized on shop"), "{refused}");
     assert!(!refused.contains("127.0.0.1"), "{refused}");
+    Ok(())
+}
+
+/// `DEFAULT` names no sign-in in particular: the server's own choice, as where nothing is said.
+#[tokio::test]
+async fn a_default_sign_in_is_the_servers_choice() -> TestResult {
+    for named in [
+        "authMechanism=DEFAULT",
+        "authmechanism=DEFAULT&appName=shop",
+    ] {
+        let text = format!("mongodb://reader:secret@db.example.com/shop?{named}");
+        let credential = read_connection_string(&text).await?.credential;
+        let credential = credential.ok_or("the user is known")?;
+        assert_eq!(credential.username.as_deref(), Some("reader"));
+        assert_eq!(credential.mechanism, None, "{named}");
+    }
+    let text = "mongodb://reader:secret@db.example.com/shop?authMechanism=PLAIN";
+    let credential = read_connection_string(text).await?.credential;
+    let mechanism = credential.and_then(|credential| credential.mechanism);
+    assert_eq!(mechanism, Some(AuthMechanism::Plain));
+    assert!(read_connection_string(&text.replace("PLAIN", "DEFAULTS"))
+        .await
+        .is_err());
     Ok(())
 }
 

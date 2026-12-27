@@ -405,14 +405,58 @@ const MYSQL_FILE_PARAMETERS: &[&str] = &[
 
 const MYSQL_FILE_REFUSAL: &str = "ssl-ca, ssl-cert and ssl-key name files on the machine that connects, so OneUptime's servers cannot use them. Use ssl-mode=VERIFY_IDENTITY to check the server against public certificate authorities, or connect it through a probe.";
 
+/// The options of a MongoDB connection string that name files on the machine that connects.
 const MONGO_FILE_PARAMETERS: &[&str] = &[
     "tlscafile",
     "tlscertificatekeyfile",
+    "tlscrlfile",
     "sslca",
     "sslpemkeyfile",
 ];
 
-const MONGO_FILE_REFUSAL: &str = "tlsCAFile and tlsCertificateKeyFile name files on the machine that connects, so OneUptime's servers cannot use them. Connect through a probe to use local certificate files.";
+const MONGO_FILE_REFUSAL: &str = "tlsCAFile, tlsCertificateKeyFile and tlsCRLFile name files on the machine that connects, so OneUptime's servers cannot use them. Connect it through a probe.";
+
+/// Those that have the driver connect elsewhere than to the hosts the string names.
+const MONGO_ROUTE_PARAMETERS: &[&str] = &[
+    "proxyhost",
+    "proxyport",
+    "proxyusername",
+    "proxypassword",
+    "srvservicename",
+];
+
+const MONGO_ROUTE_REFUSAL: &str = "OneUptime's servers connect only to the hosts a MongoDB connection string names, so it cannot set proxyHost or srvServiceName. Connect it through a probe.";
+
+/// The ways to sign in that use the string's own user and password, or nothing at all. The others
+/// sign in as the machine that connects.
+const MONGO_SIGN_INS: &[&str] = &[
+    "DEFAULT",
+    "SCRAM-SHA-1",
+    "SCRAM-SHA-256",
+    "PLAIN",
+    "MONGODB-X509",
+];
+
+const MONGO_SIGN_IN_REFUSAL: &str = "OneUptime's servers sign in to MongoDB only with a user name and password: SCRAM-SHA-256, SCRAM-SHA-1 or PLAIN. Connect it through a probe to sign in another way.";
+
+/// Why OneUptime's servers cannot do what an option of a MongoDB connection string asks for, if
+/// one does. The options are taken apart as the driver does it: an option's name is read in any
+/// case, its value may be percent-encoded, and only `&` ends one.
+fn mongo_options_refusal(connection_string: &str) -> Option<&'static str> {
+    let (_, options) = connection_string.split_once('?')?;
+    options.split('&').find_map(|option| {
+        let (name, value) = option.split_once('=').unwrap_or((option, ""));
+        let name = name.to_lowercase();
+        let value = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
+        match name.as_str() {
+            name if MONGO_FILE_PARAMETERS.contains(&name) => Some(MONGO_FILE_REFUSAL),
+            name if MONGO_ROUTE_PARAMETERS.contains(&name) => Some(MONGO_ROUTE_REFUSAL),
+            "authmechanism" if MONGO_SIGN_INS.contains(&value.as_ref()) => None,
+            "authmechanism" | "authmechanismproperties" => Some(MONGO_SIGN_IN_REFUSAL),
+            _ => None,
+        }
+    })
+}
 
 /// Strictly parses libpq `key=value` / `key = 'escaped\'value'` conninfo strings, preserving
 /// every occurrence of every key (lowercased) so repeated `host=`, `hostaddr=`, or file-reading
@@ -604,8 +648,10 @@ pub fn database_connection_hosts(
                 if names_any(&url, POSTGRES_FILE_PARAMETERS) {
                     return Err(POSTGRES_FILE_REFUSAL.to_string());
                 }
+                // `options[NAME]=VALUE` is the driver's other way to write `options=-c NAME=VALUE`.
                 if url.query_pairs().any(|(k, v)| {
-                    k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v)
+                    k.starts_with("options[")
+                        || (k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v))
                 }) {
                     return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
                 }
@@ -698,17 +744,8 @@ pub fn database_connection_hosts(
             Ok(hosts)
         }
         "mongodb" => {
-            if let Some((_, query_part)) = value.split_once('?') {
-                let query_only = query_part.split('#').next().unwrap_or(query_part);
-                for pair in query_only.split('&') {
-                    let key = pair.split('=').next().unwrap_or("").trim();
-                    if MONGO_FILE_PARAMETERS
-                        .iter()
-                        .any(|p| key.eq_ignore_ascii_case(p))
-                    {
-                        return Err(MONGO_FILE_REFUSAL.to_string());
-                    }
-                }
+            if let Some(refusal) = mongo_options_refusal(value) {
+                return Err(refusal.to_string());
             }
             let Some(uri) = read_mongo_uri(value) else {
                 return Err("Not a valid MongoDB connection string.".to_string());
