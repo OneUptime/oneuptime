@@ -12,9 +12,7 @@ use ou_db_pg::{
     UserTenantAccessPermission, UserType,
 };
 use ou_domain_incidents::postmortem::create_state_change_feed_items;
-use ou_domain_incidents::sla::{
-    IncidentSlaEngine, IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus,
-};
+use ou_domain_incidents::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AlertRecord, CallSummaryStatus, EpisodeKind, EpisodeRecord, FileRecord,
     IncidentRecord, IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord,
@@ -376,36 +374,12 @@ async fn state_timeline_monotonicity_numbering_privacy_and_deletion_invariants()
 }
 
 #[test]
-fn incident_sla_computation_at_risk_precedence_and_reminders() -> TestResult {
+fn incident_sla_computation_at_risk_and_precedence() -> TestResult {
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
         .ok_or("dt")?;
-    let rule = IncidentSlaRuleRecord {
-        id: "sla-rule-1".to_string(),
-        project_id: PROJ_ID.to_string(),
-        name: "Sev1 SLA".to_string(),
-        order: 1,
-        is_enabled: true,
-        incident_severity_ids: vec![SEV_1.to_string()],
-        monitor_ids: Vec::new(),
-        label_ids: Vec::new(),
-        response_time_in_minutes: Some(10),
-        resolution_time_in_minutes: Some(60),
-        at_risk_threshold_in_percentage: None, // defaults to 80%
-        internal_note_reminder_interval_in_minutes: Some(15),
-        public_note_reminder_interval_in_minutes: Some(30),
-    };
-
-    let start = IncidentSlaEngine::compute_start(
-        Some(t0),
-        t0,
-        rule.response_time_in_minutes,
-        rule.resolution_time_in_minutes,
-        None,
-        None,
-        t0,
-    );
+    let start = IncidentSlaEngine::compute_start(Some(t0), t0, Some(10), Some(60), None, None, t0);
     assert_eq!(start.sla_started_at, t0);
     assert_eq!(start.response_deadline, Some(t0 + Duration::minutes(10)));
     assert_eq!(start.resolution_deadline, Some(t0 + Duration::minutes(60)));
@@ -415,63 +389,29 @@ fn incident_sla_computation_at_risk_precedence_and_reminders() -> TestResult {
         id: "sla-1".to_string(),
         project_id: PROJ_ID.to_string(),
         incident_id: INC_1.to_string(),
-        incident_sla_rule_id: rule.id.clone(),
+        incident_sla_rule_id: "sla-rule-1".to_string(),
         sla_started_at: start.sla_started_at,
         response_deadline: start.response_deadline,
         resolution_deadline: start.resolution_deadline,
         responded_at: None,
         resolved_at: None,
         status: start.status,
-        last_internal_note_reminder_sent_at: None,
-        last_public_note_reminder_sent_at: None,
-        deleted_at: None,
     };
 
     // At 8 minutes (80% of 10m response budget) -> AtRisk!
-    let at_8m = IncidentSlaEngine::evaluate_breach_check(
-        &sla,
-        rule.at_risk_threshold_in_percentage,
-        t0 + Duration::minutes(8),
-    )
-    .ok_or("at_risk")?;
+    let at_8m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(8))
+        .ok_or("at_risk")?;
     assert_eq!(at_8m.new_status, IncidentSlaStatus::AtRisk);
 
-    // Prefilter returns this SLA at 8m.
-    let due = IncidentSlaEngine::prefilter_ids_due_for_breach_check(
-        std::slice::from_ref(&sla),
-        std::slice::from_ref(&rule),
-        t0 + Duration::minutes(8),
-        None,
-        100,
-    );
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].id, "sla-1");
-
     // At 12m -> ResponseBreached.
-    let at_12m = IncidentSlaEngine::evaluate_breach_check(
-        &sla,
-        rule.at_risk_threshold_in_percentage,
-        t0 + Duration::minutes(12),
-    )
-    .ok_or("resp_breached")?;
+    let at_12m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(12))
+        .ok_or("resp_breached")?;
     assert_eq!(at_12m.new_status, IncidentSlaStatus::ResponseBreached);
 
     // At 65m -> ResolutionBreached overrides ResponseBreached!
-    let at_65m = IncidentSlaEngine::evaluate_breach_check(
-        &sla,
-        rule.at_risk_threshold_in_percentage,
-        t0 + Duration::minutes(65),
-    )
-    .ok_or("res_breached")?;
+    let at_65m = IncidentSlaEngine::evaluate_breach_check(&sla, None, t0 + Duration::minutes(65))
+        .ok_or("res_breached")?;
     assert_eq!(at_65m.new_status, IncidentSlaStatus::ResolutionBreached);
-
-    // Note reminder due at 15m for internal note.
-    assert!(IncidentSlaEngine::is_note_reminder_due(
-        rule.internal_note_reminder_interval_in_minutes,
-        sla.last_internal_note_reminder_sent_at,
-        sla.sla_started_at,
-        t0 + Duration::minutes(15)
-    ));
 
     // Responded at 5m + Resolved at 30m -> Met!
     assert!(IncidentSlaEngine::mark_responded(

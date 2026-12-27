@@ -306,13 +306,6 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         project_id: &str,
         kind: OnCallRuleKind,
     ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
-    /// Lists enabled on-call rules of `kind` in `project_id` that target `policy_id`.
-    async fn list_on_call_rules_for_policy(
-        &self,
-        project_id: &str,
-        kind: OnCallRuleKind,
-        policy_id: &str,
-    ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
 
     /// Gets a holiday calendar by UUID.
     async fn get_holiday_calendar(

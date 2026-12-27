@@ -10,7 +10,7 @@ use crate::policy_runs::in_flight::{
 struct PrepareExecutionLogOptions {
     walks_escalation: bool,
     is_observer_page: bool,
-    hold_mode: RuleHoldMode,
+    hold: Option<PagingHold>,
     first_status: FirstStatus,
     test: Option<TestRun>,
 }
@@ -148,49 +148,18 @@ impl EscalationEngine {
         }))
     }
 
-    /// Combines holds across all enabled on-call rules of `record_kind` in `project_id` that
-    /// target `policy_id` (`OnCallRulePagingHoldUtil`): `Right Away` wins over any hold, and
-    /// among held rules the one whose hold is over first. Returns `Ok(None)` if no enabled rule
-    /// targets the policy or if any targeting rule pages right away.
-    pub(crate) async fn compute_policy_rule_paging_hold(
-        &self,
-        project_id: &str,
-        record_kind: TriggeredRecordKind,
-        policy_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<PagingHold>, DomainError> {
-        let Some(rule_kind) = OnCallRuleKind::from_record_kind(record_kind) else {
-            return Ok(None);
-        };
-        let rules = self
-            .oncall_store
-            .list_on_call_rules_for_policy(project_id, rule_kind, policy_id)
-            .await?;
-        let mut earliest: Option<PagingHold> = None;
-        for rule in &rules {
-            let Some(hold) = self.compute_rule_paging_hold(rule, now).await? else {
-                return Ok(None);
-            };
-            earliest = earliest
-                .into_iter()
-                .chain([hold])
-                .reduce(PagingHold::earlier);
-        }
-        Ok(earliest)
-    }
-
-    /// Builds and persists the initial `ExecutionLogRecord` (`Waiting` when held until working
-    /// hours, otherwise as `options.first_status` says). Shared by
-    /// [`Self::start_execution_with_options`] and [`Self::schedule_execution_with_options`].
+    /// Builds and persists the initial `ExecutionLogRecord` (`Waiting` while `options.hold` holds
+    /// it, otherwise as `options.first_status` says). Shared by
+    /// [`Self::schedule_execution_with_hold`] and [`Self::start_execution_internal`].
     async fn prepare_execution_log(
         &self,
         req: StartExecutionRequest,
         options: PrepareExecutionLogOptions,
-    ) -> Result<(ExecutionLogRecord, Option<DateTime<Utc>>), DomainError> {
+    ) -> Result<ExecutionLogRecord, DomainError> {
         let PrepareExecutionLogOptions {
             walks_escalation,
             is_observer_page,
-            hold_mode,
+            hold,
             first_status,
             test,
         } = options;
@@ -204,30 +173,12 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
-        // A test page is never held.
-        let hold = if req.is_test_page {
-            None
-        } else {
-            match hold_mode {
-                RuleHoldMode::InspectPolicyRules => {
-                    self.compute_policy_rule_paging_hold(
-                        &req.project_id,
-                        req.record_kind,
-                        &policy.id,
-                        now,
-                    )
-                    .await?
-                }
-                RuleHoldMode::Explicit(hold) => hold.filter(|hold| hold.until > now),
-            }
-        };
-        let hold_until = hold.as_ref().map(|hold| hold.until);
-
+        let hold = hold.filter(|hold| hold.until > now);
         let (status, status_message, wait_until) = match (&hold, first_status) {
             (Some(hold), _) => (
                 OnCallDutyPolicyStatus::Waiting,
                 hold.message(now),
-                hold_until,
+                Some(hold.until),
             ),
             (None, FirstStatus::Scheduled) => (
                 OnCallDutyPolicyStatus::Scheduled,
@@ -275,7 +226,7 @@ impl EscalationEngine {
             test_page_record_kind,
             test_page_severity_id,
             started_by_user_id,
-            walks_escalation: req.is_test_page && walks_escalation && hold_until.is_none(),
+            walks_escalation: req.is_test_page && walks_escalation,
             is_observer_page,
             triggered_by_workflow_id: None,
             triggered_by_workflow_name: None,
@@ -283,75 +234,44 @@ impl EscalationEngine {
             page_again_number: 0,
         };
         self.oncall_store.upsert_execution_log(log.clone()).await?;
-        Ok((log, hold_until))
+        Ok(log)
     }
 
-    /// Schedules a policy execution without paging anybody: writes `Waiting` (with
-    /// `wait_until = hold_until`) when held until working hours, or `Scheduled` for whoever
-    /// claims it first - the `RunStarter` its writer hands it to, or the minute job
-    /// `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions`.
+    /// [`Self::schedule_execution_with_hold`] for a page that nothing holds.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn schedule_execution(
         &self,
         req: StartExecutionRequest,
     ) -> Result<ExecutionLogRecord, DomainError> {
-        self.schedule_execution_with_options(req, false).await
+        self.schedule_execution_with_hold(req, false, None).await
     }
 
-    /// Schedules a policy execution with an explicit `is_observer_page` flag, evaluating project
-    /// on-call rule working-hours holds for the policy.
-    pub async fn schedule_execution_with_options(
-        &self,
-        req: StartExecutionRequest,
-        is_observer_page: bool,
-    ) -> Result<ExecutionLogRecord, DomainError> {
-        let (log, _) = self
-            .prepare_execution_log(
-                req,
-                PrepareExecutionLogOptions {
-                    walks_escalation: false,
-                    is_observer_page,
-                    hold_mode: RuleHoldMode::InspectPolicyRules,
-                    first_status: FirstStatus::Scheduled,
-                    test: None,
-                },
-            )
-            .await?;
-        Ok(log)
-    }
-
-    /// Schedules a policy execution with the hold computed from the specific on-call rules that
-    /// matched the record: `None` pages immediately, any other waits in `Waiting` until it is
-    /// over, and says why.
+    /// Schedules a policy execution without paging anybody, with the hold of the on-call rules that
+    /// matched the record: `None` is `Scheduled` for whoever claims it first - the `RunStarter`
+    /// its writer hands it to, or the minute job
+    /// `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` - any other waits in `Waiting`
+    /// until it is over, and says why.
     pub(crate) async fn schedule_execution_with_hold(
         &self,
         req: StartExecutionRequest,
         is_observer_page: bool,
         hold: Option<PagingHold>,
     ) -> Result<ExecutionLogRecord, DomainError> {
-        let (log, _) = self
-            .prepare_execution_log(
-                req,
-                PrepareExecutionLogOptions {
-                    walks_escalation: false,
-                    is_observer_page,
-                    hold_mode: RuleHoldMode::Explicit(hold),
-                    first_status: FirstStatus::Scheduled,
-                    test: None,
-                },
-            )
-            .await?;
-        Ok(log)
+        self.prepare_execution_log(
+            req,
+            PrepareExecutionLogOptions {
+                walks_escalation: false,
+                is_observer_page,
+                hold,
+                first_status: FirstStatus::Scheduled,
+                test: None,
+            },
+        )
+        .await
     }
 
-    /// Starts a new policy execution run:
-    /// - Evaluates working-hours holds from the record kind's on-call rules
-    ///   (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
-    ///   `AlertEpisodeOnCallRule`) including each rule's `workingHoursHolidayCalendarId`:
-    ///   outside working hours (or on a holiday), holds in `Waiting` until working hours begin.
-    ///   Hours that never begin hold nothing — the run pages right away, as
-    ///   `OnCallRulePagingHold.getHold` does: a page held for hours that never come is lost.
-    /// - Otherwise transitions `Started -> Executing` and executes the first reachable level
-    ///   immediately.
+    /// Starts a new policy execution run: moves it from `Started` to `Executing` and executes the
+    /// first reachable level immediately. No rule holds it.
     #[cfg(any(test, feature = "testing"))]
     pub async fn start_execution(
         &self,
@@ -392,32 +312,18 @@ impl EscalationEngine {
         is_observer_page: bool,
         test: Option<TestRun>,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
-        let (mut log, hold_until) = self
+        let mut log = self
             .prepare_execution_log(
                 req,
                 PrepareExecutionLogOptions {
                     walks_escalation,
                     is_observer_page,
-                    hold_mode: RuleHoldMode::InspectPolicyRules,
+                    hold: None,
                     first_status: FirstStatus::Started,
                     test,
                 },
             )
             .await?;
-
-        if let Some(until) = hold_until {
-            let outcome = AdvanceOutcome {
-                execution_log_id: log.id.clone(),
-                claimed: true,
-                status: log.status,
-                executed_rule_id: None,
-                paged_user_ids: Vec::new(),
-                merged_user_ids: Vec::new(),
-                skipped_rule_ids: Vec::new(),
-                wait_until: Some(until),
-            };
-            return Ok((log, outcome));
-        }
 
         log.status = OnCallDutyPolicyStatus::Executing;
         self.oncall_store.upsert_execution_log(log.clone()).await?;

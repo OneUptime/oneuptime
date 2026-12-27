@@ -1,5 +1,4 @@
 use super::*;
-use ou_domain_incidents::state::OnCallRuleWhenToPage;
 
 // ============================================================================
 // Saving a schedule's layers (ScheduleLayersSave.ts)
@@ -58,79 +57,6 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(message_of(&body), "On-Call Schedule not found.");
-    Ok(())
-}
-
-/// Working hours live on on-call rules (`IncidentOnCallRule`, `AlertOnCallRule`, etc.)
-/// together with `workingHoursTimezone` and `workingHoursHolidayCalendarId`, and hours that
-/// never begin hold nothing (#14086).
-async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
-    let w = world().await?;
-    w.policy(0).await?;
-    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
-    let hours = |from: u32, to: u32| RestrictionTimes {
-        restriction_type: RestrictionType::Daily,
-        day_restriction_times: Some(DailyRestriction {
-            start_time: WallClockTime::new(from, 0, 0),
-            end_time: WallClockTime::new(to, 0, 0),
-        }),
-        weekly_restriction_times: Vec::new(),
-    };
-    let on_call_rule_id = "88888888-8888-4888-8888-888888888801";
-    let make_rule =
-        |working_hours: RestrictionTimes, holiday_calendar_id: Option<String>| OnCallRuleRecord {
-            id: on_call_rule_id.to_string(),
-            project_id: PROJ.to_string(),
-            kind: OnCallRuleKind::Incident,
-            name: "Business hours rule".to_string(),
-            is_enabled: true,
-            when_to_page: OnCallRuleWhenToPage::WorkingHours,
-            working_hours: Some(working_hours),
-            working_hours_timezone: Some("UTC".to_string()),
-            working_hours_holiday_calendar_id: holiday_calendar_id,
-            ai_hold_time_in_minutes: None,
-            on_call_duty_policy_ids: vec![POLICY.to_string()],
-        };
-
-    // Outside the rule's working hours, a run waits for them to begin (11:00Z).
-    w.store
-        .upsert_on_call_rule(make_rule(hours(11, 17), None))
-        .await?;
-    let held = w.start(INCIDENT).await?;
-    assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
-    assert_eq!(held.wait_until, Some(t0() + Duration::hours(1)));
-    assert!(w.dispatcher.sent().is_empty());
-
-    // When today (2026-06-01) is a holiday on the rule's holiday calendar, working hours skip
-    // onto tomorrow 11:00Z (2026-06-02 11:00Z).
-    w.calendar(None).await?;
-    let mut cal = w
-        .store
-        .get_holiday_calendar(CALENDAR)
-        .await?
-        .ok_or("no calendar")?;
-    cal.holidays = vec![HolidayDates::new(
-        Some("Day Off".to_string()),
-        "2026-06-01",
-        "2026-06-01",
-    )];
-    w.store.upsert_holiday_calendar(cal).await?;
-    w.store
-        .upsert_on_call_rule(make_rule(hours(11, 17), Some(CALENDAR.to_string())))
-        .await?;
-    let held_holiday = w.start(INCIDENT).await?;
-    assert_eq!(held_holiday.status, OnCallDutyPolicyStatus::Waiting);
-    assert_eq!(held_holiday.wait_until, Some(t0() + Duration::hours(25)));
-
-    // A window that ends where it starts never opens: the run pages right away.
-    w.store
-        .upsert_on_call_rule(make_rule(hours(9, 9), None))
-        .await?;
-    let run = w.start(INCIDENT).await?;
-    assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
-    assert!(run.wait_until.is_none());
-    assert_eq!(w.pages(&run.id).await?.len(), 1);
-    assert_eq!(w.dispatcher.sent().len(), 1);
     Ok(())
 }
 
@@ -1219,16 +1145,6 @@ impl OnCallStore for RacedStore {
     ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
         self.inner.list_on_call_rules(project_id, kind).await
     }
-    async fn list_on_call_rules_for_policy(
-        &self,
-        project_id: &str,
-        kind: OnCallRuleKind,
-        policy_id: &str,
-    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
-        self.inner
-            .list_on_call_rules_for_policy(project_id, kind, policy_id)
-            .await
-    }
     async fn get_holiday_calendar(
         &self,
         calendar_id: &str,
@@ -1520,6 +1436,5 @@ ou_domain_incidents::twin_tests!(
     a_pass_on_already_under_way_records_its_person_once,
     a_page_over_with_nothing_still_going_out_is_not_escalated,
     a_run_another_worker_moved_on_is_left_to_it,
-    working_hours_that_never_begin_hold_nothing,
     a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
 );

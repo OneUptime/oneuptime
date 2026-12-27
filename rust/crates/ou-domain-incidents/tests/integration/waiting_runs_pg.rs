@@ -7,9 +7,11 @@ use crate::on_call_world::{
 };
 use chrono::{DateTime, Duration, DurationRound, Timelike, Utc};
 use ou_domain_incidents::schedule_math::{
-    DailyRestriction, RestrictionTimes, RestrictionType, WallClockTime,
+    DailyRestriction, HolidayDates, RestrictionTimes, RestrictionType, WallClockTime,
 };
-use ou_domain_incidents::state::{OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage};
+use ou_domain_incidents::state::{
+    HolidayCalendarRecord, OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage,
+};
 use ou_tz::Tz;
 use serde_json::json;
 use uuid::Uuid;
@@ -197,21 +199,44 @@ async fn a_pass_cut_short_waits_for_the_on_call_hours_of_the_levels_before() -> 
     Ok(())
 }
 
+/// The rule `rule`, which pages `policy` every day in the hours `from` to `to` on `clock`.
+fn rule_for_hours(
+    kind: OnCallRuleKind,
+    rule: Uuid,
+    policy: Uuid,
+    (from, to): (WallClockTime, WallClockTime),
+    clock: &str,
+) -> OnCallRuleRecord {
+    OnCallRuleRecord {
+        id: rule.to_string(),
+        project_id: PROJECT.to_string(),
+        kind,
+        name: "Low".to_string(),
+        is_enabled: true,
+        when_to_page: OnCallRuleWhenToPage::WorkingHours,
+        working_hours: Some(RestrictionTimes {
+            restriction_type: RestrictionType::Daily,
+            day_restriction_times: Some(DailyRestriction {
+                start_time: from,
+                end_time: to,
+            }),
+            weekly_restriction_times: Vec::new(),
+        }),
+        working_hours_timezone: Some(clock.to_string()),
+        working_hours_holiday_calendar_id: None,
+        ai_hold_time_in_minutes: None,
+        on_call_duty_policy_ids: vec![policy.to_string()],
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_held_for_working_hours_says_when_it_goes_out_on_the_clock_of_its_rule() -> TestResult
 {
     let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
     let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
     let begins = in_hours(3)?;
+    let ends = begins + Duration::hours(4);
     let clock = |at: DateTime<Tz>| WallClockTime::new(at.hour(), at.minute(), 0);
-    let hours = RestrictionTimes {
-        restriction_type: RestrictionType::Daily,
-        day_restriction_times: Some(DailyRestriction {
-            start_time: clock(in_tokyo(begins)?),
-            end_time: clock(in_tokyo(begins + Duration::hours(4))?),
-        }),
-        weekly_restriction_times: Vec::new(),
-    };
     for (kind, rules) in [
         (Kind::Incident, OnCallRuleKind::Incident),
         (Kind::Alert, OnCallRuleKind::Alert),
@@ -219,20 +244,9 @@ async fn a_page_held_for_working_hours_says_when_it_goes_out_on_the_clock_of_its
         let rule = w
             .on_call_rule(kind, "Low", "Working Hours", Severity::Low, &[policy])
             .await?;
+        let hours = (clock(in_tokyo(begins)?), clock(in_tokyo(ends)?));
         w.store
-            .upsert_on_call_rule(OnCallRuleRecord {
-                id: rule.to_string(),
-                project_id: PROJECT.to_string(),
-                kind: rules,
-                name: "Low".to_string(),
-                is_enabled: true,
-                when_to_page: OnCallRuleWhenToPage::WorkingHours,
-                working_hours: Some(hours.clone()),
-                working_hours_timezone: Some("Asia/Tokyo".to_string()),
-                working_hours_holiday_calendar_id: None,
-                ai_hold_time_in_minutes: None,
-                on_call_duty_policy_ids: vec![policy.to_string()],
-            })
+            .upsert_on_call_rule(rule_for_hours(rules, rule, policy, hours, "Asia/Tokyo"))
             .await?;
         let record = w.open(kind, Severity::Low, &[]).await?;
         w.run_job(0).await?;
@@ -249,6 +263,90 @@ async fn a_page_held_for_working_hours_says_when_it_goes_out_on_the_clock_of_its
         w.run_job_at(begins).await?;
         w.settle().await;
         assert_eq!(w.people_notified(kind, record).await?, ["Ada"]);
+    }
+    Ok(())
+}
+
+/// Working hours begin on the next day that is no holiday of the rule's calendar. Hours that never
+/// begin hold nothing (#14086): a page that waits for them would be lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_waits_past_a_holiday_and_not_for_hours_that_never_begin() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
+    let rule = w
+        .on_call_rule(
+            Kind::Incident,
+            "Low",
+            "Working Hours",
+            Severity::Low,
+            &[policy],
+        )
+        .await?;
+    // A clock that is never changed, on which it is before ten in the morning.
+    let now = Utc::now();
+    let clock = match now.hour() {
+        1..=9 => "UTC",
+        10..=15 => "America/Phoenix",
+        _ => "Asia/Tokyo",
+    };
+    let zone: Tz = clock.parse()?;
+    let today = now.with_timezone(&zone).date_naive();
+    let holidays = Uuid::new_v4().to_string();
+    w.store
+        .upsert_holiday_calendar(HolidayCalendarRecord {
+            id: holidays.clone(),
+            project_id: PROJECT.to_string(),
+            name: "Holidays".to_string(),
+            calendar_url: None,
+            calendar_host: None,
+            holidays: vec![HolidayDates::new(
+                Some("Day Off".to_string()),
+                today.to_string(),
+                today.to_string(),
+            )],
+            last_read_at: None,
+            last_read_attempt_at: None,
+            last_read_error: None,
+            last_read_http_status: None,
+            next_read_at: None,
+        })
+        .await?;
+
+    for ((from, to), calendar, begins) in [
+        ((11, 15), None, Some(today)),
+        ((11, 15), Some(holidays), today.succ_opt()),
+        ((9, 9), None, None),
+    ] {
+        let hours = (WallClockTime::new(from, 0, 0), WallClockTime::new(to, 0, 0));
+        w.store
+            .upsert_on_call_rule(OnCallRuleRecord {
+                working_hours_holiday_calendar_id: calendar,
+                ..rule_for_hours(OnCallRuleKind::Incident, rule, policy, hours, clock)
+            })
+            .await?;
+        let incident = w.open(Kind::Incident, Severity::Low, &[]).await?;
+        w.run_job(0).await?;
+        let Some(day) = begins else {
+            let paged = w.wait_for_people(Kind::Incident, incident, 1).await?;
+            assert_eq!(paged, ["Ada"]);
+            continue;
+        };
+        let waits: (String, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "status", "pagingStartsAt" FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "triggeredByIncidentId" = $1"#,
+        )
+        .bind(incident)
+        .fetch_one(&w.pool)
+        .await?;
+        let eleven = day
+            .and_hms_opt(11, 0, 0)
+            .and_then(|at| at.and_local_timezone(zone).single())
+            .map(|at| at.to_utc());
+        assert_eq!(waits, ("Waiting".to_string(), eleven));
+        assert!(w
+            .people_notified(Kind::Incident, incident)
+            .await?
+            .is_empty());
     }
     Ok(())
 }

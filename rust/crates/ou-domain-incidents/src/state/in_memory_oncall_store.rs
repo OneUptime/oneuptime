@@ -579,32 +579,6 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(out)
     }
 
-    async fn list_on_call_rules_for_policy(
-        &self,
-        project_id: &str,
-        kind: OnCallRuleKind,
-        policy_id: &str,
-    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let pol = policy_id.to_lowercase();
-        let mut out: Vec<OnCallRuleRecord> = self
-            .on_call_rules
-            .read()
-            .values()
-            .filter(|r| {
-                r.kind == kind
-                    && r.project_id == pid
-                    && r.is_enabled
-                    && r.on_call_duty_policy_ids
-                        .iter()
-                        .any(|id| id.eq_ignore_ascii_case(&pol))
-            })
-            .cloned()
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-        Ok(out)
-    }
-
     async fn get_holiday_calendar(
         &self,
         calendar_id: &str,

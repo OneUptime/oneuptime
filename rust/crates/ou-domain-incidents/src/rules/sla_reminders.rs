@@ -14,14 +14,9 @@ use serde::{Deserialize, Serialize};
 
 struct LoadedSlaRule {
     id: Uuid,
-    name: String,
-    order: i32,
     response_time_in_minutes: Option<i64>,
     resolution_time_in_minutes: Option<i64>,
     at_risk_threshold_in_percentage: Option<i32>,
-    internal_note_reminder_interval_in_minutes: Option<i64>,
-    public_note_reminder_interval_in_minutes: Option<i64>,
-    filter: LegacyRuleFilter,
 }
 
 async fn find_matching_sla_rule(
@@ -30,9 +25,8 @@ async fn find_matching_sla_rule(
     incident_id: Uuid,
 ) -> Result<Option<LoadedSlaRule>, DomainError> {
     let rows = sqlx::query(
-        r#"SELECT "_id", "name", "order", "responseTimeInMinutes", "resolutionTimeInMinutes",
-                  "atRiskThresholdInPercentage", "internalNoteReminderIntervalInMinutes",
-                  "publicNoteReminderIntervalInMinutes", "criteria",
+        r#"SELECT "_id", "responseTimeInMinutes", "resolutionTimeInMinutes",
+                  "atRiskThresholdInPercentage", "criteria",
                   "incidentTitlePattern", "incidentDescriptionPattern"
            FROM "IncidentSlaRule"
            WHERE "projectId" = $1
@@ -121,8 +115,6 @@ async fn find_matching_sla_rule(
         if evaluation.matches(|| matches_rule(&filter, &subject)) {
             return Ok(Some(LoadedSlaRule {
                 id,
-                name: row.try_get("name").unwrap_or_default(),
-                order: row.try_get("order").unwrap_or(1),
                 response_time_in_minutes: row
                     .try_get::<Option<i32>, _>("responseTimeInMinutes")
                     .ok()
@@ -137,17 +129,6 @@ async fn find_matching_sla_rule(
                     .try_get::<Option<i32>, _>("atRiskThresholdInPercentage")
                     .ok()
                     .flatten(),
-                internal_note_reminder_interval_in_minutes: row
-                    .try_get::<Option<i32>, _>("internalNoteReminderIntervalInMinutes")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                public_note_reminder_interval_in_minutes: row
-                    .try_get::<Option<i32>, _>("publicNoteReminderIntervalInMinutes")
-                    .ok()
-                    .flatten()
-                    .map(i64::from),
-                filter,
             }));
         }
     }
@@ -236,7 +217,7 @@ async fn read_timeline_of(
         Some(StateTimelineRow {
             id: id.to_string(),
             project_id: project_id.to_string(),
-            record_kind: StateTimelineRecordKind::Incident,
+            record_kind: crate::state::StateTimelineRecordKind::Incident,
             record_id: incident_id.to_string(),
             state_id,
             state_name: String::new(),
@@ -413,9 +394,6 @@ pub async fn on_incident_state_changed_sla(
             responded_at,
             resolved_at: None,
             status,
-            last_internal_note_reminder_sent_at: None,
-            last_public_note_reminder_sent_at: None,
-            deleted_at: None,
         };
 
         let mut changed =
@@ -518,38 +496,6 @@ async fn move_open_slas(
     };
     let table = find_table("IncidentSla")
         .ok_or_else(|| DomainError::Internal("There is no table of SLAs.".to_string()))?;
-    let rule_rec = IncidentSlaRuleRecord {
-        id: matched.id.to_string(),
-        project_id: project_id.to_string(),
-        name: matched.name,
-        order: matched.order,
-        is_enabled: true,
-        incident_severity_ids: matched
-            .filter
-            .severity_ids
-            .iter()
-            .map(Uuid::to_string)
-            .collect(),
-        monitor_ids: matched
-            .filter
-            .monitor_ids
-            .iter()
-            .map(Uuid::to_string)
-            .collect(),
-        label_ids: matched
-            .filter
-            .label_ids
-            .iter()
-            .map(Uuid::to_string)
-            .collect(),
-        response_time_in_minutes: matched.response_time_in_minutes,
-        resolution_time_in_minutes: matched.resolution_time_in_minutes,
-        at_risk_threshold_in_percentage: matched.at_risk_threshold_in_percentage,
-        internal_note_reminder_interval_in_minutes: matched
-            .internal_note_reminder_interval_in_minutes,
-        public_note_reminder_interval_in_minutes: matched.public_note_reminder_interval_in_minutes,
-    };
-
     let mut is_done = true;
     for row in open_slas {
         let sla_id: Uuid = row
@@ -581,15 +527,17 @@ async fn move_open_slas(
             responded_at: row.try_get("respondedAt").ok().flatten(),
             resolved_at: None,
             status: serde_json::from_value(json!(status)).unwrap_or(IncidentSlaStatus::OnTrack),
-            last_internal_note_reminder_sent_at: None,
-            last_public_note_reminder_sent_at: None,
-            deleted_at: None,
         };
         let mut sla = before.clone();
-        if !IncidentSlaEngine::recalculate_deadlines(&mut sla, &rule_rec) {
+        if !IncidentSlaEngine::recalculate_deadlines(
+            &mut sla,
+            &matched.id.to_string(),
+            matched.response_time_in_minutes,
+            matched.resolution_time_in_minutes,
+        ) {
             continue;
         }
-        let at_risk = rule_rec.at_risk_threshold_in_percentage;
+        let at_risk = matched.at_risk_threshold_in_percentage;
         let check = IncidentSlaEngine::status_by_deadlines(&sla, at_risk, now);
         // The owners are told of a deadline that has passed by now, unless they were told that the
         // SLA missed the one it had.

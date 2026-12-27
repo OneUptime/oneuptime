@@ -230,16 +230,6 @@ impl OnCallStore for DefaultProfilesStore {
     ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
         self.inner.list_on_call_rules(project_id, kind).await
     }
-    async fn list_on_call_rules_for_policy(
-        &self,
-        project_id: &str,
-        kind: OnCallRuleKind,
-        policy_id: &str,
-    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
-        self.inner
-            .list_on_call_rules_for_policy(project_id, kind, policy_id)
-            .await
-    }
     async fn get_holiday_calendar(
         &self,
         calendar_id: &str,

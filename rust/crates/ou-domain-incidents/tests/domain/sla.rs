@@ -3,14 +3,13 @@
 //! IncidentSlaService.
 
 use crate::common::{
-    at, incident, state, three_states, TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES,
+    at, state, three_states, TestResult, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES,
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::sla::IncidentSlaBreachType::{Resolution, Response};
 use ou_domain_incidents::sla::{
-    IncidentSlaBreachCheck, IncidentSlaBreachType, IncidentSlaEngine as Sla, IncidentSlaNoteKind,
-    IncidentSlaRecord, IncidentSlaRuleRecord, IncidentSlaStatus as Status,
-    DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE,
+    IncidentSlaBreachCheck, IncidentSlaBreachType, IncidentSlaEngine as Sla, IncidentSlaRecord,
+    IncidentSlaStatus as Status, DEFAULT_AT_RISK_THRESHOLD_IN_PERCENTAGE,
 };
 use ou_domain_incidents::state::{StateTimelineRecordKind as Kind, StateTimelineRow};
 
@@ -32,24 +31,6 @@ fn row(state_id: &str, starts_at: DateTime<Utc>, is_created: bool) -> StateTimel
     }
 }
 
-fn rule(id: &str, order: i32) -> IncidentSlaRuleRecord {
-    IncidentSlaRuleRecord {
-        id: id.to_string(),
-        project_id: PROJ.to_string(),
-        name: format!("Rule {order}"),
-        order,
-        is_enabled: true,
-        incident_severity_ids: Vec::new(),
-        monitor_ids: Vec::new(),
-        label_ids: Vec::new(),
-        response_time_in_minutes: None,
-        resolution_time_in_minutes: None,
-        at_risk_threshold_in_percentage: None,
-        internal_note_reminder_interval_in_minutes: None,
-        public_note_reminder_interval_in_minutes: None,
-    }
-}
-
 const RULE: &str = "a5a00001-0000-4000-8000-000000000001";
 
 fn sla(id: &str, started: DateTime<Utc>) -> IncidentSlaRecord {
@@ -64,14 +45,7 @@ fn sla(id: &str, started: DateTime<Utc>) -> IncidentSlaRecord {
         responded_at: None,
         resolved_at: None,
         status: Status::OnTrack,
-        last_internal_note_reminder_sent_at: None,
-        last_public_note_reminder_sent_at: None,
-        deleted_at: None,
     }
-}
-
-fn ids(slas: &[&IncidentSlaRecord]) -> Vec<String> {
-    slas.iter().map(|s| s.id.clone()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -198,10 +172,14 @@ fn a_negative_budget_is_a_deadline_before_the_start() -> TestResult {
     let start = Sla::compute_start(Some(t0), t0, Some(-10), Some(-1), None, None, t0);
     assert_eq!(start.response_deadline, Some(t0 - Duration::minutes(10)));
     assert_eq!(start.resolution_deadline, Some(t0 - Duration::minutes(1)));
-    let mut new_rule = rule("a5a00002-0000-4000-8000-000000000002", 1);
-    new_rule.response_time_in_minutes = Some(-5);
+    let new_rule = "a5a00002-0000-4000-8000-000000000002";
     let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
-    assert!(Sla::recalculate_deadlines(&mut record, &new_rule));
+    assert!(Sla::recalculate_deadlines(
+        &mut record,
+        new_rule,
+        Some(-5),
+        None
+    ));
     assert_eq!(record.response_deadline, Some(t0 - Duration::minutes(5)));
     Ok(())
 }
@@ -295,61 +273,6 @@ fn a_responded_open_incident_starts_its_sla_breached_at_risk_or_on_track() -> Te
 }
 
 // ---------------------------------------------------------------------------
-// Which rule an incident falls under
-// ---------------------------------------------------------------------------
-
-#[test]
-fn the_first_enabled_rule_in_order_that_matches_the_incident_applies() -> TestResult {
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let severity = "5e000001-0000-4000-8000-000000000001";
-    let monitor = "30000001-0000-4000-8000-000000000001";
-    let label = "1a000001-0000-4000-8000-000000000001";
-    let mut inc = incident(INC, t0);
-    inc.incident_severity_id = Some(severity.to_uppercase());
-    inc.monitor_ids = vec![monitor.to_string()];
-    inc.label_ids = vec![label.to_string()];
-
-    let mut disabled = rule("a5a00000-0000-4000-8000-000000000000", 0);
-    disabled.is_enabled = false;
-    let mut by_severity = rule("a5a00002-0000-4000-8000-000000000002", 2);
-    by_severity.incident_severity_ids = vec!["5e000009-0000-4000-8000-000000000009".to_string()];
-    let mut by_monitor = rule("a5a00003-0000-4000-8000-000000000003", 2);
-    by_monitor.monitor_ids = vec!["30000009-0000-4000-8000-000000000009".to_string()];
-    let mut by_label = rule("a5a00004-0000-4000-8000-000000000004", 2);
-    by_label.label_ids = vec!["1a000009-0000-4000-8000-000000000009".to_string()];
-    let mut all_three = rule("a5a00005-0000-4000-8000-000000000005", 3);
-    all_three.incident_severity_ids = vec![severity.to_string()];
-    all_three.monitor_ids = vec![
-        "30000009-0000-4000-8000-000000000009".to_string(),
-        monitor.to_uppercase(),
-    ];
-    all_three.label_ids = vec![label.to_uppercase()];
-    let catch_all = rule("a5a00006-0000-4000-8000-000000000006", 3);
-
-    let rules = vec![
-        catch_all.clone(),
-        all_three.clone(),
-        by_label,
-        by_monitor,
-        by_severity,
-        disabled,
-    ];
-    // Order 3 twice: the lower id first.
-    assert_eq!(
-        Sla::find_matching_rule(&rules, &inc).map(|r| r.id.as_str()),
-        Some(all_three.id.as_str())
-    );
-    // An incident with no severity matches no rule that names severities.
-    inc.incident_severity_id = None;
-    assert_eq!(
-        Sla::find_matching_rule(&rules, &inc).map(|r| r.id.as_str()),
-        Some(catch_all.id.as_str())
-    );
-    assert!(Sla::find_matching_rule(&rules[1..], &inc).is_none());
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
 // IncidentSlaService: responded, resolved, the rule changed
 // ---------------------------------------------------------------------------
 
@@ -397,18 +320,16 @@ fn an_sla_resolved_takes_its_final_status() -> TestResult {
 #[test]
 fn an_sla_takes_the_deadlines_of_a_new_rule_while_it_is_open() -> TestResult {
     let t0 = at(2026, 4, 1, 9, 0)?;
-    let mut new_rule = rule("A5A00002-0000-4000-8000-000000000002", 1);
-    new_rule.response_time_in_minutes = Some(30);
-    new_rule.resolution_time_in_minutes = Some(0);
+    let new_rule = "A5A00002-0000-4000-8000-000000000002";
+    let move_to = |record: &mut IncidentSlaRecord, rule: &str| {
+        Sla::recalculate_deadlines(record, rule, Some(30), Some(0))
+    };
 
     let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
     record.resolution_deadline = Some(t0 + Duration::minutes(10));
     // The same rule: nothing changes.
-    assert!(!Sla::recalculate_deadlines(
-        &mut record,
-        &rule(&RULE.to_uppercase(), 1)
-    ));
-    assert!(Sla::recalculate_deadlines(&mut record, &new_rule));
+    assert!(!move_to(&mut record, &RULE.to_uppercase()));
+    assert!(move_to(&mut record, new_rule));
     assert_eq!(
         record.incident_sla_rule_id,
         "a5a00002-0000-4000-8000-000000000002"
@@ -418,7 +339,7 @@ fn an_sla_takes_the_deadlines_of_a_new_rule_while_it_is_open() -> TestResult {
     // A resolved SLA keeps what it had.
     let mut done = sla("5a000002-0000-4000-8000-000000000002", t0);
     done.resolved_at = Some(t0);
-    assert!(!Sla::recalculate_deadlines(&mut done, &new_rule));
+    assert!(!move_to(&mut done, new_rule));
     assert_eq!(done.incident_sla_rule_id, RULE);
     Ok(())
 }
@@ -698,269 +619,6 @@ fn a_deadline_less_than_a_minute_from_the_start_is_divided_by_as_javascript_divi
     assert_eq!(
         check(&answered, None, t0 - Duration::minutes(2)),
         Some((Status::AtRisk, None))
-    );
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// IncidentSlaDue.getBreachCheckStatement: which SLAs a breach check reads
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_breach_check_reads_the_open_slas_with_something_due_in_id_order() -> TestResult {
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let m = Duration::minutes;
-    let now = t0 + m(90);
-    let with = |id: &str, f: &dyn Fn(&mut IncidentSlaRecord)| {
-        let mut record = sla(id, t0);
-        f(&mut record);
-        record
-    };
-    let slas = vec![
-        // Response deadline passed, unanswered.
-        with("5a000005-0000-4000-8000-000000000005", &|s| {
-            s.response_deadline = Some(t0 + m(60));
-        }),
-        // Resolution deadline passed.
-        with("5a000001-0000-4000-8000-000000000001", &|s| {
-            s.resolution_deadline = Some(t0 + m(89));
-            s.status = Status::AtRisk;
-        }),
-        // On track, near its resolution deadline (90 of 100 minutes).
-        with("5a000003-0000-4000-8000-000000000003", &|s| {
-            s.resolution_deadline = Some(t0 + m(100));
-        }),
-        // Answered: its response deadline is nothing to it.
-        with("5a000002-0000-4000-8000-000000000002", &|s| {
-            s.response_deadline = Some(t0 + m(60));
-            s.responded_at = Some(t0);
-        }),
-        // Far from its deadline (90 of 600 minutes).
-        with("5a000004-0000-4000-8000-000000000004", &|s| {
-            s.response_deadline = Some(t0 + m(600));
-        }),
-        // Resolved, deleted, or breached already.
-        with("5a000006-0000-4000-8000-000000000006", &|s| {
-            s.response_deadline = Some(t0 + m(60));
-            s.resolved_at = Some(t0);
-        }),
-        with("5a000007-0000-4000-8000-000000000007", &|s| {
-            s.response_deadline = Some(t0 + m(60));
-            s.deleted_at = Some(t0);
-        }),
-        with("5a000008-0000-4000-8000-000000000008", &|s| {
-            s.resolution_deadline = Some(t0 + m(60));
-            s.status = Status::ResolutionBreached;
-        }),
-        // At risk already, its deadline not passed: nothing new.
-        with("5a000009-0000-4000-8000-000000000009", &|s| {
-            s.resolution_deadline = Some(t0 + m(100));
-            s.status = Status::AtRisk;
-        }),
-    ];
-    let rules: Vec<IncidentSlaRuleRecord> = Vec::new();
-    assert_eq!(
-        ids(&Sla::prefilter_ids_due_for_breach_check(
-            &slas, &rules, now, None, 10
-        )),
-        vec![
-            "5a000001-0000-4000-8000-000000000001",
-            "5a000003-0000-4000-8000-000000000003",
-            "5a000005-0000-4000-8000-000000000005",
-        ]
-    );
-    // A page after the first, and its size.
-    assert_eq!(
-        ids(&Sla::prefilter_ids_due_for_breach_check(
-            &slas,
-            &rules,
-            now,
-            Some("5a000001-0000-4000-8000-000000000001"),
-            1
-        )),
-        vec!["5a000003-0000-4000-8000-000000000003"]
-    );
-    Ok(())
-}
-
-#[test]
-fn a_breach_check_reads_an_sla_at_risk_by_its_rules_threshold() -> TestResult {
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let m = Duration::minutes;
-    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
-    record.response_deadline = Some(t0 + m(600));
-    let slas = vec![record];
-    let mut strict = rule(RULE, 1);
-    strict.at_risk_threshold_in_percentage = Some(10);
-    // 100 * elapsed >= 10 * (600 min - 60 s): read 60 minutes in, not 59.
-    assert!(Sla::prefilter_ids_due_for_breach_check(
-        &slas,
-        &[strict.clone()],
-        t0 + m(59),
-        None,
-        10
-    )
-    .is_empty());
-    assert_eq!(
-        Sla::prefilter_ids_due_for_breach_check(&slas, &[strict.clone()], t0 + m(60), None, 10)
-            .len(),
-        1
-    );
-    // A rule threshold of 0 is the default; a negative one reads every SLA.
-    strict.at_risk_threshold_in_percentage = Some(0);
-    assert!(Sla::prefilter_ids_due_for_breach_check(
-        &slas,
-        &[strict.clone()],
-        t0 + m(60),
-        None,
-        10
-    )
-    .is_empty());
-    strict.at_risk_threshold_in_percentage = Some(-1);
-    assert_eq!(
-        Sla::prefilter_ids_due_for_breach_check(&slas, &[strict], t0, None, 10).len(),
-        1
-    );
-    Ok(())
-}
-
-#[test]
-fn a_breach_check_reads_the_time_passed_to_the_fraction_of_a_second() -> TestResult {
-    // EXTRACT(EPOCH FROM ...) keeps fractions: with a 7% threshold and 10 minutes to
-    // the deadline, 100 * elapsed >= 7 * (600 - 60) holds from 37.8 seconds in.
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let mut record = sla("5a000001-0000-4000-8000-000000000001", t0);
-    record.resolution_deadline = Some(t0 + Duration::minutes(10));
-    let slas = vec![record];
-    let mut rules = vec![rule(RULE, 1)];
-    rules[0].at_risk_threshold_in_percentage = Some(7);
-    let read = |now: DateTime<Utc>| {
-        Sla::prefilter_ids_due_for_breach_check(&slas, &rules, now, None, 10).len()
-    };
-    assert_eq!(read(t0 + Duration::milliseconds(37_700)), 0);
-    assert_eq!(read(t0 + Duration::milliseconds(37_900)), 1);
-    // Before the start (a clock behind): the time passed is its absolute value.
-    assert_eq!(read(t0 - Duration::milliseconds(37_900)), 1);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Note reminders (IncidentSlaDue.isNoteReminderDue, getNoteReminderStatement)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_note_reminder_is_due_once_its_interval_has_passed() -> TestResult {
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let m = Duration::minutes;
-    let due = |interval: Option<i64>, last: Option<i64>, now: i64| {
-        Sla::is_note_reminder_due(interval, last.map(|l| t0 + m(l)), t0, t0 + m(now))
-    };
-    // No interval, or 0: never.
-    assert!(!due(None, None, 999));
-    assert!(!due(Some(0), None, 999));
-    // A negative interval: always.
-    assert!(due(Some(-5), Some(999), 999));
-    // From the SLA's start, then from the last reminder.
-    assert!(!due(Some(30), None, 29));
-    assert!(due(Some(30), None, 30));
-    assert!(!due(Some(30), Some(40), 69));
-    assert!(due(Some(30), Some(40), 70));
-    // Whole minutes: 29 minutes 59 seconds is 29.
-    assert!(!Sla::is_note_reminder_due(
-        Some(30),
-        None,
-        t0,
-        t0 + m(30) - Duration::seconds(1)
-    ));
-    Ok(())
-}
-
-#[test]
-fn a_reminder_scan_reads_the_open_slas_whose_rule_reminds_now() -> TestResult {
-    let t0 = at(2026, 4, 1, 9, 0)?;
-    let m = Duration::minutes;
-    let mut reminding = rule(RULE, 1);
-    reminding.internal_note_reminder_interval_in_minutes = Some(30);
-    reminding.public_note_reminder_interval_in_minutes = Some(60);
-    let other_rule = "a5a00009-0000-4000-8000-000000000009";
-
-    let mut slas = Vec::new();
-    for (id, f) in [
-        (
-            "5a000003-0000-4000-8000-000000000003",
-            (|_: &mut IncidentSlaRecord| {}) as fn(&mut IncidentSlaRecord),
-        ),
-        ("5a000001-0000-4000-8000-000000000001", |_| {}),
-        ("5a000002-0000-4000-8000-000000000002", |s| {
-            s.last_internal_note_reminder_sent_at =
-                s.sla_started_at.checked_add_signed(Duration::minutes(40));
-        }),
-        ("5a000004-0000-4000-8000-000000000004", |s| {
-            s.resolved_at = Some(s.sla_started_at)
-        }),
-        ("5a000005-0000-4000-8000-000000000005", |s| {
-            s.deleted_at = Some(s.sla_started_at)
-        }),
-        ("5a000006-0000-4000-8000-000000000006", |s| {
-            s.incident_sla_rule_id = "a5a00009-0000-4000-8000-000000000009".to_string();
-        }),
-        // Its rule is gone (the statement joins the rule, INNER).
-        ("5a000007-0000-4000-8000-000000000007", |s| {
-            s.incident_sla_rule_id = "a5a0000f-0000-4000-8000-00000000000f".to_string();
-        }),
-    ] {
-        let mut record = sla(id, t0);
-        f(&mut record);
-        slas.push(record);
-    }
-    let rules = vec![reminding, rule(other_rule, 2)];
-    let now = t0 + m(45);
-    assert_eq!(
-        ids(&Sla::scan_due_for_note_reminder(
-            &slas,
-            &rules,
-            IncidentSlaNoteKind::Internal,
-            now,
-            None,
-            10
-        )),
-        vec![
-            "5a000001-0000-4000-8000-000000000001",
-            "5a000003-0000-4000-8000-000000000003",
-        ]
-    );
-    assert_eq!(
-        ids(&Sla::scan_due_for_note_reminder(
-            &slas,
-            &rules,
-            IncidentSlaNoteKind::Internal,
-            now,
-            Some("5a000001-0000-4000-8000-000000000001"),
-            1
-        )),
-        vec!["5a000003-0000-4000-8000-000000000003"]
-    );
-    // Public reminders every hour: none due at 45 minutes, all three open ones at 60.
-    assert!(Sla::scan_due_for_note_reminder(
-        &slas,
-        &rules,
-        IncidentSlaNoteKind::Public,
-        now,
-        None,
-        10
-    )
-    .is_empty());
-    assert_eq!(
-        Sla::scan_due_for_note_reminder(
-            &slas,
-            &rules,
-            IncidentSlaNoteKind::Public,
-            t0 + m(60),
-            None,
-            10
-        )
-        .len(),
-        3
     );
     Ok(())
 }

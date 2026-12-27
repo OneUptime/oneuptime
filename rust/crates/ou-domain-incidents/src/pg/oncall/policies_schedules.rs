@@ -924,57 +924,6 @@ impl PgOnCallStore {
             .collect())
     }
 
-    pub(super) async fn list_on_call_rules_for_policy_impl(
-        &self,
-        project_id: &str,
-        kind: OnCallRuleKind,
-        policy_id: &str,
-    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
-        let (Some(project_uuid), Some(policy_uuid)) = (uuid_of(project_id), uuid_of(policy_id))
-        else {
-            return Ok(Vec::new());
-        };
-        let (rule_table, join_table, fk_col) = on_call_rule_tables(kind);
-        let sql = format!(
-            r#"SELECT jsonb_build_object(
-                   'id', r."_id",
-                   'projectId', r."projectId",
-                   'name', r."name",
-                   'isEnabled', r."isEnabled",
-                   'whenToPage', r."whenToPage",
-                   'workingHours', r."workingHours",
-                   'workingHoursTimezone', r."workingHoursTimezone",
-                   'workingHoursHolidayCalendarId', r."workingHoursHolidayCalendarId",
-                   'aiHoldTimeInMinutes', r."aiHoldTimeInMinutes",
-                   'onCallDutyPolicyIds', COALESCE((
-                       SELECT jsonb_agg(j."onCallDutyPolicyId" ORDER BY j."onCallDutyPolicyId")
-                       FROM "{join_table}" j
-                       WHERE j."{fk_col}" = r."_id"
-                   ), '[]'::jsonb)
-               )
-               FROM "{rule_table}" r
-               WHERE r."projectId" = $1
-                 AND r."deletedAt" IS NULL
-                 AND r."isEnabled" = TRUE
-                 AND EXISTS (
-                     SELECT 1 FROM "{join_table}" j
-                     WHERE j."{fk_col}" = r."_id" AND j."onCallDutyPolicyId" = $2
-                 )
-               ORDER BY r."name", r."_id""#
-        );
-        let raw: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(project_uuid)
-            .bind(policy_uuid)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
-        let rows: Vec<OnCallRuleRow> = decode_all(raw)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| on_call_rule_of(kind, row))
-            .collect())
-    }
-
     pub(super) async fn refresh_schedule_roster_snapshot_impl(
         &self,
         schedule_id: &str,
