@@ -23,7 +23,8 @@ use crate::support_bundle_probes::{
 };
 use crate::AdminState;
 
-use super::{bad_data, json_ok, pg_table_exists, server_error};
+use super::{bad_data, pg_table_exists, server_error};
+use crate::answers::json_ok;
 
 /// Maximum length of a grouped failure reason line (`QUEUE_FAILURE_REASON_LENGTH`).
 const QUEUE_FAILURE_REASON_LENGTH: usize = 300;

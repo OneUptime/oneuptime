@@ -6,6 +6,7 @@ use super::reports_and_checks::{
 };
 use super::*;
 use axum::body::Bytes;
+use axum::http::{header, HeaderValue};
 use chrono::Duration as ChronoDuration;
 
 #[test]
