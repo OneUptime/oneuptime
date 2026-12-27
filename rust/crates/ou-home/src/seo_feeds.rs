@@ -6,6 +6,7 @@ use crate::blog::{
 };
 use crate::catalog::home_catalog;
 use chrono::{NaiveDate, Utc};
+use ou_config::escape::escape_xml;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -503,11 +504,6 @@ fn build_rss_feed(
 
     xml.push_str("</channel>\n</rss>\n");
     xml
-}
-
-/// Escapes XML special characters.
-pub fn escape_xml(text: &str) -> String {
-    ou_config::escape::escape_xml(text)
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 use crate::vmware::tls::{
     VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
 };
-use crate::vmware::xml::{escape_xml, parse_xml, XmlElement, XmlParseError};
+use crate::vmware::xml::{parse_xml, XmlElement, XmlParseError};
+use ou_config::escape::escape_xml;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};

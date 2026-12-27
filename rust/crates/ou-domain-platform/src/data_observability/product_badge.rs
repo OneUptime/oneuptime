@@ -8,19 +8,12 @@
 //! so every value in it is escaped.
 
 use chrono::{DateTime, Utc};
+use ou_config::escape::escape_xml;
 use ou_sandbox::js::value::number_to_js_string;
 
 const LABEL: &str = "data as of";
 const FONT_WIDTH: f64 = 6.6;
 const PADDING: f64 = 12.0;
-
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
 
 /// What the badge says: "Nov 3, 07:12 UTC", with "late" once the product is.
 fn badge_text(is_late: bool, data_as_of: Option<DateTime<Utc>>) -> String {
@@ -60,8 +53,8 @@ pub fn render_data_product_badge(
     let value_middle = number_to_js_string(label_width + value_width / 2.0);
     let label_width = number_to_js_string(label_width);
     let value_width = number_to_js_string(value_width);
-    let label = escaped(LABEL);
-    let text = escaped(&value);
+    let label = escape_xml(LABEL);
+    let text = escape_xml(&value);
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20" role="img" aria-label="{label}: {text}">
   <title>{label}: {text}</title>

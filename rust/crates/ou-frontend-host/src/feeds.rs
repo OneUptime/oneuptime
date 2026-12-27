@@ -142,31 +142,6 @@ pub fn status_page_history_in_days(configured: Option<i32>) -> i64 {
 // XML 1.0 Escaping & Status Page RSS Renderer
 // ============================================================================
 
-/// Escapes `text` for safe XML 1.0 element text or attribute values:
-/// strips characters XML 1.0 cannot carry (C0 controls other than `\t`, `\n`, `\r`,
-/// plus `U+FFFE` and `U+FFFF`) and escapes `&`, `<`, `>`, `"`, `'`.
-pub fn escape_xml(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let valid_xml_1_0 = matches!(
-            c,
-            '\t' | '\n' | '\r' | '\u{0020}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
-        );
-        if !valid_xml_1_0 {
-            continue;
-        }
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// How a status page lays out its incidents and episodes (`StatusPageIncidentListMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum IncidentDisplayMode {

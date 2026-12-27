@@ -84,22 +84,6 @@ pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
 /// none does (single source of truth in `ou-schema-ir`).
 pub use ou_schema_ir::api_resource_category;
 
-/// Text as an XML element holds it (escapeSitemapText): all five special characters escaped.
-pub(super) fn escape_sitemap_text(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
-}
-
 /// Text as a double-quoted HTML attribute value holds it: `&`, `<`, `>`, `"` and `'` escaped.
 pub(super) fn escape_html_attribute(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());

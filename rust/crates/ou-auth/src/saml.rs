@@ -17,6 +17,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flate2::read::DeflateEncoder;
 use flate2::Compression;
+use ou_config::escape::escape_xml;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,6 @@ use url::Url;
 
 mod single_logout;
 
-use single_logout::escape_xml;
 pub use single_logout::*;
 #[cfg(test)]
 use single_logout::{inflate_bounded, percent_decode};
@@ -2743,11 +2743,6 @@ mod tests {
             ProjectSsoGateOutcome::SignIn
         );
 
-        // escape_xml all entities
-        assert_eq!(
-            escape_xml("a&b<c>d\"e'f"),
-            "a&amp;b&lt;c&gt;d&quot;e&apos;f"
-        );
         assert!(!SamlSingleLogout::is_own_request_id(
             None,
             "ProjectSSO",

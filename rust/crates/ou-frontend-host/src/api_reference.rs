@@ -36,7 +36,6 @@ mod resource_page;
 mod views;
 mod words;
 
-use catalog::escape_sitemap_text;
 pub use catalog::{
     api_resource_category, is_master_admin_api_table, pascal_case_to_dashes, ReferenceCatalog,
     ReferenceDataType, ReferenceResource, FEATURED_RESOURCE_TABLES, MASTER_ADMIN_API_TABLES,
@@ -44,6 +43,7 @@ pub use catalog::{
 };
 use kept::{Kept, KEPT_PAGES_BYTES};
 use navigation::Navigation;
+use ou_config::escape::escape_xml;
 pub use resource_endpoints::ReferenceExample;
 pub use resource_fields::ReferenceField;
 use views::ReferenceViews;
@@ -190,7 +190,7 @@ impl ApiReferenceEngine {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
         );
         for page in self.catalog.navigation_pages() {
-            let loc = escape_sitemap_text(&format!(
+            let loc = escape_xml(&format!(
                 "{}/reference/{DEFAULT_DOCS_LANGUAGE}/{page}",
                 self.public_origin
             ));

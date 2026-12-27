@@ -25,7 +25,7 @@ use ou_domain_platform::state::{
     StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
-    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
+    FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
 use ou_security::{
     DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, RateLimitStore,
@@ -2291,12 +2291,6 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     let guarded_key = guarded.share_key.clone();
     store.seed_form(guarded);
     let router = common::router(Arc::clone(&state));
-
-    // XML text is escaped as StatusPageAPI's escapeXml escapes it.
-    assert_eq!(
-        escape_xml(r#"<a href="x">Tom & Jerry's</a>"#),
-        "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&apos;s&lt;/a&gt;"
-    );
 
     // A page that is not there.
     let unknown = send(

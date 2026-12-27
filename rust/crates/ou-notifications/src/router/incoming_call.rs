@@ -1204,7 +1204,8 @@ mod tests {
             json!([{"action": "talk", "text": "All busy.", "language": "fr-FR"}])
         );
 
-        // Node's PlivoCallProvider, character for character: `escapePlivoXml` everywhere.
+        // Node's PlivoCallProvider, character for character: `escapePlivoXml` everywhere. What
+        // XML cannot carry is left out.
         assert_eq!(
             generate_greeting_and_dial_plivo_xml(
                 "R&D's \"line\" <1>",
@@ -1222,7 +1223,7 @@ mod tests {
              method=\"POST\"><Number>+14155550101</Number></Dial></Response>"
         );
         assert_eq!(
-            generate_hangup_plivo_xml(Some("All busy."), "ja-JP", None),
+            generate_hangup_plivo_xml(Some("All\u{b} busy."), "ja-JP", None),
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response>\
              <Speak language=\"ja-JP\">All busy.</Speak><Hangup/></Response>"
         );
