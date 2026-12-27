@@ -148,7 +148,6 @@ const englishLocaleFiles: () => Array<string> = (): Array<string> => {
 
 // The files that write what the product says to a person about signing in.
 const SERVER_MESSAGE_FILES: Array<string> = [
-  "Common/Types/BaseDatabase/DatabaseCommonInteractionPropsUtil.ts",
   "Common/Types/StatusPage/StatusPageSignInMessages.ts",
   "Common/Types/StatusPage/StatusPageMagicLink.ts",
   "Common/Types/Accounts/SignInMessages.ts",

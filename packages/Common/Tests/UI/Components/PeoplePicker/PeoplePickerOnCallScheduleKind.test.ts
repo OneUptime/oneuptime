@@ -41,7 +41,8 @@ import Search from "../../../../Types/BaseDatabase/Search";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { PlanType } from "../../../../Types/Billing/SubscriptionPlan";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
-import PaymentRequiredException from "../../../../Types/Exception/PaymentRequiredException";
+import Exception from "../../../../Types/Exception/Exception";
+import ExceptionCode from "../../../../Types/Exception/ExceptionCode";
 import IconProp from "../../../../Types/Icon/IconProp";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -347,7 +348,7 @@ describe("on a plan without on-call schedules", () => {
 
   test("a payment-required exception reads the same", async () => {
     getListMock.mockImplementation(async (): Promise<never> => {
-      throw new PaymentRequiredException("Upgrade.");
+      throw new Exception(ExceptionCode.PaymentRequiredException, "Upgrade.");
     });
 
     await expect(
@@ -361,9 +362,11 @@ describe("telling a plan refusal from any other failure", () => {
     expect(isPaymentRequiredError(new HTTPErrorResponse(402, {}, {}))).toBe(
       true,
     );
-    expect(isPaymentRequiredError(new PaymentRequiredException("x"))).toBe(
-      true,
-    );
+    expect(
+      isPaymentRequiredError(
+        new Exception(ExceptionCode.PaymentRequiredException, "x"),
+      ),
+    ).toBe(true);
   });
 
   test("anything else is not", () => {
