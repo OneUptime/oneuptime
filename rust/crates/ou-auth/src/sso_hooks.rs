@@ -546,13 +546,26 @@ impl SsoWorld {
         .map_err(|e| DbError::Database(format!("Failed reading projects for SSO check: {e}")))?;
         world.projects = proj_rows
             .into_iter()
-            .map(|r| ProjectRow {
-                id: r.get("_id"),
-                name: r.get("name"),
-                require_sso_for_login: r.get("require_sso"),
-                required_provider_id: r.get("requireSsoWithSsoProviderId"),
+            .map(|r| {
+                let col_err = |col: &'static str| {
+                    move |e: sqlx::Error| {
+                        DbError::Database(format!(
+                            "Failed reading Project.{col} for SSO check: {e}"
+                        ))
+                    }
+                };
+                Ok(ProjectRow {
+                    id: r.try_get("_id").map_err(col_err("_id"))?,
+                    name: r.try_get("name").map_err(col_err("name"))?,
+                    require_sso_for_login: r
+                        .try_get("require_sso")
+                        .map_err(col_err("requireSsoForLogin"))?,
+                    required_provider_id: r
+                        .try_get("requireSsoWithSsoProviderId")
+                        .map_err(col_err("requireSsoWithSsoProviderId"))?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, DbError>>()?;
 
         for (table, kind) in [
             (PROJECT_SSO_TABLE, ProjectProviderKind::Saml),
@@ -569,8 +582,15 @@ impl SsoWorld {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
                 })?;
             for r in rows {
-                let provider = (r.get("_id"), kind, r.get("projectId"));
-                world.project_providers.push(provider);
+                let id: Uuid = r.try_get("_id").map_err(|e| {
+                    DbError::Database(format!("Failed reading {table}._id for SSO check: {e}"))
+                })?;
+                let project_id: Uuid = r.try_get("projectId").map_err(|e| {
+                    DbError::Database(format!(
+                        "Failed reading {table}.projectId for SSO check: {e}"
+                    ))
+                })?;
+                world.project_providers.push((id, kind, project_id));
             }
         }
         Ok(world)
@@ -600,11 +620,20 @@ impl SsoWorld {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
                 })?;
             for r in rows {
+                let col_err = |col: &'static str| {
+                    move |e: sqlx::Error| {
+                        DbError::Database(format!(
+                            "Failed reading {table}.{col} for SSO check: {e}"
+                        ))
+                    }
+                };
                 global_providers.push(GlobalProviderRow {
-                    id: r.get("_id"),
+                    id: r.try_get("_id").map_err(col_err("_id"))?,
                     kind,
-                    is_enabled: r.get("is_enabled"),
-                    restrict_to_attached: r.get("restrict_to_attached"),
+                    is_enabled: r.try_get("is_enabled").map_err(col_err("isEnabled"))?,
+                    restrict_to_attached: r
+                        .try_get("restrict_to_attached")
+                        .map_err(col_err("restrictToAttachedProjects"))?,
                 });
             }
         }
@@ -635,12 +664,19 @@ impl SsoWorld {
                     DbError::Database(format!("Failed reading {table} for SSO check: {e}"))
                 })?;
             for r in rows {
+                let col_err = |col: &'static str| {
+                    move |e: sqlx::Error| {
+                        DbError::Database(format!(
+                            "Failed reading {table}.{col} for SSO check: {e}"
+                        ))
+                    }
+                };
                 attachments.push(AttachmentRow {
-                    id: r.get("_id"),
-                    provider_id: r.get("provider_id"),
+                    id: r.try_get("_id").map_err(col_err("_id"))?,
+                    provider_id: r.try_get("provider_id").map_err(col_err(fk))?,
                     kind,
-                    project_id: r.get("projectId"),
-                    is_enabled: r.get("is_enabled"),
+                    project_id: r.try_get("projectId").map_err(col_err("projectId"))?,
+                    is_enabled: r.try_get("is_enabled").map_err(col_err("isEnabled"))?,
                 });
             }
         }
@@ -1210,17 +1246,23 @@ impl ModelHooks for ProjectSsoProviderHooks {
                 DbError::Database(format!("Failed reading ProjectSSO for sign-out check: {e}"))
             })?;
             for row in rows {
-                let was_on: bool = row.get("sign_out");
+                let was_on: bool = row.try_get("sign_out").map_err(|e| {
+                    DbError::Database(format!(
+                        "Failed reading ProjectSSO.signOutOfIdentityProvider for sign-out check: {e}"
+                    ))
+                })?;
                 if !turns_on_sign_out && !was_on {
                     continue;
                 }
                 let effective_url = if moves_slo_url {
                     read_text_field(&update_by.data, "singleLogoutURL").unwrap_or_default()
                 } else {
-                    stored_url(
-                        row.get::<Option<&str>, _>("singleLogoutURL")
-                            .unwrap_or_default(),
-                    )
+                    let existing: Option<&str> = row.try_get("singleLogoutURL").map_err(|e| {
+                        DbError::Database(format!(
+                            "Failed reading ProjectSSO.singleLogoutURL for sign-out check: {e}"
+                        ))
+                    })?;
+                    stored_url(existing.unwrap_or_default())
                 };
                 if !is_usable_single_logout_url(&effective_url) {
                     return Err(DbError::BadData(NO_SINGLE_LOGOUT_URL_MESSAGE.to_string()));
@@ -1341,17 +1383,23 @@ impl ModelHooks for GlobalSsoProviderHooks {
                 DbError::Database(format!("Failed reading GlobalSSO for sign-out check: {e}"))
             })?;
             for row in rows {
-                let was_on: bool = row.get("sign_out");
+                let was_on: bool = row.try_get("sign_out").map_err(|e| {
+                    DbError::Database(format!(
+                        "Failed reading GlobalSSO.signOutOfIdentityProvider for sign-out check: {e}"
+                    ))
+                })?;
                 if !turns_on_sign_out && !was_on {
                     continue;
                 }
                 let effective_url = if moves_slo_url {
                     read_text_field(&update_by.data, "singleLogoutURL").unwrap_or_default()
                 } else {
-                    stored_url(
-                        row.get::<Option<&str>, _>("singleLogoutURL")
-                            .unwrap_or_default(),
-                    )
+                    let existing: Option<&str> = row.try_get("singleLogoutURL").map_err(|e| {
+                        DbError::Database(format!(
+                            "Failed reading GlobalSSO.singleLogoutURL for sign-out check: {e}"
+                        ))
+                    })?;
+                    stored_url(existing.unwrap_or_default())
                 };
                 if !is_usable_single_logout_url(&effective_url) {
                     return Err(DbError::BadData(NO_SINGLE_LOGOUT_URL_MESSAGE.to_string()));
@@ -1836,5 +1884,87 @@ mod tests {
         assert_eq!(extract_uuid_value(&json!(123)), None);
         assert_eq!(extract_team_ids(&json!([id.to_string()])), vec![id]);
         assert!(extract_team_ids(&json!("not-array")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn sso_world_load_handles_nullable_columns_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let project_sso_id = Uuid::new_v4();
+        let global_sso_id = Uuid::new_v4();
+        let global_oidc_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "requireSsoForLogin", "requireSsoWithSsoProviderId")
+               VALUES ($1, 1, 'Null Sso Proj', $2, false, NULL)"#,
+        )
+        .bind(project_id)
+        .bind(format!("nsp-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectSSO" (
+                   "_id", "version", "projectId", "name", "description", "signatureMethod",
+                   "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                   "isEnabled", "signOutOfIdentityProvider", "singleLogoutURL"
+               ) VALUES (
+                   $1, 1, $2, 'Okta', 'Sign in', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                   true, false, NULL
+               )"#,
+        )
+        .bind(project_sso_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "GlobalSSO" (
+                   "_id", "version", "name", "description", "signatureMethod",
+                   "digestMethod", "signOnURL", "issuerURL", "publicCertificate",
+                   "isEnabled", "restrictToAttachedProjects", "signOutOfIdentityProvider", "singleLogoutURL"
+               ) VALUES (
+                   $1, 1, 'Corp SAML', 'Sign in', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert',
+                   true, false, false, NULL
+               )"#,
+        )
+        .bind(global_sso_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "GlobalOIDC" (
+                   "_id", "version", "name", "description", "discoveryURL",
+                   "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName", "nameClaimName",
+                   "isEnabled", "restrictToAttachedProjects"
+               ) VALUES (
+                   $1, 1, 'Corp OIDC', 'Sign in',
+                   'https://idp.example.com/.well-known/openid-configuration',
+                   'https://idp.example.com', 'cid', 'secret', 'openid email profile',
+                   'email', 'name', true, false
+               )"#,
+        )
+        .bind(global_oidc_id)
+        .execute(&pool)
+        .await?;
+
+        let world = SsoWorld::load(&pool).await?;
+        assert!(world
+            .projects
+            .iter()
+            .any(|proj| proj.id == project_id && proj.required_provider_id.is_none()));
+        assert!(world
+            .project_providers
+            .iter()
+            .any(|(id, _, pid)| *id == project_sso_id && *pid == project_id));
+        assert!(world
+            .global_providers
+            .iter()
+            .any(|gp| gp.id == global_sso_id));
+        assert!(world
+            .global_providers
+            .iter()
+            .any(|gp| gp.id == global_oidc_id));
+        Ok(())
     }
 }
