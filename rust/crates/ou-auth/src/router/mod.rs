@@ -211,12 +211,29 @@ pub struct CreatedUserEvent {
     pub attribution: Option<SignUpAttribution>,
 }
 
-/// Observer invoked in the background after a new user account is created in `ou-auth`
-/// (e.g. posting to `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
+/// Somebody who ticked "Notify me about security patches and new releases" as they signed up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseNewsSubscriber {
+    /// Their address.
+    pub email: String,
+    /// Their name.
+    pub name: String,
+    /// Their company, where they gave one.
+    pub company_name: Option<String>,
+    /// Its phone number, where they gave one.
+    pub company_phone_number: Option<String>,
+}
+
+/// Told in the background of the accounts that people make: no answer waits for it, or fails
+/// with it.
 #[async_trait]
 pub trait UserCreatedObserver: Send + Sync + std::fmt::Debug {
-    /// Called after a user account row has been inserted. Never fails the sign-up.
+    /// An account was made (for `NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER`, #14691).
     async fn on_user_created(&self, event: CreatedUserEvent);
+
+    /// Whoever asked for release news as they signed up has their account: a new one, or the one
+    /// that an invitation had made for them.
+    async fn on_release_news_asked(&self, person: ReleaseNewsSubscriber);
 }
 
 /// Optional source of the server's custom single sign-on invitation refusal
@@ -356,6 +373,16 @@ impl IdentityAppState {
         };
         self.after_answer.run(async move {
             observer.on_user_created(event).await;
+        });
+    }
+
+    /// The same for somebody who asked for release news.
+    pub(crate) fn notify_release_news_asked(&self, person: ReleaseNewsSubscriber) {
+        let Some(observer) = self.user_created_observer.clone() else {
+            return;
+        };
+        self.after_answer.run(async move {
+            observer.on_release_news_asked(person).await;
         });
     }
 

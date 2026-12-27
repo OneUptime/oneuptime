@@ -4,7 +4,9 @@ use crate::execution::{DeadlineReason, JobDeadline};
 use crate::test_helpers::seed_row;
 use chrono::SecondsFormat;
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1674,5 +1676,24 @@ async fn a_runbook_that_can_run_starts_whoever_else_waits() -> TestResult {
     .await?;
     let started = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
     assert_eq!(started.records_processed, 1);
+    Ok(())
+}
+
+/// The test's proxy stands between the server and oneuptime.com, and lets nothing through.
+#[tokio::test]
+async fn the_daily_check_in_asks_oneuptime_com_unless_it_is_turned_off() -> Result<(), TestError> {
+    if !is_behind_a_proxy() {
+        let test = "executors::ai_and_platform::tests::the_daily_check_in_asks_oneuptime_com_unless_it_is_turned_off";
+        let asked = run_behind_a_proxy(test, "").await?;
+        assert_eq!(asked, ["CONNECT oneuptime.com:443"]);
+        return Ok(());
+    }
+    let pool = sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    let off = EnvSource::from_pairs([("DISABLE_INSTANCE_CHECK_IN", "true")]);
+    for env in [EnvSource::new(), off] {
+        let deps = test_deps(&pool).with_env(env);
+        let run = run_spec(&deps, "InstanceCheckIn:CheckIn").await?;
+        assert_eq!(run.records_processed, 0);
+    }
     Ok(())
 }
