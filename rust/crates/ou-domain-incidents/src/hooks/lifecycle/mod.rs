@@ -3,9 +3,11 @@
 //! episode state cascading, recurring maintenance template scheduling
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
+use super::incident_roles::INCIDENT_ROLES;
 use super::public_notes::{post_note_of_change, refuse_note_on_private_record};
 pub(super) use super::records::add_owners;
-pub(super) use super::role_feed_text::RoleCause;
+use super::role_feed_text::RoleCause;
+use super::roles::IncidentRole;
 pub(super) use super::{
     columns, id_of, is_project_member, moment_of, now_text, object, project_of, refuse, table,
     IncidentsHookDeps,
@@ -783,19 +785,18 @@ async fn auto_assign_incident_commander(
         return Ok(());
     }
 
-    let member_table = table("IncidentMember")?;
-    let row = object([
-        ("projectId", json!(project_id.to_string())),
-        ("incidentId", json!(incident_id.to_string())),
-        ("userId", json!(user_id)),
-        ("incidentRoleId", json!(primary_role_id.to_string())),
-    ]);
+    let (project_id, incident_id) = (project_id.to_string(), incident_id.to_string());
+    let (role_id, person) = (primary_role_id.to_string(), user_id.to_string());
+    let Some(role) = IncidentRole::read(ctx, &project_id, &role_id).await? else {
+        return Ok(());
+    };
     // OneUptime gives the role, not the person: the incident's feed says why.
-    let mut create_by = CreateBy::new(row, InteractionProps::root());
-    create_by.misc_data_props = RoleCause::StateChange {
+    let cause = RoleCause::StateChange {
         state_name: state_name.to_string(),
-    }
-    .to_misc();
-    ctx.service.create_with(member_table, create_by).await?;
+    };
+    let incident = (project_id.as_str(), incident_id.as_str());
+    let root = InteractionProps::root();
+    role.give(ctx, &INCIDENT_ROLES, incident, &person, root, Some(&cause))
+        .await?;
     Ok(())
 }

@@ -1193,7 +1193,7 @@ pub(super) async fn finish_open_stack_rules(
 
 /// Node's `MonitorCreateAdditionsUtil`, for an incident: the roles a monitor's criteria give
 /// people on the incident it opens (`miscDataProps.monitorCreateAdditions.memberRoles`, from
-/// OneUptime's own write only), each to a member of the project who does not hold it yet.
+/// OneUptime's own write only), each to a member of the project it is free for.
 /// Each role that can't be given is logged, and the next given: one that was not refused is left to
 /// the incident's follow-up job.
 pub(super) async fn add_member_roles(
@@ -1236,7 +1236,7 @@ pub(super) async fn add_member_roles(
     }
 }
 
-/// One role a monitor gives: to a member of the project, once.
+/// One role a monitor gives: to a member of the project, where it is free for them.
 pub(super) async fn add_member_role(
     ctx: HookContext<'_>,
     incident_id: &str,
@@ -1248,27 +1248,23 @@ pub(super) async fn add_member_role(
     if !is_project_member(ctx, project_id, user_id).await? {
         return Ok(());
     }
-    let members = table("IncidentMember")?;
-    let mut member = object([
-        ("incidentId", json!(incident_id)),
-        ("userId", json!(user_id)),
-        ("incidentRoleId", json!(role_id)),
-    ]);
-    let root = InteractionProps::root();
-    let given = ctx
-        .service
-        .count_by(members, member.clone(), None, &root, false)
-        .await?;
-    if given.count > 0 {
+    let Some(role) = IncidentRole::read(ctx, project_id, role_id).await? else {
         return Ok(());
-    }
-    member.insert("projectId".to_string(), json!(project_id));
-    let mut create_by = CreateBy::new(member, root);
-    if let Some(monitor_name) = monitor_name {
-        let cause = json!({"kind": "monitor", "monitorName": monitor_name});
-        create_by.misc_data_props = object([("incidentRoleAssignmentCause", cause)]);
-    }
-    ctx.service.create_with(members, create_by).await?;
+    };
+    let cause = monitor_name.map(|name| RoleCause::Monitor {
+        monitor_name: name.to_string(),
+    });
+    let incident = (project_id, incident_id);
+    let root = InteractionProps::root();
+    role.give(
+        ctx,
+        &INCIDENT_ROLES,
+        incident,
+        user_id,
+        root,
+        cause.as_ref(),
+    )
+    .await?;
     Ok(())
 }
 

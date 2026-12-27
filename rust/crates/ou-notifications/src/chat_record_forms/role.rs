@@ -1,9 +1,9 @@
 //! Assign Role: gives somebody a role on an incident, as the dashboard's Roles card does (Node's
 //! `WorkspaceIncidentActions.getRoleForm` and `assignRole`).
 //!
-//! A role that takes one person moves to whoever is picked. Held by one person it is handed on in
-//! one write, so it is never without a holder nor with two. Held by several, from before it took
-//! one person, the one picked is given it and the others are taken off.
+//! A role that takes one person moves to whoever is picked. It is handed on in one write, so it is
+//! never without a holder nor with two. Of several who hold it, from before it took one person, one
+//! hands it on and the others are taken off.
 
 use std::collections::HashSet;
 
@@ -71,7 +71,7 @@ impl Role {
         Some(Self {
             id: id_of(row)?,
             name: text_of(row, "name")?.to_owned(),
-            takes_several: is_true(row, "canAssignMultipleUsers"),
+            takes_several: is_true(row, "canAssignMultipleUsers") && !is_true(row, "isPrimaryRole"),
         })
     }
 }
@@ -295,26 +295,28 @@ impl FormAbout<'_> {
             )));
         }
         let (service, member) = (self.forms.service, self.forms.member);
-        if let ([holder], false) = (others.as_slice(), has_it) {
-            self.may_move(&role, &others, DatabaseRequestType::Update)?;
+        // One of them hands the role on, for it takes no second person; the others are taken off.
+        let (from, taken_off) = others.split_at(usize::from(!has_it && !others.is_empty()));
+        if !from.is_empty() {
+            self.may_move(&role, from, DatabaseRequestType::Update)?;
+        }
+        if !taken_off.is_empty() {
+            self.may_move(&role, taken_off, DatabaseRequestType::Delete)?;
+        }
+        if let Some(holder) = from.first() {
             let to = row_of([("userId", id_value(person_id))]);
             update_as_member(service, member, HOLDERS, holder.id, to, &action).await?;
-        } else {
-            if !others.is_empty() {
-                self.may_move(&role, &others, DatabaseRequestType::Delete)?;
-            }
-            if !has_it {
-                let row = row_of([
-                    ("incidentId", id_value(self.id)),
-                    ("userId", id_value(person_id)),
-                    ("incidentRoleId", id_value(role_id)),
-                ]);
-                self.create(HOLDERS, row, &action).await?;
-            }
-            for holder in &others {
-                let action = format!("take {} off {}", holder.name, role.name);
-                delete_as_member(service, member, HOLDERS, holder.id, &action).await?;
-            }
+        } else if !has_it {
+            let row = row_of([
+                ("incidentId", id_value(self.id)),
+                ("userId", id_value(person_id)),
+                ("incidentRoleId", id_value(role_id)),
+            ]);
+            self.create(HOLDERS, row, &action).await?;
+        }
+        for holder in taken_off {
+            let action = format!("take {} off {}", holder.name, role.name);
+            delete_as_member(service, member, HOLDERS, holder.id, &action).await?;
         }
         Ok(FormSent::Done(answer(
             &person, &role, &record, true, &others,
