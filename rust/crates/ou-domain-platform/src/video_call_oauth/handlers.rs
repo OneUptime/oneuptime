@@ -5,7 +5,6 @@ use super::token_store::*;
 use super::*;
 use crate::caller::RequestHeaders;
 use crate::dashboards_integrations::{dashboard_pg_service, map_db_error};
-use crate::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use crate::oauth_state::{
     consume_oauth_state, create_oauth_state, page_url, provider_error_from_query,
     redirect_response, redirect_with_error, redirect_with_notice, ConnectCallbackError,

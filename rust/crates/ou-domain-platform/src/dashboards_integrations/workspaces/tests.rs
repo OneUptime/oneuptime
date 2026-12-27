@@ -4,7 +4,7 @@ use super::*;
 use crate::teams_connect::TeamsConnectApp;
 use crate::video_call_oauth::{self, LiveVideoCallOAuthProvider, VideoCallOAuthConfig};
 use crate::workspace_connecting::{keep_connection, NewConnection};
-use crate::{build_router, PlatformAuth};
+use crate::{build_api_router, PlatformAuth};
 use axum::body::Body;
 use axum::extract::Path;
 use axum::http::Request;
@@ -624,11 +624,11 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         auth_resolver: Some(Arc::clone(&auth_resolver)),
         ..base_pg
     });
-    let app = build_router(
+    let app = build_api_router(
         Arc::clone(&pg_state),
         PlatformAuth::new(Arc::clone(&auth_resolver)),
     );
-    let no_pg_app = build_router(
+    let no_pg_app = build_api_router(
         Arc::new(PlatformDomainState::in_memory()),
         PlatformAuth::new(auth_resolver),
     );

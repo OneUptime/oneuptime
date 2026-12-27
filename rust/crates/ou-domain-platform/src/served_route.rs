@@ -365,7 +365,6 @@ mod tests {
             store,
             state.data_source_executor.clone(),
             state.oauth_provider.clone(),
-            state.health_probe.clone(),
         )
         .with_hooked_service(Arc::clone(&service));
 

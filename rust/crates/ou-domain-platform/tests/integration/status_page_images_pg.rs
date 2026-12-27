@@ -7,8 +7,8 @@ use axum::middleware::from_fn;
 use axum::response::IntoResponse as _;
 use axum::Router;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore, StatusPageRecord,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore, StatusPageRecord,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_runtime::answer_memory;
@@ -56,7 +56,6 @@ async fn a_large_image_is_read_only_where_other_answers_leave_memory_for_it() ->
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let logo = vec![7; 2 * MIB];
     let page = StatusPageRecord {

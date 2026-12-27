@@ -14,8 +14,8 @@ use ou_db_ch::statement::format_clickhouse_datetime;
 use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_testkit::TestClickHouseDatabase;
@@ -53,7 +53,6 @@ fn platform_over(
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::new(service));
     (common::router(Arc::new(state)), store)

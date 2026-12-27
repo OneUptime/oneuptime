@@ -70,7 +70,6 @@ fn build_state(
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.hooked_service = Some(service);
     Ok(Arc::new(state))

@@ -22,8 +22,8 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::rule_run::RuleRuns;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::resource_defaults;
@@ -136,7 +136,6 @@ impl Platform {
             Arc::new(store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service)
         .with_trial_gate(Arc::new(NothingHeldBack))
@@ -218,7 +217,6 @@ impl Platform {
                 Arc::new(store) as Arc<dyn PlatformStore>,
                 Arc::new(InMemoryDataSourceExecutor::default()),
                 Arc::new(InMemoryOAuthProvider),
-                Arc::new(InMemoryHealthProbe::default()),
             )
             .with_hooked_service(service)
             .with_trial_gate(Arc::new(NothingHeldBack))
@@ -323,7 +321,6 @@ impl Platform {
             Arc::new(store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service)
         .with_trial_gate(trial_gate);

@@ -10,8 +10,8 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_telemetry::correlation::MessagingEntityKeys;
@@ -37,7 +37,6 @@ fn platform_over(pool: &PgPool, clickhouse: &TestClickHouseDatabase) -> (Router,
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     (common::router(Arc::new(state)), store)
 }

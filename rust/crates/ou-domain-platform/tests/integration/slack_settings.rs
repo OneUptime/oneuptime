@@ -23,8 +23,8 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::slack_connect::SlackConnectApp;
 use ou_domain_platform::slack_settings::NOT_CONNECTED;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::slack::SlackClient;
@@ -202,7 +202,6 @@ fn platform(pool: &PgPool, slack: &str) -> Router {
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::clone(&service))
     .with_workspace_bot_posts(

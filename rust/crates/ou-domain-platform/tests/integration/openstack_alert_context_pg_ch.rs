@@ -34,8 +34,8 @@ use ou_domain_core::monitor_status_hooks::register_monitor_status_hooks;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -919,7 +919,6 @@ async fn hypervisor_monitor_writes_full_context_matches_owner_rules_and_hides_fr
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(platform_state);
 

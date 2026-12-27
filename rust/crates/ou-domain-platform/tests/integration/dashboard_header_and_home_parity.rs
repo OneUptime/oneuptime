@@ -11,10 +11,10 @@ use ou_db_pg::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
-use ou_domain_platform::{build_router, PlatformAuth};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -27,7 +27,6 @@ fn pg_router(pool: sqlx::PgPool) -> axum::Router {
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     common::router(state)
 }
@@ -1053,9 +1052,8 @@ async fn master_admin_header_counts_and_multi_tenant_reads_scope_to_member_proje
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
-    let router = build_router(state, PlatformAuth::new(resolver));
+    let router = build_api_router(state, PlatformAuth::new(resolver));
 
     let proj_a = Uuid::new_v4();
     let proj_b = Uuid::new_v4();

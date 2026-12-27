@@ -2355,7 +2355,7 @@ mod tests {
             exp: None,
         })?;
         let bearer = format!("Bearer {token}");
-        let router = crate::build_router(
+        let router = crate::build_api_router(
             Arc::clone(&state),
             PlatformAuth::new(Arc::clone(&resolver) as Arc<dyn AuthResolver>),
         );
@@ -2712,7 +2712,6 @@ mod tests {
             pg_store,
             base_state.data_source_executor.clone(),
             base_state.oauth_provider.clone(),
-            base_state.health_probe.clone(),
         );
         state_val.mail_service = Some(mail_service);
         state_val.form_rate_limit = FormRateLimit::new(

@@ -13,8 +13,8 @@ use ou_db_pg::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, RecordingSubscriberNotifier, SubscriberNotificationKind,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    RecordingSubscriberNotifier, SubscriberNotificationKind,
 };
 use ou_domain_platform::status_page_subscribers::{NewSubscriberMessages, SubscriberMessageLimits};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps, StatusPageSubscriberMessagesRelay};
@@ -107,7 +107,6 @@ async fn shop() -> TestResult<Option<Shop>> {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_subscriber_notifier(notifier.clone());
     let clock = Arc::new(ManualClock::new(NOW_MS));

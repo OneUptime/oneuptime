@@ -8,7 +8,7 @@
 //! credential as Node does: in `message` where the middleware answers the
 //! refusal itself, in `error` where it hands it to Express's error handler.
 //!
-//! [`crate::build_router`] installs the caller layer on every route. The layer
+//! [`crate::build_api_router`] installs the caller layer on every route. The layer
 //! removes the identity headers this crate once trusted and attaches what the
 //! request's credentials prove, which only it can make. Handlers read it
 //! through [`RequestHeaders`]; a route served without the layer finds nothing

@@ -58,7 +58,7 @@ pub fn server_bi_transport(config: &PlatformConfig) -> Arc<dyn ConnectorTranspor
     let env = EnvSource::from_process_env().unwrap_or_default();
     Arc::new(GuardedTransport::new(
         blocks_private_addresses(&env, config.is_billing_enabled),
-        outbound_user_agent(&config.app_version),
+        outbound_user_agent(&env.app_version()),
     ))
 }
 

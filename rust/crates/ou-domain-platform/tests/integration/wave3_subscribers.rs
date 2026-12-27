@@ -604,7 +604,6 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
             Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>)
         .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>)
@@ -862,7 +861,6 @@ async fn the_team_hears_when_a_subscriber_an_api_key_added_unsubscribes() -> Tes
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
     let router = common::router(Arc::new(state));
@@ -956,7 +954,6 @@ async fn the_links_in_a_new_subscribers_emails_work() -> TestResult {
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
     let state = Arc::new(state);
@@ -1032,7 +1029,6 @@ async fn visitors_who_sign_up_together_do_not_pass_the_free_plans_limit() -> Tes
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     let router = common::router(Arc::new(state));
 
@@ -1869,7 +1865,6 @@ async fn r2_t3_11_update_subscription_preserves_unsubscribed_at_and_never_resurr
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

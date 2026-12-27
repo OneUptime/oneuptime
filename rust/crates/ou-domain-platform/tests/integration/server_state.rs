@@ -18,16 +18,14 @@ use ou_db_pg::{
 };
 use ou_domain_platform::calendar_feed_cache::{segments_key, FeedCacheKeys};
 use ou_domain_platform::ical_shortlink_import_ops::hash_calendar_feed_token;
-use ou_domain_platform::not_served::{
-    NotServed, VideoCallApps, STATUS_CHECKS_ELSEWHERE, ZOOM_EVENTS_NOT_SET_UP,
-};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    CalendarFeedKind, CalendarFeedSchedule, DataSourceExecutor, DataSourceQueryRequest,
-    DataSourceRecord, HealthProbe, InMemoryPlatformStore, PlatformConfig, PlatformDomainState,
-    PlatformStore as _, RecordingSubscriberNotifier, ServerSettings,
+    CalendarFeedKind, CalendarFeedSchedule, DataSourceRecord, InMemoryPlatformStore,
+    PlatformConfig, PlatformDomainState, PlatformStore as _, RecordingSubscriberNotifier,
+    ServerSettings,
 };
-use ou_domain_platform::{build_router_without_probes, PlatformAuth};
+use ou_domain_platform::video_call_oauth::ZOOM_EVENTS_NOT_SET_UP;
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_runtime::app_metrics::notification::ON_CALL_CALENDAR_RENDER_DURATION;
 use ou_security::{
     CacheRateLimitStore, DistinctRefusal, InMemoryRateLimitStore, RateLimitStore,
@@ -180,7 +178,7 @@ async fn a_servers_rate_limits_are_counted_in_valkey_for_every_replica() -> Test
             ModelEventEmitters::recording(),
             &env,
         );
-        replicas.push(build_router_without_probes(
+        replicas.push(build_api_router(
             Arc::new(state),
             PlatformAuth::new(common::resolver()),
         ));
@@ -254,7 +252,7 @@ async fn the_routes_mount_on_postgres_and_valkey_as_a_server_mounts_them() -> Te
     );
     let server = Router::new()
         .route("/status", get(|| async { "the server's own" }))
-        .merge(build_router_without_probes(
+        .merge(build_api_router(
             Arc::new(state),
             PlatformAuth::new(Arc::new(auth)),
         ));
@@ -430,18 +428,15 @@ async fn master_password_attempts_are_limited_as_node_limits_them() -> TestResul
 /// Signing in to a video call provider the installation has not set up is
 /// refused in `VideoCallOAuthApps`' words, and Zoom's events in
 /// `VideoCallOAuthAPI`'s, as Node refuses them; where the installation has
-/// set its apps up, both are refused as not served yet.
+/// set its apps up, people are sent to them, and an event nobody signed is refused.
 #[tokio::test]
-async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
+async fn video_call_sign_in_needs_the_installations_app() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
     let owner = user_headers("video-call-owner", &project_id);
     let not_set_up = |title: &str| {
         format!(
             "Connecting {title} by signing in is not set up on this OneUptime server. Ask your server administrator to set up its {title} app, or connect your own {title} app instead."
         )
-    };
-    let not_served = |title: &str| {
-        format!("Connecting {title} by signing in is not served by this OneUptime server yet.")
     };
 
     // Nothing set up: an empty secret, or a client ID JavaScript trims to
@@ -454,7 +449,6 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID", "\u{feff}\u{a0}"),
         ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET", "secret"),
     ]);
-    assert_eq!(VideoCallApps::from_env(&unset), VideoCallApps::default());
     let router = common::router(server(Arc::new(InMemoryPlatformStore::new()), &unset));
     for (provider, title) in [
         ("zoom", "Zoom"),
@@ -502,15 +496,6 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_ID", "teams-client"),
         ("MICROSOFT_TEAMS_MEETINGS_APP_CLIENT_SECRET", "teams-secret"),
     ]);
-    assert_eq!(
-        VideoCallApps::from_env(&set_up),
-        VideoCallApps {
-            zoom: true,
-            google_meet: true,
-            microsoft_teams: true,
-            zoom_events: true,
-        }
-    );
     let router = common::router(server(Arc::new(InMemoryPlatformStore::new()), &set_up));
     for (provider, expected_host) in [
         ("zoom", "https://zoom.us/oauth/authorize"),
@@ -544,13 +529,12 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         answer.json()?["message"],
         "This event is not signed by Zoom."
     );
-    let _ = not_served;
     Ok(())
 }
 
 /// Data sources run through `LiveDataSourceExecutor` on `for_server` (enforcing
-/// SSRF egress guard and ClickHouse config rather than returning "not served"),
-/// while tool imports remain refused via `NotServed` until ported (#14136).
+/// SSRF egress guard and ClickHouse config), and a file that is no backup of the tool named is
+/// refused before anything is kept.
 #[tokio::test]
 async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
@@ -568,7 +552,7 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
     let router = common::router(server(Arc::clone(&store), &EnvSource::new()));
 
     // `for_server` mounts `LiveDataSourceExecutor`: loopback target is blocked by
-    // the egress guard rather than answering "not served".
+    // the egress guard.
     let tested = send_json(
         &router,
         Method::POST,
@@ -627,60 +611,6 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         refused_upload.json()?["message"],
         "This file is not an Uptime Kuma backup: it has no list of monitors."
     );
-
-    // Asked directly, `NotServed` still refuses as before.
-    let now = Utc::now();
-    assert_eq!(
-        NotServed::default()
-            .test_connection(&source)
-            .await
-            .err()
-            .as_deref(),
-        Some("Connecting to a data source is not served by this OneUptime server yet.")
-    );
-    let query = NotServed::default()
-        .execute_query(DataSourceQueryRequest {
-            project_id: &project_id,
-            source: Some(&source),
-            query: "up",
-            result_kind: "TimeSeries",
-            start_date: now - Duration::hours(1),
-            end_date: now,
-            step_in_seconds: None,
-            service_ids: None,
-            excluded_service_ids: None,
-            series_labels: None,
-        })
-        .await;
-    assert_eq!(
-        query.err().as_deref(),
-        Some("Querying a data source is not served by this OneUptime server yet.")
-    );
-    Ok(())
-}
-
-/// A server answers its own status checks and mounts the platform's routes
-/// without them: asked anyway, the platform's checks say so.
-#[tokio::test]
-async fn a_servers_status_checks_are_its_own() -> TestResult {
-    let probe = NotServed::default();
-    for answer in [
-        probe.check_ready().await,
-        probe.check_live().await,
-        probe.check_database().await,
-        probe.check_global_cache().await,
-        probe.check_analytics_database().await,
-    ] {
-        assert_eq!(answer.err().as_deref(), Some(STATUS_CHECKS_ELSEWHERE));
-    }
-    let router = build_router_without_probes(
-        server(Arc::new(InMemoryPlatformStore::new()), &EnvSource::new()),
-        PlatformAuth::new(common::resolver()),
-    );
-    for path in ["/status/ready", "/api/status/database"] {
-        let answer = send(&router, Method::GET, path, &[], None).await?;
-        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
-    }
     Ok(())
 }
 

@@ -17,7 +17,7 @@ use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_domain_platform::live_data_source::LiveDataSourceExecutor;
 use ou_domain_platform::state::{
-    InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore,
+    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -87,7 +87,6 @@ impl Project {
             Arc::clone(&store) as Arc<dyn PlatformStore>,
             Arc::new(LiveDataSourceExecutor::new(client, policy)),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         );
         Self {
             router: common::router(Arc::new(state)),

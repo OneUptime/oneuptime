@@ -15,10 +15,10 @@ use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
-use ou_domain_platform::{build_router, PlatformAuth};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_http_kit::sign_oneuptime_webhook;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -135,7 +135,6 @@ async fn signing(pool: &PgPool) -> TestResult<Signing> {
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::new(service));
     let callers = PgAuthResolver::new(
@@ -146,7 +145,7 @@ async fn signing(pool: &PgPool) -> TestResult<Signing> {
         },
     )
     .await?;
-    let api = serve(build_router(
+    let api = serve(build_api_router(
         Arc::new(state),
         PlatformAuth::new(Arc::new(callers)),
     ))

@@ -11,9 +11,9 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::FORM_SUBMISSION_BODY_MESSAGE;
 use ou_domain_platform::state::{
     DashboardRecord, DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult,
-    DataSourceRecord, FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore, SliType,
-    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StatusPageRecord,
+    DataSourceRecord, FormRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState, PlatformStore, SliType, SloMultiMonitorMode, SloRecord,
+    SloStatus, SloWindowType, StatusPageRecord,
 };
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use serde_json::{json, Value};
@@ -687,7 +687,6 @@ async fn public_dashboard_slo_and_stored_shape_on_live_postgres() -> TestResult 
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -1126,7 +1125,6 @@ async fn public_form_get_and_submit_full_lifecycle_on_live_postgres() -> TestRes
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -1622,7 +1620,6 @@ async fn status_page_master_password_enforces_ip_allowlist_and_propagates_signin
         bad_store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let bad_router = common::router(bad_state);
 
@@ -1833,7 +1830,6 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
         store,
         executor,
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(state);
 

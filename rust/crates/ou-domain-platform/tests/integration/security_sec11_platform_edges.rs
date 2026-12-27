@@ -33,8 +33,8 @@ use ou_domain_platform::security_event_forward::siems::{
     Siem,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
@@ -420,7 +420,6 @@ fn build_state(pool: &PgPool, ch: ClickHouseClient) -> TestResult<Arc<PlatformDo
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.hooked_service = Some(service);
     Ok(Arc::new(state))

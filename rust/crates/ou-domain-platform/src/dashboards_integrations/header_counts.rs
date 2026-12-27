@@ -1175,7 +1175,7 @@ mod tests {
         collect_data_observability_attention_candidates, DataObservabilityAttentionRows,
     };
     use super::*;
-    use crate::build_router;
+    use crate::build_api_router;
     use crate::caller::PlatformAuth;
     use axum::body::Body;
     use axum::http::{header, Method, Request, StatusCode};
@@ -1377,7 +1377,7 @@ mod tests {
             is_master_admin: false,
             exp: None,
         })?;
-        let app = build_router(
+        let app = build_api_router(
             Arc::new(PlatformDomainState::in_memory()),
             PlatformAuth::new(resolver as Arc<dyn AuthResolver>),
         );
@@ -1549,7 +1549,6 @@ mod tests {
             pg_store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
-            in_mem.health_probe.clone(),
         ));
 
         // Hydrate multi-tenant permissions directly for user across live + blocked projects,

@@ -16,8 +16,8 @@ use ou_domain_platform::caller_guard::{
     AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT, PROJECT_ID_REQUIRED,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Value};
@@ -37,7 +37,6 @@ fn platform_over(pool: &PgPool) -> (Router, Arc<TwinStore>) {
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     (common::router(Arc::new(state)), store)
 }

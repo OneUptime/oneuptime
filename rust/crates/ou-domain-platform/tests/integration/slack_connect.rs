@@ -34,8 +34,8 @@ use ou_domain_platform::slack_connect::{
     manifest_scopes, SlackConnectApp, APP_MANIFEST, CONNECT_REQUEST_GONE_MESSAGE,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::chat_members::ChatWorkspace;
@@ -483,7 +483,6 @@ fn platform_with_state(pool: &PgPool, base: &str) -> (Arc<PlatformDomainState>, 
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.slack_connect = SlackConnectApp {
         api_origin: format!("{base}/api"),

@@ -522,7 +522,7 @@ const fn is_refusal(error: &DbError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_router;
+    use crate::build_api_router;
     use crate::caller::PlatformAuth;
     use crate::pg_store::PgPlatformStore;
     use axum::body::Body;
@@ -816,7 +816,7 @@ mod tests {
             store: Arc::new(pg_store),
             ..base_state
         });
-        let app = build_router(
+        let app = build_api_router(
             state,
             PlatformAuth::new(Arc::clone(&resolver) as Arc<dyn AuthResolver>),
         );

@@ -11,8 +11,8 @@ use ou_db_pg::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, RecordingSubscriberNotifier,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    RecordingSubscriberNotifier,
 };
 use ou_domain_platform::status_page_subscribers::ALREADY_SUBSCRIBED_MESSAGE;
 use ou_model_hooks::resource_defaults::CONTACT_ALREADY_SUBSCRIBED_MESSAGE;
@@ -97,7 +97,6 @@ pub(crate) async fn page() -> TestResult<Option<Page>> {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_subscriber_notifier(notifier.clone());
     Ok(Some(Page {

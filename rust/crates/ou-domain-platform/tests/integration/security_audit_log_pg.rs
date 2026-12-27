@@ -11,8 +11,7 @@ use ou_db_pg::{AuditUpdate, PgService, PgServiceConfig, RecordingAuditEmitter, S
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_playbook_blocklist::expire_security_blocks;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::PgJobQueue;
@@ -54,7 +53,6 @@ impl World {
             Arc::new(store),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service.clone());
         let world = Self {

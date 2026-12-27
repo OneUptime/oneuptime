@@ -46,7 +46,6 @@ fn build_hooked_state(pool: &PgPool, ch: ClickHouseClient) -> TestResult<Arc<Pla
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.hooked_service = Some(hooked);
     Ok(Arc::new(state))

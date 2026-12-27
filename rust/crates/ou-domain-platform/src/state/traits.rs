@@ -105,21 +105,6 @@ pub trait OAuthProvider: Send + Sync + fmt::Debug {
     async fn handle_webhook_event(&self, provider: &str, payload: &Value) -> Result<Value, String>;
 }
 
-/// Pluggable dependency health probes behind `StatusAPI`.
-#[async_trait]
-pub trait HealthProbe: Send + Sync + fmt::Debug {
-    /// Readiness probe: checks Postgres + Valkey, intentionally omitting ClickHouse.
-    async fn check_ready(&self) -> Result<(), String>;
-    /// Process liveness probe: process state only, NEVER datastores.
-    async fn check_live(&self) -> Result<(), String>;
-    /// Postgres probe (`/status/database`).
-    async fn check_database(&self) -> Result<(), String>;
-    /// Valkey global cache probe (`/status/global-cache`).
-    async fn check_global_cache(&self) -> Result<(), String>;
-    /// ClickHouse analytics probe (`/status/analytics-database`).
-    async fn check_analytics_database(&self) -> Result<(), String>;
-}
-
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
 /// What a store answers: its value, or why it could not give one (Node's
 /// database being unreachable answers as Node's does when it is).

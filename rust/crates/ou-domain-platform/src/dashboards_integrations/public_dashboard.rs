@@ -704,7 +704,7 @@ pub(super) async fn dashboard_view_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_router;
+    use crate::build_api_router;
     use crate::caller::PlatformAuth;
     use crate::pg_store::PgPlatformStore;
     use crate::public_dashboard::PROJECT_METRICS_DATA_SOURCE_ID;
@@ -942,7 +942,7 @@ mod tests {
             Err(PlatformError::NotFound(_))
         ));
 
-        let app = build_router(
+        let app = build_api_router(
             pg_state,
             PlatformAuth::new(Arc::new(InMemoryAuthResolver::default()) as Arc<dyn AuthResolver>),
         );
@@ -1268,7 +1268,6 @@ mod tests {
                 pg_store,
                 in_mem.data_source_executor.clone(),
                 in_mem.oauth_provider.clone(),
-                in_mem.health_probe.clone(),
             ));
 
             let body = json!({

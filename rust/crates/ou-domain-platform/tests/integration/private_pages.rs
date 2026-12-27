@@ -15,8 +15,8 @@ use chrono::{Duration, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::{
-    FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState, PlatformStore, StatusPageDomainRecord, StatusPageRecord,
+    FormRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, PlatformStore, StatusPageDomainRecord, StatusPageRecord,
 };
 use ou_domain_platform::status_page_content::StatusPageGenerations;
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
@@ -50,7 +50,6 @@ fn composed(
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )));
     Platform {
         router: common::router(Arc::clone(&state)),

@@ -11,8 +11,8 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::slo_evaluator::event_accumulation_fingerprint;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::ensure_project;
 use serde_json::{json, Value};
@@ -73,7 +73,6 @@ impl Desk {
             Arc::new(store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         );
         Ok(Self {
             pool,

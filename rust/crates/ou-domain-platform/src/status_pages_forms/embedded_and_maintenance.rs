@@ -1263,7 +1263,6 @@ mod tests {
             mem.clone(),
             base_state.data_source_executor.clone(),
             base_state.oauth_provider.clone(),
-            base_state.health_probe.clone(),
         ));
         let key = &state.config.token_signing_key;
         let cookie_name = form_private_user_cookie_name(&form_id);

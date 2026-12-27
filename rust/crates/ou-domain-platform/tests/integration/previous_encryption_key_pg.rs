@@ -9,8 +9,8 @@ use axum::http::{Method, StatusCode};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    FormFollowUpRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState,
+    FormFollowUpRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState,
 };
 use ou_domain_platform::status_pages_forms::{
     notify_form_followers_of_state_change, FormFollowUpStateChangeInput,
@@ -177,7 +177,6 @@ pub(crate) fn mailing(
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.mail_service = Some(Arc::new(mail));
     state

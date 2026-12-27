@@ -610,7 +610,6 @@ async fn form_sessions_and_follow_up_credentials_reject_forged_headers_strangers
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -1076,7 +1075,6 @@ async fn a_form_without_questions_is_submitted_like_any_other() -> TestResult {
         Arc::clone(&captcha_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let captcha_router = common::router(captcha_state);
     let resp_no_captcha = send_json(
@@ -1106,7 +1104,6 @@ async fn a_form_without_questions_is_submitted_like_any_other() -> TestResult {
         Arc::clone(&rl_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     rl_state.form_rate_limit = FormRateLimit::new(
         Arc::new(InMemoryRateLimitStore::new()),
@@ -1183,7 +1180,6 @@ async fn r2_t3_08_public_and_embedded_forms_enforce_growth_plan_and_reject_block
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

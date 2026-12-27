@@ -1,8 +1,8 @@
 use super::*;
 use crate::pg_store::PgPlatformStore;
 use crate::state::{
-    CallerPrincipal, CredentialKind, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore,
+    CallerPrincipal, CredentialKind, InMemoryDataSourceExecutor, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState, PlatformStore,
 };
 use axum::http::{HeaderMap, HeaderValue};
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -66,7 +66,6 @@ fn pg_state(
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }
 

@@ -17,8 +17,8 @@ use ou_db_pg::{
 };
 use ou_domain_platform::caller_guard::{AUTHENTICATION_REQUIRED, NOT_AUTHORIZED_FOR_PROJECT};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::status_page_test_report::{NOT_PERMITTED_MESSAGE, STATUS_PAGE_ID_MESSAGE};
 use ou_domain_platform::testing::TwinStore;
@@ -99,7 +99,6 @@ async fn platform_over(
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

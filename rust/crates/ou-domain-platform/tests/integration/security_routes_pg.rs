@@ -31,7 +31,6 @@ fn state_over(store: PgPlatformStore) -> Arc<PlatformDomainState> {
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }
 

@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
+use ou_config::escape::escape_xml;
 use ou_domain_platform::maintenance_calendar::{
     event_uid,
     maintenance_description_to_plain_text as platform_maintenance_description_to_plain_text,
@@ -19,6 +20,7 @@ use ou_domain_platform::maintenance_calendar::{
 use sha2::{Digest, Sha256};
 
 use crate::public_pages::{DEFAULT_STATUS_PAGE_DESCRIPTION, DEFAULT_STATUS_PAGE_TITLE};
+use crate::spa::DEFAULT_PRODUCT_NAME;
 
 // ============================================================================
 // Constants
@@ -502,8 +504,7 @@ fn build_rss_items(data: &StatusPageRssFeedData, base_url: &str) -> Vec<Rendered
     items
 }
 
-/// Renders a complete RSS 2.0 XML document for a status page via the shared
-/// `ou_domain_platform::status_pages_forms::render_rss_2_0_xml` builder.
+/// Renders a complete RSS 2.0 XML document for a status page.
 pub fn render_status_page_rss_xml(
     data: &StatusPageRssFeedData,
     base_url: &str,
@@ -521,29 +522,43 @@ pub fn render_status_page_rss_xml(
         data.description.as_str()
     };
     let clean_base = base_url.trim_end_matches('/');
-    let channel_title = format!("{title} Updates");
-    let last_build = format_rfc2822_utc(built_at);
-    let items: Vec<ou_domain_platform::status_pages_forms::RssFeedItem> =
-        build_rss_items(data, clean_base)
-            .into_iter()
-            .map(|item| ou_domain_platform::status_pages_forms::RssFeedItem {
-                title: item.title,
-                description: item.description,
-                guid: item.link.clone(),
-                link: Some(item.link),
-                pub_date: item.date.map(format_rfc2822_utc),
-            })
-            .collect();
-    ou_domain_platform::status_pages_forms::render_rss_2_0_xml(
-        &ou_domain_platform::status_pages_forms::RssChannelMeta {
-            title: &channel_title,
-            link: clean_base,
-            description,
-            atom_self_href: Some(feed_url),
-            last_build_date: Some(&last_build),
-        },
-        &items,
-    )
+
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n\
+         <channel>\n\
+         <title>{} Updates</title>\n\
+         <link>{}</link>\n\
+         <description>{}</description>\n\
+         <atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\" />\n\
+         <lastBuildDate>{}</lastBuildDate>\n",
+        escape_xml(title),
+        escape_xml(clean_base),
+        escape_xml(description),
+        escape_xml(feed_url),
+        format_rfc2822_utc(built_at),
+    );
+    for item in build_rss_items(data, clean_base) {
+        let link = escape_xml(&item.link);
+        xml.push_str(&format!(
+            "\n<item>\n\
+             <title>{}</title>\n\
+             <description>{}</description>\n\
+             <link>{link}</link>\n\
+             <guid>{link}</guid>",
+            escape_xml(&item.title),
+            escape_xml(&item.description),
+        ));
+        if let Some(date) = item.date {
+            xml.push_str(&format!(
+                "\n<pubDate>{}</pubDate>",
+                format_rfc2822_utc(date)
+            ));
+        }
+        xml.push_str("\n</item>");
+    }
+    xml.push_str("\n</channel>\n</rss>");
+    xml
 }
 
 // ============================================================================
@@ -998,34 +1013,40 @@ pub fn render_status_page_maintenance_ics(
 // llms.txt Renderers (Verbatim Node Copy)
 // ============================================================================
 
-/// Renders a status page's `llms.txt` document via the canonical shared helper in
-/// `ou_domain_platform::status_pages_forms`.
+/// What a status page's `llms.txt` says.
 pub fn render_status_page_llms_txt(
     title: &str,
     product_name: &str,
     rss_feed_url: &str,
     overview_api_url: &str,
 ) -> String {
-    ou_domain_platform::status_pages_forms::render_status_page_llms_txt_with_product(
-        title,
-        product_name,
-        rss_feed_url,
-        overview_api_url,
+    let product = product_or_default(product_name);
+    format!(
+        "# {title} Status\n\n\
+> This is a service status page powered by {product}. It shows real-time status, incidents, announcements, and maintenance events.\n\n\
+- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n\
+- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
     )
 }
 
-/// Renders a public dashboard's `llms.txt` document via the canonical shared helper in
-/// `ou_domain_platform::status_pages_forms`.
+/// What a public dashboard's `llms.txt` says.
 pub fn render_public_dashboard_llms_txt(
     title: &str,
     product_name: &str,
     overview_api_url: &str,
 ) -> String {
-    ou_domain_platform::status_pages_forms::render_public_dashboard_llms_txt_with_product(
-        title,
-        product_name,
-        overview_api_url,
+    let product = product_or_default(product_name);
+    format!(
+        "# {title}\n\n\
+> This is a public dashboard powered by {product}. It shows real-time charts, metrics, and monitoring data.\n\n\
+- [Dashboard Overview JSON]({overview_api_url}): Machine-readable JSON overview of this dashboard — its title, description, widgets, and the metric names it displays (HTTP GET).\n"
     )
+}
+
+fn product_or_default(product_name: &str) -> &str {
+    Some(product_name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(DEFAULT_PRODUCT_NAME)
 }
 
 #[cfg(test)]

@@ -4,10 +4,7 @@
 //!   MAX_EVENTS = 5000 auto-shrink, constant fallback, session management)
 //! - `ShortLinkAPI` (`"status"`, 8-char `shortId`, redirect, 3-day billing TTL)
 //! - `ToolImportAPI`'s refusals made before anything is kept, and its file
-//!   upload (the runs themselves are tested against PostgreSQL in `ou-app`)
-//! - `StatusAPI` & `VersionAPI` (dual mount `/<appName>` & `/`, 5s cache for success &
-//!   failure, single-flight dedup, 3500ms `/status/ready` timeout, ClickHouse omitted from
-//!   readiness, process-only `/status/live`, graceful shutdown).
+//!   upload (the runs themselves are tested against PostgreSQL in `ou-app`).
 use crate::common;
 use crate::common::{
     api_key_headers, bearer, labelled_member_headers, member_headers, outsider_headers, send,
@@ -35,8 +32,8 @@ use ou_domain_platform::maintenance_calendar::{
 use ou_domain_platform::oncall_calendar_feed::my_shifts_window;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    CalendarFeedKind, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-    InMemoryPlatformStore, PlatformConfig, PlatformDomainState, ScheduledMaintenanceRecord,
+    CalendarFeedKind, InMemoryDataSourceExecutor, InMemoryOAuthProvider, InMemoryPlatformStore,
+    PlatformConfig, PlatformDomainState, ScheduledMaintenanceRecord,
 };
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::PlatformError;
@@ -741,199 +738,7 @@ async fn shortlink_status_redirect_and_3_day_billing_ttl() -> TestResult {
 }
 
 #[tokio::test]
-async fn status_api_and_version_api_dual_mount_5s_cache_single_flight_3500ms_timeout_and_live_isolation(
-) -> TestResult {
-    let probe = Arc::new(InMemoryHealthProbe::default());
-    let cfg = PlatformConfig {
-        app_name: "custom-svc".to_string(),
-        app_version: "18.7.0".to_string(),
-        git_sha: "abc1234".to_string(),
-        ready_check_timeout_ms: 80, // short ceiling in test to assert exact timeout behavior cleanly
-        health_check_cache_ttl_ms: 5000,
-        ..PlatformConfig::default()
-    };
-
-    let now = dt(2026, 3, 10, 12, 0, 0)?;
-    cfg.set_now(Some(now));
-
-    let state = Arc::new(PlatformDomainState::with_components(
-        cfg,
-        Arc::new(InMemoryPlatformStore::new()),
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-        Arc::clone(&probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
-    ));
-
-    let router = common::router(Arc::clone(&state));
-
-    // 1. Mounted on BOTH /<appName> AND /
-    for prefix in ["", "/custom-svc"] {
-        let ver = send(
-            &router,
-            Method::GET,
-            &format!("{prefix}/version"),
-            &[],
-            None,
-        )
-        .await?;
-        assert_eq!(ver.status, StatusCode::OK);
-        assert_eq!(
-            ver.json()?,
-            json!({ "version": "18.7.0", "commit": "abc1234" })
-        );
-
-        let app = send(
-            &router,
-            Method::GET,
-            &format!("{prefix}/app-name"),
-            &[],
-            None,
-        )
-        .await?;
-        assert_eq!(app.status, StatusCode::OK);
-        assert_eq!(app.json()?, json!({ "app": "custom-svc" }));
-
-        let st = send(&router, Method::GET, &format!("{prefix}/status"), &[], None).await?;
-        assert_eq!(st.status, StatusCode::OK);
-        assert_eq!(st.json()?["status"], "ok");
-    }
-
-    // 2. Single-flight deduplication: 8 concurrent /status/ready calls run probe ONCE!
-    *probe.ready_delay_ms.write() = 25;
-    let futs = (0..8).map(|_| {
-        let r = router.clone();
-        async move { send(&r, Method::GET, "/status/ready", &[], None).await }
-    });
-    let responses = futures_util_join_all(futs).await?;
-    for r in responses {
-        assert_eq!(r.status, StatusCode::OK);
-    }
-    assert_eq!(
-        probe.calls("ready"),
-        1,
-        "single-flight must deduplicate concurrent probes"
-    );
-
-    // 3. 5-second TTL cache: subsequent request within 5s hits cache (still 1 call)!
-    state.config.set_now(Some(now + Duration::seconds(4)));
-    assert_eq!(
-        send(&router, Method::GET, "/custom-svc/status/ready", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(probe.calls("ready"), 1);
-
-    // 4. After 5s TTL expires: ClickHouse fails, yet /status/ready STILL SUCCEEDS (omits ClickHouse!),
-    //    while /status/analytics-database FAILS and caches that failure!
-    *probe.ready_delay_ms.write() = 0;
-    *probe.clickhouse_error.write() = Some("ClickHouse offline".to_string());
-    state.config.set_now(Some(now + Duration::seconds(6)));
-    assert_eq!(
-        send(&router, Method::GET, "/status/ready", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(probe.calls("ready"), 2);
-
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/status/analytics-database",
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(probe.calls("analytics-database"), 1);
-    // Failure is ALSO cached for 5s!
-    assert_eq!(
-        send(
-            &router,
-            Method::GET,
-            "/status/analytics-database",
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(probe.calls("analytics-database"), 1);
-
-    // Database & global-cache probes
-    assert_eq!(
-        send(&router, Method::GET, "/status/database", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/status/global-cache", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-
-    // 5. Timeout ceiling on /status/ready -> returns 503 and caches failure for 5s!
-    *probe.ready_delay_ms.write() = 200;
-    state.config.set_now(Some(now + Duration::seconds(15)));
-    let timed_out = send(&router, Method::GET, "/status/ready", &[], None).await?;
-    assert_eq!(timed_out.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(timed_out.json()?["message"], "Readiness check timed out.");
-    let calls_after_timeout = probe.calls("ready");
-    let cached_timeout = send(&router, Method::GET, "/status/ready", &[], None).await?;
-    assert_eq!(cached_timeout.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(probe.calls("ready"), calls_after_timeout);
-
-    // 6. /status/live checks process liveness ONLY (succeeds even when Postgres & Valkey are down!)
-    *probe.postgres_error.write() = Some("PG down".to_string());
-    *probe.valkey_error.write() = Some("Valkey down".to_string());
-    assert_eq!(
-        send(&router, Method::GET, "/status/live", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-    *state.config.process_liveness_error.write() = Some("worker loop wedged".to_string());
-    assert_eq!(
-        send(&router, Method::GET, "/status/live", &[], None)
-            .await?
-            .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-
-    // 7. Graceful shutdown immediately fails /status/ready with 503 bypassing cache!
-    state.begin_graceful_shutdown().await;
-    let shutting = send(&router, Method::GET, "/status/ready", &[], None).await?;
-    assert_eq!(shutting.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(shutting.json()?["message"], "Server is shutting down.");
-
-    Ok(())
-}
-
-async fn futures_util_join_all<I, F>(iter: I) -> TestResult<Vec<common::HttpResponse>>
-where
-    I: IntoIterator<Item = F>,
-    F: std::future::Future<Output = TestResult<common::HttpResponse>> + Send + 'static,
-{
-    let mut handles = Vec::new();
-    for fut in iter {
-        handles.push(tokio::spawn(fut));
-    }
-    let mut out = Vec::with_capacity(handles.len());
-    for h in handles {
-        out.push(h.await??);
-    }
-    Ok(out)
-}
-
-#[tokio::test]
-async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult {
+async fn calendar_shortlink_and_tool_import_edge_branches() -> TestResult {
     // 1. iCalendar unfold tab continuation + duration invalid forms
     assert_eq!(ics_unfold("SUMMARY:abc\r\n\tdef\r\n"), "SUMMARY:abcdef\r\n");
     for bad in ["P1X", "PXD", "P1DT10X", "P1DT1H2H", "P1DW", "P0W1D"] {
@@ -944,33 +749,17 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
     }
 
     // 2. Calendar empty-VCALENDAR 200 cases: disabled, below plan, removed member + encryption key rotation needsRegeneration
-    let probe = Arc::new(InMemoryHealthProbe::default());
     let state = Arc::new(PlatformDomainState::with_components(
-        PlatformConfig::default(), // app_name = "api"
+        PlatformConfig::default(),
         Arc::new(InMemoryPlatformStore::new()),
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::clone(&probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
     ));
     let project_id = Uuid::new_v4().to_string();
     let user_id = "u-alice";
     let sched_id = Uuid::new_v4().to_string();
     let router = common::router(Arc::clone(&state));
     let auth = user_headers(user_id, &project_id);
-
-    // Default app_name="api" mounts /api/version and /version
-    assert_eq!(
-        send(&router, Method::GET, "/api/version", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/version", &[], None)
-            .await?
-            .status,
-        StatusCode::OK
-    );
 
     // Mint personal feed then test disabled, below plan, removed member, and simulate_render_delay_ms
     let rot = send_json(
@@ -1225,35 +1014,6 @@ async fn calendar_shortlink_tool_import_and_status_edge_branches() -> TestResult
         StatusCode::OK
     );
 
-    // 4. StatusAPI error paths for database, global-cache, live probe
-    *probe.postgres_error.write() = Some("pg failed".to_string());
-    *probe.valkey_error.write() = Some("valkey failed".to_string());
-    *probe.live_error.write() = Some("live check err".to_string());
-    assert_eq!(
-        send(&router, Method::GET, "/status/database", &[], None)
-            .await?
-            .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/status/global-cache", &[], None)
-            .await?
-            .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/status/live", &[], None)
-            .await?
-            .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        send(&router, Method::GET, "/status/ready", &[], None)
-            .await?
-            .status,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-
     Ok(())
 }
 
@@ -1275,7 +1035,6 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         Arc::clone(&store) as Arc<dyn ou_domain_platform::state::PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let project_id = Uuid::new_v4().to_string();
     let auth = user_headers("u-rot", &project_id);
@@ -1304,7 +1063,6 @@ async fn lib_principal_extraction_conflict_error_and_calendar_secret_rotation() 
         Arc::clone(&store) as Arc<dyn ou_domain_platform::state::PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let r2 = common::router(state2);
 
@@ -1455,76 +1213,6 @@ async fn every_platform_error_answers_with_its_status_and_message() -> TestResul
         assert_eq!(retry_after.as_deref(), header);
         assert_eq!(body["message"], "Back soon.");
     }
-    Ok(())
-}
-
-fn state_with_probe(probe: &Arc<InMemoryHealthProbe>) -> Arc<PlatformDomainState> {
-    Arc::new(PlatformDomainState::with_components(
-        PlatformConfig::default(),
-        Arc::new(InMemoryPlatformStore::new()),
-        Arc::new(InMemoryDataSourceExecutor::default()),
-        Arc::new(InMemoryOAuthProvider),
-        Arc::clone(probe) as Arc<dyn ou_domain_platform::state::HealthProbe>,
-    ))
-}
-
-/// As Node's in-flight promise, a check runs to its end when the request
-/// that started it goes away (a probe's client timing out): the next caller
-/// joins it instead of finding a check that will never finish.
-#[tokio::test]
-async fn a_status_check_whose_caller_hangs_up_still_answers_the_next() -> TestResult {
-    let probe = Arc::new(InMemoryHealthProbe::default());
-    *probe.ready_delay_ms.write() = 300;
-    let state = state_with_probe(&probe);
-    let router = common::router(Arc::clone(&state));
-
-    let first = tokio::spawn({
-        let router = router.clone();
-        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    first.abort();
-    assert!(first.await.is_err(), "the first caller hung up");
-
-    let next = send(&router, Method::GET, "/status/ready", &[], None).await?;
-    assert_eq!(next.status, StatusCode::OK, "{}", next.text()?);
-    assert_eq!(
-        probe.calls("ready"),
-        1,
-        "the next caller joined the running check"
-    );
-
-    // And it was cached as any finished check is.
-    let again = send(&router, Method::GET, "/status/ready", &[], None).await?;
-    assert_eq!(again.status, StatusCode::OK);
-    assert_eq!(probe.calls("ready"), 1);
-    Ok(())
-}
-
-/// A readiness check that passes after shutdown began answers 503 and is not
-/// cached (StatusAPI.runCachedCheck).
-#[tokio::test]
-async fn readiness_passing_after_shutdown_began_is_unavailable_and_not_cached() -> TestResult {
-    let probe = Arc::new(InMemoryHealthProbe::default());
-    *probe.ready_delay_ms.write() = 200;
-    let state = state_with_probe(&probe);
-    let router = common::router(Arc::clone(&state));
-
-    let first = tokio::spawn({
-        let router = router.clone();
-        async move { send(&router, Method::GET, "/status/ready", &[], None).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    state.begin_graceful_shutdown().await;
-    let answered = first.await??;
-    assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(answered.json()?["message"], "Server is shutting down.");
-    assert!(state
-        .health_coordinator
-        .lock()
-        .await
-        .get_cached("ready", state.config.now())
-        .is_none());
     Ok(())
 }
 
@@ -2623,7 +2311,6 @@ fn feeds_on(pool: &sqlx::PgPool, now: DateTime<Utc>) -> Arc<PlatformDomainState>
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     state.config.set_now(Some(now));
     state
@@ -3257,7 +2944,6 @@ async fn an_uploaded_backup_answers_a_run_to_review_and_is_not_kept() -> TestRes
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     let router = common::router(Arc::new(state));
     let (project_id, user_id) = (project.to_string(), user.to_string());
@@ -3768,7 +3454,6 @@ fn feeds_on_host(
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     state.config.set_now(Some(now));
     state

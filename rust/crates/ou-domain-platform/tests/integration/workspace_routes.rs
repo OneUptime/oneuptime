@@ -56,7 +56,6 @@ fn pg_state(pool: &PgPool) -> Arc<PlatformDomainState> {
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }
 
@@ -796,7 +795,6 @@ async fn a_test_of_a_summary_is_posted_or_says_what_became_of_it_in_each_channel
             )),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
         .with_workspace_bot_posts(
@@ -1245,7 +1243,6 @@ async fn a_test_of_a_rule_opens_its_channel_invites_the_tester_and_posts_where_i
             )),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
         .with_workspace_bot_posts(
@@ -1786,7 +1783,6 @@ fn members_state(pool: &PgPool, service: &Arc<PgService>, slack: &str) -> Arc<Pl
             )),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(service))
         .with_workspace_bot_posts(

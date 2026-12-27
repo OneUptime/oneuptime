@@ -15,6 +15,7 @@ use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ou_base_api::extract_cookie_value;
+use ou_config::escape::escape_xml;
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
