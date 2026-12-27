@@ -1430,6 +1430,23 @@ const pinAppTag = (options) => {
 };
 
 /*
+ * Whether `release` still reads a setting that a later one removed: it is of
+ * the minor version that had it last, or of one before it. npm run rollback
+ * may go back to such a release.
+ */
+const stillReads = (release, { lastShippedIn }) => {
+  const minorOf = (version) => {
+    return `${version.split(".").slice(0, 2).join(".")}.0`;
+  };
+
+  return Boolean(
+    parseVersion(release) &&
+      compareVersions(minorOf(parseVersion(release)), minorOf(lastShippedIn)) <=
+        0,
+  );
+};
+
+/*
  * Adds what config.example.env gained to config.env (MergeEnvTemplate.js),
  * and moves a setting still at a default a release changed on purpose to
  * the new one, or names it (ChangedDefaults.js). `release`: the release
@@ -1490,7 +1507,9 @@ const mergeConfig = (options) => {
 
   // A setting a release removed: said, and its line left to the operator.
   for (const removed of merged.noLongerRead) {
-    log(ok(describeNoLongerRead(removed)));
+    if (!stillReads(options.release, removed)) {
+      log(ok(describeNoLongerRead(removed)));
+    }
   }
 
   for (const said of moved.said) {
@@ -2016,7 +2035,7 @@ const goingBack = (options) => {
   if (options.restoring) {
     log(
       ok(
-        `${target} is older than ${from}, which runs here. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
+        `${target} is older than ${from}, ${options.which}. The backup ${options.restoring}, which ${target} made, takes the database's place before ${target} starts, so ${from}'s schema migrations go, with what was written since that backup.`,
       ),
     );
     return true;
@@ -2048,7 +2067,7 @@ const goingBack = (options) => {
   if (!check.checked) {
     log(
       warn(
-        `${target} is older than ${from}, which runs here. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
+        `${target} is older than ${from}, ${options.which}. Going back does not undo ${from}'s database migrations, and whether ${target} runs on them could not be checked (${check.reason}): if OneUptime does not start, restore the backup you took before upgrading to ${from}. How to roll back: ${ROLLING_BACK_URL}`,
       ),
     );
     return true;
@@ -2058,8 +2077,8 @@ const goingBack = (options) => {
     log(
       ok(
         check.since === 0
-          ? `${target} is older than ${from}, which runs here, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
-          : `${target} is older than ${from}, which runs here. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
+          ? `${target} is older than ${from}, ${options.which}, and no schema migration came after it: going back leaves the database as it is, with what was written since.`
+          : `${target} is older than ${from}, ${options.which}. Going back leaves the database as ${newest} left it, with what was written since: none of the ${check.since} schema migrations since ${target} removes or changes what ${target} uses.`,
       ),
     );
     return true;
@@ -2102,10 +2121,11 @@ const goingBack = (options) => {
  * pull to it: Upgrade.js pulls as a step of its own.
  *
  * `rollback`, from npm run rollback (Rollback.js), which says what it does
- * itself: { backup, restore }. restore() puts the backup that `backup` names
- * in the database's place once every check has passed, and returns false,
- * having said why, when it did not. npm run rollback passes its `command`
- * too, as npm run upgrade does (#13098).
+ * itself: { serving, backup, restore }. `serving` is the release that runs
+ * where the one it goes back from did not start, else null. restore() puts
+ * the backup that `backup` names in the database's place once every check
+ * has passed, and returns false, having said why, when it did not. npm run
+ * rollback passes its `command` too, as npm run upgrade does (#13098).
  *
  * `heading: false` and `beforeChanges(facts)`, from npm run upgrade
  * (Upgrade.js, #12894): it says its own heading, and runs its checks after
@@ -2130,6 +2150,7 @@ const run = async (options) => {
     env,
   );
   const rollback = given.rollback || null;
+  const serving = rollback && rollback.serving;
 
   // npm run upgrade says its own (Upgrade.js, #12894).
   if (!rollback && given.heading !== false) {
@@ -2353,6 +2374,7 @@ const run = async (options) => {
         checkoutVersion: checkoutVersion,
         plan: plan,
         restoring: restoring,
+        which: serving ? "whose files are here" : "which runs here",
       })
     ) {
       return 1;
@@ -2361,7 +2383,7 @@ const run = async (options) => {
     // What waits on the release that runs, and the older one cannot go on with (#17074).
     if (
       !restoring &&
-      areLeftBehind(from.version, parseVersion(targetVersion))
+      areLeftBehind(serving || from.version, parseVersion(targetVersion))
     ) {
       sayWaitingRuns({
         target: parseVersion(targetVersion),
@@ -2648,7 +2670,7 @@ const run = async (options) => {
       runOnTerminal: given.runOnTerminal,
       hasRoomToPull: given.hasRoomToPull,
       isRollback: Boolean(rollback),
-      from: from.version,
+      from: serving || from.version,
       runs: from.runs,
       to: targetVersion,
       command: command,

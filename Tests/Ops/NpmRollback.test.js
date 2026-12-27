@@ -20,7 +20,9 @@
  *     first, with restore.sh --rollback;
  *   - APP_TAG set back by hand goes back the same way, with the files;
  *   - going back before 18.8.0, to a Node.js release, it names the workflow
- *     runs that wait, which that release cannot go on with (#17074).
+ *     runs that wait, which that release cannot go on with (#17074);
+ *   - an update whose release did not start is undone first: the release
+ *     that ran until it is the one to go back to (#20827).
  */
 
 const fs = require("fs");
@@ -29,6 +31,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { run: runUpdate } = require("../../Scripts/Install/Update");
 const { run: runRollback } = require("../../Scripts/Install/Rollback");
+const { recordedVersion } = require("../../Scripts/Install/RunningVersion");
 const {
   MIGRATIONS_FOLDER,
   ROLLING_BACK_URL,
@@ -277,12 +280,17 @@ function inInstall(version, options, body) {
     given.config === undefined ? "APP_TAG=release\n" : given.config,
   );
 
-  if (given.previous) {
-    fs.mkdirSync(path.join(directory, ".oneuptime"));
-    fs.writeFileSync(
-      path.join(directory, ".oneuptime", "previous-version"),
-      `${given.previous}\n`,
-    );
+  for (const [file, release] of [
+    ["running-version", given.recorded],
+    ["previous-version", given.previous],
+  ]) {
+    if (release) {
+      fs.mkdirSync(path.join(directory, ".oneuptime"), { recursive: true });
+      fs.writeFileSync(
+        path.join(directory, ".oneuptime", file),
+        `${release}\n`,
+      );
+    }
   }
 
   for (const name of given.backups || []) {
@@ -1110,6 +1118,102 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
  * The Rust server keeps what wakes a waiting workflow run in PostgreSQL, and
  * the Node.js releases before 18.8.0 kept it in Valkey.
  */
+describe("npm run rollback after an update whose release did not start (#20827)", () => {
+  // The update to 18.8.0 moved the files, and its npm start failed: 18.7.6 was the last that ran.
+  const inUpdated = (body) => {
+    return inInstall(
+      "18.8.0",
+      { recorded: "18.7.6", previous: "18.3.0" },
+      body,
+    );
+  };
+  const rolledBack = (directory, options) => {
+    return stubbed(
+      runRollback,
+      directory,
+      Object.assign(
+        {
+          git: { head: "18.8.0" },
+          runCommand: () => {
+            throw new Error("asked for the workflow runs that wait");
+          },
+        },
+        options,
+      ),
+    );
+  };
+
+  test("goes back to the release that serves still, and records whose migrations the database may have", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, { running: "18.7.6" });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines.slice(0, 3)).toEqual([
+        "Rolling OneUptime back:",
+        "  ✓ Going back from 18.8.0 to 18.7.6.",
+        "  ✓ 18.7.6 is older than 18.8.0, whose files are here. Going back leaves the database as 18.8.0 left it, with what was written since: none of the 1 schema migrations since 18.7.6 removes or changes what 18.7.6 uses.",
+      ]);
+      expect(result.git.moves()).toEqual([
+        "-c advice.detachedHead=false checkout --quiet 18.7.6",
+      ]);
+      expect(appTagIn(directory)).toBe("18.7.6");
+      // npm start, which records 18.7.6 next, puts this one in previous-version.
+      expect(recordedVersion(directory)).toBe("18.8.0");
+    });
+  });
+
+  test("goes back to it too when it was stopped for the one that did not start", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "18.8.0",
+        runCommand: () => {
+          return { status: 0, stdout: "" };
+        },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.lines[1]).toBe("  ✓ Going back from 18.8.0 to 18.7.6.");
+      expect(appTagIn(directory)).toBe("18.7.6");
+    });
+  });
+
+  test("a pull that fails says which release still runs", () => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "18.7.6",
+        pullFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ 18.7.6's images could not be pulled, so OneUptime 18.7.6 still runs as it was. Once Docker can pull them (it says why above), run npm run rollback again.",
+      ]);
+    });
+  });
+
+  test.each([
+    [
+      "18.8.0",
+      "  ✗ 18.8.0's files are here already, and OneUptime 18.7.6 runs: npm start starts 18.8.0. Nothing was changed.",
+    ],
+    [
+      "18.9.0",
+      "  ✗ 18.9.0 is newer than 18.8.0, whose files are here, and npm run rollback only goes back, so nothing was changed. To go to 18.9.0, run ONEUPTIME_UPDATE_TO=18.9.0 npm run update.",
+    ],
+  ])("ONEUPTIME_ROLLBACK_TO=%s goes nowhere", (named, said) => {
+    return inUpdated(async (directory) => {
+      const result = await rolledBack(directory, {
+        running: "18.7.6",
+        env: { ONEUPTIME_ROLLBACK_TO: named },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([said]);
+      expect(result.git.moves()).toEqual([]);
+    });
+  });
+});
+
 describe("the workflow runs that wait as npm run rollback goes back to a Node.js release (#17074)", () => {
   const waitingRun = (run) => {
     return `oneuptime-waiting-run:${JSON.stringify(run)}\n`;
@@ -1573,7 +1677,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
             update: ROOT_PACKAGE.scripts.update,
             rollback: ROOT_PACKAGE.scripts.rollback,
             start:
-              'echo "npm start" >> "$ONEUPTIME_TEST_CALLS" && node ./Scripts/Install/RunningVersion.js --record',
+              'echo "npm start" >> "$ONEUPTIME_TEST_CALLS" && [ -z "$ONEUPTIME_TEST_START_FAILS" ] && node ./Scripts/Install/RunningVersion.js --record',
           },
         }),
       );
@@ -1659,7 +1763,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
    * The install npmRun runs in: a clone of origin at `at`, its config.env,
    * what npm start recorded and its backups, and a docker whose app
    * container runs the release the checkout is at - the one npm start
-   * started last.
+   * started last - or ONEUPTIME_TEST_RUNNING.
    */
   const clone = (directory, install, bin, at, given) => {
     git(directory, [
@@ -1712,7 +1816,7 @@ describe("npm run rollback, with git and npm (#12887)", () => {
           : "",
         'case "$*" in',
         '  "compose ps --all --quiet app") echo 0123456789ab ;;',
-        `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$(node -p "require('./package.json').version")"'"],"Labels":{}}}]' ;;`,
+        `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"\${ONEUPTIME_TEST_RUNNING:-$(node -p "require('./package.json').version")}"'"],"Labels":{}}}]' ;;`,
         "esac",
         "exit 0",
         "",
@@ -1770,6 +1874,41 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       "npm start",
     ]);
   });
+
+  test.each([
+    ["still serves", "18.7.6"],
+    ["was stopped for it", ""],
+  ])(
+    "After an update whose release did not start, npm run rollback goes back to the one that ran until then, which %s (#20827)",
+    (_case, serving) => {
+      const update = npmRun("update", "18.7.6", {
+        previous: "18.3.0",
+        env: {
+          ONEUPTIME_UPDATE_TO: "18.8.0",
+          ONEUPTIME_TEST_START_FAILS: "true",
+        },
+      });
+
+      expect(update.status).toBe(1);
+      expect(update.head).toBe(commits["18.8.0"]);
+
+      const rollback = npmRun("rollback", null, {
+        directory: update.directory,
+        env: { ONEUPTIME_TEST_RUNNING: serving },
+      });
+
+      expect(rollback.output).toContain(
+        "  ✓ Going back from 18.8.0 to 18.7.6.",
+      );
+      expect(rollback.status).toBe(0);
+      expect(rollback.head).toBe(commits["18.7.6"]);
+      expect(rollback.appTag).toBe("18.7.6");
+      expect(rollback.calls.slice(-2)).toEqual([
+        "docker compose pull: APP_TAG=18.7.6, # OneUptime 18.7.6's services",
+        "npm start",
+      ]);
+    },
+  );
 
   test("The guide's old way back, APP_TAG set back by hand and npm run update, now does the same", () => {
     const result = npmRun("update", "18.3.0", { config: "APP_TAG=17.3.0\n" });
