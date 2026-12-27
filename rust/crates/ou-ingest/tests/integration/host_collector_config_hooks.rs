@@ -139,7 +139,8 @@ async fn a_config_saved_empty_starts_as_the_default_for_its_system_as_version_1(
     let id = id_of(&created)?;
     // A new Linux config starts from the default for a host that has everything: the config
     // CI runs `otelcol validate` on.
-    let default_yaml = include_str!("../../../../../Tests/Ops/HostCollectorDefaults/linux.yaml");
+    let default_yaml =
+        include_str!("../../src/host_collector/defaults/linux-journald-systemd.yaml");
     let (name, yaml, hash, number) = stored(&pool, id).await?;
     assert_eq!(name, "Linux hosts");
     assert_eq!(yaml, default_yaml);

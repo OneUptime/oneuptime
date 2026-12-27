@@ -408,11 +408,11 @@ validate "OpenStackAgent / logs from files" "${WORK_DIR}/OpenStackAgent-logs-fil
 cp "${REPO_ROOT}/agents/OpenStackAgent/otel-collector-logs-journald.yaml" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 validate "OpenStackAgent / logs from the journal" "${WORK_DIR}/OpenStackAgent-logs-journald.yaml"
 
-# OneUptime's default config for a Linux host (HostCollectorDefaultConfig), as
-# the server sends it to a host with the journal and systemd: its journald
-# operators file each line under its systemd unit (#9748). The file is the
-# default itself - HostCollectorDefaultConfig.test.ts fails while they differ.
-cp "${REPO_ROOT}/Tests/Ops/HostCollectorDefaults/linux.yaml" "${WORK_DIR}/HostCollector-linux.yaml"
+# OneUptime's default config for a Linux host, the very file the server sends
+# to a host with the journal and systemd: its journald operators file each
+# line under its systemd unit (#9748).
+cp "${REPO_ROOT}/rust/crates/ou-ingest/src/host_collector/defaults/linux-journald-systemd.yaml" \
+  "${WORK_DIR}/HostCollector-linux.yaml"
 validate "Host collector / OneUptime's default for Linux" "${WORK_DIR}/HostCollector-linux.yaml"
 # And on the release the host installers put on a host, which a host runs
 # the config on (HOST_COLLECTOR_PINNED_VERSION), read from where it is pinned.

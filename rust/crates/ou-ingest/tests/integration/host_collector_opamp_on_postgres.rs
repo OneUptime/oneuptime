@@ -672,7 +672,8 @@ async fn a_host_added_with_the_install_command_gets_its_config_and_reports_it() 
             "agent_description": installed,
         }))
         .await?;
-    let default_yaml = include_str!("../../../../../Tests/Ops/HostCollectorDefaults/linux.yaml");
+    let default_yaml =
+        include_str!("../../src/host_collector/defaults/linux-journald-systemd.yaml");
     assert_eq!(answer["instance_uid"], json!(uid_hex));
     assert_eq!(sent_file(&answer, "")?, default_yaml);
     assert!(default_yaml.contains("endpoint: ${env:ONEUPTIME_URL}/otlp"));

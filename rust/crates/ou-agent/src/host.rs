@@ -90,7 +90,8 @@ pub const MAX_WATCHED_VALUES_PER_KIND: usize = 50;
 /// Maximum byte length of a single watched filter value.
 pub const MAX_WATCHED_VALUE_BYTES: usize = 4096;
 
-/// Exact virtual interface exclusion regex matching `InfrastructureAgent/utils/network.go`.
+/// Loopback, container and VM interfaces: the ones OneUptime's default collector configs leave out
+/// (`HOST_COLLECTOR_EXCLUDED_INTERFACES`, whose test holds the two equal).
 pub const VIRTUAL_INTERFACE_PATTERN: &str = r"^(lo[0-9]*|cbr0|[0-9a-f]{15})$|^(veth|docker|br-|podman|cni|cali|tunl|vxlan|flannel|eni|azv|gke|lxc|cilium_|genev_sys|ovs-|ovn-|kube-ipvs|kube-bridge|weave|virbr|vnet|tap)";
 
 static VIRTUAL_IFACE_RE: LazyLock<Option<Regex>> =
