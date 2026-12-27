@@ -1636,6 +1636,130 @@ async fn a_resource_is_added_only_as_asked_and_only_for_someone_vercel_vouches_f
     Ok(())
 }
 
+/// Idempotent provision replay closes its transaction before issuing subsequent pool queries
+/// (so even a 1-connection pool never deadlocks), refuses empty decrypted ingestion keys
+/// instead of returning HTTP 200 with an empty token, and respects
+/// `GlobalConfig.disableUserProjectCreation` for non-master-admin users.
+#[tokio::test]
+async fn vercel_provision_closes_replay_tx_refuses_empty_secret_and_enforces_project_creation_lock(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let first = cloud.add("Shop", "replay-single-conn").await?;
+
+    // 1. Single-connection pool proves idempotent replay closes tx before pool queries.
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let single_cloud = Cloud::new(&single).await?;
+    let replay = single_cloud.add("Shop", "replay-single-conn").await?;
+    assert_eq!(replay["id"], first["id"]);
+    assert_eq!(key_of(&replay)?, key_of(&first)?);
+    single.close().await;
+
+    // 2. Empty stored or decrypted secretKey must return 500, never 200 with empty token.
+    let resource_id = first["id"].as_str().ok_or("resource id")?;
+    let key_id: String = sqlx::query_scalar(
+        r#"SELECT details ->> 'telemetryIngestionKeyId'
+           FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(resource_id)
+    .fetch_one(&pool)
+    .await?;
+    let path = format!("installations/{INSTALLATION}/resources");
+    let replay_body = json!({
+        "name": "Shop",
+        "productId": "iap_oneuptime",
+        "billingPlanId": "growth",
+        "metadata": { "createStatusPage": false },
+        "key": "replay-single-conn",
+    });
+    for empty_secret in [String::new(), ou_crypto::encrypt("", SECRET)] {
+        sqlx::query(r#"UPDATE "TelemetryIngestionKey" SET "secretKey" = $2 WHERE _id::text = $1"#)
+            .bind(&key_id)
+            .bind(&empty_secret)
+            .execute(&pool)
+            .await?;
+        let (status, answer) = cloud
+            .call(&adas(), Method::POST, &path, replay_body.clone())
+            .await?;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    }
+
+    // 3. GlobalConfig.disableUserProjectCreation blocks non-master-admin users (both new
+    //    and existing) while still allowing master admins.
+    cloud
+        .change(r#"UPDATE "GlobalConfig" SET "disableUserProjectCreation" = true"#)
+        .await?;
+    let restricted_msg = "Project creation is restricted to admin users only on this OneUptime Server. Please contact your server admin.";
+
+    // New user (would not be master admin): refused before inserting a User row.
+    let newcomer = with(adas(), "user_email", json!("newcomer@acme.test"));
+    let (status, refused) = cloud
+        .call(
+            &newcomer,
+            Method::POST,
+            &path,
+            json!({
+                "name": "Newcomer Shop",
+                "productId": "iap_oneuptime",
+                "billingPlanId": "growth",
+                "metadata": { "createStatusPage": false },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"]["user"]["message"], json!(restricted_msg));
+    assert_eq!(
+        cloud.row("User", "email = 'newcomer@acme.test'").await?,
+        Value::Null
+    );
+
+    // Existing non-master-admin user (ada@acme.test): refused.
+    let (status, refused) = cloud
+        .call(
+            &adas(),
+            Method::POST,
+            &path,
+            json!({
+                "name": "Second Shop",
+                "productId": "iap_oneuptime",
+                "billingPlanId": "growth",
+                "metadata": { "createStatusPage": false },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"]["user"]["message"], json!(restricted_msg));
+
+    // Existing master admin: allowed even with disableUserProjectCreation = true.
+    cloud
+        .change(r#"UPDATE "User" SET "isMasterAdmin" = true WHERE email = 'ada@acme.test'"#)
+        .await?;
+    let (status, allowed) = cloud
+        .call(
+            &adas(),
+            Method::POST,
+            &path,
+            json!({
+                "name": "Admin Shop",
+                "productId": "iap_oneuptime",
+                "billingPlanId": "growth",
+                "metadata": { "createStatusPage": false },
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{allowed}");
+    assert!(!key_of(&allowed)?.is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn each_hour_vercel_is_told_what_a_team_used_and_each_month_what_it_owes() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
