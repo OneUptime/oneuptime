@@ -35,6 +35,16 @@ const DEFAULT_PORT: u16 = 27017;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A connection string's option that has the server's certificate taken whatever name it is for.
 const ANY_NAME: &str = "tlsAllowInvalidHostnames";
+/// Options that Node's driver took and ours refuses, and that change nothing in what is read: how
+/// an answer is packed on its way, how a write is answered, and a time limit beside our own.
+const WITHOUT_EFFECT: [&str; 6] = [
+    "compressors",
+    "zlibCompressionLevel",
+    "fsync",
+    "j",
+    "wtimeout",
+    "timeoutMS",
+];
 
 /// The options of a connection string. The driver has `tlsAllowInvalidHostnames` among its
 /// options and refuses a string that names it, so it is read here, as Node's driver read it.
@@ -47,10 +57,9 @@ pub async fn read_connection_string(text: &str) -> mongodb::error::Result<Client
     Ok(options)
 }
 
-/// The connection string without [`ANY_NAME`], and what that said. The driver is left to refuse
-/// it where it says neither "true" nor "false", twice, and beside `tlsInsecure`. It refuses an
-/// empty option too, as after a last `&`, which Node's driver passed over: those are left out, and
-/// so is what asks for no sign-in in particular.
+/// The connection string without [`ANY_NAME`] and what [`is_passed_over`], and what the first
+/// said. The driver is left to refuse it where it says neither "true" nor "false", twice, and
+/// beside `tlsInsecure`.
 fn without_any_name(text: &str) -> (String, Option<bool>) {
     let Some((address, query)) = text.split_once('?') else {
         return (text.to_string(), None);
@@ -63,7 +72,7 @@ fn without_any_name(text: &str) -> (String, Option<bool>) {
     };
     let options: Vec<&str> = query
         .split('&')
-        .filter(|option| !option.is_empty() && !asks_for_any_sign_in(option))
+        .filter(|option| !is_passed_over(option))
         .collect();
     let mut any_name = None;
     let mut kept = Vec::new();
@@ -81,13 +90,15 @@ fn without_any_name(text: &str) -> (String, Option<bool>) {
     (with(&kept), any_name)
 }
 
-/// Whether `option` is `authMechanism=DEFAULT`: whichever sign-in the server prefers, as without
-/// the option. The driver knows no mechanism of that name.
-fn asks_for_any_sign_in(option: &str) -> bool {
-    let named = option.split_once('=');
-    named.is_some_and(|(name, value)| {
-        name.eq_ignore_ascii_case("authMechanism") && value == "DEFAULT"
-    })
+/// Whether the driver, which would refuse it, is not told of `option`: an empty one, as after a
+/// last `&`, `authMechanism=DEFAULT`, which leaves the sign-in to the server as no option does,
+/// and one [`WITHOUT_EFFECT`].
+fn is_passed_over(option: &str) -> bool {
+    let (name, value) = option.split_once('=').unwrap_or((option, ""));
+    let is = |other: &str| name.eq_ignore_ascii_case(other);
+    option.is_empty()
+        || (is("authMechanism") && value == "DEFAULT")
+        || WITHOUT_EFFECT.into_iter().any(is)
 }
 
 /// Carries one client's connections to its server, for as long as it is kept.
