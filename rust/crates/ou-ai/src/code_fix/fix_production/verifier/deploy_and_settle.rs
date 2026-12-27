@@ -869,8 +869,9 @@ impl FixProductionVerifier {
         status: FixProductionStatus,
     ) {
         let marked = async {
-            let current: Option<(String, String)> = sqlx::query_as(
-                r#"SELECT "status", "severity" FROM "AIInsight"
+            let current: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+                r#"SELECT "status", "severity", "classification", "humanVerdictAt" IS NOT NULL
+                   FROM "AIInsight"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(insight_id)
@@ -878,7 +879,7 @@ impl FixProductionVerifier {
             .fetch_optional(&self.pool)
             .await
             .map_err(database_error)?;
-            let Some((current, severity)) = current else {
+            let Some((current, severity, judged, answered)) = current else {
                 return Ok(());
             };
             if current == INSIGHT_DISMISSED {
@@ -886,7 +887,7 @@ impl FixProductionVerifier {
             }
             let next = if status == FixProductionStatus::Verified {
                 INSIGHT_RESOLVED
-            } else if is_only_noted(&severity) {
+            } else if is_only_noted(&severity, judged.as_deref(), answered) {
                 INSIGHT_NOTED
             } else {
                 INSIGHT_ACTION_REQUIRED

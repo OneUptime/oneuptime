@@ -27,6 +27,7 @@ import { MemoryRouter } from "react-router-dom";
 
 interface ListRequest {
   query: Record<string, unknown>;
+  select: Record<string, unknown>;
   skip: number;
   limit: number;
 }
@@ -139,6 +140,12 @@ const SHORT_LIVED: AIInsight = insight(
   AIInsightSeverity.High,
   AIInsightStatus.Detected,
 );
+const EXPECTED: AIInsight = insight(
+  "a refused sign-in",
+  AIInsightSeverity.Medium,
+  AIInsightStatus.Detected,
+);
+EXPECTED.classification = "expected-denial";
 const CLOSED: AIInsight = insight(
   "an old failure",
   AIInsightSeverity.Medium,
@@ -234,19 +241,39 @@ describe("AI Insights opens with what asks for attention", () => {
   });
 
   test("what is noted is one click away, and each row says why it does not ask", async () => {
+    rows = [ASKS, CAN_WAIT, SHORT_LIVED, EXPECTED];
     renderPage();
     await expectTitles(["checkout fails"]);
 
     await act(async () => {
       fireEvent.click(tile(/Noted/));
     });
-    await expectTitles(["a noisy log", "connection refused"]);
+    await expectTitles([
+      "a noisy log",
+      "connection refused",
+      "a refused sign-in",
+    ]);
 
-    const [canWait, shortLived] = screen.getAllByTestId("ai-insight-row");
-    expect(canWait).toHaveTextContent("Can wait");
-    expect(canWait).not.toHaveTextContent("Short-lived so far");
-    expect(shortLived).toHaveTextContent("Short-lived so far");
-    expect(shortLived).not.toHaveTextContent("Can wait");
+    const reasons: Array<string> = [
+      "Can wait",
+      "Short-lived so far",
+      "Expected",
+    ];
+    for (const [index, row] of screen
+      .getAllByTestId("ai-insight-row")
+      .entries()) {
+      expect(
+        reasons.filter((reason: string): boolean => {
+          return (row.textContent || "").includes(reason);
+        }),
+      ).toEqual([reasons[index]]);
+    }
+    // What a row says it by is read with it.
+    expect(listRequests[listRequests.length - 1]!.select).toMatchObject({
+      severity: true,
+      classification: true,
+      humanVerdictAt: true,
+    });
     expect(window.location.search).toBe("?status=Detected");
   });
 

@@ -781,6 +781,7 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
         .await?
         .ok_or("expected reopened insight")?;
     assert_eq!(reopened.status, "ActionRequired");
+    assert!(reopened.human_verdict.is_none() && reopened.human_verdict_at.is_some());
     store
         .apply_insight_action("ins-new", AiInsightAction::Resolve { user_id: None })
         .await?;
@@ -789,6 +790,12 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
         .await?
         .ok_or("expected noted insight")?;
     assert_eq!(noted_again.status, "Detected");
+    assert_eq!(noted_again.human_verdict_at, None);
+    let brought_forward = store
+        .apply_insight_action("ins-new", AiInsightAction::Reopen { as_noted: false })
+        .await?
+        .ok_or("expected insight")?;
+    assert_eq!(brought_forward.status, "ActionRequired");
     let triaged = store
         .apply_insight_action(
             "ins-1",

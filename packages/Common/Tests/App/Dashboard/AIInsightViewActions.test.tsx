@@ -111,6 +111,9 @@ interface FakeRow {
   status: AIInsightStatus;
   humanVerdict: AIInsightHumanVerdict | null;
   fixAiRunId: ObjectID | null;
+  // What its triage found, and when a person said something about it.
+  classification?: string | undefined;
+  humanVerdictAt?: Date | undefined;
 }
 
 let row: FakeRow;
@@ -131,6 +134,12 @@ const buildInsight: BuildInsightFunction = (): AIInsight => {
   }
   if (row.fixAiRunId) {
     insight.fixAiRunId = row.fixAiRunId;
+  }
+  if (row.classification) {
+    insight.classification = row.classification;
+  }
+  if (row.humanVerdictAt) {
+    insight.humanVerdictAt = row.humanVerdictAt;
   }
   return insight;
 };
@@ -200,10 +209,12 @@ const handlePost: HandlePostFunction = async (args: {
   if (url.includes("/ai-insight/reopen")) {
     if (
       row.status === AIInsightStatus.Dismissed ||
-      row.status === AIInsightStatus.Resolved
+      row.status === AIInsightStatus.Resolved ||
+      row.status === AIInsightStatus.Detected
     ) {
       row.status = reopenStatus();
       row.humanVerdict = null;
+      row.humanVerdictAt = new Date();
     }
     return new HTTPResponse<JSONObject>(
       200,
@@ -318,6 +329,53 @@ describe("AI insight detail — human actions", () => {
       });
     },
   );
+
+  test("an insight found to be expected says so, and Reopen has it ask again", async () => {
+    row.status = AIInsightStatus.Detected;
+    row.classification = "expected-denial";
+    await renderPage();
+
+    expect(screen.getByText("Noted")).toBeInTheDocument();
+    expect(screen.getByText("Expected")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /OneUptime AI found this to be expected, so it does not ask for your attention\. Reopen it if it should\. Confirm it/,
+      ),
+    ).toBeInTheDocument();
+    // It is open still, so it can be closed as handled too.
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+
+    await click("Reopen");
+
+    await waitFor(() => {
+      return expect(screen.getByText("Needs Attention")).toBeInTheDocument();
+    });
+    expect(row.status).toBe(AIInsightStatus.ActionRequired);
+    expect(
+      postMock.mock.calls
+        .map((call: Array<any>) => {
+          return call[0];
+        })
+        .filter((posted: any): boolean => {
+          return posted.url.toString().endsWith("/ai-insight/reopen");
+        })
+        .map((posted: any): JSONObject => {
+          return posted.data;
+        }),
+    ).toEqual([{ insightId: INSIGHT_ID }]);
+    // It asks now, so there is nothing to bring back and no reason to say.
+    expect(screen.queryByText("Expected")).toBeNull();
+    expect(screen.queryByText(/found this to be expected/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  });
+
+  test("what never asked for attention offers no Reopen", async () => {
+    row.status = AIInsightStatus.Detected;
+    await renderPage();
+
+    expect(screen.getByText("Short-lived so far")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  });
 
   test("a dismissed insight keeps its actions — this is the undo path", async () => {
     await renderPage();

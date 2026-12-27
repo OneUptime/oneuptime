@@ -33968,6 +33968,7 @@
   "OneUptime AI found nothing in what the scans know of this store to draft from. Write the fields yourself.": "在掃描所知的此資料儲存區資訊中，OneUptime AI 找不到可用於草擬的內容。請自行填寫這些欄位。",
   "OneUptime AI found these in fields no detector could place, and counted each on your stores' next scans before asking you.": "OneUptime AI 在沒有任何偵測器能歸類的欄位中找到了這些資料類型，並在詢問您之前，於您的資料儲存區下次掃描時逐一計數。",
   "OneUptime AI found this is an expected error, so the fix handles it better instead of changing what the code does: it checks the input earlier with a clear message, keeps user data out of the message, and marks the error as handled. It opens a pull request for you to review.": "OneUptime AI 發現這是預期內的錯誤，因此修正會更妥善地處理它，而不是改變程式碼的行為：更早驗證輸入並提供清楚的訊息，不在訊息中包含使用者資料，並將錯誤標記為已處理。它會開啟一個拉取請求供您審查。",
+  "OneUptime AI found this to be expected, so it does not ask for your attention. Reopen it if it should.": "OneUptime AI 判斷此項符合預期，因此不需要您注意。如果需要注意，請重新開啟它。",
   "OneUptime AI had no LLM provider to run on, so no investigation started.": "OneUptime AI 當時沒有可執行的 LLM 供應商，因此沒有開始調查。",
   "OneUptime AI handed a security case to people": "OneUptime AI 將安全案例移交給了人員",
   "OneUptime AI handed it off.": "OneUptime AI 已轉交給人員。",

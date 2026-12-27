@@ -2131,14 +2131,22 @@ async fn a_profile_fix_is_verified_when_its_functions_share_falls_by_a_quarter_a
     }
 
     // 40% before, 45% since: regressed, and its insight back where it was: in front of people, or
-    // for a suggestion among what is only noted.
-    for (severity, back_to) in [("High", "ActionRequired"), ("Low", "Detected")] {
+    // for a suggestion and for what is expected among what is only noted.
+    for (severity, judged, back_to) in [
+        ("High", None, "ActionRequired"),
+        ("Low", None, "Detected"),
+        ("Medium", Some("code-fault"), "ActionRequired"),
+        ("Medium", Some("user-error"), "Detected"),
+    ] {
         let slower_insight = h.insight("ProfileHotspot", evidence.clone()).await?;
-        sqlx::query(r#"UPDATE "AIInsight" SET "severity" = $2 WHERE "_id" = $1"#)
-            .bind(slower_insight)
-            .bind(severity)
-            .execute(&h.pool)
-            .await?;
+        sqlx::query(
+            r#"UPDATE "AIInsight" SET "severity" = $2, "classification" = $3 WHERE "_id" = $1"#,
+        )
+        .bind(slower_insight)
+        .bind(severity)
+        .bind(judged)
+        .execute(&h.pool)
+        .await?;
         let slower = profile_fix(slower_insight).await?;
         let (verifier, _) = verify((40.0, 1000), (45.0, 1500));
         h.verify(&verifier).await?;

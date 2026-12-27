@@ -806,11 +806,13 @@ pub enum AiInsightAction {
         /// Optional resolving user UUID, stamped with the `"Confirmed"` verdict.
         user_id: Option<String>,
     },
-    /// Reopen a closed insight to `"FixOpened"` (when it has a fix run) or
-    /// `"ActionRequired"`, clearing its verdict; an open insight is left as it is.
+    /// Bring a closed or a noted insight in front of people: to `"FixOpened"` (when it has a fix
+    /// run) or `"ActionRequired"`, clearing its verdict and keeping when that was
+    /// (`humanVerdictAt`), so nothing but a person puts it back. One that is in front of people is
+    /// left as it is.
     Reopen {
         /// The closing of an insight that was only noted is undone: it is noted again
-        /// (`"Detected"`), and asks for nothing.
+        /// (`"Detected"`), as if nobody had said anything about it.
         as_noted: bool,
     },
     /// Record AI triage output on the insight.

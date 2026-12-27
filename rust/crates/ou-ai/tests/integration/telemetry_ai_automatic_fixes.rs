@@ -743,8 +743,8 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
     Ok(())
 }
 
-/// Of what is only noted, a suggestion about a product gets its pull request. A problem that did
-/// not last yet gets none.
+/// Of what is only noted, a suggestion about a product gets its pull request, and an expected error
+/// the one that handles it better. A problem that did not last yet gets none.
 #[tokio::test]
 async fn a_noted_suggestion_gets_its_pull_request_and_a_problem_that_did_not_last_none(
 ) -> TestResult {
@@ -753,14 +753,19 @@ async fn a_noted_suggestion_gets_its_pull_request_and_a_problem_that_did_not_las
         .execute(&h.pool)
         .await?;
     let sweep = h.sweep().await?;
-    assert_eq!(sweep.fixes_started, 2, "{sweep:?}");
+    assert_eq!(sweep.fixes_started, 3, "{sweep:?}");
     assert_eq!(sweep.waiting_for_verdict, 0, "{sweep:?}");
-    for suggestion in [NO_STACK_TRACES, HOTSPOT] {
-        let fix = h.fix_of(suggestion).await?.ok_or(suggestion)?;
-        assert!(fix.linked, "{suggestion}");
-        assert_eq!(fix.status, "FixOpened", "{suggestion}");
+    for (noted, task_type) in [
+        (NO_STACK_TRACES, "CodeRequest"),
+        (HOTSPOT, "CodeRequest"),
+        (RISING, "ImproveExceptionHandling"),
+    ] {
+        let fix = h.fix_of(noted).await?.ok_or(noted)?;
+        assert_eq!(fix.task_type, task_type, "{noted}");
+        assert!(fix.linked, "{noted}");
+        assert_eq!(fix.status, "FixOpened", "{noted}");
     }
-    for noted in [SLOW, FAILING, NEW_EXCEPTION, RISING, ERROR_LOG] {
+    for noted in [SLOW, FAILING, NEW_EXCEPTION, ERROR_LOG] {
         assert_eq!(h.fix_of(noted).await?, None, "{noted}");
         assert_eq!(h.status_of(noted).await?, "Detected", "{noted}");
     }

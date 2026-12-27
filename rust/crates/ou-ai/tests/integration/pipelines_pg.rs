@@ -1452,15 +1452,30 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
         .ok_or("missing insight")?;
     assert_eq!(reopened.status, "ActionRequired");
     assert_eq!(reopened.human_verdict, None);
-    assert_eq!(reopened.human_verdict_at, None);
     assert_eq!(reopened.human_verdict_by_user_id, None);
+    // It says when: what a person brought back is not set aside by its triage.
+    assert!(reopened.human_verdict_at > resolved.human_verdict_at);
 
-    // Reopening an open insight changes nothing.
+    // Reopening one that is in front of people changes nothing.
     let still_open = store
         .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: false })
         .await?
         .ok_or("missing insight")?;
-    assert_eq!(still_open.status, "ActionRequired");
+    assert_eq!(still_open, reopened);
+
+    // One that is only noted comes in front of people.
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET "status" = 'Detected', "humanVerdictAt" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&insight_id)?)
+    .execute(&pool)
+    .await?;
+    let brought_forward = store
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: false })
+        .await?
+        .ok_or("missing insight")?;
+    assert_eq!(brought_forward.status, "ActionRequired");
+    assert!(brought_forward.human_verdict_at.is_some());
 
     // Resolving an insight with no verdict stamps Confirmed (at, by); resolving a closed one
     // leaves it as it is.
@@ -1517,7 +1532,10 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
             .await?
             .ok_or("missing insight")?;
         assert_eq!(undone.status, status);
-        assert_eq!(undone.human_verdict, None);
+        assert_eq!(
+            (undone.human_verdict, undone.human_verdict_at),
+            (None, None)
+        );
         assert_eq!(stored_status(insight_id.clone()).await?, status);
     }
 
