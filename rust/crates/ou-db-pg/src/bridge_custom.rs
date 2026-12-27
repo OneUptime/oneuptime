@@ -9,7 +9,12 @@
 mod duplicate_hosts;
 mod forms_and_cases;
 
-pub(crate) use duplicate_hosts::merge_duplicate_hosts_and_add_unique_host_identifier;
+#[cfg(test)]
+pub(crate) use duplicate_hosts::METRIC_TYPE_UNIQUE_INDEX_SQL;
+pub(crate) use duplicate_hosts::{
+    merge_duplicate_hosts_and_add_unique_host_identifier,
+    merge_duplicate_metric_types_and_add_unique_name,
+};
 pub use forms_and_cases::backfill_incident_custom_field_variable_keys_on_pool;
 pub(crate) use forms_and_cases::{
     backfill_incident_custom_field_variable_keys, convert_legacy_incident_forms,

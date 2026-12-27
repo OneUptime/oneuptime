@@ -375,6 +375,8 @@ async fn bridge_merge_duplicate_metric_types_and_relink_referrers() -> TestResul
     let kept_id = Uuid::new_v4();
     let dup1_id = Uuid::new_v4();
     let dup2_id = Uuid::new_v4();
+    // Written last, by a batch that did not say what kind of metric it is.
+    let of_no_kind_id = Uuid::new_v4();
     let now = Utc::now();
     sqlx::query(
         r#"INSERT INTO "MetricType"
@@ -382,7 +384,8 @@ async fn bridge_merge_duplicate_metric_types_and_relink_referrers() -> TestResul
            VALUES
              ($1, 1, $4, 'http.requests', '', '', false, 'Delta', $5, $5),
              ($2, 1, $4, 'http.requests', 'Total HTTP requests', '1', true, 'Cumulative', $6, $7),
-             ($3, 1, $4, 'http.requests', 'Older dup', 'ms', false, 'Delta', $7, $6)"#,
+             ($3, 1, $4, 'http.requests', 'Older dup', 'ms', false, 'Delta', $7, $6),
+             ($8, 1, $4, 'http.requests', NULL, NULL, NULL, NULL, $9, $9)"#,
     )
     .bind(kept_id)
     .bind(dup1_id)
@@ -391,6 +394,8 @@ async fn bridge_merge_duplicate_metric_types_and_relink_referrers() -> TestResul
     .bind(now - ChronoDuration::hours(3))
     .bind(now - ChronoDuration::hours(2))
     .bind(now - ChronoDuration::hours(1))
+    .bind(of_no_kind_id)
+    .bind(now - ChronoDuration::minutes(10))
     .execute(&pool)
     .await?;
 
@@ -440,7 +445,13 @@ async fn bridge_merge_duplicate_metric_types_and_relink_referrers() -> TestResul
         row.try_get::<Option<String>, _>("unit")?.as_deref(),
         Some("1")
     );
+    // Its kind is the newest that is known.
     assert_eq!(row.try_get::<Option<bool>, _>("isMonotonic")?, Some(true));
+    assert_eq!(
+        row.try_get::<Option<String>, _>("aggregationTemporality")?
+            .as_deref(),
+        Some("Cumulative")
+    );
 
     let linked_services: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)::bigint FROM "MetricTypeService" WHERE "metricTypeId" = $1"#,

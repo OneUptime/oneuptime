@@ -51,7 +51,7 @@ async fn bridge_23505_retry_loops_recover_from_concurrent_duplicates_live_pg() -
     let project_id = seed_project(&pool, "Retry 23505 Proj").await?;
     let mut conn = pool.acquire().await?.detach();
 
-    // 1. Loop 1 (`bridge_18x.rs`: MergeDuplicateMetricTypes):
+    // 1. Loop 1 (`duplicate_hosts.rs`: MergeDuplicateMetricTypes):
     // A one-shot AFTER DELETE trigger inserts a fresh duplicate on attempt 1 so
     // `CREATE UNIQUE INDEX CONCURRENTLY` hits real PostgreSQL SQLSTATE 23505.
     // Attempt 2 merges the newly arrived duplicate and builds a valid unique index.

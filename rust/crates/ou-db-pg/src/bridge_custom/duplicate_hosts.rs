@@ -1,5 +1,7 @@
-//! Historical TypeORM migration handler for merging duplicate hosts and
-//! exception twins before adding unique host identifiers.
+//! Merges the rows of a table that are one into the oldest of them, and builds the unique index
+//! that keeps them so (`DuplicateRowMerge`): the hosts of a project whose names differ only in
+//! case, with the exceptions that two of them had, and the metrics of a project that two batches
+//! created at once.
 
 use super::MAX_DUPLICATE_MERGE_ATTEMPTS;
 use crate::bridge_18x::ensure_index_online;
@@ -13,21 +15,29 @@ use uuid::Uuid;
 const MAX_TWIN_RECURSION_DEPTH: usize = 4;
 const LIVE_ROWS_ONLY_PREDICATE: &str = r#"("deletedAt" IS NULL)"#;
 
-// ============================================================================
-// 6. MergeDuplicateHostsAndAddUniqueHostIdentifier1806700000000
-//    (DuplicateRowMerge + ExceptionTwinMerge + ExceptionTakeIn)
-// ============================================================================
-
 #[derive(Debug, Clone, Copy)]
 struct ColumnsTakenTogetherSpec {
     columns: &'static [&'static str],
     where_sql: &'static str,
 }
 
+/// Which rows of a table are one, and what the oldest of them takes from the others.
 #[derive(Debug, Clone, Copy)]
-struct HostMergeSpec {
+struct DuplicateRowsSpec {
     table: &'static str,
+    /// What rows that are one have in common, as the unique index compares it.
+    key: &'static str,
+    /// The rows that the unique index holds.
+    held: &'static str,
+    /// The columns that name such a row without a foreign key.
+    ids_without_fk: &'static [(&'static str, &'static str)],
+    /// The newest value there is.
     latest_of: &'static [&'static str],
+    /// The oldest row's value, and the newest there is when it has none.
+    kept_or_first_of: &'static [&'static str],
+    taken_together: &'static [ColumnsTakenTogetherSpec],
+    /// When a row was written last.
+    latest_by: &'static str,
     index_name: &'static str,
     index_quoted: &'static str,
     index_sql: &'static str,
@@ -111,29 +121,65 @@ const HOST_TAKEN_TOGETHER: &[ColumnsTakenTogetherSpec] = &[
     },
 ];
 
-const HOST_MERGE_SPECS: &[HostMergeSpec] = &[
-    HostMergeSpec {
+const HOSTS: DuplicateRowsSpec = DuplicateRowsSpec {
+    table: "Host",
+    key: r#""projectId", LOWER("hostIdentifier")"#,
+    held: r#""deletedAt" IS NULL"#,
+    ids_without_fk: HOST_ID_COLUMNS_WITHOUT_FK,
+    latest_of: HOST_LATEST_OF,
+    kept_or_first_of: HOST_SET_BY_A_PERSON,
+    taken_together: HOST_TAKEN_TOGETHER,
+    latest_by: "lastSeenAt",
+    index_name: "IDX_host_project_lower_host_identifier",
+    index_quoted: r#""IDX_host_project_lower_host_identifier""#,
+    index_sql: r#"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "IDX_host_project_lower_host_identifier" ON "Host" ("projectId", LOWER("hostIdentifier")) WHERE "deletedAt" IS NULL"#,
+};
+
+const HOST_MERGE_SPECS: &[DuplicateRowsSpec] = &[
+    DuplicateRowsSpec {
         table: "DockerHost",
         latest_of: REPORTED_BY_EVERY_HOST_AGENT,
         index_name: "IDX_docker_host_project_lower_host_identifier",
         index_quoted: r#""IDX_docker_host_project_lower_host_identifier""#,
         index_sql: r#"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "IDX_docker_host_project_lower_host_identifier" ON "DockerHost" ("projectId", LOWER("hostIdentifier")) WHERE "deletedAt" IS NULL"#,
+        ..HOSTS
     },
-    HostMergeSpec {
+    DuplicateRowsSpec {
         table: "PodmanHost",
         latest_of: REPORTED_BY_EVERY_HOST_AGENT,
         index_name: "IDX_podman_host_project_lower_host_identifier",
         index_quoted: r#""IDX_podman_host_project_lower_host_identifier""#,
         index_sql: r#"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "IDX_podman_host_project_lower_host_identifier" ON "PodmanHost" ("projectId", LOWER("hostIdentifier")) WHERE "deletedAt" IS NULL"#,
+        ..HOSTS
     },
-    HostMergeSpec {
-        table: "Host",
-        latest_of: HOST_LATEST_OF,
-        index_name: "IDX_host_project_lower_host_identifier",
-        index_quoted: r#""IDX_host_project_lower_host_identifier""#,
-        index_sql: r#"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "IDX_host_project_lower_host_identifier" ON "Host" ("projectId", LOWER("hostIdentifier")) WHERE "deletedAt" IS NULL"#,
-    },
+    HOSTS,
 ];
+
+/// `METRIC_TYPE_MERGE`. The database deletes a metric, it marks none as deleted.
+pub(crate) const METRIC_TYPE_UNIQUE_INDEX_SQL: &str = r#"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "IDX_ec9ab273ef86103f8d59c2aad7" ON "MetricType" ("projectId", "name")"#;
+
+const METRIC_TYPES: DuplicateRowsSpec = DuplicateRowsSpec {
+    table: "MetricType",
+    key: r#""projectId", "name""#,
+    held: "TRUE",
+    ids_without_fk: &[],
+    latest_of: &["isMonotonic", "aggregationTemporality"],
+    kept_or_first_of: &[],
+    taken_together: &[
+        ColumnsTakenTogetherSpec {
+            columns: &["description"],
+            where_sql: r#"member."description" <> ''"#,
+        },
+        ColumnsTakenTogetherSpec {
+            columns: &["unit"],
+            where_sql: r#"member."unit" <> ''"#,
+        },
+    ],
+    latest_by: "updatedAt",
+    index_name: "IDX_ec9ab273ef86103f8d59c2aad7",
+    index_quoted: r#""IDX_ec9ab273ef86103f8d59c2aad7""#,
+    index_sql: METRIC_TYPE_UNIQUE_INDEX_SQL,
+};
 
 const EXCEPTION_KEPT_OR_FIRST_OF: &[&str] = &[
     "message",
@@ -499,6 +545,7 @@ impl DuplicateMergeCatalog {
     async fn get_unique_indexes(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
+        migration: &str,
         referrer: &Referrer,
     ) -> Result<Vec<ReferrerUniqueIndex>, MigrationAttemptError> {
         let key = format!("{}.{}", referrer.table, referrer.column);
@@ -535,8 +582,7 @@ impl DuplicateMergeCatalog {
             {
                 return Err(MigrationAttemptError {
                     error: PgError::MigrationStatement {
-                        migration: "MergeDuplicateHostsAndAddUniqueHostIdentifier1806700000000"
-                            .to_string(),
+                        migration: migration.to_string(),
                         statement: format!("{}.{}", referrer.table, referrer.column),
                         reason: format!(
                             "DuplicateRowMerge cannot interpret unique index {name} (expression or predicate {predicate:?})"
@@ -1274,7 +1320,7 @@ async fn move_references(
                 to_id,
                 depth,
             } => {
-                let unique_indexes = catalog.get_unique_indexes(tx, &referrer).await?;
+                let unique_indexes = catalog.get_unique_indexes(tx, migration, &referrer).await?;
                 stack.push(MoveRefTask::UpdateReferrer {
                     referrer: referrer.clone(),
                     from_id,
@@ -1415,25 +1461,27 @@ async fn move_references(
     Ok(())
 }
 
-async fn merge_duplicate_host_table(
+async fn merge_duplicate_rows(
     conn: &mut PgConnection,
     migration: &str,
-    spec: &HostMergeSpec,
+    spec: &DuplicateRowsSpec,
 ) -> Result<(), MigrationAttemptError> {
     let find_sql = format!(
         r#"SELECT "_id", "keptId"
              FROM (
                SELECT "_id", "createdAt",
                       first_value("_id") OVER (
-                        PARTITION BY "projectId", LOWER("hostIdentifier")
+                        PARTITION BY {key}
                         ORDER BY "createdAt" ASC, "_id" ASC
                       ) AS "keptId"
                  FROM "{table}"
-                WHERE "deletedAt" IS NULL
+                WHERE {held}
              ) grouped
             WHERE "_id" <> "keptId"
             ORDER BY "keptId", "createdAt" ASC, "_id" ASC"#,
-        table = spec.table
+        key = spec.key,
+        table = spec.table,
+        held = spec.held,
     );
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(find_sql.as_str()))
         .fetch_all(&mut *conn)
@@ -1456,8 +1504,7 @@ async fn merge_duplicate_host_table(
         let mut tx = conn.begin().await?;
         let mut referrers = catalog.get_referrers(&mut tx, &quoted_table).await?;
         referrers.extend(
-            DuplicateMergeCatalog::get_columns_without_fk(&mut tx, HOST_ID_COLUMNS_WITHOUT_FK)
-                .await?,
+            DuplicateMergeCatalog::get_columns_without_fk(&mut tx, spec.ids_without_fk).await?,
         );
 
         let mut member_ids = Vec::with_capacity(dup_ids.len() + 1);
@@ -1472,9 +1519,9 @@ async fn merge_duplicate_host_table(
                 kept_id,
                 member_ids: &member_ids,
                 latest_of: spec.latest_of,
-                kept_or_first_of: HOST_SET_BY_A_PERSON,
-                taken_together: HOST_TAKEN_TOGETHER,
-                latest_by: "lastSeenAt",
+                kept_or_first_of: spec.kept_or_first_of,
+                taken_together: spec.taken_together,
+                latest_by: spec.latest_by,
             },
         )
         .await?;
@@ -1505,39 +1552,56 @@ async fn merge_duplicate_host_table(
     Ok(())
 }
 
+/// Merges the rows that are one and builds the unique index, and does both again when a server
+/// that still runs made another one in between.
+async fn merge_duplicates_and_add_unique_index(
+    conn: &mut PgConnection,
+    migration: &str,
+    spec: &DuplicateRowsSpec,
+) -> Result<(), MigrationAttemptError> {
+    for attempt in 1..=MAX_DUPLICATE_MERGE_ATTEMPTS {
+        merge_duplicate_rows(conn, migration, spec).await?;
+        match ensure_index_online(
+            conn,
+            migration,
+            spec.index_name,
+            spec.index_quoted,
+            spec.index_sql,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(err) if err.is_unique_violation && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS => {
+                tracing::warn!(
+                    table = spec.table,
+                    attempt = attempt + 1,
+                    max_attempts = MAX_DUPLICATE_MERGE_ATTEMPTS,
+                    "duplicate row created while building unique index; merging again"
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// `MergeDuplicateHostsAndAddUniqueHostIdentifier1806700000000`.
 pub(crate) async fn merge_duplicate_hosts_and_add_unique_host_identifier(
     conn: &mut PgConnection,
     migration: &str,
 ) -> Result<(), MigrationAttemptError> {
     for spec in HOST_MERGE_SPECS {
-        for attempt in 1..=MAX_DUPLICATE_MERGE_ATTEMPTS {
-            merge_duplicate_host_table(conn, migration, spec).await?;
-            match ensure_index_online(
-                conn,
-                migration,
-                spec.index_name,
-                spec.index_quoted,
-                spec.index_sql,
-            )
-            .await
-            {
-                Ok(()) => break,
-                Err(err) => {
-                    if err.is_unique_violation && attempt < MAX_DUPLICATE_MERGE_ATTEMPTS {
-                        tracing::warn!(
-                            table = spec.table,
-                            attempt = attempt + 1,
-                            max_attempts = MAX_DUPLICATE_MERGE_ATTEMPTS,
-                            "duplicate host created while building unique index; merging again"
-                        );
-                        continue;
-                    }
-                    return Err(err);
-                }
-            }
-        }
+        merge_duplicates_and_add_unique_index(conn, migration, spec).await?;
     }
     Ok(())
+}
+
+/// `MergeDuplicateMetricTypesAndAddUniqueName1809188870000`.
+pub(crate) async fn merge_duplicate_metric_types_and_add_unique_name(
+    conn: &mut PgConnection,
+    migration: &str,
+) -> Result<(), MigrationAttemptError> {
+    merge_duplicates_and_add_unique_index(conn, migration, &METRIC_TYPES).await
 }
 
 #[cfg(test)]
