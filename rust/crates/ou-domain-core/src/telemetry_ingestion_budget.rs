@@ -947,36 +947,42 @@ fn read_total(row: &sqlx::postgres::PgRow) -> StoredLimits {
     }
 }
 
-/// The instance's settings, read fresh; the defaults when they cannot be
-/// read (`readInstanceSettings`).
-pub(crate) async fn read_instance_settings(pool: &sqlx::PgPool) -> InstanceSettings {
+/// The instance's settings, read fresh (`readInstanceSettings`).
+pub(crate) async fn try_read_instance_settings(
+    pool: &sqlx::PgPool,
+) -> Result<InstanceSettings, sqlx::Error> {
     let sql = format!(
         r#"SELECT {budgets}, "totalDailyIngestionBudgetInGB"::text AS "totalDailyIngestionBudgetInGB", "totalIngestionRateLimitInMBPerSecond"::text AS "totalIngestionRateLimitInMBPerSecond", "telemetryIngestionBudgetWarningPercent"::text AS "warningPercent", "telemetryIngestionBudgetResetTime"::text AS "resetTime", "telemetryIngestionBudgetResetTimezone"::text AS "timezone" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         budgets = budget_columns_sql("", &BudgetSignal::ALL, true)
     );
-    let row = match sqlx::query(sqlx::AssertSqlSafe(sql))
+    let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(pool)
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            tracing::warn!(%error, "TelemetryIngestionBudgetStatus: could not read the instance's ingestion budgets; answering with the defaults");
-            return InstanceSettings::default();
-        }
-    };
-    let Some(row) = row else {
-        return InstanceSettings::default();
+        .await?
+    else {
+        return Ok(InstanceSettings::default());
     };
     let text = |column: &str| -> Option<String> {
         row.try_get::<Option<String>, _>(column).ok().flatten()
     };
-    InstanceSettings {
+    Ok(InstanceSettings {
         budgets: read_stored_settings(&row),
         total: read_total(&row),
         warning_percent: warning_percent_in_force(text("warningPercent").as_deref()),
         reset_time: reset_time_in_force(text("resetTime").as_deref()),
         timezone: timezone_in_force(text("timezone").as_deref()),
+    })
+}
+
+/// The instance's settings, read fresh; the defaults when they cannot be
+/// read (`readInstanceSettings`).
+pub(crate) async fn read_instance_settings(pool: &sqlx::PgPool) -> InstanceSettings {
+    match try_read_instance_settings(pool).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(%error, "TelemetryIngestionBudgetStatus: could not read the instance's ingestion budgets; answering with the defaults");
+            InstanceSettings::default()
+        }
     }
 }
 

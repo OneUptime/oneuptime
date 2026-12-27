@@ -3,6 +3,8 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runtime::job_failures::heard;
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -89,5 +91,27 @@ async fn noted_insights_ask_when_the_rule_lets_them_and_never_once_somebody_clos
         .have_it_ask(project_id, ids[2], (true, true), now, &mut summary)
         .await;
     assert_eq!((summary.now_asking, summary.fixes), (2, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn scan_all_projects_reports_failure_when_database_is_closed() -> TestResult {
+    let pool = PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(100))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    pool.close().await;
+    let db = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let scanner = InsightScanner::new(pool, None, ServerProducts::new(db, "", false), None);
+    let (summary, failures) = heard(scanner.scan_all_projects(&|| false)).await;
+    assert!(summary.stopped_early);
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.what == "projects to scan"),
+        "{failures:?}"
+    );
     Ok(())
 }

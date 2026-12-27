@@ -4,6 +4,7 @@ use super::*;
 use crate::security_data_hooks::security_block_rules::{Action, IndicatorType, Reach};
 use crate::security_data_hooks::security_blocklist_jobs::{queue_reconciles, ReconcileOptions};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_runtime::job_failures::one_failed;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use types::{
@@ -697,6 +698,7 @@ where
                     error = %err,
                     "SecurityBlocklistReconciler: could not read source to queue its projects; next minute reads again"
                 );
+                one_failed("blocklist sources", &err);
                 return count;
             }
         };
