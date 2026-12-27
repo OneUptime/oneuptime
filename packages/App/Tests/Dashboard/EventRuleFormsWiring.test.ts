@@ -397,7 +397,9 @@ describe("a new SLA rule starts with targets", () => {
       "utf8",
     );
 
-    expect(modelForm).toContain("clearBlankColumnValues(valuesToSend, model);");
+    expect(modelForm).toMatch(
+      /clearBlankColumnValues\(\s*valuesToSend,\s*model,\s*storedValues\.current/,
+    );
   });
 
   test("the list shows the targets right after the name", () => {

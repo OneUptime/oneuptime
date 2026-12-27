@@ -453,7 +453,7 @@ pub async fn handle_aws_sms_status_callback(
         if !is_valid_aws_sns_subscribe_url(subscribe_url) {
             return json_error(StatusCode::FORBIDDEN, "invalid aws sns subscribe url");
         }
-        if let Err(answer) = confirm_aws_sns_subscription(&state, subscribe_url).await {
+        if let Err(answer) = state.confirm_sns_subscription(subscribe_url).await {
             return answer;
         }
         return (

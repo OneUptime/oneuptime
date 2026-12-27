@@ -190,7 +190,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS",
-      why: "OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.",
+      why: "OneUptime reads the server's notification settings for each message it sends, and what email events are checked with for each event, so there is no cache to size.",
       lastShippedIn: "18.7.0",
     },
     {

@@ -22,7 +22,6 @@ use crate::project_messaging::detects_voicemail;
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
-use crate::router::EmailEventSecrets;
 use crate::sending_health::{
     record_server_delivery, record_server_sending_outcome, ServerSendingOutcome,
 };
@@ -1174,22 +1173,30 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Some(table) = find_table("GlobalConfig") else {
             return Ok(EmailEventSecrets::default());
         };
-        let Some(row) = self
+        let select: Map<String, Value> = [
+            "sendgridEventWebhookVerificationKey",
+            "mailgunWebhookSigningKey",
+            "postmarkWebhookUsername",
+            "postmarkWebhookPassword",
+            "resendWebhookSigningSecret",
+            "amazonSesEventTopicArns",
+        ]
+        .into_iter()
+        .map(|column| (column.to_owned(), Value::Bool(true)))
+        .collect();
+        let row = self
             .service
-            .find_one_by_id(table, Uuid::nil(), None, &InteractionProps::root())
-            .await?
-        else {
+            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
+            .await?;
+        let Some(row) = row else {
             return Ok(EmailEventSecrets::default());
         };
-        let sns_allowed_topic_arns = pg_string_field(&row, "amazonSesEventTopicArns")
-            .map(|raw| {
-                raw.split([',', '\n', ';'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let topics = pg_string_field(&row, "amazonSesEventTopicArns").unwrap_or_default();
+        let sns_allowed_topic_arns = topics
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+            .filter(|topic| !topic.is_empty())
+            .map(str::to_owned)
+            .collect();
         Ok(EmailEventSecrets {
             sendgrid_verification_key: pg_string_field(&row, "sendgridEventWebhookVerificationKey"),
             mailgun_signing_key: pg_string_field(&row, "mailgunWebhookSigningKey"),
@@ -1197,7 +1204,6 @@ impl NotificationDataStore for PgNotificationDataStore {
             postmark_basic_password: pg_string_field(&row, "postmarkWebhookPassword"),
             resend_webhook_secret: pg_string_field(&row, "resendWebhookSigningSecret"),
             sns_allowed_topic_arns,
-            sns_cert_pem_by_url: std::collections::HashMap::new(),
         })
     }
 

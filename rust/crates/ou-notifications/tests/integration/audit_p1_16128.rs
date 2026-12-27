@@ -27,7 +27,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
 use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
 use ou_notifications::router::{
-    CacheKeypadReplayGuard, EmailEventSecrets, KeypadReplayGuard, NotificationRouterState,
+    CacheKeypadReplayGuard, KeypadReplayGuard, NotificationRouterState,
 };
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
@@ -574,22 +574,16 @@ async fn email_event_dedupe_is_shared_across_instances_via_valkey() -> TestResul
     .await?;
 
     let signing_key = "mailgun-test-signing-key";
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "mailgunWebhookSigningKey" = $1"#)
+        .bind(signing_key)
+        .execute(&pool)
+        .await?;
     let build_router = || {
-        let svc = pg_service(&pool);
-        router(
-            NotificationRouterState {
-                email_event_secrets: EmailEventSecrets {
-                    mailgun_signing_key: Some(signing_key.to_owned()),
-                    ..EmailEventSecrets::default()
-                },
-                ..NotificationRouterState::default()
-            }
-            .with_pg_stores(
-                pool.clone(),
-                svc,
-                Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
-            ),
-        )
+        router(NotificationRouterState::default().with_pg_stores(
+            pool.clone(),
+            pg_service(&pool),
+            Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>),
+        ))
     };
     let router_a = build_router();
     let router_b = build_router();

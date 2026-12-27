@@ -41,7 +41,7 @@ INBOUND_EMAIL_PROVIDER	18.7.0	SendGrid is the only inbound email provider OneUpt
 INGRESS_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
 MQTT_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
 MQTT_BATCH_MAX_WAIT_MS	18.7.0	OneUptime hands each MQTT publish to its telemetry writer as it arrives, so no publishes wait in a batch (#14688).
-NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	18.7.0	OneUptime reads the server's notification settings for each message it sends, and its email event webhook secrets once at start, so there is no cache to size.
+NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS	18.7.0	OneUptime reads the server's notification settings for each message it sends, and what email events are checked with for each event, so there is no cache to size.
 PUBSUB_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch.
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	18.7.0	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.	true
 REDIS_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.

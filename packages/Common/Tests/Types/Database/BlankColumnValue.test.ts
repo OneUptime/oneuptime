@@ -14,7 +14,7 @@ import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import { describe, expect, test } from "@jest/globals";
 
 /*
- * WHAT AN EMPTIED NUMBER, DATE OR PORT BOX IS SAVED AS.
+ * WHAT AN EMPTIED BOX IS SAVED AS, for the columns that "" does not empty.
  *
  * The maintainer's follow-ups: "An emptied optional number field is sent as
  * an empty string, which Postgres refuses (fixed only for SLA rules)." A
@@ -22,6 +22,9 @@ import { describe, expect, test } from "@jest/globals";
  * the blank means (Types/Database/BlankColumnValue): none for a column that
  * may be empty, the column's default for one that may not, and nothing for
  * one that may not and has no default - the stored value stays.
+ *
+ * And of a secret (#20646): the server keeps the one it has when it is sent
+ * "", so a box that showed it and was emptied is sent as none too.
  */
 
 function metadataSource(
@@ -104,14 +107,14 @@ describe("clearBlankColumnValues", () => {
   test("a column that may be empty: none", () => {
     const values: JSONObject = { retries: "", endsAt: "  ", smtpPort: "" };
 
-    expect(clearBlankColumnValues(values, source)).toBe(values);
+    expect(clearBlankColumnValues(values, source, null)).toBe(values);
     expect(values).toEqual({ retries: null, endsAt: null, smtpPort: null });
   });
 
   test("a column that may not be empty: its default", () => {
     const values: JSONObject = { samplePercentage: "" };
 
-    clearBlankColumnValues(values, source);
+    clearBlankColumnValues(values, source, null);
 
     expect(values).toEqual({ samplePercentage: 100 });
   });
@@ -119,7 +122,7 @@ describe("clearBlankColumnValues", () => {
   test("a column that may not be empty and has no default: not sent, so what is stored stays", () => {
     const values: JSONObject = { priorityOrder: "", name: "Checkout" };
 
-    clearBlankColumnValues(values, source);
+    clearBlankColumnValues(values, source, null);
 
     expect(values).toEqual({ name: "Checkout" });
     expect("priorityOrder" in values).toBe(false);
@@ -136,7 +139,91 @@ describe("clearBlankColumnValues", () => {
     };
     const before: JSONObject = { ...values };
 
-    clearBlankColumnValues(values, source);
+    clearBlankColumnValues(values, source, null);
+
+    expect(values).toEqual(before);
+  });
+});
+
+describe("clearBlankColumnValues, of a secret", () => {
+  const source: ColumnMetadataSource = metadataSource({
+    encryptedKey: { type: TableColumnType.VeryLongText, encrypted: true },
+    hashedPassword: { type: TableColumnType.HashedString, hashed: true },
+    webhookAddress: { type: TableColumnType.LongURL, secret: true },
+    shownOnceKey: { type: TableColumnType.ShortText, shownOnce: true },
+    neededKey: {
+      type: TableColumnType.ShortText,
+      encrypted: true,
+      required: true,
+    },
+    username: { type: TableColumnType.ShortText },
+  });
+
+  const OPTIONAL_SECRETS: Array<string> = [
+    "encryptedKey",
+    "hashedPassword",
+    "webhookAddress",
+    "shownOnceKey",
+  ];
+
+  test.each(OPTIONAL_SECRETS)(
+    "%s: a box that showed the stored one and was emptied is none",
+    (column: string) => {
+      for (const blank of ["", "  "]) {
+        const values: JSONObject = { [column]: blank };
+
+        clearBlankColumnValues(values, source, { [column]: "stored" });
+
+        expect(values).toEqual({ [column]: null });
+      }
+    },
+  );
+
+  test.each(OPTIONAL_SECRETS)(
+    "%s: a box that showed nothing was not emptied, and is left alone",
+    (column: string) => {
+      for (const storedValues of [
+        null,
+        {},
+        { [column]: null },
+        { [column]: "" },
+        { [column]: " " },
+        { username: "stored" },
+      ]) {
+        const values: JSONObject = { [column]: "" };
+
+        clearBlankColumnValues(values, source, storedValues);
+
+        expect({ storedValues, values }).toEqual({
+          storedValues,
+          values: { [column]: "" },
+        });
+      }
+    },
+  );
+
+  test("one that may not be empty: not sent, so what is stored stays", () => {
+    const values: JSONObject = { neededKey: "", username: "hooks" };
+
+    clearBlankColumnValues(values, source, { neededKey: "stored" });
+
+    expect(values).toEqual({ username: "hooks" });
+  });
+
+  test("one that was typed anew or not touched, and a text that is no secret, are sent as they are", () => {
+    const storedValues: JSONObject = {
+      encryptedKey: "stored",
+      webhookAddress: "https://hooks.example.com/stored",
+      username: "stored",
+    };
+    const values: JSONObject = {
+      encryptedKey: "typed",
+      webhookAddress: "https://hooks.example.com/stored",
+      username: "",
+    };
+    const before: JSONObject = { ...values };
+
+    clearBlankColumnValues(values, source, storedValues);
 
     expect(values).toEqual(before);
   });
@@ -153,7 +240,7 @@ describe("the models' own columns", () => {
       name: "Customer SLA",
     };
 
-    clearBlankColumnValues(values, new IncidentSlaRule());
+    clearBlankColumnValues(values, new IncidentSlaRule(), null);
 
     expect(values).toEqual({
       responseTimeInMinutes: null,
@@ -174,7 +261,7 @@ describe("the models' own columns", () => {
       sessionReplayMonthlyBudgetInGB: "",
     };
 
-    clearBlankColumnValues(values, new RumApplication());
+    clearBlankColumnValues(values, new RumApplication(), null);
 
     expect(values).toEqual({
       sessionReplaySamplePercentage: 100,
@@ -205,7 +292,7 @@ describe("the models' own columns", () => {
         }
 
         const values: JSONObject = { [column]: "" };
-        clearBlankColumnValues(values, model);
+        clearBlankColumnValues(values, model, null);
         checked++;
 
         const sent: unknown = values[column];

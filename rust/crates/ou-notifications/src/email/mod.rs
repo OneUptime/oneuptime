@@ -12,7 +12,7 @@ pub(super) use async_trait::async_trait;
 pub(super) use aws_lc_rs::hmac as lc_hmac;
 pub(super) use aws_lc_rs::rand::SystemRandom;
 pub(super) use aws_lc_rs::signature::{
-    RsaKeyPair, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
+    RsaKeyPair, RsaParameters, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
     RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_SHA256,
 };
 pub(super) use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

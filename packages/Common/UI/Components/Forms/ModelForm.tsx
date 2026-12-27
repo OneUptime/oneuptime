@@ -2245,10 +2245,15 @@ const ModelForm: <TBaseModel extends BaseModel>(
 
       /*
        * An emptied number, date or port box hands back "", which those
-       * columns cannot hold: it is sent as none, or the column's default
-       * where the column may not be empty (Types/Database/BlankColumnValue).
+       * columns cannot hold, and "" keeps a stored secret: it is sent as
+       * none, or the column's default where the column may not be empty
+       * (Types/Database/BlankColumnValue).
        */
-      clearBlankColumnValues(valuesToSend, model);
+      clearBlankColumnValues(
+        valuesToSend,
+        model,
+        storedValues.current as unknown as Record<string, unknown> | null,
+      );
 
       applyRuleCriteriaLegacySafetyShadow({
         model: model,
