@@ -9,11 +9,12 @@
 
 use crate::chat_members::{ChatMember, ChatRecordKind, ChatRefusal};
 use crate::record_channels::log::{log_button_press, PressedAt};
+use crate::slack::slack_sections;
 use async_trait::async_trait;
 use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ou_markdown::MarkdownText;
+use ou_markdown::{FeedMarkdown, MarkdownText};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,8 @@ pub const PUBLIC_NOTE_REJECT_REASON_FIELD: &str = "reason";
 /// Maximum rejection reason length (`PUBLIC_NOTE_APPROVAL_TEXT_MAX_LENGTH`).
 pub const PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH: usize = 2_000;
 
+/// What the form that asks for the reason says first.
+const REJECT_FORM_INTRO: &str = "It will not be published. Its author sees your reason and can change the note and send it again.";
 const VALUE_PREFIX: &str = "pna1";
 const SIGNING_KEY_LABEL: &str = "workspace-public-note-approval-button";
 const MAX_VALUE_LENGTH: usize = 1_024;
@@ -316,6 +319,22 @@ pub fn validate_reject_reason(raw: Option<&str>) -> Result<String, String> {
 /// value, and where it was pressed
 /// ([`encode_slack_modal_metadata`](crate::remediation_approval::encode_slack_modal_metadata)).
 pub fn build_slack_reject_public_note_modal(metadata: &str) -> Value {
+    let mut blocks = slack_sections(&FeedMarkdown::as_markdown(REJECT_FORM_INTRO));
+    blocks.push(json!({
+        "type": "input",
+        "block_id": PUBLIC_NOTE_REJECT_REASON_FIELD,
+        "label": { "type": "plain_text", "text": "Why are you rejecting it?" },
+        "element": {
+            "type": "plain_text_input",
+            "action_id": PUBLIC_NOTE_REJECT_REASON_FIELD,
+            "multiline": true,
+            "max_length": PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
+            "placeholder": {
+                "type": "plain_text",
+                "text": "e.g. Please do not name the vendor until legal has reviewed the wording."
+            }
+        }
+    }));
     json!({
         "type": "modal",
         "callback_id": SUBMIT_REJECT_PUBLIC_NOTE,
@@ -323,30 +342,7 @@ pub fn build_slack_reject_public_note_modal(metadata: &str) -> Value {
         "title": { "type": "plain_text", "text": "Reject public note?" },
         "submit": { "type": "plain_text", "text": "Reject" },
         "close": { "type": "plain_text", "text": "Cancel" },
-        "blocks": [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "It will not be published. Its author sees your reason and can change the note and send it again."
-                }
-            },
-            {
-                "type": "input",
-                "block_id": PUBLIC_NOTE_REJECT_REASON_FIELD,
-                "label": { "type": "plain_text", "text": "Why are you rejecting it?" },
-                "element": {
-                    "type": "plain_text_input",
-                    "action_id": PUBLIC_NOTE_REJECT_REASON_FIELD,
-                    "multiline": true,
-                    "max_length": PUBLIC_NOTE_REJECT_REASON_MAX_LENGTH,
-                    "placeholder": {
-                        "type": "plain_text",
-                        "text": "e.g. Please do not name the vendor until legal has reviewed the wording."
-                    }
-                }
-            }
-        ]
+        "blocks": blocks
     })
 }
 
@@ -365,7 +361,7 @@ pub fn build_teams_reject_public_note_card(signed_value: &str) -> Value {
             },
             {
                 "type": "TextBlock",
-                "text": "It will not be published. Its author sees your reason and can change the note and send it again.",
+                "text": REJECT_FORM_INTRO,
                 "wrap": true
             },
             {

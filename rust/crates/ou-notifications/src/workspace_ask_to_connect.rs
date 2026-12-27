@@ -38,12 +38,12 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::no_answer::not_reached;
-use crate::slack::{markdown_to_slack_mrkdwn, SlackClient};
+use crate::slack::{slack_sections, SlackClient};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton, TeamsError};
 use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
 use crate::workspace_user_groups::organization;
 use ou_http_kit::trusting_process_roots;
-use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_runtime::job_places::WaitsOutside;
 
 /// The last run, for the page: by project and workspace.
@@ -698,8 +698,7 @@ impl WorkspaceAskToConnect {
                     MarkdownArg::Text(product),
                     MarkdownArg::Markdown(&in_project),
                 ],
-            )
-            .into_string(),
+            ),
             md(
                 &[
                     "Once it is connected, ",
@@ -712,8 +711,7 @@ impl WorkspaceAskToConnect {
                     MarkdownArg::Text(workspace_name),
                     MarkdownArg::Text(workspace_name),
                 ],
-            )
-            .into_string(),
+            ),
         ];
         let connect_url = self.dashboard_url.as_ref().map(|dashboard| {
             format!(
@@ -750,7 +748,7 @@ impl WorkspaceAskToConnect {
                 ],
             )
         };
-        lines.push(last.into_string());
+        lines.push(last);
         AskMessage {
             lines,
             connect_url,
@@ -1110,16 +1108,8 @@ impl WorkspaceAskToConnect {
     ) -> Result<(), String> {
         match workspace {
             AskWorkspace::Slack => {
-                let mut blocks: Vec<Value> = message
-                    .lines
-                    .iter()
-                    .map(|line| {
-                        json!({
-                            "type": "section",
-                            "text": { "type": "mrkdwn", "text": markdown_to_slack_mrkdwn(line) }
-                        })
-                    })
-                    .collect();
+                let mut blocks: Vec<Value> =
+                    message.lines.iter().flat_map(slack_sections).collect();
                 if let Some(url) = &message.connect_url {
                     blocks.push(json!({
                         "type": "actions",
@@ -1212,7 +1202,8 @@ impl WorkspaceAskToConnect {
                 data: None,
             })
             .collect();
-        let markdown = message.lines.join("\n\n");
+        let lines: Vec<&str> = message.lines.iter().map(MarkdownText::as_str).collect();
+        let markdown = lines.join("\n\n");
         let (service_url, conversation_id) = match captured
             .and_then(|chat| chat.get("id").and_then(Value::as_str).map(|id| (chat, id)))
         {
@@ -1437,7 +1428,7 @@ impl WorkspaceAskToConnect {
 /// notification says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskMessage {
-    pub lines: Vec<String>,
+    pub lines: Vec<MarkdownText>,
     pub connect_url: Option<String>,
     pub button: String,
     pub text: String,

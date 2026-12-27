@@ -250,14 +250,11 @@ async fn chat_actions_approve_two_person_approve_and_dismiss_fixes_in_place() ->
         other => return Err(format!("expected approval dialog, got {other:?}").into()),
     };
     assert_eq!(dialog.submit_title, BUTTON_APPROVE_AND_RUN);
-    assert!(dialog
-        .markdown
-        .contains("kubectl rollout restart deployment/checkout -n shop"));
-    assert!(dialog
-        .markdown
-        .contains("kubectl rollout undo deployment/checkout -n shop"));
+    let markdown = dialog.markdown.as_str();
+    assert!(markdown.contains("kubectl rollout restart deployment/checkout -n shop"));
+    assert!(markdown.contains("kubectl rollout undo deployment/checkout -n shop"));
     // The incident of this test has a number, and no text of it with a prefix (#18344).
-    let as_read = dialog.markdown.replace('\\', "");
+    let as_read = markdown.replace('\\', "");
     assert!(as_read.contains("Incident #42"), "{as_read}");
 
     // Verify Slack modal & Teams Adaptive Card builders serialize cleanly.
@@ -267,6 +264,12 @@ async fn chat_actions_approve_two_person_approve_and_dismiss_fixes_in_place() ->
         decode_slack_modal_metadata(modal["private_metadata"].as_str().unwrap_or_default());
     assert_eq!(decoded_meta.action_value, dialog.value);
     assert_eq!(decoded_meta.channel_id.as_deref(), Some("C_INC"));
+    // Slack reads its own way of writing, not Markdown's (#20906).
+    let said = modal["blocks"][0]["text"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(said.starts_with("*Incident #42"), "{said}");
+    assert!(!said.contains("**") && !said.contains('\\'), "{said}");
     let card = build_remediation_approval_card(&dialog);
     assert_eq!(card["type"], "AdaptiveCard");
 

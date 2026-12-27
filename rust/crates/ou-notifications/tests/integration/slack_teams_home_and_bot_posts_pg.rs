@@ -34,6 +34,7 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_markdown::FeedMarkdown;
 use ou_notifications::chat_ai::{
     ChatAiAnswer, ChatAiAnswerer, ChatAiCitation, ChatAiOutcome, ChatAiRequest,
 };
@@ -324,7 +325,7 @@ impl PlaybookApprovalPresses for MockPlaybookApprovals {
             (VIEW_APPROVE_SOME, "form") => PressOutcome::ShowForm(ApproveSomeForm {
                 round: press.round.clone(),
                 words: ApprovalWords::in_english(),
-                action: "Block **2 addresses**".to_owned(),
+                action: FeedMarkdown::as_markdown("Block **2 addresses**"),
                 targets: vec![
                     FormTarget {
                         label: "IP 1.2.3.4".to_owned(),
@@ -376,7 +377,7 @@ impl RemediationApprovalPresses for MockRemediationApprovals {
             (VIEW_APPROVE_REMEDIATION, "ok") => {
                 RemediationPressOutcome::Dialog(RemediationApprovalDialog {
                     title: "Approve this fix?".to_owned(),
-                    markdown: "Restart **checkout-api** deployment.".to_owned(),
+                    markdown: FeedMarkdown::as_markdown("Restart **checkout-api** deployment."),
                     teams_parts: vec!["Restart checkout-api deployment.".to_owned()],
                     submit_title: "Approve and run".to_owned(),
                     cancel_title: "Cancel".to_owned(),

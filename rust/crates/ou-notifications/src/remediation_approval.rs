@@ -9,10 +9,12 @@
 
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_markdown::MarkdownText;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
+use crate::slack::slack_sections;
 
 /// Review and approve: opens the dialog with everything the fix runs.
 pub const VIEW_APPROVE_REMEDIATION: &str = "ViewApproveRemediation";
@@ -35,9 +37,6 @@ pub const BUTTON_APPROVE_AND_RUN: &str = "Approve and run";
 pub const BUTTON_APPROVE: &str = "Approve";
 /// Dialog cancel button label.
 pub const BUTTON_CANCEL: &str = "Cancel";
-
-/// Slack `section` mrkdwn block max length (Slack rejects blocks over 3000 chars).
-const SLACK_SECTION_MAX_CHARS: usize = 2900;
 
 /// Whether `action_id` is one of a proposed fix's chat actions.
 pub fn is_remediation_action(action_id: &str) -> bool {
@@ -123,8 +122,8 @@ pub fn decode_slack_modal_metadata(raw: &str) -> SlackRemediationModalMetadata {
 pub struct RemediationApprovalDialog {
     /// Modal / card title (`"Approve this fix?"`).
     pub title: String,
-    /// Slack Markdown body: the record, every change with details, and what approving does.
-    pub markdown: String,
+    /// What the Slack modal says: the record, every change with details, and what approving does.
+    pub markdown: MarkdownText,
     /// Microsoft Teams Adaptive Card body parts (each line a paragraph; each change its own block).
     pub teams_parts: Vec<String>,
     /// Submit button title (`"Approve and run"` or `"Approve"` for 1st of 2 approvals).
@@ -187,18 +186,6 @@ pub fn build_remediation_approval_modal(
     channel_id: Option<&str>,
     thread_ts: Option<&str>,
 ) -> Value {
-    let blocks: Vec<Value> = split_slack_mrkdwn(&dialog.markdown, SLACK_SECTION_MAX_CHARS)
-        .into_iter()
-        .map(|chunk| {
-            json!({
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": chunk
-                }
-            })
-        })
-        .collect();
     let title = truncate_chars(&dialog.title, 24);
     let submit = truncate_chars(&dialog.submit_title, 24);
     let close = truncate_chars(&dialog.cancel_title, 24);
@@ -210,7 +197,7 @@ pub fn build_remediation_approval_modal(
         "title": { "type": "plain_text", "text": title },
         "submit": { "type": "plain_text", "text": submit },
         "close": { "type": "plain_text", "text": close },
-        "blocks": blocks,
+        "blocks": slack_sections(&dialog.markdown),
     })
 }
 
@@ -258,49 +245,6 @@ pub fn build_remediation_approval_card(dialog: &RemediationApprovalDialog) -> Va
     })
 }
 
-/// Splits Markdown along paragraph or line boundaries so no Slack `section` block exceeds
-/// `max_chars` characters.
-fn split_slack_mrkdwn(text: &str, max_chars: usize) -> Vec<String> {
-    if text.chars().count() <= max_chars {
-        return vec![text.to_owned()];
-    }
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut current_len = 0usize;
-    for paragraph in text.split("\n\n") {
-        let para_len = paragraph.chars().count();
-        let sep_len = if current.is_empty() { 0 } else { 2 };
-        if current_len + sep_len + para_len <= max_chars {
-            if !current.is_empty() {
-                current.push_str("\n\n");
-            }
-            current.push_str(paragraph);
-            current_len += sep_len + para_len;
-        } else {
-            if !current.is_empty() {
-                chunks.push(std::mem::take(&mut current));
-                current_len = 0;
-            }
-            if para_len <= max_chars {
-                current.push_str(paragraph);
-                current_len = para_len;
-            } else {
-                let mut rest = paragraph;
-                while !rest.is_empty() {
-                    let take: String = rest.chars().take(max_chars).collect();
-                    let byte_len = take.len();
-                    chunks.push(take);
-                    rest = &rest[byte_len..];
-                }
-            }
-        }
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
-}
-
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         text.to_owned()
@@ -314,7 +258,23 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ou_markdown::FeedMarkdown;
+
     use super::*;
+
+    fn dialog(markdown: &str) -> RemediationApprovalDialog {
+        RemediationApprovalDialog {
+            title: DIALOG_TITLE.to_owned(),
+            markdown: FeedMarkdown::as_markdown(markdown),
+            teams_parts: vec![
+                "**Incident INC-42:** API down".to_owned(),
+                "`kubectl rollout restart deploy/api`".to_owned(),
+            ],
+            submit_title: BUTTON_APPROVE_AND_RUN.to_owned(),
+            cancel_title: BUTTON_CANCEL.to_owned(),
+            value: "00000000-0000-0000-0000-000000000001:0123456789abcdef:only".to_owned(),
+        }
+    }
 
     #[test]
     fn recognizes_remediation_actions_and_parses_suggestion_id() {
@@ -353,18 +313,8 @@ mod tests {
 
     #[test]
     fn builds_slack_modal_and_teams_card_with_exact_wire_fields() {
-        let dialog = RemediationApprovalDialog {
-            title: DIALOG_TITLE.to_owned(),
-            markdown: "**Incident INC-42:** API down\n\n`kubectl rollout restart deploy/api`"
-                .to_owned(),
-            teams_parts: vec![
-                "**Incident INC-42:** API down".to_owned(),
-                "`kubectl rollout restart deploy/api`".to_owned(),
-            ],
-            submit_title: BUTTON_APPROVE_AND_RUN.to_owned(),
-            cancel_title: BUTTON_CANCEL.to_owned(),
-            value: "00000000-0000-0000-0000-000000000001:0123456789abcdef:only".to_owned(),
-        };
+        let dialog =
+            dialog("**Incident INC-42:** API down\n\n`kubectl rollout restart deploy/api`");
 
         let modal = build_remediation_approval_modal(&dialog, Some("C99"), None);
         assert_eq!(modal["type"], json!("modal"));
@@ -390,13 +340,69 @@ mod tests {
             json!(dialog.value)
         );
 
-        // split_slack_mrkdwn multi-paragraph, oversized single paragraph, and truncate_chars boundaries
-        let multi =
-            split_slack_mrkdwn("para one\n\npara two\n\npara three\n\nabcdefghijklmnop", 12);
-        assert!(multi.len() >= 4);
-        assert!(multi.iter().all(|c| c.chars().count() <= 12));
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
         assert_eq!(truncate_chars("abcdef", 1), "a");
         assert_eq!(truncate_chars("ab", 4), "ab");
+    }
+
+    /// What the window says, section by section.
+    fn said(markdown: &str) -> Vec<String> {
+        let modal = build_remediation_approval_modal(&dialog(markdown), None, None);
+        let blocks = modal["blocks"].as_array().cloned().unwrap_or_default();
+        blocks
+            .iter()
+            .map(|block| {
+                assert_eq!(block["type"], json!("section"));
+                assert_eq!(block["text"]["type"], json!("mrkdwn"));
+                block["text"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The window is written as a message is (#20906): bold is bold, a link is a link, and a
+    /// title stands as it was typed.
+    #[test]
+    fn the_slack_window_is_written_the_way_slack_reads_it() {
+        let title = "[EU] Checkout & 3 * 4 <b> is down";
+        let title = FeedMarkdown::text_in_line(title);
+        let markdown = format!(
+            "**Incident INC-42:** {title}\n\n**1. Restart** `kubectl rollout restart deploy/api`\n\n\
+             Ran before in [INC-7](https://oneuptime.example.com/incidents/7)."
+        );
+        assert_eq!(
+            said(&markdown),
+            [
+                "*Incident INC-42:* [EU] Checkout &amp; 3 * 4 &lt;b&gt; is down\n\n\
+              *1. Restart* `kubectl rollout restart deploy/api`\n\n\
+              Ran before in <https://oneuptime.example.com/incidents/7|INC-7>."
+            ]
+        );
+    }
+
+    /// A text of more than one section is cut as a message is: a command that a cut goes through
+    /// is a code block on both sides of it, and none of it is missing.
+    #[test]
+    fn a_long_command_stays_code_in_every_section_of_the_slack_window() {
+        let lines: Vec<String> = (0..200)
+            .map(|line| format!("--set replicas.zone{line}=3 \\"))
+            .collect();
+        let markdown = format!("**1. Scale**\n\n```\n{}\n```", lines.join("\n"));
+        let sections = said(&markdown);
+        assert!(sections.len() > 1, "{sections:?}");
+        for section in &sections {
+            assert!(section.encode_utf16().count() <= 3_000);
+            let code = section.split("```").nth(1).unwrap_or_default();
+            assert_eq!(
+                section.matches("--set").count(),
+                code.matches("--set").count()
+            );
+        }
+        let shown = sections.join("\n");
+        for line in &lines {
+            assert!(shown.contains(line.as_str()), "{line}");
+        }
     }
 }

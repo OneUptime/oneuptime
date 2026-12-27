@@ -20,6 +20,7 @@ use ou_db_pg::{
     InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_markdown::FeedMarkdown;
 use ou_notifications::playbook_approval::{
     action_of, action_title, acts_on_entities, approve_some_card, approve_some_modal,
     decision_buttons, encode_value, is_approval_action, is_slack_box_ticked, is_teams_box_ticked,
@@ -371,7 +372,7 @@ fn playbook_approval_wording_modals_cards_and_decrypted_auth_helpers() {
     let form = ApproveSomeForm {
         round: round.clone(),
         words,
-        action: "**Block IP**".into(),
+        action: FeedMarkdown::as_markdown("**Block IP**"),
         targets: vec![
             FormTarget {
                 label: "198.51.100.7 — SQLi".into(),
