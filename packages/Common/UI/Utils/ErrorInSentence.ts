@@ -34,7 +34,10 @@ import { PLAN_REQUIRED_REFUSAL } from "../../Types/Billing/PlanRequiredRefusal";
 import { UNIQUE_VALUE_TAKEN_REFUSAL } from "../../Types/Database/UniqueValueTaken";
 import { PROJECT_BILLING_REFUSALS_WITH_VALUES } from "../../Types/Billing/ProjectBillingRefusals";
 import { OUTPUT_METRIC_NAME_TAKEN_REFUSALS } from "../../Types/Metrics/RecordingRuleOutputMetricName";
-import { REPORT_MAIL_SERVER_PROBLEM } from "../../Types/StatusPage/UndeliveredReport";
+import {
+  REPORT_DELIVERY_PROBLEMS,
+  REPORT_MAIL_SERVER_PROBLEM,
+} from "../../Types/StatusPage/UndeliveredReport";
 import { CLOUD_COST_REPORT_SEND_ERRORS } from "../../Types/Cloud/CloudCostReportSendErrors";
 
 /*
@@ -199,6 +202,7 @@ const REFUSALS_WITH_VALUES: ReadonlyArray<RefusalWithValues> = [
    * says it.
    */
   REPORT_MAIL_SERVER_PROBLEM,
+  ...REPORT_DELIVERY_PROBLEMS,
   /*
    * Whom a cost report's last send could not reach yet, and which report was
    * given up (#17781): the report's preview says it.

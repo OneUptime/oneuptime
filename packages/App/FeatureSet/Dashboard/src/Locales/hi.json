@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "आउटपुट मेट्रिक नाम {{metric}} पहले से {{kind}} \"{{rule}}\" के पास है। इस नियम के लिए कोई दूसरा आउटपुट मेट्रिक नाम चुनें, ताकि दोनों नियमों के मान आपस में न मिलें।",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। अपने सर्वर एडमिन से इसे चालू करने के लिए कहें।",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। इसे Admin Dashboard में {{customChannels}} के अंतर्गत चालू करें।"
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। इसे Admin Dashboard में {{customChannels}} के अंतर्गत चालू करें।",
+  "The report did not reach any subscriber: {{problem}}.": "रिपोर्ट किसी भी सब्सक्राइबर तक नहीं पहुँची: {{problem}}।",
+  "1 subscriber did not receive the report: {{problem}}.": "1 सब्सक्राइबर को रिपोर्ट नहीं मिली: {{problem}}।",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} सब्सक्राइबरों को रिपोर्ट नहीं मिली: {{problem}}।"
 }

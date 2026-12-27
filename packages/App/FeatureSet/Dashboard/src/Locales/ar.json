@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}} «{{rule}}» لها بالفعل اسم مقياس المخرجات {{metric}}. اختر لهذه القاعدة اسمًا آخر لمقياس مخرجاتها كي لا تختلط قيم القاعدتين.",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. اطلب من مسؤول الخادم تفعيلها.",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. فعِّلها في Admin Dashboard ضمن {{customChannels}}."
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. فعِّلها في Admin Dashboard ضمن {{customChannels}}.",
+  "The report did not reach any subscriber: {{problem}}.": "لم يصل التقرير إلى أي مشترك: {{problem}}.",
+  "1 subscriber did not receive the report: {{problem}}.": "لم يتلق مشترك واحد التقرير: {{problem}}.",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "لم يتلق {{count}} مشتركين التقرير: {{problem}}."
 }

@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "出力メトリクス名 {{metric}} は、{{kind}}「{{rule}}」がすでに使っています。2 つのルールの値が混ざらないように、このルールには別の出力メトリクス名を付けてください。",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。サーバー管理者にオンにするよう依頼してください。",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。Admin Dashboard の {{customChannels}} でオンにしてください。"
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。Admin Dashboard の {{customChannels}} でオンにしてください。",
+  "The report did not reach any subscriber: {{problem}}.": "レポートはどの購読者にも届きませんでした: {{problem}}。",
+  "1 subscriber did not receive the report: {{problem}}.": "1人の購読者にレポートが届きませんでした: {{problem}}。",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}}人の購読者にレポートが届きませんでした: {{problem}}。"
 }

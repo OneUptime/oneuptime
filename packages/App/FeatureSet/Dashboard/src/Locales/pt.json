@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "A {{kind}} \"{{rule}}\" já usa o nome da métrica de saída {{metric}}. Dê outro a esta regra, para que os valores das duas regras não se misturem.",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "O canal {{channel}} está desativado neste servidor, então as etapas dele não são enviadas. Peça ao administrador do servidor para ativá-lo.",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "O canal {{channel}} está desativado neste servidor, então as etapas dele não são enviadas. Ative-o no Admin Dashboard, em {{customChannels}}."
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "O canal {{channel}} está desativado neste servidor, então as etapas dele não são enviadas. Ative-o no Admin Dashboard, em {{customChannels}}.",
+  "The report did not reach any subscriber: {{problem}}.": "O relatório não chegou a nenhum assinante: {{problem}}.",
+  "1 subscriber did not receive the report: {{problem}}.": "1 assinante não recebeu o relatório: {{problem}}.",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} assinantes não receberam o relatório: {{problem}}."
 }

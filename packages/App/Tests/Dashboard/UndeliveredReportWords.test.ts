@@ -4,6 +4,7 @@ import {
 } from "Common/Types/Cloud/CloudCostReportSendErrors";
 import { RefusalWithValues } from "Common/Types/Exception/RefusalWithValues";
 import {
+  REPORT_DELIVERY_PROBLEMS,
   REPORT_MAIL_SERVER_PROBLEM,
   UNDELIVERED_REPORT_PROBLEMS,
 } from "Common/Types/StatusPage/UndeliveredReport";
@@ -60,6 +61,12 @@ describe("the words of a report that is not with everyone", () => {
 
     for (const words of wordsOf(REPORT_MAIL_SERVER_PROBLEM)) {
       expect(server).toContain(words);
+    }
+
+    for (const problem of REPORT_DELIVERY_PROBLEMS) {
+      for (const words of wordsOf(problem)) {
+        expect(server).toContain(words);
+      }
     }
   });
 

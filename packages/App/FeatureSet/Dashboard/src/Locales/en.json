@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}."
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.",
+  "The report did not reach any subscriber: {{problem}}.": "The report did not reach any subscriber: {{problem}}.",
+  "1 subscriber did not receive the report: {{problem}}.": "1 subscriber did not receive the report: {{problem}}.",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} subscribers did not receive the report: {{problem}}."
 }

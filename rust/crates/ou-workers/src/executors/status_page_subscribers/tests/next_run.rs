@@ -408,3 +408,216 @@ async fn the_feed_says_that_a_reminder_was_given_up_and_why() -> TestResult {
     assert_eq!(remind(&shop).await?, 0);
     Ok(())
 }
+
+/// A transport whose answer per recipient can be switched between runs: retryable refusal,
+/// permanent refusal, or delivery.
+#[derive(Debug, Clone)]
+struct ScriptedMail {
+    taken: CapturedEmails,
+    attempts: Arc<tokio::sync::Mutex<Vec<String>>>,
+    refuse_all_temporarily: Arc<std::sync::atomic::AtomicBool>,
+    permanently_refused: Arc<tokio::sync::Mutex<Vec<String>>>,
+    temporarily_refused: Arc<tokio::sync::Mutex<Vec<String>>>,
+}
+
+impl ScriptedMail {
+    fn new(taken: CapturedEmails) -> Self {
+        Self {
+            taken,
+            attempts: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            refuse_all_temporarily: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            permanently_refused: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            temporarily_refused: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        }
+    }
+}
+
+#[async_trait]
+impl MailTransport for ScriptedMail {
+    fn provider_name(&self) -> &'static str {
+        "scripted"
+    }
+
+    async fn send_mail(&self, email: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.attempts.lock().await.push(email.to.clone());
+        if self
+            .refuse_all_temporarily
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(EmailError::Smtp {
+                response_code: Some(421),
+                response: "Service unavailable, try again later".to_owned(),
+                message: "Service unavailable, try again later".to_owned(),
+                refused_inline_images: false,
+            });
+        }
+        if self.permanently_refused.lock().await.contains(&email.to) {
+            return Err(EmailError::Smtp {
+                response_code: Some(550),
+                response: "User unknown".to_owned(),
+                message: "User unknown".to_owned(),
+                refused_inline_images: false,
+            });
+        }
+        if self.temporarily_refused.lock().await.contains(&email.to) {
+            return Err(EmailError::Smtp {
+                response_code: Some(450),
+                response: "Mailbox temporarily busy".to_owned(),
+                message: "Mailbox temporarily busy".to_owned(),
+                refused_inline_images: false,
+            });
+        }
+        self.taken
+            .lock()
+            .await
+            .push((email.to.clone(), email.subject.clone(), email.html.clone()));
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for ScriptedMail {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(self.clone())
+    }
+}
+
+/// #21026: when the mail server is temporarily away for two runs and then comes back, every
+/// subscriber gets the report once, and the Email Reports card says why in between and nothing
+/// afterwards.
+#[tokio::test]
+async fn a_report_refused_by_a_mail_server_that_is_away_goes_out_once_it_is_back() -> TestResult {
+    let Some(mut shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    shop.subscriber(json!({ "subscriberEmail": "second@example.com" }), true)
+        .await?;
+    let mail = ScriptedMail::new(Arc::clone(&shop.emails));
+    mail.refuse_all_temporarily
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shop.deps.mail_service = Some(mail_service_over(&shop.pool, Arc::new(mail.clone())));
+    let due = report_is_due(&shop).await?;
+
+    for run in 1..=2 {
+        assert_eq!(send_reports(&shop).await?, 0, "run {run}");
+        assert!(addresses(&shop).await.is_empty(), "run {run}");
+        let said = on_the_card(&shop).await?.ok_or("card must name problem")?;
+        assert_eq!(said.0, due, "run {run}");
+        assert!(!said.2, "still trying on run {run}");
+        assert!(
+            said.1
+                .starts_with("The report did not reach any subscriber: "),
+            "run {run}: {}",
+            said.1
+        );
+        assert!(
+            said.1.contains("Service unavailable, try again later"),
+            "run {run}: {}",
+            said.1
+        );
+    }
+
+    // Mail server is back: every subscriber gets the report once, and the card clears.
+    mail.refuse_all_temporarily
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(send_reports(&shop).await?, 1);
+    let mut got = addresses(&shop).await;
+    got.sort();
+    assert_eq!(got, ["reader@example.com", "second@example.com"]);
+    assert_eq!(on_the_card(&shop).await?, None);
+    assert_eq!(send_reports(&shop).await?, 0);
+    assert!(addresses(&shop).await.is_empty());
+    Ok(())
+}
+
+/// #21026: an address refused for good is not retried and does not hold up other subscribers; a
+/// temporarily refused address is retried on the next run; the card says how many were not reached
+/// and why.
+#[tokio::test]
+async fn one_permanently_refused_address_does_not_hold_up_other_subscribers() -> TestResult {
+    let Some(mut shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    shop.subscriber(json!({ "subscriberEmail": "gone@example.com" }), true)
+        .await?;
+    shop.subscriber(json!({ "subscriberEmail": "busy@example.com" }), true)
+        .await?;
+    let mail = ScriptedMail::new(Arc::clone(&shop.emails));
+    mail.permanently_refused
+        .lock()
+        .await
+        .push("gone@example.com".to_owned());
+    mail.temporarily_refused
+        .lock()
+        .await
+        .push("busy@example.com".to_owned());
+    shop.deps.mail_service = Some(mail_service_over(&shop.pool, Arc::new(mail.clone())));
+    let due = report_is_due(&shop).await?;
+
+    // Run 1: reader gets it, gone is refused for good (missed), busy is given back to retry.
+    assert_eq!(send_reports(&shop).await?, 0);
+    assert_eq!(addresses(&shop).await, ["reader@example.com"]);
+    let said = on_the_card(&shop).await?.ok_or("card must name problem")?;
+    assert_eq!(said.0, due);
+    assert!(!said.2, "busy is still being retried");
+    assert!(
+        said.1
+            .starts_with("2 subscribers did not receive the report: "),
+        "{}",
+        said.1
+    );
+    assert!(said.1.contains("Mailbox temporarily busy"), "{}", said.1);
+
+    // Run 2: busy succeeds, gone is NOT attempted again, reader is NOT emailed again.
+    mail.temporarily_refused.lock().await.clear();
+    mail.attempts.lock().await.clear();
+    assert_eq!(send_reports(&shop).await?, 1);
+    assert_eq!(addresses(&shop).await, ["busy@example.com"]);
+    assert_eq!(*mail.attempts.lock().await, ["busy@example.com"]);
+    let said = on_the_card(&shop).await?.ok_or("card must name missed")?;
+    assert_eq!(said.0, due);
+    assert!(said.2, "no more retries for permanently refused address");
+    assert!(
+        said.1
+            .starts_with("1 subscriber did not receive the report: "),
+        "{}",
+        said.1
+    );
+    assert!(said.1.contains("User unknown"), "{}", said.1);
+
+    // Run 3: notice is finished, nothing is sent or retried.
+    mail.attempts.lock().await.clear();
+    assert_eq!(send_reports(&shop).await?, 0);
+    assert!(mail.attempts.lock().await.is_empty());
+    Ok(())
+}
+
+/// #21026: on a server without a mail server configured, the card says the report went to nobody.
+#[tokio::test]
+async fn on_a_server_without_a_mail_server_the_card_says_the_report_went_to_nobody() -> TestResult {
+    let Some(mut shop) = Subscribed::new().await? else {
+        return Ok(());
+    };
+    shop.deps.mail_service = None;
+    let due = report_is_due(&shop).await?;
+
+    assert_eq!(send_reports(&shop).await?, 1);
+    assert!(addresses(&shop).await.is_empty());
+    let said = on_the_card(&shop).await?.ok_or("card must say nobody")?;
+    assert_eq!(said.0, due);
+    assert!(said.2);
+    assert_eq!(
+        said.1,
+        "The report did not reach any subscriber: This server has no email set up, so this email was not sent. Ask your server's admin to set up email."
+    );
+    assert_eq!(send_reports(&shop).await?, 0);
+    Ok(())
+}

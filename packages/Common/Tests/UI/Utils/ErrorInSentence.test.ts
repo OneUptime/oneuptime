@@ -920,4 +920,47 @@ describe("a failure the server explained, with its reference", () => {
     );
     expect(jaText.endsWith(`${REFERENCE}。`)).toBe(true);
   });
+
+  test("undelivered status page report delivery problems translate in other languages", () => {
+    const de: Translator = dashboardTranslator("de");
+    const deLocale: Record<string, string> = readDashboardLocale("de");
+
+    expect(
+      getErrorInSentenceText({
+        message: "The report did not reach any subscriber: Connection refused.",
+        translator: de,
+        reader: SELF_HOSTED_MEMBER,
+      }),
+    ).toBe(
+      deLocale[
+        "The report did not reach any subscriber: {{problem}}."
+      ]!.replace("{{problem}}", "Connection refused"),
+    );
+    expect(
+      getErrorInSentenceText({
+        message: "1 subscriber did not receive the report: 550 User unknown.",
+        translator: de,
+        reader: SELF_HOSTED_MEMBER,
+      }),
+    ).toBe(
+      deLocale[
+        "1 subscriber did not receive the report: {{problem}}."
+      ]!.replace("{{problem}}", "550 User unknown"),
+    );
+    expect(
+      getErrorInSentenceText({
+        message:
+          "3 subscribers did not receive the report: 421 Try again later.",
+        translator: de,
+        reader: SELF_HOSTED_MEMBER,
+      }),
+    ).toBe(
+      deLocale[
+        "{{count}} subscribers did not receive the report: {{problem}}."
+      ]!.replace("{{count}}", "3").replace(
+        "{{problem}}",
+        "421 Try again later",
+      ),
+    );
+  });
 });

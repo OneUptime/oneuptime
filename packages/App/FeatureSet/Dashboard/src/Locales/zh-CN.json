@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}}“{{rule}}”已在使用输出指标名称 {{metric}}。请为此规则指定另一个输出指标名称，以免两条规则的数值混在一起。",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "渠道 {{channel}} 已在此服务器上关闭，因此其步骤不会被发送。请联系服务器管理员将其开启。",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "渠道 {{channel}} 已在此服务器上关闭，因此其步骤不会被发送。请在 Admin Dashboard 的 {{customChannels}} 中将其开启。"
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "渠道 {{channel}} 已在此服务器上关闭，因此其步骤不会被发送。请在 Admin Dashboard 的 {{customChannels}} 中将其开启。",
+  "The report did not reach any subscriber: {{problem}}.": "报告未送达任何订阅者：{{problem}}。",
+  "1 subscriber did not receive the report: {{problem}}.": "1 位订阅者未收到报告：{{problem}}。",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} 位订阅者未收到报告：{{problem}}。"
 }
