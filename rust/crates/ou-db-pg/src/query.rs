@@ -2089,6 +2089,7 @@ mod tests {
         let del_live = compile_delete(incident, &[branch(json!({"_id": U1}))], false, &props)?;
         assert!(del_live.sql.starts_with("DELETE FROM \"Incident\""));
         assert!(del_live.sql.contains("\"deletedAt\" IS NULL"));
+        assert!(del_live.sql.ends_with("RETURNING t0.\"_id\""));
         let del_hard = compile_delete(incident, &[branch(json!({"_id": U1}))], true, &props)?;
         assert!(del_hard.sql.starts_with("DELETE FROM \"Incident\""));
         assert!(!del_hard.sql.contains("\"deletedAt\" IS NULL"));
@@ -2099,6 +2100,9 @@ mod tests {
         assert!(of_service
             .sql
             .contains("INSERT INTO \"ou_deleted_resources\""));
+        assert!(of_service
+            .sql
+            .ends_with("SELECT gone.\"id\" AS \"_id\" FROM gone"));
         let ids = [validate_uuid(U1)?];
         let m2m_read = compile_m2m_batch_read("IncidentLabel", "incidentId", "labelId", &ids)?;
         assert!(m2m_read.sql.contains("IncidentLabel"));
