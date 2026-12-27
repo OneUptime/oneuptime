@@ -4942,7 +4942,7 @@ async fn one_uptime_behind_a_small_nginx() -> Result<u16, std::io::Error> {
             "/api/status-page/custom-domain-readiness/{proof}",
             post(body),
         )
-        .route("/realtime/", get(realtime));
+        .route("/realtime/socket/", get(realtime));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {

@@ -24,6 +24,7 @@ use crate::address_check::{
     ADDRESS_CHECK_INGRESS_OWN_NAMES,
 };
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
+use crate::realtime_connections::REALTIME_PATH;
 use crate::status_health::InstallationHealthLevel;
 
 /// The catalogue's findings of the address check.
@@ -32,9 +33,6 @@ pub const PROXY_DROPS_FORWARDED_PROTO: &str = "proxy-drops-forwarded-proto";
 pub const PROXY_BLOCKS_WEBSOCKET: &str = "proxy-blocks-websocket";
 pub const PROXY_LIMITS_REQUEST_SIZE: &str = "proxy-limits-request-size";
 pub const PROXY_BLOCKS_GRPC: &str = "proxy-blocks-grpc";
-
-/// Live updates' path, as the WebSocket finding names it (`REALTIME_PATH`).
-pub const REALTIME_PATH: &str = "/realtime/";
 
 /// What is fixed in the proxy (`ProxyFixKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

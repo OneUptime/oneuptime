@@ -147,7 +147,7 @@ async fn answer_as_one_uptime(
         let body = json!({ "proof": PROOF, "received": received });
         return Ok(answer_of(StatusCode::OK, &json_headers, body.to_string()));
     }
-    if path.starts_with("/realtime/") {
+    if path == ADDRESS_CHECK_WEBSOCKET_PATH {
         let upgrade = headers.get("upgrade").cloned();
         seen.0.lock().push((method, path, headers, None));
         if upgrade.as_deref() == Some("websocket") {
@@ -260,19 +260,6 @@ async fn answer_as_nginx(
             NGINX_413_PAGE.to_string(),
         ));
     }
-    let bad_gateway = || Ok(answer_of(StatusCode::BAD_GATEWAY, &nginx, String::new()));
-    let Ok(stream) = TcpStream::connect(("127.0.0.1", one_uptime)).await else {
-        return bad_gateway();
-    };
-    let Ok((mut sender, conn)) = hyper::client::conn::http1::Builder::new()
-        .handshake::<_, Incoming>(TokioIo::new(stream))
-        .await
-    else {
-        return bad_gateway();
-    };
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
     let (mut parts, body) = request.into_parts();
     // Nginx passes neither on unless told to.
     parts.headers.remove(header::UPGRADE);
@@ -287,8 +274,8 @@ async fn answer_as_nginx(
             parts.headers.insert(header::HOST, host);
         }
     }
-    let Ok(answer) = sender.send_request(Request::from_parts(parts, body)).await else {
-        return bad_gateway();
+    let Some(answer) = passed_on(Request::from_parts(parts, body), one_uptime).await else {
+        return Ok(answer_of(StatusCode::BAD_GATEWAY, &nginx, String::new()));
     };
     let (mut parts, body) = answer.into_parts();
     parts
@@ -298,6 +285,34 @@ async fn answer_as_nginx(
         parts,
         body.map_err(std::io::Error::other).boxed_unsync(),
     ))
+}
+
+/// What OneUptime answers to `request`, as a proxy in front of it gets it.
+async fn passed_on(request: Request<Incoming>, one_uptime: u16) -> Option<Response<Incoming>> {
+    let stream = TcpStream::connect(("127.0.0.1", one_uptime)).await.ok()?;
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .handshake::<_, Incoming>(TokioIo::new(stream))
+        .await
+        .ok()?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    sender.send_request(request).await.ok()
+}
+
+/// HAProxy as the guide sets it up: every request passed on as it came, with the
+/// visitor's address in X-Forwarded-For, and every answer passed back as it came.
+async fn answer_as_haproxy(
+    mut request: Request<Incoming>,
+    one_uptime: u16,
+) -> Result<Answer, Infallible> {
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
+    Ok(match passed_on(request, one_uptime).await {
+        Some(answer) => answer.map(|body| body.map_err(std::io::Error::other).boxed_unsync()),
+        None => answer_of(StatusCode::BAD_GATEWAY, &[], String::new()),
+    })
 }
 
 async fn start_nginx(one_uptime: u16, set_up: NginxSetUp) -> Result<(u16, Seen), std::io::Error> {
@@ -396,6 +411,31 @@ async fn straight_to_one_uptime_everything_gets_through() -> TestResult {
     Ok(())
 }
 
+/// A proxy that passes every answer back as it came, and with it the bare "nginx" OneUptime's
+/// ingress says, names itself nowhere: everything gets through, and it is not taken for Nginx.
+#[tokio::test]
+async fn a_proxy_that_leaves_the_answers_as_they_are_is_not_taken_for_nginx() -> TestResult {
+    let (one_uptime, _) = start_one_uptime(None).await?;
+    let port = serve(None, move |request, _| {
+        answer_as_haproxy(request, one_uptime)
+    })
+    .await?;
+    let result = run(&options_for(port, false)).await;
+    assert_eq!(result.server.as_deref(), Some("nginx"));
+    assert_eq!(result.forwarded_for_count, Some(2));
+    assert_eq!(result.proxy, None);
+    assert_eq!(
+        step_of(&result, AddressCheckStep::WebSocket).status,
+        Some(101)
+    );
+    assert_eq!(
+        step_of(&result, AddressCheckStep::RequestSize).bytes,
+        Some(50_000_000)
+    );
+    assert!(address_check_findings(Some(&result), InstallKind::DockerCompose).is_empty());
+    Ok(())
+}
+
 /// Nginx without the Upgrade lines and with `client_max_body_size 1m`: WebSockets do not get
 /// through, the 5 MB body is refused, and the fixes are Nginx's - without sending 50 MB.
 #[tokio::test]
@@ -440,7 +480,7 @@ async fn nginx_without_the_upgrade_lines_and_a_small_body_limit_is_named_with_it
         .0
         .lock()
         .iter()
-        .any(|(_, path, headers, _)| path.starts_with("/realtime/")
+        .any(|(_, path, headers, _)| path == ADDRESS_CHECK_WEBSOCKET_PATH
             && !headers.contains_key("upgrade")));
 
     let findings = address_check_findings(Some(&result), InstallKind::DockerCompose);
@@ -646,93 +686,109 @@ fn proxy_of(
     answers: &[AddressCheckAnswer],
     proxy_headers: &[&str],
     via: Option<&str>,
-    forwarded_for_count: Option<u64>,
 ) -> Option<AddressCheckProxy> {
     let proxy_headers: Vec<String> = proxy_headers.iter().map(|name| name.to_string()).collect();
     get_proxy(&AddressCheckProxySigns {
         answers: answers.iter().map(Some).collect(),
         proxy_headers: &proxy_headers,
         via,
-        forwarded_for_count,
     })
 }
 
 #[test]
 fn the_proxy_is_named_by_its_answers_and_the_headers_a_request_arrived_with() {
+    use AddressCheckProxy::{
+        Apache, AwsLoadBalancer, Caddy, Cloudflare, Envoy, GoogleLoadBalancer, HaProxy,
+        IngressNginx, Nginx, Traefik,
+    };
+    type Case = (
+        AddressCheckAnswer,
+        &'static [&'static str],
+        Option<&'static str>,
+        Option<AddressCheckProxy>,
+    );
     let ok = |server: &str| answered(200, &[("server", server)], "");
-    assert_eq!(
-        proxy_of(&[ok("cloudflare")], &[], None, Some(1)),
-        Some(AddressCheckProxy::Cloudflare)
-    );
-    assert_eq!(
-        proxy_of(&[answered(200, &[("cf-ray", "8a1")], "")], &[], None, None),
-        Some(AddressCheckProxy::Cloudflare)
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &["cf-connecting-ip"], None, Some(2)),
-        Some(AddressCheckProxy::Cloudflare)
-    );
-    assert_eq!(
-        proxy_of(&[ok("awselb/2.0")], &[], None, None),
-        Some(AddressCheckProxy::AwsLoadBalancer)
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &[], Some("1.1 google"), Some(2)),
-        Some(AddressCheckProxy::GoogleLoadBalancer)
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &[], Some("1.1 googlebot-proxy"), Some(1)),
-        None
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &["x-scheme"], None, Some(2)),
-        Some(AddressCheckProxy::IngressNginx)
-    );
-    assert_eq!(
-        proxy_of(&[ok("Caddy")], &[], None, Some(2)),
-        Some(AddressCheckProxy::Caddy)
-    );
-    assert_eq!(
-        proxy_of(
-            &[ok("nginx")],
-            &["x-forwarded-server", "x-forwarded-port"],
-            None,
-            Some(2)
-        ),
-        Some(AddressCheckProxy::Traefik)
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &["x-forwarded-server"], None, Some(2)),
-        Some(AddressCheckProxy::Apache)
-    );
-    assert_eq!(
-        proxy_of(&[ok("envoy")], &[], None, Some(2)),
-        Some(AddressCheckProxy::Envoy)
-    );
-    assert_eq!(
-        proxy_of(&[ok("HAProxy")], &[], None, Some(2)),
-        Some(AddressCheckProxy::HaProxy)
-    );
-    assert_eq!(
-        proxy_of(&[ok("nginx/1.24.0")], &[], None, Some(1)),
-        Some(AddressCheckProxy::Nginx)
-    );
-    // A bare nginx is OneUptime's own ingress, unless the request passed another proxy first.
-    assert_eq!(proxy_of(&[ok("nginx")], &[], None, Some(1)), None);
-    assert_eq!(
-        proxy_of(&[ok("nginx")], &[], None, Some(2)),
-        Some(AddressCheckProxy::Nginx)
-    );
-    assert_eq!(
-        proxy_of(
-            &[answered(413, &[], "<hr><center>nginx</center>")],
+    // Each with the ingress's own Server header, where the proxy leaves it.
+    let cases: Vec<Case> = vec![
+        (ok("cloudflare"), &[], None, Some(Cloudflare)),
+        (
+            answered(200, &[("cf-ray", "8a1")], ""),
             &[],
             None,
-            Some(2)
+            Some(Cloudflare),
         ),
-        Some(AddressCheckProxy::Nginx)
-    );
-    assert_eq!(proxy_of(&[], &[], None, None), None);
+        (ok("nginx"), &["cf-connecting-ip"], None, Some(Cloudflare)),
+        (ok("awselb/2.0"), &[], None, Some(AwsLoadBalancer)),
+        (
+            ok("nginx"),
+            &["x-amzn-trace-id"],
+            None,
+            Some(AwsLoadBalancer),
+        ),
+        (
+            ok("nginx"),
+            &[],
+            Some("1.1 google"),
+            Some(GoogleLoadBalancer),
+        ),
+        (ok("nginx"), &[], Some("1.1 googlebot-proxy"), None),
+        (ok("nginx"), &["x-scheme"], None, Some(IngressNginx)),
+        (ok("Caddy"), &[], None, Some(Caddy)),
+        (ok("nginx"), &[], Some("1.1 Caddy"), Some(Caddy)),
+        (
+            answered(200, &[("server", "nginx"), ("via", "2.0 Caddy")], ""),
+            &[],
+            None,
+            Some(Caddy),
+        ),
+        (ok("nginx"), &[], Some("1.1 caddyshack"), None),
+        (
+            ok("nginx"),
+            &["x-forwarded-server", "x-forwarded-port"],
+            None,
+            Some(Traefik),
+        ),
+        (ok("nginx"), &["x-forwarded-server"], None, Some(Apache)),
+        (ok("envoy"), &[], None, Some(Envoy)),
+        (ok("HAProxy"), &[], None, Some(HaProxy)),
+        (ok("nginx/1.24.0"), &[], None, Some(Nginx)),
+        (ok("openresty"), &[], None, Some(Nginx)),
+        (ok("openresty/1.25.3.1"), &[], None, Some(Nginx)),
+    ];
+    for (answer, proxy_headers, via, named) in cases {
+        let said = format!("{:?} {proxy_headers:?} {via:?}", answer.headers);
+        assert_eq!(proxy_of(&[answer], proxy_headers, via), named, "{said}");
+    }
+    assert_eq!(proxy_of(&[], &[], None), None);
+}
+
+/// OneUptime's ingress says a bare "nginx" in every answer that passed it, its own refusals among
+/// them, and takes every body the check sends: one refused as too large was refused before it.
+#[test]
+fn a_bare_nginx_is_a_proxy_in_front_only_where_it_refused_a_body() {
+    let nginx = [("server", "nginx")];
+    let page = |name: &str| format!("<hr><center>{name}</center>\r\n</body>");
+    for (answer, named) in [
+        (answered(200, &nginx, ""), false),
+        (
+            answered(400, &nginx, r#"{"code":3,"message":"Bad request"}"#),
+            false,
+        ),
+        (answered(502, &nginx, &page("nginx")), false),
+        (answered(413, &nginx, &page("nginx")), true),
+        // Its Server header taken off, or written by another hand.
+        (answered(413, &[], &page("nginx")), true),
+        (
+            answered(413, &[("server", "web")], &page("openresty")),
+            true,
+        ),
+        (answered(413, &[], "Payload Too Large"), false),
+    ] {
+        let said = format!("{answer:?}");
+        // Beside the answer that reached OneUptime, as the check hands them over.
+        let proxy = proxy_of(&[answered(200, &nginx, ""), answer], &[], None);
+        assert_eq!(proxy, named.then_some(AddressCheckProxy::Nginx), "{said}");
+    }
 }
 
 #[test]

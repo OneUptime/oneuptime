@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::extract::ConnectInfo;
 use axum::http::{Method, StatusCode};
+use ou_admin::address_check::ADDRESS_CHECK_WEBSOCKET_PATH;
 use ou_app::features::{runtime_info, MasterAdmins, Routes};
 use ou_app::frontend::page::{Slot, FORM_DOMAIN_PAGE_FILE};
 use ou_app::keys::token_signing_key;
@@ -986,6 +987,11 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
         "{}",
         socket.body
     );
+    // The address check asks for a WebSocket there, and learns from the answer
+    // whether a proxy dropped its Upgrade header.
+    let dropped = get(router, ADDRESS_CHECK_WEBSOCKET_PATH, &[]).await?;
+    assert_eq!(dropped.status, 400, "{}", dropped.body);
+    assert_eq!(dropped.json()?["code"], 3, "{}", dropped.body);
     let install = get(router, "/install/nothing", &[]).await?;
     assert_eq!(install.status, 404);
     let identity = post_json(router, "/api/identity/login", &json!({}), &own).await?;
