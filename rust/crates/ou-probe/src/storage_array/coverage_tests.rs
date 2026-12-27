@@ -2178,5 +2178,76 @@ async fn powermax_d5_covers_perf_403_realtime_errors_and_volume_drop_upload_fitt
         to_rep.error_code,
         Some(StorageArrayCollectionErrorCode::TimedOut)
     );
+    let col_to_rep = collect_storage_array(
+        &pm_job("https://10.0.0.5:8443"),
+        &StorageArrayPollerState::new(),
+        &slow_deps,
+    )
+    .await;
+    assert_eq!(
+        col_to_rep.error_code,
+        Some(StorageArrayCollectionErrorCode::TimedOut)
+    );
+
+    // PowerMax diagnostic performance per-category non-fatal 500 warning and fatal 401 abort.
+    for (cat_status, expect_status) in [(500u16, "Succeeded"), (401u16, "Failed")] {
+        let diag_handler: RespFn = Arc::new(move |req| {
+            let p = req.path.as_str();
+            if p == "/univmax/restapi/version" {
+                return json_ok(
+                    200,
+                    json!({"version": "T10.3.0.1", "api_version": "103", "supported_api_versions": ["103"]}),
+                );
+            }
+            if p.ends_with("/system/symmetrix") {
+                return json_ok(200, json!({"symmetrixId": ["000197900111"]}));
+            }
+            if p.ends_with("/system/symmetrix/000197900111") {
+                return json_ok(
+                    200,
+                    json!({"symmetrixId": "000197900111", "model": "PowerMax_2500", "microcode": "6079", "local": true}),
+                );
+            }
+            if p.contains("/performance/Array/registrationdetails") {
+                return json_ok(
+                    200,
+                    json!({"registrationDetailsInfo": [{"diagnostic": true, "realtime": false}]}),
+                );
+            }
+            if p.ends_with("/performance-categories") {
+                return json_ok(200, json!({"performance_categories": [{"id": "Array"}]}));
+            }
+            if p.contains("/performance-categories/Array") {
+                return json_ok(cat_status, json!({"message": "perf fault"}));
+            }
+            json_ok(200, json!({}))
+        });
+        let diag_deps = self::make_deps(Arc::default(), diag_handler, 48 * 1024 * 1024, None);
+        let rep = collect_storage_array(
+            &pm_job("https://10.0.0.5:8443"),
+            &StorageArrayPollerState::new(),
+            &diag_deps,
+        )
+        .await;
+        assert_eq!(rep.status, expect_status, "cat_status={cat_status}");
+        if cat_status == 500 {
+            let warns = rep
+                .summary
+                .as_ref()
+                .map(|s| {
+                    s.arrays
+                        .iter()
+                        .flat_map(|a| a.warnings.iter().cloned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            assert!(
+                warns
+                    .iter()
+                    .any(|w| w.contains("did not answer the Array performance")),
+                "warns={warns:?}"
+            );
+        }
+    }
     Ok(())
 }

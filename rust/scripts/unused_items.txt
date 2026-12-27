@@ -339,6 +339,9 @@ rust/crates/ou-ai/src/billing.rs
   RechargeGuard::with_acquire_timeout - leftover
   RechargeGuard::with_lock_timeout - leftover
 
+rust/crates/ou-ai/src/code_fix/fix_production/check.rs
+  FixProductionCheck::is_checked_here - leftover
+
 rust/crates/ou-ai/src/code_fix/fix_production/verifier.rs
   FixProductionVerifier::known_compares - leftover
 
@@ -894,6 +897,9 @@ rust/crates/ou-delivery-ledger/src/timing.rs
 
 rust/crates/ou-domain-core/src/account_emails.rs
   AccountEmailHooks::with_mail_service - leftover
+
+rust/crates/ou-domain-core/src/claim_set_aside.rs
+  SET_ASIDE_FIRST_RULE_PARAMETER - leftover
 
 rust/crates/ou-domain-core/src/cloud_budgets/commitments.rs
   DEFAULT_COVERAGE_THRESHOLD - leftover

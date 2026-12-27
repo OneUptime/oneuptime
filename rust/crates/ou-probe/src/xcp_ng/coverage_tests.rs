@@ -2401,6 +2401,34 @@ async fn xcp_ng_d5_covers_xo_events_reader_errors_blockers_budget_and_patches() 
         xapi_to_rep.error_code,
         Some(XcpNgCollectionErrorCode::TimedOut)
     );
+    let xapi_cjob = XcpNgCollectionJob {
+        xcp_ng_connection_id: "xc-to".into(),
+        connection_name: "p".into(),
+        connection_type: XcpNgConnectionType::Xapi,
+        address: "https://10.0.0.1".into(),
+        trusted_certificate_fingerprint: None,
+        collection_interval_in_minutes: 1,
+        settings_version: 1,
+        open_metrics_secret: None,
+        api_token: None,
+        username: Some("root".into()),
+        password: Some("pw".into()),
+        xapi_pool_id: None,
+        xapi_master_address: None,
+        xapi_pool_hosts: None,
+        message_watermark: None,
+        events: None,
+    };
+    let xapi_col_to = XapiCollector::collect_with_deps(
+        &xapi_cjob,
+        &XapiCollectorState::default(),
+        &slow_xapi_deps,
+    )
+    .await;
+    assert_eq!(
+        xapi_col_to.error_code,
+        Some(XcpNgCollectionErrorCode::TimedOut)
+    );
 
     #[derive(Debug)]
     struct AuthFailXapiTransport;

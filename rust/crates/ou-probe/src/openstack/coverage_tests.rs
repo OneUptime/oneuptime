@@ -4514,5 +4514,14 @@ async fn openstack_keystone_token_expiry_relogin_pagination_and_mod_error_branch
         bad_reg.error_code,
         Some(OpenStackCollectionErrorCode::RegionNotFound)
     );
+
+    let mut missing_reg_job = full_cloud_job();
+    missing_reg_job.auth_url = "https://ks.test/v3".into();
+    missing_reg_job.regions = vec!["MissingRegion".into()];
+    let bad_col_reg = collect_openstack(&missing_reg_job, &test_deps).await;
+    assert_eq!(
+        bad_col_reg.error_code,
+        Some(OpenStackCollectionErrorCode::RegionNotFound)
+    );
     Ok(())
 }

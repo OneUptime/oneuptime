@@ -819,5 +819,27 @@ mod action_step_tests {
         ] {
             assert_eq!(step_of_action(input), expected);
         }
+
+        assert!(is_action_answer(&OpenStackTransportError::Api {
+            kind: OpenStackApiErrorKind::Refused,
+            status: 403,
+            url: "https://nova/servers/1/os-instance-actions".to_string(),
+            message: "forbidden".to_string(),
+        }));
+        assert!(is_action_answer(&OpenStackTransportError::Api {
+            kind: OpenStackApiErrorKind::Absent,
+            status: 404,
+            url: "https://nova/servers/1/os-instance-actions".to_string(),
+            message: "not found".to_string(),
+        }));
+        assert!(!is_action_answer(&OpenStackTransportError::Api {
+            kind: OpenStackApiErrorKind::Failing,
+            status: 500,
+            url: "https://nova/servers/1/os-instance-actions".to_string(),
+            message: "boom".to_string(),
+        }));
+        assert!(!is_action_answer(
+            &OpenStackTransportError::RequestTimedOut("timed out".to_string())
+        ));
     }
 }

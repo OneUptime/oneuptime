@@ -901,3 +901,35 @@ pub async fn test_hpe_nimble(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nimble_error_classify_handles_not_rest_api_and_transport_errors() {
+        let addr =
+            normalize_storage_array_address("https://nimble.local:5392", HPE_NIMBLE_ADDRESS_SHAPE)
+                .ok();
+        let not_api = NimbleError::NotRestApi("html page".to_string()).classify(
+            addr.as_ref(),
+            "https://nimble.local:5392",
+            "admin",
+        );
+        assert_eq!(
+            not_api.code,
+            StorageArrayCollectionErrorCode::NotManagementServer
+        );
+        assert_eq!(not_api.message, "html page");
+
+        let transport = NimbleError::Transport(StorageArrayTransportError::ConnectionTimedOut(
+            "timed out".to_string(),
+        ))
+        .classify(addr.as_ref(), "https://nimble.local:5392", "admin");
+        assert_eq!(
+            transport.code,
+            StorageArrayCollectionErrorCode::ConnectionTimedOut
+        );
+        assert!(transport.message.contains("nimble.local"));
+    }
+}
