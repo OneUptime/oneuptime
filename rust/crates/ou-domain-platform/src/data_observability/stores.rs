@@ -16,6 +16,7 @@ use crate::data_observability::read_scope::{
 };
 use crate::data_observability::skipped_tables::skipped_tables_for_page;
 use chrono::{DateTime, Duration, Utc};
+use futures::TryStreamExt;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::{DbError, PgService};
 use ou_model_hooks::data_alert_cause::DataAlertScope;
@@ -33,8 +34,6 @@ const MAX_STORES: i64 = 5_000;
 const MAX_BUCKETS: usize = 500;
 /// The most databases suggested at once.
 const MAX_SUGGESTIONS: usize = 50;
-/// The most monitors read to count each store's.
-const MAX_MONITORS_READ: i64 = 5_000;
 /// The attribute a whole database's alert is scoped by.
 const DATA_STORE_ID_ATTRIBUTE: &str = "oneuptime.data.store.id";
 
@@ -199,35 +198,36 @@ async fn read_page_stores(
 /// recommended alerts, or its own. A read that fails counts none, and is logged: no page goes
 /// without its databases for it.
 pub async fn alert_monitor_count_by_store(pool: &PgPool, project_id: Uuid) -> HashMap<Uuid, u64> {
-    let found: Result<Vec<Option<Value>>, sqlx::Error> = sqlx::query_scalar(
+    match count_alert_monitors(pool, project_id).await {
+        Ok(counts) => counts,
+        Err(error) => {
+            tracing::error!(%project_id, "Data Observability: could not read the monitors of databases: {error}");
+            HashMap::new()
+        }
+    }
+}
+
+async fn count_alert_monitors(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashMap<Uuid, u64>, sqlx::Error> {
+    let mut monitors = sqlx::query_scalar::<_, Value>(
         r#"SELECT "monitorSteps"::jsonb FROM "Monitor"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "monitorType" = 'Metrics'
-             AND "disableActiveMonitoring" = false
-             AND POSITION($2 IN "monitorSteps"::text) > 0
-           LIMIT $3"#,
+             AND "disableActiveMonitoring" = false AND "isArchived" = false
+             AND POSITION($2 IN "monitorSteps"::text) > 0"#,
     )
     .bind(project_id)
     .bind(DATA_STORE_ID_ATTRIBUTE)
-    .bind(MAX_MONITORS_READ)
-    .fetch_all(pool)
-    .await;
+    .fetch(pool);
     let mut counts = HashMap::new();
-    match found {
-        Ok(monitors) => {
-            let scopes = monitors
-                .iter()
-                .flatten()
-                .filter_map(DataAlertScope::of_steps);
-            let of_a_store = scopes.filter(DataAlertScope::is_of_a_store);
-            for store in of_a_store.filter_map(|scope| scope.store_id) {
-                *counts.entry(store).or_insert(0) += 1;
-            }
-        }
-        Err(error) => {
-            tracing::error!(%project_id, "Data Observability: could not read the monitors of databases: {error}")
+    while let Some(steps) = monitors.try_next().await? {
+        let of_a_store = DataAlertScope::of_steps(&steps).filter(DataAlertScope::is_of_a_store);
+        if let Some(store) = of_a_store.and_then(|scope| scope.store_id) {
+            *counts.entry(store).or_insert(0) += 1;
         }
     }
-    counts
+    Ok(counts)
 }
 
 /// How many of the tables `conditions` names each store holds, of those the caller may read.
