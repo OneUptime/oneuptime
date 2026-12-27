@@ -363,6 +363,7 @@ impl NotificationAccountMailer {
     pub fn security_email(&self, mail: &AccountSecurityMail) -> OutgoingEmail {
         let home = &self.home_url;
         let two_factor_page = format!("{home}/dashboard/user-profile/two-factor-auth");
+        let new_password_page = format!("{home}/accounts/forgot-password");
         let mut vars = Map::new();
         let mut set = |name: &str, value: String| {
             vars.insert(name.to_string(), Value::String(value));
@@ -387,10 +388,7 @@ impl NotificationAccountMailer {
                 set("enteredAt", at);
                 set("wrongCodeCount", in_a_row.to_string());
                 set("isMagicLinkSignIn", is_link_sign_in.to_string());
-                set(
-                    "forgotPasswordUrl",
-                    format!("{home}/accounts/forgot-password"),
-                );
+                set("forgotPasswordUrl", new_password_page);
                 (
                     format!("Wrong two factor codes were entered for your {PRODUCT_NAME} account"),
                     "TwoFactorWrongCodes.hbs",
@@ -435,10 +433,7 @@ impl NotificationAccountMailer {
             }
             AccountSecurityEvent::PasswordChanged => {
                 set("homeURL", home.clone());
-                set(
-                    "forgotPasswordUrl",
-                    format!("{home}/accounts/forgot-password"),
-                );
+                set("forgotPasswordUrl", new_password_page);
                 ("Password Changed.".to_string(), "PasswordChanged.hbs")
             }
             AccountSecurityEvent::EmailAddressChanged {
@@ -454,12 +449,17 @@ impl NotificationAccountMailer {
                 let subject = in_language("Your {{product}} email address was changed");
                 (subject, "EmailAddressChanged.hbs")
             }
+            AccountSecurityEvent::NewSignIn => {
+                set("signedInAt", at);
+                set("forgotPasswordUrl", new_password_page);
+                let subject = in_language("New sign-in to your {{product}} account");
+                (subject, "NewSignIn.hbs")
+            }
             AccountSecurityEvent::SessionSignedOut { has_password } => {
                 set("homeURL", home.clone());
                 set("signedOutAt", at);
                 set("hasPassword", flag(*has_password));
-                let reset = format!("{home}/accounts/forgot-password");
-                set("forgotPasswordUrl", reset);
+                set("forgotPasswordUrl", new_password_page);
                 let subject = in_language("A session of your {{product}} account was signed out");
                 (subject, "ReauthenticationSignedOut.hbs")
             }

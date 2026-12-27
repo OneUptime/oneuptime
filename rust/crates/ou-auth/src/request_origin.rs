@@ -1395,6 +1395,42 @@ pub(crate) fn session_sign_in_info(
     map
 }
 
+/// Where a session was signed in to from, as its row keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedInFrom {
+    /// The `User-Agent` of its browser or app.
+    pub user_agent: Option<String>,
+    /// The place the server's CDN named (`signInLocation`), its country last.
+    pub location: Option<String>,
+}
+
+impl SignedInFrom {
+    /// Whether an account that was signed in to from `before` knows this kind of device and this
+    /// country. A browser's version says nothing, as it changes every few weeks, and nor does a
+    /// place that nobody named.
+    pub fn is_known_from(&self, before: &[Self]) -> bool {
+        let countries: Vec<&str> = before.iter().filter_map(Self::country).collect();
+        let is_known_country = self
+            .country()
+            .is_none_or(|country| countries.is_empty() || countries.contains(&country));
+        is_known_country
+            && before
+                .iter()
+                .any(|earlier| earlier.device() == self.device())
+    }
+
+    fn country(&self) -> Option<&str> {
+        self.location.as_deref()?.rsplit(", ").next()
+    }
+
+    fn device(&self) -> DeviceDetails {
+        DeviceDetails {
+            browser_version: None,
+            ..UserAgentDevice::read(self.user_agent.as_deref(), None)
+        }
+    }
+}
+
 /// Reads a confirmed `signInAgain.reauthenticatedAt` timestamp from
 /// `UserSession.additionalInfo`, if present and valid.
 pub fn read_sign_in_again_reauthenticated_at(
@@ -2029,5 +2065,76 @@ mod tests {
             assert_eq!(location_from_headers(&headers, &names).as_deref(), place);
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_sign_in_is_known_by_the_devices_and_the_countries_before_it() {
+        let mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+        let windows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+        let phone = "Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Chrome/130.0";
+        let tablet = "Mozilla/5.0 (Linux; Android 14; Tab) Chrome/130.0";
+        let of = |user_agent: Option<&str>, location: Option<&str>| SignedInFrom {
+            user_agent: user_agent.map(str::to_string),
+            location: location.map(str::to_string),
+        };
+        let berlin = Some("Berlin, Germany");
+        let newer = mac.replace("Chrome/130", "Chrome/143");
+        let edge = format!("{mac} Edg/130.0.0.0");
+        let at_home = [of(Some(mac), berlin)];
+        // (the browser, the place, whether it is known, the case)
+        for (user_agent, location, is_known, case) in [
+            (Some(mac), berlin, true, "the same"),
+            (Some(&*newer), berlin, true, "a newer version"),
+            (Some(&*edge), berlin, false, "another browser"),
+            (Some(windows), berlin, false, "another system"),
+            (Some("curl/8.5.0"), berlin, false, "a program"),
+            (None, berlin, false, "a device nobody knows"),
+            (Some(mac), Some("Kiel, Germany"), true, "another city"),
+            (Some(mac), Some("Germany"), true, "a country without a city"),
+            (Some(mac), Some("Paris, France"), false, "abroad"),
+            (Some(mac), Some("Tor network"), false, "Tor"),
+            (Some(mac), None, true, "a place nobody named"),
+            (Some(windows), None, false, "another system there"),
+        ] {
+            let here = of(user_agent, location);
+            assert_eq!(here.is_known_from(&at_home), is_known, "{case}");
+        }
+
+        // Each device and each country is known, whichever of them was where. A sign-in from a
+        // place that nobody named vouches for no country.
+        let travelled = [
+            of(Some(mac), berlin),
+            of(Some(phone), Some("Paris, France")),
+            of(Some(windows), None),
+        ];
+        for (user_agent, location, is_known) in [
+            (mac, Some("Lyon, France"), true),
+            (windows, Some("Nice, France"), true),
+            (windows, Some("Rome, Italy"), false),
+            (phone, None, true),
+            (tablet, Some("Paris, France"), false),
+        ] {
+            let here = of(Some(user_agent), location);
+            assert_eq!(here.is_known_from(&travelled), is_known, "{here:?}");
+        }
+
+        // The first place that anybody names says nothing: there is none to compare it with.
+        let nowhere = [of(Some(mac), None)];
+        assert!(of(Some(mac), berlin).is_known_from(&nowhere));
+        assert!(!of(Some(windows), berlin).is_known_from(&nowhere));
+
+        for (before, user_agent, is_known) in [
+            // Two devices nobody knows are of one kind.
+            (None, "Acme-Backup/1", true),
+            (Some("curl/8.5.0"), "curl/7.1.2", true),
+            (Some("curl/8.5.0"), "Wget/1.21", false),
+        ] {
+            let here = of(Some(user_agent), None);
+            assert_eq!(
+                here.is_known_from(&[of(before, None)]),
+                is_known,
+                "{user_agent} after {before:?}"
+            );
+        }
     }
 }

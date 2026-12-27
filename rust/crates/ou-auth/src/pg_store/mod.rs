@@ -35,7 +35,7 @@ use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, session_sign_in_info,
-    truncate_short_text, RequestDeviceInfo, SHORT_TEXT_LIMIT,
+    truncate_short_text, RequestDeviceInfo, SignedInFrom, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{
     filter_project_teams, GlobalSsoAttachment, SamlNameId, SamlSigningKey,

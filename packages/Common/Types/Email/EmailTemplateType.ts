@@ -73,6 +73,12 @@ enum EmailTemplateType {
    */
   ReauthenticationSignedOut = "ReauthenticationSignedOut.hbs",
   /*
+   * Somebody signed in to a person's account with nothing but its password,
+   * from a device or a country it has not been used from lately (#14905), in
+   * their own language.
+   */
+  NewSignIn = "NewSignIn.hbs",
+  /*
    * A person's password, passkeys and second steps were cleared by a server
    * admin or an owner of their projects (#9818, #9820,
    * Types/SSO/SignInSettingsClearedEmail), in their own language.

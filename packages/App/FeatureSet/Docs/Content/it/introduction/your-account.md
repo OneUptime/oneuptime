@@ -231,6 +231,10 @@ Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuo
 OneUptime invia un'e-mail all'indirizzo che aveva il tuo account ogni volta che l'indirizzo cambia: quando apri il link inviato a un nuovo indirizzo, quando un amministratore del server lo cambia o quando lo cambia il provider di identità della tua organizzazione. Se la modifica l'hai fatta tu, non devi fare nulla. Altrimenti, qualcuno che poteva accedere al tuo account lo ha spostato su un proprio indirizzo: dal tuo vecchio indirizzo, contatta l'amministratore del tuo server o, su OneUptime Cloud, support@oneuptime.com, che possono ripristinarlo. L'e-mail mostra solo una parte del nuovo indirizzo e non contiene alcun link per annullare la modifica: un link del genere funzionerebbe per chiunque legga la tua vecchia casella di posta.
 :::
 
+:::details Ho ricevuto un'e-mail su un nuovo accesso
+Quando qualcuno accede con la sola password, da un dispositivo o da un paese da cui il tuo account non è stato usato di recente, OneUptime ti scrive quando, da dove e su quale dispositivo. Se sei stato tu, con un nuovo telefono o in viaggio, non devi fare nulla. Altrimenti, qualcun altro conosce la tua password: reimpostala con il pulsante nell'e-mail, che disconnette il tuo account da tutti i dispositivi. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi un secondo passaggio, così la sola password non apre più il tuo account. Un accesso che ha richiesto più della password, come un secondo passaggio, una passkey, un link ricevuto via e-mail o il single sign-on, non invia questa e-mail.
+:::
+
 :::details Ho perso la mia app di autenticazione
 Al secondo passaggio dell'accesso, scegli **Hai perso l'accesso alla tua app di autenticazione?** e inserisci uno dei tuoi codici di backup. Poi apri **Sicurezza → Autenticazione a due fattori** e aggiungi la nuova app. Senza codici di backup, chiedi a un amministratore della tua installazione di OneUptime di reimpostare l'autenticazione a due fattori del tuo account. Se sei l'unico, vedi [Far rientrare un amministratore principale](/docs/self-hosted/hardening#far-rientrare-un-amministratore-principale).
 :::

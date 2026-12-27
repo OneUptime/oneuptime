@@ -231,6 +231,10 @@ Din adresse ændres først, når du åbner linket, som OneUptime sendte til den 
 OneUptime sender en e-mail til den adresse, din konto havde, hver gang adressen ændres: når du åbner linket, der er sendt til en ny adresse, når en serveradministrator ændrer den, eller når din organisations identitetsudbyder ændrer den. Har du selv ændret den, skal du ikke gøre noget. Hvis ikke, har en person, der kunne logge ind på din konto, flyttet den til sin egen adresse: Kontakt fra din gamle adresse din serveradministrator eller, på OneUptime Cloud, support@oneuptime.com, som kan flytte den tilbage. E-mailen viser kun en del af den nye adresse og har intet link til at fortryde ændringen: Et sådant link ville virke for alle, der læser din gamle indbakke.
 :::
 
+:::details Jeg fik en e-mail om et nyt login
+Når nogen logger ind med din adgangskode alene, fra en enhed eller et land, din konto ikke er blevet brugt fra på det seneste, skriver OneUptime til dig, hvornår det var, hvorfra og på hvilken enhed. Var det dig selv, på en ny telefon eller på rejse, skal du ikke gøre noget. Hvis ikke, kender en anden din adgangskode: Nulstil den med knappen i e-mailen, som logger alle enheder ud af din konto. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj et andet trin, så din adgangskode alene ikke længere åbner din konto. Et login, der krævede mere end din adgangskode, fx et andet trin, en adgangsnøgle, et link pr. e-mail eller single sign-on, sender ingen sådan e-mail.
+:::
+
 :::details Jeg har mistet min godkendelsesapp
 Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen).
 :::

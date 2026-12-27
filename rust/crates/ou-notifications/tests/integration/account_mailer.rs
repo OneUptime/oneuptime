@@ -87,9 +87,12 @@ impl EmailStore for StubEmailStore {
     }
 }
 
+/// What was handed to the email provider.
+type Sent = Arc<Mutex<Vec<EmailMessage>>>;
+
 #[derive(Debug, Clone)]
 struct RecordingTransport {
-    sent: Arc<Mutex<Vec<EmailMessage>>>,
+    sent: Sent,
     fail_with: Option<String>,
 }
 
@@ -117,7 +120,7 @@ impl MailTransport for RecordingTransport {
 
 #[derive(Debug)]
 struct StubTransports {
-    sent: Arc<Mutex<Vec<EmailMessage>>>,
+    sent: Sent,
     fail_with: Option<String>,
 }
 
@@ -152,25 +155,29 @@ fn sendgrid_settings() -> ServerEmailSettings {
     }
 }
 
-#[tokio::test]
-async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        server_logs: Mutex::new(Vec::new()),
-        project_smtp_configs: Mutex::new(HashMap::new()),
-    });
-    let transports = Arc::new(StubTransports {
-        sent: Arc::clone(&sent),
-        fail_with: None,
-    });
+/// The email of a server that sends through SendGrid and keeps the rest of its settings in
+/// `store`, and what it sends.
+fn sending(store: StubEmailStore) -> (MailService, Sent) {
+    let sent = Sent::default();
     let service = MailService::new(
-        store,
-        transports,
+        Arc::new(StubEmailStore {
+            settings: Some(sendgrid_settings()),
+            ..store
+        }),
+        Arc::new(StubTransports {
+            sent: Arc::clone(&sent),
+            fail_with: None,
+        }),
         ServerEmailEnvironmentReading::default(),
         EmailRenderSettings::default(),
         "https://oneuptime.test/admin".to_string(),
     );
+    (service, sent)
+}
+
+#[tokio::test]
+async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> TestResult {
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
 
     let cases = [
@@ -277,20 +284,7 @@ async fn every_account_mail_kind_renders_and_sends_through_mail_service() -> Tes
 /// everybody else to that admin for help.
 #[tokio::test]
 async fn an_account_that_is_ready_at_once_is_welcomed_with_what_is_true_for_it() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let service = MailService::new(
-        Arc::new(StubEmailStore {
-            settings: Some(sendgrid_settings()),
-            ..StubEmailStore::default()
-        }),
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
     let ready = "Your account is ready, and there is nothing to verify.";
     let settings = r#"href="https://oneuptime.test/admin""#;
@@ -444,11 +438,7 @@ async fn try_send_and_is_email_configured_report_configuration_and_failures() ->
 
 #[tokio::test]
 async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        ..StubEmailStore::default()
-    });
+    let store = StubEmailStore::default();
     let mut smtp_row = Map::<String, Value>::new();
     smtp_row.insert("_id".to_string(), json!("smtp-cfg-1"));
     smtp_row.insert("projectId".to_string(), json!("proj-1"));
@@ -461,16 +451,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
         .lock()
         .insert("smtp-cfg-1".to_string(), smtp_row);
 
-    let service = MailService::new(
-        store,
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(store);
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test");
 
     let origin = RequestOriginEmailVars {
@@ -689,21 +670,7 @@ async fn send_extended_renders_origin_status_page_logo_custom_smtp_and_sso_links
 /// their account, all of it, and in English without one. Its first sentence names the product.
 #[tokio::test]
 async fn sso_sign_in_links_are_written_in_the_language_of_their_reader() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        ..StubEmailStore::default()
-    });
-    let service = MailService::new(
-        store,
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test");
     // The first sentence up to the product's name, the button up to the project's, the rest.
     let english = [
@@ -794,21 +761,7 @@ async fn sso_sign_in_links_are_written_in_the_language_of_their_reader() -> Test
 /// where and on which device, and leads to where they can act on it.
 #[tokio::test]
 async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        ..StubEmailStore::default()
-    });
-    let service = MailService::new(
-        store,
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
     let origin = RequestOriginEmailVars {
         requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
@@ -953,21 +906,7 @@ async fn owners_are_told_what_was_done_with_their_account() -> TestResult {
 /// signed in. An address with no account yet is told that confirming sets one up.
 #[tokio::test]
 async fn the_email_about_a_projects_single_sign_on_names_the_project_as_text() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        ..StubEmailStore::default()
-    });
-    let service = MailService::new(
-        store,
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
     for (kind, asks, expires) in [
         (
@@ -1199,11 +1138,7 @@ async fn a_private_users_invitation_reaches_the_mail_server_for_each_kind_of_res
 /// the new address no more than its owner knows it by.
 #[tokio::test]
 async fn the_address_a_private_user_had_is_told_by_the_page_that_it_was_changed() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let store = Arc::new(StubEmailStore {
-        settings: Some(sendgrid_settings()),
-        ..StubEmailStore::default()
-    });
+    let store = StubEmailStore::default();
     let own_server = PgRow::from_iter([
         ("_id".to_string(), json!("smtp-1")),
         ("projectId".to_string(), json!("project-1")),
@@ -1216,16 +1151,7 @@ async fn the_address_a_private_user_had_is_told_by_the_page_that_it_was_changed(
         .project_smtp_configs
         .lock()
         .insert("smtp-1".to_string(), own_server);
-    let service = MailService::new(
-        store,
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(store);
     let page = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     let logo = format!("https://oneuptime.test/status-page-api/logo/{page}");
     let identity = InMemoryIdentityStore::new();
@@ -1444,20 +1370,7 @@ fn the_address_an_account_left_is_told_who_moved_it_and_from_where_when_it_was_t
 /// organization's admin has to hear of it.
 #[tokio::test]
 async fn the_owner_of_a_signed_out_session_is_told_what_to_do_about_it() -> TestResult {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let service = MailService::new(
-        Arc::new(StubEmailStore {
-            settings: Some(sendgrid_settings()),
-            ..StubEmailStore::default()
-        }),
-        Arc::new(StubTransports {
-            sent: Arc::clone(&sent),
-            fail_with: None,
-        }),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings::default(),
-        "https://oneuptime.test/admin".to_string(),
-    );
+    let (service, sent) = sending(StubEmailStore::default());
     let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
     let reset = "https://oneuptime.test/accounts/forgot-password";
     let english = "A session of your OneUptime account was signed out";
@@ -1520,6 +1433,73 @@ async fn the_owner_of_a_signed_out_session_is_told_what_to_do_about_it() -> Test
             assert!(html.contains(shown), "{shown} is not in {html}");
         }
         assert_eq!(html.contains(reset), has_password, "{html}");
+    }
+    Ok(())
+}
+
+/// Whose password somebody signed in with from somewhere new reads when, where and on what, and
+/// that a new password shuts out whoever else knows it (#14905). A place that nobody named has no
+/// row.
+#[tokio::test]
+async fn the_owner_of_an_account_reads_of_a_sign_in_from_somewhere_new() -> TestResult {
+    let (service, sent) = sending(StubEmailStore::default());
+    let mailer = NotificationAccountMailer::new(service, "https://oneuptime.test/");
+    for (language, subject, place_is, words) in [
+        (
+            "en",
+            "New sign-in to your OneUptime account",
+            "Approximate location:",
+            [
+                "Someone signed in to your OneUptime account with your password, from a device or a country it has not been used from lately.",
+                "Signed in at:",
+                "If this was you, there is nothing else to do.",
+                "someone else knows your password. Reset it now: a new password signs every device out of your account.",
+            ],
+        ),
+        (
+            "de",
+            "Neue Anmeldung bei Ihrem OneUptime-Konto",
+            "Ungefährer Standort:",
+            [
+                "Jemand hat sich mit Ihrem Passwort bei Ihrem OneUptime-Konto angemeldet",
+                "Angemeldet am:",
+                "Wenn Sie das waren, müssen Sie nichts weiter tun.",
+                "Setzen Sie es jetzt zurück: Ein neues Passwort meldet alle Geräte von Ihrem Konto ab.",
+            ],
+        ),
+    ] {
+        for place in ["Lyon, France", ""] {
+            mailer
+                .send_security(AccountSecurityMail {
+                    to: "ada@example.com".to_string(),
+                    event: AccountSecurityEvent::NewSignIn,
+                    origin: RequestOriginEmailVars {
+                        requested_at: "Dec 15, 2026, 1:00 AM UTC".to_string(),
+                        request_ip_address: "203.0.113.42".to_string(),
+                        request_location: place.to_string(),
+                        request_device: "Firefox 133 on Linux".to_string(),
+                    },
+                    language: Some(language.to_string()),
+                })
+                .await;
+            let email = sent.lock().pop().ok_or("no email")?;
+            assert_eq!(
+                (email.to.as_str(), email.subject.as_str()),
+                ("ada@example.com", subject)
+            );
+            let html = &email.html;
+            let known = [
+                "Dec 15, 2026, 1:00 AM UTC",
+                "203.0.113.42",
+                "Firefox 133 on Linux",
+                r#"href="https://oneuptime.test/accounts/forgot-password""#,
+                place,
+            ];
+            for shown in known.iter().chain(&words) {
+                assert!(html.contains(shown), "{shown} is not in {html}");
+            }
+            assert_eq!(html.contains(place_is), !place.is_empty(), "{html}");
+        }
     }
     Ok(())
 }

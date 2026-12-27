@@ -231,6 +231,10 @@ Your address changes only once you open the link OneUptime sent to the new addre
 OneUptime emails the address your account had whenever its address changes: when you open the link sent to a new address, when a server admin changes it, or when your organization's identity provider changes it. If you made the change, there is nothing to do. If you did not, someone who could sign in to your account moved it to an address of their own: from your old address, contact your server's admin, or support@oneuptime.com on OneUptime Cloud, who can move it back. The email shows only part of the new address, and has no link to undo the change: such a link would work for anyone who reads your old mailbox.
 :::
 
+:::details I got an email about a new sign-in
+When someone signs in with nothing but your password, from a device or a country your account has not been used from lately, OneUptime emails you when it was, from where and on which device. If it was you, on a new phone or on a trip, there is nothing to do. If not, someone else knows your password: reset it with the button in the email, which signs every device out of your account. Then open **Security → Two-factor authentication** and add a second step, so that your password alone no longer opens your account. A sign-in that took more than your password, such as a second step, a passkey, an emailed link or single sign-on, sends no such email.
+:::
+
 :::details I lost my authenticator app
 At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in).
 :::

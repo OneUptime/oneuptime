@@ -303,6 +303,25 @@ impl IdentityStore for PgIdentityStore {
         .map_err(failed)
     }
 
+    async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let kept: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT DISTINCT "userAgent", "additionalInfo" ->> 'signInLocation'
+               FROM "UserSession" WHERE "userId" = $1"#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let from = kept.into_iter().map(|(user_agent, location)| SignedInFrom {
+            user_agent,
+            location,
+        });
+        Ok(from.collect())
+    }
+
     async fn create_first_user(
         &self,
         user: UserRecord,

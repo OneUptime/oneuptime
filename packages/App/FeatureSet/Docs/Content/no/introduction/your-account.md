@@ -231,6 +231,10 @@ Adressen din endres først når du åpner lenken OneUptime sendte til den nye ad
 OneUptime sender en e-post til adressen kontoen din hadde hver gang adressen endres: når du åpner lenken som ble sendt til en ny adresse, når en serveradministrator endrer den, eller når identitetsleverandøren til organisasjonen din endrer den. Endret du den selv, trenger du ikke gjøre noe. Hvis ikke, har noen som kunne logge inn på kontoen din, flyttet den til en egen adresse: Kontakt serveradministratoren din fra den gamle adressen din, eller support@oneuptime.com på OneUptime Cloud, som kan flytte den tilbake. E-posten viser bare en del av den nye adressen og har ingen lenke for å angre endringen: En slik lenke ville virket for alle som leser den gamle innboksen din.
 :::
 
+:::details Jeg fikk en e-post om en ny pålogging
+Når noen logger inn med passordet ditt alene, fra en enhet eller et land kontoen din ikke har vært brukt fra i det siste, skriver OneUptime til deg når det var, hvorfra og på hvilken enhet. Var det deg selv, på en ny telefon eller på reise, trenger du ikke gjøre noe. Hvis ikke, kjenner noen andre passordet ditt: Tilbakestill det med knappen i e-posten, som logger alle enheter av kontoen din. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til et andre steg, så passordet ditt alene ikke lenger åpner kontoen din. En innlogging som krevde mer enn passordet ditt, for eksempel et andre steg, en passnøkkel, en lenke på e-post eller enkel pålogging, sender ingen slik e-post.
+:::
+
 :::details Jeg har mistet autentiseringsappen min
 Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen).
 :::

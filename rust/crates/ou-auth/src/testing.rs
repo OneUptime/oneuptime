@@ -19,6 +19,7 @@ use crate::attribution::SignUpAttribution;
 use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
+use crate::request_origin::SignedInFrom;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
 use crate::store::{
@@ -83,6 +84,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         is_revocation_down: AtomicBool::new(false),
         is_account_store_down: AtomicBool::new(false),
         is_backup_code_store_down: AtomicBool::new(false),
+        is_sign_in_history_down: AtomicBool::new(false),
         reauthenticated: Mutex::new(HashSet::new()),
         public_urls: Mutex::new(HashMap::new()),
         authorization_endpoints: Mutex::new(HashMap::new()),
@@ -146,6 +148,7 @@ pub struct TwinStore {
     is_revocation_down: AtomicBool,
     is_account_store_down: AtomicBool,
     is_backup_code_store_down: AtomicBool,
+    is_sign_in_history_down: AtomicBool,
     reauthenticated: Mutex<HashSet<String>>,
     public_urls: Mutex<HashMap<(PrivateResourceKind, String), String>>,
     authorization_endpoints: Mutex<HashMap<String, String>>,
@@ -365,6 +368,12 @@ impl TwinStore {
     pub fn simulate_backup_code_outage(&self, is_down: bool) {
         self.memory.simulate_backup_code_outage(is_down);
         self.is_backup_code_store_down
+            .store(is_down, Ordering::SeqCst);
+    }
+
+    /// Whether it cannot be read where an account was signed in to from.
+    pub fn simulate_sign_in_history_outage(&self, is_down: bool) {
+        self.is_sign_in_history_down
             .store(is_down, Ordering::SeqCst);
     }
 
@@ -595,6 +604,15 @@ impl IdentityStore for TwinStore {
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         self.ready().await?.has_been_signed_in_to(user_id).await
+    }
+
+    async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
+        if self.is_sign_in_history_down.load(Ordering::SeqCst) {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
+        }
+        self.ready().await?.signed_in_from(user_id).await
     }
 
     async fn create_first_user(

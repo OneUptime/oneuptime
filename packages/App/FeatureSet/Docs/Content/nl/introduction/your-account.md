@@ -231,6 +231,10 @@ Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres
 OneUptime stuurt een e-mail naar het adres dat uw account had, telkens wanneer dat adres verandert: wanneer u de link opent die naar een nieuw adres is gestuurd, wanneer een serverbeheerder het wijzigt of wanneer de identiteitsprovider van uw organisatie het wijzigt. Hebt u de wijziging zelf gedaan, dan hoeft u niets te doen. Zo niet, dan heeft iemand die zich bij uw account kon aanmelden het naar een eigen adres verplaatst: neem vanaf uw oude adres contact op met uw serverbeheerder of, bij OneUptime Cloud, met support@oneuptime.com, die het kunnen terugzetten. De e-mail toont het nieuwe adres maar gedeeltelijk en bevat geen link om de wijziging ongedaan te maken: zo'n link zou werken voor iedereen die uw oude mailbox leest.
 :::
 
+:::details Ik kreeg een e-mail over een nieuwe aanmelding
+Wanneer iemand zich met alleen uw wachtwoord aanmeldt, vanaf een apparaat of vanuit een land van waaruit uw account de laatste tijd niet is gebruikt, mailt OneUptime u wanneer dat was, waarvandaan en op welk apparaat. Was u het zelf, met een nieuwe telefoon of op reis, dan hoeft u niets te doen. Zo niet, dan kent iemand anders uw wachtwoord: stel het opnieuw in met de knop in de e-mail, dat meldt alle apparaten af van uw account. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg een tweede stap toe, zodat uw wachtwoord alleen uw account niet meer opent. Een aanmelding waarvoor meer nodig was dan uw wachtwoord, zoals een tweede stap, een passkey, een link per e-mail of single sign-on, stuurt zo'n e-mail niet.
+:::
+
 :::details Ik ben mijn authenticator-app kwijt
 Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten).
 :::

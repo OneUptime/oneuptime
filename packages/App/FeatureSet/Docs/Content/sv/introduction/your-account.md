@@ -231,6 +231,10 @@ Din adress ändras först när du öppnar länken som OneUptime skickade till de
 OneUptime mejlar adressen som ditt konto hade varje gång adressen ändras: när du öppnar länken som skickades till en ny adress, när en serveradministratör ändrar den eller när din organisations identitetsleverantör ändrar den. Om du gjorde ändringen själv behöver du inte göra något. Om inte har någon som kunde logga in på ditt konto flyttat det till en egen adress: kontakta från din gamla adress din serveradministratör eller, på OneUptime Cloud, support@oneuptime.com, som kan flytta tillbaka det. Mejlet visar bara en del av den nya adressen och har ingen länk för att ångra ändringen: en sådan länk skulle fungera för alla som läser din gamla inkorg.
 :::
 
+:::details Jag fick ett mejl om en ny inloggning
+När någon loggar in med enbart ditt lösenord, från en enhet eller ett land som ditt konto inte har använts från på sistone, mejlar OneUptime dig när det var, varifrån och på vilken enhet. Om det var du själv, på en ny telefon eller på resa, behöver du inte göra något. Om inte känner någon annan till ditt lösenord: återställ det med knappen i mejlet, vilket loggar ut alla enheter från ditt konto. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till ett andra steg, så att enbart ditt lösenord inte längre öppnar ditt konto. En inloggning som krävde mer än ditt lösenord, till exempel ett andra steg, en passnyckel, en länk via mejl eller enkel inloggning, skickar inget sådant mejl.
+:::
+
 :::details Jag har tappat bort min autentiseringsapp
 I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto. Är du den enda, se [Släpp in en huvudadministratör igen](/docs/self-hosted/hardening#släpp-in-en-huvudadministratör-igen).
 :::
