@@ -11,6 +11,10 @@
 //! [`boxed`] builds a future in a frame of its own, which is gone once it returns, and hands back
 //! a pointer to it on the heap: the poll that awaits it keeps a pointer for it, and a future that
 //! holds it is that much smaller.
+//!
+//! The writes and reads of `PgService` hand back such a pointer themselves (`BoxFuture`), so no
+//! caller has to box them. As async fns they would hold what they are given twice in the future of
+//! whoever awaits them, once as it came and once where it goes, though all they await is boxed.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -26,6 +30,7 @@ mod tests {
     use std::mem::size_of_val;
     use std::sync::Arc;
 
+    use futures::future::BoxFuture;
     use serde_json::Map;
     use uuid::Uuid;
 
@@ -58,12 +63,11 @@ mod tests {
         assert!(size_of_val(&awaits_boxed()) < 64);
     }
 
-    /// The service's writes and reads are futures of their arguments and a pointer, whatever
-    /// their pipelines await (#15108): a hook that creates, updates or reads records inside a
-    /// write keeps that much of its stack for each, and a grouping rule's write nests several.
+    /// The service's writes and reads are pointers, whatever they are given and their pipelines
+    /// await (#15108): a hook that creates, updates or reads records inside a write keeps no more
+    /// of its stack for each, and a grouping rule's write nests several.
     #[test]
-    fn the_service_s_writes_and_reads_are_small_futures() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn the_service_s_writes_and_reads_are_pointers() -> Result<(), Box<dyn std::error::Error>> {
         let service = PgService::new(
             Arc::new(InMemoryPgExecutor::new()),
             PgServiceConfig::default(),
@@ -143,14 +147,12 @@ mod tests {
                 size_of_val(&service.delete_by(table, DeleteBy::by_id(id, props.clone()))),
             ),
         ];
-        let too_large: Vec<(&str, usize)> = sizes
+        let pointer = size_of::<BoxFuture<'_, ()>>();
+        let larger: Vec<(&str, usize)> = sizes
             .into_iter()
-            .filter(|(_, size)| *size > MAX_SERVICE_FUTURE_BYTES)
+            .filter(|(_, size)| *size > pointer)
             .collect();
-        assert!(too_large.is_empty(), "in bytes: {too_large:?}");
+        assert!(larger.is_empty(), "in bytes: {larger:?}");
         Ok(())
     }
-
-    /// The most a future of the service's writes and reads holds (see the test above).
-    const MAX_SERVICE_FUTURE_BYTES: usize = 4096;
 }

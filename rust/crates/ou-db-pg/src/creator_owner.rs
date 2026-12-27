@@ -14,7 +14,6 @@
 //!   probe - make nobody an owner.
 
 use crate::create_scope::create_scope;
-use crate::heap_future::boxed;
 use crate::hooks::{CreateBy, DeleteBy, FindBy, StepsLeft};
 use crate::metadata::{find_table, OwnerTableEntry, OwnerTableRegistry};
 use crate::props::{DbError, InteractionProps};
@@ -237,7 +236,7 @@ impl PgService {
         create_by
             .misc_data_props
             .insert(NAMES_CREATOR.to_string(), Value::Bool(true));
-        boxed(|| self.create_with(owner.owner_table, create_by))
+        self.create_with(owner.owner_table, create_by)
             .await
             .map(|_| ())
     }

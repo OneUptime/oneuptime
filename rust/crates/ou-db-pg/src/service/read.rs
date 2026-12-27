@@ -19,6 +19,7 @@ use crate::query::{
 use crate::rbac::RbacEngine;
 use crate::record_memory::{bytes_of, RecordMemory};
 use crate::record_privacy::{relation_conditions, service_narrowing, ServiceRequest};
+use futures::future::BoxFuture;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -56,7 +57,7 @@ impl PgService {
     /// `raw_sort` is one column: a read by several asks `find_with`, with
     /// [`FindBy::in_order_of`].
     #[allow(clippy::too_many_arguments)]
-    pub async fn find_by(
+    pub fn find_by(
         &self,
         table: &'static PgTableDescriptor,
         raw_query: Map<String, Value>,
@@ -66,39 +67,41 @@ impl PgService {
         limit: u32,
         props: &InteractionProps,
         include_deleted: bool,
-    ) -> Result<FindResult, DbError> {
+    ) -> BoxFuture<'_, Result<FindResult, DbError>> {
         let mut find_by = FindBy::new(raw_query, props.clone());
         find_by.select = raw_select.cloned();
         find_by.sort = raw_sort.cloned();
         find_by.skip = skip;
         find_by.limit = limit;
         find_by.include_deleted = include_deleted;
-        boxed(|| self.find_with(table, find_by)).await
+        self.find_with(table, find_by)
     }
 
     /// Node's `findBy`: `find_by`, as a `FindBy` asks it, with the table's hooks run where
     /// `DatabaseService` runs them (see `ModelHooks`).
-    pub async fn find_with(
+    pub fn find_with(
         &self,
         table: &'static PgTableDescriptor,
         find_by: FindBy,
-    ) -> Result<FindResult, DbError> {
+    ) -> BoxFuture<'_, Result<FindResult, DbError>> {
         debug_assert!(
             find_by.sort_keys.is_some() || find_by.sort.as_ref().is_none_or(|sort| sort.len() < 2),
             "a read of {} by several columns does not say which goes first: ask for it with \
              `FindBy::in_order_of`",
             table.table_name
         );
-        let hooks = self.hooks_for(table.table_name);
-        let ctx = HookContext {
-            service: self,
-            table,
-        };
-        let result = boxed(|| self.find_pipeline(ctx, hooks, find_by)).await;
-        if let (Err(error), Some(hooks)) = (&result, hooks) {
-            hooks.on_find_error(ctx, error).await;
-        }
-        result
+        Box::pin(async move {
+            let hooks = self.hooks_for(table.table_name);
+            let ctx = HookContext {
+                service: self,
+                table,
+            };
+            let result = boxed(|| self.find_pipeline(ctx, hooks, find_by)).await;
+            if let (Err(error), Some(hooks)) = (&result, hooks) {
+                hooks.on_find_error(ctx, error).await;
+            }
+            result
+        })
     }
 
     pub(super) async fn find_pipeline(
@@ -719,7 +722,6 @@ impl PgService {
         })
     }
 
-    /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
     /// `NameTakenBy.getHolder`: who holds a taken name or value - whether it is archived - with
     /// its id where `props` may read it (`mayRead`: OneUptime itself may; anyone else when a read
     /// of the record by its id, with their own props, finds it). A holder that cannot be read is
@@ -748,46 +750,49 @@ impl PgService {
         }
     }
 
-    pub async fn find_one_by_id(
-        &self,
+    /// Fetches a single record by primary key `_id` (falling back from replica to primary if absent).
+    pub fn find_one_by_id<'a>(
+        &'a self,
         table: &'static PgTableDescriptor,
         id: Uuid,
-        raw_select: Option<&Map<String, Value>>,
-        props: &InteractionProps,
-    ) -> Result<Option<PgRow>, DbError> {
-        let mut query = Map::new();
-        query.insert("_id".to_string(), Value::String(id.to_string()));
-        let mut found = self
-            .find_by(table, query.clone(), raw_select, None, 0, 1, props, false)
-            .await?;
-        if found.rows.is_empty() && props.use_read_replica {
-            let mut primary_props = props.clone();
-            primary_props.use_read_replica = false;
-            found = self
-                .find_by(table, query, raw_select, None, 0, 1, &primary_props, false)
+        raw_select: Option<&'a Map<String, Value>>,
+        props: &'a InteractionProps,
+    ) -> BoxFuture<'a, Result<Option<PgRow>, DbError>> {
+        Box::pin(async move {
+            let mut found = self
+                .find_by(table, id_query(id), raw_select, None, 0, 1, props, false)
                 .await?;
-        }
-        Ok(found.rows.into_iter().next())
+            if found.rows.is_empty() && props.use_read_replica {
+                let mut primary_props = props.clone();
+                primary_props.use_read_replica = false;
+                found = self
+                    .find_by(
+                        table,
+                        id_query(id),
+                        raw_select,
+                        None,
+                        0,
+                        1,
+                        &primary_props,
+                        false,
+                    )
+                    .await?;
+            }
+            Ok(found.rows.into_iter().next())
+        })
     }
 
     /// Exact or capped (`LIMIT up_to + 1`) count respecting full RBAC.
-    pub async fn count_by(
+    pub fn count_by(
         &self,
         table: &'static PgTableDescriptor,
         query: Map<String, Value>,
         up_to: Option<u64>,
         props: &InteractionProps,
         include_deleted: bool,
-    ) -> Result<CountResult, DbError> {
-        boxed(|| {
-            self.count_with(
-                table,
-                CountBy::new(query, props.clone()),
-                up_to,
-                include_deleted,
-            )
-        })
-        .await
+    ) -> BoxFuture<'_, Result<CountResult, DbError>> {
+        let count_by = CountBy::new(query, props.clone());
+        Box::pin(self.count_with(table, count_by, up_to, include_deleted))
     }
 
     /// Node's `countBy`: `count_by`, as a `CountBy` asks it - held, beside the caller's
@@ -1188,21 +1193,20 @@ impl PgService {
     ) -> Result<Vec<PgRow>, DbError> {
         let mut select = select.clone();
         select.insert("_id".to_string(), Value::Bool(true));
-        let (rows, _) = self
-            .read_rows(ReadRowsRequest {
-                table,
-                branches,
-                raw_select: Some(&select),
-                raw_sort: None,
-                sort_keys: None,
-                page,
-                props,
-                include_deleted,
-                use_read_replica: false,
-                audience_project_id: None,
-                memory: RecordMemory::of_own_work(),
-            })
-            .await?;
+        let request = ReadRowsRequest {
+            table,
+            branches,
+            raw_select: Some(&select),
+            raw_sort: None,
+            sort_keys: None,
+            page,
+            props,
+            include_deleted,
+            use_read_replica: false,
+            audience_project_id: None,
+            memory: RecordMemory::of_own_work(),
+        };
+        let (rows, _) = boxed(|| self.read_rows(request)).await?;
         Ok(rows)
     }
 

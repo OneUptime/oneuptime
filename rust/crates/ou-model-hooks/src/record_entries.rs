@@ -20,6 +20,7 @@ use crate::incident_feed::{FeedApiKeyActor, INCIDENT_FEED, UNNAMED_API_KEY_NAME}
 use crate::monitor_owner_feeds::MONITOR_FEED;
 use crate::DashboardUrl;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_db_pg::heap_future::boxed;
 use ou_db_pg::workspace_messaging::{
     NotPortedWorkspaceMessaging, WorkspaceChannelToSkip, WorkspaceEventType,
     WorkspaceMessageBlocks, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
@@ -559,8 +560,8 @@ impl RecordFeeds {
             extra,
         };
         let created = match id {
-            Some(id) => try_create_feed_item_as(service, kind.feed, id, item).await,
-            None => try_create_feed_item(service, kind.feed, item).await,
+            Some(id) => boxed(|| try_create_feed_item_as(service, kind.feed, id, item)).await,
+            None => boxed(|| try_create_feed_item(service, kind.feed, item)).await,
         };
         let created = match created {
             Ok(row) => row,

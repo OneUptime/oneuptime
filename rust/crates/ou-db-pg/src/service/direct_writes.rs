@@ -226,7 +226,7 @@ impl PgService {
             .collect();
         let mut update_by = UpdateBy::by_id(id, data, unhooked_root());
         update_by.writes = writes;
-        let written = boxed(|| self.update_by(table, update_by)).await?;
+        let written = self.update_by(table, update_by).await?;
         Ok(written > 0)
     }
 
@@ -240,7 +240,7 @@ impl PgService {
         };
         for &id in ids {
             let create_by = CreateBy::new(PgRow::new(), unhooked_root());
-            if let Err(error) = boxed(|| self.announce_create(table, id, create_by)).await {
+            if let Err(error) = self.announce_create(table, id, create_by).await {
                 tracing::error!(
                     table = table_name,
                     record_id = %id,

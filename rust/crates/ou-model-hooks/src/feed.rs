@@ -19,6 +19,7 @@ use crate::state_changes::in_background;
 use crate::{js, DashboardUrl};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::heap_future::boxed;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_runtime::again::until_it_works;
@@ -133,7 +134,7 @@ async fn write_now_or_later(
 ) -> Option<PgRow> {
     let now = || Utc::now().to_rfc3339();
     item.posted_at.get_or_insert_with(now);
-    let error = match try_write(service, feed, id, item.clone()).await {
+    let error = match boxed(|| try_write(service, feed, id, item.clone())).await {
         Ok(row) => return row,
         Err(error) => error,
     };
@@ -141,13 +142,13 @@ async fn write_now_or_later(
     // The database of a unit test is asked once.
     if service.primary_pool().is_some() && !error.is_refusal() {
         let service = service.clone();
-        in_background(async move {
+        let again = boxed(|| async move {
             let write = || try_write(&service, feed, id, item.clone());
             if let Err(error) = until_it_works("writing a feed item", write).await {
                 log_not_written(feed, &item, &error);
             }
-        })
-        .await;
+        });
+        in_background(again).await;
     }
     None
 }

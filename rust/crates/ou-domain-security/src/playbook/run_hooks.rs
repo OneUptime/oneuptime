@@ -273,8 +273,9 @@ async fn create_marked(
     create_by
         .misc_data_props
         .insert(mark.to_string(), json!(true));
-    // Its future kept on the heap, as `PgService::create` keeps a create's.
-    Box::pin(service.create_with(table("SecurityPlaybookRun")?, create_by)).await
+    service
+        .create_with(table("SecurityPlaybookRun")?, create_by)
+        .await
 }
 
 fn bad_data(message: impl Into<String>) -> DbError {
