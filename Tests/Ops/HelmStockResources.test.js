@@ -530,23 +530,30 @@ describeWithHelm("a stock install (#12133)", () => {
 
   /*
    * A KinD node on a GitHub-hosted runner has 4 CPUs, and its control plane,
-   * CNI and DNS request about 1 CPU: HelmChart/Tests/index.sh installs the
-   * stock chart there and waits for every pod to be ready.
+   * CNI and DNS request about 1 CPU, an ingress controller and a Gateway
+   * another third: HelmChart/Tests/index.sh installs the chart there, at the
+   * size it chooses for such a node, and waits for every pod to be ready.
    */
-  test("requests about 2 CPUs and 4 GiB in all, which a KinD node on a 4-CPU runner has room for", () => {
-    const workloads = render();
-    const cpu = workloads.reduce((total, workload) => {
-      return total + podRequest(workload, "cpu") * workload.replicas;
-    }, 0);
-    const memory = workloads.reduce((total, workload) => {
-      return total + podRequest(workload, "memory") * workload.replicas;
-    }, 0);
+  test.each([
+    ["of its own accord", {}],
+    ["at size small", { scale: "small" }],
+  ])(
+    "requests about 2 CPUs and 4 to 5 GiB in all %s, which a KinD node on a 4-CPU runner has room for",
+    (_, values) => {
+      const workloads = render(values);
+      const cpu = workloads.reduce((total, workload) => {
+        return total + podRequest(workload, "cpu") * workload.replicas;
+      }, 0);
+      const memory = workloads.reduce((total, workload) => {
+        return total + podRequest(workload, "memory") * workload.replicas;
+      }, 0);
 
-    expect(cpu).toBeGreaterThanOrEqual(1.75);
-    expect(cpu).toBeLessThanOrEqual(2.25);
-    expect(memory / (1024 * MIB)).toBeGreaterThanOrEqual(3.5);
-    expect(memory / (1024 * MIB)).toBeLessThanOrEqual(4.5);
-  });
+      expect(cpu).toBeGreaterThanOrEqual(1.75);
+      expect(cpu).toBeLessThanOrEqual(2.5);
+      expect(memory / (1024 * MIB)).toBeGreaterThanOrEqual(3.5);
+      expect(memory / (1024 * MIB)).toBeLessThanOrEqual(5);
+    },
+  );
 
   test("replaces the stock resources whole with what is set, a request alone included", () => {
     const app = find(

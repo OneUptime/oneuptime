@@ -101,10 +101,16 @@ points kubectl at a kubeconfig of its own for that cluster - never the one
 your shell uses.
 
 Not part of the `helm-test` job: `Tests/index.sh`, the full end-to-end install
-that pulls every image and waits for all pods to become ready. It then signs up
-an account, uninstalls, installs again under the same name, waits again, and
-signs in with that account: the new install has to keep the old one's keys and
-database passwords to let it in.
+that pulls every image and waits for all pods to become ready. It installs
+OneUptime behind ingress-nginx, with the values `configure.sh` writes for that
+and the ones the chart's `docs/configuration.md` shows for OTLP over gRPC, and
+uses it through the ingress alone, from outside the cluster
+(`Tests/lib/way-in.sh`): it signs up an account, opens a WebSocket, sends
+telemetry over gRPC, a batch of logs and a large upload, and checks that
+OneUptime sees the address they come from. Then it uninstalls, installs again
+under the same name, behind Envoy Gateway this time, waits again, and does the
+same with the account made before: the new install has to keep the old one's
+keys and database passwords to let it in.
 
 ## Subcharts
 
