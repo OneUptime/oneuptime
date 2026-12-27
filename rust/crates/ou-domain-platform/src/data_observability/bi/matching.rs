@@ -1001,5 +1001,57 @@ mod tests {
         assert_eq!(collected.len(), 1);
         assert_eq!(collected[0].reader_count, 2);
         assert_eq!(collected[0].tables.len(), 1);
+
+        // `is_entity_set_unknown`: true only when a watched Dataverse store has no entity set names yet.
+        let store_id = Uuid::from_u128(99);
+        let dv_store = BiStore {
+            data_store_id: store_id,
+            kind: "Microsoft Dataverse".to_string(),
+            database_name: None,
+            server_address: Some("org.crm.dynamics.com".to_string()),
+        };
+        let unnamed_catalog = BiCatalog::new(
+            vec![dv_store.clone()],
+            vec![BiAsset {
+                data_asset_id: Uuid::from_u128(100),
+                data_store_id: store_id,
+                schema_name: None,
+                name: "account".to_string(),
+                entity_set_name: None,
+            }],
+        );
+        let named_catalog = BiCatalog::new(
+            vec![dv_store],
+            vec![BiAsset {
+                data_asset_id: Uuid::from_u128(101),
+                data_store_id: store_id,
+                schema_name: None,
+                name: "account".to_string(),
+                entity_set_name: Some("accounts".to_string()),
+            }],
+        );
+        let entity_ref = BiTableRef {
+            table: "accounts".to_string(),
+            host: Some("org.crm.dynamics.com".to_string()),
+            engine: Some("dataverse".to_string()),
+            is_entity_set: true,
+            ..BiTableRef::default()
+        };
+        assert!(is_entity_set_unknown(&entity_ref, &unnamed_catalog));
+        assert!(!is_entity_set_unknown(&entity_ref, &named_catalog));
+        assert!(!is_entity_set_unknown(
+            &BiTableRef {
+                is_entity_set: false,
+                ..entity_ref.clone()
+            },
+            &unnamed_catalog
+        ));
+        assert!(!is_entity_set_unknown(
+            &BiTableRef {
+                host: None,
+                ..entity_ref
+            },
+            &unnamed_catalog
+        ));
     }
 }
