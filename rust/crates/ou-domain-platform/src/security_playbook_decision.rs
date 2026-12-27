@@ -807,7 +807,7 @@ pub async fn decide_step(
                VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 'ApprovalDecided', $6, NOW(), $7, $7,
                        'User')"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(decision.project_id)
         .bind(case_id)
         .bind(&line)

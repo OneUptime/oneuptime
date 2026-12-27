@@ -938,7 +938,7 @@ pub async fn settle_stale_runs(
                            'ProgressLog', $4, 'System'
                        )"#,
                 )
-                .bind(Uuid::new_v4())
+                .bind(Uuid::now_v7())
                 .bind(project_id)
                 .bind(run_id)
                 .bind(json!({ "message": note, "severity": "warning" }))

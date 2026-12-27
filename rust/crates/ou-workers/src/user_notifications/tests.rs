@@ -389,6 +389,25 @@ async fn live_send_user_notification_writes_channel_logs_enforces_membership_and
     assert_eq!(push_cnt, 1);
     assert_eq!(tg_cnt, 1);
     assert_eq!(wh_cnt, 1);
+    for table in [
+        "EmailLog",
+        "SmsLog",
+        "PushNotificationLog",
+        "TelegramLog",
+        "WebhookLog",
+    ] {
+        let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id" FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert!(!ids.is_empty(), "{table}");
+        assert!(
+            ids.iter().all(|id| id.get_version_num() == 7),
+            "{table} ids must be UUIDv7: {ids:?}"
+        );
+    }
 
     // Balance deducted: 50 - 10 (SMS) - 5 (Telegram) = 35 cents!
     let remaining: i32 = sqlx::query_scalar(

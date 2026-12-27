@@ -1256,7 +1256,7 @@ pub(super) async fn pg_create_incident(
                "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, $4, FALSE, 'Skipped', NOW(), 1, $5, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(project_uuid)
     .bind(incident_uuid)
     .bind(state_id)
@@ -1411,7 +1411,7 @@ pub(super) async fn pg_create_scheduled_maintenance(
                "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), 1, $7, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(project_uuid)
     .bind(sm_uuid)
     .bind(state_id)
@@ -1674,7 +1674,7 @@ pub(super) async fn pg_create_alert(
                "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES ($1, $2, $3, $4, NOW(), 1, $5, NOW(), NOW())"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(project_uuid)
     .bind(alert_uuid)
     .bind(state_id)

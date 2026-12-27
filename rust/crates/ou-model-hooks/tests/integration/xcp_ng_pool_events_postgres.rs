@@ -468,7 +468,7 @@ async fn write_pool_without_hooks_preserves_absent_columns_and_updated_at() -> T
         .map_err(std::io::Error::other)?;
 
     let feed_row = sqlx::query(
-        r#"SELECT "feedInfoInMarkdown", "xcpNgPoolFeedEventType", "displayColor"
+        r#"SELECT "_id", "feedInfoInMarkdown", "xcpNgPoolFeedEventType", "displayColor"
            FROM "XcpNgPoolFeed"
            WHERE "projectId" = $1 AND "xcpNgPoolId" = $2"#,
     )
@@ -476,6 +476,7 @@ async fn write_pool_without_hooks_preserves_absent_columns_and_updated_at() -> T
     .bind(pool_id)
     .fetch_one(&pg)
     .await?;
+    assert_eq!(feed_row.try_get::<Uuid, _>("_id")?.get_version_num(), 7);
     assert_eq!(
         feed_row.try_get::<String, _>("feedInfoInMarkdown")?,
         "High availability turned on for this pool."

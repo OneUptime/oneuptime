@@ -125,7 +125,7 @@ impl NotificationToSend {
         repeat_number: u32,
     ) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             rule_id,
             target: target.clone(),
             push_level: push_level.map(str::to_string),
@@ -182,7 +182,7 @@ struct AcceptedNotificationTiming<'a> {
 impl LiveNotificationDispatcher {
     async fn record_push_log(&self, entry: PushLogEntry<'_>) -> Option<Uuid> {
         let project_id = entry.about.project_id?;
-        let log_id = Uuid::new_v4();
+        let log_id = Uuid::now_v7();
         match sqlx::query(
             r#"INSERT INTO "PushNotificationLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",

@@ -534,7 +534,7 @@ impl PruningLog<'_> {
     }
 
     async fn add(&self, step: Step<'_>, details: Details) -> Result<Uuid, HandlerError> {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let (template, values) = step.words();
         sqlx::query(
             r#"INSERT INTO "InstanceHealthLog"

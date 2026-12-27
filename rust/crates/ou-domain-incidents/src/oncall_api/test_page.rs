@@ -327,9 +327,9 @@ pub(super) async fn test_page_person(
         now,
     )
     .await?;
-    let exec_id = Uuid::new_v4().to_string();
-    let user_log_id = Uuid::new_v4().to_string();
-    let line_id = Uuid::new_v4().to_string();
+    let exec_id = Uuid::now_v7().to_string();
+    let user_log_id = Uuid::now_v7().to_string();
+    let line_id = Uuid::now_v7().to_string();
 
     // The run, paging (`OnCallDutyPolicyExecutionLogService.startTestPage`).
     let mut run = ExecutionLogRecord {

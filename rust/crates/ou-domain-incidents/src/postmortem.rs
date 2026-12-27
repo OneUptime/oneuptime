@@ -29,7 +29,7 @@ pub async fn create_state_change_feed_items(
     let items = entries
         .into_iter()
         .map(|(record_id, state_name, user_id)| FeedItemRecord {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: project_id.to_lowercase(),
             record_kind: record_kind.to_string(),
             record_id: record_id.to_lowercase(),

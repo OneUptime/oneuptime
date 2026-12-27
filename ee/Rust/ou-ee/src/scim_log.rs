@@ -208,7 +208,7 @@ impl PgScimStore {
                     "affectedUserEmail", "statusPageId", "createdByActorType")
                    VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'System')"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(Uuid::now_v7())
             .bind(conn.project_id)
             .bind(conn.config.id)
             .bind(operation_type)
@@ -230,7 +230,7 @@ impl PgScimStore {
                     "affectedUserEmail", "affectedGroupName", "createdByActorType")
                    VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'System')"#,
             )
-            .bind(Uuid::new_v4())
+            .bind(Uuid::now_v7())
             .bind(conn.project_id)
             .bind(conn.config.id)
             .bind(operation_type)

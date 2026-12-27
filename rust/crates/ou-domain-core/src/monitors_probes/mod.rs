@@ -634,7 +634,7 @@ impl MonitorStatusTimelineEngine {
         };
 
         let row = MonitorStatusTimelineRow {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: input.project_id.to_ascii_lowercase(),
             monitor_id: input.monitor_id.to_ascii_lowercase(),
             monitor_status_id: input.monitor_status_id.to_ascii_lowercase(),
@@ -995,7 +995,7 @@ pub(super) async fn file_status_change_feed_item_here(
         }
     };
     let item = monitor_status_follow_up::status_change_feed_item(&change, &text);
-    let feed_id = Uuid::new_v4();
+    let feed_id = Uuid::now_v7();
     let written = sqlx::query(
         r#"INSERT INTO "MonitorFeed" (
                "_id", "projectId", "monitorId", "feedInfoInMarkdown",

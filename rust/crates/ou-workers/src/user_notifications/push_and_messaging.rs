@@ -204,7 +204,7 @@ impl ChannelDispatcher {
         let status_message = clip_text(&dispatch.status_message, MAX_STATUS_MSG_LEN);
         let provider_id = dispatch.ticket_id.clone();
 
-        let push_log_id = Uuid::new_v4();
+        let push_log_id = Uuid::now_v7();
         let mut wrote_push_log = false;
         if let Some(project_id) = about.project_id {
             if sqlx::query(
@@ -499,7 +499,7 @@ impl ChannelDispatcher {
             return Ok(Uuid::nil());
         };
         let message_text = logged_text(message_text, about);
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "WhatsAppLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -836,7 +836,7 @@ impl ChannelDispatcher {
         };
 
         if let Some(project_id) = about.project_id {
-            let log_id = Uuid::new_v4();
+            let log_id = Uuid::now_v7();
             let written = sqlx::query(
                 r#"INSERT INTO "WebhookLog" (
                        "_id", "createdAt", "updatedAt", "version", "projectId",

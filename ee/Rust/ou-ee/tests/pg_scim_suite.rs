@@ -2142,8 +2142,8 @@ async fn scim_log_clips_overlong_fields_for_project_and_status_page() -> TestRes
     )
     .await?;
 
-    let proj_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "requestPath", "affectedUserEmail", "affectedGroupName"
+    let proj_rows: Vec<(Uuid, String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "requestPath", "affectedUserEmail", "affectedGroupName"
            FROM "ProjectSCIMLog" WHERE "projectId" = $1"#,
     )
     .bind(project)
@@ -2156,16 +2156,19 @@ async fn scim_log_clips_overlong_fields_for_project_and_status_page() -> TestRes
     );
     assert!(proj_rows
         .iter()
-        .any(|(path, _, _)| path.chars().count() == 500));
+        .all(|(id, _, _, _)| id.get_version_num() == 7));
     assert!(proj_rows
         .iter()
-        .any(|(_, email, _)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
+        .any(|(_, path, _, _)| path.chars().count() == 500));
     assert!(proj_rows
         .iter()
-        .any(|(_, _, group)| group.as_deref().map(|s| s.chars().count()) == Some(100)));
+        .any(|(_, _, email, _)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
+    assert!(proj_rows
+        .iter()
+        .any(|(_, _, _, group)| group.as_deref().map(|s| s.chars().count()) == Some(100)));
 
-    let page_rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        r#"SELECT "requestPath", "affectedUserEmail"
+    let page_rows: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "requestPath", "affectedUserEmail"
            FROM "StatusPageSCIMLog" WHERE "projectId" = $1"#,
     )
     .bind(project)
@@ -2176,11 +2179,12 @@ async fn scim_log_clips_overlong_fields_for_project_and_status_page() -> TestRes
         2,
         "every status page SCIM request must be logged: {page_rows:?}"
     );
+    assert!(page_rows.iter().all(|(id, _, _)| id.get_version_num() == 7));
     assert!(page_rows
         .iter()
-        .any(|(path, _)| path.chars().count() == 500));
+        .any(|(_, path, _)| path.chars().count() == 500));
     assert!(page_rows
         .iter()
-        .any(|(_, email)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
+        .any(|(_, _, email)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
     Ok(())
 }

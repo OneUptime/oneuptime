@@ -369,6 +369,13 @@ async fn a_shift_whose_time_cannot_be_written_is_told_once_and_put_right_with_th
     let start = Utc::now();
     hand_over(&w, start).await?;
     assert_eq!(on_call_time(&w).await?, ["Payments: Bob on Nights"]);
+    let time_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicyTimeLog" WHERE "deletedAt" IS NULL"#,
+    )
+    .fetch_all(&w.pool)
+    .await?;
+    assert!(!time_ids.is_empty());
+    assert!(time_ids.iter().all(|id| id.get_version_num() == 7));
 
     for (days, write, [ended, begun, next], left, right) in [
         (

@@ -246,7 +246,7 @@ impl ChannelDispatcher {
         } else {
             status_message.clone()
         };
-        let log_id = Uuid::new_v4();
+        let log_id = Uuid::now_v7();
         let written = sqlx::query(
             r#"INSERT INTO "WorkspaceNotificationLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",

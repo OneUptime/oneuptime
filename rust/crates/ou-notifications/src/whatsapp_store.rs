@@ -484,7 +484,7 @@ impl WhatsAppStatusStore for PgWhatsAppStatusStore {
             let clipped_status_msg: Option<String> = record
                 .status_message
                 .map(|m| m.chars().take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH).collect());
-            let row_id = Uuid::new_v4();
+            let row_id = Uuid::now_v7();
             sqlx::query(
                 r#"
                 INSERT INTO "WhatsAppLog" (

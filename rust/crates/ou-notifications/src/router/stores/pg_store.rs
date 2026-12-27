@@ -233,7 +233,7 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError> {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let now: DateTime<Utc> = Utc::now();
         sqlx::query(
             r#"
@@ -298,7 +298,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
             return Ok(None);
         };
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "TelegramLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -352,7 +352,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
             return Ok(None);
         };
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         sqlx::query(
             r#"INSERT INTO "WhatsAppLog" (
                    "_id", "createdAt", "updatedAt", "version", "projectId",
@@ -486,7 +486,7 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError> {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let now: DateTime<Utc> = Utc::now();
         sqlx::query(
             r#"
@@ -638,9 +638,9 @@ impl NotificationDataStore for PgNotificationDataStore {
 
     async fn create_webhook_log(&self, record: &NewWebhookLog) -> Result<String, DbError> {
         let Some(project_id) = parse_opt_uuid(record.project_id.as_ref()) else {
-            return Ok(Uuid::new_v4().to_string());
+            return Ok(Uuid::now_v7().to_string());
         };
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let now: DateTime<Utc> = Utc::now();
         let webhook_url = clip_text(&record.webhook_url, 500);
         let status_message = record.status_message.as_deref().map(|s| clip_text(s, 500));
@@ -700,7 +700,7 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError> {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         let now: DateTime<Utc> = Utc::now();
         sqlx::query(
             r#"

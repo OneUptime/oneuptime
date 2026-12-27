@@ -1150,7 +1150,7 @@ async fn open_on_call_time_logs_of_member(ctx: &HookContext<'_>, project_id: &st
         match already_open {
             Ok(Some(_)) => continue,
             Ok(None) => {
-                let id = Uuid::new_v4();
+                let id = Uuid::now_v7();
                 match sqlx::query(
                     r#"INSERT INTO "OnCallDutyPolicyTimeLog"
                        ("_id", "version", "projectId", "onCallDutyPolicyId",
