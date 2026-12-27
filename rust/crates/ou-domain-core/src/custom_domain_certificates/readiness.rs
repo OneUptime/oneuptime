@@ -492,4 +492,25 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn live_ports_checks_real_local_listener_and_closed_port(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        assert!(LivePorts.can_connect("127.0.0.1", port).await);
+        drop(listener);
+        assert!(!LivePorts.can_connect("127.0.0.1", port).await);
+
+        let fake = target(&[], Err("none".to_string()), true);
+        let checks = CustomDomainServerReadiness::new(
+            Arc::clone(&fake) as Arc<dyn DomainReach>,
+            Arc::clone(&fake) as Arc<dyn DnsLookup>,
+            Arc::new(LivePorts),
+            Arc::new(|_| "proof".to_string()),
+            true,
+        );
+        assert!(format!("{checks:?}").contains("issues_free_certificates: true"));
+        Ok(())
+    }
 }

@@ -399,5 +399,7 @@ mod tests {
         assert!(!rules_differ(Some(&stored), Some(&same)));
         assert!(rules_differ(Some(&stored), Some(&other)));
         assert!(!rules_differ(None, Some(&json!([]))));
+        let limit_msg = limit_error();
+        assert!(limit_msg.contains(&MAX_GROUPS_PER_VIEW.to_string()));
     }
 }

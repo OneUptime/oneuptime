@@ -1275,3 +1275,96 @@ impl ModelHooks for VideoCallConnectionHooks {
         Ok(OnUpdate::new(update_by))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use std::sync::Arc;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn ensure_cloud_connection_telemetry_service_reuses_existing_and_replaces_deleted_pg(
+    ) -> TestResult {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let pid = Uuid::new_v4();
+        let conn_id = Uuid::new_v4();
+        let live_svc_id = Uuid::new_v4();
+        let deleted_svc_id = Uuid::new_v4();
+        let sfx = pid.simple().to_string();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'CloudSvc', $2, 1)"#,
+        )
+        .bind(pid)
+        .bind(format!("cs-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "version")
+               VALUES ($1, $2, 'Live AWS', $3, 1)"#,
+        )
+        .bind(live_svc_id)
+        .bind(pid)
+        .bind(format!("live-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Service" ("_id", "projectId", "name", "slug", "deletedAt", "version")
+               VALUES ($1, $2, 'Old AWS', $3, NOW(), 1)"#,
+        )
+        .bind(deleted_svc_id)
+        .bind(pid)
+        .bind(format!("old-{sfx}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudConnection"
+               ("_id", "projectId", "name", "provider", "isEnabled", "serviceId", "config", "secrets", "version")
+               VALUES ($1, $2, 'Prod AWS', 'aws', TRUE, $3, '{}'::jsonb, '{}', 1)"#,
+        )
+        .bind(conn_id)
+        .bind(pid)
+        .bind(live_svc_id)
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        );
+
+        // 1. Existing live serviceId is reused without creating a duplicate Service row
+        let mut row_live = Map::from_iter([
+            ("_id".to_string(), json!(conn_id.to_string())),
+            ("projectId".to_string(), json!(pid.to_string())),
+            ("name".to_string(), json!("Prod AWS")),
+            ("provider".to_string(), json!("aws")),
+            ("serviceId".to_string(), json!(live_svc_id.to_string())),
+        ]);
+        ensure_cloud_connection_telemetry_service(&service, &mut row_live).await?;
+        assert_eq!(
+            row_live.get("serviceId"),
+            Some(&json!(live_svc_id.to_string()))
+        );
+
+        // 2. Soft-deleted serviceId causes a fresh Service to be created and linked
+        let mut row_deleted = Map::from_iter([
+            ("_id".to_string(), json!(conn_id.to_string())),
+            ("projectId".to_string(), json!(pid.to_string())),
+            ("name".to_string(), json!("Prod AWS")),
+            ("provider".to_string(), json!("aws")),
+            ("serviceId".to_string(), json!(deleted_svc_id.to_string())),
+        ]);
+        ensure_cloud_connection_telemetry_service(&service, &mut row_deleted).await?;
+        let new_svc = row_deleted
+            .get("serviceId")
+            .and_then(Value::as_str)
+            .ok_or("expected new serviceId")?;
+        assert_ne!(new_svc, deleted_svc_id.to_string());
+        assert_ne!(new_svc, live_svc_id.to_string());
+        Ok(())
+    }
+}

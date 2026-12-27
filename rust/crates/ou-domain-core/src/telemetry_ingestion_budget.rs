@@ -1836,6 +1836,10 @@ mod tests {
             .await
             .map_err(|e| format!("{e:?}"))?;
         assert!(status.is_object());
+        assert!(matches!(
+            read_failed("budget settings", sqlx::Error::RowNotFound),
+            DomainError::Internal(ref msg) if msg.contains("reading budget settings")
+        ));
         Ok(())
     }
 }

@@ -1368,6 +1368,11 @@ mod tests {
             })
             .await
             .map_err(|e| e.to_string())?;
+        assert!(said(CronLeaseError::Backend("lease lost".into())).contains("lease lost"));
+        assert!(matches!(
+            store_failure(sqlx::Error::RowNotFound),
+            Failure::Other(_, EventHubsProblem::Unreachable)
+        ));
         reset();
         Ok(())
     }
