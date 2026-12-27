@@ -2,33 +2,27 @@
 //! single-row & bulk/retention delete guards, private record privacy filter, and atomic
 //! project numbering (`take_next_number`, `NumberPrefixUtil`).
 
-use crate::record_locks::{RecordLockGuard, RecordLocks};
+#[cfg(any(test, feature = "testing"))]
+use crate::record_locks::RecordLockGuard;
+use crate::record_locks::RecordLocks;
 use crate::state::{
-    holds_any_of, holds_any_permission, is_resolved_among, DomainClock, DomainError, EpisodeKind,
-    IncidentsStore, NumberKind, PrivacyScope, StateDefinition, StateTimelineRecordKind,
-    StateTimelineRow,
+    holds_any_of, holds_any_permission, DomainClock, DomainError, IncidentsStore, NumberKind,
+    PrivacyScope, StateDefinition, StateTimelineRecordKind,
 };
+#[cfg(any(test, feature = "testing"))]
+use crate::state::{is_resolved_among, EpisodeKind, StateTimelineRow};
+#[cfg(any(test, feature = "testing"))]
 use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, UserType};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
+#[cfg(any(test, feature = "testing"))]
 use uuid::Uuid;
 
 // ============================================================================
 // StateMoveUtil (`packages/Common/Utils/StateMove.ts` exact parity)
 // ============================================================================
-
-/// The ordered state list a record walks down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum StateMoveList {
-    /// Incident states (used by `Incident` and `IncidentEpisode`).
-    IncidentState,
-    /// Alert states (used by `Alert` and `AlertEpisode`).
-    AlertState,
-    /// Scheduled maintenance states.
-    ScheduledMaintenanceState,
-}
 
 /// Minimal state representation for `StateMoveUtil` checks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,21 +65,6 @@ impl StateMoveState {
 pub struct StateMoveUtil;
 
 impl StateMoveUtil {
-    /// Returns the state list for `record`.
-    pub const fn get_list(record: StateTimelineRecordKind) -> StateMoveList {
-        match record {
-            StateTimelineRecordKind::Incident | StateTimelineRecordKind::IncidentEpisode => {
-                StateMoveList::IncidentState
-            }
-            StateTimelineRecordKind::Alert | StateTimelineRecordKind::AlertEpisode => {
-                StateMoveList::AlertState
-            }
-            StateTimelineRecordKind::ScheduledMaintenance => {
-                StateMoveList::ScheduledMaintenanceState
-            }
-        }
-    }
-
     const fn subject(record: StateTimelineRecordKind) -> &'static str {
         match record {
             StateTimelineRecordKind::Incident => "Incident",
@@ -159,35 +138,6 @@ impl StateMoveUtil {
         }
         let is_next_a_step_back = from.is_some_and(|from| goes_back(from, next).is_some());
         goes_back(to, next).filter(|_| !is_next_a_step_back)
-    }
-
-    /// Returns whether moving from `from_state_id` to `to_state_id` is allowed given `states`.
-    pub fn is_move_allowed(
-        states: &[StateDefinition],
-        from_state_id: Option<&str>,
-        to_state_id: &str,
-    ) -> bool {
-        let to = StateMoveState::among(states, to_state_id);
-        if to.id.is_empty() {
-            return false;
-        }
-        let Some(from) = from_state_id.filter(|id| !id.trim().is_empty()) else {
-            return true;
-        };
-        let from = StateMoveState::among(states, from);
-        from.id != to.id && Self::is_after(&to, &from) != Some(false)
-    }
-
-    /// Filters `states` to those a record in `current_state_id` may move to next.
-    pub fn get_states_to_move_to(
-        states: &[StateDefinition],
-        current_state_id: Option<&str>,
-    ) -> Vec<StateDefinition> {
-        states
-            .iter()
-            .filter(|s| Self::is_move_allowed(states, current_state_id, &s.id))
-            .cloned()
-            .collect()
     }
 }
 
@@ -392,27 +342,14 @@ fn should_bypass_record_privacy(project_id: &str, props: &InteractionProps) -> b
 }
 
 // ============================================================================
-// Atomic Numbering & NumberPrefixUtil (`NumberPrefix.ts` exact parity)
+// The number of a record (`NumberPrefix.ts`)
 // ============================================================================
 
-/// Validation problem for a project number prefix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NumberPrefixProblem {
-    /// Longer than 20 characters.
-    TooLong,
-    /// Contains disallowed characters (spaces, Markdown/HTML chars, etc.).
-    NotAllowedCharacter,
-    /// Ends with a decimal digit (runs into the number, e.g. `SEV1` -> `SEV142`).
-    EndsWithDigit,
-}
-
-/// Number prefix formatting & validation (`NumberPrefixUtil`).
+/// How a record's number is written with its project's prefix (`NumberPrefixUtil`).
 #[derive(Debug, Default)]
 pub struct NumberPrefixUtil;
 
 impl NumberPrefixUtil {
-    /// Maximum allowed prefix length (20 characters).
-    pub const MAX_LENGTH: usize = 20;
     /// Default fallback prefix when none is configured.
     pub const DEFAULT_PREFIX: &'static str = "#";
 
@@ -424,77 +361,6 @@ impl NumberPrefixUtil {
             None => format!("{}{number}", Self::DEFAULT_PREFIX),
         }
     }
-
-    /// Returns the validation problem for `prefix`, or `None` when valid. The prefix is
-    /// trimmed and measured as JavaScript does (`trim()`, UTF-16 `length`).
-    pub fn get_problem(prefix: Option<&str>) -> Option<NumberPrefixProblem> {
-        let trimmed = js_trim(prefix?);
-        if trimmed.is_empty() {
-            return None;
-        }
-        if trimmed.encode_utf16().count() > Self::MAX_LENGTH {
-            return Some(NumberPrefixProblem::TooLong);
-        }
-        if !trimmed.chars().all(Self::is_allowed_char) {
-            return Some(NumberPrefixProblem::NotAllowedCharacter);
-        }
-        if trimmed.chars().last().is_some_and(char::is_numeric) {
-            return Some(NumberPrefixProblem::EndsWithDigit);
-        }
-        None
-    }
-
-    /// Returns the exact English error message for `problem`.
-    pub const fn problem_message(problem: NumberPrefixProblem) -> &'static str {
-        match problem {
-            NumberPrefixProblem::TooLong => "Use 20 characters or fewer.",
-            NumberPrefixProblem::NotAllowedCharacter => {
-                "Use only letters, numbers and - _ . / : # (no spaces)."
-            }
-            NumberPrefixProblem::EndsWithDigit => {
-                "End with a letter or a symbol such as -. A digit at the end runs into the number: SEV1 would make SEV142."
-            }
-        }
-    }
-
-    /// Normalizes and validates a prefix for storage (`None` if blank).
-    pub fn normalize(
-        value: Option<&str>,
-        column_title: &str,
-    ) -> Result<Option<String>, DomainError> {
-        let Some(raw) = value else {
-            return Ok(None);
-        };
-        if let Some(problem) = Self::get_problem(Some(raw)) {
-            return Err(DomainError::BadData(format!(
-                "{column_title}: {}",
-                Self::problem_message(problem)
-            )));
-        }
-        let trimmed = js_trim(raw);
-        if trimmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(trimmed.to_string()))
-        }
-    }
-
-    /// Node allows `[\p{L}\p{M}\p{Nd}_.:#/-]` and refuses a prefix ending in `\p{Nd}`.
-    /// Rust's standard library has no Unicode general-category lookup, and this crate takes no
-    /// dependency for one, so letters, marks and digits are read as `char::is_alphabetic` and
-    /// `char::is_numeric`: the same for every ASCII and most other prefixes, but a number that
-    /// is not a decimal digit (`²`, `Ⅻ`) is allowed here (and read as a digit at the end) where
-    /// Node refuses it as a character, and a combining mark that is not alphabetic (U+0301) is
-    /// refused here and allowed by Node.
-    fn is_allowed_char(ch: char) -> bool {
-        ch.is_alphabetic() || ch.is_numeric() || matches!(ch, '_' | '.' | ':' | '#' | '/' | '-')
-    }
-}
-
-/// `String.prototype.trim`: JavaScript's white space and line terminators, which are Rust's
-/// `char::is_whitespace` less U+0085 (NEXT LINE) and plus U+FEFF (the byte order mark).
-fn js_trim(value: &str) -> &str {
-    ou_config::js::trim(value)
 }
 
 /// Result of atomically allocating a record number on a project.
@@ -530,6 +396,7 @@ pub struct StateTransitionSideEffects {
 }
 
 /// Request to transition a record to a new state on its timeline.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone)]
 pub struct StateTransitionRequest {
     /// Project UUID.
@@ -552,6 +419,7 @@ pub struct StateTransitionRequest {
 /// forward-only monotonicity, `endsAt` chaining, and safe deletion rules.
 pub struct StateTimelineEngine {
     store: Arc<dyn IncidentsStore>,
+    #[cfg(any(test, feature = "testing"))]
     clock: Arc<dyn DomainClock>,
     /// Each record's `StateChangeLock`, while it is held or waited for.
     locks: RecordLocks<(StateTimelineRecordKind, String)>,
@@ -568,14 +436,18 @@ impl fmt::Debug for StateTimelineEngine {
 impl StateTimelineEngine {
     /// Creates a new `StateTimelineEngine`.
     pub fn new(store: Arc<dyn IncidentsStore>, clock: Arc<dyn DomainClock>) -> Self {
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = clock;
         Self {
             store,
+            #[cfg(any(test, feature = "testing"))]
             clock,
             locks: RecordLocks::new(),
         }
     }
 
     /// Waits for the record's `StateChangeLock`, held until the guard is dropped.
+    #[cfg(any(test, feature = "testing"))]
     async fn record_lock(
         &self,
         kind: StateTimelineRecordKind,
@@ -649,6 +521,7 @@ impl StateTimelineEngine {
 
     /// Inserts a state transition row under per-record mutex lock with forward-only enforcement,
     /// `endsAt` chaining, and parent current-state update.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn transition_state(
         &self,
         req: StateTransitionRequest,
@@ -785,6 +658,7 @@ impl StateTimelineEngine {
     /// episode keeps the time it was resolved at while it moves on from one resolved
     /// state to another, and takes `at` when it had none; one not resolved has none.
     /// Incidents and alerts keep no such time here.
+    #[cfg(any(test, feature = "testing"))]
     async fn resolved_at_of(
         &self,
         record_kind: StateTimelineRecordKind,

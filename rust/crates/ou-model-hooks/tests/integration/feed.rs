@@ -8,8 +8,8 @@ use ou_db_pg::testing::Outage;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::feed::{
     create_feed_item, create_feed_item_once, names_in_lines, team_name, try_create_feed_item,
-    user_markdown, user_text, FeedItem, FeedTable, RecordLink, RecordPage, BLUE_500,
-    FEED_INVITEE_UNNAMED, FEED_NOBODY_NAMED, NO_PROJECT_TO_LINK, RED_500,
+    user_markdown, user_text, FeedItem, FeedTable, RecordPage, BLUE_500, FEED_INVITEE_UNNAMED,
+    FEED_NOBODY_NAMED, NO_PROJECT_TO_LINK, RED_500,
 };
 use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -337,14 +337,6 @@ async fn a_record_is_linked_to_by_its_name_and_page() -> TestResult {
             .await?
             .as_str(),
         format!("[Docker Host ](http://localhost/dashboard/{PROJECT}/docker/{NOBODY})")
-    );
-    let named_by: &dyn RecordLink = &docker_hosts;
-    assert_eq!(
-        named_by
-            .markdown_link(&service, &dashboard, PROJECT, HOST)
-            .await?
-            .as_str(),
-        format!("[Docker Host web-1](http://localhost/dashboard/{PROJECT}/docker/{HOST})")
     );
     Ok(())
 }

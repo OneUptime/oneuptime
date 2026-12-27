@@ -26,73 +26,33 @@ const KEY_NAME_LENGTH: usize = 100;
 pub struct IncidentFeedEventType(&'static str);
 
 impl IncidentFeedEventType {
-    /// `PublicNote`.
-    pub const PUBLIC_NOTE: Self = Self("PublicNote");
-    /// `SubscriberNotificationSent`.
-    pub const SUBSCRIBER_NOTIFICATION_SENT: Self = Self("SubscriberNotificationSent");
-    /// `OwnerNotificationSent`.
-    pub const OWNER_NOTIFICATION_SENT: Self = Self("OwnerNotificationSent");
     /// `OwnerUserAdded`.
+    #[cfg(any(test, feature = "testing"))]
     pub const OWNER_USER_ADDED: Self = Self("OwnerUserAdded");
-    /// `OwnerTeamAdded`.
-    pub const OWNER_TEAM_ADDED: Self = Self("OwnerTeamAdded");
     /// `IncidentCreated`.
     pub const INCIDENT_CREATED: Self = Self("IncidentCreated");
-    /// `IncidentStateChanged`.
-    pub const INCIDENT_STATE_CHANGED: Self = Self("IncidentStateChanged");
     /// `PrivateNote`.
+    #[cfg(any(test, feature = "testing"))]
     pub const PRIVATE_NOTE: Self = Self("PrivateNote");
     /// `IncidentUpdated`.
     pub const INCIDENT_UPDATED: Self = Self("IncidentUpdated");
     /// `RootCause`.
     pub const ROOT_CAUSE: Self = Self("RootCause");
-    /// `RemediationNotes`.
-    pub const REMEDIATION_NOTES: Self = Self("RemediationNotes");
     /// `PostmortemNote`.
     pub const POSTMORTEM_NOTE: Self = Self("PostmortemNote");
-    /// `OwnerUserRemoved`.
-    pub const OWNER_USER_REMOVED: Self = Self("OwnerUserRemoved");
-    /// `OwnerTeamRemoved`.
-    pub const OWNER_TEAM_REMOVED: Self = Self("OwnerTeamRemoved");
     /// `OnCallPolicy`.
     pub const ON_CALL_POLICY: Self = Self("OnCallPolicy");
-    /// `OnCallNotification`.
-    pub const ON_CALL_NOTIFICATION: Self = Self("OnCallNotification");
-    /// `IncidentMemberAdded`.
-    pub const INCIDENT_MEMBER_ADDED: Self = Self("IncidentMemberAdded");
-    /// `IncidentMemberRemoved`.
-    pub const INCIDENT_MEMBER_REMOVED: Self = Self("IncidentMemberRemoved");
-    /// `AlertLinked`.
-    pub const ALERT_LINKED: Self = Self("AlertLinked");
-    /// `AlertUnlinked`.
-    pub const ALERT_UNLINKED: Self = Self("AlertUnlinked");
-    /// `LabelRuleExecuted`.
-    pub const LABEL_RULE_EXECUTED: Self = Self("LabelRuleExecuted");
-    /// `OwnerRuleExecuted`.
-    pub const OWNER_RULE_EXECUTED: Self = Self("OwnerRuleExecuted");
-    /// `PrivacyRuleExecuted`.
-    pub const PRIVACY_RULE_EXECUTED: Self = Self("PrivacyRuleExecuted");
-    /// `OnCallRuleExecuted`.
-    pub const ON_CALL_RULE_EXECUTED: Self = Self("OnCallRuleExecuted");
     /// `EpisodeNotOpened`: a grouping rule matched the incident but could not open an episode
     /// for it, and why.
     pub const EPISODE_NOT_OPENED: Self = Self("EpisodeNotOpened");
     /// `AutoRemediation`.
     pub const AUTO_REMEDIATION: Self = Self("AutoRemediation");
-    /// `VideoCallStarted`.
-    pub const VIDEO_CALL_STARTED: Self = Self("VideoCallStarted");
-    /// `VideoCallFailed`.
-    pub const VIDEO_CALL_FAILED: Self = Self("VideoCallFailed");
     /// `VideoCallTranscriptAdded`.
     pub const VIDEO_CALL_TRANSCRIPT_ADDED: Self = Self("VideoCallTranscriptAdded");
     /// `VideoCallTranscriptRemoved`.
     pub const VIDEO_CALL_TRANSCRIPT_REMOVED: Self = Self("VideoCallTranscriptRemoved");
     /// `VideoCallSummary`: what OneUptime AI read in a call's transcript.
     pub const VIDEO_CALL_SUMMARY: Self = Self("VideoCallSummary");
-    /// `ChannelMemberAdded`.
-    pub const CHANNEL_MEMBER_ADDED: Self = Self("ChannelMemberAdded");
-    /// `PublicNoteApproval`.
-    pub const PUBLIC_NOTE_APPROVAL: Self = Self("PublicNoteApproval");
 
     /// The type as Node stores it.
     pub const fn as_str(self) -> &'static str {

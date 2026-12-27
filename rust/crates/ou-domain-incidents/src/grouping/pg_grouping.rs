@@ -27,6 +27,7 @@ impl Default for PgGroupingOptions {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 pub async fn group_record_in_postgres_with_options(
     service: &PgService,
     pool: &PgPool,
@@ -1235,6 +1236,7 @@ async fn create_pg_episode_in_tx(
 
 /// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or `Alert`
 /// (`#14089`, `#14419` F7).
+#[cfg(any(test, feature = "testing"))]
 pub async fn group_record_in_postgres(
     service: &PgService,
     pool: &PgPool,

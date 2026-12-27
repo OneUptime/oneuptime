@@ -164,6 +164,7 @@ impl TranscriptProviders {
     }
 
     /// Every provider at `origin`, for tests.
+    #[cfg(any(test, feature = "testing"))]
     pub fn at(origin: &str) -> Self {
         Self {
             zoom_api: format!("{origin}/zoom/v2"),

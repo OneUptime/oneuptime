@@ -5233,6 +5233,7 @@ dependencies = [
  "ou-kubernetes",
  "ou-markdown",
  "ou-message-queues",
+ "ou-model-hooks",
  "ou-monitor-text",
  "ou-resource-policy",
  "ou-runtime",

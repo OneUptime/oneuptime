@@ -818,6 +818,7 @@ pub fn call_summary_v1_to_output(
 
 /// Deterministic structured call summary builder for [`crate::state::ReferenceAiDraftProvider`],
 /// citing real parsed transcript lines so tests exercise the full `CallSummary` v1 contract.
+#[cfg(any(test, feature = "testing"))]
 pub fn reference_call_summary(
     call_id: &str,
     transcript: &str,

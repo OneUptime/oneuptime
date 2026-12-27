@@ -3,18 +3,6 @@
 use super::*;
 use ou_db_pg::unwrap_typed_wire_scalar;
 
-/// Tables registered by [`register_subscriber_notification_hooks`].
-pub const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 8] = [
-    "Incident",
-    "IncidentStateTimeline",
-    "IncidentEpisodeStateTimeline",
-    "IncidentEpisode",
-    "StatusPageAnnouncement",
-    "IncidentPublicNote",
-    "IncidentEpisodePublicNote",
-    "ScheduledMaintenancePublicNote",
-];
-
 /// Registers status-page subscriber notification transition hooks via `register_additional`
 /// so they compose cleanly alongside table owners in `ou-domain-incidents` (`#14446`).
 pub fn register_subscriber_notification_hooks(

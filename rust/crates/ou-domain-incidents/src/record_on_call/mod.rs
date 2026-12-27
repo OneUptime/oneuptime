@@ -436,6 +436,7 @@ pub async fn schedule_on_call_policies_for_new_record(
 
 /// Same as [`schedule_on_call_policies_for_record`], pinned to `now` for deterministic tests
 /// (working-hours holds, holiday calendars, etc.).
+#[cfg(any(test, feature = "testing"))]
 pub async fn schedule_on_call_policies_for_record_at(
     pool: &PgPool,
     kind: TriggeredRecordKind,
@@ -1181,6 +1182,7 @@ async fn unanswered_runs_of(
 /// monitors change (`WaitingRunsOnRecordChange`, `#14414` Finding 4f, `#15932`), without writing
 /// record feed entries. Prefer [`reevaluate_waiting_runs_on_record_change_with_feed`] whenever a
 /// feed writer is available.
+#[cfg(any(test, feature = "testing"))]
 pub async fn reevaluate_waiting_runs_on_record_change(
     pool: &PgPool,
     kind: TriggeredRecordKind,

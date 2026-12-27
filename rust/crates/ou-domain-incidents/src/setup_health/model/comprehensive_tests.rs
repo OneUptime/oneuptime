@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::who_is_told::model::{BreakFix, Criteria, Declaration, OwnerKind, Person, Policy, Rule};
+use chrono::Duration;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
@@ -147,7 +148,6 @@ fn string_enums_parse_serialize_and_words_helpers_cover_every_variant() {
     assert_eq!(locale_compare("1", "a"), Ordering::Less);
     assert_eq!(locale_compare("a", "A"), Ordering::Less);
     assert_eq!(locale_compare("a", "a"), Ordering::Equal);
-    assert_eq!(days_after(base_now(), 7), base_now() + Duration::days(7));
 }
 
 #[test]

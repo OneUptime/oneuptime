@@ -519,6 +519,7 @@ pub struct HolidayCalendarRead {
 
 impl HolidayCalendarRecord {
     /// Claims the calendar for a read that begins `at`; `None` where one began a moment ago.
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn claim(&mut self, at: DateTime<Utc>) -> Option<Self> {
         let last = self.last_read_attempt_at;
         if last.is_some_and(|last| at - last < HOLIDAY_CALENDAR_READ_COOLDOWN) {
@@ -531,6 +532,7 @@ impl HolidayCalendarRecord {
 
     /// Keeps what the read that claimed the calendar as `claimed` came to; `false` where the
     /// calendar has another link by now, or another read claimed it since.
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn keep_read(&mut self, claimed: &Self, read: HolidayCalendarRead) -> bool {
         if self.calendar_url.is_none()
             || self.calendar_url != claimed.calendar_url

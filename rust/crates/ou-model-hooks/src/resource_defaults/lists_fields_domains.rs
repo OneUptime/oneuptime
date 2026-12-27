@@ -60,48 +60,6 @@ pub(super) fn order_is_unset(data: &PgRow) -> bool {
     }
 }
 
-/// Generic append-order hook for numbered list tables whose `"order"` column is
-/// NOT NULL in Postgres (`StatusPageGroup`, `StatusPageResource`).
-#[derive(Debug, Clone, Copy)]
-pub struct NumberedListAppendHooks {
-    pub(super) scope_columns: &'static [&'static str],
-}
-
-impl NumberedListAppendHooks {
-    /// Creates an append-order hook scoped by `scope_columns`.
-    pub const fn new(scope_columns: &'static [&'static str]) -> Self {
-        Self { scope_columns }
-    }
-}
-
-#[async_trait]
-impl ModelHooks for NumberedListAppendHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if order_is_unset(&create_by.data) {
-            let mut scope = Map::new();
-            for &col in self.scope_columns {
-                if let Some(id) = create_by
-                    .data
-                    .get(col)
-                    .and_then(ou_db_pg::relation_id::read)
-                {
-                    scope.insert(col.to_string(), Value::String(id));
-                }
-            }
-            if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
-                scope.insert("projectId".to_string(), Value::String(pid));
-            }
-            let order = next_append_order(ctx, scope).await?;
-            create_by.data.insert("order".to_string(), json!(order));
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
 // ============================================================================
 // IncidentCustomFieldHooks
 // ============================================================================

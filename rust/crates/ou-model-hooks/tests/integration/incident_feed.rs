@@ -232,8 +232,10 @@ async fn an_entry_is_written_as_node_writes_it() -> TestResult {
     )
     .more_information(Some("The note.".to_string()))
     .color("#ef4444")
-    .by_user(USER)
-    .by_api_key(FeedApiKeyActor::new(KEY, Some("Jira")))
+    .made_by_actor(
+        Some(USER.to_string()),
+        FeedApiKeyActor::new(KEY, Some("Jira")),
+    )
     .at(at)
     .of_ai_run(RUN)
     .saved_from(saved.clone())
@@ -242,15 +244,14 @@ async fn an_entry_is_written_as_node_writes_it() -> TestResult {
 
     let unnamed_key =
         RecordEntry::new(IncidentFeedEventType::INCIDENT_UPDATED.as_str(), "Updated.")
-            .by_api_key(FeedApiKeyActor::new(KEY, None));
+            .made_by_actor(None, FeedApiKeyActor::new(KEY, None));
     assert!(feeds.write(&service, &record, unnamed_key).await);
 
     let named_key = RecordEntry::new(
         IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
         "Updated again.",
     )
-    .by_api_key(FeedApiKeyActor::new(KEY, Some("Jira")))
-    .by_user("");
+    .made_by_actor(Some(String::new()), FeedApiKeyActor::new(KEY, Some("Jira")));
     assert!(feeds.write(&service, &record, named_key).await);
 
     // A key with no id names nobody.
@@ -258,7 +259,7 @@ async fn an_entry_is_written_as_node_writes_it() -> TestResult {
         IncidentFeedEventType::INCIDENT_UPDATED.as_str(),
         "And again.",
     )
-    .by_api_key(FeedApiKeyActor::default());
+    .made_by_actor(None, FeedApiKeyActor::default());
     assert!(feeds.write(&service, &record, no_key).await);
 
     // An owner-added entry posts under Owners and refreshes the Created announcement card.

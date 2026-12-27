@@ -18,9 +18,7 @@ use ou_domain_incidents::schedule_math::{
 };
 use ou_domain_incidents::state::{OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage};
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -665,8 +663,7 @@ async fn worker_of(w: &OnCallWorld, queue: Arc<PgQueueBackend>) -> TestResult<Wo
         Arc::new(owners),
     );
     worker
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await
+        .open_boot_gate(true, true)
         .map_err(|err| err.to_string())?;
     let paging = FollowUpPaging::new(
         w.pool.clone(),

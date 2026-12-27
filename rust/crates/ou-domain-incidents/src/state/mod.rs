@@ -26,7 +26,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::service::{AuditEmitter, AuditEvent};
+use ou_db_pg::service::AuditEmitter;
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, StepFailure, UserType};
 use ou_runtime::requests::{answer_error, answer_unexplained};
 use ou_wire::error::{ErrorField, ExceptionCode};
@@ -505,9 +505,12 @@ pub(crate) fn holds_any_of(
 pub fn get_openable_project_ids(props: &InteractionProps) -> Vec<String> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
-    for raw_id in props.user_tenant_access_permission.keys() {
+    for (raw_id, tenant) in &props.user_tenant_access_permission {
         let lower = raw_id.to_lowercase();
-        if validate_uuid(&lower).is_err() || !seen.insert(lower.clone()) {
+        if tenant.is_sso_sign_in_awaited
+            || validate_uuid(&lower).is_err()
+            || !seen.insert(lower.clone())
+        {
             continue;
         }
         if holds_any_of(props, &lower, &["ProjectUser"], false) {
@@ -677,6 +680,7 @@ impl IncidentsSharedParts {
 }
 
 /// Bundle of in-memory state + reference stores returned by `IncidentsDomainState::in_memory`.
+#[cfg(any(test, feature = "testing"))]
 pub type InMemoryIncidentsBundle = (
     Arc<IncidentsDomainState>,
     Arc<InMemoryIncidentsStore>,
@@ -853,6 +857,7 @@ impl IncidentsDomainState {
 
     /// Replaces the shared cache / Valkey backend for cross-replica throttling and health
     /// tracking.
+    #[cfg(any(test, feature = "testing"))]
     pub fn set_cache(&self, cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) {
         self.cache_in_valkey
             .store(cache.as_valkey().is_some(), Ordering::Relaxed);
@@ -896,14 +901,6 @@ impl IncidentsDomainState {
     /// Replaces the audit log emitter (`AuditEmitter`).
     pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
         *self.audit_emitter.write() = Some(emitter);
-    }
-
-    /// Writes an audit event to the audit log, where the server keeps one (the Enterprise
-    /// Edition's); the Community Edition keeps none, and the event goes nowhere, as in Node.
-    pub async fn record_audit_event(&self, event: AuditEvent) {
-        if let Some(emitter) = self.audit_emitter() {
-            emitter.emit_audit(event).await;
-        }
     }
 
     /// The audit log, where the server keeps one.

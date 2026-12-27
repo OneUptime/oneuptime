@@ -17,9 +17,7 @@ use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_model_hooks::feed::RED_500;
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -342,8 +340,7 @@ async fn worker_of(w: &OnCallWorld) -> TestResult<WorkerRuntime> {
         Arc::new(owners),
     );
     worker
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await
+        .open_boot_gate(true, true)
         .map_err(|err| err.to_string())?;
     let paging = FollowUpPaging::new(
         w.pool.clone(),

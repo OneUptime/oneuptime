@@ -12,9 +12,8 @@ use ou_domain_incidents::state::{
     ProjectRecord, StateTimelineRecordKind as Kind,
 };
 use ou_domain_incidents::state_timeline::{
-    can_access_related_record, only_state_delete_message, NumberPrefixProblem, NumberPrefixUtil,
-    StateMoveList, StateMoveState, StateMoveUtil, StateTimelineEngine, StateTransitionRequest,
-    StateTransitionSideEffects,
+    can_access_related_record, only_state_delete_message, NumberPrefixUtil, StateMoveState,
+    StateMoveUtil, StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
 };
 use std::sync::Arc;
 
@@ -37,30 +36,6 @@ fn moved(id: &str, name: &str, order: Option<i32>) -> StateMoveState {
 // ---------------------------------------------------------------------------
 // StateMoveUtil (Utils/StateMove.ts)
 // ---------------------------------------------------------------------------
-
-#[test]
-fn each_record_walks_down_the_list_of_its_kind() {
-    assert_eq!(
-        StateMoveUtil::get_list(Kind::Incident),
-        StateMoveList::IncidentState
-    );
-    assert_eq!(
-        StateMoveUtil::get_list(Kind::IncidentEpisode),
-        StateMoveList::IncidentState
-    );
-    assert_eq!(
-        StateMoveUtil::get_list(Kind::Alert),
-        StateMoveList::AlertState
-    );
-    assert_eq!(
-        StateMoveUtil::get_list(Kind::AlertEpisode),
-        StateMoveList::AlertState
-    );
-    assert_eq!(
-        StateMoveUtil::get_list(Kind::ScheduledMaintenance),
-        StateMoveList::ScheduledMaintenanceState
-    );
-}
 
 #[test]
 fn a_move_back_up_the_list_is_refused_in_the_words_of_its_record() {
@@ -199,65 +174,6 @@ fn a_state_without_a_place_is_neither_before_nor_after_another() {
         StateMoveUtil::get_move_refusal(Kind::Incident, Some(&placed), &unplaced, None, false),
         None
     );
-}
-
-#[test]
-fn which_moves_are_allowed_from_a_state() {
-    let states = three_states();
-    // No target: nothing to move to.
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_CREATED),
-        "  "
-    ));
-    // No current state (or a blank one): any state.
-    assert!(StateMoveUtil::is_move_allowed(&states, None, ST_CREATED));
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some("   "),
-        ST_CREATED
-    ));
-    // Forward only, never to itself.
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_CREATED),
-        ST_RES
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_RES),
-        ST_ACK
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(&ST_ACK.to_uppercase()),
-        &format!(" {ST_ACK} ")
-    ));
-    // A state the list does not hold has no place: it may be moved to and from.
-    let unknown = "c9999999-9999-4999-8999-999999999999";
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_RES),
-        unknown
-    ));
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some(unknown),
-        ST_CREATED
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(unknown),
-        unknown
-    ));
-
-    let from_created: Vec<String> = StateMoveUtil::get_states_to_move_to(&states, Some(ST_CREATED))
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-    assert_eq!(from_created, vec![ST_ACK.to_string(), ST_RES.to_string()]);
-    assert!(StateMoveUtil::get_states_to_move_to(&states, Some(ST_RES)).is_empty());
-    assert_eq!(StateMoveUtil::get_states_to_move_to(&states, None).len(), 3);
 }
 
 // ---------------------------------------------------------------------------
@@ -419,73 +335,6 @@ fn a_request_across_projects_reads_private_records_as_their_owner_only() {
     let mut no_tenant = user_in(USER_A, PROJ, &["ProjectOwner"]);
     no_tenant.tenant_id = None;
     assert!(!can_access_related_record(&private, PROJ, &no_tenant, &[]));
-}
-
-// ---------------------------------------------------------------------------
-// Number prefixes (Utils/Project/NumberPrefix.ts)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn what_is_wrong_with_a_prefix() {
-    assert_eq!(NumberPrefixUtil::get_problem(None), None);
-    assert_eq!(NumberPrefixUtil::get_problem(Some("   ")), None);
-    assert_eq!(NumberPrefixUtil::get_problem(Some(" INC- ")), None);
-    assert_eq!(NumberPrefixUtil::get_problem(Some("Ünïcødé_.:#/-")), None);
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("ABCDEFGHIJKLMNOPQRSTU")),
-        Some(NumberPrefixProblem::TooLong)
-    );
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("ABCDEFGHIJKLMNOPQRST")),
-        None
-    );
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("IN C")),
-        Some(NumberPrefixProblem::NotAllowedCharacter)
-    );
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("*INC*")),
-        Some(NumberPrefixProblem::NotAllowedCharacter)
-    );
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("SEV1")),
-        Some(NumberPrefixProblem::EndsWithDigit)
-    );
-    assert_eq!(
-        NumberPrefixUtil::problem_message(NumberPrefixProblem::TooLong),
-        "Use 20 characters or fewer."
-    );
-    assert_eq!(
-        NumberPrefixUtil::problem_message(NumberPrefixProblem::NotAllowedCharacter),
-        "Use only letters, numbers and - _ . / : # (no spaces)."
-    );
-    assert_eq!(
-        NumberPrefixUtil::problem_message(NumberPrefixProblem::EndsWithDigit),
-        "End with a letter or a symbol such as -. A digit at the end runs into the number: SEV1 would make SEV142."
-    );
-}
-
-#[test]
-fn the_prefix_to_store_is_trimmed_or_none() -> TestResult {
-    assert_eq!(
-        NumberPrefixUtil::normalize(None, "Incident Number Prefix")?,
-        None
-    );
-    assert_eq!(
-        NumberPrefixUtil::normalize(Some("   "), "Incident Number Prefix")?,
-        None
-    );
-    assert_eq!(
-        NumberPrefixUtil::normalize(Some("  INC- "), "Incident Number Prefix")?,
-        Some("INC-".to_string())
-    );
-    assert_eq!(
-        NumberPrefixUtil::normalize(Some("SEV1"), "Alert Number Prefix"),
-        Err(DomainError::BadData(
-            "Alert Number Prefix: End with a letter or a symbol such as -. A digit at the end runs into the number: SEV1 would make SEV142.".to_string()
-        ))
-    );
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,61 +854,6 @@ async fn numbers_are_taken_one_after_another_from_where_the_project_starts() -> 
     );
     Ok(())
 }
-#[test]
-fn a_prefix_is_measured_and_trimmed_as_javascript_does() -> TestResult {
-    // `prefix.length` counts UTF-16 units: a letter outside the Basic
-    // Multilingual Plane counts two, so eleven of them are 22, too long.
-    let astral = "\u{1D400}".repeat(11);
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some(&astral)),
-        Some(NumberPrefixProblem::TooLong)
-    );
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some(&"\u{1D400}".repeat(10))),
-        None
-    );
-    // String.prototype.trim takes off a byte order mark ...
-    assert_eq!(NumberPrefixUtil::get_problem(Some("\u{FEFF}INC-")), None);
-    assert_eq!(
-        NumberPrefixUtil::normalize(Some("\u{FEFF}INC-\u{FEFF}"), "Incident Number Prefix")?,
-        Some("INC-".to_string())
-    );
-    // ... but not a next-line control, which is no character a prefix may hold.
-    assert_eq!(
-        NumberPrefixUtil::get_problem(Some("INC-\u{85}")),
-        Some(NumberPrefixProblem::NotAllowedCharacter)
-    );
-    Ok(())
-}
-#[test]
-fn a_state_is_found_by_its_id_as_node_reads_it_trimmed_and_in_any_case() {
-    // StateMove.ts compares ids trimmed and lower-cased on both sides, so a
-    // state stored with spaces around its id keeps its place in the list.
-    let mut states = three_states();
-    for s in &mut states {
-        s.id = format!(" {} ", s.id.to_uppercase());
-    }
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_RES),
-        ST_ACK
-    ));
-    assert!(!StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_ACK),
-        ST_CREATED
-    ));
-    assert!(StateMoveUtil::is_move_allowed(
-        &states,
-        Some(ST_CREATED),
-        ST_ACK
-    ));
-    assert_eq!(
-        StateMoveUtil::get_states_to_move_to(&states, Some(ST_ACK)).len(),
-        1
-    );
-}
-
 ou_domain_incidents::twin_tests!(
     a_transition_to_a_state_the_project_does_not_have_is_refused,
     a_backdated_state_runs_up_to_the_one_after_it_and_leaves_the_current_state,

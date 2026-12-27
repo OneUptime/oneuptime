@@ -946,6 +946,7 @@ impl ModelHooks for ServiceReferenceHooks {
 }
 
 /// Whether `table_name` has a service-level reference check entry in `TAKEOVERS`.
+#[cfg(any(test, feature = "testing"))]
 pub fn has_takeover(table_name: &str) -> bool {
     takeover_for(table_name).is_some()
 }
@@ -970,18 +971,6 @@ pub async fn check_create_for_table(
         return Ok(());
     };
     check_create(ctx, takeover, create_by).await
-}
-
-/// Runs the service's own update-time reference check for `ctx.table` on `update_by`.
-/// No-op for tables not in `TAKEOVERS`.
-pub async fn check_update_for_table(
-    ctx: HookContext<'_>,
-    update_by: &mut UpdateBy,
-) -> Result<(), DbError> {
-    let Some(takeover) = takeover_for(ctx.table.table_name) else {
-        return Ok(());
-    };
-    check_update(ctx, takeover, update_by).await
 }
 
 /// Refuses `probe` where a save of a record of `table` in `project` that names it would.

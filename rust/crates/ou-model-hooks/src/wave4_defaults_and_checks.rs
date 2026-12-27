@@ -90,76 +90,11 @@ pub const VERIFICATION_CODE_TABLES: &[&str] = &[
     "UserIncomingCallNumber",
 ];
 
-/// Measurement tables paired with their `metricName` prefix (`#14404` Finding 2).
-pub const MEASUREMENT_TABLES: &[(&str, &str)] = &[
-    ("IncidentMeasurement", "oneuptime.incident.measurement."),
-    ("AlertMeasurement", "oneuptime.alert.measurement."),
-    (
-        "ScheduledMaintenanceMeasurement",
-        "oneuptime.scheduled-maintenance.measurement.",
-    ),
-];
-
 /// Recording rule tables needing `outputMetricName` defaulted when omitted.
 pub const RECORDING_RULE_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-];
-
-/// Tables registered by [`register_wave4_hooks`].
-pub const WAVE4_HOOK_TABLES: &[&str] = &[
-    "IoTDeviceCredential",
-    "NetworkDeviceRole",
-    "InventoryItem",
-    "IncomingRequestSecret",
-    "AIAgent",
-    "Probe",
-    "Runner",
-    "IncidentMeasurement",
-    "AlertMeasurement",
-    "ScheduledMaintenanceMeasurement",
-    "ScheduledMaintenanceCalendarFeed",
-    "UserEmail",
-    "UserSMS",
-    "UserCall",
-    "UserWhatsApp",
-    "UserTelegram",
-    "UserIncomingCallNumber",
-    "CustomNotificationChannel",
-    "MetricRecordingRule",
-    "LogRecordingRule",
-    "TraceRecordingRule",
-    "IncidentCustomField",
-    "AlertCustomField",
-    "MonitorCustomField",
-    "ScheduledMaintenanceCustomField",
-    "Alert",
-    "Incident",
-    "ScheduledMaintenance",
-    "StatusPageCustomField",
-    "SecurityCaseCustomField",
-    "InventoryItemCustomField",
-    "ServiceCustomField",
-    "OnCallDutyPolicyCustomField",
-    "TeamCustomField",
-    "TeamMemberCustomField",
-    "Monitor",
-    "MonitorTest",
-    "MonitorSecret",
-    "UserNotificationRule",
-    "UserNotificationSetting",
-    "IncidentOnCallRule",
-    "AlertOnCallRule",
-    "IncidentEpisodeOnCallRule",
-    "AlertEpisodeOnCallRule",
-    "AutoRemediationRule",
-    "AIPostmortemRule",
-    "CodeRepository",
-    "Team",
-    "TeamOwnerUser",
-    "TeamOwnerTeam",
-    "User",
 ];
 
 /// Registers all Wave 4G create-default, custom-field option-rename, and validation hooks

@@ -554,6 +554,7 @@ pub const HAND_PICKED_OWNERS: &[HandPickedOwners] = &[HandPickedOwners {
 }];
 
 /// The tables whose hooks [`register_owner_feed_hooks`] registers.
+#[cfg(test)]
 pub fn owner_hook_tables() -> Vec<&'static str> {
     let monitors = crate::monitor_owner_feeds::MONITOR_OWNER_TABLES;
     let owned = OWNED_RESOURCES

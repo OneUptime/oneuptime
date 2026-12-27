@@ -187,12 +187,6 @@ impl PagingFeed {
         recover_started_feed_entry_for_escalation(self.deps(), run_id).await;
     }
 
-    /// Ensures an existing `Waiting` run discovered during take-over has its `"is not paging yet"`
-    /// feed entry written (`recoverWaitingFeedEntry`, `#13627`).
-    pub async fn recover_waiting_feed_entry(&self, run_id: Uuid) {
-        recover_waiting_feed_entry(self.deps(), run_id).await;
-    }
-
     /// The run `run_id` was written with status `after`, having had `before` (none: it was
     /// created): a run that waited started paging, or how a run ended, told in its record's
     /// feed ([`super::runs::news_of_status_change`]). Its chat message follows every change.

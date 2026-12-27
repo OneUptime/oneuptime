@@ -5,16 +5,25 @@
 use crate::common::{AnyError, TestResult};
 use ou_domain_incidents::escalation::TestedKind;
 use ou_domain_incidents::fire_drill::{
-    assert_may_test_every_policy, describe_test_page_wait, failure_to_preview, failure_to_start,
-    fire_drill_event, fire_drill_event_key, fire_drill_failure_record, fire_drill_failures,
-    fire_drill_policies, fire_drill_policy_too_soon_message, fire_drill_severity_id,
-    has_fire_drill, read_fire_drill_event_key, read_object_id, FireDrillRecordKind,
-    OnCallFireDrillPolicy, WhoIsToldEvent, WhoIsToldResult, ON_CALL_FIRE_DRILL_DECLARED_KEY_PART,
+    describe_test_page_wait, failure_to_preview, failure_to_start, fire_drill_event,
+    fire_drill_event_key, fire_drill_failure_record, fire_drill_failures, fire_drill_policies,
+    fire_drill_policy_too_soon_message, fire_drill_severity_id, has_fire_drill,
+    read_fire_drill_event_key, read_object_id, FireDrillRecordKind, OnCallFireDrillPolicy,
+    WhoIsToldEvent, WhoIsToldResult, ON_CALL_FIRE_DRILL_DECLARED_KEY_PART,
     ON_CALL_FIRE_DRILL_FAILURE_CHANGED_MESSAGE, ON_CALL_FIRE_DRILL_NOTHING_TO_PAGE_MESSAGE,
     ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
 use ou_domain_incidents::state::DomainError;
 use serde_json::{json, Value};
+
+/// The policies that whoever starts a drill of `event` has to be allowed to test.
+fn policies_to_test(event: &WhoIsToldEvent) -> Vec<&str> {
+    event
+        .policies_to_test()
+        .iter()
+        .map(|tested| tested.policy.id.as_str())
+        .collect()
+}
 
 fn golden() -> Result<Value, AnyError> {
     Ok(serde_json::from_str(include_str!(
@@ -218,16 +227,13 @@ fn the_caller_is_told_which_policies_they_may_test() -> TestResult {
         })
     );
 
-    // A drill starts only when every policy may be tested, the hidden one too.
+    // A drill asks for every policy, the hidden one too.
     assert_eq!(
-        assert_may_test_every_policy(first.event, &mut |_| true),
-        Ok(())
-    );
-    assert_eq!(
-        assert_may_test_every_policy(first.event, &mut |id| id.ends_with('1')),
-        Err(DomainError::NotAuthorized(
-            ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE.to_string()
-        ))
+        policies_to_test(first.event),
+        [
+            "90909090-0000-4000-8000-000000000001",
+            "90909090-0000-4000-8000-000000000002"
+        ]
     );
     Ok(())
 }
@@ -377,7 +383,7 @@ fn a_drill_tests_the_policies_of_the_episode_that_an_alert_is_left_to() -> TestR
 /// Every policy that a drill tests must be the caller's to test, those of the episode too. The own
 /// policies of an alert that is left to its episode are not asked about.
 #[test]
-fn every_policy_of_an_alert_and_its_episode_must_be_the_caller_s_to_test() -> TestResult {
+fn every_policy_of_an_alert_and_its_episode_is_one_to_test() -> TestResult {
     for (instead, asked) in [
         (false, &["own", "first", "second"][..]),
         (true, &["first", "second"][..]),
@@ -393,19 +399,7 @@ fn every_policy_of_an_alert_and_its_episode_must_be_the_caller_s_to_test() -> Te
                 "episode": episode(&["first", "second"], None),
             },
         }))?;
-        assert_eq!(
-            assert_may_test_every_policy(&alert, &mut |id| asked.contains(&id)),
-            Ok(())
-        );
-        for not_theirs in asked {
-            assert_eq!(
-                assert_may_test_every_policy(&alert, &mut |id| id != *not_theirs),
-                Err(DomainError::NotAuthorized(
-                    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE.to_string()
-                )),
-                "{not_theirs}"
-            );
-        }
+        assert_eq!(policies_to_test(&alert), asked);
     }
     Ok(())
 }

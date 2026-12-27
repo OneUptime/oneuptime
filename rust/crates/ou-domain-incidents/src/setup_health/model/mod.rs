@@ -17,7 +17,7 @@ use crate::who_is_told::model::{
     Readership, RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel,
     WhoIsToldResult,
 };
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -841,8 +841,6 @@ pub const ONEUPTIME_FLEET_PLACEHOLDER_VERSIONS: &[&str] = &["1.0.0"];
 pub const HOST_COLLECTOR_PINNED_VERSION: &str = "0.167.0";
 /// Days before an uploaded certificate expires that it is said to (`UPLOADED_CERTIFICATE_WARNING_DAYS`).
 pub const UPLOADED_CERTIFICATE_WARNING_DAYS: i64 = 30;
-/// Days before an uploaded certificate expires that it is said again (`UPLOADED_CERTIFICATE_LAST_WARNING_DAYS`).
-pub const UPLOADED_CERTIFICATE_LAST_WARNING_DAYS: i64 = 7;
 
 const DAY_IN_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -1583,7 +1581,7 @@ mod comprehensive_tests;
 mod findings;
 
 pub use chains_and_redaction::{
-    apply_dismissals, chain_findings, compare_findings, counts, days_after, dismissal_id,
+    apply_dismissals, chain_findings, compare_findings, counts, dismissal_id,
     does_finding_concern_record, facts_for_reader, find_dismissal, findings_for_record,
     get_setup_health_findings, has_private_event, is_finding_readable, is_record_readable,
     owner_not_emailed_findings, policy_ids_named_by_criteria, record_ids, redact_findings,

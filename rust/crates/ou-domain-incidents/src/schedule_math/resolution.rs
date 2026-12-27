@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(any(test, feature = "testing"))]
+use std::collections::HashSet;
 
 /// Layer expansion and priority-merging utilities (`LayerUtil`).
 #[derive(Debug, Clone, Copy)]
@@ -1018,6 +1020,7 @@ impl ScheduleResolution {
     }
 
     /// Collects distinct active user IDs across `[window_start, window_end)`.
+    #[cfg(any(test, feature = "testing"))]
     pub fn distinct_users_in_window(
         layers: &[LayerInput],
         overrides: &[UserOverrideRecord],

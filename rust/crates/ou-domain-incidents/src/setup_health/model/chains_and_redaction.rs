@@ -878,9 +878,3 @@ pub fn findings_for_record(findings: &[Finding], kind: RecordKind, id: &str) -> 
         .cloned()
         .collect()
 }
-
-/// `at` plus `days` whole days.
-pub fn days_after(at: DateTime<Utc>, days: i64) -> DateTime<Utc> {
-    at.checked_add_signed(Duration::days(days))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
-}

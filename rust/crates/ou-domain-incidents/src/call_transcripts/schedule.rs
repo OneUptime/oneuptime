@@ -15,11 +15,6 @@ pub const STOPPED: &str = "Stopped";
 /// How long after a call started its provider is asked for the last time.
 const FETCH_WINDOW: Duration = Duration::hours(72);
 
-/// When a call that started at `started_at` is first asked about.
-pub fn first_fetch_at(started_at: DateTime<Utc>) -> DateTime<Utc> {
-    started_at + Duration::minutes(10)
-}
-
 /// When to ask again after `now`'s answer - `reason`, or no answer at all - about a call that
 /// started at `started_at` (`getNextCallTranscriptFetch`): `None` to stop asking.
 pub fn next_fetch_at(
@@ -44,6 +39,11 @@ pub fn next_fetch_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// When a call that started at `started_at` is first asked about.
+    fn first_fetch_at(started_at: DateTime<Utc>) -> DateTime<Utc> {
+        started_at + Duration::minutes(10)
+    }
 
     #[test]
     fn a_call_is_asked_about_less_and_less_often_for_three_days() {
