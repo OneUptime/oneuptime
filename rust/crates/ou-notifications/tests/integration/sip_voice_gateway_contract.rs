@@ -870,16 +870,23 @@ async fn live_pg_an_inbound_call_through_the_rust_gateway_runs_the_incoming_call
     .bind(project)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(log.get::<String, _>("status"), "Completed");
-    assert_eq!(log.get::<Option<Uuid>, _>("answeredByUserId"), Some(second));
-    assert_eq!(log.get::<String, _>("callerPhoneNumber"), "+19998887777");
+    assert_eq!(log.try_get::<String, _>("status")?, "Completed");
+    assert_eq!(
+        log.try_get::<Option<Uuid>, _>("answeredByUserId")?,
+        Some(second)
+    );
+    assert_eq!(
+        log.try_get::<String, _>("callerPhoneNumber")?,
+        "+19998887777"
+    );
     assert!(log
-        .get::<Option<String>, _>("callProviderCallId")
+        .try_get::<Option<String>, _>("callProviderCallId")?
         .is_some_and(|id| !id.is_empty()));
+    let log_id: Uuid = log.try_get("_id")?;
     let items: Vec<String> = sqlx::query_scalar(
         r#"SELECT "status" FROM "IncomingCallLogItem" WHERE "incomingCallLogId" = $1 ORDER BY "createdAt""#,
     )
-    .bind(log.get::<Uuid, _>("_id"))
+    .bind(log_id)
     .fetch_all(&pool)
     .await?;
     assert_eq!(items, vec!["Busy".to_owned(), "Connected".to_owned()]);

@@ -144,15 +144,15 @@ async fn an_exception_is_checked_tidied_and_held_to_a_hundred_a_rule() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        row.get::<Option<String>, _>("value").as_deref(),
+        row.try_get::<Option<String>, _>("value")?.as_deref(),
         Some("svc-*")
     );
-    assert!(row.get::<Option<String>, _>("fieldName").is_none());
+    assert!(row.try_get::<Option<String>, _>("fieldName")?.is_none());
     assert!(row
-        .get::<Option<chrono::DateTime<Utc>>, _>("startsAt")
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("startsAt")?
         .is_none());
     assert_eq!(
-        row.get::<Option<String>, _>("reason").as_deref(),
+        row.try_get::<Option<String>, _>("reason")?.as_deref(),
         Some("Our own scanner")
     );
 
@@ -179,11 +179,11 @@ async fn an_exception_is_checked_tidied_and_held_to_a_hundred_a_rule() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        row.get::<Option<String>, _>("kind").as_deref(),
+        row.try_get::<Option<String>, _>("kind")?.as_deref(),
         Some("Time Window")
     );
-    assert!(row.get::<Option<String>, _>("entityType").is_none());
-    assert!(row.get::<Option<String>, _>("value").is_none());
+    assert!(row.try_get::<Option<String>, _>("entityType")?.is_none());
+    assert!(row.try_get::<Option<String>, _>("value")?.is_none());
     let backwards = service
         .update_one_by_id(
             table,
@@ -313,13 +313,13 @@ async fn your_logs_is_one_source_a_project_and_reads_from_when_it_is_turned_on()
             .await
     };
     let row = read(pool.clone()).await?;
-    let cursor: String = row.get("cursor");
+    let cursor: String = row.try_get("cursor")?;
     let cursor = chrono::DateTime::parse_from_rfc3339(&cursor)?.with_timezone(&Utc);
     assert!(
         cursor >= before,
         "a new source reads from now, never the logs of before"
     );
-    assert!(row.get::<bool, _>("isEnabled"));
+    assert!(row.try_get::<bool, _>("isEnabled")?);
 
     let second = service
         .create(
@@ -503,10 +503,10 @@ async fn a_note_on_a_case_is_a_line_on_its_timeline_credited_to_its_author() -> 
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        line.get::<String, _>("feedInfoInMarkdown"),
+        line.try_get::<String, _>("feedInfoInMarkdown")?,
         "📝 Added a note:\n\nWatching **web-01** for now."
     );
-    assert_eq!(line.get::<Option<Uuid>, _>("userId"), Some(author));
+    assert_eq!(line.try_get::<Option<Uuid>, _>("userId")?, Some(author));
     Ok(())
 }
 

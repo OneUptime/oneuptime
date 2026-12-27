@@ -585,8 +585,14 @@ async fn an_evaluation_writes_the_history_and_metrics_its_readers_read() -> Test
     .fetch_all(&pool)
     .await?
     .into_iter()
-    .map(|r| (r.get("name"), r.get("description"), r.get("unit")))
-    .collect();
+    .map(|r| {
+        Ok::<_, sqlx::Error>((
+            r.try_get("name")?,
+            r.try_get("description")?,
+            r.try_get("unit")?,
+        ))
+    })
+    .collect::<Result<_, _>>()?;
     let mut expected_catalog: Vec<(String, Option<String>, Option<String>)> = SLO_METRICS
         .iter()
         .map(|m| {
@@ -956,13 +962,13 @@ async fn slo_feed(pool: &PgPool, slo_id: Uuid) -> TestResult<Vec<(String, String
     .await?
     .into_iter()
     .map(|r| {
-        (
-            r.get("serviceLevelObjectiveFeedEventType"),
-            r.get("feedInfoInMarkdown"),
-            r.get("more"),
-        )
+        Ok::<_, sqlx::Error>((
+            r.try_get("serviceLevelObjectiveFeedEventType")?,
+            r.try_get("feedInfoInMarkdown")?,
+            r.try_get("more")?,
+        ))
     })
-    .collect())
+    .collect::<Result<_, _>>()?)
 }
 
 fn item<'a>(

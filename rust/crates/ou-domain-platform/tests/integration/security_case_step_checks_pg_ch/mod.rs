@@ -596,9 +596,9 @@ async fn check_due_cases_verifies_block_with_destination_confirmation_caches_in_
     .bind(format!("contain:block-ip:{ip}"))
     .fetch_one(&pool)
     .await?;
-    let state: String = check_row.get("state");
+    let state: String = check_row.try_get("state")?;
     assert_eq!(state, "Verified");
-    let evidence: Value = check_row.get("evidence");
+    let evidence: Value = check_row.try_get("evidence")?;
     let evidence_text = evidence.to_string();
     assert!(
         evidence_text.contains("Cloudflare Edge"),
@@ -618,16 +618,16 @@ async fn check_due_cases_verifies_block_with_destination_confirmation_caches_in_
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        case_row.get::<Option<Uuid>, _>("securityCaseStatusId"),
+        case_row.try_get::<Option<Uuid>, _>("securityCaseStatusId")?,
         Some(seeded.contained_status_id)
     );
     assert!(case_row
-        .get::<Option<DateTime<Utc>>, _>("containedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("containedAt")?
         .is_some());
     assert!(case_row
-        .get::<Option<DateTime<Utc>>, _>("aiNextLookAt")
+        .try_get::<Option<DateTime<Utc>>, _>("aiNextLookAt")?
         .is_some());
-    let next_at: Option<DateTime<Utc>> = case_row.get("nextStepCheckAt");
+    let next_at: Option<DateTime<Utc>> = case_row.try_get("nextStepCheckAt")?;
     assert!(next_at.is_some_and(|t| t > now));
 
     // A follow-up check hits the CAS UPDATE path on SecurityCaseStepCheck and emits a realtime event.
@@ -822,9 +822,9 @@ async fn block_address_regression_writes_step_check_feed_and_enqueues_step_regre
     .bind(case_id)
     .fetch_one(&pool)
     .await?;
-    let markdown: String = feed_row.get("feedInfoInMarkdown");
-    let more_markdown: Option<String> = feed_row.get("moreInformationInMarkdown");
-    let color: String = feed_row.get("displayColor");
+    let markdown: String = feed_row.try_get("feedInfoInMarkdown")?;
+    let more_markdown: Option<String> = feed_row.try_get("moreInformationInMarkdown")?;
+    let color: String = feed_row.try_get("displayColor")?;
     assert!(markdown.contains("🚨"));
     assert!(more_markdown
         .as_deref()
@@ -1097,8 +1097,8 @@ async fn external_products_verify_contain_user_host_credentials_mfa_and_aws_iam_
     .fetch_all(&pool)
     .await?
     .into_iter()
-    .map(|r| (r.get("stepKey"), r.get("state")))
-    .collect();
+    .map(|r| Ok::<_, sqlx::Error>((r.try_get("stepKey")?, r.try_get("state")?)))
+    .collect::<Result<_, _>>()?;
 
     assert_eq!(
         check_states
@@ -1401,8 +1401,8 @@ async fn read_address_facts_queries_clickhouse_threat_intel_indicators_and_false
     .bind(&fp_step_key)
     .fetch_one(&pool)
     .await?;
-    let fp_state: String = fp_row.get("state");
-    let fp_evidence: Value = fp_row.get("evidence");
+    let fp_state: String = fp_row.try_get("state")?;
+    let fp_evidence: Value = fp_row.try_get("evidence")?;
     assert_eq!(fp_state, "Cannot Tell");
     assert_eq!(
         fp_evidence
@@ -1761,8 +1761,8 @@ async fn read_route_attacks_and_fix_changes_use_canonical_outcomes_and_lowercase
     .bind(case_open_pr)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(open_fix_row.get::<String, _>("state"), "Not Done");
-    let open_fix_ev: Value = open_fix_row.get("evidence");
+    assert_eq!(open_fix_row.try_get::<String, _>("state")?, "Not Done");
+    let open_fix_ev: Value = open_fix_row.try_get("evidence")?;
     assert_eq!(
         open_fix_ev
             .pointer("/sentence/template")
@@ -1781,11 +1781,11 @@ async fn read_route_attacks_and_fix_changes_use_canonical_outcomes_and_lowercase
     .fetch_one(&pool)
     .await?;
     assert_eq!(
-        shipped_fix_row.get::<String, _>("state"),
+        shipped_fix_row.try_get::<String, _>("state")?,
         "Not Done",
         "must NOT verify fix while Reached Database attacks still arrive after rollout"
     );
-    let shipped_fix_ev: Value = shipped_fix_row.get("evidence");
+    let shipped_fix_ev: Value = shipped_fix_row.try_get("evidence")?;
     assert_eq!(
         shipped_fix_ev
             .pointer("/data/criterion")
