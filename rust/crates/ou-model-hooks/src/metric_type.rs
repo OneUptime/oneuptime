@@ -186,13 +186,10 @@ impl ModelHooks for MetricTypeHooks {
 
     async fn on_hard_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(pids) = on_delete.carry_forward.get::<Vec<String>>() {
-            self.bump_projects(pids.iter().cloned()).await;
-        }
-        Ok(())
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }

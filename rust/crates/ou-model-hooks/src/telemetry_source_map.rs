@@ -613,14 +613,11 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
     async fn on_hard_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(carry) = on_delete.carry_forward.get::<SourceMapDeleteCarry>() {
-            self.cleanup_unreferenced_content(&carry.refs).await;
-        }
-        Ok(())
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 
