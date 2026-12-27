@@ -803,3 +803,165 @@ async fn record_collected_lineage(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn record_collected_lineage_merges_duplicate_sightings_and_soft_deletes_stale_view_edges(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let store_id = Uuid::new_v4();
+        let upstream_id = Uuid::new_v4();
+        let downstream_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'LineageTest', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("lin-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider")
+               VALUES ($1, 1, $2, 'warehouse', 'wh-1', 'PostgreSQL', 'postgresql')"#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (aid, key, name) in [
+            (upstream_id, "public.raw_orders", "raw_orders"),
+            (downstream_id, "public.orders_view", "orders_view"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName", "name")
+                   VALUES ($1, 1, $2, $3, $4, 'public', $5)"#,
+            )
+            .bind(aid)
+            .bind(project_id)
+            .bind(store_id)
+            .bind(key)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let asset_id_by_key = HashMap::from([
+            (data_table_key("public", "raw_orders"), upstream_id),
+            (data_table_key("public", "orders_view"), downstream_id),
+        ]);
+        let collected_at = Utc::now();
+
+        // Duplicate Query History sightings for the same pair merge column mappings and keep later sighting,
+        // alongside one View Definition edge.
+        let edges = vec![
+            CollectedLineageEdge {
+                source: "Query History".to_string(),
+                upstream_database: None,
+                upstream_schema: "public".to_string(),
+                upstream_table: "raw_orders".to_string(),
+                downstream_schema: "public".to_string(),
+                downstream_table: "orders_view".to_string(),
+                seconds_since_seen: Some(120),
+                seen_by: Some("old-runner".to_string()),
+                column_mappings: vec![ColumnMapping {
+                    upstream_column: "id".to_string(),
+                    downstream_column: "order_id".to_string(),
+                }],
+            },
+            CollectedLineageEdge {
+                source: "Query History".to_string(),
+                upstream_database: None,
+                upstream_schema: "public".to_string(),
+                upstream_table: "raw_orders".to_string(),
+                downstream_schema: "public".to_string(),
+                downstream_table: "orders_view".to_string(),
+                seconds_since_seen: Some(10),
+                seen_by: Some("new-runner".to_string()),
+                column_mappings: vec![ColumnMapping {
+                    upstream_column: "total".to_string(),
+                    downstream_column: "amount".to_string(),
+                }],
+            },
+            CollectedLineageEdge {
+                source: "View Definition".to_string(),
+                upstream_database: None,
+                upstream_schema: "public".to_string(),
+                upstream_table: "raw_orders".to_string(),
+                downstream_schema: "public".to_string(),
+                downstream_table: "orders_view".to_string(),
+                seconds_since_seen: None,
+                seen_by: None,
+                column_mappings: Vec::new(),
+            },
+        ];
+        record_collected_lineage(
+            &pool,
+            &service,
+            &CollectedLineageBatch {
+                project_id,
+                engine: "postgresql",
+                database_name: Some("analytics"),
+                lineage: &edges,
+                is_view_lineage_complete: true,
+                asset_id_by_key: &asset_id_by_key,
+                collected_at,
+            },
+        )
+        .await?;
+
+        let rows: Vec<(String, Option<String>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "source", "seenBy", "columnMappings"
+               FROM "DataAssetLineage"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "source" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].0, "Query History");
+        assert_eq!(rows[0].1.as_deref(), Some("new-runner"));
+        assert_eq!(
+            rows[0].2.as_ref().and_then(Value::as_array).map(Vec::len),
+            Some(2),
+            "{:?}",
+            rows[0].2
+        );
+        assert_eq!(rows[1].0, "View Definition");
+
+        // Second pass with `is_view_lineage_complete = true` and no View Definition edges
+        // soft-deletes the stale View Definition edge while preserving Query History.
+        record_collected_lineage(
+            &pool,
+            &service,
+            &CollectedLineageBatch {
+                project_id,
+                engine: "postgresql",
+                database_name: Some("analytics"),
+                lineage: &[],
+                is_view_lineage_complete: true,
+                asset_id_by_key: &asset_id_by_key,
+                collected_at: collected_at + chrono::Duration::minutes(5),
+            },
+        )
+        .await?;
+        let active_sources: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "source" FROM "DataAssetLineage"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(active_sources, vec!["Query History".to_string()]);
+        Ok(())
+    }
+}

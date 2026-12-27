@@ -1536,5 +1536,52 @@ mod tests {
             &archived_mon,
             &HashSet::new()
         ));
+
+        // resolve_partial_outage_status: excludes Maintenance and picks highest severity when
+        // neither "Partial Outage" nor "Degraded" is present.
+        let mk_status = |name: &str, prio: i64, op: bool, off: bool| -> (Uuid, NodeRow) {
+            let id = Uuid::new_v4();
+            let mut row = NodeRow::new();
+            row.insert("_id".into(), json!(id.to_string()));
+            row.insert("name".into(), json!(name));
+            row.insert("priority".into(), json!(prio));
+            row.insert("isOperationalState".into(), json!(op));
+            row.insert("isOfflineState".into(), json!(off));
+            row.insert("isArchived".into(), json!(false));
+            (id, row)
+        };
+        let (id_op, r_op) = mk_status("Operational", 1, true, false);
+        let (id_maint, r_maint) = mk_status("Scheduled Maintenance", 2, false, false);
+        let (id_slow, r_slow) = mk_status("Slow Response", 3, false, false);
+        let (id_major, r_major) = mk_status("Major Issues", 4, false, false);
+        let (id_off, r_off) = mk_status("Offline", 5, false, true);
+        let rows = vec![r_op, r_maint, r_slow, r_major, r_off];
+        let index_by_id = HashMap::from([
+            (id_op, 0),
+            (id_maint, 1),
+            (id_slow, 2),
+            (id_major, 3),
+            (id_off, 4),
+        ]);
+        let picked = resolve_partial_outage_status(&rows, &index_by_id);
+        assert_eq!(
+            picked.and_then(|r| r.get("name")).and_then(Value::as_str),
+            Some("Major Issues")
+        );
+
+        // When only Maintenance candidates exist between Operational and Offline, falls back to them.
+        let (m_op_id, m_op) = mk_status("Operational", 1, true, false);
+        let (m_m1_id, m_m1) = mk_status("Planned Maintenance", 2, false, false);
+        let (m_m2_id, m_m2) = mk_status("Emergency Maintenance", 3, false, false);
+        let (m_off_id, m_off) = mk_status("Offline", 4, false, true);
+        let maint_rows = vec![m_op, m_m1, m_m2, m_off];
+        let maint_idx = HashMap::from([(m_op_id, 0), (m_m1_id, 1), (m_m2_id, 2), (m_off_id, 3)]);
+        let picked_maint = resolve_partial_outage_status(&maint_rows, &maint_idx);
+        assert_eq!(
+            picked_maint
+                .and_then(|r| r.get("name"))
+                .and_then(Value::as_str),
+            Some("Emergency Maintenance")
+        );
     }
 }

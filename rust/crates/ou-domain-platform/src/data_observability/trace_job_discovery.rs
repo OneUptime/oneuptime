@@ -1410,4 +1410,103 @@ mod tests {
         // Simultaneous starts -> none.
         assert_eq!(expected_interval_in_seconds(&[base; 5]), None);
     }
+
+    #[tokio::test]
+    async fn upsert_lineage_edges_refreshes_last_seen_and_handles_batch_race(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let store_id = Uuid::new_v4();
+        let pipeline_id = Uuid::new_v4();
+        let asset_a = Uuid::new_v4();
+        let asset_b = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'TraceEdgeTest', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("te-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind", "provider")
+               VALUES ($1, 1, $2, 'db', 'db-1', 'PostgreSQL', 'postgresql')"#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName", "pipelineKey")
+               VALUES ($1, 1, $2, 'ns', 'job', 'ns/job')"#,
+        )
+        .bind(pipeline_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (aid, key, name) in [
+            (asset_a, "public.src_a", "src_a"),
+            (asset_b, "public.dst_b", "dst_b"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "DataAsset" ("_id", "version", "projectId", "dataStoreId", "assetKey", "schemaName", "name")
+                   VALUES ($1, 1, $2, $3, $4, 'public', $5)"#,
+            )
+            .bind(aid)
+            .bind(project_id)
+            .bind(store_id)
+            .bind(key)
+            .bind(name)
+            .execute(&pool)
+            .await?;
+        }
+
+        let t0 = Utc::now() - Duration::hours(2);
+        let t1 = Utc::now();
+        // Batch contains one valid edge and one edge with a non-existent downstream FK so the
+        // multi-row insert fails and falls back to per-edge inserts.
+        let missing_asset = Uuid::new_v4();
+        upsert_lineage_edges(
+            &pool,
+            project_id,
+            pipeline_id,
+            &[(Some(asset_a), asset_b), (Some(asset_a), missing_asset)],
+            t0,
+        )
+        .await?;
+
+        let kept: Vec<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "lastSeenAt" FROM "DataAssetLineage"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(kept.len(), 1);
+
+        // Subsequent sighting after precision threshold updates `lastSeenAt`.
+        upsert_lineage_edges(
+            &pool,
+            project_id,
+            pipeline_id,
+            &[(Some(asset_a), asset_b)],
+            t1,
+        )
+        .await?;
+        let refreshed: DateTime<Utc> = sqlx::query_scalar(
+            r#"SELECT "lastSeenAt" FROM "DataAssetLineage"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            refreshed > kept[0],
+            "expected lastSeenAt refresh: {refreshed} vs {}",
+            kept[0]
+        );
+        Ok(())
+    }
 }

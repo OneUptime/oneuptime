@@ -438,5 +438,24 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(shop["dataStoreId"], Uuid::from_u128(1).to_string());
         assert_eq!(shop["readerCount"], 2);
+
+        // `kind_of_engine` maps all 12 supported engines and returns None for unknown ones.
+        for (engine, expected) in [
+            ("sqlserver", Some("SQL Server")),
+            ("postgresql", Some("PostgreSQL")),
+            ("mysql", Some("MySQL")),
+            ("redshift", Some("AWS Redshift Cluster")),
+            ("snowflake", Some("Snowflake")),
+            ("bigquery", Some("Google BigQuery Dataset")),
+            ("clickhouse", Some("ClickHouse")),
+            ("databricks", Some("Databricks")),
+            ("athena", Some("Amazon Athena")),
+            ("oracle", Some("Oracle")),
+            ("mongodb", Some("MongoDB")),
+            ("dataverse", Some("Microsoft Dataverse")),
+            ("unknown-engine", None),
+        ] {
+            assert_eq!(kind_of_engine(engine), expected, "{engine}");
+        }
     }
 }

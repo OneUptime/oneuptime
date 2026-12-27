@@ -1184,4 +1184,93 @@ mod tests {
         assert_eq!(agg.0["truncated"], json!(false));
         Ok(())
     }
+
+    #[tokio::test]
+    async fn resolve_public_slo_target_id_handles_pinned_missing_and_duplicate_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'PubSloTest', $2, NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(format!("pslo-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let slo_unique = Uuid::new_v4();
+        let slo_dup1 = Uuid::new_v4();
+        let slo_dup2 = Uuid::new_v4();
+        for (sid, name) in [
+            (slo_unique, "Unique SLO"),
+            (slo_dup1, "Shared SLO"),
+            (slo_dup2, "Shared SLO"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "ServiceLevelObjective"
+                       ("_id", "version", "projectId", "name", "slug", "sliType", "targetPercentage",
+                        "windowType", "windowDays", "multiMonitorMode", "sloStatus", "isEnabled",
+                        "isArchived", "atRiskThresholdPercentage", "deploymentsAllowed")
+                   VALUES ($1, 1, $2, $3, $4, 'Monitor Uptime', 99.9, 'Rolling', 30, 'AnyDown',
+                           'Healthy', TRUE, FALSE, 25.0, TRUE)"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("slo-{}", sid.simple()))
+            .execute(&pool)
+            .await?;
+        }
+
+        let base = PlatformDomainState::in_memory();
+        let pg_store = crate::pg_store::PgPlatformStore::new(pool.clone(), &base.config);
+        let pg_state = PlatformDomainState {
+            store: Arc::new(pg_store),
+            ..base
+        };
+        let proj_str = project_id.to_string();
+
+        assert_eq!(
+            resolve_public_slo_target_id(
+                &pg_state,
+                &proj_str,
+                &SloWidgetTarget::Pinned(slo_unique),
+            )
+            .await?,
+            slo_unique.to_string()
+        );
+        assert_eq!(
+            resolve_public_slo_target_id(
+                &pg_state,
+                &proj_str,
+                &SloWidgetTarget::Selected("Unique SLO".to_string()),
+            )
+            .await?,
+            slo_unique.to_string()
+        );
+        let dup_err = resolve_public_slo_target_id(
+            &pg_state,
+            &proj_str,
+            &SloWidgetTarget::Selected("Shared SLO".to_string()),
+        )
+        .await;
+        assert!(
+            matches!(dup_err, Err(PlatformError::BadData(_))),
+            "{dup_err:?}"
+        );
+        let missing_err = resolve_public_slo_target_id(
+            &pg_state,
+            &proj_str,
+            &SloWidgetTarget::Selected("No Such SLO".to_string()),
+        )
+        .await;
+        assert!(
+            matches!(missing_err, Err(PlatformError::NotFound(_))),
+            "{missing_err:?}"
+        );
+        Ok(())
+    }
 }

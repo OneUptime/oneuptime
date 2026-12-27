@@ -915,4 +915,40 @@ mod tests {
             .await?;
         Ok(id)
     }
+
+    #[test]
+    fn extract_file_names_and_format_answer_value_cover_files_arrays_and_primitives() {
+        assert_eq!(
+            extract_file_names(&json!({ "fileId": "f1", "name": " screenshot.png " })),
+            vec!["screenshot.png".to_string()]
+        );
+        assert_eq!(
+            extract_file_names(&json!([
+                { "fileType": "image/png", "name": "a.png" },
+                { "fileId": "f2", "name": "   " },
+                { "unrelated": true, "name": "skip.txt" },
+                { "fileId": "f3", "name": "b.pdf" }
+            ])),
+            vec!["a.png".to_string(), "b.pdf".to_string()]
+        );
+        assert!(extract_file_names(&json!("not-a-file")).is_empty());
+
+        assert_eq!(
+            format_answer_value(
+                Some(&json!({ "fileId": "f1", "name": "report.csv" })),
+                Some("ignored-display")
+            ),
+            "report.csv"
+        );
+        assert_eq!(format_answer_value(Some(&json!(true)), None), "Yes");
+        assert_eq!(format_answer_value(Some(&json!(false)), None), "No");
+        assert_eq!(format_answer_value(Some(&json!(42)), None), "42");
+        assert_eq!(
+            format_answer_value(Some(&json!([" alpha ", 7, true, null, "  "])), None),
+            "alpha, 7, true"
+        );
+        assert_eq!(format_answer_value(Some(&json!({"k": "v"})), None), "");
+        assert_eq!(format_answer_value(None, None), "");
+        assert_eq!(format_answer_value(None, Some("Displayed")), "Displayed");
+    }
 }

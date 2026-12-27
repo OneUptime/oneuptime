@@ -682,3 +682,32 @@ pub async fn plan_due_checks_for_agent(
     }
     Ok(plan)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_table_key_and_settings_default_match_expected_values() {
+        assert_eq!(
+            split_table_key("public.orders"),
+            ("public".to_string(), "orders".to_string())
+        );
+        assert_eq!(
+            split_table_key("a.b.c"),
+            ("a".to_string(), "b.c".to_string())
+        );
+        assert_eq!(
+            split_table_key("orders"),
+            (String::new(), "orders".to_string())
+        );
+        assert_eq!(
+            split_table_key(".leading"),
+            (String::new(), ".leading".to_string())
+        );
+        let defaults = DataObservabilitySettings::default();
+        assert_eq!(defaults.max_gigabytes_scanned_per_check, 10);
+        assert!(defaults.wait_when_database_is_busy);
+        assert!(!defaults.keep_failing_rows);
+    }
+}
