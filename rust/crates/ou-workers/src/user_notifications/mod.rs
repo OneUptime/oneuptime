@@ -78,6 +78,7 @@ use uuid::Uuid;
 
 mod blocked_project;
 mod chat_words;
+mod future_updates;
 mod methods;
 mod notice;
 mod push_and_messaging;

@@ -39,6 +39,7 @@ mod chat_servers_away;
 mod chat_titles;
 mod failed_pages;
 mod named_messages;
+mod owner_future_updates;
 mod refused_recipients;
 mod secret_messages;
 mod senders;
