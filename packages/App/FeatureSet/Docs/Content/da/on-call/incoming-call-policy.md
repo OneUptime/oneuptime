@@ -155,8 +155,8 @@ En regel ringer til en person på det nummer, personen har bekræftet til indgå
 
 :::steps
 1. Åbn **Brugerindstillinger** > **Tilkaldelser og opkald** > **Indgående telefonnumre**. **Tilkaldelser og opkald** er et afsnit i sidemenuen, der starter foldet sammen.
-2. Klik i kortet **Telefonnumre til indgående opkaldsrouting** på **Tilføj Telefonnummer til indgående opkaldsrouting**, og indtast nummeret med landekode, fx `+15551234567`.
-3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny.
+2. Kortet **Telefonnummer til indgående opkald** siger, hvilken af dine telefoner der ringer. Klik på **Tilføj telefonnummer**, eller på **Brug et andet nummer**, hvis det nu er dit nummer til vagtopkald, der ringer, og indtast nummeret med landekode, fx `+15551234567`.
+3. Indtast den 6-cifrede kode, som OneUptime sender til nummeret via SMS på det sprog, du bruger OneUptime på, under **Bekræftelseskode**, og klik på **Bekræft**. **Send en ny kode** sender en ny. Et nummer, du allerede har bekræftet til vagtopkald, kræver ingen kode.
 :::
 
 Hver person kan have ét bekræftet nummer pr. projekt. For at skifte det skal du først slette det gamle nummer. Disse numre er adskilt fra telefonnumrene under **Notifikationsmetoder**, som vagttilkald bruger. Se [Notifikationsmetoder](/docs/notifications/notification-methods).

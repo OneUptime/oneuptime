@@ -155,8 +155,8 @@ Una regla hace sonar a una persona en el número que verificó para llamadas ent
 
 :::steps
 1. Abre **Ajustes de usuario** > **Avisos de guardia y llamadas** > **Números de teléfono entrantes**. **Avisos de guardia y llamadas** es una sección del menú lateral que empieza plegada.
-2. En la tarjeta **Números de teléfono para enrutamiento de llamadas entrantes**, haz clic en **Añadir Número de teléfono para enrutamiento de llamadas entrantes** y escribe el número con su prefijo de país, por ejemplo `+15551234567`.
-3. Escribe el código de 6 dígitos que OneUptime le envía por SMS, en el idioma en que usas OneUptime, en **Código de verificación** y haz clic en **Verificar**. **Enviar un código nuevo** envía otro.
+2. La tarjeta **Número de teléfono para llamadas entrantes** dice cuál de tus teléfonos suena. Haz clic en **Añadir número de teléfono**, o en **Usar otro número** si ahora suena tu número para llamadas de guardia, y escribe el número con su prefijo de país, por ejemplo `+15551234567`.
+3. Escribe el código de 6 dígitos que OneUptime le envía por SMS, en el idioma en que usas OneUptime, en **Código de verificación** y haz clic en **Verificar**. **Enviar un código nuevo** envía otro. Un número que ya verificaste para llamadas de guardia no necesita código.
 :::
 
 Cada persona puede tener un número verificado por proyecto. Para cambiarlo, elimina primero el número antiguo. Estos números son distintos de los números de teléfono de **Métodos de notificación**, que usan los avisos de guardia. Consulta [Métodos de notificación](/docs/notifications/notification-methods).

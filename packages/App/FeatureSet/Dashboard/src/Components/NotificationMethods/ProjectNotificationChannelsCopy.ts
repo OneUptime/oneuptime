@@ -360,7 +360,9 @@ export const CHANNEL_GATED_METHOD_LISTS: ReadonlyArray<ChannelGatedMethodListDef
       offSentence: translationKey(
         "Numbers for incoming calls are verified by SMS, which is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels.",
       ),
-      noItemsWhileOff: NO_PHONE_NUMBERS_YET,
+      noItemsWhileOff: translationKey(
+        "Incoming calls ring none of your phones.",
+      ),
     },
   ];
 

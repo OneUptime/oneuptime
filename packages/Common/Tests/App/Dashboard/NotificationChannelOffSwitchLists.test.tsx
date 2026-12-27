@@ -208,7 +208,7 @@ const METHOD_LISTS: Array<MethodList> = [
     modelType: UserIncomingCallNumber,
     columns: { phone: new Phone("+15551230177") as never },
     isCodeActionRefusedWhileOff: true,
-    usualEmptyAsk: "Add one to receive routed incoming calls.",
+    usualEmptyAsk: "Add a number, so that callers can reach you.",
   },
 ];
 

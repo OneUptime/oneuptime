@@ -155,8 +155,8 @@ En regel ringer en person på det nummer som personen har verifierat för inkomm
 
 :::steps
 1. Öppna **Användarinställningar** > **Jourlarm och samtal** > **Inkommande telefonnummer**. **Jourlarm och samtal** är ett avsnitt i sidomenyn som börjar hopfällt.
-2. Klicka på **Lägg till Telefonnummer för inkommande samtalsroutning** i kortet **Telefonnummer för inkommande samtalsroutning** och ange numret med landsnummer, till exempel `+15551234567`.
-3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny.
+2. Kortet **Telefonnummer för inkommande samtal** säger vilken av dina telefoner som ringer. Klicka på **Lägg till telefonnummer**, eller på **Använd ett annat nummer** om det nu är ditt nummer för joursamtal som ringer, och ange numret med landsnummer, till exempel `+15551234567`.
+3. Ange den 6-siffriga kod som OneUptime skickar till numret via SMS, på det språk du använder OneUptime på, under **Verifieringskod** och klicka på **Verifiera**. **Skicka en ny kod** skickar en ny. Ett nummer som du redan har verifierat för joursamtal behöver ingen kod.
 :::
 
 Varje person kan ha ett verifierat nummer per projekt. För att byta det tar du först bort det gamla numret. De här numren är skilda från telefonnumren under **Aviseringsmetoder**, som jourlarm använder. Se [Aviseringsmetoder](/docs/notifications/notification-methods).

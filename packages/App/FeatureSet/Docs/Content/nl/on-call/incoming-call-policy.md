@@ -155,8 +155,8 @@ Een regel laat een persoon overgaan op het nummer dat die persoon in dit project
 
 :::steps
 1. Open **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**. **Oproepen en gesprekken** is een sectie van het zijmenu die ingeklapt begint.
-2. Klik in de kaart **Telefoonnummers voor inkomende oproeproutering** op **Telefoonnummer voor inkomende oproeproutering toevoegen** en vul het nummer in met de landcode, zoals `+15551234567`.
-3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe.
+2. De kaart **Telefoonnummer voor inkomende oproepen** zegt welke van uw telefoons overgaat. Klik op **Telefoonnummer toevoegen**, of op **Een ander nummer gebruiken** als nu uw nummer voor bereikbaarheidsoproepen overgaat, en vul het nummer in met de landcode, zoals `+15551234567`.
+3. Vul de 6-cijferige code die OneUptime per SMS, in de taal waarin u OneUptime gebruikt, naar het nummer stuurt in onder **Verificatiecode**, en klik op **Verifiëren**. **Nieuwe code sturen** stuurt een nieuwe. Een nummer dat u al voor bereikbaarheidsoproepen hebt geverifieerd, heeft geen code nodig.
 :::
 
 Iedereen kan één geverifieerd nummer per project hebben. Om het te wijzigen, verwijdert u eerst het oude nummer. Deze nummers staan los van de telefoonnummers onder **Meldingsmethoden**, die oproepen voor bereikbaarheidsdiensten gebruiken. Zie [Meldingsmethoden](/docs/notifications/notification-methods).
