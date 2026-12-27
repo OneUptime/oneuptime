@@ -1220,6 +1220,7 @@ impl RateLimitStore for Unreachable {
 
 /// Node's Reauthentication bucket: ten tries per person and client in
 /// fifteen minutes, the prompt's options counted with the confirmations.
+/// One that is refused says when the next is taken (#20734).
 #[tokio::test]
 async fn confirmations_are_counted_per_person_and_client() -> TestResult {
     let fx = world()?;
@@ -1234,10 +1235,10 @@ async fn confirmations_are_counted_per_person_and_client() -> TestResult {
         .assert_error(StatusCode::BAD_REQUEST, NO_PASSKEY_MESSAGE);
     confirm(&fx, json!({ "password": PASSWORD }))
         .await?
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS_MESSAGE);
+        .assert_refused_for(1..=900, TOO_MANY_ATTEMPTS_MESSAGE);
     prompt(&fx, "Passkey")
         .await?
-        .assert_error(StatusCode::TOO_MANY_REQUESTS, TOO_MANY_ATTEMPTS_MESSAGE);
+        .assert_refused_for(1..=900, TOO_MANY_ATTEMPTS_MESSAGE);
     // Another client of the same person, and another person, have their own.
     fx.post("/api/user/reauthentication")
         .by_owner()

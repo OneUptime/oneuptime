@@ -505,19 +505,17 @@ async fn a_send_time_in_the_future_is_a_whole_cooldown() -> TestResult {
     skewed.verification_code_sent_at_ms = Some(fx.now_ms() + 10_000);
     fx.store.insert_notification_channel(skewed);
 
-    let refused = resend(&fx, kind, ROW).await?;
-    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(
-        refused.message().starts_with("Please wait 60 seconds "),
-        "{}",
-        refused.message()
+    resend(&fx, kind, ROW).await?.assert_refused_for(
+        60..=60,
+        "Please wait 60 seconds before requesting another verification code.",
     );
     assert_eq!(row(&fx, kind, ROW).await?.verification_code_digest, None);
     Ok(())
 }
 
 /// Node's words for a resend inside the cooldown, rounded up to a whole
-/// second and never "0 seconds" while the cooldown still runs.
+/// second and never "0 seconds" while the cooldown still runs; `Retry-After` says the same
+/// (#20734).
 #[tokio::test]
 async fn a_resend_inside_the_cooldown_says_how_long_to_wait() -> TestResult {
     let fx = Fixture::new()?;
@@ -527,13 +525,13 @@ async fn a_resend_inside_the_cooldown_says_how_long_to_wait() -> TestResult {
     resend(&fx, kind, ROW).await?.assert_ok();
 
     fx.advance_ms(29_500);
-    resend(&fx, kind, ROW).await?.assert_error(
-        StatusCode::TOO_MANY_REQUESTS,
+    resend(&fx, kind, ROW).await?.assert_refused_for(
+        31..=31,
         "Please wait 31 seconds before requesting another verification code.",
     );
     fx.advance_ms(30_000);
-    resend(&fx, kind, ROW).await?.assert_error(
-        StatusCode::TOO_MANY_REQUESTS,
+    resend(&fx, kind, ROW).await?.assert_refused_for(
+        1..=1,
         "Please wait 1 seconds before requesting another verification code.",
     );
     Ok(())
@@ -893,7 +891,8 @@ async fn verification_status_and_resend_report_cannot_send_reason() -> TestResul
 /// Codes tried and new codes asked for are counted per method, per person and per client address
 /// before anything is read (Node's `VerificationCodeRateLimit`): within fifteen minutes the
 /// eleventh try at one method is refused, and the sixth new code asked for one, whatever their
-/// answers were; another method of the person's is tried as before.
+/// answers were, and is told when the next is taken (#20734); another method of the person's is
+/// tried as before.
 #[tokio::test]
 async fn a_method_is_tried_and_asked_for_only_so_often() -> TestResult {
     for kind in KINDS {
@@ -906,17 +905,19 @@ async fn a_method_is_tried_and_asked_for_only_so_often() -> TestResult {
                 .await?
                 .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
         }
-        verify(&fx, kind, OTHER_ROW, CODE).await?.assert_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many verification attempts. Please try again later.",
-        );
+        verify(&fx, kind, OTHER_ROW, CODE)
+            .await?
+            .assert_refused_for(
+                1..=900,
+                "Too many verification attempts. Please try again later.",
+            );
         for _ in 0..5 {
             resend(&fx, kind, OTHER_ROW)
                 .await?
                 .assert_error(StatusCode::BAD_REQUEST, CHANNEL_NOT_FOUND_MESSAGE);
         }
-        resend(&fx, kind, OTHER_ROW).await?.assert_error(
-            StatusCode::TOO_MANY_REQUESTS,
+        resend(&fx, kind, OTHER_ROW).await?.assert_refused_for(
+            1..=900,
             "Too many verification codes requested. Please try again later.",
         );
 

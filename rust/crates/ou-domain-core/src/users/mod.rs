@@ -460,16 +460,12 @@ pub async fn issue_channel_verification_code(
     assert_code_can_be_sent(state, &channel).await?;
 
     let now_ms = state.now_ms();
-    let remaining_secs = resend_retry_after_seconds(
+    assert_resend_cooldown_is_over(
+        state,
         channel.verification_code_sent_at_ms,
         now_ms,
-        state.config.verification_resend_cooldown_seconds,
-    );
-    if remaining_secs > 0 {
-        return Err(DomainError::TooManyRequests(format!(
-            "Please wait {remaining_secs} seconds before requesting another verification code."
-        )));
-    }
+        "requesting another verification code",
+    )?;
 
     let code = generate_six_digit_code();
     let digest =
@@ -511,31 +507,41 @@ pub const fn already_verified_on_resend(kind: VerificationChannelKind) -> &'stat
 /// `getResendRetryAfterSeconds`): at least 1 while the cooldown runs, and the
 /// whole cooldown when the send time is in the future - a clock went
 /// backwards, which is no reason to send freely.
-pub(super) fn resend_retry_after_seconds(
-    sent_at_ms: Option<i64>,
-    now_ms: i64,
-    cooldown_seconds: i64,
-) -> i64 {
+fn resend_retry_after_seconds(sent_at_ms: Option<i64>, now_ms: i64, cooldown_seconds: i64) -> u64 {
     let Some(sent_at_ms) = sent_at_ms else {
         return 0;
     };
-    let elapsed_ms = now_ms.saturating_sub(sent_at_ms);
-    if elapsed_ms < 0 {
-        return cooldown_seconds;
-    }
+    let elapsed_ms = now_ms.saturating_sub(sent_at_ms).max(0);
     let remaining_ms = cooldown_seconds
         .saturating_mul(1_000)
         .saturating_sub(elapsed_ms);
-    if remaining_ms <= 0 {
-        return 0;
+    u64::try_from(remaining_ms).unwrap_or(0).div_ceil(1_000)
+}
+
+/// Refuses `asked`, another code for a row last sent one at `sent_at_ms`, while the cooldown
+/// runs, and says how long it still does.
+pub(super) fn assert_resend_cooldown_is_over(
+    state: &CoreDomainState,
+    sent_at_ms: Option<i64>,
+    now_ms: i64,
+    asked: &str,
+) -> Result<(), DomainError> {
+    let cooldown_seconds = state.config.verification_resend_cooldown_seconds;
+    let retry_after_secs = resend_retry_after_seconds(sent_at_ms, now_ms, cooldown_seconds);
+    if retry_after_secs == 0 {
+        return Ok(());
     }
-    (remaining_ms + 999) / 1_000
+    Err(DomainError::TooManyRequestsWithRetryAfter {
+        message: format!("Please wait {retry_after_secs} seconds before {asked}."),
+        retry_after_secs,
+    })
 }
 
 /// Counts one code tried, or asked for, for a notification method (Node's
 /// `VerificationCodeRateLimit` middleware): per method (`itemId` as the request names it), per
 /// person and per client address, before anything is read. Over a limit the request is refused
-/// with the bucket's words; a counter that cannot be read lets it go on, as Node's did.
+/// with the bucket's words and the time until the next is taken; a counter that cannot be read
+/// lets it go on, as Node's did.
 pub(super) async fn assert_within_verification_limit(
     state: &CoreDomainState,
     bucket: VerificationCodeRateLimitBucket,
@@ -551,9 +557,13 @@ pub(super) async fn assert_within_verification_limit(
         .consume(bucket, &item_key, &user_key, client_ip)
         .await
     {
-        RateLimitDecision::RateLimited { .. } => Err(DomainError::TooManyRequests(
-            bucket.refusal_message().to_string(),
-        )),
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Err(DomainError::TooManyRequestsWithRetryAfter {
+            message: bucket.refusal_message().to_string(),
+            retry_after_secs: retry_after_seconds,
+        }),
         RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => Ok(()),
     }
 }

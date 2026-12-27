@@ -901,9 +901,13 @@ async fn assert_within_rate_limit(
         .await
     {
         RateLimitDecision::Allowed => Ok(()),
-        RateLimitDecision::RateLimited { .. } => Err(DomainError::TooManyRequests(
-            TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
-        )),
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Err(DomainError::TooManyRequestsWithRetryAfter {
+            message: TOO_MANY_ATTEMPTS_MESSAGE.to_string(),
+            retry_after_secs: retry_after_seconds,
+        }),
         RateLimitDecision::CounterUnavailable => Err(DomainError::ServiceUnavailable(
             UNAVAILABLE_MESSAGE.to_string(),
         )),

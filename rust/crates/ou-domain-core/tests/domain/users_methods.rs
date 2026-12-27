@@ -1148,8 +1148,8 @@ async fn a_telegram_resend_rotates_the_token() -> TestResult {
 
     // The next one waits a minute, so that a code somebody is just sending is not taken away.
     fx.advance_ms(20_000);
-    resend(json!({ "itemId": ROW })).await?.assert_error(
-        StatusCode::TOO_MANY_REQUESTS,
+    resend(json!({ "itemId": ROW })).await?.assert_refused_for(
+        40..=40,
         "Please wait 40 seconds before rotating the Telegram verification code.",
     );
     assert_eq!(telegram_token(&fx).await?, rotated);
@@ -1593,8 +1593,8 @@ async fn a_telegram_token_is_rotated_at_most_once_a_minute() -> TestResult {
         .verification_token;
 
     fx.advance_ms(45_000);
-    rotate().await?.assert_error(
-        StatusCode::TOO_MANY_REQUESTS,
+    rotate().await?.assert_refused_for(
+        15..=15,
         "Please wait 15 seconds before rotating the Telegram verification code.",
     );
     let kept = fx.store.get_telegram_channel(ROW).await?.ok_or("gone")?;
