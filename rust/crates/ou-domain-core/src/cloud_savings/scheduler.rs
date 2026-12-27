@@ -278,27 +278,30 @@ impl Engine {
         now: DateTime<Utc>,
         deadline: Option<&JobDeadline>,
     ) -> Result<u64, sqlx::Error> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT {SCHEDULE_COLUMNS} FROM "CloudOffHoursSchedule"
+        let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId" FROM "CloudOffHoursSchedule"
                WHERE "isEnabled" = TRUE AND "deletedAt" IS NULL
                ORDER BY "lastRunAt" ASC NULLS FIRST, "_id" ASC
-               LIMIT $1"#
-        )))
+               LIMIT $1"#,
+        )
         .bind(SCHEDULES_PER_RUN)
         .fetch_all(&self.pool)
         .await?;
         let mut acted = 0u64;
-        for row in rows {
+        for (id, project_id) in due {
             if deadline.is_some_and(JobDeadline::has_passed) {
                 break;
             }
-            let schedule = Schedule::from_row(&row)?;
-            match self.run_schedule(&schedule, now, deadline).await {
+            // Read as its turn comes: the stops of those before it may have taken minutes.
+            let ran = match load_schedule(&self.pool, id, project_id).await {
+                Ok(Some(schedule)) => self.run_schedule(&schedule, now, deadline).await,
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            match ran {
                 Ok(Some(summary)) if summary.stopped > 0 || summary.started > 0 => acted += 1,
                 Ok(_) => {}
-                Err(error) => {
-                    tracing::error!("Off-hours schedule {} could not run: {error}", schedule.id)
-                }
+                Err(error) => tracing::error!("Off-hours schedule {id} could not run: {error}"),
             }
         }
         match self.start_left_stops(now, deadline).await {
@@ -487,6 +490,21 @@ impl Engine {
         Ok(Some(summary))
     }
 
+    /// Whether the schedule is on, and as it was read. Once it is not, its run leaves the rest to
+    /// the next one, which reads it anew.
+    async fn is_as_read(&self, schedule: &Schedule) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM "CloudOffHoursSchedule"
+                   WHERE "_id" = $1 AND "version" IS NOT DISTINCT FROM $2
+                     AND "isEnabled" = TRUE AND "deletedAt" IS NULL)"#,
+        )
+        .bind(schedule.id)
+        .bind(schedule.version)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     async fn stop_picked(
         &self,
         schedule: &Schedule,
@@ -532,6 +550,9 @@ impl Engine {
             .await?;
             if busy.is_some() {
                 continue;
+            }
+            if !self.is_as_read(schedule).await? {
+                return Ok(());
             }
             let id = Uuid::new_v4();
             sqlx::query(
