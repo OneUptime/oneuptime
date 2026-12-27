@@ -169,6 +169,7 @@ import MonitorStepStorageArrayMonitor, {
   MonitorStepStorageArrayMonitorUtil,
 } from "Common/Types/Monitor/MonitorStepStorageArrayMonitor";
 import Link from "Common/UI/Components/Link/Link";
+import { MONITOR_ADDRESS_WORDS, parseMonitorPort } from "./MonitorAddressField";
 import MonitorAddressHelp from "./MonitorAddressHelp";
 import ExceptionMonitorStepForm from "./ExceptionMonitor/ExceptionMonitorStepForm";
 import ProfileMonitorStepForm from "./ProfileMonitor/ProfileMonitorStepForm";
@@ -369,6 +370,8 @@ const MonitorStepElement: FunctionComponent<ComponentProps> = (
    */
   const destinationFieldId: string = useId();
   const destinationDescriptionId: string = `${destinationFieldId}-description`;
+  const portFieldId: string = useId();
+  const portDescriptionId: string = `${portFieldId}-description`;
 
   const isRuleMonitorType: boolean = TelemetryAlertRuleUtil.isRuleMonitorType(
     props.monitorType,
@@ -958,6 +961,25 @@ return {
     props.monitorType,
   );
 
+  /*
+   * The step holds a port only while its box does: the one that stood there
+   * before is not what a person who typed on, or emptied the box, means to
+   * save.
+   */
+  const changePort: (value: string, error: string) => void = (
+    value: string,
+    error: string,
+  ): void => {
+    const port: Port | undefined = parseMonitorPort(value);
+
+    setErrors({ ...errors, port: value.trim() && !port ? error : "" });
+    monitorStep.setPort(port);
+
+    if (props.onChange) {
+      props.onChange(MonitorStep.clone(monitorStep));
+    }
+  };
+
   const renderTimeoutAndRetryFields: () => ReactElement = (): ReactElement => {
     return (
       <>
@@ -1214,17 +1236,18 @@ return {
                   <FieldLabelElement
                     title={"Port"}
                     description={MONITOR_PORT_FIELD_DESCRIPTION}
+                    htmlFor={portFieldId}
+                    descriptionId={portDescriptionId}
                     required={true}
                   />
                   <Input
+                    id={portFieldId}
+                    ariaDescribedby={portDescriptionId}
                     initialValue={monitorStep?.data?.monitorDestinationPort?.toString()}
                     placeholder="443"
+                    error={errors["port"]}
                     onChange={(value: string) => {
-                      const port: Port = new Port(value);
-                      monitorStep.setPort(port);
-                      if (props.onChange) {
-                        props.onChange(MonitorStep.clone(monitorStep));
-                      }
+                      changePort(value, MONITOR_ADDRESS_WORDS.portInvalid);
                     }}
                   />
                 </div>
@@ -1866,30 +1889,9 @@ return {
                       placeholder={DEFAULT_NTP_PORT.toString()}
                       type={InputType.NUMBER}
                       ariaLabel="Port"
-                      error={errors["ntpPort"] ? errors["ntpPort"] : undefined}
+                      error={errors["port"]}
                       onChange={(value: string) => {
-                        const trimmed: string = value.trim();
-                        const portNumber: number = Number(trimmed);
-                        const isValidPort: boolean =
-                          Number.isInteger(portNumber) &&
-                          portNumber >= 1 &&
-                          portNumber <= 65535;
-
-                        setErrors({
-                          ...errors,
-                          ntpPort:
-                            trimmed && !isValidPort ? NTP_PORT_FIELD_ERROR : "",
-                        });
-
-                        monitorStep.setPort(
-                          trimmed && isValidPort
-                            ? new Port(portNumber)
-                            : undefined,
-                        );
-
-                        if (props.onChange) {
-                          props.onChange(MonitorStep.clone(monitorStep));
-                        }
+                        changePort(value, NTP_PORT_FIELD_ERROR);
                       }}
                     />
                   </div>

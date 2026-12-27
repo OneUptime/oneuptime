@@ -7,8 +7,14 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import React, { ReactElement } from "react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import React, { ReactElement, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import MonitorStepForm from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorStep";
 import { getMonitorDestinationFieldCopy } from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
@@ -358,9 +364,15 @@ const DESTINATION_TYPES: Array<MonitorType> = [
   MonitorType.Port,
 ];
 
+interface EditorOptions {
+  value?: MonitorStep;
+  isAddressAskedFirst?: boolean;
+  onChange?: (step: MonitorStep) => void;
+}
+
 function editor(
   monitorType: MonitorType,
-  options: { value?: MonitorStep; isAddressAskedFirst?: boolean } = {},
+  options: EditorOptions = {},
 ): ReactElement {
   return (
     <MemoryRouter>
@@ -368,7 +380,7 @@ function editor(
         value={options.value || new MonitorStep()}
         monitorType={monitorType}
         isAddressAskedFirst={options.isAddressAskedFirst}
-        onChange={() => {}}
+        onChange={options.onChange}
         monitorStatusDropdownOptions={[]}
         incidentSeverityDropdownOptions={[]}
         alertSeverityDropdownOptions={[]}
@@ -378,6 +390,45 @@ function editor(
       />
     </MemoryRouter>
   );
+}
+
+function stepWith(data: {
+  destination: URL | IP | Hostname;
+  port?: Port;
+}): MonitorStep {
+  const step: MonitorStep = new MonitorStep();
+  step.setMonitorDestination(data.destination);
+
+  if (data.port) {
+    step.setPort(data.port);
+  }
+
+  return step;
+}
+
+/*
+ * The form as the page around it holds it: what it hands on is what it is
+ * drawn from next. Returns how the step stands.
+ */
+function drawAndEdit(
+  monitorType: MonitorType,
+  options: EditorOptions & { value: MonitorStep },
+): () => MonitorStep {
+  let current: MonitorStep = options.value;
+
+  const Page: () => ReactElement = (): ReactElement => {
+    const [step, setStep] = useState<MonitorStep>(options.value);
+
+    current = step;
+
+    return editor(monitorType, { ...options, value: step, onChange: setStep });
+  };
+
+  render(<Page />);
+
+  return (): MonitorStep => {
+    return current;
+  };
 }
 
 beforeEach(() => {
@@ -490,20 +541,6 @@ describe("the address field of a new probe check", () => {
  * no second Port box.
  */
 describe("Monitor Target, when the address was asked with the type", () => {
-  function stepWith(data: {
-    destination: URL | IP | Hostname;
-    port?: Port;
-  }): MonitorStep {
-    const step: MonitorStep = new MonitorStep();
-    step.setMonitorDestination(data.destination);
-
-    if (data.port) {
-      step.setPort(data.port);
-    }
-
-    return step;
-  }
-
   function target(): HTMLElement {
     return screen.getByTestId("monitor-target-address");
   }
@@ -625,5 +662,115 @@ describe("Monitor Target, when the address was asked with the type", () => {
     expect(
       screen.getByText("Bypass caches on every check"),
     ).toBeInTheDocument();
+  });
+});
+
+/*
+ * A saved monitor's step holds the port its box shows. The box used to hand
+ * on only what was a port and to keep silent of the rest: a monitor was saved
+ * with the last port that stood there, 7000 for a typed 70000 and 5 for an
+ * emptied box.
+ */
+describe("what is typed in a port's box", () => {
+  async function portBox(monitorType: MonitorType): Promise<HTMLElement> {
+    await screen.findByText("Monitor Target");
+
+    if (monitorType === MonitorType.NTP) {
+      fireEvent.click(screen.getByRole("button", { name: "More fields" }));
+    }
+
+    return screen.getByLabelText(/^Port/);
+  }
+
+  function type(box: HTMLElement, value: string): void {
+    fireEvent.change(box, { target: { value } });
+  }
+
+  describe.each([
+    [MonitorType.Port, "Enter a port from 1 to 65535."],
+    [
+      MonitorType.NTP,
+      "Enter a port from 1 to 65535, or leave it empty for 123.",
+    ],
+  ])("%s", (monitorType: MonitorType, error: string) => {
+    test.each([
+      ["70000", undefined, true],
+      ["0", undefined, true],
+      ["-1", undefined, true],
+      ["1.5", undefined, true],
+      ["", undefined, false],
+      ["1", 1, false],
+      ["636", 636, false],
+      ["65535", 65535, false],
+    ])(
+      "%s: the step holds the port %s, and the box says that it is none: %s",
+      async (value: string, port: number | undefined, isRefused: boolean) => {
+        const step: () => MonitorStep = drawAndEdit(monitorType, {
+          value: stepWith({
+            destination: Hostname.fromString("dc01.corp.example.com"),
+            port: new Port(5432),
+          }),
+        });
+
+        const box: HTMLElement = await portBox(monitorType);
+        expect(box).toHaveValue(
+          monitorType === MonitorType.NTP ? 5432 : "5432",
+        );
+
+        type(box, value);
+
+        expect(step().data?.monitorDestinationPort?.toNumber()).toBe(port);
+
+        if (isRefused) {
+          expect(screen.getByText(error)).toBeInTheDocument();
+        } else {
+          expect(screen.queryByText(error)).not.toBeInTheDocument();
+        }
+
+        // The rest of the step stays as it was.
+        expect(step().data?.monitorDestination?.toString()).toBe(
+          "dc01.corp.example.com",
+        );
+      },
+    );
+  });
+
+  test("key by key: the last port on the way to what is none is not kept", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: stepWith({
+        destination: Hostname.fromString("dc01.corp.example.com"),
+      }),
+    });
+
+    const box: HTMLElement = await portBox(MonitorType.Port);
+    const held: Array<number | undefined> = [];
+
+    for (const value of ["7", "70", "700", "7000", "70000", "7000", ""]) {
+      type(box, value);
+      expect(box).toHaveValue(value);
+      held.push(step().data?.monitorDestinationPort?.toNumber());
+    }
+
+    // Saving a step without a port says that it is required (MonitorStep.test.ts).
+    expect(held).toEqual([7, 70, 700, 7000, undefined, 7000, undefined]);
+  });
+
+  test("letters are no part of a port", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: stepWith({
+        destination: Hostname.fromString("dc01.corp.example.com"),
+        port: new Port(389),
+      }),
+    });
+
+    const box: HTMLElement = await portBox(MonitorType.Port);
+
+    type(box, "389/tcp");
+
+    expect(step().data?.monitorDestinationPort).toBeUndefined();
+    expect(box).toHaveValue("389/tcp");
+    expect(box).toHaveAccessibleDescription(
+      "The TCP or UDP port to check, like 443. Enter a port from 1 to 65535.",
+    );
   });
 });
