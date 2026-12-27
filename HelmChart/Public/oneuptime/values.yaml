@@ -942,20 +942,19 @@ gatewayApi:
   customDomains: false
   # OTLP over gRPC from OpenTelemetry exporters, as a GRPCRoute to the
   # Service that serves it. A Gateway may refuse one of an HTTPRoute and a
-  # GRPCRoute that share a name on a listener, so this one needs a name of
-  # its own in hostnames (pointed at your Gateway), or a listener of its own
-  # in parentRefs, such as one on port 4317, named by its sectionName.
+  # GRPCRoute that share a name on a listener, so this one needs a listener of
+  # its own, such as one on port 4317, or a name of its own.
   grpcRoute:
     enabled: false
-    # Example:
-    #   hostnames:
-    #     - otlp.example.com
-    hostnames: []
-    # Empty: gatewayApi.parentRefs. Example:
+    # The listener, named by its sectionName, with the HTTPRoute's named in
+    # gatewayApi.parentRefs. Empty: gatewayApi.parentRefs. Example:
     #   - name: eg
     #     namespace: envoy-gateway-system
     #     sectionName: otlp-grpc
     parentRefs: []
+    # The name, which a listener of your Gateway has to take. Example:
+    #   - otlp.example.com
+    hostnames: []
   # Proxies in front of your Gateway that add to X-Forwarded-For, such as a
   # CDN or WAF, and 1 for GKE's Gateway, whose load balancer adds its own
   # address too: the chart adds them to the trustedProxyHops it sets.

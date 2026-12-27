@@ -740,19 +740,24 @@ a GRPCRoute, `<release>-otlp-grpc`, to the ingest tier when it runs, or to the
 app, the Services that serve it, around the gateway. A Gateway may refuse one
 of an HTTPRoute and a GRPCRoute that share a name on a listener, keeping the
 older, and that can be the HTTPRoute people reach OneUptime through. So the
-GRPCRoute needs a name of its own, pointed at your Gateway (exporters then
-send to `https://otlp.example.com`):
+GRPCRoute needs a listener of its own. Add one to your Gateway, such as this one
+on OTLP's port 4317, with the certificate for `host`:
 
 ```yaml
-gatewayApi:
-  grpcRoute:
-    enabled: true
-    hostnames:
-      - otlp.example.com
+- name: otlp-grpc
+  protocol: HTTPS
+  port: 4317
+  hostname: oneuptime.example.com
+  tls:
+    certificateRefs:
+      - name: oneuptime-tls
+  allowedRoutes:
+    namespaces:
+      from: All
 ```
 
-or a listener of its own, such as one on port 4317, with the HTTPRoute's
-listener named too (exporters then send to `https://oneuptime.example.com:4317`):
+and name the listener of each route in your values (exporters then send to
+`https://oneuptime.example.com:4317`):
 
 ```yaml
 gatewayApi:
@@ -767,6 +772,12 @@ gatewayApi:
         namespace: envoy-gateway-system
         sectionName: otlp-grpc
 ```
+
+Or give it a name of its own in `gatewayApi.grpcRoute.hostnames`, such as
+`otlp.example.com` (exporters then send to `https://otlp.example.com`). Your
+Gateway then needs a listener that takes that name, with a certificate that
+does not hold `host` as well: Envoy Gateway turns HTTP/2 off, which gRPC needs,
+for listeners of one port whose certificates share a name.
 
 `helm install` stops, and says why, on a GRPCRoute that could share a name and
 a listener with one of the HTTPRoutes.
