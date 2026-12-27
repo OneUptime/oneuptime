@@ -2,8 +2,11 @@ import {
   CHECK_NOT_WRITTEN_REFUSAL,
   CustomSqlRefusal,
   DATA_CHECK_REFUSALS_WITH_VALUES,
+  DataBiToolRefusal,
+  DataCheckAlertRefusal,
   DataCheckFromSentenceRefusal,
   DataMonitorLeftRefusal,
+  DataProductRefusal,
   DataReconciliationRefusal,
   MongoPipelineRefusal,
   RULE_NOT_A_CHECK_REFUSAL,
@@ -39,6 +42,9 @@ const FIXED_REFUSALS: Array<string> = [
   ...Object.values(MongoPipelineRefusal),
   ...Object.values(DataReconciliationRefusal),
   ...Object.values(DataMonitorLeftRefusal),
+  ...Object.values(DataCheckAlertRefusal),
+  ...Object.values(DataProductRefusal),
+  ...Object.values(DataBiToolRefusal),
 ];
 
 const ALL_KEYS: Array<string> = [
@@ -86,6 +92,14 @@ describe("the English the server sends is what it always sent", () => {
       "Somebody changed its monitor, and what this reconciliation says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the reconciliation again to get a new one.",
       "Somebody changed its monitor, and what this data product says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the data product again to get a new one.",
       "Somebody changed its monitor, and what this BI tool says is not found there any more. The monitor was left as it is. Change it on its own page, or delete it and save the BI tool again to get a new one.",
+      "You do not have permission to change its monitor. The monitor was left as it is.",
+      "You do not have permission to delete its monitor. The monitor was left as it is.",
+      "Data check not found.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the check again.",
+      "Data product not found.",
+      "This project is missing an operational or degraded monitor status, or an incident or alert severity. Add them in Settings, then save the data product again.",
+      "No such BI tool in this project.",
+      "This project is missing an operational or offline monitor status, or an incident or alert severity. Add them in Settings, then save the BI tool again.",
     ]);
   });
 

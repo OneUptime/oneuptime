@@ -15,7 +15,8 @@ async fn a_tool_is_checked_and_its_address_tidied_as_it_is_saved() -> TestResult
     for (data, expected) in [
         (
             json!({"name": "Grafana", "tool": "Grafana", "baseUrl": "https://grafana.acme.com"}),
-            "Pick the BI tool: Metabase, Superset, Tableau, Looker or Power BI.".to_string(),
+            "Pick the BI tool: Metabase, Superset, Tableau, Looker, Power BI, Hightouch or Census."
+                .to_string(),
         ),
         (
             json!({"name": "Metabase", "tool": "Metabase"}),
@@ -85,6 +86,40 @@ async fn a_tool_is_checked_and_its_address_tidied_as_it_is_saved() -> TestResult
         text(&h.row(TABLE, &id).await?, "baseUrl"),
         Some("http://metabase.internal:3000")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_address_is_not_taken_away_from_a_tool_read_at_it() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let address = Some("https://bi.acme.com");
+    let tool = |name: &str| json!({ "name": name, "tool": name, "baseUrl": address });
+    let metabase = h.create(TABLE, tool("Metabase"), &admin()).await?;
+    let power_bi = h.create(TABLE, tool("Power BI"), &admin()).await?;
+    for none in [json!(null), json!(""), json!("  ")] {
+        let update = json!({ "name": "Finance", "baseUrl": none });
+        assert_eq!(
+            refusal(h.update(TABLE, &metabase, update.clone(), &admin()).await),
+            "Metabase needs its address, such as https://bi.acme.com."
+        );
+        let kept = h.row(TABLE, &metabase).await?;
+        assert_eq!(text(&kept, "baseUrl"), address);
+        assert_eq!(text(&kept, "name"), Some("Metabase"));
+        // Power BI is read from Microsoft's API: it goes on without one.
+        h.update(TABLE, &power_bi, update, &admin()).await?;
+        assert_eq!(text(&h.row(TABLE, &power_bi).await?, "baseUrl"), None);
+    }
+    // One that lost its address before can be saved again.
+    h.exec(
+        r#"UPDATE "DataBiConnection" SET "baseUrl" = NULL WHERE "_id" = $1::uuid"#,
+        &[&metabase],
+    )
+    .await?;
+    let again = json!({ "name": "Sales", "baseUrl": null });
+    h.update(TABLE, &metabase, again, &admin()).await?;
+    assert_eq!(text(&h.row(TABLE, &metabase).await?, "name"), Some("Sales"));
     Ok(())
 }
 
