@@ -349,7 +349,8 @@ export default class CloudCostGroup extends BaseModel {
   /*
    * What OneUptime made the group for, in a view made per tag value or per
    * owner team: the tag's value, or the team's ID. Its rules are then
-   * OneUptime's (CloudCostViewSync). Empty for a group written by hand.
+   * OneUptime's, while it makes the groups of the view. Empty for a group
+   * that a person wrote, or gave other rules.
    */
   @ColumnAccessControl({
     create: [],
@@ -362,7 +363,7 @@ export default class CloudCostGroup extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Made For",
     description:
-      "In a view made per tag value or per owner team: the tag value or the team's ID OneUptime made the group for. Empty for a group written by hand.",
+      "In a view made per tag value or per owner team: the tag value or the team's ID OneUptime made the group for. Empty for a group that a person wrote, or gave other rules.",
   })
   public automaticKey?: string = undefined;
 
