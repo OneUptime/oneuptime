@@ -826,10 +826,33 @@ async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
             .await?;
         assert_eq!(saved.status, StatusCode::OK, "{data} {saved:?}");
     }
-    let created = world
-        .ask(&admin, Method::POST, "global-sso", provider)
-        .await?;
-    assert_eq!(created.status, StatusCode::OK, "{created:?}");
+    let openid = json!({ "data": {
+        "name": "Keycloak", "description": "OpenID Connect", "issuerURL": "https://id.example.com",
+        "discoveryURL": "https://id.example.com/.well-known/openid-configuration",
+        "clientId": "oneuptime", "clientSecret": "a secret", "scopes": "openid email profile",
+        "emailClaimName": "email", "nameClaimName": "name", "isEnabled": false,
+    }});
+    for (api, provider) in [("global-sso", provider), ("global-oidc", openid)] {
+        let created = world.ask(&admin, Method::POST, api, provider).await?;
+        assert_eq!(created.status, StatusCode::OK, "{created:?}");
+        let id = created.body["_id"].as_str().ok_or("the provider's ID")?;
+        let (path, name) = (format!("{api}/{id}"), json!({ "select": { "name": true } }));
+        // One that is there is changed and deleted by a master admin who confirmed, and no other.
+        let another = world.person(true).await?;
+        let renamed = json!({ "data": { "name": "Renamed" } });
+        for method in [Method::PUT, Method::DELETE] {
+            let asked = world.ask(&another, method, &path, renamed.clone()).await?;
+            assert!(asked.asks_to_confirm("AdminChange"), "{path} {asked:?}");
+        }
+        let read = format!("{path}/get-item");
+        let kept = world.ask(&another, Method::POST, &read, name).await?;
+        assert_eq!(kept.body["name"], created.body["name"], "{kept:?}");
+        world.confirms(&another).await?;
+        for method in [Method::PUT, Method::DELETE] {
+            let done = world.ask(&another, method, &path, renamed.clone()).await?;
+            assert_eq!(done.status, StatusCode::OK, "{path} {done:?}");
+        }
+    }
     Ok(())
 }
 

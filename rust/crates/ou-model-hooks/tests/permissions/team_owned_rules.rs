@@ -183,6 +183,15 @@ async fn who_owns_a_rule_is_changed_only_through_its_owners() -> TestResult {
     );
     assert_eq!(rules.teams_of(rule).await?, BTreeSet::from([owner.team]));
 
+    // Nobody turns the row into another team's.
+    let admin = world.member(&["ProjectAdmin"]).await?;
+    for who in [&other, &owner, &admin] {
+        let another = json!({ "data": { "teamId": other.team } });
+        let moved = world.ask(who, Method::PUT, &row_path, another).await?;
+        assert!(moved.status.is_client_error(), "{moved:?}");
+    }
+    assert_eq!(rules.teams_of(rule).await?, BTreeSet::from([owner.team]));
+
     // Its owner hands it on, and then no longer changes it.
     let added = world
         .ask(&owner, Method::POST, OWNING_TEAMS, add_other)

@@ -614,6 +614,67 @@ async fn r3_t9_03_measurements_guard_builtins_validate_anchors_and_reset_backfil
     Ok(())
 }
 
+/// Records are measured again where the states a measurement starts and ends at are others, and
+/// not where a save names the ones it has.
+#[tokio::test]
+async fn a_measurement_that_ends_at_another_state_measures_every_record_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let svc = service(&pool)?;
+    let (project, user) = seed_project_and_owner(&pool, &svc).await?;
+    let owner = project_owner(&user, &project);
+    for case in MEASUREMENT_CASES {
+        let table = find_table(case.table).ok_or("measurement table")?;
+        let root = InteractionProps::root();
+        let mut states = Vec::new();
+        for order in 1..=3 {
+            let state = json!({
+                "projectId": project, "name": format!("Step {order}"), "color": "#ef4444", "order": order,
+            });
+            states.push(id_of(
+                &create_row(&svc, case.state_table, state, &root).await?,
+            )?);
+        }
+        let from_to = |from: usize, to: usize| json!({ case.start_state_col: states[from], case.end_state_col: states[to] });
+        let mut measurement = obj(from_to(0, 1))?;
+        measurement.extend(obj(json!({
+            "projectId": project, "name": "Time to act", "unit": "Seconds",
+            "startAnchorType": "State Entered", "endAnchorType": "State Entered",
+        }))?);
+        let measurement = create_row(&svc, case.table, Value::Object(measurement), &owner).await?;
+        let id = Uuid::parse_str(&id_of(&measurement)?)?;
+        for (states, measured_again) in [
+            (from_to(0, 1), false),
+            (from_to(0, 2), true),
+            (from_to(1, 2), true),
+            (
+                json!({ case.end_state_col: states[2].to_uppercase() }),
+                false,
+            ),
+        ] {
+            let measured = format!(
+                r#"UPDATE "{}" SET "backfillCompletedAt" = now() WHERE "_id" = $1"#,
+                case.table
+            );
+            sqlx::query(sqlx::AssertSqlSafe(measured))
+                .bind(id)
+                .execute(&pool)
+                .await?;
+            let save = UpdateBy::by_id(id, obj(states.clone())?, owner.clone());
+            svc.update_by(table, save).await?;
+            let to_measure = format!(
+                r#"SELECT "backfillCompletedAt" IS NULL FROM "{}" WHERE "_id" = $1"#,
+                case.table
+            );
+            let to_measure: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(to_measure))
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(to_measure, measured_again, "{}: {states}", case.table);
+        }
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #16634 (R3-T9-08): ScheduledMaintenanceCustomField, NetworkDeviceRole,
 // ScheduledMaintenanceCalendarFeed, StatusPageFooterLink

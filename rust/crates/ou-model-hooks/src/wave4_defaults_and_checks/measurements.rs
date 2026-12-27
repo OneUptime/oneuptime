@@ -274,14 +274,11 @@ fn state_id_for_update(
 }
 
 impl MeasurementSpec {
-    fn touches_definition(&self, data: &PgRow) -> bool {
+    /// The columns that say what is measured, besides the states it starts and ends at.
+    const fn definition_columns(&self) -> [&'static str; 8] {
         [
             "startAnchorType",
             "endAnchorType",
-            self.start_state_id_col,
-            self.end_state_id_col,
-            self.start_state_rel,
-            self.end_state_rel,
             self.start_role_col,
             self.end_role_col,
             "startStateOccurrence",
@@ -289,41 +286,34 @@ impl MeasurementSpec {
             "isEnabled",
             "unit",
         ]
-        .iter()
-        .any(|key| data.contains_key(*key))
+    }
+
+    /// The state it starts at and the one it ends at, each by its column and its relation.
+    const fn states(&self) -> [(&'static str, &'static str); 2] {
+        [
+            (self.start_state_id_col, self.start_state_rel),
+            (self.end_state_id_col, self.end_state_rel),
+        ]
+    }
+
+    fn touches_definition(&self, data: &PgRow) -> bool {
+        let states = self.states().into_iter().flat_map(<[&str; 2]>::from);
+        self.definition_columns()
+            .into_iter()
+            .chain(states)
+            .any(|column| data.contains_key(column))
     }
 
     fn definition_select(&self) -> Map<String, Value> {
-        let mut select = Map::new();
-        for key in [
-            "projectId",
-            "startAnchorType",
-            "endAnchorType",
-            self.start_state_id_col,
-            self.end_state_id_col,
-            self.start_role_col,
-            self.end_role_col,
-            "startStateOccurrence",
-            "endStateOccurrence",
-            "isEnabled",
-            "unit",
-        ] {
-            select.insert(key.to_string(), Value::Bool(true));
-        }
-        select
+        ["projectId", self.start_state_id_col, self.end_state_id_col]
+            .into_iter()
+            .chain(self.definition_columns())
+            .map(|column| (column.to_string(), Value::Bool(true)))
+            .collect()
     }
 
     fn is_definition_changed(&self, update: &PgRow, stored: &PgRow) -> Result<bool, DbError> {
-        for column in [
-            "startAnchorType",
-            "endAnchorType",
-            self.start_role_col,
-            self.end_role_col,
-            "startStateOccurrence",
-            "endStateOccurrence",
-            "isEnabled",
-            "unit",
-        ] {
+        for column in self.definition_columns() {
             if update.contains_key(column)
                 && normalize_definition_value(update.get(column))
                     != normalize_definition_value(stored.get(column))
@@ -331,10 +321,7 @@ impl MeasurementSpec {
                 return Ok(true);
             }
         }
-        for (id_col, rel_col) in [
-            (self.start_state_id_col, self.start_state_rel),
-            (self.end_state_id_col, self.end_state_rel),
-        ] {
+        for (id_col, rel_col) in self.states() {
             if !update.contains_key(id_col) && !update.contains_key(rel_col) {
                 continue;
             }

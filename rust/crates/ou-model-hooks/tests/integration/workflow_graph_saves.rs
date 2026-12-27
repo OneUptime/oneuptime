@@ -314,6 +314,49 @@ async fn a_version_whose_number_another_save_took_gets_the_next() -> TestResult 
     Ok(())
 }
 
+/// The newest hundred versions of a workflow are kept, and no other workflow's go with an old one.
+#[tokio::test]
+async fn a_workflow_keeps_its_newest_hundred_versions() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let ada = world.as_owner();
+    let new = |name: &str| json!({"name": name, "graph": graph("webhook")});
+    let often = world.create(WORKFLOW, new("Often"), &ada).await?;
+    let once = world.create(WORKFLOW, new("Once"), &ada).await?;
+    sqlx::query(
+        r#"INSERT INTO "WorkflowVersion" ("_id", "version", "projectId", "workflowId",
+               "versionNumber", "versionType", "graph", "graphFingerprint", "changes",
+               "changeCount", "createdAt", "updatedAt")
+           SELECT gen_random_uuid(), 1, "projectId", "workflowId", number, 'Changed', "graph",
+                  'of save ' || number, '[]', 0, NOW(), NOW()
+           FROM "WorkflowVersion", generate_series(2, 99) AS number WHERE "workflowId" = $1"#,
+    )
+    .bind(often)
+    .execute(&world.pool)
+    .await?;
+    let kept = async || -> TestResult<(i64, i32, i32)> {
+        let kept = sqlx::query_as(
+            r#"SELECT COUNT(*), MIN("versionNumber"), MAX("versionNumber")
+               FROM "WorkflowVersion" WHERE "workflowId" = $1"#,
+        );
+        Ok(kept.bind(often).fetch_one(&world.pool).await?)
+    };
+
+    // One person's saves within ten minutes are one version, so two people take turns.
+    let mut ask_ai = world.as_owner();
+    ask_ai.write_source = Some(WriteSource::AskAi);
+    for (trigger, props, newest) in [
+        ("schedule", &ada, (100, 1, 100)),
+        ("manual", &ask_ai, (100, 2, 101)),
+        ("incident", &ada, (100, 3, 102)),
+    ] {
+        let saved = json!({"graph": graph(trigger)});
+        world.update(WORKFLOW, &[often], saved, props).await?;
+        assert_eq!(kept().await?, newest, "{trigger}");
+    }
+    assert_eq!(versions(&world, once).await?.len(), 1);
+    Ok(())
+}
+
 /// The address belongs to the trigger, not to the page that shows it: a workflow has one as soon
 /// as its graph starts with the Incoming Email trigger, and keeps it.
 #[tokio::test]

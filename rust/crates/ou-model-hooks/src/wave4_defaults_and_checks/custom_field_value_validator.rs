@@ -417,4 +417,46 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_field_of_files_is_given_files_each_once_and_not_too_many() {
+        let fields = [
+            def("Log", "File", None),
+            def("Evidence", "MultipleFiles", None),
+        ];
+        let id = |number: usize| Uuid::from_u128(number as u128).to_string();
+        let files = |count: usize| (1..=count).map(id).collect::<Vec<_>>();
+        let (most, too_many) = (CUSTOM_FIELD_MAX_FILES, CUSTOM_FIELD_MAX_FILES + 1);
+        let told_of_too_many =
+            format!(r#""Evidence" holds at most {most} files, but was sent {too_many}."#);
+        for (sent, told) in [
+            (json!({ "Log": id(1) }), ""),
+            (json!({ "Log": { "fileId": id(1) } }), ""),
+            (
+                json!({ "Log": [id(1)] }),
+                r#""Log" holds one file, not a list"#,
+            ),
+            (
+                json!({ "Log": "app.log" }),
+                r#""Log" holds a file, but was sent "app.log"."#,
+            ),
+            (json!({ "Evidence": id(1) }), ""),
+            (json!({ "Evidence": [id(1), { "fileId": id(2) }] }), ""),
+            (json!({ "Evidence": files(most) }), ""),
+            (json!({ "Evidence": files(too_many) }), &told_of_too_many),
+            (
+                json!({ "Evidence": [id(1), "screen.png"] }),
+                r#""Evidence" holds a list of files, but was sent"#,
+            ),
+            (
+                json!({ "Evidence": [id(1), { "fileId": id(1) }] }),
+                r#""Evidence" lists the same file more than once."#,
+            ),
+        ] {
+            let errors = validate_custom_field_values(&fields, &sent, None);
+            let refused = format_custom_field_value_validation_errors(&errors);
+            assert!(refused.starts_with(told), "{sent}: {refused}");
+            assert_eq!(refused.is_empty(), told.is_empty(), "{sent}: {refused}");
+        }
+    }
 }
