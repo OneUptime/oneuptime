@@ -7,6 +7,7 @@ use chrono::{TimeZone, Utc};
 use ou_security::log_parsers::access_log_format::{
     get_access_log_format_error, read_access_log_fields, read_access_log_format,
 };
+use ou_security::log_parsers::azure_activity::read_entra_export_record;
 use ou_security::log_parsers::azure_resource::{
     read_key_vault_audit_record, read_key_vault_caller, read_sql_audit_record,
     read_storage_authorization, read_storage_record, StorageAuthorization,
@@ -18,6 +19,7 @@ use ou_security::log_parsers::cloud_audit_resources::{
     read_azure_resource_log_resource_ids, read_cloud_trail_resource_ids,
     read_google_cloud_audit_resource_ids, CloudTrailPlace,
 };
+use ou_security::log_parsers::google_cloud_audit::{read_google_cloud_audit_entry, AuditEntry};
 use ou_security::log_parsers::json::{parse as parse_js, JsObject, JsValue};
 use ou_security::log_parsers::sensitive_file_answers::{
     is_sensitive_file_memory_needed, merge_sensitive_file_memory, write_sensitive_file_memory,
@@ -549,4 +551,161 @@ fn sensitive_file_memory_merge_and_access_log_formats() {
         );
         assert!(fields.is_some());
     }
+}
+
+#[test]
+fn google_cloud_audit_login_read_filter_and_entra_export_categories() {
+    // Unknown logName drops non-refused read methods (`is_read_method`), keeps write methods,
+    // and routes Google login service events (success, failure, logout dropped).
+    let make_audit = |log_name: &str, payload: Value| {
+        let entry = js_obj(json!({
+            "logName": log_name,
+            "insertId": "ins-1",
+            "timestamp": "2026-10-30T10:00:00Z",
+            "protoPayload": payload
+        }));
+        let payload_obj = js_obj(payload);
+        AuditEntry {
+            entry,
+            payload: payload_obj,
+            log_name: log_name.to_owned(),
+        }
+    };
+
+    let read_unknown = make_audit(
+        "",
+        json!({
+            "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+            "serviceName": "storage.googleapis.com",
+            "methodName": "storage.buckets.get",
+            "authenticationInfo": { "principalEmail": "alice@acme.test" }
+        }),
+    );
+    assert!(read_google_cloud_audit_entry(&read_unknown, "").is_none());
+
+    let login_ok = make_audit(
+        "",
+        json!({
+            "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+            "serviceName": "login.googleapis.com",
+            "methodName": "google.login.LoginService.loginSuccess",
+            "authenticationInfo": { "principalEmail": "alice@acme.test" },
+            "requestMetadata": { "callerIp": "203.0.113.5" }
+        }),
+    );
+    let ok_reading = read_google_cloud_audit_entry(&login_ok, "");
+    assert!(ok_reading.as_ref().is_some_and(|r| {
+        r.class_uid == 3002
+            && r.status_name == "Success"
+            && r.message == "Google sign-in for alice@acme.test from 203.0.113.5"
+    }));
+
+    let login_fail = make_audit(
+        "",
+        json!({
+            "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+            "serviceName": "login.googleapis.com",
+            "methodName": "google.login.LoginService.loginFailure",
+            "authenticationInfo": { "principalEmail": "alice@acme.test" },
+            "requestMetadata": { "callerIp": "203.0.113.5" }
+        }),
+    );
+    let fail_reading = read_google_cloud_audit_entry(&login_fail, "");
+    assert!(fail_reading.as_ref().is_some_and(|r| {
+        r.class_uid == 3002
+            && r.status_name == "Failure"
+            && r.message == "Failed Google sign-in for alice@acme.test from 203.0.113.5"
+    }));
+
+    let logout = make_audit(
+        "",
+        json!({
+            "@type": "type.googleapis.com/google.cloud.audit.AuditLog",
+            "serviceName": "login.googleapis.com",
+            "methodName": "google.login.LoginService.logout",
+            "authenticationInfo": { "principalEmail": "alice@acme.test" }
+        }),
+    );
+    assert!(read_google_cloud_audit_entry(&logout, "").is_none());
+
+    // Entra ID diagnostic export categories: NonInteractiveUserSignInLogs (success skipped, failure kept),
+    // ServicePrincipalSignInLogs (failure kept), AuditLogs, UserRiskEvents, RiskyUsers, unknown dropped.
+    assert!(read_entra_export_record(&js_obj(json!({
+        "category": "NonInteractiveUserSignInLogs",
+        "resultType": "0",
+        "properties": { "id": "ni-ok", "status": { "errorCode": 0 } }
+    })))
+    .is_none());
+
+    let ni_fail = read_entra_export_record(&js_obj(json!({
+        "category": "NonInteractiveUserSignInLogs",
+        "resultType": "50126",
+        "properties": {
+            "id": "ni-fail",
+            "createdDateTime": "2026-10-30T10:00:00Z",
+            "userPrincipalName": "alice@acme.test",
+            "status": { "errorCode": 50126, "failureReason": "Invalid password" }
+        }
+    })));
+    assert!(ni_fail
+        .as_ref()
+        .is_some_and(|r| r.status_name == "Failure" && r.principal_user == "alice@acme.test"));
+
+    let sp_fail = read_entra_export_record(&js_obj(json!({
+        "category": "ServicePrincipalSignInLogs",
+        "resultType": "7000215",
+        "properties": {
+            "id": "sp-fail",
+            "createdDateTime": "2026-10-30T10:00:00Z",
+            "servicePrincipalName": "ci-bot",
+            "status": { "errorCode": 7000215 }
+        }
+    })));
+    assert!(sp_fail
+        .as_ref()
+        .is_some_and(|r| r.status_name == "Failure" && r.principal_user == "ci-bot"));
+
+    let audit_rec = read_entra_export_record(&js_obj(json!({
+        "category": "AuditLogs",
+        "properties": {
+            "id": "aud-1",
+            "activityDisplayName": "Update user",
+            "activityDateTime": "2026-10-30T10:00:00Z",
+            "result": "success"
+        }
+    })));
+    assert!(audit_rec
+        .as_ref()
+        .is_some_and(|r| r.message.contains("Update user")));
+
+    let user_risk = read_entra_export_record(&js_obj(json!({
+        "category": "UserRiskEvents",
+        "properties": {
+            "id": "risk-1",
+            "riskEventType": "impossibleTravel",
+            "riskState": "atRisk",
+            "riskLevel": "high",
+            "userPrincipalName": "alice@acme.test",
+            "detectedDateTime": "2026-10-30T10:00:00Z"
+        }
+    })));
+    assert!(user_risk.is_some());
+
+    let risky_user = read_entra_export_record(&js_obj(json!({
+        "category": "RiskyUsers",
+        "properties": {
+            "id": "ru-1",
+            "riskState": "atRisk",
+            "riskLevel": "medium",
+            "userDisplayName": "Alice",
+            "riskLastUpdatedDateTime": "2026-10-30T10:00:00Z"
+        }
+    })));
+    assert!(risky_user.is_some());
+
+    assert!(read_entra_export_record(&js_obj(json!({
+        "category": "UnknownCategory",
+        "properties": {}
+    })))
+    .is_none());
 }

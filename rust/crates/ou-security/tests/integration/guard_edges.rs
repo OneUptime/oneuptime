@@ -604,3 +604,54 @@ async fn a_distinct_set_whose_window_ended_starts_again() -> TestResult {
     assert_eq!(add("c").await?, DistinctRefusal::Allowed);
     Ok(())
 }
+
+/// A request whose body stops before its declared Content-Length arrives is refused 400 with
+/// `Connection: close` and Node's cut-off message (`body_cut_off_response`).
+#[tokio::test]
+async fn a_cut_off_request_body_returns_400_with_connection_close() -> TestResult {
+    let guard = GzipRequestBody::new(RequestBodyLimit::ordinary());
+    let app = Router::new()
+        .route("/ingest", post(|_body: Bytes| async { "ok" }))
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+
+    let (mut reading, mut writing) = TcpStream::connect(address).await?.into_split();
+    writing
+        .write_all(
+            b"POST /ingest HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"partial\":",
+        )
+        .await?;
+    writing.shutdown().await?;
+
+    let mut response_bytes = Vec::new();
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        reading.read_to_end(&mut response_bytes),
+    )
+    .await;
+    server.abort();
+
+    let text = String::from_utf8_lossy(&response_bytes);
+    assert!(
+        text.starts_with("HTTP/1.1 400 "),
+        "expected 400 cut-off response, got: {text}"
+    );
+    assert!(
+        text.to_ascii_lowercase().contains("connection: close"),
+        "expected Connection: close header, got: {text}"
+    );
+    assert!(
+        text.contains("The request body did not arrive in full, so this did not finish."),
+        "expected cut-off message, got: {text}"
+    );
+    Ok(())
+}

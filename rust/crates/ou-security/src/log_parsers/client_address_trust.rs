@@ -1494,4 +1494,35 @@ mod tests {
             Some(UnvouchedForwarding { hop: String::new() })
         );
     }
+
+    #[test]
+    fn read_first_attribute_joins_array_values_and_skips_blanks() {
+        let mut attrs = Map::new();
+        attrs.insert(
+            "http.request.header.x-forwarded-for".to_owned(),
+            Value::Array(vec![
+                Value::String("   ".to_owned()),
+                Value::Number(123.into()),
+                Value::String("203.0.113.7".to_owned()),
+                Value::String("10.0.0.1".to_owned()),
+            ]),
+        );
+        let evidence = read_client_address_evidence(&attrs, &[]);
+        assert_eq!(evidence.forwarded_for, "203.0.113.7, 10.0.0.1");
+
+        // All-blank array falls through to later keys.
+        let mut fallback = Map::new();
+        fallback.insert(
+            "http.request.header.x-forwarded-for".to_owned(),
+            Value::Array(vec![Value::String("  ".to_owned())]),
+        );
+        fallback.insert(
+            "http.request.header.x_forwarded_for".to_owned(),
+            Value::String(" 198.51.100.4 ".to_owned()),
+        );
+        assert_eq!(
+            read_client_address_evidence(&fallback, &[]).forwarded_for,
+            "198.51.100.4"
+        );
+    }
 }

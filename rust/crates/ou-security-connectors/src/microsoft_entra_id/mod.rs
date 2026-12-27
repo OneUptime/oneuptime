@@ -458,6 +458,7 @@ fn sample_of(log: GraphLog, record: &JsObject) -> Option<ConnectorSample> {
 mod tests {
     use super::*;
     use crate::testing::{answer, FakeApi};
+    use crate::FetchPurpose;
     use serde_json::{json, Map};
 
     fn settings(config: serde_json::Value, secrets: serde_json::Value) -> ConnectorSettings {
@@ -562,5 +563,133 @@ mod tests {
             .checks
             .iter()
             .any(|c| c.key == AVAILABLE.0 && c.status == CheckStatus::Warn));
+    }
+
+    #[tokio::test]
+    async fn entra_sign_in_hints_and_m365_audit_log_error_and_subscription_branches() {
+        let guid = "11111111-2222-3333-4444-555555555555";
+        let base_settings = settings(
+            json!({ "tenantId": guid, "clientId": guid }),
+            json!({ "clientSecret": "secret" }),
+        );
+        // Exercise sign_in_hint across secret/app/tenant/scope/429/500 token refusals.
+        for (status, body, expected_hint) in [
+            (
+                401,
+                json!({ "error": "invalid_client", "error_codes": [7000215], "error_description": "bad secret" }),
+                "client secret",
+            ),
+            (
+                400,
+                json!({ "error": "unauthorized_client", "error_codes": [700016], "error_description": "app missing" }),
+                "Application (client) ID",
+            ),
+            (
+                400,
+                json!({ "error": "invalid_request", "error_codes": [90002], "error_description": "tenant missing" }),
+                "did not find the tenant",
+            ),
+            (
+                400,
+                json!({ "error": "invalid_scope", "error_description": "bad scope" }),
+                "token scope",
+            ),
+            (
+                429,
+                json!({ "error": "temporarily_unavailable", "error_description": "slow down" }),
+                "throttled",
+            ),
+            (
+                503,
+                json!({ "error": "server_error", "error_description": "outage" }),
+                "server-side error",
+            ),
+        ] {
+            let api = FakeApi::new(move |_, _| Ok(answer(status, &body)));
+            let connector = MicrosoftEntraIdConnector::new(api);
+            let tested = connector
+                .test_connection(
+                    &base_settings,
+                    &TestOptions {
+                        request_timeout: std::time::Duration::from_secs(5),
+                        skip_availability: true,
+                    },
+                )
+                .await;
+            assert!(tested.checks.iter().any(|c| c.status == CheckStatus::Fail));
+            assert!(
+                tested
+                    .checks
+                    .iter()
+                    .any(|c| c.message.contains(expected_hint)),
+                "status {status} missing hint {expected_hint:?} in {:?}",
+                tested.checks
+            );
+        }
+
+        // Exercise audit_log pass error path (transient 503 marks incomplete + retry warning)
+        // and non-transient 403 path (stays complete, warns with remediation).
+        let now = chrono::Utc::now();
+        let window = FetchWindow {
+            start: now - chrono::Duration::minutes(10),
+            end: now,
+        };
+        let m365_settings = settings(
+            json!({
+                "tenantId": guid,
+                "clientId": guid,
+                "includeMicrosoft365Audit": true
+            }),
+            json!({ "clientSecret": "secret" }),
+        );
+        for (sub_status, expect_complete, expect_retry_word) in
+            [(503u16, false, true), (403u16, true, false)]
+        {
+            let api = FakeApi::new(move |req, _| {
+                if req.url.contains("/oauth2/v2.0/token") {
+                    return Ok(answer(
+                        200,
+                        &json!({ "access_token": "tok", "expires_in": 3600 }),
+                    ));
+                }
+                if req.url.contains("/subscriptions/list") {
+                    return Ok(answer(
+                        sub_status,
+                        &json!({ "error": { "code": "AF10001", "message": "audit refused" } }),
+                    ));
+                }
+                Ok(answer(200, &json!({ "value": [] })))
+            });
+            let connector = MicrosoftEntraIdConnector::new(api);
+            let fetched = connector
+                .fetch_events(
+                    &m365_settings,
+                    window,
+                    &FetchOptions {
+                        max_requests: 20,
+                        max_events: 100,
+                        request_timeout: std::time::Duration::from_secs(5),
+                        sample_limit: 5,
+                        purpose: FetchPurpose::Poll,
+                        max_duration: None,
+                        poll_interval_in_minutes: 5,
+                    },
+                )
+                .await;
+            assert!(fetched.is_ok(), "sub_status {sub_status}: {fetched:?}");
+            if let Ok(result) = fetched {
+                assert_eq!(result.complete, expect_complete, "sub_status {sub_status}");
+                assert_eq!(
+                    result.warnings.iter().any(|w| w.contains("next poll")),
+                    expect_retry_word,
+                    "sub_status {sub_status}: {:?}",
+                    result.warnings
+                );
+                assert!(result
+                    .checks
+                    .iter()
+                    .any(|c| c.key == AUDIT_CHECK.0 && c.status == CheckStatus::Warn));
+            }
+        }
     }
 }

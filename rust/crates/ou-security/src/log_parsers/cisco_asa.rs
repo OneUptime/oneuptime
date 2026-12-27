@@ -48,20 +48,6 @@ pub enum CiscoAsaKind {
     Privilege,
 }
 
-impl CiscoAsaKind {
-    /// The kind's name in Node.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Denied => "denied",
-            Self::Attack => "attack",
-            Self::Finding => "finding",
-            Self::SignIn => "sign-in",
-            Self::Command => "command",
-            Self::Privilege => "privilege",
-        }
-    }
-}
-
 const PREFIXES: [(&str, &str); 2] = [
     ("%ASA-", CISCO_ASA_PRODUCT_NAME),
     ("%FTD-", CISCO_FTD_PRODUCT_NAME),
