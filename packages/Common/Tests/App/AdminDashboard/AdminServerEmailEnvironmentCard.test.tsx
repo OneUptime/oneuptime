@@ -118,10 +118,8 @@ import HTTPMethod from "../../../Types/API/HTTPMethod";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
 import Email from "../../../Types/Email";
-import ServerEmailEnvironment, {
+import {
   SERVER_EMAIL_ENVIRONMENT_ROUTE,
-  SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-  ServerEmailEnvironmentAnswer,
   ServerEmailEnvironmentVariable,
 } from "../../../Types/Email/ServerEmailEnvironment";
 import { JSONObject } from "../../../Types/JSON";
@@ -130,10 +128,12 @@ import Port from "../../../Types/Port";
 import { APP_API_URL } from "../../../UI/Config";
 import API from "../../../UI/Utils/API/API";
 import UserUtil from "../../../UI/Utils/User";
+import {
+  answerSendingEnvironmentAs,
+  getSendingEnvironmentCase,
+} from "../../Helpers/SendingEnvironmentAnswers";
 
 const WAIT_FOR_TIMEOUT: number = 20000;
-
-const V: typeof ServerEmailEnvironmentVariable = ServerEmailEnvironmentVariable;
 
 const LOCALES_DIR: string = path.join(
   __dirname,
@@ -164,7 +164,8 @@ const SAVED_EDIT_BUTTONS: Array<string> = [
   EMAIL["smtpEditButton"]!,
 ];
 
-const PASSWORD: string = "environment-smtp-password-sentinel-7738";
+// The mail server's password in every environment below that sets one.
+const PASSWORD: string = "the-password";
 const SAVED_HOST: string = "saved-smtp.example.com";
 
 // The settings an admin saved, which the page reads for its own cards.
@@ -200,35 +201,9 @@ async function answerGetItem(options: unknown): Promise<unknown> {
   return item;
 }
 
-type Values = Partial<Record<ServerEmailEnvironmentVariable, string>>;
-
-// The answer the server gives for these variables, as it sends it.
-function answerFor(values: Values): () => Promise<HTTPResponse<JSONObject>> {
-  const answer: ServerEmailEnvironmentAnswer = ServerEmailEnvironment.toAnswer(
-    ServerEmailEnvironment.read(values),
-  );
-
-  return async (): Promise<HTTPResponse<JSONObject>> => {
-    return new HTTPResponse<JSONObject>(
-      200,
-      JSON.parse(JSON.stringify(answer)) as JSONObject,
-      {},
-    );
-  };
-}
-
-// A mail server the variables set, with its password.
-function environmentSmtp(values: Values = {}): Values {
-  return {
-    [V.ServerType]: "custom-smtp",
-    [V.SmtpHost]: "smtp.example.com",
-    [V.SmtpPort]: "587",
-    [V.SmtpUsername]: "mailer",
-    [V.SmtpPassword]: PASSWORD,
-    [V.FromEmail]: "alerts@example.com",
-    [V.FromName]: "Alerts",
-    ...values,
-  };
+// What the server answers in the case of this name.
+function answerAs(name: string): () => Promise<HTTPResponse<JSONObject>> {
+  return answerSendingEnvironmentAs("email", name);
 }
 
 async function settle(): Promise<void> {
@@ -333,7 +308,7 @@ beforeEach(() => {
   // Everyone in the admin dashboard is a master admin.
   getJestSpyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
 
-  environmentAnswer = answerFor({});
+  environmentAnswer = answerAs("nothing is set");
 
   fetchSpy = getJestSpyOn(API, "fetch").mockImplementation(
     async (options: unknown): Promise<unknown> => {
@@ -356,7 +331,7 @@ afterEach(() => {
 
 describe("set by environment variables", () => {
   test("asks the server once, with a GET to its route", async () => {
-    environmentAnswer = answerFor(environmentSmtp());
+    environmentAnswer = answerAs("a mail server");
 
     await renderPage();
     await environmentCard();
@@ -380,7 +355,7 @@ describe("set by environment variables", () => {
   });
 
   test("shows the variables' mail server in place of the saved one, each field with its variable, and no Edit button", async () => {
-    environmentAnswer = answerFor(environmentSmtp());
+    environmentAnswer = answerAs("a mail server");
 
     await renderPage();
 
@@ -429,18 +404,20 @@ describe("set by environment variables", () => {
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_TRANSPORT")).toBe("SMTP");
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_HOST")).toBe("smtp.example.com");
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_PORT")).toBe("587");
-    expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_REQUIRE_TLS")).toBe("No");
+    expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_REQUIRE_TLS")).toBe("Yes");
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_AUTH_TYPE")).toBe(
       "Username and Password",
     );
-    expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_USERNAME")).toBe("mailer");
+    expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_USERNAME")).toBe(
+      "alerts@example.com",
+    );
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_PASSWORD")).toBe(
       EMAIL["environmentValueSet"],
     );
     expect(fieldValue(card, "GLOBAL_EMAIL_FROM_EMAIL")).toBe(
       "alerts@example.com",
     );
-    expect(fieldValue(card, "GLOBAL_EMAIL_FROM_NAME")).toBe("Alerts");
+    expect(fieldValue(card, "GLOBAL_EMAIL_FROM_NAME")).toBe("Example Alerts");
 
     // Nothing to edit here, and the saved settings are not shown at all.
     expect(within(card).queryAllByRole("button")).toEqual([]);
@@ -462,7 +439,7 @@ describe("set by environment variables", () => {
   });
 
   test("the Admin Notification Email is not the variables': still shown, still editable", async () => {
-    environmentAnswer = answerFor(environmentSmtp());
+    environmentAnswer = answerAs("a mail server");
 
     await renderPage();
     await environmentCard();
@@ -479,12 +456,7 @@ describe("set by environment variables", () => {
   });
 
   test("SendGrid: its own name, and whether the API key is set", async () => {
-    environmentAnswer = answerFor({
-      [V.ServerType]: "SendGrid",
-      [V.SendgridApiKey]: "SG.environment-key",
-      [V.FromEmail]: "alerts@example.com",
-      [V.FromName]: "Alerts",
-    });
+    environmentAnswer = answerAs("SendGrid alone");
 
     await renderPage();
 
@@ -495,16 +467,11 @@ describe("set by environment variables", () => {
       EMAIL["environmentValueSet"],
     );
     expect(within(card).queryByText("GLOBAL_EMAIL_SMTP_HOST")).toBeNull();
-    expect(document.body.textContent).not.toContain("SG.environment-key");
+    expect(document.body.textContent).not.toContain("the-api-key");
   });
 
   test("Amazon SES signed in as the server's IAM role: no keys to set, and the Region", async () => {
-    environmentAnswer = answerFor({
-      [V.ServerType]: "amazon-ses",
-      [V.AmazonSesAuthenticationType]: "server-iam-role",
-      [V.AmazonSesRegion]: "eu-west-1",
-      [V.FromEmail]: "alerts@example.com",
-    });
+    environmentAnswer = answerAs("Amazon SES with the server's role alone");
 
     await renderPage();
 
@@ -515,7 +482,7 @@ describe("set by environment variables", () => {
       fieldValue(card, "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE"),
     ).toBe("This Server's IAM Role");
     expect(fieldValue(card, "GLOBAL_EMAIL_AMAZON_SES_REGION")).toBe(
-      "eu-west-1",
+      "us-east-1",
     );
     expect(
       within(card).queryByText("GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID"),
@@ -533,17 +500,7 @@ describe("set by environment variables", () => {
   });
 
   test("Microsoft Graph: the OAuth app, its secret only as set, and no mail server", async () => {
-    environmentAnswer = answerFor({
-      [V.ServerType]: "custom-smtp",
-      [V.SmtpTransport]: "microsoft-graph",
-      [V.SmtpOAuthClientId]: "client-id",
-      [V.SmtpOAuthClientSecret]: "client-secret-sentinel",
-      [V.SmtpOAuthTokenUrl]:
-        "https://login.microsoftonline.com/tenant/oauth2/v2.0/token",
-      [V.SmtpOAuthScope]: "https://graph.microsoft.com/.default",
-      [V.FromEmail]: "alerts@example.com",
-      [V.FromName]: "Alerts",
-    });
+    environmentAnswer = answerAs("Microsoft Graph alone");
 
     await renderPage();
 
@@ -553,82 +510,82 @@ describe("set by environment variables", () => {
       "Microsoft Graph",
     );
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID")).toBe(
-      "client-id",
+      "client-1",
     );
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET")).toBe(
       EMAIL["environmentValueSet"],
     );
     expect(within(card).queryByText("GLOBAL_EMAIL_SMTP_HOST")).toBeNull();
-    expect(document.body.textContent).not.toContain("client-secret-sentinel");
+    expect(document.body.textContent).not.toContain("the-client-secret");
   });
 
-  test("with something wrong: that it sends nothing until it is fixed, and each problem, by the variable's name", async () => {
-    environmentAnswer = answerFor(
-      environmentSmtp({
-        [V.SmtpPassword]: "",
-        [V.SmtpPort]: "70000",
-      }),
-    );
+  /*
+   * Each problem is English, by the variables' names: isolated, so in Persian
+   * or Arabic its line still reads left to right, its full stop at its end.
+   */
+  test.each([
+    ["a mail server with wrong values", 7],
+    ["a mail server without its password", 1],
+  ])(
+    "%s: that it sends nothing until it is fixed, and each problem, by the variable's name",
+    async (name: string, count: number) => {
+      environmentAnswer = answerAs(name);
+
+      await renderPage();
+
+      const card: HTMLElement = await environmentCard();
+      const problems: Array<string> = getSendingEnvironmentCase("email", name)
+        .answer["problems"] as Array<string>;
+
+      expect(
+        within(card).getByText(EMAIL["environmentProblemsTitle"]!),
+      ).toBeVisible();
+      expect(problems).toHaveLength(count);
+
+      for (const problem of problems) {
+        expect(problem).toContain("GLOBAL_EMAIL_");
+        expect(within(card).getByText(problem)).toBeVisible();
+        expect(within(card).getByText(problem).tagName).toBe("BDI");
+      }
+
+      // Still no Edit button: the settings are fixed where the variables are set.
+      expectNoSavedSettingsEditButton();
+    },
+  );
+
+  test("what is left empty is shown as not set, and a switch as off", async () => {
+    environmentAnswer = answerAs("a mail server without its password");
 
     await renderPage();
 
     const card: HTMLElement = await environmentCard();
 
-    expect(
-      within(card).getByText(EMAIL["environmentProblemsTitle"]!),
-    ).toBeVisible();
-    expect(
-      within(card).getByText(
-        'GLOBAL_EMAIL_SMTP_PORT: "70000" is not a port, a number from 1 to 65535 such as 587.',
-      ),
-    ).toBeVisible();
-    expect(
-      within(card).getByText(
-        "GLOBAL_EMAIL_SMTP_PASSWORD is not set: the mail server is signed in to with GLOBAL_EMAIL_SMTP_USERNAME and a password. Set it, or set GLOBAL_EMAIL_SMTP_AUTH_TYPE to none to send without signing in.",
-      ),
-    ).toBeVisible();
     expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_PASSWORD")).toBe(
       EMAIL["environmentValueNotSet"],
     );
-    /*
-     * English, by the variables' names: isolated, so in Persian or Arabic
-     * each line still reads left to right, its full stop at its end.
-     */
-    expect(
-      within(card).getByText(
-        'GLOBAL_EMAIL_SMTP_PORT: "70000" is not a port, a number from 1 to 65535 such as 587.',
-      ).tagName,
-    ).toBe("BDI");
-    // Still no Edit button: the settings are fixed where the variables are set.
-    expectNoSavedSettingsEditButton();
+    expect(fieldValue(card, "GLOBAL_EMAIL_SMTP_REQUIRE_TLS")).toBe("No");
   });
 
   test("a type that is not one: as written, beside the problem that says so", async () => {
-    environmentAnswer = answerFor({ [V.ServerType]: "gmail" });
+    environmentAnswer = answerAs("a type that is none");
 
     await renderPage();
 
     const card: HTMLElement = await environmentCard();
 
-    expect(fieldValue(card, "GLOBAL_EMAIL_SERVER_TYPE")).toBe("gmail");
+    expect(fieldValue(card, "GLOBAL_EMAIL_SERVER_TYPE")).toBe("postfix");
     // As written, isolated: its own direction in a right-to-left language.
-    expect(within(card).getByText("gmail").tagName).toBe("BDI");
+    expect(within(card).getByText("postfix").tagName).toBe("BDI");
     expect(
       within(card).getByText(
-        'GLOBAL_EMAIL_SERVER_TYPE must be custom-smtp, sendgrid, amazon-ses, mailgun, postmark or resend, not "gmail".',
+        'GLOBAL_EMAIL_SERVER_TYPE must be custom-smtp, sendgrid, amazon-ses, mailgun, postmark or resend, not "postfix".',
       ),
     ).toBeVisible();
     expectNoSavedSettingsEditButton();
   });
 
   test("variables the chosen settings do not read: named, as changing nothing", async () => {
-    environmentAnswer = answerFor({
-      [V.ServerType]: "postmark",
-      [V.PostmarkServerToken]: "postmark-token",
-      [V.FromEmail]: "alerts@example.com",
-      [V.SmtpHost]: "smtp.example.com",
-      [V.SmtpPassword]: PASSWORD,
-    });
+    environmentAnswer = answerAs("SendGrid, and a mail server beside it");
 
     await renderPage();
 
@@ -641,20 +598,17 @@ describe("set by environment variables", () => {
       within(ignored).getByText(EMAIL["environmentIgnoredTitle"]!),
     ).toBeVisible();
     expect(within(ignored).getByText("GLOBAL_EMAIL_SMTP_HOST")).toBeVisible();
-    expect(
-      within(ignored).getByText("GLOBAL_EMAIL_SMTP_PASSWORD"),
-    ).toBeVisible();
+    expect(within(ignored).getByText("GLOBAL_EMAIL_SMTP_PORT")).toBeVisible();
     expect(
       within(card).queryByText(EMAIL["environmentProblemsTitle"]!),
     ).toBeNull();
-    expect(document.body.textContent).not.toContain(PASSWORD);
-    expect(document.body.textContent).not.toContain("postmark-token");
+    expect(document.body.textContent).not.toContain("the-api-key");
   });
 });
 
 describe("not set by environment variables", () => {
   test("the saved settings and their Edit buttons, with nothing to warn about", async () => {
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
 
@@ -672,10 +626,7 @@ describe("not set by environment variables", () => {
   });
 
   test("variables set without the type: the saved settings stay editable, under a warning that names them", async () => {
-    environmentAnswer = answerFor({
-      [V.SmtpHost]: "smtp.example.com",
-      [V.SmtpPassword]: PASSWORD,
-    });
+    environmentAnswer = answerAs("several variables without the type");
 
     await renderPage();
 
@@ -690,7 +641,7 @@ describe("not set by environment variables", () => {
     ).toBeVisible();
     expect(
       within(warning).getByText(
-        "GLOBAL_EMAIL_SMTP_HOST and GLOBAL_EMAIL_SMTP_PASSWORD are set, but GLOBAL_EMAIL_SERVER_TYPE is not, so nothing reads them: the email settings saved in the Admin Dashboard are used. Set GLOBAL_EMAIL_SERVER_TYPE too, or remove them.",
+        "GLOBAL_EMAIL_FROM_EMAIL, GLOBAL_EMAIL_SMTP_HOST and GLOBAL_EMAIL_SMTP_PASSWORD are set, but GLOBAL_EMAIL_SERVER_TYPE is not, so nothing reads them: the email settings saved in the Admin Dashboard are used. Set GLOBAL_EMAIL_SERVER_TYPE too, or remove them.",
       ),
     ).toBeVisible();
     expect(document.body.textContent).not.toContain(PASSWORD);
@@ -791,7 +742,7 @@ describe("opened from Server Setup's Set up email", () => {
 
   test("opens the mail server's form, and only it, and takes set-up=email off the address", async () => {
     window.history.replaceState({}, "", "/admin/settings/smtp?set-up=email");
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
 
@@ -803,7 +754,7 @@ describe("opened from Server Setup's Set up email", () => {
 
   test("on a server that sends through SendGrid: SendGrid's form", async () => {
     window.history.replaceState({}, "", "/admin/settings/smtp?set-up=email");
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
     mockGetItem.mockImplementation(async (options: unknown) => {
       const item: unknown = await answerGetItem(options);
 
@@ -822,7 +773,7 @@ describe("opened from Server Setup's Set up email", () => {
 
   test("opened as usual: the cards, and no form until an Edit is pressed", async () => {
     window.history.replaceState({}, "", "/admin/settings/smtp");
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
 
@@ -833,7 +784,7 @@ describe("opened from Server Setup's Set up email", () => {
 
   test("set by environment variables: nothing here to edit, so nothing opens", async () => {
     window.history.replaceState({}, "", "/admin/settings/smtp?set-up=email");
-    environmentAnswer = answerFor(environmentSmtp());
+    environmentAnswer = answerAs("a mail server");
 
     await renderPage();
     await environmentCard();
@@ -843,7 +794,7 @@ describe("opened from Server Setup's Set up email", () => {
   });
 
   test("the Admin Notification Email comes after everything that makes email work", async () => {
-    environmentAnswer = answerFor({});
+    environmentAnswer = answerAs("nothing is set");
 
     await renderPage();
     await savedCardEditButton(EMAIL["adminNotificationEditButton"]!);
@@ -872,7 +823,7 @@ describe("opened from Server Setup's Set up email", () => {
 describe("the field titles", () => {
   test("one for each variable, each a title the Admin Dashboard already shows", () => {
     expect(Object.keys(SERVER_EMAIL_ENVIRONMENT_FIELD_TITLES).sort()).toEqual(
-      [...SERVER_EMAIL_ENVIRONMENT_VARIABLES].sort(),
+      Object.values(ServerEmailEnvironmentVariable).sort(),
     );
 
     for (const title of Object.values(SERVER_EMAIL_ENVIRONMENT_FIELD_TITLES)) {

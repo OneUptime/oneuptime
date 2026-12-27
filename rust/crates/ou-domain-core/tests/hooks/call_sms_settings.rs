@@ -16,8 +16,9 @@ type TestResult = Res<()>;
 const PATH: &str = "call-sms-config";
 const TABLE: &str = "ProjectCallSMSConfig";
 
-/// What the Dashboard's code says of each provider and of many settings
-/// (`RustCallAndSmsProviderSettingsGuard.test.ts` writes it). A refusal is by the use it is for.
+/// What the server says of each provider, and what the Dashboard's code says of many settings
+/// (`RustCallAndSmsProviderSettingsGuard.test.ts` writes them, and holds the Dashboard's
+/// providers to the server's). A refusal is by the use it is for.
 #[derive(Deserialize)]
 struct Expected {
     providers: Vec<Provider>,
@@ -356,24 +357,54 @@ async fn a_field_left_out_is_gone_and_a_credential_left_out_stays() -> TestResul
     Ok(())
 }
 
+/// Every address that a provider's settings can name, each beside settings that lack nothing.
 #[tokio::test]
 async fn a_provider_on_the_server_itself_is_refused() -> TestResult {
     let api = or_skip!(started().await?);
-    api.refuses_creates(PATH, &[
+    let expected = expected()?;
+    for (provider, field, title) in [
+        ("Gateway", "url", "Gateway URL"),
+        ("HTTP Template", "url", "Endpoint URL"),
+        ("HTTP Template", "callUrl", "Call Endpoint URL"),
+        ("HTTP Template", "tokenUrl", "Token Endpoint URL"),
+        ("SIP Voice Gateway", "gatewayUrl", "Gateway URL"),
+        ("Azure Communication Services", "endpoint", "Endpoint URL"),
         (
-            json!({ "name": "A", "providerType": "Gateway", "providerConfig": { "url": "http://169.254.169.254/latest" } }),
-            "Gateway URL cannot target a loopback, link-local, or metadata address.",
+            "Azure Communication Services",
+            "cognitiveServicesEndpoint",
+            "Cognitive Services Endpoint",
         ),
-        (
-            json!({ "name": "B", "providerType": "SNPP", "providerConfig": { "host": "127.0.0.1" } }),
-            "Host cannot target a loopback, link-local, or metadata address.",
-        ),
-        (
-            json!({ "name": "C", "providerType": "SNPP", "providerConfig": { "host": "::1" } }),
-            "Host cannot target a loopback, link-local, or metadata address.",
-        ),
-    ])
-    .await
+        ("SMPP", "host", "Host"),
+        ("SNPP", "host", "Host"),
+    ] {
+        let refusal = format!("{title} cannot target a loopback, link-local, or metadata address.");
+        let settings = complete(&expected, provider)?;
+        for host in ["127.0.0.1", "169.254.169.254", "[::1]"] {
+            let mut config = settings.config.clone();
+            let address = match field {
+                "host" => host.trim_matches(['[', ']']).to_owned(),
+                _ => format!("http://{host}/messages"),
+            };
+            config.insert(field.to_owned(), json!(address));
+            let answer = api
+                .create(
+                    PATH,
+                    json!({
+                        "name": format!("{provider} at {address}"),
+                        "providerType": provider,
+                        "providerConfig": config,
+                        "providerSecrets": as_text(&settings.secrets),
+                    }),
+                )
+                .await?;
+            judge(
+                answer,
+                Some(&refusal),
+                &format!("{provider}'s {field}: {address}"),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// A policy of the project whose calls come in on a number of this provider.

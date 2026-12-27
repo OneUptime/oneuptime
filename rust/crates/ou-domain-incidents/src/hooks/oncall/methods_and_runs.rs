@@ -231,11 +231,7 @@ impl NotificationMethodHooks {
             Arc::new(LocalCacheBackend::new(16)),
             EgressPolicy::new(block_private),
         ));
-        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-            .collect();
-        let env_reading = read_server_email_environment(&values);
+        let env_reading = server_email_environment(env);
         let render_settings = EmailRenderSettings {
             branding: None,
             is_billing_enabled: self.billing_enabled,

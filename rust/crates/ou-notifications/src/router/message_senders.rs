@@ -120,9 +120,8 @@ pub(super) fn twilio_client(
     }
 }
 
-/// The project's own Twilio account a message was posted with (`TwilioConfigJSON.fromJSON`). One
-/// that cannot be read is refused: on the server's account, the project would pay for a message
-/// it chose its own account for.
+/// The project's own Twilio account a message was posted with. One that cannot be read is refused:
+/// on the server's account, the project would pay for a message it chose its own account for.
 fn posted_twilio_config(body: &Value) -> Result<Option<ProjectCallSmsConfigRecord>, String> {
     let posted = body
         .get("customTwilioConfig")

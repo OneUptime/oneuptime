@@ -1,6 +1,6 @@
 //! What a project's SMS and call settings must hold for the provider they name, so that a page
-//! sent through them can arrive (Node `CallAndSmsProviderType.ts`, `CallAndSmsProviderConfig.ts`,
-//! `ProviderSecretMerge.ts`). Twilio keeps its settings in columns of their own.
+//! sent through them can arrive (the Dashboard's `CallAndSmsProviderType.ts` and
+//! `CallAndSmsProviderConfig.ts` say the same). Twilio keeps its settings in columns of their own.
 
 use super::*;
 use ou_model_hooks::js;
@@ -58,7 +58,7 @@ pub(super) fn default_use(provider: &str) -> &'static str {
     }
 }
 
-/// Why `provider` cannot be used for `used_for`, or `None` (`getUseIncompatibleError`).
+/// Why `provider` cannot be used for `used_for`, or `None`.
 pub(super) fn use_problem(provider: &str, used_for: &str) -> Option<String> {
     let (label, sends_sms, makes_calls) = call_and_sms_provider(provider)?;
     let only = match (sends_sms, makes_calls) {
@@ -130,7 +130,7 @@ pub(super) fn settle_settings(
 }
 
 /// Credentials as their column keeps them: JSON text without the empty ones, or null when none
-/// is left (`stringifyProviderSecretsJSON`).
+/// is left.
 pub(super) fn secrets_to_store(secrets: &Map<String, Value>) -> Value {
     let filled: Map<String, Value> = secrets
         .iter()
@@ -148,8 +148,7 @@ pub(super) fn secrets_to_store(secrets: &Map<String, Value>) -> Value {
     }
 }
 
-/// The addresses OneUptime connects to with these settings, each with its field's title
-/// (`extractProviderOutboundUrls`).
+/// The addresses OneUptime connects to with these settings, each with its field's title.
 fn addresses(provider: &str, config: &Map<String, Value>) -> Vec<(&'static str, String)> {
     let fields: &[(&str, &'static str)] = match provider {
         "Gateway" => &[("url", "Gateway URL")],

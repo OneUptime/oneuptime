@@ -23,9 +23,7 @@ use ou_notifications::email_senders::{
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
 };
-use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use ou_notifications::email_settings::server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
@@ -39,7 +37,7 @@ use ou_workers::subscriber_webhook::try_subscriber_webhook;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use serde_json::{json, Map};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -246,13 +244,7 @@ impl LiveSubscriberNotifier {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             pg_config,
         ));
-        let mut env_map = BTreeMap::new();
-        for key in SERVER_EMAIL_ENVIRONMENT_VARIABLES {
-            if let Some(val) = parts.env.get(key) {
-                env_map.insert((*key).to_string(), val.to_string());
-            }
-        }
-        let reading = read_server_email_environment(&env_map);
+        let reading = server_email_environment(parts.env);
         let render_settings = EmailRenderSettings {
             branding: None,
             is_billing_enabled: parts.is_billing_enabled,

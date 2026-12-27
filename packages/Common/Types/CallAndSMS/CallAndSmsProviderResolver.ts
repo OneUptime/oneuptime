@@ -1,5 +1,5 @@
 import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
-import CallAndSmsProviders from "./CallAndSmsProvider";
+import { CallAndSmsProvider } from "./CallAndSmsProvider";
 import CallAndSmsProviderTypes, {
   CallAndSmsProviderType,
 } from "./CallAndSmsProviderType";
@@ -39,11 +39,10 @@ export default class CallAndSmsProviderResolver {
     config: GlobalCallAndSmsProviderColumns | null | undefined,
     kind: TwilioMessageKind,
   ): CallAndSmsProviderType {
-    const ofBoth: CallAndSmsProviderType = CallAndSmsProviders.isGateway(
-      config?.callAndSmsProvider,
-    )
-      ? CallAndSmsProviderType.Gateway
-      : CallAndSmsProviderType.Twilio;
+    const ofBoth: CallAndSmsProviderType =
+      config?.callAndSmsProvider === CallAndSmsProvider.Gateway
+        ? CallAndSmsProviderType.Gateway
+        : CallAndSmsProviderType.Twilio;
 
     return this.getProviderOfItsOwn(config, kind) || ofBoth;
   }

@@ -35,14 +35,8 @@ describe("What the server tells of the variables it sends with", () => {
 
   test.each(named(getSendingEnvironmentCases("email")))(
     "of email: %s",
-    (_name: string, { answer, environment }: SendingEnvironmentCase) => {
+    (_name: string, { answer }: SendingEnvironmentCase) => {
       expect(ServerEmailEnvironment.answerFromJSON(answer)).toEqual(answer);
-      // The email variables have a reading in this code too, which says the same.
-      expect(
-        ServerEmailEnvironment.toAnswer(
-          ServerEmailEnvironment.read(environment),
-        ),
-      ).toEqual(answer);
     },
   );
 

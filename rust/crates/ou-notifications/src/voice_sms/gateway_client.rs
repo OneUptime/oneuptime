@@ -97,13 +97,11 @@ pub(super) fn fit_gateway_message(message: &str) -> String {
     )
 }
 
-/// Builds the contract `version: 1` Call & SMS Gateway JSON payload as Node's
-/// `Common/Types/CallAndSMS/CallAndSmsGatewayPayload.ts` does. `sentAt` is
-/// `toISOString()` (UTC, milliseconds); a call's `inLanguage` needs a language and a
-/// message with words, and its message is fitted as written; `statusCallbackUrl` is
-/// there only when there is one. A `Test` event is the fixed test request
-/// (`buildCallAndSmsGatewayTestPayload`): to nobody, saying the gateway should answer
-/// 2xx and send nothing.
+/// Builds the contract `version: 1` Call & SMS Gateway JSON payload. `sentAt` is ISO 8601
+/// (UTC, milliseconds); a call's `inLanguage` needs a language and a message with words,
+/// and its message is fitted as written; `statusCallbackUrl` is there only when there is
+/// one. A `Test` event is the fixed test request: to nobody, saying the gateway should
+/// answer 2xx and send nothing.
 pub fn build_call_and_sms_gateway_payload(input: &GatewayPayloadInput) -> Value {
     let sent_at = input.sent_at.to_rfc3339_opts(SecondsFormat::Millis, true);
     if input.event == CallAndSmsGatewayEvent::Test {

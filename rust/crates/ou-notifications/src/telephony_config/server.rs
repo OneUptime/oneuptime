@@ -152,7 +152,7 @@ impl ServerTelephonyConfig {
         let saved = row.map(|row| {
             let text = |column: &str| {
                 let stored: Option<String> = row.try_get(column).ok().flatten();
-                read_stored_value(stored?.trim(), &secret, previous.as_deref())
+                read_stored_value(&stored?, &secret, previous.as_deref())
             };
             let json = |column: &str| row.try_get(column).ok().flatten();
             let is_on = |column: &str| row.try_get(column).ok().flatten();
@@ -330,7 +330,11 @@ impl Saved {
         json: &dyn Fn(&str) -> Option<Value>,
         is_on: &dyn Fn(&str) -> Option<bool>,
     ) -> Self {
-        let text = |column: &str| text(column).filter(|text| !text.trim().is_empty());
+        // Without the spaces around it.
+        let text = |column: &str| {
+            let text = text(column)?.trim().to_owned();
+            (!text.is_empty()).then_some(text)
+        };
         let channel = |provider: &str, settings: &str, secrets: &str| SavedChannel {
             provider: text(provider),
             settings: match json(settings) {
@@ -387,7 +391,7 @@ impl Saved {
             None => (self.twilio, None),
             Some(Ok(account)) => (Some(account), None),
             Some(Err(problems)) => {
-                let cannot = "The Twilio account set by environment variables cannot send:";
+                let cannot = twilio_variables::CANNOT_SEND;
                 (None, Some(format!("{cannot} {problems}")))
             }
         };
@@ -484,7 +488,7 @@ impl Saved {
 }
 
 /// What is saved for `kind`. The dashboard saves it under the provider's name, so that what was
-/// typed for another one is there when an admin goes back to it (Node `extractProviderBucket`).
+/// typed for another one is there when an admin goes back to it.
 fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<String, Value> {
     if let Some(Value::Object(own)) = saved.get(provider_kind_db_name(kind)) {
         return own.clone();
@@ -496,14 +500,33 @@ fn saved_for(kind: TelephonyProviderKind, saved: &Map<String, Value>) -> Map<Str
     saved.clone()
 }
 
-/// What `GLOBAL_SMS_PROVIDER`, or `GLOBAL_CALL_PROVIDER`, names, whatever is saved; `None` while
-/// it is not set.
-fn named_by_environment(env: &EnvSource, is_call: bool) -> Option<SentThrough> {
-    let variable = if is_call {
+/// The variable that names what SMS go out through, or calls.
+fn provider_variable(is_call: bool) -> &'static str {
+    if is_call {
         "GLOBAL_CALL_PROVIDER"
     } else {
         "GLOBAL_SMS_PROVIDER"
+    }
+}
+
+/// What the server's log says as it starts of the variables that its SMS and calls go out with,
+/// but for the voice of the calls: each beside the variable it is about.
+pub fn telephony_environment_warnings(env: &EnvSource) -> Vec<(&'static str, String)> {
+    let provider = |is_call: bool| match named_by_environment(env, is_call) {
+        Some(SentThrough::Nothing(named)) => Some((provider_variable(is_call), named.why)),
+        _ => None,
     };
+    let account = twilio_variables::warning(env).map(|said| (twilio_variables::ACCOUNT_SID, said));
+    [account, provider(false), provider(true)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// What `GLOBAL_SMS_PROVIDER`, or `GLOBAL_CALL_PROVIDER`, names, whatever is saved; `None` while
+/// it is not set.
+fn named_by_environment(env: &EnvSource, is_call: bool) -> Option<SentThrough> {
+    let variable = provider_variable(is_call);
     let written = env.get_non_empty(variable)?;
     Some(read_named(env, variable, &written, is_call).unwrap_or_else(SentThrough::Nothing))
 }

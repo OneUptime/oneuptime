@@ -662,8 +662,8 @@ export default class GlobalConfig extends GlobalConfigModel {
    * CallAndSmsProvider): its Twilio account above - what every installation
    * sent through, and what the column starts with - or the installation's
    * own gateway, a URL each SMS and call is posted to, signed with the
-   * secret below (CallAndSmsGatewayPayload). A project with a Twilio config
-   * of its own still sends through that config.
+   * secret below. A project with a Twilio config of its own still sends
+   * through that config.
    */
   @ColumnAccessControl({
     create: [],

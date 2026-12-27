@@ -1,8 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import {
-  extractProviderOutboundUrls,
-  validateProviderConfiguration,
-} from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
+import { validateProviderConfiguration } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
@@ -209,39 +206,6 @@ describe("CallAndSmsProviderConfig validation", () => {
         kind: TwilioMessageKind.Call,
       }),
     ).toBeNull();
-  });
-
-  test("extractProviderOutboundUrls lists all user-configured URLs for SSRF checking", () => {
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.HttpTemplate, {
-        url: "http://smseagle.lan/api/v2/messages/sms",
-        callUrl: "http://smseagle.lan/api/v2/calls/tts",
-        tokenUrl:
-          "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
-      }),
-    ).toEqual([
-      "http://smseagle.lan/api/v2/messages/sms",
-      "http://smseagle.lan/api/v2/calls/tts",
-      "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
-    ]);
-
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.SipVoiceGateway, {
-        gatewayUrl: "http://sip-gateway.internal:3200",
-      }),
-    ).toEqual(["http://sip-gateway.internal:3200"]);
-
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.Smpp, {
-        host: "169.254.169.254",
-      }),
-    ).toEqual(["https://169.254.169.254"]);
-
-    expect(
-      extractProviderOutboundUrls(CallAndSmsProviderType.Snpp, {
-        host: "::1",
-      }),
-    ).toEqual(["https://[::1]"]);
   });
 
   test("validates HttpTemplate OAuth2 client_credentials and custom-login token-exchange settings", () => {

@@ -193,10 +193,7 @@ fn incident_and_alert_server_retentions_accept_zero_as_null_and_enforce_choices(
     .is_err());
 }
 
-/// What a write of the server's SMS and call settings is refused with, and what it stores,
-/// as Node's `GlobalConfigService` takes them (`TwilioPhoneNumbers`, `TwilioConfigUses`,
-/// `getCallVoiceError`, `CallAndSmsProviders`, `CallAndSmsProviderTypes`,
-/// `applyAmazonSesAuthenticationRules`).
+/// What a write of the server's SMS and call settings is refused with, and what it stores.
 #[test]
 fn the_servers_sms_and_call_settings_are_checked_as_node_checks_them() {
     let refused = |data: Value, billing: bool| {
@@ -372,7 +369,7 @@ fn the_servers_sms_and_call_settings_are_checked_as_node_checks_them() {
 }
 
 /// An update of the account's use or numbers is refused only when it changes one of them and
-/// leaves the account without the numbers its use takes (`TwilioConfigWrite.getUpdateError`).
+/// leaves the account without the numbers its use takes.
 #[test]
 fn the_accounts_numbers_are_asked_for_only_when_a_write_changes_them() {
     let sms_only = "A Twilio config used for SMS only needs at least one number in Twilio SMS Phone Numbers: every SMS goes out from one of them.";

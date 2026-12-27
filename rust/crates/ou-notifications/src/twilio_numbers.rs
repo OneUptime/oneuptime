@@ -1,7 +1,6 @@
-//! Which of a Twilio configuration's numbers a message or a call goes out from (Node's
-//! `TwilioPhoneNumbers` and `TwilioConfigUse`), what is said when there is no account to send
-//! through (`TwilioAccount`), and why Twilio refused one, in words the person who set it up can
-//! act on (`TwilioSendError`).
+//! Which of a Twilio configuration's numbers a message or a call goes out from, what is said when
+//! there is no account to send through, and why Twilio refused one, in words the person who set it
+//! up can act on.
 
 use ou_auth::set_up_problems::{
     TWILIO_HAS_NO_CALL_NUMBER, TWILIO_HAS_NO_SMS_NUMBER, TWILIO_IS_FOR_CALLS_ONLY,

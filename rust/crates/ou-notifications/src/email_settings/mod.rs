@@ -17,13 +17,13 @@ pub use email_server::{
     SMTP_CONFIG_NOT_VALID_MESSAGE,
 };
 pub(crate) use email_server::{js_text, js_truthy};
-pub(crate) use ou_auth::server_email::{either_of, listed, secret, server_email_environment};
+pub(crate) use ou_auth::server_email::{either_of, listed, secret};
 pub use ou_auth::server_email::{
     is_aws_region, is_mailgun_domain, is_valid_email, read_server_email_environment,
-    server_email_environment_answer, EmailServerType, ServerEmailEnvironmentReading,
-    ServerEmailSettings, AMAZON_SES_ACCESS_KEY, AMAZON_SES_SERVER_IAM_ROLE,
-    OAUTH_CLIENT_CREDENTIALS, OAUTH_JWT_BEARER, SERVER_EMAIL_ENVIRONMENT_PROBLEM,
-    SERVER_EMAIL_ENVIRONMENT_VARIABLES, SMTP_AUTH_NONE, SMTP_AUTH_OAUTH,
+    server_email_environment, server_email_environment_answer, EmailServerType,
+    ServerEmailEnvironmentReading, ServerEmailSettings, AMAZON_SES_ACCESS_KEY,
+    AMAZON_SES_SERVER_IAM_ROLE, OAUTH_CLIENT_CREDENTIALS, OAUTH_JWT_BEARER,
+    SERVER_EMAIL_ENVIRONMENT_PROBLEM, SMTP_AUTH_NONE, SMTP_AUTH_OAUTH,
     SMTP_AUTH_USERNAME_AND_PASSWORD,
 };
 pub use ou_auth::server_sending::email_set_up_problem;

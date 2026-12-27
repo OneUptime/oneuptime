@@ -152,7 +152,7 @@ pub(crate) fn settings_problem(provider: &str, config: &Map<String, Value>) -> O
     })
 }
 
-/// The addresses OneUptime connects to with these settings (`extractProviderOutboundUrls`).
+/// The addresses OneUptime connects to with these settings.
 pub(crate) fn addresses(provider: &str, config: &Map<String, Value>) -> Vec<String> {
     let fields: &[&str] = match provider {
         "Gateway" => &["url"],

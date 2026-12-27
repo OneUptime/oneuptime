@@ -1,7 +1,6 @@
-//! The installation's own SMS and call gateway: the `version: 1` request it is sent
-//! (Node `Common/Types/CallAndSMS/CallAndSmsGatewayPayload.ts`) and how it is sent —
-//! signed, at most 3 attempts, the outcome told in Node's words
-//! (`CallAndSmsGatewayService.ts`, `SignedWebhookPost.ts`) — against a local fake gateway.
+//! The installation's own SMS and call gateway: the `version: 1` request it is sent, and how
+//! it is sent (signed, at most 3 attempts, and what is told of the outcome), against a local
+//! fake gateway.
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use chrono::{TimeZone, Utc};
 use ou_http_kit::sign_oneuptime_webhook;

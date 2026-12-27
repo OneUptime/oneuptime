@@ -3,10 +3,7 @@ import CallAndSmsProviderTypes, {
   CALL_AND_SMS_PROVIDER_TYPES,
   CallAndSmsProviderType,
 } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
-import {
-  TWILIO_CONFIG_USES,
-  TwilioConfigUse,
-} from "../../../Types/CallAndSMS/TwilioConfigUse";
+import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 import { JSONObject } from "../../../Types/JSON";
 import { describe, expect, test } from "@jest/globals";
@@ -21,7 +18,8 @@ import path from "path";
  * (rust/crates/ou-domain-core/src/cloud_parity/call_sms_providers.rs) before
  * it saves them. The settings below and what this code says to them are
  * written to a file the Rust tests send to the API, one by one: a rule
- * changed here alone fails this test, and then the Rust one.
+ * changed here alone fails this test, and then the Rust one. What each
+ * provider may be used for stands in the file as the server says it.
  */
 
 const FIXTURE_FILE: string = path.resolve(
@@ -279,75 +277,89 @@ const settingsOf: (provider: OtherProvider) => Array<Settings> = (
   });
 };
 
-const expectedFile: () => string = (): string => {
-  const expected: JSONObject = {
-    providers: CALL_AND_SMS_PROVIDER_TYPES.map(
-      (provider: CallAndSmsProviderType): JSONObject => {
+// The settings of the file, with what this code says to each.
+const expectedSettings: () => Array<JSONObject> = (): Array<JSONObject> => {
+  return (Object.keys(COMPLETE) as Array<OtherProvider>).flatMap(
+    (provider: OtherProvider): Array<JSONObject> => {
+      return settingsOf(provider).map((settings: Settings): JSONObject => {
+        const refusals: JSONObject = {};
+
+        for (const kind of [TwilioMessageKind.SMS, TwilioMessageKind.Call]) {
+          if (CallAndSmsProviderTypes.supportsKind(provider, kind)) {
+            const use: TwilioConfigUse =
+              kind === TwilioMessageKind.SMS
+                ? TwilioConfigUse.SmsOnly
+                : TwilioConfigUse.CallsOnly;
+            refusals[use] = validateProviderConfiguration({
+              providerType: provider,
+              config: settings.config,
+              secrets: settings.secrets,
+              scope: "project",
+              kind: kind,
+              requireCredentials: true,
+            });
+          }
+        }
+
         return {
           providerType: provider,
-          defaultUse: CallAndSmsProviderTypes.getDefaultUse(provider),
-          refusals: Object.fromEntries(
-            TWILIO_CONFIG_USES.map(
-              (use: TwilioConfigUse): [string, string | null] => {
-                return [
-                  use,
-                  CallAndSmsProviderTypes.getUseIncompatibleError(
-                    provider,
-                    use,
-                  ),
-                ];
-              },
-            ),
-          ),
+          config: settings.config,
+          secrets: settings.secrets,
+          refusals: refusals,
         };
-      },
-    ),
-    settings: (Object.keys(COMPLETE) as Array<OtherProvider>).flatMap(
-      (provider: OtherProvider): Array<JSONObject> => {
-        return settingsOf(provider).map((settings: Settings): JSONObject => {
-          const refusals: JSONObject = {};
+      });
+    },
+  );
+};
 
-          for (const kind of [TwilioMessageKind.SMS, TwilioMessageKind.Call]) {
-            if (CallAndSmsProviderTypes.supportsKind(provider, kind)) {
-              const use: TwilioConfigUse =
-                kind === TwilioMessageKind.SMS
-                  ? TwilioConfigUse.SmsOnly
-                  : TwilioConfigUse.CallsOnly;
-              refusals[use] = validateProviderConfiguration({
-                providerType: provider,
-                config: settings.config,
-                secrets: settings.secrets,
-                scope: "project",
-                kind: kind,
-                requireCredentials: true,
-              });
-            }
-          }
+// What the server says to a provider that is to be used for each of the three.
+interface ProviderUses {
+  providerType: CallAndSmsProviderType;
+  refusals: Record<TwilioConfigUse, string | null>;
+}
 
-          return {
-            providerType: provider,
-            config: settings.config,
-            secrets: settings.secrets,
-            refusals: refusals,
-          };
-        });
-      },
-    ),
-  };
-
-  return `${JSON.stringify(expected, null, 2)}\n`;
+const readFixture: () => {
+  providers: Array<ProviderUses>;
+  settings: Array<JSONObject>;
+} = (): { providers: Array<ProviderUses>; settings: Array<JSONObject> } => {
+  return JSON.parse(fs.readFileSync(FIXTURE_FILE, "utf8"));
 };
 
 describe("RustCallAndSmsProviderSettingsGuard", () => {
   test("the Rust server's tests hold it to what this code refuses", () => {
-    const expected: string = expectedFile();
+    const settings: Array<JSONObject> = expectedSettings();
 
     if (process.env["UPDATE_RUST_CALL_SMS_SETTINGS"] === "1") {
-      fs.writeFileSync(FIXTURE_FILE, expected);
+      fs.writeFileSync(
+        FIXTURE_FILE,
+        `${JSON.stringify({ ...readFixture(), settings }, null, 2)}\n`,
+      );
     }
 
     // Written again with UPDATE_RUST_CALL_SMS_SETTINGS=1 npx jest RustCallAndSmsProviderSettingsGuard.
-    expect(fs.readFileSync(FIXTURE_FILE, "utf8")).toBe(expected);
+    expect(readFixture().settings).toEqual(settings);
+  });
+
+  test("a provider is offered for what the server takes it for", () => {
+    const { providers } = readFixture();
+
+    expect(
+      providers.map((provider: ProviderUses): CallAndSmsProviderType => {
+        return provider.providerType;
+      }),
+    ).toEqual([...CALL_AND_SMS_PROVIDER_TYPES]);
+
+    for (const { providerType, refusals } of providers) {
+      expect({
+        providerType,
+        sms: CallAndSmsProviderTypes.supportsSms(providerType),
+        calls: CallAndSmsProviderTypes.supportsCall(providerType),
+      }).toEqual({
+        providerType,
+        sms: refusals[TwilioConfigUse.SmsOnly] === null,
+        calls: refusals[TwilioConfigUse.CallsOnly] === null,
+      });
+    }
   });
 
   test("the complete settings of every provider lack nothing", () => {

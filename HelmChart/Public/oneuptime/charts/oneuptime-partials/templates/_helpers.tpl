@@ -2950,7 +2950,7 @@ existingSecret or <release>-integrations Secret (never inline in pod specs).
 {{/*
 The server's own email settings, set by email in the values (#7738): handed
 to every workload that runs the server's env helper as the GLOBAL_EMAIL_
-variables, which packages/Common/Types/Email/ServerEmailEnvironment.ts reads.
+variables, which rust/crates/ou-auth/src/server_email/environment.rs reads.
 Once GLOBAL_EMAIL_SERVER_TYPE is set, the settings are the ones they
 describe, and the ones saved in the Admin Dashboard are not used.
 
@@ -3138,7 +3138,7 @@ The password or key the email settings in the values read, as YAML: its
 path, the key it is read under from email.existingSecret by default, and why
 the settings need it. All empty when they read none: an SMTP server signed
 in to with no username, or without signing in; Amazon SES signed in as the
-server's IAM role. As the app reads them (ServerEmailEnvironment.read). For
+server's IAM role. As the app reads them (rust/crates/ou-auth). For
 an SMTP server with no username, unread says how to sign in with the
 password a Secret holds: the username left out is the likelier mistake.
 */}}
