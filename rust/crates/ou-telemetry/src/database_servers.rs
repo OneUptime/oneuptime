@@ -1214,7 +1214,11 @@ mod tests {
                     now,
                 )
                 .await?;
-            assert!(res2.is_some_and(|(_, created)| created));
+            assert!(res2.as_ref().is_some_and(|(_, created)| *created));
+            if let Some((orphan_row, _)) = res2 {
+                writes.delete_orphan(project_id, orphan_row.id).await;
+                assert!(writes.find_row(project_id, orphan_row.id).await?.is_none());
+            }
         }
 
         let _ = Arc::new(service);

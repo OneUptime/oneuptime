@@ -783,4 +783,69 @@ mod tests {
         assert_eq!(refused, Err(UnpackedTooLarge::Always { megabytes: 256 }));
         Ok(())
     }
+
+    #[test]
+    fn metric_bytes_accounts_for_every_otlp_metric_data_variant() {
+        use crate::otlp_codec::{
+            ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, NumberDataPoint,
+            QuantileValue, SummaryDataPoint,
+        };
+        let make = |data: OtlpMetricData| OtlpMetric {
+            name: "http.duration".to_string(),
+            description: "latency".to_string(),
+            unit: "ms".to_string(),
+            data,
+        };
+        assert_eq!(metric_bytes(16, &make(OtlpMetricData::Empty)), 0);
+        assert!(
+            metric_bytes(
+                16,
+                &make(OtlpMetricData::Gauge(vec![NumberDataPoint::default()]))
+            ) > RECORD_BYTES
+        );
+        assert!(
+            metric_bytes(
+                16,
+                &make(OtlpMetricData::Histogram {
+                    data_points: vec![HistogramDataPoint {
+                        bucket_counts: vec![1, 2, 3],
+                        explicit_bounds: vec![10.0, 50.0],
+                        ..HistogramDataPoint::default()
+                    }],
+                    aggregation_temporality: 2,
+                })
+            ) > RECORD_BYTES
+        );
+        assert!(
+            metric_bytes(
+                16,
+                &make(OtlpMetricData::ExponentialHistogram {
+                    data_points: vec![ExponentialHistogramDataPoint {
+                        positive: ExponentialBuckets {
+                            offset: 0,
+                            bucket_counts: vec![1, 2],
+                        },
+                        negative: ExponentialBuckets {
+                            offset: 0,
+                            bucket_counts: vec![1],
+                        },
+                        ..ExponentialHistogramDataPoint::default()
+                    }],
+                    aggregation_temporality: 2,
+                })
+            ) > RECORD_BYTES
+        );
+        assert!(
+            metric_bytes(
+                16,
+                &make(OtlpMetricData::Summary(vec![SummaryDataPoint {
+                    quantile_values: vec![QuantileValue {
+                        quantile: 0.99,
+                        value: 120.0,
+                    }],
+                    ..SummaryDataPoint::default()
+                }]))
+            ) > RECORD_BYTES
+        );
+    }
 }

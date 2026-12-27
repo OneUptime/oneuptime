@@ -1649,3 +1649,80 @@ async fn record_regressions(pool: &PgPool, regressed: &[RegressedRow]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exception::{compute_occurrence_fingerprints, ExceptionContent};
+
+    #[test]
+    fn group_resolution_state_evict_oldest_and_split_pair_of_behave_as_expected() {
+        let mut state = GroupResolutionState::default();
+        for idx in 0..5 {
+            state.remember(
+                format!("k-{idx}"),
+                KnownGroup {
+                    exists: true,
+                    moved_to: None,
+                    created_at_ms: None,
+                    merged_into: None,
+                },
+                idx,
+            );
+        }
+        state.evict_oldest(2);
+        assert_eq!(state.existing.len(), 3);
+        assert!(!state.existing.contains_key("k-0"));
+        assert!(!state.existing.contains_key("k-1"));
+        assert!(state.existing.contains_key("k-2"));
+        // Evicting more than present stops cleanly
+        state.evict_oldest(10);
+        assert!(state.existing.is_empty());
+
+        let candidate = GroupResolutionCandidate {
+            project_id: "proj-1".to_string(),
+            primary_entity_id: "svc-1".to_string(),
+            fingerprints: compute_occurrence_fingerprints(
+                "proj-1",
+                "svc-1",
+                &ExceptionContent {
+                    exception_type: "Error".to_string(),
+                    message: "boom".to_string(),
+                    stack_trace: String::new(),
+                },
+                None,
+                "secret",
+            ),
+            stored_only_fingerprints: vec!["fp-new".to_string()],
+        };
+        let known = HashMap::from([(
+            known_key("proj-1", "fp-old"),
+            KnownGroup {
+                exists: true,
+                moved_to: Some("fp-survivor".to_string()),
+                created_at_ms: None,
+                merged_into: None,
+            },
+        )]);
+        let pair = split_pair_of(
+            &candidate,
+            &["fp-old".to_string(), "fp-new".to_string()],
+            "fp-new",
+            &known,
+        );
+        assert_eq!(
+            pair,
+            Some((
+                "proj-1".to_string(),
+                "svc-1".to_string(),
+                "fp-new".to_string(),
+                "fp-survivor".to_string(),
+            ))
+        );
+        // When found is not in stored_only_fingerprints, returns None
+        assert_eq!(
+            split_pair_of(&candidate, &["fp-old".to_string()], "fp-old", &known),
+            None
+        );
+    }
+}

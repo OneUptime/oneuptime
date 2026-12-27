@@ -284,6 +284,14 @@ mod tests {
         assert_eq!(alone, Some(ActiveVersion::first("1.0.0", MINUTE)));
         assert_eq!(ActiveVersion::parse("{\"activeVersion\":", 0), None);
         assert_eq!(ActiveVersion::parse(" ", 0), None);
+
+        // index_of_active re-inserts active_version if missing from recent_versions
+        let mut repaired = ActiveVersion::first("3.0.0", MINUTE);
+        repaired.recent_versions.clear();
+        let idx = repaired.index_of_active();
+        assert_eq!(idx, 0);
+        assert_eq!(repaired.recent_versions.len(), 1);
+        assert_eq!(repaired.recent_versions[0].version, "3.0.0");
         Ok(())
     }
 }
