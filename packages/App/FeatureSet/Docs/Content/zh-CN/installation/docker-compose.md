@@ -514,7 +514,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-最后一行把基于 gRPC 的 OTLP 也只发布在回环地址上。[经由你自己的代理](#经由你自己的代理)介绍如何由你的代理转发它。
+最后一行把基于 gRPC 的 OTLP 的端口也只发布在回环地址上，[你的代理可以在那里访问它](#经由你自己的代理)。
 
 探测器使用主机网络，通过 `http://localhost` 访问 OneUptime。`npm start` 会把它改到 ingress 的新端口 `http://localhost:8080`，并加以说明。
 
@@ -560,12 +560,14 @@ map $http_upgrade $oneuptime_connection_upgrade {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name oneuptime.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name oneuptime.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem;
@@ -587,16 +589,15 @@ server {
         proxy_pass http://127.0.0.1:8080;
     }
 
-    # MCP clients keep a stream open.
-    location /mcp {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_buffering off;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+    # OpenTelemetry over gRPC.
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
     }
 }
 ```
 证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo nginx -t && sudo systemctl reload nginx` 检查文件并重新加载 Nginx。
+
+在 Red Hat Enterprise Linux、基于它构建的系统（例如 Rocky Linux 和 AlmaLinux）以及 Fedora 上，SELinux 不允许 Nginx 连接到 OneUptime，访问者会得到 **502 Bad Gateway**，直到你运行 `sudo setsebool -P httpd_can_network_connect on`。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Nginx 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Traefik
@@ -648,6 +649,29 @@ http:
 ```
 Traefik 会自己获取并续期证书，传递主机名，用自己的值替换访问者发送的任何 `X-Forwarded-Proto` 和 `X-Forwarded-For`，并放行 WebSocket 连接和 MCP 流。从 Traefik 3 起，它会结束 60 秒内未读完的请求，例如较长的上传：`readTimeout` 给它与 OneUptime 自己的 ingress 相同的 300 秒。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。修改静态配置后请重新启动 Traefik；动态配置文件它会自行重新读取。
 
+OneUptime 的 ingress 上的 Docker 标签可以代替动态配置文件。为此，请在静态配置中用 Docker 代替 `file` 作为提供者；当 Traefik 在容器中运行时，还要把 `/var/run/docker.sock` 挂载进去：
+
+```yaml title="/etc/traefik/traefik.yml"
+providers:
+  docker:
+    exposedByDefault: false
+```
+
+创建 `docker-compose.override.yml`（放在 `docker-compose.yml` 旁边），或把以下内容加到你已有的文件中；`npm start` 和 `npm run update` 会读取它：
+
+```yaml title="docker-compose.override.yml"
+services:
+  ingress:
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.oneuptime.rule=Host(`oneuptime.example.com`)
+      - traefik.http.routers.oneuptime.entrypoints=websecure
+      - traefik.http.routers.oneuptime.tls.certresolver=letsencrypt
+      - traefik.http.services.oneuptime.loadbalancer.server.port=7849
+```
+
+然后运行 `npm start`。入口点、证书解析器和读取超时仍留在静态配置中，因为标签无法设置它们。`7849` 是 ingress 在其容器内接收 HTTP 的端口。
+
 如果 Traefik 前面还有 Cloudflare 的代理，请在入口点的 `forwardedHeaders.trustedIPs` 下列出 Cloudflare 的地址，让 Traefik 保留 Cloudflare 发送的访问者地址，并设置 `TRUSTED_PROXY_HOPS=3`：Cloudflare、Traefik 和 ingress。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Traefik 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
@@ -665,25 +689,25 @@ defaults
     timeout tunnel  1h
 
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     http-request redirect scheme https code 301
 
 frontend oneuptime_https
-    bind :443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem
+    bind :::443 v4v6 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime
 
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy 按浏览器发送的样子传递主机名，`option forwardfor` 把访问者的地址添加到 `X-Forwarded-For`，`timeout tunnel` 让空闲的 WebSocket 连接保持打开。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy。
+`:::443 v4v6` 同时接受通过 IPv6 和 IPv4 来的访问者。HAProxy 按浏览器发送的样子传递主机名，`option forwardfor` 把访问者的地址添加到 `X-Forwarded-For`，`timeout tunnel` 让空闲的 WebSocket 连接保持打开。它不限制请求体，而 OneUptime 的 ingress 会拒绝超过 50 MB 的请求体。使用 `haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` 检查文件并重新加载 HAProxy。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 HAProxy 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Apache
 在 Debian 和 Ubuntu 上，开启该站点需要的模块：
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
+sudo a2enmod ssl http2 proxy proxy_http headers
 ```
 
 ```apache title="/etc/apache2/sites-available/oneuptime.conf"
@@ -694,6 +718,7 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
 
 <VirtualHost *:443>
     ServerName oneuptime.example.com
+    Protocols h2 http/1.1
 
     SSLEngine on
     SSLCertificateFile    /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem
@@ -705,20 +730,17 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyTimeout 300
     LimitRequestBody 52428800
 
-    # WebSocket connections.
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule ^/(.*)$ ws://127.0.0.1:8080/$1 [P,L]
+    # Some page addresses hold a name with a slash in it, such as qemu%2F100.
+    AllowEncodedSlashes NoDecode
 
-    # MCP clients keep a stream open.
-    ProxyPass        /mcp http://127.0.0.1:8080/mcp flushpackets=on
-    ProxyPassReverse /mcp http://127.0.0.1:8080/mcp
-
-    ProxyPass        / http://127.0.0.1:8080/
+    # Everything goes to OneUptime, WebSocket connections included.
+    ProxyPass        / http://127.0.0.1:8080/ nocanon upgrade=websocket
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache 会自己把访问者的地址添加到 `X-Forwarded-For`。证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 启用该站点并重新加载 Apache。
+Apache 会自己把访问者的地址添加到 `X-Forwarded-For`。`upgrade=websocket` 需要 Apache 2.4.47 或更高版本。证书路径是 Certbot 存放 Let's Encrypt 证书的位置；如果你的证书来自其他地方，请使用它自己的路径。使用 `sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` 启用该站点并重新加载 Apache。
+
+在 Red Hat Enterprise Linux、基于它构建的系统（例如 Rocky Linux 和 AlmaLinux）以及 Fedora 上，SELinux 不允许 Apache 连接到 OneUptime，访问者会得到 **503 Service Unavailable**，直到你运行 `sudo setsebool -P httpd_can_network_connect on`。
 
 `config.env` 保留上面各步骤的设置：`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`，后者把 Apache 和 ingress 都计算在内。之后 `npm run doctor -- --all` 会输出 `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.`
 @tab Cloudflare Tunnel
@@ -760,7 +782,7 @@ Application Load Balancer 使用来自 AWS Certificate Manager 的证书终止 T
 :::
 
 > [!NOTE]
-> 基于 HTTP 的 OTLP（`/otlp`）会原样经由你的代理到达 OneUptime。对于基于 gRPC 的 OTLP，请让你的代理把它转发到端口 4317：请参阅[经由你自己的代理](#经由你自己的代理)。
+> OpenTelemetry 也会经由你的代理到达 OneUptime：基于 HTTP 时使用 `/otlp`，基于 gRPC 时如[经由你自己的代理](#经由你自己的代理)所述。
 
 ### 让探测器、代理和 CLI 通过防火墙
 
@@ -849,14 +871,14 @@ defaults
 # Port 80: HOST goes to HTTPS. Every other name goes on to OneUptime,
 # which answers Let's Encrypt's checks of the custom domains there.
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     mode http
     http-request redirect scheme https code 301 if { hdr(host) -i oneuptime.example.com }
     default_backend oneuptime_ingress_http
 
 # Port 443: TLS for HOST ends at HAProxy. Every other name passes on whole.
 frontend oneuptime_https
-    bind :443
+    bind :::443 v4v6
     mode tcp
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
@@ -865,10 +887,10 @@ frontend oneuptime_https
 
 backend oneuptime_host_tls
     mode tcp
-    server host 127.0.0.1:4443 send-proxy-v2
+    server host abns@oneuptime_host send-proxy-v2
 
 frontend oneuptime_host
-    bind 127.0.0.1:4443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem accept-proxy
+    bind abns@oneuptime_host accept-proxy ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     mode http
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime_ingress_http
@@ -904,59 +926,9 @@ exporters:
 
 ### 经由你自己的代理
 
-你的代理终止 TLS，并以不带 TLS 的 HTTP/2 把 gRPC 转发到端口 4317。如果代理在这台服务器上，请像[使用你自己的反向代理](#使用你自己的反向代理)中那样，只在回环地址上发布该端口：
+你的代理终止 TLS，因此导出器通过 TLS 发送到 `oneuptime.example.com:443`，不带 `insecure: true`。按照[使用你自己的反向代理](#使用你自己的反向代理)中所示进行配置后，Caddy、Traefik、HAProxy 和 Apache 会把 gRPC 与其他所有内容一起转发。Nginx 默认不转发尾部字段（trailers），而 gRPC 正是在其中说明 OneUptime 是否接收了遥测数据，因此它的配置把 gRPC 以不带 TLS 的 HTTP/2 发送到端口 4317。
 
-```ini title="config.env"
-ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
-```
-
-然后让代理把 OTLP gRPC 服务转发到那里，与它已经转发给 OneUptime 的内容并列：
-
-:::tabs
-@tab Caddy
-```text title="Caddyfile"
-oneuptime.example.com {
-	@otlpGrpc path /opentelemetry.proto.collector.*
-	reverse_proxy @otlpGrpc h2c://localhost:4317
-	reverse_proxy localhost:8080
-}
-```
-@tab Nginx
-```nginx title="/etc/nginx/conf.d/oneuptime.conf"
-server {
-    listen 443 ssl;
-    http2 on;
-    server_name oneuptime.example.com;
-
-    location /opentelemetry.proto.collector. {
-        grpc_pass grpc://127.0.0.1:4317;
-        # The limit OneUptime's own ingress uses for gRPC.
-        client_max_body_size 4M;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-    }
-}
-```
-把 `location` 和 `http2 on;` 添加到你已有的 server 中，并保留它的证书和 `proxy_set_header` 行。1.25.1 之前的 Nginx 使用 `listen 443 ssl http2;` 而不是 `http2 on;`。
-@tab Traefik
-```yaml title="traefik-dynamic.yaml"
-http:
-  routers:
-    oneuptime-otlp-grpc:
-      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
-      service: oneuptime-otlp-grpc
-      tls: {}
-  services:
-    oneuptime-otlp-grpc:
-      loadBalancer:
-        servers:
-          - url: h2c://127.0.0.1:4317
-```
-:::
-
-之后，导出器通过 TLS 发送到 `oneuptime.example.com:443`，不带 `insecure: true`。如果代理在另一台机器上，请把它指向这台服务器的端口 4317，而不是 `127.0.0.1:4317`，并且只让代理访问该端口。
+其他任何代理都必须接受来自导出器的 HTTP/2，并且要么转发尾部字段，要么同样把以 `/opentelemetry.proto.collector.` 开头的路径发送到端口 4317。如果代理在另一台机器上，那就是这台服务器的端口 4317，而不是 `127.0.0.1:4317`：只让代理访问它。
 
 ### 关闭该端口
 

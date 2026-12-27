@@ -514,7 +514,7 @@ STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443
 ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
 ```
 
-最後の行は、gRPC 上の OTLP もループバックアドレスに留めます。[独自のプロキシを通して](#独自のプロキシを通して) で、それをプロキシから渡します。
+最後の行は、gRPC 上の OTLP のポートもループバックアドレスに留めます。[プロキシはそこに到達できます](#独自のプロキシを通して)。
 
 プローブはホストのネットワークを使い、`http://localhost` 経由で OneUptime に到達します。`npm start` がこれを ingress の新しいポート `http://localhost:8080` に移し、そのことを表示します。
 
@@ -560,12 +560,14 @@ map $http_upgrade $oneuptime_connection_upgrade {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name oneuptime.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name oneuptime.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem;
@@ -587,16 +589,15 @@ server {
         proxy_pass http://127.0.0.1:8080;
     }
 
-    # MCP clients keep a stream open.
-    location /mcp {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_buffering off;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+    # OpenTelemetry over gRPC.
+    location /opentelemetry.proto.collector. {
+        grpc_pass grpc://127.0.0.1:4317;
     }
 }
 ```
 証明書のパスは、Certbot が Let's Encrypt 証明書を置く場所です。証明書をほかから入手した場合は、そのパスを使ってください。`sudo nginx -t && sudo systemctl reload nginx` でファイルを確認し、Nginx を再読み込みします。
+
+Red Hat Enterprise Linux、それを基にした Rocky Linux や AlmaLinux などのシステム、そして Fedora では、SELinux が Nginx から OneUptime への接続を許しません。`sudo setsebool -P httpd_can_network_connect on` を実行するまで、訪問者には **502 Bad Gateway** が返されます。
 
 `config.env` には上の手順の設定が残ります: `HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、そして Nginx と ingress を数える `TRUSTED_PROXY_HOPS=2` です。その後、`npm run doctor -- --all` は `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` と表示します。
 @tab Traefik
@@ -648,6 +649,29 @@ http:
 ```
 Traefik は証明書を自分で取得・更新し、ホスト名を渡し、訪問者が送ったものの代わりに `X-Forwarded-Proto` と `X-Forwarded-For` を設定し、WebSocket 接続と MCP のストリームを通します。Traefik 3 以降は、長いアップロードなど、60 秒以内に読み終えなかったリクエストを終了します: `readTimeout` で OneUptime 自身の ingress と同じ 300 秒を与えます。リクエスト本文の大きさは制限しませんが、OneUptime の ingress は 50 MB を超えるものを拒否します。静的な設定を変更したら Traefik を再起動してください。動的な設定のファイルは自分で読み直します。
 
+動的な設定のファイルの代わりに、OneUptime の ingress に付けた Docker ラベルを使うこともできます。その場合は、静的な設定で `file` の代わりに Docker をプロバイダーとして指定し、Traefik をコンテナーで実行するときは `/var/run/docker.sock` をマウントします:
+
+```yaml title="/etc/traefik/traefik.yml"
+providers:
+  docker:
+    exposedByDefault: false
+```
+
+`docker-compose.override.yml` を `docker-compose.yml` の隣に作成するか、すでにあるファイルに次を追加します。`npm start` と `npm run update` はこのファイルを読み込みます:
+
+```yaml title="docker-compose.override.yml"
+services:
+  ingress:
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.oneuptime.rule=Host(`oneuptime.example.com`)
+      - traefik.http.routers.oneuptime.entrypoints=websecure
+      - traefik.http.routers.oneuptime.tls.certresolver=letsencrypt
+      - traefik.http.services.oneuptime.loadbalancer.server.port=7849
+```
+
+その後、`npm start` を実行します。エントリポイント、証明書リゾルバー、読み取りタイムアウトはラベルでは設定できないため、静的な設定に残します。`7849` は、ingress がコンテナー内で HTTP を受け付けるポートです。
+
 Traefik の前に Cloudflare のプロキシも置く場合は、Cloudflare が送る訪問者のアドレスを Traefik が保つよう、エントリポイントの `forwardedHeaders.trustedIPs` に Cloudflare のアドレスを挙げ、`TRUSTED_PROXY_HOPS=3` を設定します: Cloudflare、Traefik、ingress です。
 
 `config.env` には上の手順の設定が残ります: `HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、そして Traefik と ingress を数える `TRUSTED_PROXY_HOPS=2` です。その後、`npm run doctor -- --all` は `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` と表示します。
@@ -665,25 +689,25 @@ defaults
     timeout tunnel  1h
 
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     http-request redirect scheme https code 301
 
 frontend oneuptime_https
-    bind :443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem
+    bind :::443 v4v6 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime
 
 backend oneuptime
     server ingress 127.0.0.1:8080
 ```
-HAProxy はブラウザーが送ったとおりにホスト名を渡し、`option forwardfor` が訪問者のアドレスを `X-Forwarded-For` に追加し、`timeout tunnel` が静かな間も WebSocket 接続を開いたままにします。リクエスト本文の大きさは制限しませんが、OneUptime の ingress は 50 MB を超えるものを拒否します。`haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` でファイルを確認し、HAProxy を再読み込みします。
+`:::443 v4v6` は、IPv6 と IPv4 の両方で訪問者を受け付けます。HAProxy はブラウザーが送ったとおりにホスト名を渡し、`option forwardfor` が訪問者のアドレスを `X-Forwarded-For` に追加し、`timeout tunnel` が静かな間も WebSocket 接続を開いたままにします。リクエスト本文の大きさは制限しませんが、OneUptime の ingress は 50 MB を超えるものを拒否します。`haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy` でファイルを確認し、HAProxy を再読み込みします。
 
 `config.env` には上の手順の設定が残ります: `HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、そして HAProxy と ingress を数える `TRUSTED_PROXY_HOPS=2` です。その後、`npm run doctor -- --all` は `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` と表示します。
 @tab Apache
 Debian と Ubuntu では、サイトに必要なモジュールをオンにします:
 
 ```bash
-sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
+sudo a2enmod ssl http2 proxy proxy_http headers
 ```
 
 ```apache title="/etc/apache2/sites-available/oneuptime.conf"
@@ -694,6 +718,7 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
 
 <VirtualHost *:443>
     ServerName oneuptime.example.com
+    Protocols h2 http/1.1
 
     SSLEngine on
     SSLCertificateFile    /etc/letsencrypt/live/oneuptime.example.com/fullchain.pem
@@ -705,20 +730,17 @@ sudo a2enmod ssl proxy proxy_http proxy_wstunnel headers rewrite
     ProxyTimeout 300
     LimitRequestBody 52428800
 
-    # WebSocket connections.
-    RewriteEngine On
-    RewriteCond %{HTTP:Upgrade} =websocket [NC]
-    RewriteRule ^/(.*)$ ws://127.0.0.1:8080/$1 [P,L]
+    # Some page addresses hold a name with a slash in it, such as qemu%2F100.
+    AllowEncodedSlashes NoDecode
 
-    # MCP clients keep a stream open.
-    ProxyPass        /mcp http://127.0.0.1:8080/mcp flushpackets=on
-    ProxyPassReverse /mcp http://127.0.0.1:8080/mcp
-
-    ProxyPass        / http://127.0.0.1:8080/
+    # Everything goes to OneUptime, WebSocket connections included.
+    ProxyPass        / http://127.0.0.1:8080/ nocanon upgrade=websocket
     ProxyPassReverse / http://127.0.0.1:8080/
 </VirtualHost>
 ```
-Apache は訪問者のアドレスを自分で `X-Forwarded-For` に追加します。証明書のパスは、Certbot が Let's Encrypt 証明書を置く場所です。証明書をほかから入手した場合は、そのパスを使ってください。`sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` でサイトをオンにし、Apache を再読み込みします。
+Apache は訪問者のアドレスを自分で `X-Forwarded-For` に追加します。`upgrade=websocket` には Apache 2.4.47 以降が必要です。証明書のパスは、Certbot が Let's Encrypt 証明書を置く場所です。証明書をほかから入手した場合は、そのパスを使ってください。`sudo a2ensite oneuptime && sudo apachectl configtest && sudo systemctl reload apache2` でサイトをオンにし、Apache を再読み込みします。
+
+Red Hat Enterprise Linux、それを基にした Rocky Linux や AlmaLinux などのシステム、そして Fedora では、SELinux が Apache から OneUptime への接続を許しません。`sudo setsebool -P httpd_can_network_connect on` を実行するまで、訪問者には **503 Service Unavailable** が返されます。
 
 `config.env` には上の手順の設定が残ります: `HTTP_PROTOCOL=https`、`PROVISION_SSL=false`、そして Apache と ingress を数える `TRUSTED_PROXY_HOPS=2` です。その後、`npm run doctor -- --all` は `Requests to https://oneuptime.example.com reach OneUptime with their host name and as HTTPS.` と表示します。
 @tab Cloudflare Tunnel
@@ -760,7 +782,7 @@ Application Load Balancer は AWS Certificate Manager の証明書で TLS を終
 :::
 
 > [!NOTE]
-> HTTP 上の OTLP (`/otlp`) は、プロキシを通してそのまま OneUptime に届きます。gRPC 上の OTLP の場合は、プロキシにポート 4317 へ渡させてください: [独自のプロキシを通して](#独自のプロキシを通して) を参照してください。
+> OpenTelemetry もプロキシを通して OneUptime に届きます: HTTP では `/otlp` で、gRPC では [独自のプロキシを通して](#独自のプロキシを通して) のとおりに届きます。
 
 ### プローブ、エージェント、CLI にファイアウォールを通過させる
 
@@ -849,14 +871,14 @@ defaults
 # Port 80: HOST goes to HTTPS. Every other name goes on to OneUptime,
 # which answers Let's Encrypt's checks of the custom domains there.
 frontend oneuptime_http
-    bind :80
+    bind :::80 v4v6
     mode http
     http-request redirect scheme https code 301 if { hdr(host) -i oneuptime.example.com }
     default_backend oneuptime_ingress_http
 
 # Port 443: TLS for HOST ends at HAProxy. Every other name passes on whole.
 frontend oneuptime_https
-    bind :443
+    bind :::443 v4v6
     mode tcp
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
@@ -865,10 +887,10 @@ frontend oneuptime_https
 
 backend oneuptime_host_tls
     mode tcp
-    server host 127.0.0.1:4443 send-proxy-v2
+    server host abns@oneuptime_host send-proxy-v2
 
 frontend oneuptime_host
-    bind 127.0.0.1:4443 ssl crt /etc/haproxy/certs/oneuptime.example.com.pem accept-proxy
+    bind abns@oneuptime_host accept-proxy ssl crt /etc/haproxy/certs/oneuptime.example.com.pem alpn h2,http/1.1
     mode http
     http-request set-header X-Forwarded-Proto https
     default_backend oneuptime_ingress_http
@@ -904,59 +926,9 @@ TLS がないと、エクスポーターと OneUptime の間のネットワー�
 
 ### 独自のプロキシを通して
 
-プロキシが TLS を終端し、gRPC を TLS なしの HTTP/2 としてポート 4317 に渡します。プロキシがこのサーバー上にある場合は、[独自のリバースプロキシを使う](#独自のリバースプロキシを使う) と同じように、ポートをループバックアドレスだけで公開します:
+プロキシが TLS を終端するので、エクスポーターは `insecure: true` なしで、TLS で `oneuptime.example.com:443` に送ります。[独自のリバースプロキシを使う](#独自のリバースプロキシを使う) のとおりに設定した Caddy、Traefik、HAProxy、Apache は、gRPC もほかのものと一緒に渡します。Nginx は既定ではトレーラーを渡しません。gRPC は OneUptime がテレメトリを受け取ったかどうかをトレーラーで伝えるため、Nginx の設定では gRPC を TLS なしの HTTP/2 としてポート 4317 に送ります。
 
-```ini title="config.env"
-ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317
-```
-
-次に、すでに OneUptime に送っているものの隣で、OTLP の gRPC サービスをそこに送るようプロキシを設定します:
-
-:::tabs
-@tab Caddy
-```text title="Caddyfile"
-oneuptime.example.com {
-	@otlpGrpc path /opentelemetry.proto.collector.*
-	reverse_proxy @otlpGrpc h2c://localhost:4317
-	reverse_proxy localhost:8080
-}
-```
-@tab Nginx
-```nginx title="/etc/nginx/conf.d/oneuptime.conf"
-server {
-    listen 443 ssl;
-    http2 on;
-    server_name oneuptime.example.com;
-
-    location /opentelemetry.proto.collector. {
-        grpc_pass grpc://127.0.0.1:4317;
-        # The limit OneUptime's own ingress uses for gRPC.
-        client_max_body_size 4M;
-    }
-
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-    }
-}
-```
-すでにある server に `location` と `http2 on;` を追加し、その証明書と `proxy_set_header` の行は残します。1.25.1 より前の Nginx では、`http2 on;` の代わりに `listen 443 ssl http2;` を使います。
-@tab Traefik
-```yaml title="traefik-dynamic.yaml"
-http:
-  routers:
-    oneuptime-otlp-grpc:
-      rule: Host(`oneuptime.example.com`) && PathPrefix(`/opentelemetry.proto.collector.`)
-      service: oneuptime-otlp-grpc
-      tls: {}
-  services:
-    oneuptime-otlp-grpc:
-      loadBalancer:
-        servers:
-          - url: h2c://127.0.0.1:4317
-```
-:::
-
-その後、エクスポーターは `insecure: true` なしで、TLS で `oneuptime.example.com:443` に送ります。プロキシが別のマシンにある場合は、`127.0.0.1:4317` ではなくこのサーバーのポート 4317 に向け、そのポートにはプロキシだけが到達できるようにします。
+そのほかのプロキシは、エクスポーターから HTTP/2 を受け付け、トレーラーを渡すか、`/opentelemetry.proto.collector.` で始まるパスを同じようにポート 4317 に送る必要があります。プロキシが別のマシンにある場合は、`127.0.0.1:4317` ではなくこのサーバーのポート 4317 に送り、そのポートにはプロキシだけが到達できるようにします。
 
 ### ポートを閉じる
 

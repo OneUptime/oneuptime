@@ -59,6 +59,14 @@ const tls = require("tls");
 const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 const { configExampleSettings } = require("./Utils/ComposePorts");
+const {
+  NODE_IMAGE,
+  docker,
+  makeCertificate,
+  nginxImage,
+  pull,
+  runIngress,
+} = require("./Utils/IngressInDocker");
 const { ingressUrlOf } = require("../../Scripts/Install/FollowIngressPort");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -84,8 +92,6 @@ const STAND_IN_APP = path.join(
   "stand-in-app.js",
 );
 const DOCTOR = path.join(REPO_ROOT, "Scripts", "Install", "Doctor.js");
-const NGINX_DIRECTORY = path.join(REPO_ROOT, "packages", "Nginx");
-const NODE_IMAGE = "public.ecr.aws/docker/library/node:26-alpine3.24";
 
 // The ingress listens on 7849 for HTTP; Compose publishes ONEUPTIME_HTTP_PORT there.
 const INGRESS_HTTP_PORT = 7849;
@@ -196,53 +202,6 @@ describe("Ops Config Test runs these checks", () => {
   });
 });
 
-// The nginx image the ingress image is built FROM (its base stage).
-function nginxImage() {
-  const dockerfile = fs.readFileSync(
-    path.join(NGINX_DIRECTORY, "Dockerfile.tpl"),
-    "utf8",
-  );
-  const match = /^FROM\s+(nginx:\S+)\s+AS\s+base\s*$/m.exec(dockerfile);
-
-  if (!match) {
-    throw new Error(
-      "packages/Nginx/Dockerfile.tpl has no FROM nginx:... AS base",
-    );
-  }
-
-  return match[1];
-}
-
-function docker(args, options) {
-  const result = spawnSync("docker", args, {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 5 * 60 * 1000,
-    ...(options || {}),
-  });
-
-  return {
-    status: result.status,
-    stdout: result.stdout || "",
-    output: `${result.stdout || ""}${result.stderr || ""}${result.error ? String(result.error) : ""}`,
-  };
-}
-
-// A pull that a registry's passing hiccup does not fail.
-function pull(image) {
-  let last = null;
-
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    last = docker(["pull", "--quiet", image]);
-
-    if (last.status === 0) {
-      return;
-    }
-  }
-
-  throw new Error(`docker pull ${image} failed: ${last.output}`);
-}
-
 // A port nothing on this machine listens on at `address`.
 function freePort(address) {
   return new Promise((resolve, reject) => {
@@ -341,47 +300,6 @@ function postTo(origin, pathname, bytes) {
     });
     request.end(body);
   });
-}
-
-/*
- * A self-signed certificate for `name` in `directory`, named as the ingress
- * names HOST's (Nginx/envsubst-on-templates.sh: ServerCerts/<host>.crt and
- * .key), where the ingress image would write its temporary one.
- */
-function makeCertificate(directory, name) {
-  const certificate = path.join(directory, `${name}.crt`);
-  const key = path.join(directory, `${name}.key`);
-  const result = spawnSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-subj",
-      `/CN=${name}`,
-      "-addext",
-      `subjectAltName=DNS:${name}`,
-      "-keyout",
-      key,
-      "-out",
-      certificate,
-      "-days",
-      "1",
-    ],
-    { encoding: "utf8" },
-  );
-
-  if (result.status !== 0) {
-    throw new Error(
-      `openssl could not make a certificate for ${name}: ${result.stderr || result.error}`,
-    );
-  }
-
-  // The container's nginx reads them as another user than the one who made them.
-  fs.chmodSync(certificate, 0o644);
-  fs.chmodSync(key, 0o644);
 }
 
 /*
@@ -683,16 +601,11 @@ describeRuntime("npm start's status check, against the real ingress", () => {
     };
 
     /*
-     * As the ingress image's run.sh starts nginx: the template rendered by
-     * envsubst-on-templates.sh into conf.d, with the resolver Docker's
-     * network answers on (run.sh reads it from /etc/resolv.conf), then
-     * nginx with OneUptime's nginx.conf. `extra` adds to docker run's
-     * arguments.
+     * With the resolver Docker's network answers on, which run.sh reads from
+     * /etc/resolv.conf. `extra` adds to docker run's arguments.
      */
-    const runIngress = (name, published, extra) => {
-      return docker([
-        "run",
-        "-d",
+    const startAs = (name, published, extra) => {
+      return runIngress([
         "--name",
         name,
         "--network",
@@ -717,22 +630,12 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         "NGINX_LISTEN_ADDRESS=",
         "-e",
         "NGINX_LISTEN_OPTIONS=",
-        "-v",
-        `${path.join(NGINX_DIRECTORY, "default.conf.template")}:/etc/nginx/templates/default.conf.template:ro`,
-        "-v",
-        `${path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh")}:/etc/nginx/envsubst-on-templates.sh:ro`,
-        "-v",
-        `${path.join(NGINX_DIRECTORY, "nginx.conf")}:/etc/nginx/nginx.conf:ro`,
         ...published,
-        nginxImage(),
-        "sh",
-        "-c",
-        "sh /etc/nginx/envsubst-on-templates.sh && exec nginx -g 'daemon off;'",
       ]);
     };
 
     const startIngress = (withIpv6) => {
-      return runIngress(ingress, publishedOn(withIpv6), []);
+      return startAs(ingress, publishedOn(withIpv6), []);
     };
 
     /*
@@ -741,7 +644,7 @@ describeRuntime("npm start's status check, against the real ingress", () => {
      * certificate, found where the script looks for it.
      */
     const startTlsIngress = (withIpv6) => {
-      return runIngress(tlsIngress, tlsPublishedOn(withIpv6), [
+      return startAs(tlsIngress, tlsPublishedOn(withIpv6), [
         "-e",
         "PROVISION_SSL=true",
         "-e",

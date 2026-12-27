@@ -69,6 +69,10 @@ const MIRRORED_JOBS = {
   // Seeds public.ecr.aws's node image, from Docker Hub when ECR will not
   // serve it; the collector, OBI and VMware install tests pull after it.
   "test.ops.yaml: test": "warm_base_images.sh",
+  // The same warm-up, then the ingress's nginx, the official images of the
+  // proxies, and the distributions whose packages it installs them from
+  // (ProxyRecipes.test.js).
+  "test.proxy-recipes.yaml: test": "warm_base_images.sh",
   // The same warm-up, then `npm run dev` brings up postgres, valkey and
   // clickhouse (app and ingress are built from source).
   "terraform-provider-e2e.yml: terraform-e2e-tests": "warm_base_images.sh",
