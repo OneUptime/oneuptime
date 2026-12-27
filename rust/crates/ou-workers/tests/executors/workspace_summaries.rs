@@ -511,6 +511,69 @@ async fn a_due_summary_is_built_as_it_asks_and_posted_in_each_channel_it_names()
     Ok(())
 }
 
+/// People outside the project may read a channel, so a summary gives nobody's address there, and
+/// calls somebody who is only invited what their invitation does.
+#[tokio::test]
+async fn a_summary_tells_a_channel_nobodys_address() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let now = Utc::now();
+    let seeded = seed(&pool, now).await?;
+    connect(
+        &deps,
+        seeded.project,
+        "Slack",
+        json!({ "botUserId": "U_BOT" }),
+    )
+    .await?;
+    let calls = Arc::new(Calls::default());
+    let slack_url = fake_slack(&calls).await?;
+    for (change, named) in [
+        (r#"UPDATE "User" SET "name" = '' WHERE "_id" = $1"#, "ada"),
+        (
+            r#"WITH team AS (
+                   INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+                   SELECT gen_random_uuid(), 1, "projectId", 'SRE', 'sre' FROM "Incident" LIMIT 1
+                   RETURNING "_id", "projectId"
+               )
+               INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "inviteeName")
+               SELECT 1, team."projectId", team."_id", $1, FALSE, ' A. Lovelace ' FROM team"#,
+            "A. Lovelace",
+        ),
+        (
+            r#"UPDATE "User" SET "deletedAt" = now() WHERE "_id" = $1"#,
+            "Somebody",
+        ),
+        (
+            r#"UPDATE "IncidentStateTimeline" SET "createdByUserId" = NULL WHERE "createdByUserId" = $1"#,
+            "System",
+        ),
+    ] {
+        sqlx::query(change).bind(seeded.ada).execute(&pool).await?;
+        let id = Summary {
+            workspace: "Slack",
+            items: json!(["All"]),
+            channels: json!(["ops"]),
+            filters: None,
+            team_name: None,
+        }
+        .insert(&pool, seeded.project, now)
+        .await?;
+        sender(&deps, posts(&deps, &slack_url, None))
+            .send_summary(id, None, false, now)
+            .await?;
+        let text = calls
+            .of("chat.postMessage")
+            .last()
+            .map(slack_text)
+            .unwrap_or_default();
+        let line = format!("Ack: *{named}* in 10m  ·  Resolved: *{named}* in 1h 10m");
+        assert!(text.contains(&line), "{line}\nis not in\n{text}");
+        assert!(!text.contains('@'), "{text}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn conditions_keep_the_records_they_match_by_severity_owner_and_monitor_label() -> TestResult
 {

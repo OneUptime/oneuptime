@@ -31,6 +31,7 @@ use ou_database_agent::js::js_trim;
 use ou_db_ch::query::granules_with_any_attribute_key;
 use ou_db_ch::statement::{format_clickhouse_datetime, ParamOptions};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_model_hooks::feed::names_in_lines;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -366,11 +367,9 @@ impl DataImpactReads {
         .fetch_all(&self.pool)
         .await?;
         let products = sqlx::query(
-            r#"SELECT p."_id", p."name", t."name" AS "teamName", u."name" AS "userName",
-                      u."email" AS "userEmail"
+            r#"SELECT p."_id", p."name", t."name" AS "teamName", p."ownerUserId"
                FROM "DataProduct" p
                LEFT JOIN "Team" t ON t."_id" = p."ownerTeamId" AND t."deletedAt" IS NULL
-               LEFT JOIN "User" u ON u."_id" = p."ownerUserId" AND u."deletedAt" IS NULL
                WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
                  AND p."_id" IN (SELECT "dataProductId" FROM "DataProductDataAsset" WHERE "dataAssetId" = $2)
                ORDER BY p."createdAt" DESC
@@ -381,6 +380,15 @@ impl DataImpactReads {
         .bind(MAX_DATA_PRODUCTS)
         .fetch_all(&self.pool)
         .await?;
+        // As a chat line names them: a review is read by whoever may read the pull request.
+        let owner_of = |product: &sqlx::postgres::PgRow| {
+            product
+                .try_get::<Option<Uuid>, _>("ownerUserId")
+                .ok()
+                .flatten()
+        };
+        let owners: Vec<Uuid> = products.iter().filter_map(owner_of).collect();
+        let people = names_in_lines(&self.pool, project_id, &owners).await?;
         let mut services = group_services(&usages);
         let dashboards = table_dashboards_as_oneuptime(&self.pool, project_id, asset.id)
             .await
@@ -468,9 +476,8 @@ impl DataImpactReads {
                             .flatten()
                             .filter(|text| !text.is_empty())
                     };
-                    let owner = text("teamName")
-                        .or_else(|| text("userName"))
-                        .or_else(|| text("userEmail"));
+                    let owner =
+                        text("teamName").or_else(|| people.get(&owner_of(product)?).cloned());
                     Some(ProductionReviewDataProductJson {
                         data_product_id: product.try_get::<Uuid, _>("_id").ok()?.to_string(),
                         name: text("name").unwrap_or_default(),
@@ -776,19 +783,39 @@ mod tests {
         let product_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "DataProduct"
-                 ("_id", "version", "projectId", "name", "ownerTeamId")
-               VALUES ($1, 1, $2, 'Revenue Mart', $3)"#,
+                 ("_id", "version", "projectId", "name", "ownerTeamId", "createdAt")
+               VALUES ($1, 1, $2, 'Revenue Mart', $3, now())"#,
         )
         .bind(product_id)
         .bind(project_id)
         .bind(team_id)
         .execute(&pool)
         .await?;
+        // An older one, of somebody who gave no name.
+        let (ada, her_product) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+               VALUES ($1, 1, 'ada@acme.test', 'ada')"#,
+        )
+        .bind(ada)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataProduct"
+                 ("_id", "version", "projectId", "name", "ownerUserId", "createdAt")
+               VALUES ($1, 1, $2, 'Orders Mart', $3, now() - INTERVAL '1 day')"#,
+        )
+        .bind(her_product)
+        .bind(project_id)
+        .bind(ada)
+        .execute(&pool)
+        .await?;
         sqlx::query(
             r#"INSERT INTO "DataProductDataAsset" ("dataProductId", "dataAssetId")
-               VALUES ($1, $2)"#,
+               VALUES ($1, $3), ($2, $3)"#,
         )
         .bind(product_id)
+        .bind(her_product)
         .bind(asset_primary)
         .execute(&pool)
         .await?;
@@ -843,11 +870,9 @@ mod tests {
             impacts[0].downstream_tables[0].table,
             "prod.public.orders_summary"
         );
-        assert_eq!(impacts[0].data_products.len(), 1);
-        assert_eq!(
-            impacts[0].data_products[0].owner.as_deref(),
-            Some("Data Eng")
-        );
+        let owners = impacts[0].data_products.iter();
+        let owners: Vec<Option<&str>> = owners.map(|product| product.owner.as_deref()).collect();
+        assert_eq!(owners, [Some("Data Eng"), Some("ada")]);
         if ch_client.is_some() {
             assert_eq!(impacts[0].services[0].column_query_count, Some(1));
         }

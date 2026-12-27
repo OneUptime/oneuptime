@@ -10,6 +10,7 @@ use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 use crate::policy_runs::page_endings::deleted_reason;
 use crate::policy_runs::retries::FailedTries;
 use crate::state::RunningClock;
+use ou_model_hooks::feed::member_name;
 use ou_runtime::job_failures::one_failed;
 use std::sync::Arc;
 
@@ -652,7 +653,7 @@ pub(crate) async fn load_cover_page_record(
                   e."onCallDutyPolicyId",
                   p."name" AS "policyName",
                   e."triggeredByUserId",
-                  asker."name" AS "askerName",
+                  asker."name" AS "askerName", asker."email" AS "askerEmail",
                   e."triggeredByWorkflowId",
                   e."triggeredByWorkflowName",
                   COALESCE(e."pageAgainNumber", 0) AS "pageAgainNumber",
@@ -711,7 +712,10 @@ pub(crate) async fn load_cover_page_record(
             policy_id: policy_id.map(|u| u.to_string()),
             policy_name,
             triggered_by_user_id: trig_user.map(|u| u.to_string()),
-            triggered_by_user_name: row.try_get("askerName")?,
+            triggered_by_user_name: Some(member_name(
+                row.try_get("askerName")?,
+                row.try_get("askerEmail")?,
+            )),
             triggered_by_workflow_id: trig_wf.map(|u| u.to_string()),
             triggered_by_workflow_name: row.try_get("triggeredByWorkflowName")?,
             page_again_number: u32::try_from(page_again.max(0)).unwrap_or(0),

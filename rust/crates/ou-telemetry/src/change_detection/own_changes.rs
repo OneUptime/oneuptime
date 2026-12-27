@@ -16,6 +16,7 @@ use ou_db_ch::change_events::{
     build_change_event_db_row, ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
+use ou_model_hooks::feed::names_in_lines;
 use ou_resource_policy::core::tokenize_resource_command;
 use ou_resource_policy::openstack::parse_openstack_command;
 use serde_json::Value;
@@ -233,12 +234,10 @@ impl OwnChanges {
         let row = sqlx::query(
             r#"SELECT (SELECT "name" FROM "OpenStackCloud"
                        WHERE "_id" = $1 AND "deletedAt" IS NULL) AS "cloud",
-                      fix."approvedByUserId", fix."approvedFrom",
-                      COALESCE(NULLIF(person."name", ''), person."email") AS "approvedBy"
+                      fix."approvedByUserId", fix."approvedFrom"
                FROM (SELECT $2::uuid AS "id") asked
                LEFT JOIN "AutoRemediationSuggestion" fix
-                 ON fix."_id" = asked."id" AND fix."deletedAt" IS NULL
-               LEFT JOIN "User" person ON person."_id" = fix."approvedByUserId""#,
+                 ON fix."_id" = asked."id" AND fix."deletedAt" IS NULL"#,
         )
         .bind(command.resource.as_ref().map(|(_, id)| *id))
         .bind(command.suggestion_id)
@@ -248,7 +247,9 @@ impl OwnChanges {
         let approval = match approved_by {
             Some(user_id) => Some(Approval {
                 user_id,
-                name: row.try_get("approvedBy")?,
+                name: names_in_lines(&self.pool, command.project_id, &[user_id])
+                    .await?
+                    .remove(&user_id),
                 from: row.try_get("approvedFrom")?,
             }),
             None => None,

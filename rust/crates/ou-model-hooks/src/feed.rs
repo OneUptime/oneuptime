@@ -25,6 +25,8 @@ use ou_runtime::again::until_it_works;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
 use std::fmt;
 use uuid::Uuid;
 
@@ -626,13 +628,13 @@ pub async fn pending_invitee_name(
     if accepted.count > 0 {
         return Ok(None);
     }
-    let named = pending
-        .iter()
-        .filter_map(|row| text_of(row, "inviteeName"))
-        .map(js::trim)
-        .find(|name| !name.is_empty())
-        .map(str::to_string);
-    Ok(Some(named))
+    let typed = pending.iter().filter_map(|row| text_of(row, "inviteeName"));
+    Ok(Some(typed_name(typed).map(str::to_string)))
+}
+
+/// The first name that says something, of those typed with somebody's invitations.
+fn typed_name<'a>(names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    names.map(js::trim).find(|name| !name.is_empty())
 }
 
 /// The name and the address of person `user_id`, for [`member_name`] and [`display_name`] to
@@ -704,15 +706,61 @@ pub async fn user_text(
     Ok(match standing(service, user_id, project_id).await {
         None => FEED_NOBODY_NAMED.to_string(),
         Some(Standing::Invited(name)) => name,
-        Some(Standing::Member) => {
-            let name = member_name(text_of(&user, "name"), text_of(&user, "email"));
-            if name.is_empty() {
-                FEED_NOBODY_NAMED.to_string()
-            } else {
-                name
-            }
-        }
+        Some(Standing::Member) => member_text(text_of(&user, "name"), text_of(&user, "email")),
     })
+}
+
+/// A member's name as text: "Somebody" with neither a name nor an address.
+fn member_text(name: Option<&str>, email: Option<&str>) -> String {
+    let name = member_name(name, email);
+    if name.is_empty() {
+        FEED_NOBODY_NAMED.to_string()
+    } else {
+        name
+    }
+}
+
+/// [`user_text`] of several people at once, by their ids: for what is written from many rows, as
+/// a summary is. Nobody is in it of whom nothing is known.
+pub async fn names_in_lines(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    type PersonNameRow = (
+        Uuid,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Vec<Option<String>>,
+    );
+    if user_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let people: Vec<PersonNameRow> = sqlx::query_as(
+        r#"SELECT u."_id", u."name", u."email", bool_or(m."hasAcceptedInvitation"),
+                  array_agg(m."inviteeName"::text ORDER BY m."createdAt" DESC)
+             FROM "User" u
+             LEFT JOIN "TeamMember" m
+               ON m."userId" = u."_id" AND m."projectId" = $2 AND m."deletedAt" IS NULL
+            WHERE u."_id" = ANY($1) AND u."deletedAt" IS NULL
+            GROUP BY u."_id", u."name", u."email""#,
+    )
+    .bind(user_ids)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(people
+        .into_iter()
+        .map(|(id, name, email, has_joined, typed)| {
+            let name = if has_joined == Some(false) {
+                invitee_name(typed_name(typed.iter().flatten().map(String::as_str)))
+            } else {
+                member_text(name.as_deref(), email.as_deref())
+            };
+            (id, name)
+        })
+        .collect())
 }
 
 #[cfg(test)]

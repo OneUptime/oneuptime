@@ -28,6 +28,7 @@ use crate::policy_runs::page_endings::PAGE_ANSWERED_MESSAGE_START;
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, DurationRound, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
+use ou_model_hooks::feed::names_in_lines;
 use ou_model_hooks::DashboardUrl;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -66,7 +67,7 @@ const WAITS_FOR_ON_CALL_HOURS: &str = "Waiting for on-call hours. ";
 const NOT_A_PROJECT_MEMBER_PAGE: &str =
     "Not sent because this user is not a member of the project.";
 
-/// The run (`OnCallDutyPolicyExecutionLog`), with the names it shows.
+/// The run (`OnCallDutyPolicyExecutionLog`), with the names it shows: people's are read after it.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RunRow {
@@ -894,7 +895,7 @@ pub(super) async fn read_run(
     run_id: Uuid,
 ) -> Result<Option<(RunRows, WorkspaceRecord)>, DomainError> {
     let of_run = runs_select(r#"e."_id" = $1"#);
-    let Some(run) = read_rows::<RunRow>(pool, &of_run, run_id).await?.pop() else {
+    let Some(mut run) = read_rows::<RunRow>(pool, &of_run, run_id).await?.pop() else {
         return Ok(None);
     };
     let Some((kind, record_id)) = run.record() else {
@@ -910,7 +911,7 @@ pub(super) async fn read_run(
         Some(policy_id) => read_rows(pool, LEVELS, policy_id).await?,
         None => Vec::new(),
     };
-    let steps = read_rows(pool, STEPS, run_id).await?;
+    let steps = read_steps(pool, &mut run).await?;
     let notifications = read_rows(pool, &notifications_select(), run_id).await?;
     let state = if run.is_over() {
         read_record_lifecycle_state(pool, run.project_id, kind.kind, record_id).await?
@@ -956,10 +957,8 @@ async fn read_beside(
         // not enough then.
         RecordLifecycleState::Acknowledged if run.page_again_number() == 0 => {
             let who = read_acknowledger(pool, run.project_id, kind, record_id).await?;
-            let by = match who {
-                Some(user_id) => read_name(pool, user_id).await?,
-                None => None,
-            };
+            let names = read_names(pool, run.project_id, who.as_slice()).await?;
+            let by = names.into_values().next();
             Some(RecordTaken::Acknowledged { by })
         }
         RecordLifecycleState::Resolved => Some(RecordTaken::Resolved),
@@ -973,8 +972,8 @@ async fn read_beside(
         r#"e."{column}" = $1 AND e."status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')"#
     );
     let mut runs = Vec::new();
-    for other in read_rows::<RunRow>(pool, &runs_select(&not_over), record_id).await? {
-        let steps: Vec<StepRow> = read_rows(pool, STEPS, other.id).await?;
+    for mut other in read_rows::<RunRow>(pool, &runs_select(&not_over), record_id).await? {
+        let steps = read_steps(pool, &mut other).await?;
         runs.push((other, steps));
     }
 
@@ -1000,17 +999,36 @@ async fn read_beside(
     })
 }
 
-/// What somebody is called; none for somebody who is gone.
-async fn read_name(pool: &PgPool, user_id: Uuid) -> Result<Option<String>, DomainError> {
-    let name: Option<Option<String>> = sqlx::query_scalar(
-        r#"SELECT COALESCE(NULLIF(btrim("name"), ''), "email") FROM "User"
-            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(pg_err("on_call_run_message"))?;
-    Ok(name.flatten())
+/// The steps of `run`. Its people and theirs are given the names a channel says for them.
+async fn read_steps(pool: &PgPool, run: &mut RunRow) -> Result<Vec<StepRow>, DomainError> {
+    let mut steps: Vec<StepRow> = read_rows(pool, STEPS, run.id).await?;
+    let of_steps = steps
+        .iter()
+        .flat_map(|step| [step.alert_sent_to_user_id, step.overrided_by_user_id]);
+    let people: Vec<Uuid> = [run.triggered_by_user_id, run.acknowledged_by_user_id]
+        .into_iter()
+        .chain(of_steps)
+        .flatten()
+        .collect();
+    let names = read_names(pool, run.project_id, &people).await?;
+    let name_of = |user_id: Option<Uuid>| names.get(&user_id?).cloned();
+    run.triggered_by_name = name_of(run.triggered_by_user_id);
+    run.acknowledged_by_name = name_of(run.acknowledged_by_user_id);
+    for step in &mut steps {
+        step.alert_sent_to_name = name_of(step.alert_sent_to_user_id);
+        step.overrided_by_name = name_of(step.overrided_by_user_id);
+    }
+    Ok(steps)
+}
+
+async fn read_names(
+    pool: &PgPool,
+    project_id: Uuid,
+    people: &[Uuid],
+) -> Result<HashMap<Uuid, String>, DomainError> {
+    names_in_lines(pool, project_id, people)
+        .await
+        .map_err(pg_err("on_call_run_message"))
 }
 
 /// The rows of `select`, whose one parameter is `id`.
@@ -1039,18 +1057,13 @@ const RUNS: &str = r#"SELECT e."_id" AS "id", e."projectId", e."onCallDutyPolicy
                 THEN p."repeatPolicyIfNoOneAcknowledgesNoOfTimes" END AS "repeatsAllowed",
            e."status", e."statusMessage", e."triggeredByIncidentId", e."triggeredByAlertId",
            e."triggeredByIncidentEpisodeId", e."triggeredByAlertEpisodeId", e."triggeredByUserId",
-           COALESCE(NULLIF(btrim(t."name"), ''), t."email") AS "triggeredByName",
            e."triggeredByWorkflowId", e."triggeredByWorkflowName",
            e."lastExecutedEscalationRuleId", e."lastExecutedEscalationRuleOrder",
            e."lastEscalationRuleExecutedAt", e."executeNextEscalationRuleInMinutes",
            e."onCallPolicyExecutionRepeatCount", e."pagingStartsAt", e."pagingStartedEarlyReason",
-           e."pageAgainNumber", e."acknowledgedByUserId",
-           COALESCE(NULLIF(btrim(a."name"), ''), a."email") AS "acknowledgedByName",
-           e."pageMessage", e."isObserverPage"
+           e."pageAgainNumber", e."acknowledgedByUserId", e."pageMessage", e."isObserverPage"
       FROM "OnCallDutyPolicyExecutionLog" e
-      LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
-      LEFT JOIN "User" t ON t."_id" = e."triggeredByUserId" AND t."deletedAt" IS NULL
-      LEFT JOIN "User" a ON a."_id" = e."acknowledgedByUserId" AND a."deletedAt" IS NULL"#;
+      LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL"#;
 
 const LEVELS: &str = r#"SELECT l."_id" AS "id", l."order", l."name", l."escalateAfterInMinutes"
       FROM "OnCallDutyPolicyEscalationRule" l
@@ -1058,15 +1071,11 @@ const LEVELS: &str = r#"SELECT l."_id" AS "id", l."order", l."name", l."escalate
      ORDER BY l."order", l."_id""#;
 
 const STEPS: &str = r#"SELECT s."status", s."statusMessage", s."alertSentToUserId",
-           COALESCE(NULLIF(btrim(u."name"), ''), u."email") AS "alertSentToName",
-           s."overridedByUserId",
-           COALESCE(NULLIF(btrim(o."name"), ''), o."email") AS "overridedByName",
-           s."onCallDutyPolicyEscalationRuleId", s."escalationRuleOrder", s."escalationRuleName",
+           s."overridedByUserId", s."onCallDutyPolicyEscalationRuleId",
+           s."escalationRuleOrder", s."escalationRuleName",
            s."onCallDutyScheduleId", c."name" AS "scheduleName", s."isNextInRotation",
            s."userBelongsToTeamId", m."name" AS "teamName", s."isAcknowledged"
       FROM "OnCallDutyPolicyExecutionLogTimeline" s
-      LEFT JOIN "User" u ON u."_id" = s."alertSentToUserId" AND u."deletedAt" IS NULL
-      LEFT JOIN "User" o ON o."_id" = s."overridedByUserId" AND o."deletedAt" IS NULL
       LEFT JOIN "OnCallDutyPolicySchedule" c
         ON c."_id" = s."onCallDutyScheduleId" AND c."deletedAt" IS NULL
       LEFT JOIN "Team" m ON m."_id" = s."userBelongsToTeamId" AND m."deletedAt" IS NULL

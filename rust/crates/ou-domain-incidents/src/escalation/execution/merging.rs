@@ -2,6 +2,7 @@
 //! is left to the open page its person has from another run.
 
 use super::*;
+use ou_model_hooks::feed::member_name;
 use ou_notifications::rules::{
     find_cover_page, is_on_call_page_mergeable, OnCallPageCover, OnCallRunDescriptor,
     PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
@@ -90,9 +91,10 @@ impl EscalationEngine {
             named.policy_name = store.get_policy(policy_id).await?.map(|policy| policy.name);
         } else if let Some(person) = run.triggered_by_user_id.filter(|_| named.is_person_page()) {
             let mut people = store.read_people(std::slice::from_ref(&person)).await?;
+            // The line is told in the record's channels too.
             named.triggered_by_user_name = people
                 .remove(&person.to_lowercase())
-                .and_then(|person| person.name);
+                .map(|person| member_name(person.name.as_deref(), person.email.as_deref()));
         }
         let status = if run.status.is_paging() {
             PolicyRunStatus::Executing
