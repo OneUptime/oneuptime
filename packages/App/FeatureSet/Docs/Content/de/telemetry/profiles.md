@@ -245,7 +245,8 @@ Ein pprof kann mehrere Sample-Typen deklarieren; jedes hochgeladene Profil wird 
 
 | Profiltyp | Angezeigt als | Einheit |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-Zeit | Nanosekunden |
+| `cpu` | CPU-Zeit | Nanosekunden |
+| `samples` | CPU-Zeit | Anzahl |
 | `wall` | Echtzeit | Nanosekunden |
 | `inuse_space`, `alloc_space`, `heap` | Arbeitsspeicher (Bytes) | Bytes |
 | `inuse_objects`, `alloc_objects` | Arbeitsspeicher (Objektanzahl) | Anzahl |
@@ -312,7 +313,7 @@ Nativer Code, der ohne Symbole gebaut wurde, erreicht den Profiler nur als Adres
 
 Klicken Sie auf eine Funktion, um ihr Panel zu öffnen: ihren Anteil als **Eigen**, **Gesamt** und **Ihr Code**, **Wer sie aufruft** und **Was sie aufruft**, einen Link zu ihrer Datei und Zeile in Ihrem Repository, wenn eines verbunden ist, und **Im Flame-Graph hervorheben**. Bei einer Funktion einer Bibliothek oder der Laufzeit nennt das Panel die Funktion Ihres eigenen Codes, die sie aufruft, denn dort kann eine Änderung sie günstiger machen. Ein Link unter den Anteilen richtet eine Warnung zum Anteil der Funktion ein, über dem, was sie heute beansprucht: siehe [Profile-Überwachung](/docs/monitor/profiles-monitor).
 
-Wenn eine Funktion Ihres eigenen Codes mindestens 5 % der Zeit oder des Speichers des Profils beansprucht oder ihr Anteil seit dem Vergleichsfenster um 3 Punkte oder mehr gewachsen ist, bietet das Panel **Mit KI beheben** an: OneUptime AI startet eine Aufgabe in dem Repository, das die Funktion enthält, mit dem Profil als Beleg, und öffnet einen Pull Request, den Sie prüfen (siehe [Code](/docs/ai/ai-agent)). OneUptime AI liest Profile auch in seinen Antworten und Untersuchungen, Sie können also fragen, welche Funktionen die meiste CPU-Zeit verbrauchen.
+Wenn eine Funktion Ihres eigenen Codes mindestens 5 % der Zeit oder des Speichers des Profils beansprucht oder ihr Anteil seit dem Vergleichsfenster um 3 Punkte oder mehr gewachsen ist, bietet das Panel **Mit KI beheben** an: OneUptime AI startet eine Aufgabe in dem Repository, das die Funktion enthält, mit dem Profil als Beleg, und öffnet einen Pull Request, den Sie prüfen (siehe [Code](/docs/ai/ai-agent)). Dafür braucht es mindestens 100 Samples im Zeitfenster, davon 20 der Funktion. OneUptime AI liest Profile auch in seinen Antworten und Untersuchungen, Sie können also fragen, welche Funktionen die meiste CPU-Zeit verbrauchen.
 
 ### Ein einzelnes Profil
 
@@ -349,7 +350,7 @@ Jede Stunde liest OneUptime bis zu zehn Dienste genau und legt höchstens zwei F
 
 **Produkte → Profile → KI → Einstellungen** enthält zwei Schalter: **Langsamen Code finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsamen Code mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, wird langsamer Code weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 

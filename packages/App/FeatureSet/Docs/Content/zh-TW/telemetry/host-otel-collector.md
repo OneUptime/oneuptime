@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` 只讀取新的行；若要在第一次執行時從頭讀取檔案，請使用 `beginning`。Collector 會記住它在每個檔案中的位置，因此重新啟動後能正確接續。
 
-OneUptime 會掃描 error 和 fatal 等級日誌行中的堆疊追蹤，並將其分組為主機下的 **例外**。為此，多行堆疊追蹤（Java、Python、.NET、Ruby）必須以單一記錄送達，這正是 `multiline` 的作用；沒有它，每個框架都會變成一筆獨立的日誌。如果你的應用程式能自行寫入 OpenTelemetry 的 `exception.type`、`exception.message` 和 `exception.stacktrace` 屬性，那就更加可靠。
+OneUptime 會掃描 error 和 fatal 等級日誌行中的堆疊追蹤，並將其分組為主機下的 **例外**。為此，日誌行需要有等級，由 `operators` 從其文字中讀取：`filelog` 接收器本身不會讀取等級，而沒有等級的行不會被掃描。此外，多行堆疊追蹤（Java、Python、.NET、Ruby）必須以單一記錄送達，這正是 `multiline` 的作用；沒有它，每個框架都會變成一筆獨立的日誌。如果你的應用程式能自行寫入 OpenTelemetry 的 `exception.type`、`exception.message` 和 `exception.stacktrace` 屬性，那就更加可靠。
 
 在 systemd 主機上，`/var/log/syslog` 和 `/var/log/messages` 重複了 journal 中已有的內容，所以只讀取其中之一。
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > 保留 `UNSPECIFIED` 防護。`SEVERITY_NUMBER_UNSPECIFIED` 為 `0`，`SEVERITY_NUMBER_WARN` 為 `13`，因此單獨的 `severity_number < SEVERITY_NUMBER_WARN` 對每筆從未剖析過嚴重性的記錄都為真。一般的 `filelog` 接收器不會從行中剖析嚴重性，所以沒有防護時，這個條件會悄悄刪除它讀取的每一行，而且任何地方都不會出現錯誤。有了防護，未剖析的記錄會被保留，並以嚴重性 `Unspecified` 送達，這告訴你需要的是嚴重性剖析器。
 
-若要依嚴重性正確篩選檔案日誌，請先在接收器上用 [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) 運算子剖析出嚴重性：
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+若要依嚴重性篩選檔案日誌，請先讓接收器讀取嚴重性，如 [檔案日誌](#檔案日誌) 中的範例所示。
 
 在 systemd 主機上，journal 完全不需要這些：`journald` 的 `priority:` 會在 `journalctl` 內部依等級篩選。
 

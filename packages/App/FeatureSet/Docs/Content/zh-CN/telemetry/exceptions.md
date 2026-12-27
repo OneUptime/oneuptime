@@ -185,7 +185,7 @@ OneUptime AI 只会为在你自己的代码中抛出的异常自行打开 pull r
 
 **异常 → 人工智能 → 设置** 中有两个开关：**查找新出现和激增的异常**，所有项目默认开启（只读；不会修改任何代码），以及 **用拉取请求修复新出现和激增的异常**，在您开启前保持关闭。在 **查找新出现和激增的异常** 关闭期间，新出现和激增的异常照旧归 AI 洞察处理：参见 [AI SRE](/docs/ai/ai-sre#洞察主动检测)。当 **启用 AI** 关闭时，这些异常仍会被发现，但 OneUptime AI 不会对它们做任何事。要打开 pull request，OneUptime AI 需要在 [代码](/docs/ai/ai-agent) 中连接的仓库：页面会先说明缺少什么。每个仓库的代码都在该仓库于“代码”中选择的 Runner 上修改。
 
-OneUptime AI 每天（UTC）最多自行打开 5 个 pull request，每条发现一个，且绝不超过仓库对打开的 AI pull request 的上限。
+OneUptime AI 每天（UTC）最多自行打开 5 个 pull request，这一上限由它修复的所有遥测数据共享，每条发现一个，且绝不超过仓库对打开的 AI pull request 的上限。
 
 ### AI 规则
 

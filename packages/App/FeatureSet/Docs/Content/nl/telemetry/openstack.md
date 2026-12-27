@@ -593,7 +593,7 @@ Wat dat voor de cijfers betekent:
 
 ### Prijzen
 
-Prijzen zijn de uwe en optioneel. Zonder prijzen toont de pagina gebruik. Stel onder **Prijzen** een valuta in en een prijs per uur voor een vCPU, een GB geheugen, een GB volume, een floating IP, een GB image en een GB snapshot. **Geavanceerd** heeft een prijs per instantie-uur per flavor, die dan de volledige prijs van die flavor is, een prijs per volumetype, en een schakelaar om uitgeschakelde instanties weg te laten. Een maand is ongeveer 730 uur.
+Prijzen zijn de uwe en optioneel. Zonder prijzen toont de pagina gebruik. Stel onder **Prijzen** een valuta in en een prijs per uur voor een vCPU, een GB geheugen, een GB volume, een floating IP, een GB image en een GB snapshot. **Meer velden** heeft een prijs per instantie-uur per flavor, die dan de volledige prijs van die flavor is, een prijs per volumetype, en een schakelaar om uitgeschakelde instanties weg te laten. Een maand is ongeveer 730 uur.
 
 Een prijs van nul betekent geen prijs, niet een gratis cloud. Wat geen prijs heeft, wordt als zonder prijs aangeduid, en een project dat iets zonder prijs gebruikte wordt op de pagina geteld, zodat een totaal van wat geprijsd is nooit voor het geheel wordt uitgegeven. De prijzen van vandaag gelden voor elke getoonde periode in zijn geheel, ook die van vorige maand, zodat het wijzigen van een prijs niet leest als het gebruik van een project dat verschuift. Een nu gewijzigde prijs verschijnt binnen 15 minuten.
 

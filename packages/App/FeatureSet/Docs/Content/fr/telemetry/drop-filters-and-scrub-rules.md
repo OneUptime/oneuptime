@@ -50,7 +50,7 @@ Cliquez sur **Créer : Filtre de suppression de journaux**, ou sur **Créer : Fi
 Dans **Action**, gardez **Supprimer** pour jeter chaque enregistrement correspondant, ou choisissez **Échantillon** et saisissez le **Pourcentage d'échantillonnage** à garder, de 1 à 99. Créez ensuite le filtre.
 :::
 
-Le filtre commence à supprimer en quelques secondes. Pour l'enregistrer sans encore rien supprimer, désactivez **Activé** sous **Avancé** avant de le créer.
+Le filtre commence à supprimer en quelques secondes. Pour l'enregistrer sans encore rien supprimer, désactivez **Activé** sous **Plus de champs** avant de le créer.
 
 > [!WARNING]
 > Un enregistrement supprimé ne peut pas être récupéré. Gardez la requête d'un filtre étroite, et surveillez son compteur **Abandonné** après l'avoir créé.

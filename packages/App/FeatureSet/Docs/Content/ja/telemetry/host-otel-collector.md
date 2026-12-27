@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` は新しい行だけを読みます。初回の実行でファイルを先頭から読むには `beginning` を使います。Collector は各ファイルの読み取り位置を保持するため、再起動後も正しい位置から再開します。
 
-OneUptime は error と fatal のログ行からスタックトレースを探し、ホストの下の **例外** にまとめます。そのためには、複数行のスタックトレース (Java、Python、.NET、Ruby) が 1 件のレコードとして届く必要があり、それを行うのが `multiline` です。これがないと、各フレームが別々のログになります。アプリケーション自身が OpenTelemetry の `exception.type`、`exception.message`、`exception.stacktrace` 属性を書き込めるなら、さらに確実です。
+OneUptime は error と fatal のログ行からスタックトレースを探し、ホストの下の **例外** にまとめます。そのためには行にレベルが必要で、`operators` が行のテキストから読み取ります。`filelog` レシーバー自体はレベルを読まず、レベルのない行は調べられません。また、複数行のスタックトレース (Java、Python、.NET、Ruby) が 1 件のレコードとして届く必要があり、それを行うのが `multiline` です。これがないと、各フレームが別々のログになります。アプリケーション自身が OpenTelemetry の `exception.type`、`exception.message`、`exception.stacktrace` 属性を書き込めるなら、さらに確実です。
 
 systemd のホストでは、`/var/log/syslog` と `/var/log/messages` はジャーナルにすでにある内容を繰り返すため、どちらか一方だけを読み取ってください。
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > `UNSPECIFIED` のガードは残してください。`SEVERITY_NUMBER_UNSPECIFIED` は `0`、`SEVERITY_NUMBER_WARN` は `13` なので、`severity_number < SEVERITY_NUMBER_WARN` だけだと、重大度が解析されなかったすべてのレコードで真になります。素の `filelog` レシーバーは行から重大度を解析しないため、ガードがないとこの条件は読み取った行をすべて黙って削除し、どこにもエラーは出ません。ガードがあれば、解析されなかったレコードは残り、重大度 `Unspecified` として届くので、重大度パーサーが必要だとわかります。
 
-ファイルログを重大度で正しくフィルタリングするには、まずレシーバーで [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) オペレーターを使って重大度を解析します:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+ファイルログを重大度でフィルタリングするには、[ファイルログ](#ファイルログ) の例のように、まずレシーバーに重大度を読み取らせます。
 
 systemd のホストでは、ジャーナルにこうした処理は不要です。`journald` の `priority:` が `journalctl` 自体でレベルによるフィルタリングを行います。
 

@@ -135,7 +135,7 @@ OneUptime AI öffnet den Pull Request für einen fehlschlagenden Vorgang nur dan
 
 **Traces → KI → Einstellungen** enthält zwei Schalter: **Langsame und fehlschlagende Vorgänge finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Langsame und fehlschlagende Vorgänge mit Pull Requests beheben**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, werden langsame und fehlschlagende Vorgänge weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 

@@ -127,7 +127,7 @@ Sonden kalder kun HTTP `GET`-slutpunkter under `/redfish/v1/` og udsender metrik
 
 ### Vælg protokol, sonde og profil
 
-Vælg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-Metal BMC (Redfish)**. Indtast værtens IP-adresse eller værtsnavn, vælg din brugerdefinerede sonde, og vælg legitimationsprofilen. Åbn **Flere felter** for at ændre port, TLS-indstilling, indsamlingsinterval (1 til 60 minutter) eller indstillinger for processer og tjenester.
+Vælg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-Metal BMC (Redfish)**. Indtast værtens IP-adresse eller værtsnavn, vælg din brugerdefinerede sonde, og vælg legitimationsprofilen. Åbn **Flere felter** for at ændre port, TLS-indstilling eller indsamlingsinterval (1 til 60 minutter), og hvad der indsamles: **Indsaml tjenestetilstande** er slået til, og **Indsaml topprocesser** er slået fra, indtil du slår det til.
 
 ### Test forbindelsen, og godkend fingeraftrykket
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | Samtidige indsamlinger pr. sonde | 16 | Langsommere indsamlinger hober sig aldrig op |
 | Største rapport pr. indsamling | 16 MiB | Brug OpenTelemetry Collector til større værter |
 | Timeouts for forbindelsestest | 90 sekunder til start, 120 sekunder til kørsel | Op til 10 aktive tests pr. projekt |
-| Antal indsamlede topprocesser | 25 | Kan konfigureres op til 100 |
+| Indsamlede topprocesser | Ingen, før du slår **Indsaml topprocesser** til, derefter 25 | Fra 1 til 100, med `maxProcesses` i værtens `collectionOptions` via API'et eller Terraform |
 | Masseimport via CSV | 1 batch | Op til 250 værter pr. import |
 
 ## Fejlfinding

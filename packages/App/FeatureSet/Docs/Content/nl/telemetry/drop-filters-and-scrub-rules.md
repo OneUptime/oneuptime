@@ -50,7 +50,7 @@ Klik op **Logboek Drop Filter aanmaken**, of op **Tracedropfilter aanmaken** voo
 Houd bij **Actie** de keuze **Verwijderen** om elk overeenkomend record weg te gooien, of kies **Voorbeeld** en vul het **Voorbeeldpercentage** in dat u wilt houden, van 1 tot 99. Maak daarna het filter aan.
 :::
 
-Het filter begint binnen enkele seconden met weggooien. Om het op te slaan zonder al iets weg te gooien, zet u **Ingeschakeld** uit onder **Geavanceerd** voordat u het aanmaakt.
+Het filter begint binnen enkele seconden met weggooien. Om het op te slaan zonder al iets weg te gooien, zet u **Ingeschakeld** uit onder **Meer velden** voordat u het aanmaakt.
 
 > [!WARNING]
 > Een weggegooid record kan niet worden teruggehaald. Houd de query van een filter smal, en let op zijn telling **Verworpen** nadat u het hebt aangemaakt.

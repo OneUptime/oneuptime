@@ -127,7 +127,7 @@ rouser oneuptime priv
 
 ### 选择协议、探测器和配置文件
 
-选择 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸金属 BMC (Redfish)**。输入主机的 IP 地址或主机名，选择你的自定义探测器和凭据配置文件。打开 **更多字段** 可修改端口、TLS 设置、采集间隔（1 至 60 分钟）或进程和服务选项。
+选择 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸金属 BMC (Redfish)**。输入主机的 IP 地址或主机名，选择你的自定义探测器和凭据配置文件。打开 **更多字段** 可修改端口、TLS 设置、采集间隔（1 至 60 分钟）以及采集的内容：**采集服务状态** 默认开启，**采集高占用进程** 在你打开之前是关闭的。
 
 ### 测试连接并信任指纹
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | 每个探测器的并发采集数 | 16 | 较慢的采集不会堆积 |
 | 单次采集的最大报告大小 | 16 MiB | 规模更大的主机请使用 OpenTelemetry Collector |
 | 连接测试超时 | 90 秒内启动，120 秒内完成运行 | 每个项目最多 10 个活动测试 |
-| 采集的热门进程数 | 25 | 最高可配置为 100 |
+| 采集的高占用进程数 | 在你打开 **采集高占用进程** 之前为零，之后为 25 | 1 至 100，通过 API 或 Terraform 在主机的 `collectionOptions` 中用 `maxProcesses` 设置 |
 | 批量 CSV 导入 | 1 个批次 | 每次导入最多 250 台主机 |
 
 ## 故障排除

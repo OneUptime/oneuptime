@@ -57,11 +57,11 @@ Gehen Sie zu **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüsse
 
 ### Den Schlüssel benennen und seinen Typ wählen
 
-Klicken Sie auf **Ingestion-Schlüssel erstellen**. Der Dialog beginnt mit dem Namen **Server-Schlüssel** und dem Typ **Server**. Wählen Sie den **Schlüsseltyp** und benennen Sie den Schlüssel nach dem, was ihn nutzen wird, etwa `checkout-collector`. Eine **Beschreibung** finden Sie unter **Erweitert**.
+Klicken Sie auf **Ingestion-Schlüssel erstellen**. Der Dialog beginnt mit dem Namen **Server-Schlüssel** und dem Typ **Server**. Wählen Sie den **Schlüsseltyp** und benennen Sie den Schlüssel nach dem, was ihn nutzen wird, etwa `checkout-collector`. Eine **Beschreibung** finden Sie unter **Weitere Felder**.
 
 ### Die Ursprünge eines Browser-Schlüssels oder die App eines Mobil-Schlüssels hinzufügen
 
-Ein **Browser**-Schlüssel fragt im nächsten Schritt, **Browser-Einstellungen**, nach dem Feld **Zulässige Ursprünge**, mit dem Feld **Festgelegter Dienstname** unter **Erweitert**. Siehe [Einen Browser-Schlüssel absichern](#einen-browser-schlüssel-absichern). Ein **Mobil**-Schlüssel fragt stattdessen auf der ersten Seite nach dem Feld **Festgelegter Dienstname**: dem `service.name` der App, mit der er ausgeliefert wird.
+Ein **Browser**-Schlüssel fragt im nächsten Schritt, **Browser-Einstellungen**, nach dem Feld **Zulässige Ursprünge**, mit dem Feld **Festgelegter Dienstname** unter **Weitere Felder**. Siehe [Einen Browser-Schlüssel absichern](#einen-browser-schlüssel-absichern). Ein **Mobil**-Schlüssel fragt stattdessen auf der ersten Seite nach dem Feld **Festgelegter Dienstname**: dem `service.name` der App, mit der er ausgeliefert wird.
 
 ### Den Schlüssel anlegen und sein Geheimnis kopieren
 

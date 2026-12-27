@@ -245,20 +245,30 @@ Con `paho-mqtt`, tramite WebSocket:
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
@@ -269,6 +279,7 @@ client.publish(
 - Assegna a ogni client un ID client tutto suo: quando un client si connette, una connessione più vecchia con lo stesso ID viene chiusa.
 - L'acquisizione è at-least-once. Usa QoS 1 perché OneUptime confermi ogni pubblicazione; un nuovo invio con QoS 1 o 2 dopo una conferma persa può produrre punti dati duplicati.
 - Una pubblicazione oltre 128 KB, o con più di 100 metriche, viene scartata, e un pacchetto che ne dichiara di più chiude la connessione.
+- Degli `attributes` di un payload ne vengono conservati al massimo 20. Uno con un nome più lungo di 256 caratteri viene tralasciato, e un valore più lungo viene tagliato a 256. OneUptime non lo registra nel log.
 - Una pubblicazione al di fuori di questi topic, o con un payload malformato, viene accettata e scartata, perché MQTT 3.1.1 non ha errori per singolo messaggio. OneUptime registra un avviso con il motivo (`MQTT: dropped publish to …`).
 - Sull'endpoint WebSocket, mantieni il keepalive MQTT sotto i 5 minuti. L'ingress chiude un WebSocket inattivo per 300 secondi, il che fa scattare il Last Will e un falso avviso Device Offline. I valori predefiniti delle librerie client (60 secondi per `mqtt` e `paho-mqtt`) vanno bene, e l'endpoint TCP non ha questo limite.
 
@@ -338,7 +349,7 @@ OneUptime rifiuta le credenziali errate al CONNECT con il codice di ritorno 4. V
 :::
 
 :::details I dispositivi passano offline mentre sono in funzione
-Sull'endpoint WebSocket, l'ingress chiude una connessione inattiva per 300 secondi, il che fa scattare il Last Will e un falso avviso Device Offline. Mantieni il keepalive MQTT sotto i 5 minuti: i valori predefiniti delle librerie client, di 60 secondi, vanno bene.
+Sull'endpoint WebSocket, l'ingress chiude una connessione inattiva per 300 secondi, il che fa scattare il Last Will e un falso avviso Device Offline. Mantieni il keepalive MQTT sotto i 5 minuti: i valori predefiniti delle librerie client, di 60 secondi, vanno bene. Con `paho-mqtt`, avvia anche il ciclo di rete con `loop_start()`: senza, non viene inviato alcun keepalive, e OneUptime chiude una connessione che tace per una volta e mezza il suo keepalive.
 :::
 
 :::details Le letture non compaiono nei grafici della flotta

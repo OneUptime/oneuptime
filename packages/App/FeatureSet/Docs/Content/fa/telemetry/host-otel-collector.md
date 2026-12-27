@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` فقط خط‌های تازه را می‌خواند؛ برای خواندن فایل‌ها از ابتدا در نخستین اجرا از `beginning` استفاده کنید. کالکتور جای خود را در هر فایل نگه می‌دارد، پس پس از راه‌اندازی دوباره از همان‌جا ادامه می‌دهد.
 
-OneUptime خط‌های لاگ error و fatal را برای ردهای پشته می‌کاود و آن‌ها را زیر میزبان در **استثناها** گروه‌بندی می‌کند. برای این کار، رد پشته چندخطی (Java، Python، .NET، Ruby) باید به‌صورت یک رکورد برسد، و `multiline` همین کار را می‌کند؛ بدون آن هر قاب یک لاگ جداگانه است. اگر برنامه شما خودش بتواند ویژگی‌های OpenTelemetry یعنی `exception.type`، `exception.message` و `exception.stacktrace` را بنویسد، باز هم مطمئن‌تر است.
+OneUptime خط‌های لاگ error و fatal را برای ردهای پشته می‌کاود و آن‌ها را زیر میزبان در **استثناها** گروه‌بندی می‌کند. برای این کار، خط باید سطح خود را داشته باشد، که `operators` آن را از متنش می‌خواند: گیرنده `filelog` خودش سطحی نمی‌خواند، و خطی بدون سطح کاویده نمی‌شود. همچنین رد پشته چندخطی (Java، Python، .NET، Ruby) باید به‌صورت یک رکورد برسد، و `multiline` همین کار را می‌کند؛ بدون آن هر قاب یک لاگ جداگانه است. اگر برنامه شما خودش بتواند ویژگی‌های OpenTelemetry یعنی `exception.type`، `exception.message` و `exception.stacktrace` را بنویسد، باز هم مطمئن‌تر است.
 
 روی یک میزبان systemd، `/var/log/syslog` و `/var/log/messages` همان چیزی را تکرار می‌کنند که ژورنال از پیش دارد، پس یکی از آن‌ها را بخوانید.
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > نگهبان `UNSPECIFIED` را نگه دارید. `SEVERITY_NUMBER_UNSPECIFIED` برابر `0` و `SEVERITY_NUMBER_WARN` برابر `13` است، پس شرط تنهای `severity_number < SEVERITY_NUMBER_WARN` برای هر رکوردی که شدتش هرگز تجزیه نشده درست است. یک گیرنده `filelog` ساده هیچ شدتی از خط تجزیه نمی‌کند، پس بدون نگهبان، شرط بی‌صدا هر خطی را که می‌خواند حذف می‌کند و هیچ خطایی هم جایی دیده نمی‌شود. با نگهبان، رکوردهای تجزیه‌نشده نگه داشته می‌شوند و با شدت `Unspecified` می‌رسند، و همین به شما می‌گوید که به یک تجزیه‌گر شدت نیاز دارید.
 
-برای پالایش درست لاگ‌های فایل بر پایه شدت، نخست شدت را با یک عملگر [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) در گیرنده تجزیه کنید:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+برای پالایش لاگ‌های فایل بر پایه شدت، بگذارید نخست گیرنده آن را بخواند، مانند نمونه بخش [لاگ‌های فایل](#لاگهای-فایل).
 
 روی یک میزبان systemd، ژورنال به هیچ‌کدام از این‌ها نیاز ندارد: `priority:` در `journald` خود در `journalctl` بر پایه سطح پالایش می‌کند.
 

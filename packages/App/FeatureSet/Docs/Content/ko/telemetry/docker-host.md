@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-docker-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - DOCKER_HOST_NAME=my-docker-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker
       - DOCKER_HOST_NAME=my-docker-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-docker-agent-config-check:
+    image: oneuptime/docker-agent:release
+    container_name: oneuptime-docker-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 그 폴더에서 시작하세요:
@@ -218,7 +234,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 Collector는 만들 수 없는 오퍼레이터가 있으면 시작하지 않으므로, 에이전트가 실행하기 전에 검사하세요:
 
 - `install.sh`를 이 변수들을 설정한 채 실행하면, 지금 실행 중인 에이전트를 건드리기 전에 Collector 자체의 `validate`로 검사합니다. Collector가 거부하면 스크립트는 Collector의 메시지와 함께 멈추고, 에이전트는 계속 실행됩니다.
-- Docker Compose에서는 `docker-compose.yml` 옆의 `.env`에 각 값을 작은따옴표로 감싸 넣고 `docker compose up -d`를 실행하세요. `oneuptime-docker-agent-config-check` 서비스가 먼저 같은 검사를 실행하며, 검사를 통과해야만 에이전트가 시작됩니다.
+- Docker Compose에서는 `docker-compose.yml` 옆의 `.env`에 각 값을 작은따옴표로 감싸 넣고 `docker compose up -d`를 실행하세요. `oneuptime-docker-agent-config-check` 서비스가 먼저 같은 검사를 실행하며, 검사를 통과해야만 에이전트가 시작됩니다. 이 서비스가 없는 `docker-compose.yml`은 연산자를 전달하지 않습니다. [에이전트 시작](#에이전트-시작)의 파일에 자신의 값을 넣어 사용하세요.
 - Docker CLI에서는 에이전트의 다른 변수와 함께 검사를 직접 실행한 다음, 같은 `-e` 플래그로 에이전트를 시작하세요:
 
 ```bash

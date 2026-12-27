@@ -245,20 +245,30 @@ Med `paho-mqtt`, over WebSocket:
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
@@ -269,6 +279,7 @@ client.publish(
 - Giv hver klient sit eget klient-ID: Når en klient opretter forbindelse, lukkes en ældre forbindelse med samme ID.
 - Indtagelsen sker mindst én gang. Brug QoS 1 for at få OneUptime til at bekræfte hver publicering; en gensendelse med QoS 1 eller 2 efter en tabt bekræftelse kan give dublerede datapunkter.
 - En publicering over 128 KB eller med mere end 100 metrikker droppes, og en pakke, der angiver mere end det, lukker forbindelsen.
+- Højst 20 af en payloads `attributes` beholdes. En, hvis navn er længere end 256 tegn, udelades, og en længere værdi afkortes til 256. OneUptime logger det ikke.
 - En publicering uden for disse topics, eller med en fejlformet payload, accepteres og droppes, fordi MQTT 3.1.1 ikke har nogen fejl pr. besked. OneUptime logger en advarsel med årsagen (`MQTT: dropped publish to …`).
 - På WebSocket-endpointet skal du holde MQTT-keepalive under 5 minutter. Ingress lukker en WebSocket, der er inaktiv i 300 sekunder, hvilket udløser Last Will og en falsk Device Offline-advarsel. Klientbibliotekernes standarder (60 sekunder for `mqtt` og `paho-mqtt`) er fine, og TCP-endpointet har ingen sådan grænse.
 
@@ -338,7 +349,7 @@ OneUptime afviser forkerte legitimationsoplysninger ved CONNECT med returkode 4.
 :::
 
 :::details Enheder skifter til offline, mens de kører
-På WebSocket-endpointet lukker ingress en forbindelse, der er inaktiv i 300 sekunder, hvilket udløser Last Will og en falsk Device Offline-advarsel. Hold MQTT-keepalive under 5 minutter: klientbibliotekernes standarder på 60 sekunder er fine.
+På WebSocket-endpointet lukker ingress en forbindelse, der er inaktiv i 300 sekunder, hvilket udløser Last Will og en falsk Device Offline-advarsel. Hold MQTT-keepalive under 5 minutter: klientbibliotekernes standarder på 60 sekunder er fine. Med `paho-mqtt` skal du også starte netværksløkken med `loop_start()`: uden den sendes ingen keepalive, og OneUptime afslutter en forbindelse, der er tavs i halvanden gang sin keepalive.
 :::
 
 :::details Målinger vises ikke i flådens grafer

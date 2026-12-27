@@ -140,7 +140,7 @@ OneUptime 每小時從你的服務傳送了至少 1,000 個資料點的指標中
 
 **指標 → 人工智慧 → 設定** 中有兩個開關：**尋找指標問題和缺少的指標**，所有專案預設開啟（唯讀；不會變更任何程式碼），以及 **用 Pull Request 改進指標並新增缺少的指標**，在您開啟前保持關閉。當 **啟用 AI** 關閉時，仍會發現你指標中的問題，但 OneUptime AI 不會對它們做任何事。要開啟 Pull Request，OneUptime AI 需要在 [程式碼](/docs/ai/ai-agent) 中連接的儲存庫：頁面會先說明缺少什麼。每個儲存庫的程式碼都在該儲存庫於「程式碼」中選擇的 Runner 上修改。
 
-OneUptime AI 每天（UTC）最多自行開啟 5 個 Pull Request，每則發現一個，且絕不超過儲存庫對開啟中的 AI Pull Request 的上限。
+OneUptime AI 每天（UTC）最多自行開啟 5 個 Pull Request，這一上限由它修正的所有遙測資料共用，每則發現一個，且絕不超過儲存庫對開啟中的 AI Pull Request 的上限。
 
 ### AI 規則
 

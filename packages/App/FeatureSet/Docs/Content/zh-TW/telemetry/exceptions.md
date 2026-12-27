@@ -185,7 +185,7 @@ OneUptime AI 只會為在你自己的程式碼中擲回的例外自行開啟 pul
 
 **例外 → 人工智慧 → 設定** 中有兩個開關：**尋找新出現和激增的例外**，所有專案預設開啟（唯讀；不會變更任何程式碼），以及 **用 Pull Request 修正新出現和激增的例外**，在您開啟前保持關閉。在 **尋找新出現和激增的例外** 關閉期間，新出現和激增的例外照舊由 AI 洞察處理：請參閱 [AI SRE](/docs/ai/ai-sre#洞察主動偵測)。當 **啟用 AI** 關閉時，這些例外仍會被發現，但 OneUptime AI 不會對它們做任何事。要開啟 pull request，OneUptime AI 需要在 [程式碼](/docs/ai/ai-agent) 中連接的存放庫：頁面會先說明缺少什麼。每個存放庫的程式碼都在該存放庫於「程式碼」中選擇的 Runner 上修改。
 
-OneUptime AI 每天（UTC）最多自行開啟 5 個 pull request，每則發現一個，且絕不超過存放庫對開啟中的 AI pull request 的上限。
+OneUptime AI 每天（UTC）最多自行開啟 5 個 pull request，這一上限由它修正的所有遙測資料共用，每則發現一個，且絕不超過存放庫對開啟中的 AI pull request 的上限。
 
 ### AI 規則
 

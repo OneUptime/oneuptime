@@ -593,7 +593,7 @@ Hva det betyr for tallene:
 
 ### Priser
 
-Prisene er dine og er valgfrie. Uten dem viser siden bruk. Under **Priser** setter du en valuta og en pris per time for en vCPU, en GB minne, en GB volum, en flytende IP, en GB image og en GB øyeblikksbilde. **Avansert** har en pris per instanstime etter flavor, som da er hele prisen for den flavoren, en pris etter volumtype, og en bryter for å utelate avslåtte instanser. En måned er omtrent 730 timer.
+Prisene er dine og er valgfrie. Uten dem viser siden bruk. Under **Priser** setter du en valuta og en pris per time for en vCPU, en GB minne, en GB volum, en flytende IP, en GB image og en GB øyeblikksbilde. **Flere felt** har en pris per instanstime etter flavor, som da er hele prisen for den flavoren, en pris etter volumtype, og en bryter for å utelate avslåtte instanser. En måned er omtrent 730 timer.
 
 En pris på null betyr ingen pris, ikke en gratis sky. Det som ikke har noen pris, sies å ikke ha noen, og et prosjekt som brukte noe uten pris telles på siden, så en sum av det som har pris aldri utgis for å være alt. Dagens priser gjelder hele hver periode som vises, også forrige måneds, så en prisendring ikke ser ut som at et prosjekts bruk flytter seg. En pris som endres nå vises innen 15 minutter.
 

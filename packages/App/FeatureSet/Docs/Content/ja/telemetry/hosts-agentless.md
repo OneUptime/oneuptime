@@ -127,7 +127,7 @@ TCP ポート `443` で到達可能なサーバーの BMC Web インターフェ
 
 ### プロトコル、プローブ、プロファイルを選ぶ
 
-**Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP**、または **ベアメタル BMC (Redfish)** を選択します。ホストの IP アドレスまたはホスト名を入力し、カスタムプローブと認証情報プロファイルを選びます。ポート、TLS 設定、収集間隔（1〜60 分）、プロセスやサービスのオプションを変更するには **その他の項目** を開きます。
+**Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP**、または **ベアメタル BMC (Redfish)** を選択します。ホストの IP アドレスまたはホスト名を入力し、カスタムプローブと認証情報プロファイルを選びます。ポート、TLS 設定、収集間隔（1〜60 分）と、何を収集するかを変更するには **その他の項目** を開きます。**サービス状態を収集** はオン、**上位プロセスを収集** はオンにするまでオフです。
 
 ### 接続をテストしてフィンガープリントを信頼する
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | プローブあたりの同時収集数 | 16 | 遅い収集が積み上がることはありません |
 | 収集あたりの最大レポートサイズ | 16 MiB | より大規模なホストには OpenTelemetry Collector を使用してください |
 | 接続テストのタイムアウト | 開始まで 90 秒、実行 120 秒 | プロジェクトあたり同時に最大 10 件のテスト |
-| 収集する上位プロセス数 | 25 | 最大 100 まで設定可能 |
+| 収集する上位プロセス数 | **上位プロセスを収集** をオンにするまではなし、その後は 25 | 1 から 100。API または Terraform で、ホストの `collectionOptions` の `maxProcesses` に設定 |
 | CSV 一括インポート | 1 バッチ | インポートあたり最大 250 台のホスト |
 
 ## トラブルシューティング

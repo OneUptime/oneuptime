@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` सिर्फ़ नई लाइनें पढ़ता है; पहली बार चलाने पर फ़ाइलें शुरू से पढ़ने के लिए `beginning` का उपयोग करें। कलेक्टर हर फ़ाइल में अपनी जगह याद रखता है, इसलिए फिर से शुरू होने के बाद सही जगह से आगे बढ़ता है।
 
-OneUptime एरर और फ़ेटल लॉग लाइनों में स्टैक ट्रेस खोजता है और उन्हें होस्ट के अंतर्गत **अपवाद** में समूहित करता है। इसके लिए कई लाइनों वाला स्टैक ट्रेस (Java, Python, .NET, Ruby) एक रिकॉर्ड के रूप में आना चाहिए, और `multiline` यही करता है; इसके बिना हर फ़्रेम अलग लॉग बन जाता है। अगर आपका एप्लिकेशन खुद OpenTelemetry के `exception.type`, `exception.message` और `exception.stacktrace` एट्रिब्यूट लिख सकता है, तो यह और भी भरोसेमंद है।
+OneUptime एरर और फ़ेटल लॉग लाइनों में स्टैक ट्रेस खोजता है और उन्हें होस्ट के अंतर्गत **अपवाद** में समूहित करता है। इसके लिए लाइन का लेवल चाहिए, जिसे `operators` उसके टेक्स्ट से पढ़ता है: `filelog` रिसीवर खुद कोई लेवल नहीं पढ़ता, और बिना लेवल वाली लाइन में खोज नहीं होती। साथ ही, कई लाइनों वाला स्टैक ट्रेस (Java, Python, .NET, Ruby) एक रिकॉर्ड के रूप में आना चाहिए, और `multiline` यही करता है; इसके बिना हर फ़्रेम अलग लॉग बन जाता है। अगर आपका एप्लिकेशन खुद OpenTelemetry के `exception.type`, `exception.message` और `exception.stacktrace` एट्रिब्यूट लिख सकता है, तो यह और भी भरोसेमंद है।
 
 systemd होस्ट पर `/var/log/syslog` और `/var/log/messages` वही दोहराते हैं जो जर्नल में पहले से है, इसलिए दोनों में से एक ही पढ़ें।
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > `UNSPECIFIED` गार्ड रखें। `SEVERITY_NUMBER_UNSPECIFIED` का मान `0` है और `SEVERITY_NUMBER_WARN` का `13`, इसलिए अकेला `severity_number < SEVERITY_NUMBER_WARN` हर उस रिकॉर्ड के लिए सही है जिसकी गंभीरता कभी पार्स नहीं हुई। साधारण `filelog` रिसीवर लाइन से कोई गंभीरता पार्स नहीं करता, इसलिए गार्ड के बिना शर्त हर पढ़ी गई लाइन चुपचाप हटा देती है, और कहीं कोई त्रुटि नहीं आती। गार्ड के साथ बिना पार्स हुए रिकॉर्ड रखे जाते हैं और गंभीरता `Unspecified` के साथ पहुँचते हैं, जो आपको बताता है कि आपको एक गंभीरता पार्सर चाहिए।
 
-फ़ाइल लॉग को गंभीरता के आधार पर ठीक से फ़िल्टर करने के लिए, पहले रिसीवर पर एक [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) ऑपरेटर से उसे पार्स करें:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+फ़ाइल लॉग को गंभीरता के आधार पर फ़िल्टर करने के लिए, पहले रिसीवर से उसे पढ़वाएँ, जैसा [फ़ाइल लॉग](#फ़ाइल-लॉग) के उदाहरण में है।
 
 systemd होस्ट पर जर्नल को इनमें से कुछ नहीं चाहिए: `journald` का `priority:` खुद `journalctl` में स्तर के आधार पर फ़िल्टर करता है।
 
