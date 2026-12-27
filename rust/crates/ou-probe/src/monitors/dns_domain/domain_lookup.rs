@@ -674,28 +674,6 @@ impl From<Unreadable> for DomainLookupFailure {
     }
 }
 
-/// Fetches a domain record from an RDAP endpoint URL (e.g. `https://rdap.verisign.com/com/v1/domain/example.com`),
-/// enforcing the default strict [`SsrfPolicy`], manual redirect re-validation, and a 2 MiB body cap.
-pub async fn query_rdap_url(
-    domain_name: &str,
-    rdap_url: &str,
-    timeout: Duration,
-    trusted_cas: &TrustedCas,
-    proxy: &ProbeProxy,
-) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    let policy = SsrfPolicy::default();
-    query_rdap_url_with_policy(
-        domain_name,
-        rdap_url,
-        timeout,
-        trusted_cas,
-        proxy,
-        &policy,
-        None,
-    )
-    .await
-}
-
 /// Fetches a domain record from an RDAP endpoint URL under `ssrf_policy`, pinning DNS,
 /// re-validating every redirect hop, and capping the response body at [`RDAP_MAX_RESPONSE_BYTES`].
 pub(super) async fn query_rdap_url_with_policy(

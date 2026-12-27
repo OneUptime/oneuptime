@@ -308,6 +308,7 @@ pub fn encode_snmp_v1_v2c_message(
 }
 
 /// Encodes an SNMPv1 Trap message (`PDU_TRAP_V1` = `0xA4`).
+#[cfg(test)]
 pub fn encode_snmp_v1_trap(community: &str, trap: &SnmpV1TrapPdu) -> Result<Vec<u8>, SnmpError> {
     let mut pdu_body = ber_encode_oid(&trap.enterprise)?;
     pdu_body.extend_from_slice(&ber_tlv(0x40, &trap.agent_addr.octets()));
@@ -487,6 +488,7 @@ pub struct SnmpV3Pdu<'a> {
 }
 
 /// Encodes an SNMPv3 message (`noAuthNoPriv` or `authNoPriv` with HMAC authentication).
+#[cfg(test)]
 pub fn encode_snmp_v3_message(
     msg_id: i64,
     security: SnmpV3SecurityContext<'_>,

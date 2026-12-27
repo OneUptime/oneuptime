@@ -1,6 +1,38 @@
 use super::*;
 use chrono::TimeZone;
+use percent_encoding::percent_decode_str;
 use serde_json::json;
+
+/// Decodes a URI-encoded header value identically to `ProbeKeyHeaders.read`.
+fn decode_uri_component(input: &str) -> Option<String> {
+    if input.is_empty() {
+        return None;
+    }
+    // Percent-decoding never turns a non-empty input into an empty string.
+    percent_decode_str(input)
+        .decode_utf8()
+        .ok()
+        .map(std::borrow::Cow::into_owned)
+}
+
+impl DnsRecordType {
+    /// Converts an IANA RRTYPE number back into a `DnsRecordType`.
+    const fn from_wire_code(code: u16) -> Option<Self> {
+        match code {
+            1 => Some(Self::A),
+            2 => Some(Self::NS),
+            5 => Some(Self::CNAME),
+            6 => Some(Self::SOA),
+            12 => Some(Self::PTR),
+            15 => Some(Self::MX),
+            16 => Some(Self::TXT),
+            28 => Some(Self::AAAA),
+            33 => Some(Self::SRV),
+            257 => Some(Self::CAA),
+            _ => None,
+        }
+    }
+}
 
 #[test]
 fn auth_body_serializes_probe_key_and_probe_id_first() -> Result<(), Box<dyn std::error::Error>> {

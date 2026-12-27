@@ -286,18 +286,6 @@ pub fn build_openstack_check_name(
     Ok(name)
 }
 
-/// Lifecycle run time budget in ms (`getOpenStackLifecycleRunBudgetInMs`).
-pub fn get_openstack_lifecycle_run_budget_in_ms(interval_in_minutes: u64) -> u64 {
-    let minutes = interval_in_minutes.max(MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES);
-    let max_run_ms: u64 = 40 * 60_000;
-    ((minutes * 60_000 * 9) / 10).min(max_run_ms)
-}
-
-/// Janitor minimum age before deleting a check-owned resource (`getOpenStackJanitorAgeInMs`).
-pub fn get_openstack_janitor_age_in_ms(interval_in_minutes: u64) -> u64 {
-    interval_in_minutes.max(MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES) * 2 * 60_000
-}
-
 /// Signs an HTTP request for OSProfiler (`getOpenStackTraceHeaders` in `OpenStackTraceSigning.ts`).
 pub fn get_openstack_trace_headers(hmac_key: &str, trace_id: &str) -> BTreeMap<String, String> {
     let payload = format!(r#"{{"base_id":"{trace_id}","parent_id":"{trace_id}"}}"#);
@@ -1023,15 +1011,6 @@ mod helper_coverage_tests {
                 "expected None for {bad}"
             );
         }
-        assert_eq!(
-            get_openstack_lifecycle_run_budget_in_ms(1),
-            MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES * 60_000 * 9 / 10
-        );
-        assert_eq!(get_openstack_lifecycle_run_budget_in_ms(120), 40 * 60_000);
-        assert_eq!(
-            get_openstack_janitor_age_in_ms(1),
-            MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES * 2 * 60_000
-        );
         let trace_hdrs =
             get_openstack_trace_headers("secret", "11111111-2222-3333-4444-555555555555");
         assert!(trace_hdrs.contains_key(OSPROFILER_TRACE_INFO_HEADER));

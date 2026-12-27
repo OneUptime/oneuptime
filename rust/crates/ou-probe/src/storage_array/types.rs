@@ -13,9 +13,6 @@ use std::time::Duration;
 /// Maximum concurrent storage array collections per probe (`STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY`).
 pub const STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY: usize = 2;
 
-/// Maximum storage array connection tests per poll (`STORAGE_ARRAY_PROBE_TEST_BATCH_SIZE`).
-pub const STORAGE_ARRAY_PROBE_TEST_BATCH_SIZE: usize = 5;
-
 /// Maximum uncompressed OTLP metrics payload bytes (`STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES`: 48 MiB).
 pub const STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
 

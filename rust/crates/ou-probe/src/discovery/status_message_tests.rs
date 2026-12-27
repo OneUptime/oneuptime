@@ -5,6 +5,7 @@ use super::*;
 use crate::discovery::status_message::{format_duration, naming_note, NoteForm};
 use crate::test_support::{held, write_script, BoxError, SnmpAgent};
 use serde_json::json;
+use std::collections::HashSet;
 
 const RAISE_TIME: &str =
     "raise PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS on the probe to allow longer";

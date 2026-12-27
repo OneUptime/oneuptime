@@ -1075,16 +1075,6 @@ pub async fn collect_store_with_policy(
     Some(collect_parsed_store_with_policy(&work, env_lookup, trusted_cas, ssrf_policy).await)
 }
 
-/// Collects one already-parsed [`DataObservabilityProbeStoreWork`] item.
-pub async fn collect_parsed_store(
-    work: &DataObservabilityProbeStoreWork,
-    env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
-    trusted_cas: &TrustedCas,
-) -> DataObservabilityProbeResultReport {
-    let policy = default_data_observability_ssrf_policy();
-    collect_parsed_store_with_policy(work, env_lookup, trusted_cas, &policy).await
-}
-
 /// Collects one already-parsed [`DataObservabilityProbeStoreWork`] item enforcing `ssrf_policy`.
 pub async fn collect_parsed_store_with_policy(
     work: &DataObservabilityProbeStoreWork,

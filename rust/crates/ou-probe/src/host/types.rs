@@ -8,14 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 
-/// Default poll interval for `/probe/host/work` (`HOST_PROBE_WORK_POLL_INTERVAL_IN_SECONDS`).
-pub const HOST_PROBE_WORK_POLL_INTERVAL_IN_SECONDS: u64 = 10;
-
 /// Maximum hosts one probe collects concurrently (`HOST_PROBE_COLLECTION_CONCURRENCY`).
 pub const HOST_PROBE_COLLECTION_CONCURRENCY: usize = 16;
-
-/// Maximum connection tests handed out in one `/work` response (`HOST_PROBE_TEST_BATCH_SIZE`).
-pub const HOST_PROBE_TEST_BATCH_SIZE: usize = 5;
 
 /// Maximum uncompressed JSON payload per host collection report (`HOST_COLLECTION_MAX_PAYLOAD_BYTES`: 16 MiB).
 pub const HOST_COLLECTION_MAX_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;

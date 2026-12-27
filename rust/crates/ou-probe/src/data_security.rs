@@ -140,9 +140,6 @@ const MAX_SEARCH_URL_LENGTH: usize = 3_500;
 pub const LOCATION_SEPARATOR: &str = " \u{203a} ";
 /// Database application name (`APPLICATION_NAME` in `DatabaseSampler.ts`).
 const APPLICATION_NAME: &str = "oneuptime-data-security";
-/// Exact Node warning when `findNamesAndAddresses` is enabled on a probe without the ONNX file
-/// (`modelNotInstalledOnProbe` in `ScanWarnings.ts` + `MODEL_FILE_NAME` in `NameAddressModelFiles.ts`).
-pub const MODEL_NOT_INSTALLED_WARNING: &str = "Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this probe.";
 
 const SKIPPED_SQL_TYPES: &[&str] = &[
     // PostgreSQL

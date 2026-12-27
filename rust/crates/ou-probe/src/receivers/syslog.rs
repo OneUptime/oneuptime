@@ -164,6 +164,7 @@ impl SyslogReceiver {
     }
 
     /// Number of syslog messages that wait for OneUptime.
+    #[cfg(test)]
     pub fn buffered_count(&self) -> usize {
         self.waiting.lock().len() + self.forwarder.kept_count()
     }
@@ -211,18 +212,6 @@ impl SyslogReceiver {
     /// does: what it cannot take now waits on.
     pub async fn flush(&self) -> Result<usize, String> {
         self.forwarder.forward(self).await
-    }
-
-    /// Runs both UDP and TCP listeners plus periodic batch flush until `shutdown` fires.
-    pub async fn run_udp_and_tcp(
-        self,
-        udp: UdpSocket,
-        tcp: TcpListener,
-        flush_interval: Duration,
-        shutdown: ShutdownSignal,
-    ) {
-        self.run_on(vec![udp], vec![tcp], flush_interval, shutdown)
-            .await;
     }
 
     /// Runs the receiver on `udp` and `tcp` (a port's IPv4 and IPv6 sockets and listeners) and a
@@ -358,6 +347,20 @@ mod tests {
     use ou_runtime::ShutdownController;
     use ou_testkit::FailingListener;
     use tokio::io::AsyncWriteExt;
+
+    impl SyslogReceiver {
+        /// Runs both UDP and TCP listeners plus periodic batch flush until `shutdown` fires.
+        async fn run_udp_and_tcp(
+            self,
+            udp: UdpSocket,
+            tcp: TcpListener,
+            flush_interval: Duration,
+            shutdown: ShutdownSignal,
+        ) {
+            self.run_on(vec![udp], vec![tcp], flush_interval, shutdown)
+                .await;
+        }
+    }
 
     const SYSLOG_ROUTE: &str = "/probe-ingest/probe/syslog";
 

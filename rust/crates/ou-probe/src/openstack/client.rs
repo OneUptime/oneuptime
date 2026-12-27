@@ -296,10 +296,6 @@ impl OpenStackServiceClient {
         self.state.lock().headers.insert(key.into(), value.into());
     }
 
-    pub fn remove_header(&self, key: &str) {
-        self.state.lock().headers.remove(key);
-    }
-
     pub fn request_count(&self) -> usize {
         self.state.lock().request_count
     }
@@ -902,10 +898,6 @@ impl OpenStackServiceRun {
         self.state.lock().first_failure.clone()
     }
 
-    pub fn is_overloaded(&self) -> bool {
-        self.state.lock().is_overloaded
-    }
-
     pub fn is_out_of_time(&self) -> bool {
         self.state.lock().is_out_of_time
     }
@@ -1264,8 +1256,6 @@ pub const OPENSTACK_INSTANCE_ACTION_READS_PER_COLLECTION: usize = 25;
 pub const OPENSTACK_INSTANCE_ACTION_READS_LEFT_FOR_LATER: usize = 500;
 pub const OPENSTACK_DHCP_AGENT_READS_PER_ROUND: usize = 20;
 pub const OPENSTACK_DHCP_AGENT_ROUND_EVERY_MINUTES: i64 = 10;
-pub const OPENSTACK_NEUTRON_EXTENSIONS_EVERY_MINUTES: i64 = 60;
-pub const OPENSTACK_FULL_INSTANCE_READ_EVERY_MINUTES: i64 = 30;
 
 pub fn get_openstack_slow_service_every_minutes(collection_interval_in_minutes: i64) -> i64 {
     let minutes = collection_interval_in_minutes.max(1);
@@ -1505,37 +1495,6 @@ pub trait OpenStackSendGate: Send {
         labels: &[(&str, &str)],
         value: Option<f64>,
     ) -> bool;
-}
-
-/// Summary-mode gate when rolling is off (drops settled per-instance/volume series).
-#[derive(Debug)]
-pub struct SummaryOnlySendGate {
-    kept_project_ids: HashSet<String>,
-}
-
-impl SummaryOnlySendGate {
-    pub fn new(kept_project_ids: HashSet<String>) -> Self {
-        Self { kept_project_ids }
-    }
-}
-
-impl OpenStackSendGate for SummaryOnlySendGate {
-    fn should_send(
-        &mut self,
-        metric_name: &str,
-        labels: &[(&str, &str)],
-        _value: Option<f64>,
-    ) -> bool {
-        if !is_summary_mode_series(metric_name) {
-            return true;
-        }
-        let status = labels.iter().find(|(k, _)| *k == "status").map(|(_, v)| *v);
-        let tenant = labels
-            .iter()
-            .find(|(k, _)| *k == "tenant_id")
-            .map(|(_, v)| *v);
-        is_series_kept_in_summary_mode(metric_name, status, tenant, &self.kept_project_ids)
-    }
 }
 
 /// Rolling-send gate (`OpenStackRollingSend` in `OpenStackRollingSend.ts`).

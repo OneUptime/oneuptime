@@ -28,8 +28,7 @@ pub use types::{
     StorageArrayCollectionReport, StorageArrayCollectionSummary, StorageArrayConnectionTestJob,
     StorageArrayConnectionTestReport, StorageArrayPresentedCertificate,
     STORAGE_ARRAY_COLLECTION_MAX_PAYLOAD_BYTES, STORAGE_ARRAY_PROBE_COLLECTION_CONCURRENCY,
-    STORAGE_ARRAY_PROBE_TEST_BATCH_SIZE, STORAGE_SYSTEM_DELL_POWERMAX, STORAGE_SYSTEM_HPE_3PAR,
-    STORAGE_SYSTEM_HPE_NIMBLE,
+    STORAGE_SYSTEM_DELL_POWERMAX, STORAGE_SYSTEM_HPE_3PAR, STORAGE_SYSTEM_HPE_NIMBLE,
 };
 
 use chrono::SecondsFormat;
@@ -45,15 +44,6 @@ impl StorageArrayPollerState {
     pub fn new() -> Self {
         Self::default()
     }
-}
-
-/// Returns the list of `storage.system` values this probe can collect.
-pub const fn supported_storage_systems() -> &'static [&'static str] {
-    &[
-        STORAGE_SYSTEM_DELL_POWERMAX,
-        STORAGE_SYSTEM_HPE_3PAR,
-        STORAGE_SYSTEM_HPE_NIMBLE,
-    ]
 }
 
 fn not_supported_message(storage_system: &str) -> String {

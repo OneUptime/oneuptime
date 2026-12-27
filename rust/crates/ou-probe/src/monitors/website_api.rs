@@ -112,8 +112,9 @@ impl HeadRequestRefusals {
         self.is_refused_at(monitor_id, url, Instant::now())
     }
 
-    /// Returns the number of currently stored entries.
-    pub fn count_remembered(&self) -> usize {
+    /// How many it holds.
+    #[cfg(test)]
+    pub(crate) fn count_remembered(&self) -> usize {
         self.table.lock().entries.len()
     }
 

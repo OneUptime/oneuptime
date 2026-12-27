@@ -176,19 +176,6 @@ impl ProbeProxy {
         self.bypass_entry(&target).is_none().then_some(proxy)
     }
 
-    /// `builder`, its requests going through the proxy `proxy_for` names, as a
-    /// check's requests did on the Node probe: directly, whatever else the
-    /// environment holds, when no proxy is set.
-    pub fn for_checks(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        if !self.is_configured() {
-            return builder.no_proxy();
-        }
-        let proxy = self.clone();
-        builder.proxy(reqwest::Proxy::custom(move |url| {
-            proxy.proxy_for(url).cloned()
-        }))
-    }
-
     /// `builder`, its requests to OneUptime going through the proxy
     /// `proxy_for` names, else through `ALL_PROXY` unless `NO_PROXY` names
     /// their host. With no proxy set they take the environment's own, as the
@@ -1243,8 +1230,10 @@ mod tests {
         // As the Node probe's agents did with it: an HTTP proxy, with its user name and password.
         let socks = fake.url.as_str().replacen("http://", "socks5://", 1);
         let (probe_proxy, _) = proxy(&[("HTTP_PROXY_URL", socks.as_str())])?;
-        let checks = probe_proxy.for_checks(reqwest::Client::builder()).build()?;
-        let answer = checks.get("http://checked.example/page").send().await?;
+        let client = probe_proxy
+            .for_oneuptime(reqwest::Client::builder())
+            .build()?;
+        let answer = client.get("http://checked.example/page").send().await?;
         assert_eq!(answer.text().await?, "proxied");
         let requests: Vec<String> = fake
             .requests()
@@ -1368,16 +1357,15 @@ mod tests {
             ("HTTP_PROXY_URL", fake.url.as_str()),
             ("NO_PROXY", "127.0.0.1"),
         ])?;
-        let checks = probe_proxy.for_checks(reqwest::Client::builder()).build()?;
         let oneuptime = probe_proxy
             .for_oneuptime(reqwest::Client::builder())
             .build()?;
 
-        for (client, url) in [
-            (&checks, "http://checked.example/path?q=1"),
-            (&oneuptime, "http://oneuptime.example/api"),
+        for url in [
+            "http://checked.example/path?q=1",
+            "http://oneuptime.example/api",
         ] {
-            let answer = client.get(url).send().await?;
+            let answer = oneuptime.get(url).send().await?;
             assert_eq!(answer.status(), 203);
             assert_eq!(answer.text().await?, "proxied");
         }
@@ -1405,7 +1393,7 @@ mod tests {
 
         // NO_PROXY names this one: directly.
         assert_eq!(
-            checks
+            oneuptime
                 .get(format!("http://{direct}/"))
                 .send()
                 .await?
@@ -1413,9 +1401,9 @@ mod tests {
                 .await?,
             "direct"
         );
-        // No proxy: checks go directly too.
+        // No proxy: directly too.
         let unproxied = ProbeProxy::default()
-            .for_checks(reqwest::Client::builder())
+            .for_oneuptime(reqwest::Client::builder())
             .build()?;
         assert_eq!(
             unproxied
@@ -1449,16 +1437,8 @@ mod tests {
                 .await?,
             "direct"
         );
-        let checks = https_only.for_checks(reqwest::Client::builder()).build()?;
-        assert_eq!(
-            checks
-                .get(format!("http://{direct}/"))
-                .send()
-                .await?
-                .text()
-                .await?,
-            "direct"
-        );
+        let checked = Url::parse("http://checked.example/")?;
+        assert_eq!(https_only.proxy_for(&checked), None);
         let requests = fake.requests();
         assert_eq!(requests.len(), 3);
         assert!(requests[2].starts_with("GET http://oneuptime.example/all HTTP/1.1\r\n"));

@@ -51,12 +51,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Poll interval for `/probe/xcp-ng/work` (`XCP_NG_PROBE_WORK_POLL_INTERVAL_IN_SECONDS`).
-pub const XCP_NG_PROBE_WORK_POLL_INTERVAL_SECS: u64 = 10;
 /// Maximum concurrent XCP-ng collections per probe (`XCP_NG_PROBE_COLLECTION_CONCURRENCY`).
 pub const XCP_NG_PROBE_COLLECTION_CONCURRENCY: usize = 4;
-/// Maximum connection tests claimed per work response (`XCP_NG_PROBE_TEST_BATCH_SIZE`).
-pub const XCP_NG_PROBE_TEST_BATCH_SIZE: usize = 5;
 /// Uncompressed OTLP `resourceMetrics` JSON upload ceiling (`XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES`: 48 MiB).
 pub const XCP_NG_COLLECTION_MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
 /// Maximum XAPI messages per collection (`XCP_NG_MAX_MESSAGES_PER_COLLECTION`).
@@ -336,17 +332,6 @@ impl XcpNgCollectorState {
 pub struct XcpNgCollector;
 
 impl XcpNgCollector {
-    /// Collects one XCP-ng connection using production DNS & verified TLS.
-    pub async fn collect(
-        job: &XcpNgCollectionJob,
-        state: &XcpNgCollectorState,
-        trusted_cas: TrustedCas,
-        probe_version: &str,
-    ) -> XcpNgCollectionReport {
-        let deps = XcpNgCollectorDeps::production(trusted_cas, probe_version.to_string());
-        Self::collect_with_deps(job, state, &deps).await
-    }
-
     /// Collects one XCP-ng connection using injectable [`XcpNgCollectorDeps`].
     pub async fn collect_with_deps(
         job: &XcpNgCollectionJob,
@@ -361,16 +346,6 @@ impl XcpNgCollector {
                 XenOrchestraCollector::collect_with_deps(job, &state.xo, deps).await
             }
         }
-    }
-
-    /// Tests one XCP-ng connection using production DNS & verified TLS.
-    pub async fn test(
-        job: &XcpNgConnectionTestJob,
-        trusted_cas: TrustedCas,
-        probe_version: &str,
-    ) -> XcpNgConnectionTestReport {
-        let deps = XcpNgCollectorDeps::production(trusted_cas, probe_version.to_string());
-        Self::test_with_deps(job, &deps).await
     }
 
     /// Tests one XCP-ng connection using injectable [`XcpNgCollectorDeps`].

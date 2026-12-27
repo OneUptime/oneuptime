@@ -20,7 +20,7 @@ mod runtime;
 
 #[cfg(test)]
 use runtime::alive_failure_reason;
-pub use runtime::{export_otlp_metrics_once, run_probe_daemon_with_shutdown};
+pub use runtime::run_probe_daemon_with_shutdown;
 
 use crate::agentless::AgentlessCoordinator;
 use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
@@ -68,12 +68,12 @@ use crate::unreadable;
 use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::future::join_all;
-use http::{header, HeaderName, HeaderValue, StatusCode};
+use http::{header, StatusCode};
 use ou_runtime::faults::{self, Panicked};
 use ou_runtime::hidden_values::keep_out_of_logs;
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_runtime::own_telemetry::describe_serve_failure;
-use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
+use ou_runtime::{RuntimeState, ShutdownSignal};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -561,41 +561,24 @@ impl ProbeDaemon {
     }
 
     /// Overrides the monitor executor (useful for injecting custom SSRF policy in tests).
+    #[cfg(test)]
     pub fn with_executor(mut self, executor: MonitorExecutor) -> Self {
         self.executor = executor;
         self
     }
 
     /// Overrides polling and heartbeat intervals (useful in tests).
+    #[cfg(test)]
     pub fn with_intervals(mut self, poll_interval: Duration, alive_interval: Duration) -> Self {
         self.poll_interval = poll_interval;
         self.alive_interval = alive_interval;
         self
     }
 
-    /// Returns a handle to the daemon's [`ProbePendingWorkGate`].
-    pub fn pending_work(&self) -> &ProbePendingWorkGate {
-        &self.pending_work
-    }
-
-    /// Returns a handle to the daemon's [`ServerBusyTracker`].
-    pub fn server_busy(&self) -> &ServerBusyTracker {
-        &self.server_busy
-    }
-
     /// Returns a handle to the daemon's [`ProbeRecentProblemsTracker`].
+    #[cfg(test)]
     pub fn recent_problems(&self) -> &ProbeRecentProblemsTracker {
         &self.recent_problems
-    }
-
-    /// Returns a handle to the daemon's [`AgentlessCoordinator`].
-    pub fn agentless(&self) -> &AgentlessCoordinator {
-        &self.agentless
-    }
-
-    /// Returns a handle to the daemon's [`ProbeSelfTelemetry`] exporter.
-    pub fn self_telemetry(&self) -> &ProbeSelfTelemetry {
-        &self.self_telemetry
     }
 
     /// Overrides the self-telemetry flush intervals (for fast tests).
@@ -687,17 +670,20 @@ impl ProbeDaemon {
     }
 
     /// Controls whether UDP/TCP passive receivers are bound on startup.
+    #[cfg(test)]
     pub fn with_passive_receivers(mut self, enabled: bool) -> Self {
         self.start_passive_receivers = enabled;
         self
     }
 
     /// Returns a handle to the underlying `ProbeApiClient`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn client(&self) -> &ProbeApiClient {
         &self.client
     }
 
     /// Returns a handle to the underlying `ProbeResponseBatcher`.
+    #[cfg(test)]
     pub fn batcher(&self) -> &ProbeResponseBatcher {
         &self.batcher
     }
@@ -936,6 +922,7 @@ impl ProbeDaemon {
     /// Polls `/monitor/list` once, executes every claimed monitor under the appropriate
     /// concurrency semaphore (lightweight vs. synthetic), and enqueues responses into `ProbeResponseBatcher`.
     /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
+    #[cfg(test)]
     pub async fn poll_and_execute_monitors_once(
         &self,
     ) -> Result<(usize, MonitorsDueHint), ProbeClientError> {
@@ -945,127 +932,6 @@ impl ProbeDaemon {
             .await?;
         while tasks.join_next().await.is_some() {}
         Ok((count, hint))
-    }
-
-    /// Refreshes pending-work hints (`POST /probe/pending-work`), stopping on HTTP 404 until
-    /// `/alive` re-advertises `pendingWorkRefreshInMs`, and waking newly active features.
-    pub async fn refresh_pending_work_once(
-        &self,
-    ) -> Result<Vec<ProbePendingWorkFeature>, ProbeClientError> {
-        let now_ms = now_epoch_ms();
-        if !self.pending_work.should_refresh(now_ms) {
-            return Ok(Vec::new());
-        }
-        if self.server_busy.is_backing_off(WORK_PENDING_WORK) {
-            return Ok(Vec::new());
-        }
-        self.pending_work.mark_refresh_asked(now_ms);
-        match self.client.fetch_pending_work().await {
-            Ok(body) => {
-                let woken = self
-                    .pending_work
-                    .update_from_alive_response(&body, now_epoch_ms());
-                self.wake_features(&woken).await;
-                Ok(woken)
-            }
-            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
-                self.server_busy.note(WORK_PENDING_WORK, &err);
-                Ok(Vec::new())
-            }
-            Err(ProbeClientError::HttpStatus { status, .. }) if status == StatusCode::NOT_FOUND => {
-                self.pending_work.stop_refreshing();
-                Ok(Vec::new())
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn wake_features(&self, woken: &[ProbePendingWorkFeature]) {
-        let now_ms = now_epoch_ms();
-        for &feature in woken {
-            match feature {
-                ProbePendingWorkFeature::Monitors => {
-                    if let Err(err) = Box::pin(self.poll_and_execute_monitors_once()).await {
-                        tracing::warn!(error = %err, "woken monitor poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::MonitorTests => {
-                    if let Err(err) = Box::pin(self.poll_and_execute_monitor_tests_once()).await {
-                        tracing::warn!(error = %err, "woken monitor test poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::NetworkDevices => {
-                    if let Err(err) = Box::pin(self.poll_and_execute_network_devices_once()).await {
-                        tracing::warn!(error = %err, "woken network device poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::NetworkDeviceDiagnostics => {
-                    if let Err(err) =
-                        Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await
-                    {
-                        tracing::warn!(error = %err, "woken network device diagnostic poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::PacketCaptures => {
-                    if let Err(err) = self.agentless.poll_packet_captures_once(now_ms).await {
-                        tracing::debug!(error = %err, "packet capture poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::DiscoveryScans => {
-                    if let Err(err) = self.agentless.poll_discovery_scans_once(now_ms).await {
-                        tracing::debug!(error = %err, "discovery scan poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::HostCollection => {
-                    if let Err(err) = self.agentless.poll_host_work_once(now_ms).await {
-                        tracing::debug!(error = %err, "host collection poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::VMware => {
-                    if let Err(err) = self.agentless.poll_vmware_work_once(now_ms).await {
-                        tracing::debug!(error = %err, "VMware work poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::XcpNg => {
-                    if let Err(err) = self.agentless.poll_xcp_ng_work_once(now_ms).await {
-                        tracing::debug!(error = %err, "XCP-ng work poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::StorageArray => {
-                    if let Err(err) = self.agentless.poll_storage_array_work_once(now_ms).await {
-                        tracing::debug!(error = %err, "storage array work poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::OpenStackWork => {
-                    if let Err(err) = self.agentless.poll_openstack_work_once(now_ms).await {
-                        tracing::debug!(error = %err, "OpenStack work poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::OpenStackChecks => {
-                    if let Err(err) = self.agentless.poll_openstack_checks_once(now_ms).await {
-                        tracing::debug!(error = %err, "OpenStack checks poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::DataSecurity => {
-                    if let Err(err) = self
-                        .agentless
-                        .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
-                        .await
-                    {
-                        tracing::debug!(error = %err, "data security work poll failed");
-                    }
-                }
-                ProbePendingWorkFeature::DataObservability => {
-                    if let Err(err) = self
-                        .agentless
-                        .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
-                        .await
-                    {
-                        tracing::debug!(error = %err, "data observability work poll failed");
-                    }
-                }
-            }
-        }
     }
 
     async fn run_fast_auxiliary_tick(&self, wakeups: &DaemonWakeups) {
@@ -1361,6 +1227,23 @@ mod tests {
     use std::io::Read as _;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tracing::level_filters::LevelFilter;
+
+    impl ProbeDaemon {
+        /// Returns a handle to the daemon's [`ProbePendingWorkGate`].
+        fn pending_work(&self) -> &ProbePendingWorkGate {
+            &self.pending_work
+        }
+
+        /// Returns a handle to the daemon's [`ServerBusyTracker`].
+        fn server_busy(&self) -> &ServerBusyTracker {
+            &self.server_busy
+        }
+
+        /// Returns a handle to the daemon's [`ProbeSelfTelemetry`] exporter.
+        fn self_telemetry(&self) -> &ProbeSelfTelemetry {
+            &self.self_telemetry
+        }
+    }
 
     /// A scan whose work comes due between its five-minute ticks is woken when it comes due,
     /// as Node's probe woke it (#12511, #14298): the slow auxiliary task's wake-up fires at the
@@ -3035,7 +2918,8 @@ mod tests {
         assert_eq!(cp.monitor_list_hits.load(Ordering::SeqCst), 1);
         assert!(daemon.server_busy().is_backing_off(WORK_MONITORS));
 
-        // 2. Pending-work refresh transitions false -> true and wakes network device + diagnostic pollers!
+        // 2. Once the server says that devices and diagnostics wait, their polls are to be woken, and
+        // find them.
         daemon.pending_work().update_from_alive_response(
             &json!({
                 "pendingWork": { "networkDevices": false, "networkDeviceDiagnostics": false },
@@ -3043,9 +2927,16 @@ mod tests {
             }),
             now_epoch_ms(),
         );
-        let woken = daemon.refresh_pending_work_once().await?;
+        let woken = daemon.refresh_pending_work_flags_once().await?;
         assert!(woken.contains(&ProbePendingWorkFeature::NetworkDevices));
         assert!(woken.contains(&ProbePendingWorkFeature::NetworkDeviceDiagnostics));
+        assert_eq!(daemon.poll_and_execute_network_devices_once().await?, 1);
+        assert_eq!(
+            daemon
+                .poll_and_execute_network_device_diagnostics_once()
+                .await?,
+            1
+        );
         daemon.network_device_batcher.flush().await;
         assert_eq!(cp.pending_work_hits.load(Ordering::SeqCst), 1);
         assert_eq!(cp.device_reports.lock().len(), 1);
@@ -3110,7 +3001,7 @@ mod tests {
         let base = format!("http://{}", serve(app).await?);
         let cfg = daemon_config(&base, &[])?;
         let daemon = ProbeDaemon::new(cfg)?;
-        // Enable pending-work refresh so refresh_pending_work_once issues HTTP.
+        // Enable pending-work refresh so that a refresh asks the server.
         daemon.pending_work().update_from_alive_response(
             &json!({
                 "pendingWork": {
@@ -3134,12 +3025,12 @@ mod tests {
         assert_eq!(hits.monitor_test_list.load(Ordering::SeqCst), 1);
         assert!(daemon.server_busy().is_backing_off(WORK_MONITOR_TESTS));
 
-        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        assert!(daemon.refresh_pending_work_flags_once().await?.is_empty());
         // Reset the pending-work gate's own refresh timer so only ServerBusy prevents a second HTTP call.
         daemon
             .pending_work()
             .update_from_alive_response(&json!({ "pendingWorkRefreshInMs": 5000 }), 0);
-        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        assert!(daemon.refresh_pending_work_flags_once().await?.is_empty());
         assert_eq!(hits.pending_work.load(Ordering::SeqCst), 1);
         assert!(daemon.server_busy().is_backing_off(WORK_PENDING_WORK));
 
@@ -3169,8 +3060,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn global_probe_emits_recent_log_lines_and_otlp_exporter_pushes_metrics() -> TestResult {
-        // 1. Global probe (REGISTER_PROBE_KEY set) emits recentLogLines on check-in; custom probe does not.
+    async fn a_global_probe_sends_its_recent_log_lines_and_another_does_not() -> TestResult {
+        // Global probe (REGISTER_PROBE_KEY set) emits recentLogLines on check-in; custom probe does not.
         let global_cfg = daemon_config(
             "http://127.0.0.1:9",
             &[("REGISTER_PROBE_KEY", "a-strong-random-register-key")],
@@ -3202,75 +3093,6 @@ mod tests {
         );
         let custom_check_in = custom_daemon.build_alive_check_in(Utc::now());
         assert!(custom_check_in.get(CHECK_IN_LOG_LINES_FIELD).is_none());
-
-        // 2. OTLP HTTP/JSON metrics export carries OPENTELEMETRY_EXPORTER_OTLP_HEADERS.
-        let seen_token = Arc::new(Mutex::new(None::<String>));
-        let seen_body = Arc::new(Mutex::new(Value::Null));
-        let tok_ref = Arc::clone(&seen_token);
-        let body_ref = Arc::clone(&seen_body);
-        let otlp_app = Router::new().route(
-            "/v1/metrics",
-            post(
-                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                    let tok = Arc::clone(&tok_ref);
-                    let out = Arc::clone(&body_ref);
-                    async move {
-                        *tok.lock() = headers
-                            .get("x-oneuptime-token")
-                            .and_then(|v| v.to_str().ok())
-                            .map(ToString::to_string);
-                        *out.lock() = body;
-                        StatusCode::OK
-                    }
-                },
-            ),
-        );
-        let otlp_addr = serve(otlp_app).await?;
-        let otlp_endpoint = format!("http://{otlp_addr}");
-        let otlp_cfg = daemon_config(
-            "http://127.0.0.1:9",
-            &[
-                (
-                    "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
-                    otlp_endpoint.as_str(),
-                ),
-                (
-                    "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
-                    "x-oneuptime-token=otlp-secret-123",
-                ),
-            ],
-        )?;
-        ou_runtime::app_metrics::probe::MONITOR_CHECK_COUNT
-            .add(1.0, &[("monitor.type", "Ping"), ("outcome", "online")]);
-        export_otlp_metrics_once(&otlp_cfg, &otlp_endpoint, 42.5, 3)
-            .await
-            .map_err(|e| format!("otlp export failed: {e}"))?;
-        assert_eq!(seen_token.lock().as_deref(), Some("otlp-secret-123"));
-        let body = seen_body.lock().clone();
-        let metrics = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            metrics[3]["name"],
-            "oneuptime.probe.monitor_batcher_queue_size"
-        );
-        // With the probe's four, OneUptime's own metrics it recorded, as Node's probe sends
-        // them, and those it reads now.
-        let named = |name: &str| {
-            metrics
-                .iter()
-                .find(|metric| metric["name"] == name)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let checks = named("probe.monitor.check.count");
-        assert_eq!(checks["sum"]["isMonotonic"], true);
-        assert_eq!(checks["sum"]["dataPoints"][0]["asDouble"], 1.0);
-        assert_eq!(
-            named("probe.ingest.queue.size")["gauge"]["dataPoints"][0]["asDouble"],
-            0.0
-        );
         Ok(())
     }
 

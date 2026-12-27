@@ -48,12 +48,6 @@ impl OpenStackHttpResponse {
             .and_then(|vals| vals.first())
             .map(String::as_str)
     }
-
-    pub fn header_values(&self, name: &str) -> Option<&[String]> {
-        self.headers
-            .get(&name.to_ascii_lowercase())
-            .map(Vec::as_slice)
-    }
 }
 
 /// Callback invoked whenever a TLS handshake completes on a new OpenStack connection,
@@ -161,20 +155,6 @@ impl OpenStackTransportError {
             self,
             Self::ConnectionFailed { code, .. } if code == "ECONNRESET" || code == "EPIPE"
         )
-    }
-
-    /// Whether the failure says the API was never reached (`isNoAnswer` in `OpenStackCollectionErrors.ts`).
-    pub fn is_no_answer(&self) -> bool {
-        !matches!(self, Self::Api { .. })
-    }
-
-    pub fn presented_certificate(&self) -> Option<&OpenStackPresentedCertificate> {
-        match self {
-            Self::CertificateUntrusted { cert, .. } | Self::CertificateChanged { cert, .. } => {
-                Some(cert)
-            }
-            _ => None,
-        }
     }
 }
 
@@ -392,22 +372,7 @@ pub fn is_swift_recon_request(request: &OpenStackHttpRequest) -> bool {
             .any(|k| k.eq_ignore_ascii_case("x-auth-token"))
 }
 
-/// Evaluates whether a peer certificate is acceptable under OpenStack's multi-fingerprint rule
-/// (`judgeOpenStackCertificate` in `OpenStackTls.ts`).
-pub fn judge_openstack_certificate(
-    der: &[u8],
-    authorized: bool,
-    authorization_error: Option<&str>,
-    trusted_fingerprints: &[String],
-    host: &str,
-    port: u16,
-) -> Result<(), OpenStackTransportError> {
-    let pin_policy = PinPolicy::from_list(trusted_fingerprints.to_vec());
-    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
-        .map_err(|rejection| format_cert_rejection(host, port, rejection))
-}
-
-fn format_cert_rejection(
+pub(super) fn format_cert_rejection(
     host: &str,
     port: u16,
     rejection: CertRejection,

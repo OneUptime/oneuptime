@@ -6,9 +6,7 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
-use crate::monitors::network::{
-    describe_attempts, wildcard_bind_addr, HostResolver, SystemResolver,
-};
+use crate::monitors::network::{describe_attempts, wildcard_bind_addr, HostResolver};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
@@ -49,11 +47,11 @@ mod coverage_tests;
 
 pub use domain_lookup::{
     domain_suffix_candidates, is_valid_domain, normalize_domain, normalize_domain_date,
-    normalize_domain_status, parse_rdap_bootstrap_document, query_rdap_url, DomainLookupFailure,
+    normalize_domain_status, parse_rdap_bootstrap_document, DomainLookupFailure,
 };
 pub(crate) use domain_lookup::{lookup_domain, RdapEgress};
 pub use rdap::parse_rdap_json;
-pub use whois::{parse_whois_text, query_whois_with_referrals};
+pub use whois::parse_whois_text;
 
 /// Default IANA WHOIS server (`whois.iana.org:43`) for WHOIS referral lookups.
 pub const DEFAULT_WHOIS_SERVER: &str = "whois.iana.org:43";
@@ -685,12 +683,6 @@ pub struct DnssecEvaluationInput<'a> {
     pub now: DateTime<Utc>,
 }
 
-/// Evaluates DNSSEC chain validity, earliest RRSIG expiry, resolver AD consensus,
-/// and nameserver SOA consistency from collected DNSSEC artifacts.
-pub fn evaluate_dnssec(input: DnssecEvaluationInput<'_>) -> DnssecMonitorResponse {
-    evaluate_dnssec_with_options(input, true)
-}
-
 /// Evaluates DNSSEC artifacts while honoring `check_nameserver_consistency` (`DnssecMonitor.ts`).
 pub fn evaluate_dnssec_with_options(
     input: DnssecEvaluationInput<'_>,
@@ -899,16 +891,6 @@ impl DnssecTimeBudget {
     fn has_run_out(&self) -> bool {
         Instant::now() >= self.deadline
     }
-}
-
-/// Runs a live `DnssecMonitor` check against a set of validating resolvers, bounded by an
-/// overall time budget (`timeout * 3`) and including authoritative nameserver consistency checks.
-pub async fn check_dnssec(
-    domain: &str,
-    resolvers: &[SocketAddr],
-    timeout: Duration,
-) -> DnssecMonitorResponse {
-    check_dnssec_with_ns_resolver(domain, resolvers, timeout, Some(&SystemResolver)).await
 }
 
 /// [`check_dnssec`] resolving authoritative nameserver hostnames through `ns_resolver`, or not

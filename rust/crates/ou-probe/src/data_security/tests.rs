@@ -28,6 +28,7 @@ fn validates_env_var_names_and_normalizes_allowed_values() {
     assert!(is_valid_probe_connection_variable(&"A".repeat(64)));
     assert!(!is_valid_probe_connection_variable(&"A".repeat(65)));
     assert!(!is_valid_probe_connection_variable("customers_db_url"));
+    assert!(!is_valid_probe_connection_variable("1_CUSTOMERS_DB"));
     assert!(!is_valid_probe_connection_variable("PROBE_KEY"));
     assert!(!is_valid_probe_connection_variable("REGISTER_PROBE_KEY"));
     assert!(!is_valid_probe_connection_variable("ONEUPTIME_SECRET"));
@@ -463,7 +464,8 @@ async fn scans_real_postgres_classifies_pii_custom_shadow_and_never_leaks_raw_va
     assert!(
         res.warnings
             .iter()
-            .any(|w| w == MODEL_NOT_INSTALLED_WARNING),
+            .any(|w| w
+                == "Names and street addresses in free text were not looked for: the model's model_quantized.onnx is not installed on this probe."),
         "expected exact model warning in {:?}",
         res.warnings
     );

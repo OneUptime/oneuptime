@@ -159,6 +159,7 @@ pub async fn resolve_xcp_ng_addresses(
 }
 
 /// Evaluates a presented peer certificate against WebPKI and optional pinned fingerprint.
+#[cfg(test)]
 pub fn judge_peer_certificate(
     host: &str,
     der: &[u8],

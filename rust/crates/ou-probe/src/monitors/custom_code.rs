@@ -16,7 +16,6 @@ use crate::wire::{CapturedMetric, CustomCodeMonitorResponse};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     SandboxError, SandboxOptions, SandboxRunner, TotpProvider, DEFAULT_MEMORY_LIMIT_BYTES,
-    MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES,
 };
 use parking_lot::Mutex;
 use serde_json::Map;
@@ -26,10 +25,6 @@ use std::time::{Duration, Instant};
 
 /// Default maximum allocated heap memory bytes inside sandbox (`128 MiB`, ADR-004).
 pub const DEFAULT_SANDBOX_MAX_MEMORY_BYTES: usize = DEFAULT_MEMORY_LIMIT_BYTES;
-/// Maximum captured `console.log` lines per script run (`VMRunner`'s 1,000 cap).
-pub const DEFAULT_MAX_LOG_MESSAGES: usize = MAX_LOG_MESSAGES;
-/// Maximum captured metrics per script run (`VMRunner`'s 100 cap).
-pub const DEFAULT_MAX_CAPTURED_METRICS: usize = MAX_CAPTURED_METRICS;
 
 /// Options controlling sandboxed `CustomCodeMonitor` execution.
 #[derive(Debug, Clone)]
@@ -222,6 +217,7 @@ mod tests {
     use axum::{http::StatusCode, routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
     use ou_sandbox::{SandboxResult, ScriptEngineDriver};
+    use ou_sandbox::{MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES};
     use serde_json::{json, Value};
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -939,9 +935,9 @@ mod tests {
         .await;
         assert_eq!(res.script_error, None);
         assert_eq!(res.result, Some(json!(1200)));
-        assert_eq!(res.log_messages.len(), DEFAULT_MAX_LOG_MESSAGES);
+        assert_eq!(res.log_messages.len(), MAX_LOG_MESSAGES);
         assert_eq!(res.log_messages.last().map(String::as_str), Some("999"));
-        assert_eq!(res.captured_metrics.len(), DEFAULT_MAX_CAPTURED_METRICS);
+        assert_eq!(res.captured_metrics.len(), MAX_CAPTURED_METRICS);
         assert_eq!(res.captured_metrics.last().map(|m| m.value), Some(99.0));
     }
 

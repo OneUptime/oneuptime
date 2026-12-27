@@ -351,36 +351,6 @@ impl MonitorExecutor {
         out
     }
 
-    /// Runs a bounded, SSRF-validated and IP-pinned ping check returning
-    /// `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
-    pub async fn check_device_reachability(
-        &self,
-        host: &str,
-        timeout: Duration,
-    ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
-        let echoes = Echoes::OF_A_CHECK;
-        if PingTarget::new(host).is_none() {
-            return self
-                .check_device_reachability_pinned(host, &[], timeout, echoes, 0)
-                .await;
-        }
-        let port = if self.icmp.is_fallback_active() {
-            self.icmp.fallback_port()
-        } else {
-            80
-        };
-        match self
-            .resolve_monitor_target_host(host, port, timeout, 0)
-            .await
-        {
-            Ok(approved_ips) => {
-                self.check_device_reachability_pinned(host, &approved_ips, timeout, echoes, 0)
-                    .await
-            }
-            Err(refusal) => device_reachability_refused(refusal.failure_cause),
-        }
-    }
-
     /// Whether a network device whose poll starts now answers a ping. The devices with an IPv4
     /// address whose polls start together are pinged by one `fping`; one that does not answer
     /// that, and any other, is pinged on its own. Each is tried twice before it is offline.
@@ -608,6 +578,7 @@ impl MonitorExecutor {
     }
 
     /// Holds every check to `policy` (useful in loopback integration tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.target_policy = Some(policy.clone());
         self.registry_policy = policy.clone();
@@ -679,6 +650,7 @@ impl MonitorExecutor {
     /// Executes all steps in a monitor wire JSON payload returned by `/monitor/list`
     /// or `/monitor-test/list` and produces one `ProbeMonitorResponse` per step that reports
     /// one.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn execute_monitor_json(
         &self,
         monitor: &Value,
@@ -795,32 +767,6 @@ impl MonitorExecutor {
         let mut failed = failed_step(meta, step, &cause);
         failed.is_timeout = Some(true);
         Some(failed)
-    }
-
-    /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`, or
-    /// reports nothing (`None`) when the check failed because this probe itself is offline.
-    pub async fn execute_step(
-        &self,
-        monitor_type: &str,
-        project_id: &str,
-        monitor_id: &str,
-        step_id: &str,
-        probe_id: &str,
-        step: &Value,
-    ) -> Option<ProbeMonitorResponse> {
-        self.execute_step_with_meta(
-            StepMeta {
-                monitor_type,
-                project_id,
-                monitor_id,
-                step_id,
-                probe_id,
-                default_monitor_status_id: None,
-                limit: None,
-            },
-            step,
-        )
-        .await
     }
 
     async fn execute_step_with_meta(
@@ -1760,6 +1706,34 @@ mod tests {
     mod time_servers;
     mod unreadable_answers;
     mod words_of_failures;
+
+    impl MonitorExecutor {
+        /// Executes a single monitor step and populates the exact `ProbeMonitorResponse`, or
+        /// reports nothing (`None`) when the check failed because this probe itself is offline.
+        async fn execute_step(
+            &self,
+            monitor_type: &str,
+            project_id: &str,
+            monitor_id: &str,
+            step_id: &str,
+            probe_id: &str,
+            step: &Value,
+        ) -> Option<ProbeMonitorResponse> {
+            self.execute_step_with_meta(
+                StepMeta {
+                    monitor_type,
+                    project_id,
+                    monitor_id,
+                    step_id,
+                    probe_id,
+                    default_monitor_status_id: None,
+                    limit: None,
+                },
+                step,
+            )
+            .await
+        }
+    }
 
     type TestResult = Result<(), crate::test_support::BoxError>;
 

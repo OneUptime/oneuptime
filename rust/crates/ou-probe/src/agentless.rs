@@ -22,9 +22,7 @@ use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::data_observability;
 use crate::data_security;
-use crate::discovery::{
-    execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
-};
+use crate::discovery::{execute_and_report_discovery_scan, DiscoveryRunOverrides};
 use crate::host::{
     parse_collection_job as parse_host_collection_job,
     parse_connection_test_job as parse_host_connection_test_job, HostCollectorDeps,
@@ -68,7 +66,6 @@ use crate::xcp_ng::{
     XcpNgCollectorState, XCP_NG_PROBE_COLLECTION_CONCURRENCY,
 };
 use chrono::{SecondsFormat, Utc};
-use ou_database_agent::probe_variable;
 use parking_lot::Mutex;
 #[cfg(test)]
 use serde_json::json;
@@ -332,6 +329,7 @@ impl AgentlessCoordinator {
     }
 
     /// Awaits all currently spawned agentless host collection and connection-test tasks.
+    #[cfg(test)]
     pub async fn wait_for_host_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {
@@ -693,6 +691,7 @@ impl AgentlessCoordinator {
     }
 
     /// Awaits every currently spawned OpenStack cloud collection and connection test task.
+    #[cfg(test)]
     pub async fn wait_for_openstack_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {
@@ -727,6 +726,7 @@ impl AgentlessCoordinator {
     }
 
     /// Awaits every currently spawned OpenStack API and lifecycle check task.
+    #[cfg(test)]
     pub async fn wait_for_openstack_check_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {
@@ -1189,18 +1189,6 @@ impl AgentlessCoordinator {
     }
 }
 
-/// Validates a Data Security / Data Observability connection environment variable name
-/// (uppercase shell variable, max 64 chars, never matching reserved probe settings).
-pub fn is_valid_probe_connection_variable(name: &str) -> bool {
-    probe_variable::is_valid_probe_connection_variable(name.trim())
-}
-
-/// Expands an IPv4 CIDR block, octet range, IP range, or single IP into a bounded host list
-/// (max `max_hosts`), delegating to [`crate::discovery::expand_scan_targets_bounded`].
-pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
-    expand_scan_targets_bounded(raw, max_hosts)
-}
-
 #[cfg(test)]
 async fn collect_data_observability_store(
     store: &Value,
@@ -1491,20 +1479,6 @@ mod tests {
     use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    #[test]
-    fn validates_connection_variable_names_and_expands_cidrs() {
-        assert!(is_valid_probe_connection_variable("CUSTOMER_PROD_PG"));
-        assert!(!is_valid_probe_connection_variable("PROBE_KEY"));
-        assert!(!is_valid_probe_connection_variable("ONEUPTIME_SECRET"));
-        assert!(!is_valid_probe_connection_variable("lower_case"));
-        assert!(!is_valid_probe_connection_variable("1_BAD"));
-
-        assert_eq!(
-            expand_scan_targets("192.168.10.0/30, 10.0.0.5", 10),
-            vec!["192.168.10.1", "192.168.10.2", "10.0.0.5"]
-        );
-    }
 
     #[tokio::test]
     async fn polls_all_agentless_endpoints_and_reports_results() -> TestResult {

@@ -36,7 +36,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -365,60 +365,6 @@ pub fn validate_and_expand_scan_target(raw: &str, max_hosts: usize) -> Result<Ve
         }
     }
     Ok(hosts)
-}
-
-/// Expands one or more comma/whitespace-separated scan targets (CIDR, single IP, octet range,
-/// or explicit `start_ip-end_ip` range) up to `max_hosts` addresses, rejecting malformed or
-/// oversized targets cleanly.
-pub fn expand_scan_targets_bounded(raw: &str, max_hosts: usize) -> Vec<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(hosts) = validate_and_expand_scan_target(trimmed, max_hosts) {
-        return hosts;
-    }
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for token in trimmed
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if out.len() >= max_hosts {
-            break;
-        }
-        let remaining = max_hosts.saturating_sub(out.len());
-        if let Ok(hosts) = validate_and_expand_scan_target(token, remaining) {
-            for h in hosts {
-                if out.len() >= max_hosts {
-                    break;
-                }
-                if seen.insert(h.clone()) {
-                    out.push(h);
-                }
-            }
-            continue;
-        }
-        // Optional `start_ip-end_ip` notation (e.g. `192.168.1.10-192.168.1.20`).
-        if let Some((start_s, end_s)) = token.split_once('-') {
-            if let (Ok(start_ip), Ok(end_ip)) =
-                (start_s.parse::<Ipv4Addr>(), end_s.parse::<Ipv4Addr>())
-            {
-                let lo = u32::from(start_ip);
-                let hi = u32::from(end_ip);
-                if lo <= hi && u64::from(hi - lo) < remaining as u64 {
-                    for addr in lo..=hi {
-                        let ip = Ipv4Addr::from(addr).to_string();
-                        if seen.insert(ip.clone()) {
-                            out.push(ip);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 // ============================================================================

@@ -321,16 +321,6 @@ impl ProbeResponseBatcher {
         self.dropped_count.load(Ordering::Relaxed)
     }
 
-    /// Cumulative number of successful batch deliveries.
-    pub fn batches_delivered(&self) -> u64 {
-        self.batches_delivered.load(Ordering::Relaxed)
-    }
-
-    /// Cumulative number of fallback single-item batch deliveries.
-    pub fn fallback_deliveries(&self) -> u64 {
-        self.fallback_deliveries.load(Ordering::Relaxed)
-    }
-
     /// Returns `true` if `/probe/response/ingest-batch` is currently bypassed due to 404/405.
     pub fn is_batch_fallback_active(&self) -> bool {
         let guard = self.state.lock();
@@ -683,6 +673,18 @@ mod tests {
     use ou_config::EnvSource;
     use serde_json::{json, Value};
     use std::sync::atomic::AtomicUsize;
+
+    impl ProbeResponseBatcher {
+        /// Cumulative number of successful batch deliveries.
+        fn batches_delivered(&self) -> u64 {
+            self.batches_delivered.load(Ordering::Relaxed)
+        }
+
+        /// Cumulative number of fallback single-item batch deliveries.
+        fn fallback_deliveries(&self) -> u64 {
+            self.fallback_deliveries.load(Ordering::Relaxed)
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

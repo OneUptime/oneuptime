@@ -134,20 +134,7 @@ pub async fn resolve_vcenter_addresses(
         })
 }
 
-/// Evaluates whether a peer certificate is acceptable (`judgePeerCertificate` in `VSphereTls.ts`).
-pub fn judge_peer_certificate(
-    host: &str,
-    der: &[u8],
-    authorized: bool,
-    authorization_error: Option<&str>,
-    trusted_fingerprint: Option<&str>,
-) -> Result<(), VSphereTransportError> {
-    let pin_policy = PinPolicy::from_optional(trusted_fingerprint.map(ToString::to_string));
-    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
-        .map_err(|rejection| format_cert_rejection(host, rejection))
-}
-
-fn format_cert_rejection(host: &str, rejection: CertRejection) -> VSphereTransportError {
+pub(super) fn format_cert_rejection(host: &str, rejection: CertRejection) -> VSphereTransportError {
     match rejection {
         CertRejection::Changed {
             cert,
@@ -306,6 +293,7 @@ impl VSphereHttpTransport {
     }
 
     /// Overrides timeouts and response ceiling (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_limits(
         mut self,
         connect_timeout: Duration,

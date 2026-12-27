@@ -31,6 +31,38 @@ use std::sync::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+impl MonitorExecutor {
+    /// Runs a bounded, SSRF-validated and IP-pinned ping check returning
+    /// `(DeviceReachabilityCheck, Option<PingMonitorResponse>)`.
+    async fn check_device_reachability(
+        &self,
+        host: &str,
+        timeout: Duration,
+    ) -> (DeviceReachabilityCheck, Option<PingMonitorResponse>) {
+        let echoes = Echoes::OF_A_CHECK;
+        if PingTarget::new(host).is_none() {
+            return self
+                .check_device_reachability_pinned(host, &[], timeout, echoes, 0)
+                .await;
+        }
+        let port = if self.icmp.is_fallback_active() {
+            self.icmp.fallback_port()
+        } else {
+            80
+        };
+        match self
+            .resolve_monitor_target_host(host, port, timeout, 0)
+            .await
+        {
+            Ok(approved_ips) => {
+                self.check_device_reachability_pinned(host, &approved_ips, timeout, echoes, 0)
+                    .await
+            }
+            Err(refusal) => device_reachability_refused(refusal.failure_cause),
+        }
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 #[tokio::test]
@@ -438,14 +470,7 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
     assert_eq!(ping_res.len(), 3);
     assert_eq!(ping_res[2].is_online, Some(true));
 
-    // 3. Native check_device_reachability on "localhost" (healthy IcmpCapability)
-    let native_exec = MonitorExecutor::from_config(&cfg);
-    let (reach, _) = native_exec
-        .check_device_reachability("localhost", Duration::from_secs(1))
-        .await;
-    let _ = reach.is_online;
-
-    // 4. DNSSEC resolver error branches (invalid syntax, refused private IP:port, unresolvable hostname)
+    // 3. DNSSEC resolver error branches (invalid syntax, refused private IP:port, unresolvable hostname)
     let strict_exec = MonitorExecutor::from_config(&cfg).with_ssrf_policy(SsrfPolicy::default());
     for resolvers in [
         json!(["!bad resolver!"]),
@@ -471,7 +496,7 @@ async fn monitors_b8_covers_dispatch_port_ping_localhost_and_ssrf_private_hints(
         assert_eq!(r.len(), 1);
     }
 
-    // 5. is_website_head_request all branches
+    // 4. is_website_head_request all branches
     assert!(is_website_head_request(
         &json!({"useHeadRequest": true}),
         None

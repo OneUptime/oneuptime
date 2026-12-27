@@ -33,9 +33,6 @@ use tokio::sync::Notify;
 /// (`PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`, 8 MiB).
 pub const DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 8 * 1024 * 1024;
 
-/// The most that setting may be (`MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK`, 24 MiB).
-pub const MAX_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 24 * 1024 * 1024;
-
 /// Maximum script retry count allowed by `retryCountOnError` (`MonitorStep.tsx`).
 pub const MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR: u32 = 5;
 
@@ -589,6 +586,7 @@ impl BrowserRunnerClient {
     }
 
     /// Overrides the delay between script error retries (defaults to `1000ms`).
+    #[cfg(test)]
     pub const fn with_retry_delay(mut self, delay: Duration) -> Self {
         self.retry_delay = delay;
         self
@@ -749,28 +747,6 @@ impl BrowserRunnerClient {
         tokio::time::timeout(RUNNER_HEALTHZ_TIMEOUT, fut)
             .await
             .map_err(|_| "Browser runner Unix socket health check timed out".to_string())?
-    }
-
-    /// Executes `script` across every `(browser, screen_size)` combination with full
-    /// fault isolation: sidecar crashes, OOMs, disconnects, or timeouts produce clean
-    /// `SyntheticMonitorResponse` error entries and NEVER stall or crash the probe.
-    pub async fn run_synthetic_monitor(
-        &self,
-        script: &str,
-        browsers: &[BrowserType],
-        screen_sizes: &[ScreenSizeType],
-        timeout: Duration,
-        totp_secrets: &BTreeMap<String, TotpSecretSpec>,
-    ) -> Vec<SyntheticMonitorResponse> {
-        self.run_synthetic_check(SyntheticCheck {
-            script,
-            runs: &SyntheticRuns::new(browsers, screen_sizes),
-            timeout,
-            totp_secrets,
-            retry_count_on_error: 0,
-            limit: None,
-        })
-        .await
     }
 
     /// Makes the runs of `check`, one after the other. A run that fails is made again as its
@@ -1229,6 +1205,30 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixListener;
+
+    impl BrowserRunnerClient {
+        /// Executes `script` across every `(browser, screen_size)` combination with full
+        /// fault isolation: sidecar crashes, OOMs, disconnects, or timeouts produce clean
+        /// `SyntheticMonitorResponse` error entries and NEVER stall or crash the probe.
+        async fn run_synthetic_monitor(
+            &self,
+            script: &str,
+            browsers: &[BrowserType],
+            screen_sizes: &[ScreenSizeType],
+            timeout: Duration,
+            totp_secrets: &BTreeMap<String, TotpSecretSpec>,
+        ) -> Vec<SyntheticMonitorResponse> {
+            self.run_synthetic_check(SyntheticCheck {
+                script,
+                runs: &SyntheticRuns::new(browsers, screen_sizes),
+                timeout,
+                totp_secrets,
+                retry_count_on_error: 0,
+                limit: None,
+            })
+            .await
+        }
+    }
 
     const NO_ANSWER: &str = "The probe's browser runner did not answer. The probe's log says why.";
     const NO_RESULT: &str = "The probe's browser runner sent an answer that the probe could not \

@@ -48,6 +48,29 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+impl XcpNgCollector {
+    /// Collects one XCP-ng connection using production DNS & verified TLS.
+    async fn collect(
+        job: &XcpNgCollectionJob,
+        state: &XcpNgCollectorState,
+        trusted_cas: TrustedCas,
+        probe_version: &str,
+    ) -> XcpNgCollectionReport {
+        let deps = XcpNgCollectorDeps::production(trusted_cas, probe_version.to_string());
+        Self::collect_with_deps(job, state, &deps).await
+    }
+
+    /// Tests one XCP-ng connection using production DNS & verified TLS.
+    async fn test(
+        job: &XcpNgConnectionTestJob,
+        trusted_cas: TrustedCas,
+        probe_version: &str,
+    ) -> XcpNgConnectionTestReport {
+        let deps = XcpNgCollectorDeps::production(trusted_cas, probe_version.to_string());
+        Self::test_with_deps(job, &deps).await
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 fn ts(secs: i64) -> chrono::DateTime<Utc> {

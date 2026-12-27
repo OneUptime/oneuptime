@@ -36,6 +36,27 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+impl HostCollectorRouter {
+    /// Collects one host using production dependencies.
+    async fn collect(
+        job: &HostCollectionJob,
+        state: &HostCollectorState,
+        trusted_cas: TrustedCas,
+    ) -> HostCollectionReport {
+        let deps = HostCollectorDeps::production(trusted_cas);
+        Self::collect_with_deps(job, state, &deps).await
+    }
+
+    /// Tests one host connection using production dependencies.
+    async fn test(
+        job: &HostConnectionTestJob,
+        trusted_cas: TrustedCas,
+    ) -> HostConnectionTestReport {
+        let deps = HostCollectorDeps::production(trusted_cas);
+        Self::test_with_deps(job, &deps).await
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 type HttpFn =
     Arc<dyn Fn(&HostHttpRequest) -> Result<HostHttpResponse, HostTransportError> + Send + Sync>;

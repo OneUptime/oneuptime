@@ -104,11 +104,6 @@ impl StorageArrayOtlpResource {
         self.datapoints
     }
 
-    /// Returns true if any datapoint has been recorded for `name`.
-    pub fn has_metric(&self, name: &str) -> bool {
-        self.bucket_indices.contains_key(name)
-    }
-
     /// Drops every metric whose name starts with `prefix` and returns the number of dropped datapoints.
     pub fn drop_metrics(&mut self, prefix: &str) -> usize {
         let mut dropped = 0usize;
@@ -191,6 +186,13 @@ impl StorageArrayOtlpResource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl StorageArrayOtlpResource {
+        /// Returns true if any datapoint has been recorded for `name`.
+        fn has_metric(&self, name: &str) -> bool {
+            self.bucket_indices.contains_key(name)
+        }
+    }
 
     #[test]
     fn builds_and_trims_otlp_gauge_resources() {
