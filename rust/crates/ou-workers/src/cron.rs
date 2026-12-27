@@ -421,6 +421,16 @@ pub enum HandlerError {
         /// What it waits for.
         reason: String,
     },
+    /// A one-off job whose payload kind/type is unknown to this release during a rolling upgrade
+    /// (`UnknownQueueJob.handBack`, `#5546`): handed back to the queue for up to 30 minutes
+    /// without burning attempts so a worker on another release can process it, and failed
+    /// permanently once that window expires.
+    #[error("job unknown to this release: {what}")]
+    UnknownToThisRelease {
+        /// Human-readable description of what this release cannot process
+        /// (for example `telemetry of type "future-signal"`).
+        what: String,
+    },
     /// A failure for an error that had causes of its own
     /// ([`HandlerError::caused_by`]): what the failed job keeps in place of
     /// the stack trace Node kept of a JavaScript error.
@@ -484,6 +494,7 @@ impl HandlerError {
             | Self::NotItsTurn {
                 reason: message, ..
             }
+            | Self::UnknownToThisRelease { what: message }
             | Self::Caused { message, .. } => message,
         }
     }
@@ -492,7 +503,10 @@ impl HandlerError {
     pub fn causes(&self) -> &[String] {
         match self {
             Self::Caused { causes, .. } => causes,
-            Self::Timeout(_) | Self::Failed(_) | Self::NotItsTurn { .. } => &[],
+            Self::Timeout(_)
+            | Self::Failed(_)
+            | Self::NotItsTurn { .. }
+            | Self::UnknownToThisRelease { .. } => &[],
         }
     }
 }
