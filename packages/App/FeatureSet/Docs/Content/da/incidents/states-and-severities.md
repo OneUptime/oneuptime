@@ -145,7 +145,7 @@ Rækkefølgen håndhæves, når en tilstandsændring skrives, ikke kun når list
 
 - **Overgange baglæns afvises.** At flytte en hændelse til en tilstand, der står tidligere i rækkefølgen end dens nuværende, fejler med en fejl, der nævner begge tilstande: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." En episode er underlagt den samme regel som de hændelser, den samler, med sin egen fejlmeddelelse ("Episode cannot transition to …"), så en løst episode flyttes ikke tilbage til en tidligere tilstand — og dens hændelser flyttes heller ikke tilbage gennem den. En opdatering, der ville flytte en post tilbage, afvises, før noget gemmes.
 - **At vælge den aktuelle tilstand igen afvises.** At sætte en hændelse i den tilstand, den allerede er i, fejler med "Incident state cannot be same as previous state."
-- **En tilbagedateret række skal passe mellem sine naboer.** At indsætte en tidslinjerække afvises også, når rækken efter den har den samme tilstand eller en, der ligger tidligere i rækkefølgen.
+- **En tilbagedateret række skal passe mellem sine naboer.** At indsætte en tidslinjerække afvises også, når rækken efter den har den samme tilstand eller en, der ligger tidligere i rækkefølgen. En tilstand, der allerede var forbi, da den blev tilføjet, hører kun til historikken: ejere og statussideabonnenter får ikke besked om den, og feedet og kanalerne siger, at den blev føjet til historikken, og fra hvornår til hvornår den gjaldt.
 - **Hovedets knapper følger de flagede tilstandes placering i rækkefølgen.** **Bekræft** og **Løs** tilbydes ud fra, hvor den aktuelle tilstand står i den sorterede liste. En egen tilstand, der er placeret *efter* den løste tilstand, viser aldrig en knap **Løs**, fordi en hændelse i den allerede tæller som løst. Hovedets tilstandsmenu og formularen til tilstandsskift i Slack og Microsoft Teams tilbyder kun tilstandene efter den aktuelle; for en post i listens sidste tilstand siger Slack og Teams "There is no later state to move this incident to." i stedet for at åbne en tom formular.
 
 Så når du tilføjer en tilstand, så placér den, hvor en hændelse faktisk ville passere den. At ordne den forkert ser ikke bare mærkeligt ud — det gør overgange umulige. At flytte en tilstand længere ned ændrer, hvad hændelserne i den allerede tæller som, i det øjeblik du slipper den.
@@ -292,6 +292,7 @@ Notifikation bestilles pr. tidslinjerække med **Underret statussideabonnenter**
 **Rækken i køen springes derefter over, når en af disse gælder:**
 
 - **Den nye tilstand er oprettelsestilstanden.** Abonnenterne fik allerede besked, da hændelsen blev erklæret, så den første tidslinjerække sender bevidst ikke en besked mere.
+- **Tilstanden var allerede forbi, da den blev tilføjet.** En tilbagedateret række med en senere efter sig retter kun historikken: hændelsen er i en anden tilstand.
 - **Hændelsen har ingen monitorer knyttet til sig.** Uden ressourcer er der ingen statusside at knytte hændelsen til.
 - **Hændelsen er ikke synlig på statussiden** (`isVisibleOnStatusPage` er slået fra).
 - **Statussiden har slået hændelser fra** (`showIncidentsOnStatusPage` er slået fra). Det gælder pr. statusside — andre sider, der viser den samme monitor, får stadig besked.

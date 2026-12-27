@@ -338,7 +338,7 @@ mod tests {
             record: WorkspaceRecord::new("p", kind, "r"),
             state_id: "resolved",
             state_before_id: before,
-            has_state_after: false,
+            was_over: None,
             is_current: true,
             root_cause: None,
             user_id: None,

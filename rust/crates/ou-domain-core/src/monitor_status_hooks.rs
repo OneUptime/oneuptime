@@ -12,7 +12,9 @@
 //! - a status equal to the one before it, or after it, is refused, unless the monitor's
 //!   monitoring was turned off or back on in between: the event then marks only that;
 //! - it says whether monitoring is off for its time, and who made it, when its cause does not;
-//! - with no event after it, it is the monitor's current status.
+//! - with no event after it, it is the monitor's current status;
+//! - one that was over already when it was added belongs to the monitor's history: its owners are not
+//!   told that the monitor has that status, and its feed and channels say what was added.
 //!
 //! What follows a status change is what follows a result's: the network devices bound to the
 //! monitor take its status, and its follow-up job files its feed item and posts it to the
@@ -374,6 +376,10 @@ impl MonitorStatusChangeHooks {
                 return refuse(MONITOR_STATUS_SAME_AS_NEXT_ERROR_MESSAGE);
             }
         }
+        // The monitor is in another status since.
+        if is_set(data.get("endsAt")) {
+            data.insert("isOwnerNotified".to_string(), json!(true));
+        }
         Ok((before, after, marks_the_switch_only))
     }
 }
@@ -569,6 +575,8 @@ struct StatusChange {
     id: Uuid,
     project_id: Uuid,
     monitor_id: Uuid,
+    /// When it ended, where it was over already as it was written.
+    ended_at: Option<DateTime<Utc>>,
 }
 
 impl StatusChange {
@@ -577,6 +585,7 @@ impl StatusChange {
             id: id_in(created, "_id")?,
             project_id: id_in(created, "projectId")?,
             monitor_id: id_in(created, "monitorId")?,
+            ended_at: moment_of(created.get("endsAt")),
         })
     }
 }
@@ -587,8 +596,13 @@ async fn queue_follow_up(service: &PgService, change: &StatusChange) {
     let Some(pool) = service.primary_pool() else {
         return;
     };
-    let job =
-        monitor_status_follow_up::follow_up_job(change.project_id, change.monitor_id, change.id);
+    let (project, monitor) = (change.project_id, change.monitor_id);
+    let job = match change.ended_at {
+        Some(at) => {
+            monitor_status_follow_up::history_follow_up_job(project, monitor, change.id, at)
+        }
+        None => monitor_status_follow_up::follow_up_job(project, monitor, change.id),
+    };
     if let Err(error) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
         tracing::error!(
             monitor_id = %change.monitor_id,
@@ -1065,6 +1079,7 @@ mod coverage_push_tests {
                 id: Uuid::new_v4(),
                 project_id: pid,
                 monitor_id: mon_id,
+                ended_at: None,
             },
         )
         .await;

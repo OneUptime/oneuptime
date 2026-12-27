@@ -19,13 +19,12 @@ pub(super) struct TimelineHooks {
     pub(super) form_follow_up_state_changes: FormFollowUpStateChangeRelay,
 }
 
-/// What a timeline row's create carries from before its write to after: the rows either side
-/// of where it goes, its cross-replica state-change lock (held until the record is in its
-/// state), and any validated `miscDataProps` side effects.
+/// What a timeline row's create carries from before its write to after: the row before where it
+/// goes, its cross-replica state-change lock (held until the record is in its state), and any
+/// validated `miscDataProps` side effects.
 #[derive(Debug)]
 pub(super) struct TimelineCreate {
     pub(super) before: Option<PgRow>,
-    pub(super) after: Option<PgRow>,
     pub(super) lock: TimelineStateLock,
     pub(super) side_effects: StateTransitionSideEffects,
 }
@@ -83,13 +82,8 @@ impl ModelHooks for TimelineHooks {
         if self.record == Record::Incident {
             let is_told_by_note =
                 is_told_by_its_note(ctx, names.kind, &project_id, &placed.side_effects).await?;
-            decide_subscribers(
-                data,
-                "shouldStatusPageSubscribersBeNotified",
-                "subscriberNotificationStatus",
-                SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE,
-                is_told_by_note,
-            );
+            let skipped = SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE;
+            decide_subscribers_of_line(data, skipped, is_told_by_note);
         }
         Ok(OnCreate::with_carry_forward(
             create_by,
@@ -135,7 +129,6 @@ impl ModelHooks for TimelineHooks {
         };
         let [state_column, _] = names.timeline_state_keys;
         let state_before = held.state_before(state_column);
-        let has_state_after = held.after.is_some();
         let had_before = held.before.is_some();
         let rec_id_str = id_of(&created, names.record_column);
         let state_id_str = id_of(&created, state_column);
@@ -243,7 +236,7 @@ impl ModelHooks for TimelineHooks {
             record: self.record.workspace(&proj_id_str, &rec_id_str),
             state_id: &state_id_str,
             state_before_id: state_before.as_deref(),
-            has_state_after,
+            was_over: over_as_written(on_create, &created),
             is_current,
             root_cause: created.get("rootCause").and_then(Value::as_str),
             user_id: created.get("createdByUserId").and_then(Value::as_str),
@@ -450,13 +443,8 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         let placed = place_line(ctx, spec, data, side_effects, false).await?;
         let is_told_by_note =
             is_told_by_its_note(ctx, spec.kind, &project_id, &placed.side_effects).await?;
-        decide_subscribers(
-            data,
-            "shouldStatusPageSubscribersBeNotified",
-            "subscriberNotificationStatus",
-            SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE,
-            is_told_by_note,
-        );
+        let skipped = SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE;
+        decide_subscribers_of_line(data, skipped, is_told_by_note);
         Ok(OnCreate::with_carry_forward(
             create_by,
             CarryForward::new(placed),
@@ -488,7 +476,6 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             return Ok(created);
         };
         let state_before = held.state_before("scheduledMaintenanceStateId");
-        let has_state_after = held.after.is_some();
         let had_before = held.before.is_some();
         let maint_id = id_of(&created, "scheduledMaintenanceId");
         let state_id = id_of(&created, "scheduledMaintenanceStateId");
@@ -548,7 +535,7 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
             ),
             state_id: &state_id,
             state_before_id: state_before.as_deref(),
-            has_state_after,
+            was_over: over_as_written(on_create, &created),
             is_current,
             // Its entry says none: the event's timeline shows it.
             root_cause: None,

@@ -453,6 +453,43 @@ fn status_page_subscribers_are_told_as_the_switch_says() {
 }
 
 #[test]
+fn subscribers_are_not_told_of_a_state_that_was_over_when_it_was_added() {
+    let status_of = |line: Value, is_told_by_note: bool| {
+        let mut line = row(line);
+        decide_subscribers_of_line(&mut line, "Switched off.", is_told_by_note);
+        let said = |column: &str| line.get(column).and_then(Value::as_str).map(str::to_string);
+        (
+            said("subscriberNotificationStatus"),
+            said("subscriberNotificationStatusMessage"),
+        )
+    };
+    let said = |status: &str, why: &str| (Some(status.to_string()), Some(why.to_string()));
+    let ended = "2026-12-26T10:30:00.000Z";
+    let was_over = said("Skipped", SUBSCRIBERS_SKIPPED_ON_PAST_STATE_MESSAGE);
+    for switch in [json!(true), Value::Null] {
+        let line = json!({ "endsAt": ended, "shouldStatusPageSubscribersBeNotified": switch });
+        assert_eq!(status_of(line, false), was_over, "{switch}");
+    }
+    assert_eq!(status_of(json!({ "endsAt": ended }), true), was_over);
+
+    // Its author's own choice, and the note that goes to them with it, are said as ever.
+    let line =
+        |switch: bool| json!({ "endsAt": ended, "shouldStatusPageSubscribersBeNotified": switch });
+    assert_eq!(
+        status_of(line(false), false),
+        said("Skipped", "Switched off.")
+    );
+    assert_eq!(
+        status_of(line(true), true),
+        said("Success", SUBSCRIBERS_TOLD_BY_NOTE_MESSAGE)
+    );
+
+    // One that is the current state is told as its switch says.
+    let line = json!({ "endsAt": null, "shouldStatusPageSubscribersBeNotified": true });
+    assert_eq!(status_of(line, false), (Some("Pending".to_string()), None));
+}
+
+#[test]
 fn a_write_with_an_api_key_by_no_person_is_made_for_the_key() {
     let mut by = InteractionProps::for_user("u", Some("p"));
     by.api_key_id = Some("k".to_string());

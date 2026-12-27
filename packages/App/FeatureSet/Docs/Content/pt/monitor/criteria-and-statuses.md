@@ -337,7 +337,7 @@ Os status operacional e offline são marcados como **Integrado**: você pode ren
 
 ### A linha do tempo de status
 
-Toda mudança de status fica na **Linha do tempo de status** do monitor: quando começou, quanto durou e **Ver causa** para o critério que a definiu. **Criar: Evento de status do monitor** adiciona um status manualmente. Em um monitor verificado por sondas, a próxima verificação que corresponder a um critério com status define esse status de novo.
+Toda mudança de status fica na **Linha do tempo de status** do monitor: quando começou, quanto durou e **Ver causa** para o critério que a definiu. **Criar: Evento de status do monitor** adiciona um status manualmente. Um status que já havia terminado quando é adicionado faz parte apenas do histórico: os proprietários do monitor não são avisados de que ele tem esse status. Em um monitor verificado por sondas, a próxima verificação que corresponder a um critério com status define esse status de novo.
 
 Uma mudança de status só avisa os proprietários do monitor se eles tiverem ligado **Status do monitor alterado** nas suas configurações de notificação: começa desligado. Veja [O que fica ligado para um novo membro](/docs/notifications/notification-settings#o-que-fica-ativado-para-um-novo-membro).
 

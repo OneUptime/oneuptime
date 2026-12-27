@@ -145,7 +145,7 @@ Rekkefølgen håndheves når en tilstandsendring skrives, ikke bare når listen 
 
 - **Overganger bakover avvises.** Å flytte en hendelse til en tilstand som står tidligere i rekkefølgen enn den nåværende, feiler med en feil som nevner begge tilstandene: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." En episode er bundet av den samme regelen som hendelsene den grupperer, med sin egen feilmelding ("Episode cannot transition to …"), så en løst episode flyttes ikke tilbake til en tidligere tilstand — og heller ikke, gjennom den, hendelsene dens. En oppdatering som ville flyttet en post tilbake, avvises før noe lagres.
 - **Å velge den gjeldende tilstanden på nytt avvises.** Å sette en hendelse i tilstanden den allerede er i, feiler med "Incident state cannot be same as previous state."
-- **En tilbakedatert rad må passe mellom naboene.** Å sette inn en tidslinjerad avvises også når raden etter har den samme tilstanden, eller en som ligger tidligere i rekkefølgen.
+- **En tilbakedatert rad må passe mellom naboene.** Å sette inn en tidslinjerad avvises også når raden etter har den samme tilstanden, eller en som ligger tidligere i rekkefølgen. En tilstand som allerede var over da den ble lagt til, hører bare til historikken: eiere og statussideabonnenter får ikke beskjed om den, og feeden og kanalene sier at den ble lagt til i historikken, og fra når til når den gjaldt.
 - **Knappene i overskriften følger plasseringen til de flaggede tilstandene i rekkefølgen.** **Bekreft** og **Løs** tilbys ut fra hvor den gjeldende tilstanden står i den sorterte listen. En egen tilstand som er plassert *etter* den løste tilstanden, viser aldri en knapp **Løs**, fordi en hendelse i den allerede teller som løst. Overskriftens tilstandsmeny og skjemaet for tilstandsendring i Slack og Microsoft Teams tilbyr bare tilstandene etter den gjeldende; for en post i listens siste tilstand sier Slack og Teams "There is no later state to move this incident to." i stedet for å åpne et tomt skjema.
 
 Så når du legger til en tilstand, plasser den der en hendelse faktisk ville passert den. Å ordne den feil ser ikke bare rart ut — det gjør overganger umulige. Å flytte en tilstand lenger ned endrer hva hendelsene som allerede er i den, teller som, i det øyeblikket du slipper den.
@@ -292,6 +292,7 @@ Varsling bestilles per tidslinjerad med **Varsle statussideabonnenter** (`should
 **Raden i køen hoppes deretter over når noe av dette gjelder:**
 
 - **Den nye tilstanden er opprettelsestilstanden.** Abonnentene fikk allerede beskjed da hendelsen ble erklært, så den første tidslinjeraden sender bevisst ikke en ny melding.
+- **Tilstanden var allerede over da den ble lagt til.** En tilbakedatert rad med en senere etter seg retter bare historikken: hendelsen er i en annen tilstand.
 - **Hendelsen har ingen monitorer knyttet til seg.** Uten ressurser finnes det ingen statusside å koble hendelsen til.
 - **Hendelsen er ikke synlig på statussiden** (`isVisibleOnStatusPage` er slått av).
 - **Statussiden har slått av hendelser** (`showIncidentsOnStatusPage` er slått av). Dette gjelder per statusside — andre sider som viser den samme monitoren, får fortsatt beskjed.

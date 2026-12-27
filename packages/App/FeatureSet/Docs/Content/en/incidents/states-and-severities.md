@@ -145,7 +145,7 @@ The order is enforced when a state change is written, not just when the list is 
 
 - **Backwards transitions are rejected.** Moving an incident to a state that sits earlier in the order than its current state fails with an error naming both states: "Incident cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of incident states." An episode is held to it exactly as the incidents it groups are, in its own name ("Episode cannot transition to …"), so a resolved episode is not moved back to an earlier state — nor, through it, are its incidents. An update that would move a record back is refused before anything is saved.
 - **Re-selecting the current state is rejected.** Setting an incident to the state it is already in fails with "Incident state cannot be same as previous state."
-- **A backdated row has to fit between its neighbors.** Inserting a timeline row is refused too when the row that follows it has the same state, or one that sits earlier in the order.
+- **A backdated row has to fit between its neighbors.** Inserting a timeline row is refused too when the row that follows it has the same state, or one that sits earlier in the order. A state that was over already when you add it is part of the history only: owners and status page subscribers are not told of it, and the feed and the channels say that it was added to the history, and from when to when it held.
 - **The header buttons follow the flagged states' position in the order.** **Acknowledge** and **Resolve** are offered based on where the current state sits in the order-sorted list. A custom state placed *after* the resolved state never shows a **Resolve** button, because an incident in it already counts as resolved. The header's state menu, and the change-state form in Slack and Microsoft Teams, offer only the states after the current one; for a record in the last state of the list, Slack and Teams say "There is no later state to move this incident to." instead of opening an empty form.
 
 So when you add a state, put it where an incident would genuinely pass through it. Ordering it wrong does not just look odd — it makes transitions impossible. Moving a state later changes how the incidents already in it count, the moment you drop it.
@@ -292,6 +292,7 @@ Notification is requested per timeline row by **Notify Status Page Subscribers**
 **The queued row is then skipped when any of these hold:**
 
 - **The new state is the created state.** Subscribers were already told when the incident was declared, so the first timeline row deliberately does not send a second message.
+- **The state was over already when it was added.** A backdated row with a later one after it only puts the history right: the incident is in another state.
 - **The incident has no monitors attached.** With no resources, there is no status page to map the incident onto.
 - **The incident is not visible on the status page** (`isVisibleOnStatusPage` is off).
 - **The status page has incidents turned off** (`showIncidentsOnStatusPage` is off). This one is per status page — other pages showing the same monitor still get notified.

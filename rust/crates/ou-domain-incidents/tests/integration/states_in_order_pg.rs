@@ -16,13 +16,13 @@ use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 /// A state, and its name.
-type Named = (Uuid, &'static str);
+pub(crate) type Named = (Uuid, &'static str);
 
 /// A state of a maintenance event between Ongoing and Ended.
 const CHECKING: Uuid = Uuid::from_u128(0x6666_6666_6666_4666_8666_6666_6666_6604);
 
 /// A [`World`] whose maintenance events have a state [`between`] the last two, too.
-async fn world() -> TestResult<Option<World>> {
+pub(crate) async fn world() -> TestResult<Option<World>> {
     let Some(w) = World::new().await? else {
         return Ok(None);
     };
@@ -38,7 +38,7 @@ async fn world() -> TestResult<Option<World>> {
 }
 
 /// The state between the second and the last of [`states`].
-fn between(of: Record) -> Named {
+pub(crate) fn between(of: Record) -> Named {
     match of {
         Record::Of(kind) => (kind.state(State::Investigating), "Investigating"),
         Record::Event => (CHECKING, "Checking"),
@@ -92,7 +92,7 @@ fn is_only_state(of: Record) -> DbError {
 }
 
 /// Adds the state that the record came into at `minutes`.
-async fn add(
+pub(crate) async fn add(
     w: &World,
     of: Record,
     record: Uuid,

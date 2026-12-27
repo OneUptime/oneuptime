@@ -187,7 +187,8 @@ async fn an_alert_starts_in_the_state_it_names_or_its_projects_created_state() -
 
 /// `IncidentStateTimelineService`: a row moves its incident on to its state - never to the
 /// state it is in, nor back up its project's list - and fits between the rows either side of
-/// when it starts, telling status page subscribers as it says.
+/// when it starts, telling status page subscribers as it says. One whose state was over already
+/// tells nobody, and says so.
 #[tokio::test]
 async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
@@ -239,6 +240,7 @@ async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> 
     assert_eq!(state_of().await?.as_deref(), Some(RESOLVED));
 
     let skipped = "Notifications skipped as subscribers are not to be notified for this incident state change.";
+    let was_over = "Notifications skipped as this state was over already when it was added to the timeline. Subscribers are told when the current state changes.";
     let pending = Some("Pending".to_string());
     let timeline = incident_timeline(&pool, &incident).await?;
     assert_eq!(
@@ -254,9 +256,9 @@ async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> 
             ),
             (
                 INVESTIGATING.to_string(),
-                Some(false),
-                pending.clone(),
-                None,
+                Some(true),
+                Some("Skipped".to_string()),
+                Some(was_over.to_string()),
                 at("2026-01-01T11:00:00Z")?,
                 Some(at("2026-01-01T12:00:00Z")?)
             ),

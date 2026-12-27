@@ -100,6 +100,7 @@ mod pages_in_a_browser_pg;
 mod pages_side_by_side_pg;
 mod paging_feed_pg;
 mod paging_ladder_pg;
+mod past_states_pg;
 mod pg_rows;
 mod pg_unavailable;
 mod policies_of_one_schedule_pg;
