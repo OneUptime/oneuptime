@@ -1069,6 +1069,62 @@ async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_inciden
     Ok(())
 }
 
+/// A note is written together with the mark that it was posted: one without its mark, as a server
+/// that stops in between would leave it, is posted again by every later run.
+#[tokio::test]
+async fn an_sla_note_that_cannot_be_marked_as_posted_is_posted_once_by_a_later_run() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let Seed { rule, incident, .. } = seed(pool, json!({})).await?;
+    sqlx::query(
+        r#"UPDATE "IncidentSlaRule"
+           SET "internalNoteReminderIntervalInMinutes" = 30,
+               "publicNoteReminderIntervalInMinutes" = 30
+           WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "IncidentSla" SET "slaStartedAt" = NOW() - INTERVAL '40 minutes'
+           WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .execute(pool)
+    .await?;
+    let deps = deps(pool, &Arc::new(Mailbox::default()))?;
+    let notes = async || -> TestResult<(i64, i64)> {
+        let counted = sqlx::query_as(
+            r#"SELECT (SELECT COUNT(*) FROM "IncidentInternalNote" WHERE "incidentId" = $1),
+                      (SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1)"#,
+        );
+        Ok(counted.bind(incident).fetch_one(pool).await?)
+    };
+
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION refuse_the_mark() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'the disk is full'; END $$;
+           CREATE TRIGGER refuse_the_mark BEFORE UPDATE OF
+             "lastInternalNoteReminderSentAt", "lastPublicNoteReminderSentAt"
+             ON "IncidentSla" FOR EACH ROW EXECUTE FUNCTION refuse_the_mark();"#,
+    )
+    .execute(pool)
+    .await?;
+    assert_eq!(run(&deps, NOTE_REMINDERS).await?, 0);
+    assert_eq!(notes().await?, (0, 0));
+
+    sqlx::raw_sql(r#"DROP TRIGGER refuse_the_mark ON "IncidentSla""#)
+        .execute(pool)
+        .await?;
+    assert_eq!(run(&deps, NOTE_REMINDERS).await?, 2);
+    assert_eq!(notes().await?, (1, 1));
+    assert_eq!(run(&deps, NOTE_REMINDERS).await?, 0);
+    assert_eq!(notes().await?, (1, 1));
+    Ok(())
+}
+
 #[tokio::test]
 async fn sla_notes_say_the_time_left_and_then_how_long_a_deadline_is_missed() -> TestResult {
     ou_testkit::trace_everything();
