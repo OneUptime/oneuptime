@@ -466,6 +466,8 @@ Las unidades se nombran por su nombre completo: `systemctl restart nginx` reinic
 
 ### Correcciones en cuentas en la nube
 
+El **Entorno** de los **Ajustes** de una cuenta no decide cómo se ejecutan las correcciones: solo frena las [programaciones fuera de horario](/docs/telemetry/cloud-costs#programaciones-fuera-de-horario) y las [reglas de IA para ahorros](/docs/telemetry/cloud-costs#reglas-de-ia-para-ahorros). Una cuenta marcada como **Producción** recibe sus correcciones como diga su página **Agente de IA**. Para que una persona apruebe cada una, elige allí **Pedir aprobación**.
+
 Un cambio nombra un recurso por su ID, como una lectura, y solo se ejecuta en un recurso que enumere el inventario de la cuenta, así que OneUptime AI nunca cambia algo que OneUptime no sepa que existe. Antes de hacer un cambio, el agente lee el valor que el cambio reemplaza, como el recuento antes de un escalado o la versión antes de una reversión, y OneUptime escribe a partir de ese valor la forma de deshacer el cambio, así que una corrección que no ayudó se revierte con exactitud. Un recurso cuyas etiquetas dicen que lo declara código (una pila de CloudFormation, Terraform, Pulumi y similares) solo recibe su corrección como propuesta para aprobar, en todos los modos, porque la próxima aplicación del código volvería a poner el valor anterior; el plan nombra el código al que pertenece. El nivel de un cambio depende del tipo de recurso que cambia:
 
 | Cambio | AWS | Azure | Google Cloud |

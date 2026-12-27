@@ -466,6 +466,8 @@ As units são nomeadas pelo nome completo: `systemctl restart nginx` reinicia `n
 
 ### Correções em contas de nuvem
 
+O **Ambiente** nas **Configurações** de uma conta não decide como as correções são executadas: ele só segura os [agendamentos fora do horário](/docs/telemetry/cloud-costs#agendamentos-fora-do-horário) e as [regras de IA para economias](/docs/telemetry/cloud-costs#regras-de-ia-para-economias). Uma conta marcada como **Produção** recebe as correções como diz a página **Agente de IA** dela. Para que uma pessoa aprove cada uma, escolha ali **Pedir aprovação**.
+
 Uma mudança nomeia um recurso pelo id dele, como faz uma leitura, e só roda em um recurso que o inventário da conta lista, de modo que a OneUptime AI nunca altera o que a OneUptime não sabe que existe. Antes de fazer uma mudança, o agente lê o valor que ela substitui, como a contagem antes de um escalonamento ou a versão antes de uma reversão, e a OneUptime escreve a reversão da mudança a partir desse valor, de modo que uma correção que não ajudou é desfeita com exatidão. Um recurso cujas tags dizem que ele é declarado por código (uma pilha do CloudFormation, Terraform, Pulumi e similares) só recebe a correção como proposta para aprovação, em qualquer modo, porque o próximo apply restauraria o valor antigo; o plano nomeia o código que o controla. O nível de uma mudança depende do tipo de recurso que ela altera:
 
 | Mudança | AWS | Azure | Google Cloud |

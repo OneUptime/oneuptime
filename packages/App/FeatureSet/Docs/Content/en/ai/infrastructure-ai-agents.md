@@ -466,6 +466,8 @@ Units are named by their full name: `systemctl restart nginx` restarts `nginx.se
 
 ### Fixes on cloud accounts
 
+The **Environment** on an account's **Settings** does not decide how fixes run: it holds back only [off-hours schedules](/docs/telemetry/cloud-costs#off-hours-schedules) and [AI rules for savings](/docs/telemetry/cloud-costs#ai-rules-for-savings). An account marked **Production** gets its fixes as its **AI agent** page says. For a person to approve each of them, choose **Ask for approval** there.
+
 A change names one resource by its id, as a read does, and runs only on a resource the account's inventory lists, so OneUptime AI never changes what OneUptime does not know is there. Before it makes a change, the agent reads the value the change replaces, such as the count before a scale or the version before a roll back, and OneUptime writes the change's undo from that value, so a fix that did not help is put back exactly. A resource whose tags say code declares it (a CloudFormation stack, Terraform, Pulumi and the like) only ever gets its fix proposed for approval, in every mode, because the next apply would put the old value back; the plan names the code that owns it. A change's tier depends on the kind of resource it changes:
 
 | Change               | AWS                                                                           | Azure                                                                       | Google Cloud                                                           |

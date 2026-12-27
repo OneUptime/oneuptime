@@ -466,6 +466,8 @@ Le unit si indicano con il loro nome completo: `systemctl restart nginx` riavvia
 
 ### Correzioni sugli account cloud
 
+L'**Ambiente** nelle **Impostazioni** di un account non decide come vengono eseguite le correzioni: trattiene solo le [pianificazioni fuori orario](/docs/telemetry/cloud-costs#pianificazioni-fuori-orario) e le [regole IA per i risparmi](/docs/telemetry/cloud-costs#regole-ia-per-i-risparmi). Un account segnato come **Produzione** riceve le correzioni come dice la sua pagina **Agente IA**. Perché una persona approvi ognuna di esse, scegli lì **Chiedi l'approvazione**.
+
 Una modifica nomina una risorsa tramite il suo ID, come una lettura, e viene eseguita solo su una risorsa elencata dall'inventario dell'account, quindi OneUptime AI non modifica mai ciò che OneUptime non sa che esiste. Prima di apportare una modifica, l'agente legge il valore che la modifica sostituisce, come il conteggio prima di una scalabilità o la versione prima di un rollback, e OneUptime scrive da quel valore l'annullamento della modifica, così una correzione che non ha aiutato viene ripristinata esattamente. Una risorsa i cui tag dicono che è dichiarata da codice (uno stack CloudFormation, Terraform, Pulumi e simili) riceve la sua correzione sempre solo come proposta da approvare, in ogni modalità, perché la prossima applicazione del codice riporterebbe il valore precedente; il piano nomina il codice a cui appartiene. Il livello di una modifica dipende dal tipo di risorsa che modifica:
 
 | Modifica | AWS | Azure | Google Cloud |
