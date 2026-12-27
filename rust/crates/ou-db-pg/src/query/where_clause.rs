@@ -745,9 +745,11 @@ fn compile_field_predicate(
         && !val.is_null()
         && !crate::pending_invitee_profiles::sees_every_profile(props)
     {
-        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+        if let Some(reader) =
+            crate::pending_invitee_profiles::profile_reader(props, opts.project, None)
+        {
             let preferred_project_id =
-                crate::pending_invitee_profiles::reader_project_id(props, None, None);
+                crate::pending_invitee_profiles::reader_project_id(props, opts.project, None);
             let shown_expr = crate::pending_invitee_profiles::shown_address_sql(
                 alias,
                 reader,
@@ -1096,7 +1098,9 @@ fn related_branch(
         && !crate::pending_invitee_profiles::sees_every_profile(props)
         && crate::pending_invitee_profiles::filter_targets_profile_columns(filter)
     {
-        if let Some(reader) = crate::pending_invitee_profiles::profile_reader(props, None, None) {
+        if let Some(reader) =
+            crate::pending_invitee_profiles::profile_reader(props, opts.project, None)
+        {
             scope_predicates.push(ScopePredicate::NotPendingInvitee(reader));
         }
     }

@@ -10,7 +10,9 @@
 //! 4. Blocking `User` account dates through relations in `select`, `query`, `sort`,
 //!    and stripping them via `readable_columns_only`.
 
-use ou_db_pg::pending_invitee_profiles::ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE;
+use ou_db_pg::pending_invitee_profiles::{
+    assert_may_read_through_relation, ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE,
+};
 use ou_db_pg::read_audience::ReadAudience;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -495,6 +497,243 @@ async fn pending_invitee_profiles_withheld_narrowed_and_ordered_live() -> TestRe
             ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE
         );
     }
+
+    Ok(())
+}
+
+/// `ReadAudience` reads (which run as root for a project audience) and multi-tenant branch reads
+/// must apply pending-invitee relation filter narrowing, shown-email filtering, shown-value sort
+/// ordering, and account-date refusal — matching Node's `PendingInviteeProfiles` (#21231).
+#[tokio::test]
+async fn read_audience_and_multi_tenant_pending_invitee_filtering_and_sorting_live() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let svc = service(&pool);
+    let team_member_table = find_table("TeamMember").ok_or("TeamMember")?;
+    let user_table = find_table("User").ok_or("User")?;
+
+    let project_id = Uuid::new_v4();
+    let other_project_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let other_team_id = Uuid::new_v4();
+    let accepted_id = Uuid::new_v4();
+    let pending_named_id = Uuid::new_v4();
+    let pending_unnamed_id = Uuid::new_v4();
+
+    seed_project_and_team(&pool, project_id, team_id).await?;
+    seed_project_and_team(&pool, other_project_id, other_team_id).await?;
+    seed_user(&pool, accepted_id, "Bob Joined", "bob@example.com", true).await?;
+    seed_user(
+        &pool,
+        pending_named_id,
+        "AAA Secret Real Name",
+        "secret-personal@example.com",
+        true,
+    )
+    .await?;
+    seed_user(
+        &pool,
+        pending_unnamed_id,
+        "BBB Hidden Name",
+        "hidden@example.com",
+        true,
+    )
+    .await?;
+
+    seed_team_member(
+        &pool,
+        Uuid::new_v4(),
+        project_id,
+        team_id,
+        accepted_id,
+        true,
+        None,
+        None,
+    )
+    .await?;
+    seed_team_member(
+        &pool,
+        Uuid::new_v4(),
+        project_id,
+        team_id,
+        pending_named_id,
+        false,
+        Some("Zeta Invitee"),
+        Some("invited-zeta@example.com"),
+    )
+    .await?;
+    seed_team_member(
+        &pool,
+        Uuid::new_v4(),
+        project_id,
+        team_id,
+        pending_unnamed_id,
+        false,
+        None,
+        Some("middle-unnamed@example.com"),
+    )
+    .await?;
+
+    let audience = ReadAudience {
+        project_id,
+        ..ReadAudience::default()
+    };
+    let id_only = obj(json!({ "_id": true }));
+    let id_and_user = obj(json!({ "_id": true, "userId": true }));
+
+    // 1. ReadAudience: filtering by hidden real account name must NOT reveal pending invitee.
+    let mut name_search = audience.find_by(obj(json!({
+        "projectId": project_id,
+        "user": { "name": { "_type": "Search", "value": "AAA Secret" } }
+    })));
+    name_search.select = Some(id_only.clone());
+    let name_hits = svc.find_with(team_member_table, name_search).await?;
+    assert!(
+        name_hits.rows.is_empty(),
+        "ReadAudience must not match pending invitee's withheld real name: {:?}",
+        name_hits.rows
+    );
+
+    // 2. ReadAudience: filtering by changed real account email must NOT match pending invitee,
+    //    while filtering by inviteeEmail MUST match them.
+    let mut secret_email = audience.find_by(obj(json!({
+        "projectId": project_id,
+        "user": { "email": "secret-personal@example.com" }
+    })));
+    secret_email.select = Some(id_only.clone());
+    let secret_email_hits = svc.find_with(team_member_table, secret_email).await?;
+    assert!(
+        secret_email_hits.rows.is_empty(),
+        "ReadAudience must not match pending invitee's changed account email: {:?}",
+        secret_email_hits.rows
+    );
+
+    let mut invited_email = audience.find_by(obj(json!({
+        "projectId": project_id,
+        "user": { "email": "invited-zeta@example.com" }
+    })));
+    invited_email.select = Some(id_and_user.clone());
+    let invited_email_hits = svc.find_with(team_member_table, invited_email).await?;
+    assert_eq!(invited_email_hits.rows.len(), 1);
+    assert_eq!(
+        invited_email_hits.rows[0]["userId"],
+        json!(pending_named_id.to_string())
+    );
+
+    // 3. ReadAudience: sorting by user.name orders by shown value ("Bob Joined" before
+    //    "middle-unnamed@example.com" / "Zeta Invitee"), never hidden real name ("AAA Secret").
+    let mut sorted_req = audience.find_by(obj(json!({ "projectId": project_id })));
+    sorted_req.select = Some(id_and_user.clone());
+    sorted_req.sort = Some(obj(json!({ "user": { "name": "ASC" } })));
+    let sorted = svc.find_with(team_member_table, sorted_req).await?;
+    let ordered_ids: Vec<&str> = sorted
+        .rows
+        .iter()
+        .filter_map(|r| r.get("userId").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        ordered_ids.first().copied(),
+        Some(accepted_id.to_string().as_str()),
+        "ReadAudience sort must order accepted teammate before pending invitees: {ordered_ids:?}"
+    );
+
+    // 4. ReadAudience: account date guard refuses User account dates through a relation.
+    let audience_props = audience.read_props();
+    for col in ["createdAt", "updatedAt", "deletedAt", "version"] {
+        let err = assert_may_read_through_relation(user_table, col, &audience_props)
+            .err()
+            .ok_or("expected ReadAudience refusal on User account date")?;
+        assert!(matches!(err, DbError::NotAuthorized(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            ACCOUNT_DATES_THROUGH_RELATION_REFUSED_MESSAGE
+        );
+    }
+
+    // 5. Multi-tenant branch read by a project principal (API key with tenant_id = None,
+    //    is_multi_tenant_request = true): opts.project must supply ProfileReader::Project
+    //    so hidden real name and changed account email do not leak across branches.
+    let mut multi_tenant_map = HashMap::new();
+    for pid in [project_id, other_project_id] {
+        multi_tenant_map.insert(
+            pid.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                ..UserTenantAccessPermission::default()
+            },
+        );
+    }
+    let multi_api_props = InteractionProps {
+        api_key_id: Some(Uuid::new_v4().to_string()),
+        tenant_id: None,
+        is_multi_tenant_request: true,
+        user_type: UserType::Api,
+        user_global_access_permission: Some(UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string(), other_project_id.to_string()],
+            global_permissions: Vec::new(),
+        }),
+        user_tenant_access_permission: multi_tenant_map,
+        ..InteractionProps::default()
+    };
+
+    let mt_name_hits = svc
+        .find_by(
+            team_member_table,
+            obj(json!({
+                "user": { "name": { "_type": "Search", "value": "AAA Secret" } }
+            })),
+            Some(&id_only),
+            None,
+            0,
+            10,
+            &multi_api_props,
+            false,
+        )
+        .await?;
+    assert!(
+        mt_name_hits.rows.is_empty(),
+        "multi-tenant API read must not match pending invitee's hidden name: {:?}",
+        mt_name_hits.rows
+    );
+
+    let mt_secret_email_hits = svc
+        .find_by(
+            team_member_table,
+            obj(json!({
+                "user": { "email": "secret-personal@example.com" }
+            })),
+            Some(&id_only),
+            None,
+            0,
+            10,
+            &multi_api_props,
+            false,
+        )
+        .await?;
+    assert!(
+        mt_secret_email_hits.rows.is_empty(),
+        "multi-tenant API read must not match pending invitee's changed email: {:?}",
+        mt_secret_email_hits.rows
+    );
+
+    let mt_invited_email_hits = svc
+        .find_by(
+            team_member_table,
+            obj(json!({
+                "user": { "email": "invited-zeta@example.com" }
+            })),
+            Some(&id_and_user),
+            None,
+            0,
+            10,
+            &multi_api_props,
+            false,
+        )
+        .await?;
+    assert_eq!(mt_invited_email_hits.rows.len(), 1);
+    assert_eq!(
+        mt_invited_email_hits.rows[0]["userId"],
+        json!(pending_named_id.to_string())
+    );
 
     Ok(())
 }
