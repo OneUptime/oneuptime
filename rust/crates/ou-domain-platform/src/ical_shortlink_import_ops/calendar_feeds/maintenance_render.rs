@@ -145,15 +145,6 @@ pub(super) async fn render_maintenance(
     feed: &CalendarFeedRecord,
     now: DateTime<Utc>,
 ) -> Result<CachedCalendarBody, PlatformError> {
-    if feed.simulate_render_delay_ms > 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(
-            feed.simulate_render_delay_ms,
-        ))
-        .await;
-    }
-    if feed.simulate_render_error {
-        return Err(PlatformError::failed(MAINTENANCE_NOT_RENDERED));
-    }
     let window = maintenance_calendar::team_calendar_window(now);
     let data = state
         .store

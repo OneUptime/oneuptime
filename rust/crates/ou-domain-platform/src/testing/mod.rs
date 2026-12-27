@@ -18,13 +18,72 @@ use self::seeding::*;
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     InMemoryPlatformStore, PlatformConfig, StatusPageMasterPageRecord, StatusPageRecord,
-    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
 };
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// One `InventoryItem` row that a topology test seeds.
+#[derive(Debug, Clone, Default)]
+pub struct TopologyInventoryItemRecord {
+    /// Item UUID (`_id`).
+    pub id: String,
+    /// Project UUID (`projectId`).
+    pub project_id: String,
+    /// Unique entity key (`entityKey`).
+    pub entity_key: String,
+    /// Entity type (`entityType`, e.g. `"service"`, `"k8s.pod"`, `"network.device"`).
+    pub entity_type: String,
+    /// Human-readable display name (`displayName`).
+    pub display_name: Option<String>,
+    /// Lifecycle source (`"discovered"`, `"inventory"`, `"manual"`).
+    pub source: String,
+    /// First time observed (`firstSeenAt`).
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// Most recent heartbeat (`lastSeenAt`).
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Linked typed table name (`resourceType`).
+    pub resource_type: Option<String>,
+    /// Linked typed table UUID (`resourceId`).
+    pub resource_id: Option<String>,
+    /// Identifying resource attributes (`identifyingAttributes`).
+    pub identifying_attributes: Option<Map<String, Value>>,
+    /// Descriptive resource attributes (`descriptiveAttributes`).
+    pub descriptive_attributes: Option<Map<String, Value>>,
+    /// Whether archived (`isArchived`).
+    pub is_archived: bool,
+    /// Row creation instant (`createdAt`, used for duplicate-key tie-breaking).
+    pub created_at: DateTime<Utc>,
+}
+
+/// One `InventoryItemRelationship` row that a topology test seeds.
+#[derive(Debug, Clone, Default)]
+pub struct TopologyInventoryRelationshipRecord {
+    /// Relationship UUID (`_id`).
+    pub id: String,
+    /// Project UUID (`projectId`).
+    pub project_id: String,
+    /// Source entity key (`fromEntityKey`).
+    pub from_entity_key: String,
+    /// Target entity key (`toEntityKey`).
+    pub to_entity_key: String,
+    /// Relationship type (`"depends-on"`, `"runs-on"`, `"hosted-on"`, `"part-of"`, `"member-of"`, ...).
+    pub relationship_type: String,
+    /// Observed call count (`callCount`).
+    pub call_count: Option<i64>,
+    /// Observed error count (`errorCount`).
+    pub error_count: Option<i64>,
+    /// Observed average latency in ms (`avgDurationMs`).
+    pub avg_duration_ms: Option<i64>,
+    /// Most recent observation (`lastSeenAt`).
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Row creation instant (`createdAt`).
+    pub created_at: DateTime<Utc>,
+}
 
 /// What a twin test answers.
 pub type TwinResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -63,6 +122,22 @@ macro_rules! twin_tests {
                     $crate::testing::in_memory(super::$name()).await
                 }
 
+                #[tokio::test]
+                async fn postgres() -> $crate::testing::TwinResult {
+                    $crate::testing::postgres(super::$name()).await
+                }
+            }
+        )*
+    };
+}
+
+/// Each named `async fn() -> TwinResult` as a test over PostgreSQL alone, `name::postgres`: what
+/// the store in memory does not hold.
+#[macro_export]
+macro_rules! postgres_tests {
+    ($($name:ident),* $(,)?) => {
+        $(
+            mod $name {
                 #[tokio::test]
                 async fn postgres() -> $crate::testing::TwinResult {
                     $crate::testing::postgres(super::$name()).await
@@ -594,12 +669,9 @@ impl TwinStore {
         Ok(())
     }
 
-    /// Seeds an `InventoryItem` row for Topology twin tests.
+    /// Seeds an `InventoryItem` row.
     pub async fn seed_inventory_item(&self, item: TopologyInventoryItemRecord) -> SeedResult {
-        let Some(pool) = self.pool() else {
-            self.memory.seed_inventory_item(item);
-            return Ok(());
-        };
+        let pool = self.pool().ok_or("a topology test runs over PostgreSQL")?;
         let id = uuid(&item.id)?;
         let project = uuid(&item.project_id)?;
         ensure_project(pool, project).await?;
@@ -640,15 +712,12 @@ impl TwinStore {
         Ok(())
     }
 
-    /// Seeds an `InventoryItemRelationship` row for Topology twin tests.
+    /// Seeds an `InventoryItemRelationship` row.
     pub async fn seed_inventory_relationship(
         &self,
         rel: TopologyInventoryRelationshipRecord,
     ) -> SeedResult {
-        let Some(pool) = self.pool() else {
-            self.memory.seed_inventory_relationship(rel);
-            return Ok(());
-        };
+        let pool = self.pool().ok_or("a topology test runs over PostgreSQL")?;
         let id = uuid(&rel.id)?;
         let project = uuid(&rel.project_id)?;
         ensure_project(pool, project).await?;

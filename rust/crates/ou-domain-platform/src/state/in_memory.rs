@@ -10,11 +10,9 @@ use crate::maintenance_calendar::{
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::oncall_calendar_feed::ScheduleSegments;
 use crate::topology::{
-    evaluate_collection_page, evaluate_collection_search, evaluate_entity,
-    evaluate_entity_all_time, evaluate_entity_all_time_connections, evaluate_entity_connections,
-    evaluate_infrastructure, evaluate_service_map, TopologyCollectionRequest,
-    TopologyCollectionSearchRequest, TopologyEntityAllTimeConnectionsRequest,
-    TopologyEntityAllTimeRequest, TopologyEntityConnectionsRequest, TopologyEntityRequest,
+    TopologyCollectionRequest, TopologyCollectionSearchRequest,
+    TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
+    TopologyEntityConnectionsRequest, TopologyEntityRequest,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -71,8 +69,6 @@ pub struct InMemoryPlatformStore {
     pub(super) calendar_schedules: RwLock<HashMap<String, Vec<ScheduleSegments>>>,
     pub(super) calendar_materializations: AtomicUsize,
     pub(super) short_links: RwLock<HashMap<String, ShortLinkRecord>>,
-    pub(super) inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
-    pub(super) inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
 }
 
 impl InMemoryPlatformStore {
@@ -114,16 +110,6 @@ impl InMemoryPlatformStore {
                 is_cname_verified,
                 is_domain_verified,
             ));
-    }
-
-    /// Seeds an `InventoryItem` record for in-memory Topology tests.
-    pub fn seed_inventory_item(&self, item: TopologyInventoryItemRecord) {
-        self.inventory_items.write().push(item);
-    }
-
-    /// Seeds an `InventoryItemRelationship` record for in-memory Topology tests.
-    pub fn seed_inventory_relationship(&self, rel: TopologyInventoryRelationshipRecord) {
-        self.inventory_relationships.write().push(rel);
     }
 
     /// Keeps what a status page shows.
@@ -214,18 +200,6 @@ impl InMemoryPlatformStore {
             ),
             email.to_string(),
         );
-    }
-
-    /// Seeds the teammates told about a status page's subscriber unsubscribing (for
-    /// `notifyTeamOfUnsubscribe` tests).
-    pub fn seed_status_page_notice_recipients(
-        &self,
-        status_page_id: &str,
-        recipients: Vec<NoticeRecipient>,
-    ) {
-        self.status_page_notice_recipients
-            .write()
-            .insert(status_page_id.to_string(), recipients);
     }
 
     /// Seeds a scheduled maintenance event.

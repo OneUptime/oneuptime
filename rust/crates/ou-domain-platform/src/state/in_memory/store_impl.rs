@@ -1180,133 +1180,78 @@ impl PlatformStore for InMemoryPlatformStore {
 
     async fn topology_service_map(
         &self,
-        project_id: &str,
-        range_start: DateTime<Utc>,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _range_start: DateTime<Utc>,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_service_map(
-            &items,
-            &rels,
-            project_id,
-            range_start,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_infrastructure(
         &self,
-        project_id: &str,
-        range_start: DateTime<Utc>,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _range_start: DateTime<Utc>,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_infrastructure(
-            &items,
-            &rels,
-            project_id,
-            range_start,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_collection_page(
         &self,
-        project_id: &str,
-        req: &TopologyCollectionRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyCollectionRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        Ok(evaluate_collection_page(
-            &items,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_collection_search(
         &self,
-        project_id: &str,
-        req: &TopologyCollectionSearchRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyCollectionSearchRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        Ok(evaluate_collection_search(
-            &items,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_entity(
         &self,
-        project_id: &str,
-        req: &TopologyEntityRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyEntityRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_entity(
-            &items,
-            &rels,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_entity_connections(
         &self,
-        project_id: &str,
-        req: &TopologyEntityConnectionsRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyEntityConnectionsRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_entity_connections(
-            &items,
-            &rels,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_entity_all_time(
         &self,
-        project_id: &str,
-        req: &TopologyEntityAllTimeRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyEntityAllTimeRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_entity_all_time(
-            &items,
-            &rels,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
 
     async fn topology_entity_all_time_connections(
         &self,
-        project_id: &str,
-        req: &TopologyEntityAllTimeConnectionsRequest,
-        generated_at: DateTime<Utc>,
+        _project_id: &str,
+        _req: &TopologyEntityAllTimeConnectionsRequest,
+        _generated_at: DateTime<Utc>,
     ) -> StoreResult<Value> {
-        let items = self.inventory_items.read();
-        let rels = self.inventory_relationships.read();
-        Ok(evaluate_entity_all_time_connections(
-            &items,
-            &rels,
-            project_id,
-            req,
-            generated_at,
-        ))
+        Err(no_topology())
     }
+}
+
+/// The topology is worked out by PostgreSQL alone, so its tests run there.
+fn no_topology() -> PlatformError {
+    PlatformError::Internal("The store in memory keeps no topology.".to_string())
 }

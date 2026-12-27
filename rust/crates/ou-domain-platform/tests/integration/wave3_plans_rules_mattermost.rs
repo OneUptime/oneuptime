@@ -271,8 +271,6 @@ async fn pg_calendar_feed_evaluates_real_project_plan_and_subscription_status() 
         last_fetched_at: None,
         last_fetched_client: None,
         last_render_truncated: false,
-        simulate_render_error: false,
-        simulate_render_delay_ms: 0,
     };
 
     store
