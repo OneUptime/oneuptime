@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+mod alert_monitor;
 mod data_alert;
 mod declared_from_alerts;
 mod episodes;
@@ -21,6 +22,7 @@ mod status_page_scope;
 mod tests;
 mod timelines;
 
+use alert_monitor::{keep_monitor_of_raised_alerts, MONITOR_KEYS};
 use data_alert::write_down_data_alert;
 use declared_from_alerts::apply_carried_incident_alerts;
 pub(crate) use declared_from_alerts::DeclaredAlerts;
@@ -968,10 +970,11 @@ pub(super) struct RecordDeleteCarry {
 }
 
 /// Whether an update writes something that on-call and owner rules match on: a severity (under
-/// either of `severity_keys`), title, description, labels or monitors.
+/// either of `severity_keys`), title, description, labels, an incident's monitors or an alert's.
 fn writes_rule_input(data: &PgRow, severity_keys: &[&str]) -> bool {
-    let columns = ["title", "description", "labels", "monitors"];
-    is_present(data, severity_keys) || columns.iter().any(|column| data.contains_key(*column))
+    is_present(data, severity_keys)
+        || is_present(data, &["title", "description", "labels", "monitors"])
+        || is_present(data, &MONITOR_KEYS)
 }
 
 /// Queues with an update of `rows` the job that pages for the change of each, should this server
