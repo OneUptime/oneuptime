@@ -8,10 +8,6 @@ import MonitoringOff, {
   MonitoredFlags,
 } from "../../../Utils/Monitor/MonitoringOff";
 import { getBoundMonitorNotCheckedReason } from "../../../Utils/NetworkDevice/BoundMonitorNotChecked";
-import NetworkTopologyUtil, {
-  TopologyBuildResult,
-} from "../../../Utils/Monitor/NetworkTopologyUtil";
-import { NetworkTopologyNode } from "../../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import { NetworkDeviceMonitoringMethod } from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 
 /*
@@ -238,86 +234,5 @@ describe("getBoundMonitorNotCheckedReason", () => {
         monitorId,
       }),
     ).toBeNull();
-  });
-});
-
-describe("NetworkTopologyUtil.buildTopology - a device node's monitor nothing checks", () => {
-  const now: Date = new Date("2026-11-13T12:00:00Z");
-
-  function nodeById(
-    result: TopologyBuildResult,
-    id: string,
-  ): NetworkTopologyNode {
-    const node: NetworkTopologyNode | undefined = result.nodes.find(
-      (candidate: NetworkTopologyNode): boolean => {
-        return candidate.id === id;
-      },
-    );
-    expect(node).toBeDefined();
-    return node!;
-  }
-
-  test("copies the caller's reason and monitor onto the device's node", () => {
-    const monitorId: string = ObjectID.generate().toString();
-    const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-      [
-        {
-          id: "d1",
-          name: "branch-ap",
-          monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
-          monitorNotChecked: {
-            monitorId,
-            reason: MonitorNotCheckedReason.MonitorArchived,
-          },
-        },
-      ],
-      now,
-    );
-
-    const node: NetworkTopologyNode = nodeById(result, "d1");
-    expect(node.monitorNotChecked).toEqual({
-      monitorId,
-      reason: MonitorNotCheckedReason.MonitorArchived,
-    });
-    // It decides nothing: an empty stamp is what makes the node unknown.
-    expect(node.status).toBe("unknown");
-  });
-
-  test("a node of a device without one carries no such field at all", () => {
-    const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-      [{ id: "d1", name: "branch-ap" }],
-      now,
-    );
-
-    expect(Object.keys(nodeById(result, "d1"))).not.toContain(
-      "monitorNotChecked",
-    );
-  });
-
-  test("the node's copy is its own: changing the input after the build changes nothing", () => {
-    const monitorNotChecked: {
-      monitorId: string;
-      reason: MonitorNotCheckedReason;
-    } = {
-      monitorId: ObjectID.generate().toString(),
-      reason: MonitorNotCheckedReason.MonitoringOff,
-    };
-    const result: TopologyBuildResult = NetworkTopologyUtil.buildTopology(
-      [
-        {
-          id: "d1",
-          name: "branch-ap",
-          monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
-          monitorNotChecked,
-        },
-      ],
-      now,
-    );
-
-    monitorNotChecked.reason = MonitorNotCheckedReason.MonitorArchived;
-
-    expect(nodeById(result, "d1").monitorNotChecked?.reason).toBe(
-      MonitorNotCheckedReason.MonitoringOff,
-    );
   });
 });

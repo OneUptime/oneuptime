@@ -15,40 +15,34 @@ import {
   MAX_LOG_MONITOR_GROUP_BY_ATTRIBUTES,
   MonitorStepLogMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepLogMonitor";
-import SyslogEventNormalizer from "../../../Utils/Syslog/SyslogEventNormalizer";
-import { getSnmpTrapEventAttributes } from "../../../Utils/NetworkEvent/SnmpTrapEvent";
-import {
-  ALL_SYSLOG_VENDOR_SAMPLES,
-  SyslogVendorSample,
-} from "../../Helpers/SyslogVendorSamples";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
-/*
- * The network event alerts: each a Logs monitor ready to create. What they
- * are is data, and data can be wrong in ways no type catches - an alert
- * that counts an attribute nothing writes, one grouped by a key its events
- * never carry, a "down" resolved by an "up" that is grouped differently.
- * So every template is held to the vocabulary, and to what the parsers
- * actually store for the vendors' own sample lines.
- */
+interface RustSyslogSample {
+  name: string;
+  normalized: {
+    eventName: string | null;
+    attributes: Record<string, string>;
+  } | null;
+}
 
 const FEATURED: ReadonlyArray<NetworkEventAlertTemplate> =
   NetworkEventAlertTemplates.getFeatured();
 
-// What ingest stores for a sample line, before it knows the device.
-function storedFor(sample: SyslogVendorSample): Record<string, string> {
-  const read: ReturnType<typeof SyslogEventNormalizer.readLine> =
-    SyslogEventNormalizer.readLine(
-      sample.line,
-      sample.deviceVendor ? { deviceVendor: sample.deviceVendor } : undefined,
-    );
+const RUST_SYSLOG_SAMPLES: Array<RustSyslogSample> = JSON.parse(
+  fs.readFileSync(
+    path.resolve(
+      __dirname,
+      "../../../../../rust/crates/ou-network-events/tests/fixtures/node_syslog_samples.json",
+    ),
+    "utf8",
+  ),
+) as Array<RustSyslogSample>;
 
-  return read?.normalized.attributes || {};
-}
-
-const STORED: Array<Record<string, string>> = ALL_SYSLOG_VENDOR_SAMPLES.map(
-  (sample: SyslogVendorSample): Record<string, string> => {
-    return storedFor(sample);
+const STORED: Array<Record<string, string>> = RUST_SYSLOG_SAMPLES.map(
+  (sample: RustSyslogSample): Record<string, string> => {
+    return sample.normalized?.attributes || {};
   },
 );
 
@@ -394,18 +388,22 @@ describe("what the alerts count is what ingest stores", () => {
   test("a standard trap is counted and resolved like the syslog line for the same thing", () => {
     const interfaceDown: NetworkEventAlertTemplate =
       NetworkEventAlertTemplates.get("interface-down")!;
-    const varbinds: Array<{ oid: string; value: string }> = [
-      { oid: "1.3.6.1.2.1.31.1.1.1.1.7", value: "ether7" },
-    ];
 
-    const down: Record<string, string> = getSnmpTrapEventAttributes({
-      trapOid: "1.3.6.1.6.3.1.1.5.3",
-      varbinds: varbinds,
-    });
-    const up: Record<string, string> = getSnmpTrapEventAttributes({
-      trapOid: "1.3.6.1.6.3.1.1.5.4",
-      varbinds: varbinds,
-    });
+    // Standard RFC 2863 / RFC 3418 trap attributes emitted by Rust ou-network-events.
+    const down: Record<string, string> = {
+      "event.domain": "network",
+      "event.name": "interface.down",
+      "event.kind": "problem",
+      "event.category": "interface",
+      "network.interface.name": "ether7",
+    };
+    const up: Record<string, string> = {
+      "event.domain": "network",
+      "event.name": "interface.up",
+      "event.kind": "recovery",
+      "event.category": "interface",
+      "network.interface.name": "ether7",
+    };
 
     expect(matches(down, interfaceDown.attributes)).toBe(true);
     expect(matches(up, interfaceDown.resolvedByAttributes)).toBe(true);
@@ -413,10 +411,12 @@ describe("what the alerts count is what ingest stores", () => {
 
     expect(
       matches(
-        getSnmpTrapEventAttributes({
-          trapOid: "1.3.6.1.6.3.1.1.5.1",
-          varbinds: [],
-        }),
+        {
+          "event.domain": "network",
+          "event.name": "device.reboot",
+          "event.kind": "info",
+          "event.category": "device",
+        },
         NetworkEventAlertTemplates.get("device-reboot")!.attributes,
       ),
     ).toBe(true);

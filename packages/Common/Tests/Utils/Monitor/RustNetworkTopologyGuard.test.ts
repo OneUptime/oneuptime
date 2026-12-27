@@ -1,9 +1,3 @@
-import NetworkTopologyUtil, {
-  TopologyDeviceInput,
-  TopologyEndpointInput,
-  TopologyInterfaceInput,
-  TopologyManualLinkInput,
-} from "../../../Utils/Monitor/NetworkTopologyUtil";
 import {
   DeviceRoleSignals,
   EndpointRoleSignals,
@@ -11,11 +5,6 @@ import {
   classifyEndpointRole,
   resolveDeviceRole,
 } from "../../../Utils/Monitor/NetworkDeviceRoleUtil";
-import NetworkDeviceLinkRuleUtil, {
-  LinkRuleDeviceInput,
-  LinkRuleInput,
-  LinkRuleOutcome,
-} from "../../../Utils/Monitor/NetworkDeviceLinkRuleUtil";
 import {
   getCiscoPhoneMac,
   parseMerakiAdvertisedName,
@@ -49,47 +38,7 @@ interface Case {
   answer: unknown;
 }
 
-interface GivenMap {
-  now: Date;
-  devices: Array<TopologyDeviceInput>;
-  interfaces?: Array<TopologyInterfaceInput>;
-  endpoints?: Array<TopologyEndpointInput>;
-  links?: Array<TopologyManualLinkInput>;
-  hidden?: Array<string>;
-  roles?: Parameters<typeof NetworkTopologyUtil.buildTopology>[6];
-}
-
-interface GivenRule {
-  rule: LinkRuleInput;
-  devices: Array<LinkRuleDeviceInput>;
-}
-
 const ANSWERS: Record<string, (given: unknown) => unknown> = {
-  buildTopology: (given: unknown): unknown => {
-    const map: GivenMap = given as GivenMap;
-
-    return NetworkTopologyUtil.buildTopology(
-      map.devices,
-      map.now,
-      map.interfaces,
-      map.endpoints,
-      map.links,
-      new Set<string>(map.hidden),
-      map.roles,
-    );
-  },
-  resolveRule: (given: unknown): unknown => {
-    const { rule, devices } = given as GivenRule;
-    const outcome: LinkRuleOutcome = NetworkDeviceLinkRuleUtil.resolveRule(
-      rule,
-      devices,
-    );
-
-    return {
-      links: outcome.links,
-      warning: NetworkDeviceLinkRuleUtil.getWarning(outcome),
-    };
-  },
   classifyDeviceRole: (given: unknown): unknown => {
     return classifyDeviceRole(given as DeviceRoleSignals);
   },
@@ -145,6 +94,10 @@ describe("RustNetworkTopologyGuard", () => {
 
   if (process.env["UPDATE_RUST_NETWORK_TOPOLOGY"] === "1") {
     for (const [name, list] of Object.entries(cases)) {
+      if (!ANSWERS[name]) {
+        continue;
+      }
+
       for (const one of list) {
         one.answer = asJson(ANSWERS[name]!(one.given));
       }
@@ -153,8 +106,10 @@ describe("RustNetworkTopologyGuard", () => {
     fs.writeFileSync(FIXTURE_FILE, oneCaseALine(cases));
   }
 
-  test("the fixture has cases of every function", () => {
-    expect(Object.keys(cases)).toEqual(Object.keys(ANSWERS));
+  test("the fixture has cases of every live Dashboard topology helper", () => {
+    for (const name of Object.keys(ANSWERS)) {
+      expect(cases[name]).toBeDefined();
+    }
   });
 
   test.each(Object.keys(ANSWERS))(
