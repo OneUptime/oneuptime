@@ -815,7 +815,7 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
       "A project names the reseller that sold it and the plan it is on, which its members and its billing roles read on Billing; nobody reads a reseller's records on their own.",
     columns: {
       Reseller: ["changePlanLink", "description", "name"],
-      "Reseller Plan": [
+      ResellerPlan: [
         "description",
         "monitorLimit",
         "name",

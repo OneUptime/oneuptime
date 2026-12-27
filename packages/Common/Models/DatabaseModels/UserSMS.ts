@@ -123,7 +123,7 @@ class UserSMS extends BaseModel {
     update: [],
   })
   @TableColumn({
-    manyToOneRelationColumn: "user",
+    manyToOneRelationColumn: "userId",
     type: TableColumnType.Entity,
     modelType: User,
     title: "User",

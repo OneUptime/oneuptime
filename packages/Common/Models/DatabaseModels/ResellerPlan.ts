@@ -21,7 +21,7 @@ import Permission from "../../Types/Permission";
 })
 @CrudApiEndpoint(new Route("/reseller-plan"))
 @TableMetadata({
-  tableName: "Reseller Plan",
+  tableName: "ResellerPlan",
   singularName: "Reseller Plan",
   pluralName: "Reseller Plans",
   icon: IconProp.Billing,

@@ -148,9 +148,6 @@ import {
 } from "../RuleCriteria/RuleEmptiedLimitsNote";
 import RuleBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/RuleBaseModel";
 
-// The spaces a table's name may have ("Reseller Plan"), which an element's id may not.
-const SPACES: RegExp = /\s+/g;
-
 /**
  * The columns of the fields an Edit form leaves out (doNotShowWhenEditing):
  * a choice made once, when the record is added. The fields it shows may
@@ -239,10 +236,10 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const model: TBaseModel = new props.modelType();
 
   /*
-   * What the table's forms are named and found by: its table's name, without
-   * spaces. A class's own name is what the bundler left of it (#12419).
+   * What the table's forms are named and found by: its table's name. A
+   * class's own name is what the bundler left of it (#12419).
    */
-  const formKey: string = (model.tableName || "").replace(SPACES, "");
+  const formKey: string = model.tableName || "";
 
   /*
    * On a private incident, alert or episode's page, what the reader holds

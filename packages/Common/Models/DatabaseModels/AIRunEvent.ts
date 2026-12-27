@@ -309,7 +309,11 @@ export default class AIRunEvent extends BaseModel {
     read: [],
     update: [],
   })
-  @TableColumn({ type: TableColumnType.Entity, modelType: User })
+  @TableColumn({
+    manyToOneRelationColumn: "createdByUserId",
+    type: TableColumnType.Entity,
+    modelType: User,
+  })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
