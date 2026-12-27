@@ -91,7 +91,10 @@ impl ChatPages<'_> {
             Some(place) => self.show(pages, &result, &record, place).await,
             None => Shown::Nowhere,
         };
-        if shown == Shown::Here && result.started_policies.is_empty() {
+        // Shown there, the run of the people paged says how it went for them, and nothing of the
+        // rest.
+        if shown == Shown::Here && result.started_policies.is_empty() && result.left_out.is_empty()
+        {
             return Ok(None);
         }
         let link = self

@@ -31,15 +31,18 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::on_call_world::{
-    signed_in, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
-    PROJECT, TEAM,
+    run_sql, signed_in, Kind, Level, OnCallWorld, Severity, State, TestResult, ADA, BOB, CAT, DAN,
+    EVE, FAY, PROJECT, TEAM,
 };
+use crate::slack_commands_pg::{channel_of_record, WAR_ROOM};
 use crate::slack_reaction_notes_pg::messages;
 
 pub(crate) const SERVER: &str = "https://oneuptime.example.com";
 const SIGNING_SECRET: &str = "the-signing-secret";
 pub(crate) const WORKSPACE: &str = "T0ACME";
 pub(crate) const OPS: &str = "C0OPS";
+/// A channel OneUptime's bot is not in.
+const WITHOUT_THE_BOT: &str = "C0MANAGERS";
 
 /// How long a test waits for what happens behind a request.
 const SOON: Duration = Duration::from_secs(20);
@@ -145,6 +148,9 @@ async fn answer(Shared(slack): Shared<Slack>, uri: Uri, body: Bytes) -> Json<Val
     let ts = moment(asked.len());
     asked.push((method.clone(), body.clone()));
     Json(match method.as_str() {
+        "chat.postMessage" | "chat.postEphemeral" if body["channel"] == WITHOUT_THE_BOT => {
+            json!({ "ok": false, "error": "not_in_channel" })
+        }
         "chat.postMessage" => json!({ "ok": true, "channel": body["channel"], "ts": ts }),
         // One message by its time, not a whole conversation.
         "conversations.history" | "conversations.replies" if body["latest"].is_string() => {
@@ -513,6 +519,21 @@ impl OnCallWorld {
         .await?;
         Ok(schedule)
     }
+
+    /// The group of people `name` of a chat, which has the ID `id` there and follows `schedules`.
+    pub(crate) async fn group_in(
+        &self,
+        chat: &str,
+        (id, name): (&str, &str),
+        schedules: &[Uuid],
+    ) -> TestResult {
+        let group = json!({
+            "projectId": PROJECT, "workspaceType": chat, "workspaceGroupId": id, "name": name,
+            "onCallDutyPolicySchedules": schedules,
+        });
+        self.create_row("WorkspaceUserGroup", group).await?;
+        Ok(())
+    }
 }
 
 /// Submitting the form pages about a new alert, with the message as its title: the same as in the
@@ -845,14 +866,10 @@ async fn a_command_that_says_it_all_pages_at_once() -> TestResult {
 /// they wrote.
 #[tokio::test]
 async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {
-    const WAR_ROOM: &str = "C0WARROOM";
     let chat = ou_testkit::or_skip!(Chat::new().await?);
     let w = &chat.on_call;
     let incident = w.open(Kind::Incident, Severity::Low, &[]).await?;
-    sqlx::query(r#"UPDATE "Incident" SET "postUpdatesToWorkspaceChannels" = $2 WHERE "_id" = $1"#)
-        .bind(incident)
-        .bind(json!([{ "id": WAR_ROOM, "name": "incident-1", "workspaceType": "Slack" }]))
-        .execute(&w.pool)
+    w.give_channel(Kind::Incident, incident, &channel_of_record(WAR_ROOM))
         .await?;
 
     chat.command("U0ADA", WAR_ROOM, "page <@U0BOB> please look at the queue")
@@ -908,6 +925,193 @@ async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {
     );
     w.settle().await;
     assert_eq!(w.runs(Kind::Incident, incident).await?.len(), 2);
+    assert_eq!(w.count("Alert").await?, 0);
+    Ok(())
+}
+
+/// Whoever pages is told who was left out, also when somebody else was paged: the message of the
+/// page knows nothing of a policy that could not be started, or of somebody who is gone.
+#[tokio::test]
+async fn who_was_left_out_of_a_page_is_told_though_others_were_paged() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let primary = w.policy("Primary", &[(&[DAN], 5)]).await?;
+    let incident = w.open(Kind::Incident, Severity::Low, &[]).await?;
+    w.give_channel(Kind::Incident, incident, &channel_of_record(WAR_ROOM))
+        .await?;
+    chat.command("U0ADA", WAR_ROOM, "page").await?;
+    let form = chat.form(1).await?;
+
+    // While the form is open Cat leaves, and no run of the policy can be written.
+    w.leave_project(CAT).await?;
+    let refuse = format!(
+        r#"CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+           CREATE TRIGGER refuse BEFORE INSERT ON "OnCallDutyPolicyExecutionLog" FOR EACH ROW
+               WHEN (NEW."onCallDutyPolicyId" = '{primary}') EXECUTE FUNCTION refuse();"#
+    );
+    run_sql(&w.pool, refuse).await?;
+    let picked = ["Bob Kahn", "Cat Stevens", "Primary"];
+    chat.submit(&form, &picked, "Please look").await?;
+    assert_eq!(w.paged(Kind::Incident, incident, 1).await?, ["Bob"]);
+    let left_out = format!(
+        "⚠️ Not everyone you picked was paged about Incident #1: “Please look”\n\n• No member of this project has the ID {CAT}.\n• On-call policy Primary could not be started: an error occurred."
+    );
+    assert_eq!(chat.whispered(1).await?, [left_out]);
+
+    // Whole, a page is followed in the channel alone.
+    chat.submit(&form, &["Dan Rather"], "").await?;
+    assert_eq!(w.paged(Kind::Incident, incident, 2).await?, ["Bob", "Dan"]);
+    chat.whispered(1).await?;
+    Ok(())
+}
+
+/// From a channel the bot is not in, a page goes out all the same. Whoever sent it is told in
+/// their direct messages whom it reached and where to follow it.
+#[tokio::test]
+async fn a_page_from_a_channel_without_the_bot_is_told_to_whoever_sent_it() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    w.policy("Primary", &[(&[FAY], 5)]).await?;
+    w.team("Database", &[BOB, CAT]).await?;
+    chat.command("U0ADA", WITHOUT_THE_BOT, "page").await?;
+    let form = chat.form(1).await?;
+    let title = "Checkout is slow";
+    let picked = ["Dan Rather", "Database", "Primary"];
+    chat.submit(&form, &picked, title).await?;
+    let alert = w.alert_called(title).await?;
+    let paged = w.paged(Kind::Alert, alert, 4).await?;
+    assert_eq!(paged, ["Bob", "Cat", "Dan", "Fay"]);
+    let told = until("an answer in her direct messages", || async {
+        Ok(chat.slack.shown_in("U0ADA").pop())
+    });
+    assert_eq!(
+        told.await?,
+        "📟 Paged Database (Bob Kahn and Cat Stevens) and Dan Rather about Alert #1: “Checkout is slow”\n\nStarted on-call policy Primary too.\n\nOneUptime can't post in this conversation, so the page's progress isn't shown here. Follow it on the alert."
+    );
+    Ok(())
+}
+
+/// A user group pages whoever is on call in the schedules it follows. One that follows none the
+/// person may see pages nobody, and neither does @here: the form says so, and asks.
+#[tokio::test]
+async fn a_user_group_pages_the_schedules_it_follows() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let nightly = w.on_call_now("Nightly", CAT).await?;
+    let office = w.on_call_now("Office", DAN).await?;
+    w.group_in("Slack", ("S0PAY", "payments"), &[nightly, office])
+        .await?;
+    w.group_in("Slack", ("S0SALES", "sales"), &[]).await?;
+
+    let twice = "<!subteam^S0PAY|@payments> <!subteam^S0PAY|@payments>";
+    chat.command("U0ADA", OPS, &format!("page {twice} Checkout is slow"))
+        .await?;
+    let alert = w.alert_called("Checkout is slow").await?;
+    assert_eq!(w.paged(Kind::Alert, alert, 2).await?, ["Cat", "Dan"]);
+    let told: Vec<String> = chat.slack.sent("/answers").iter().map(said).collect();
+    assert_eq!(told, ["📟 Paging @payments about a new alert…"]);
+
+    let nobody = "page <!subteam^S0SALES|@sales> <!here> Search is slow";
+    chat.command("U0ADA", OPS, nobody).await?;
+    let not_paged = |group: &str| {
+        format!("⚠️ OneUptime can't page {group} Pick the on-call schedule, the team or the people below.")
+    };
+    let follows_none = |group: &str| {
+        not_paged(&format!(
+            "{group}: it isn't connected to an on-call schedule you can see."
+        ))
+    };
+    assert_eq!(
+        said(&chat.form(1).await?.0),
+        [follows_none("@sales"), not_paged("@here.")].join("\n")
+    );
+
+    // Eve may page people, and see no schedule: she is not told that the group follows some.
+    let guests = w.team("Guests", &[EVE]).await?;
+    for permission in [
+        "CreateProjectOnCallDutyPolicyExecutionLog",
+        "CreateAlert",
+        "ReadProjectTeam",
+    ] {
+        let may = json!({
+            "projectId": PROJECT, "teamId": guests, "permission": permission,
+            "isBlockPermission": false,
+        });
+        w.create_row("TeamPermission", may).await?;
+    }
+    chat.connect(EVE, "U0EVE").await?;
+    let command = "page <!subteam^S0PAY|@payments> Login is slow";
+    chat.command("U0EVE", OPS, command).await?;
+    let form = chat.form(2).await?;
+    assert_eq!(said(&form.0), follows_none("@payments"));
+    let headings: Vec<&str> = form.offers().iter().map(|(heading, _)| *heading).collect();
+    assert_eq!(headings, ["People", "Teams"]);
+    assert_eq!(w.count("Alert").await?, 1);
+    Ok(())
+}
+
+/// The form lists a hundred of each kind. Whom it leaves out it names, and says how to page them.
+#[tokio::test]
+async fn the_form_says_whom_its_lists_leave_out() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let nightly = w.on_call_now("Nightly", CAT).await?;
+    w.group_in("Slack", ("S0PAY", "payments"), &[nightly])
+        .await?;
+    // By name they come before everybody else.
+    let a_hundred_more = format!(
+        r#"WITH "people" AS (
+               INSERT INTO "User" ("version", "name", "email", "slug")
+               SELECT 1, 'Aaron ' || n, 'aaron' || n || '@example.com', 'aaron-' || n
+               FROM generate_series(1, 100) n RETURNING "_id"
+           )
+           INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "invitationAcceptedAt")
+           SELECT 1, '{PROJECT}', '{TEAM}', "_id", TRUE, now() FROM "people";
+           INSERT INTO "OnCallDutyPolicySchedule" ("version", "projectId", "name", "slug")
+           SELECT 1, '{PROJECT}', 'A schedule ' || n, 'a-schedule-' || n
+           FROM generate_series(1, 100) n;"#
+    );
+    run_sql(&w.pool, a_hundred_more).await?;
+
+    let command = "page <@U0BOB|bob> <!subteam^S0PAY|@payments>";
+    chat.command("U0ADA", OPS, command).await?;
+    let form = chat.form(1).await?;
+    assert_eq!(
+        said(&form.0),
+        "⚠️ Bob Kahn isn't in the list below. To page them, run /oneuptime page again with them @mentioned and a message.\n⚠️ The on-call schedules @payments follows aren't in the list below. To page them, run /oneuptime page again with @payments and a message."
+    );
+    let who = form.fields().next().ok_or("nobody to pick")?;
+    let hint = who.pointer("/hint/text").and_then(Value::as_str);
+    let hint = hint.unwrap_or_default();
+    assert!(
+        hint.ends_with("5 more people aren't listed. @mention anyone to page them at once."),
+        "{hint}"
+    );
+    assert_eq!(who["element"]["initial_options"], Value::Null);
+    Ok(())
+}
+
+/// Of two policies with one name nobody guesses which is meant: the form asks, and keeps the
+/// message.
+#[tokio::test]
+async fn of_two_policies_with_one_name_the_form_asks_which() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    // Names were not unique in every version.
+    for _ in 0..2 {
+        w.policy("Primary", &[(&[BOB], 5)]).await?;
+    }
+    chat.command("U0ADA", OPS, "page primary: checkout is slow")
+        .await?;
+    let form = chat.form(1).await?;
+    assert_eq!(
+        said(&form.0),
+        "⚠️ More than one on-call policy is called Primary. Pick the one you mean below."
+    );
+    let fields: Vec<&Value> = form.fields().collect();
+    assert_eq!(fields[0]["element"]["initial_options"], Value::Null);
+    assert_eq!(fields[1]["element"]["initial_value"], "checkout is slow");
     assert_eq!(w.count("Alert").await?, 0);
     Ok(())
 }

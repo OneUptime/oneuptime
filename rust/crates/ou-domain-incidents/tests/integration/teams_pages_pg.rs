@@ -184,6 +184,44 @@ async fn a_message_that_says_it_all_pages_at_once() -> TestResult {
     Ok(())
 }
 
+/// A tag pages whoever is on call in the schedules it follows. Teams mentions it by an ID of its
+/// own, so its name tells it, where no other tag has that name.
+#[tokio::test]
+async fn a_tag_pages_the_schedules_it_follows() -> TestResult {
+    let teams = ou_testkit::or_skip!(Teams::new().await?);
+    let w = &teams.on_call;
+    let nightly = w.on_call_now("Nightly", CAT).await?;
+    let tags = "MicrosoftTeams";
+    w.group_in(tags, ("tag-payments", "Payments"), &[nightly])
+        .await?;
+    let page = |title: &str| {
+        let text = format!("page <at>payments</at> {title}");
+        let mut message = teams.message(ADA, OPS, &text, &[]);
+        let mention = json!({
+            "type": "mention", "text": "<at>payments</at>",
+            "mentioned": { "id": "MjQzMTk0", "name": "payments" },
+        });
+        if let Some(entities) = message["entities"].as_array_mut() {
+            entities.push(mention);
+        }
+        message
+    };
+    teams.deliver(&page("Checkout is slow")).await?;
+    let alert = w.alert_called("Checkout is slow").await?;
+    assert_eq!(w.paged(Kind::Alert, alert, 1).await?, ["Cat"]);
+
+    w.group_in(tags, ("tag-of-another-team", "Payments"), &[nightly])
+        .await?;
+    teams.deliver(&page("Search is slow")).await?;
+    let form = teams.form(OPS)?;
+    let note = "OneUptime can't page @payments: it isn't connected to an on-call schedule you can see. Pick the on-call schedule, the team or the people below.";
+    assert!(said(&form).contains(note), "{form}");
+    let message = field(&form, "pageMessage").map(|field| field["value"].clone());
+    assert_eq!(message, Some(json!("Search is slow")));
+    assert_eq!(w.count("Alert").await?, 1);
+    Ok(())
+}
+
 /// In an incident's channel a page is about the incident, and creates nothing.
 #[tokio::test]
 async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {

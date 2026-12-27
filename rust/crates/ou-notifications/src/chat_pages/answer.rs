@@ -111,20 +111,26 @@ pub(super) fn paged(
             join_names(&policies)
         ));
     }
-    let is_nobody_paged = lines.is_empty();
-    if is_nobody_paged {
+    let is_nobody_paged = result.paged.is_empty() && policies.is_empty();
+    if lines.is_empty() {
+        let who = if is_nobody_paged {
+            "Nobody"
+        } else {
+            "Not everyone you picked"
+        };
         lines.push(FeedMarkdown::template(
-            &["⚠️ Nobody was paged about ", "", ""],
+            &[&format!("⚠️ {who} was paged about "), "", ""],
             &[&record, &quoted].map(MarkdownArg::Markdown),
         ));
-        text.push(format!("Nobody was paged about {label}"));
+        text.push(format!("{who} was paged about {label}"));
     }
-    if !result.not_paged.is_empty() {
-        let sentences: Vec<MarkdownArg<'_>> = result
-            .not_paged
-            .iter()
-            .map(|why| MarkdownArg::Text(why))
-            .collect();
+    let sentences: Vec<MarkdownArg<'_>> = result
+        .left_out
+        .iter()
+        .chain(&result.not_paged)
+        .map(|why| MarkdownArg::Text(why))
+        .collect();
+    if !sentences.is_empty() {
         lines.push(FeedMarkdown::bullet_list(&sentences, None));
     }
     if let Some(next) = what_follows(result, shown, is_nobody_paged, product_name) {
