@@ -143,10 +143,9 @@ pub(crate) async fn shown_incidents(
 
     let incident_states = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &INCIDENT_STATE_FULL,
             vec![Filter::Is("projectId", project_id)],
-            ORDER_ASC,
         ))
         .await?;
 
@@ -342,10 +341,9 @@ pub(crate) async fn shown_episodes(
 
     let incident_states = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &INCIDENT_STATE_FULL,
             vec![Filter::Is("projectId", project_id)],
-            ORDER_ASC,
         ))
         .await?;
 
@@ -582,10 +580,9 @@ pub(crate) async fn shown_scheduled_maintenance_events(
 
     let states = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &MAINTENANCE_STATE_SELECT,
             vec![Filter::Is("projectId", project_id)],
-            ORDER_ASC,
         ))
         .await?;
     let state_groups = classify_maintenance_states(&states);

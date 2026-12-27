@@ -7,6 +7,7 @@
 
 use super::*;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::StepsLeft;
 use ou_model_hooks::monitor_template_change::{running_criteria_change, ResolvedRecords};
 use ou_workers::after_a_change::job_of_change;
@@ -353,7 +354,8 @@ async fn load_project_state_ids(
         r#"SELECT "_id", "order", COALESCE("isResolvedState", FALSE) AS "isResolvedState"
            FROM "{state_table}"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC NULLS LAST, "_id" ASC"#
+           ORDER BY {}"#,
+        in_list_order(state_table)
     )))
     .bind(project_id)
     .fetch_all(pool)

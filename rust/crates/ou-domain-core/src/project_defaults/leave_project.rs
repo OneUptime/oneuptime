@@ -14,6 +14,7 @@
 use super::who_left::is_out;
 use super::*;
 use chrono::{DateTime, Duration};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{announce_update, DeleteBy, StepFailure, StepsLeft};
 use ou_model_hooks::ScheduleRosterRefresherRelay;
 use std::collections::BTreeSet;
@@ -669,18 +670,18 @@ impl Leaver<'_> {
         schedules.extend(places.iter().filter_map(|(schedule, _)| *schedule));
         let layers: BTreeSet<Uuid> = places.iter().filter_map(|(_, layer)| *layer).collect();
         for layer in layers {
-            let renumbered = sqlx::query(
+            let renumbered = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"WITH ranked AS (
-                     SELECT "_id", ROW_NUMBER() OVER (
-                       ORDER BY "order" ASC NULLS LAST, "createdAt" ASC, "_id" ASC) AS rn
-                     FROM "OnCallDutyPolicyScheduleLayerUser"
+                     SELECT "_id", ROW_NUMBER() OVER (ORDER BY {}) AS rn
+                     FROM "{TABLE}"
                      WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "deletedAt" IS NULL
                    )
-                   UPDATE "OnCallDutyPolicyScheduleLayerUser" AS t
+                   UPDATE "{TABLE}" AS t
                    SET "order" = ranked.rn::int, "updatedAt" = now()
                    FROM ranked
                    WHERE t."_id" = ranked."_id" AND t."order" IS DISTINCT FROM ranked.rn::int"#,
-            )
+                in_list_order(TABLE)
+            )))
             .bind(layer)
             .execute(self.pool)
             .await;

@@ -201,27 +201,24 @@ pub(super) async fn load_page_resources(
     let project_id = id(&page, "projectId").unwrap_or_default();
     let monitor_statuses = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &MONITOR_STATUS_SELECT,
             vec![Filter::Is("projectId", project_id)],
-            PRIORITY_ASC,
         ))
         .await?;
     let resource_groups = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &OVERVIEW_RESOURCE_GROUP,
             vec![Filter::Is("statusPageId", page_id)],
-            ORDER_ASC,
         ))
         .await?;
     let mut resources = without_archived_monitors(
         state
             .store
-            .read_content(&ContentRead::of(
+            .read_content(&ContentRead::of_list(
                 &OVERVIEW_RESOURCE,
                 vec![Filter::Is("statusPageId", page_id)],
-                ORDER_ASC,
             ))
             .await?,
     );
@@ -431,10 +428,9 @@ async fn load_overview_active_incidents_and_episodes(
     } = ctx;
     let all_incident_states = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &INCIDENT_STATE_FULL,
             vec![Filter::Is("projectId", project_id)],
-            ORDER_ASC,
         ))
         .await?;
     let unresolved_ids = unresolved_incident_state_ids(&all_incident_states);
@@ -624,10 +620,9 @@ async fn load_overview_maintenance_and_announcements(
     } = ctx;
     let maint_states = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &MAINTENANCE_STATE_SELECT,
             vec![Filter::Is("projectId", project_id)],
-            ORDER_ASC,
         ))
         .await?;
     let maint_groups = classify_maintenance_states(&maint_states);
@@ -731,10 +726,9 @@ async fn load_overview_maintenance_and_announcements(
 
     let bar_color_rules = state
         .store
-        .read_content(&ContentRead::of(
+        .read_content(&ContentRead::of_list(
             &BAR_COLOR_RULE,
             vec![Filter::Is("statusPageId", page_id)],
-            ORDER_ASC,
         ))
         .await?;
 

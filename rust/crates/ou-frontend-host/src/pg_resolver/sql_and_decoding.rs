@@ -99,7 +99,7 @@ LEFT JOIN "StatusPageGroup" spg ON spg."_id" = spr."statusPageGroupId" AND spg."
 WHERE spr."statusPageId" = $1
   AND spr."deletedAt" IS NULL
   AND (spr."monitorId" IS NULL OR (m."_id" IS NOT NULL AND m."isArchived" = false))
-ORDER BY spr."order" ASC, spr."createdAt" ASC"#;
+ORDER BY spr."order" ASC, spr."_id" ASC"#;
 
 /// Non-archived monitors inside monitor groups listed on a status page.
 pub(super) const MONITOR_GROUP_RESOURCES_SQL: &str = r#"

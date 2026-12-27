@@ -310,8 +310,8 @@ pub struct StateRow {
     pub is_resolved: bool,
 }
 
-/// Node's list order (`compareListOrderItems`): by number, a row without one
-/// last, then by id (Node reads no creation time with the states).
+/// Which of two states is higher in the project's list: by number, one without a number last. Two
+/// at one number are read in the list's order, and stay in it.
 fn list_order(a: &StateRow, b: &StateRow) -> Ordering {
     match (a.order, b.order) {
         (Some(a_order), Some(b_order)) if a_order != b_order => {
@@ -319,7 +319,7 @@ fn list_order(a: &StateRow, b: &StateRow) -> Ordering {
         }
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        _ => a.id.cmp(&b.id),
+        _ => Ordering::Equal,
     }
 }
 
@@ -335,6 +335,7 @@ pub struct ProjectStates {
 }
 
 impl ProjectStates {
+    /// Those of `rows`, a project's states as its list has them.
     pub fn of(rows: &[StateRow]) -> Self {
         let mut sorted: Vec<&StateRow> = rows.iter().collect();
         sorted.sort_by(|a, b| list_order(a, b));

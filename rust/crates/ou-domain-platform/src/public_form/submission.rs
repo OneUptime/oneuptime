@@ -9,6 +9,7 @@ use crate::pg_store::{failed, id_of, id_text, SYSTEM_ACTOR};
 use crate::state::FormRecord;
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::{PgService, Slug};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -502,16 +503,18 @@ pub(super) async fn pg_load_record_options(
     }
     let id_vec: Option<Vec<Uuid>> = ids.map(|s| s.into_iter().collect());
 
-    let (table, has_color, filter_archived, order_by) = match source {
-        FormTargetOptionsSource::IncidentSeverity => {
-            ("IncidentSeverity", true, true, r#""order" ASC, "name" ASC"#)
+    let (table, has_color, filter_archived) = match source {
+        FormTargetOptionsSource::IncidentSeverity => ("IncidentSeverity", true, true),
+        FormTargetOptionsSource::AlertSeverity => ("AlertSeverity", true, true),
+        FormTargetOptionsSource::Monitor => ("Monitor", false, false),
+        FormTargetOptionsSource::Label => ("Label", true, true),
+        FormTargetOptionsSource::StatusPage => ("StatusPage", false, false),
+    };
+    let order_by = match source {
+        FormTargetOptionsSource::IncidentSeverity | FormTargetOptionsSource::AlertSeverity => {
+            in_list_order(table)
         }
-        FormTargetOptionsSource::AlertSeverity => {
-            ("AlertSeverity", true, true, r#""order" ASC, "name" ASC"#)
-        }
-        FormTargetOptionsSource::Monitor => ("Monitor", false, false, r#""name" ASC"#),
-        FormTargetOptionsSource::Label => ("Label", true, true, r#""name" ASC"#),
-        FormTargetOptionsSource::StatusPage => ("StatusPage", false, false, r#""name" ASC"#),
+        _ => r#""name" ASC"#.to_string(),
     };
 
     let color_sel = if has_color {

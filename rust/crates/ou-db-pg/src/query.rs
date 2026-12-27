@@ -657,11 +657,19 @@ impl SortDirection {
     }
 
     /// The order a list people put in order is read in, its top first.
-    const fn of_list(spec: ListOrderSpec) -> Self {
+    pub(crate) const fn of_list(spec: ListOrderSpec) -> Self {
         if spec.descending {
             Self::Desc
         } else {
             Self::Asc
+        }
+    }
+
+    /// The other way round.
+    pub(crate) const fn reversed(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
         }
     }
 }
@@ -971,6 +979,9 @@ pub fn compile_sort_for(
     if table.table_name == "Label" {
         sort_names_naturally(&mut items);
     }
+    if let Some(spec) = list_order_spec(table.table_name) {
+        sort_ties_as_listed(&mut items, spec);
+    }
 
     // `_id` last, so that rows the sort ties keep one order (every table holds `_id`).
     if !items
@@ -992,6 +1003,32 @@ pub fn compile_sort_for(
         parts.push(format!("{expr} {}{nulls}", item.direction.as_sql()));
     }
     Ok((items, parts.join(", ")))
+}
+
+/// Puts two rows at one number of a list in the order the list shows them, for a sort that ends on
+/// that number: from the list's top down, or from its end up where the number is read the other way
+/// round, so that the first row read is the last one shown (Node's `getListOrderReadSort`). A sort
+/// that names when a row was created, or its ID, says itself which of the two is first.
+fn sort_ties_as_listed(items: &mut Vec<SortItem>, spec: ListOrderSpec) {
+    let own = |item: &SortItem, column: &str| item.relations.is_empty() && item.column == column;
+    let Some(number) = items.last().filter(|item| own(item, spec.column)) else {
+        return;
+    };
+    let says_itself = |item: &SortItem| own(item, "createdAt") || own(item, "_id");
+    if items.iter().any(says_itself) {
+        return;
+    }
+    let direction = if number.direction == SortDirection::of_list(spec) {
+        SortDirection::Asc
+    } else {
+        SortDirection::Desc
+    };
+    items.extend(spec.ties().iter().map(|column| SortItem {
+        relations: Vec::new(),
+        column: (*column).to_string(),
+        direction,
+        nulls: None,
+    }));
 }
 
 /// Puts labels sorted by name in the order people read names in, "Env 2" before "Env 10": by the
@@ -1897,11 +1934,15 @@ mod tests {
         });
         assert!(sanitize_select(incident, depth3.as_object()).is_err());
 
-        // Sort: default createdAt DESC + _id ASC; descending @ListOrderColumn -> priority DESC + _id ASC
+        // Sort: default createdAt DESC + _id ASC; a list that counts down -> priority DESC, the
+        // older of two at one number first.
         let (_, inc_sort) = compile_sort(incident, "t0", None)?;
         assert_eq!(inc_sort, "t0.\"createdAt\" DESC, t0.\"_id\" ASC");
         let (_, rule_sort) = compile_sort(site_rule, "t0", None)?;
-        assert_eq!(rule_sort, "t0.\"priority\" DESC, t0.\"_id\" ASC");
+        assert_eq!(
+            rule_sort,
+            "t0.\"priority\" DESC, t0.\"createdAt\" ASC, t0.\"_id\" ASC"
+        );
         let (_, custom_sort) = compile_sort(
             incident,
             "t0",

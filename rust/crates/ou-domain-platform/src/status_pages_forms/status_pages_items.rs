@@ -84,7 +84,7 @@ pub(super) async fn load_subscribable_resources(
                WHERE r."statusPageId" = $1
                  AND r."deletedAt" IS NULL
                  AND (r."monitorId" IS NULL OR COALESCE(m."isArchived", FALSE) = FALSE)
-               ORDER BY r."order" ASC NULLS LAST, r."createdAt" ASC
+               ORDER BY r."order" ASC, r."_id" ASC
                LIMIT $2"#,
         )
         .bind(page_uuid)

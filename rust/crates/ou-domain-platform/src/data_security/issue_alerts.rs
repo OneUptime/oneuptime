@@ -21,6 +21,7 @@ use crate::security_event_alerting::{unresolved_state_ids, SecurityRecordKind};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, PostgresErrorTranslator};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
@@ -278,11 +279,12 @@ async fn resolve(
     alert_id: Uuid,
     why: &str,
 ) -> Result<(), DbError> {
-    let resolved_state: Option<Uuid> = sqlx::query_scalar(
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "AlertState"
            WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
+           ORDER BY {} LIMIT 1"#,
+        in_list_order("AlertState")
+    )))
     .bind(project_id)
     .fetch_optional(pool)
     .await

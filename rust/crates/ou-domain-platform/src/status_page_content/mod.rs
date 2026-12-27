@@ -48,13 +48,6 @@ pub const MAINTENANCE_NOT_ENABLED: &str = "Maintenance events are not enabled on
 /// Node's `EXAMPLE_UUID`, what its refusal of an ID that is none shows.
 pub(super) const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
-pub(super) const ORDER_ASC: &[(&str, Order)] = &[("order", Order::Ascending)];
-/// As a page shows its resources. Two in the same place come newest first, as Node reads them.
-pub(super) const PLACE_ON_PAGE: &[(&str, Order)] = &[
-    ("order", Order::Ascending),
-    ("createdAt", Order::Descending),
-];
-pub(super) const PRIORITY_ASC: &[(&str, Order)] = &[("priority", Order::Ascending)];
 pub(super) const STARTS_AT_DESC: &[(&str, Order)] = &[("startsAt", Order::Descending)];
 pub(super) const STARTS_AT_ASC: &[(&str, Order)] = &[("startsAt", Order::Ascending)];
 pub(super) const POSTED_AT_ASC: &[(&str, Order)] = &[("postedAt", Order::Ascending)];

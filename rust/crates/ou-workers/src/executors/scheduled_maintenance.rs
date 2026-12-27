@@ -21,6 +21,7 @@ use crate::executors::support::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::CreateBy;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -32,9 +33,6 @@ use uuid::Uuid;
 
 /// The events read at a time (the job's `BATCH_SIZE`).
 const BATCH_SIZE: usize = 500;
-
-/// The most states of a project read at once (`LIMIT_MAX`).
-const LIMIT_MAX: i64 = 10_000;
 
 /// `MonitorMaintenanceSuppression`'s generations: a project's resources under
 /// an ongoing maintenance, which every move of an event changes.
@@ -180,10 +178,10 @@ impl StateRow {
 }
 
 /// The state that is each built-in kind (`getStateListBuiltInRows`): the first
-/// flagged so, in the list's order.
+/// flagged so, in the list's order, which has two at one place as they were read.
 fn built_in_rows(states: &[StateRow]) -> [Option<&StateRow>; 4] {
     let mut sorted: Vec<&StateRow> = states.iter().collect();
-    sorted.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+    sorted.sort_by_key(|state| state.order);
     let mut rows: [Option<&StateRow>; 4] = [None; 4];
     for state in sorted {
         for built_in in BUILT_INS {
@@ -228,21 +226,6 @@ WHERE "deletedAt" IS NULL
   AND "isEndedState" = false
   AND "isResolvedState" = false"#;
 
-/// Every state of those projects, to place their own states in their lists.
-const STATES_OF_PROJECTS_SQL: &str = r#"SELECT _id, "projectId", "order", "isScheduledState",
-  "isOngoingState", "isEndedState", "isResolvedState"
-FROM "ScheduledMaintenanceState"
-WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL"#;
-
-/// A project's states, top first (`getAllScheduledMaintenanceStates`, in the order
-/// Node reads a list in: by place, then oldest first).
-const STATES_OF_PROJECT_SQL: &str = r#"SELECT _id, "order", "isScheduledState",
-  "isOngoingState", "isEndedState", "isResolvedState"
-FROM "ScheduledMaintenanceState"
-WHERE "projectId" = $1 AND "deletedAt" IS NULL
-ORDER BY "order" ASC, "createdAt" ASC
-LIMIT $2"#;
-
 /// The state of an event, and its last timeline entry with the state of that.
 const STATES_OF_EVENT_SQL: &str = r#"SELECT sm."currentScheduledMaintenanceStateId",
   last."_id", last."scheduledMaintenanceStateId"
@@ -254,6 +237,25 @@ LEFT JOIN LATERAL (
   ORDER BY t."startsAt" DESC NULLS LAST, t."createdAt" DESC
   LIMIT 1) last ON TRUE
 WHERE sm."_id" = $1"#;
+
+/// Every state of these projects, the top of a project's list before the rest of it
+/// (`getAllScheduledMaintenanceStates`).
+async fn states_of_projects(
+    deps: &ExecutorDeps,
+    project_ids: &[Uuid],
+) -> Result<Vec<PgRow>, sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT _id, "projectId", "order", "isScheduledState",
+             "isOngoingState", "isEndedState", "isResolvedState"
+           FROM "ScheduledMaintenanceState"
+           WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL
+           ORDER BY {}"#,
+        in_list_order("ScheduledMaintenanceState")
+    )))
+    .bind(project_ids)
+    .fetch_all(&deps.pool)
+    .await
+}
 
 /// The queries for the events in the `phase` in every project at once
 /// (`getEventQueriesOfEveryProject`): the built-in state by its flag, and the
@@ -271,9 +273,7 @@ async fn event_queries_of_every_project(
     if project_ids.is_empty() {
         return Ok(queries);
     }
-    let rows = sqlx::query(STATES_OF_PROJECTS_SQL)
-        .bind(&project_ids)
-        .fetch_all(&deps.pool)
+    let rows = states_of_projects(deps, &project_ids)
         .await
         .map_err(failed)?;
     let mut states_by_project: HashMap<Uuid, Vec<StateRow>> = HashMap::new();
@@ -418,10 +418,7 @@ async fn move_event(
     let target = match target_by_project.get(&event.project_id) {
         Some(target) => *target,
         None => {
-            let states = sqlx::query(STATES_OF_PROJECT_SQL)
-                .bind(event.project_id)
-                .bind(LIMIT_MAX)
-                .fetch_all(&deps.pool)
+            let states = states_of_projects(deps, &[event.project_id])
                 .await
                 .map_err(describe)?
                 .iter()
@@ -597,9 +594,9 @@ mod tests {
     }
 
     /// The list `ScheduledMaintenanceStartUtil` was run on with ts-node, and what it
-    /// gave: the ongoing state is the first flagged so from the top, states in the
-    /// same place ordered by id ("Ongoing A"); a state of the project's own waits to
-    /// start below Scheduled and above Ongoing, and is in progress below Ongoing and
+    /// gave: the ongoing state is the first flagged so from the top, of two in the same
+    /// place the one read first, which is the older; a state of the project's own waits
+    /// to start below Scheduled and above Ongoing, and is in progress below Ongoing and
     /// above Ended.
     #[test]
     fn states_are_placed_as_node_places_them() -> Result<(), uuid::Error> {
@@ -607,8 +604,8 @@ mod tests {
         let draft = state("00000000-0000-4000-8000-000000000001", 1, "")?;
         let scheduled = state("00000000-0000-4000-8000-000000000002", 2, "s")?;
         let confirmed = state("00000000-0000-4000-8000-000000000003", 3, "")?;
-        let ongoing_b = state("00000000-0000-4000-8000-0000000000b4", 4, "o")?;
-        let ongoing_a = state("00000000-0000-4000-8000-0000000000a4", 4, "o")?;
+        let ongoing = state("00000000-0000-4000-8000-0000000000b4", 4, "o")?;
+        let newer_ongoing = state("00000000-0000-4000-8000-0000000000a4", 4, "o")?;
         let verifying = state("00000000-0000-4000-8000-000000000005", 5, "")?;
         let ended = state("00000000-0000-4000-8000-000000000006", 6, "e")?;
         let archived = state("00000000-0000-4000-8000-000000000008", 8, "")?;
@@ -617,17 +614,14 @@ mod tests {
             draft.clone(),
             scheduled.clone(),
             confirmed.clone(),
-            ongoing_b,
-            ongoing_a.clone(),
+            ongoing.clone(),
+            newer_ongoing,
             verifying.clone(),
             ended.clone(),
             archived.clone(),
         ];
 
-        assert_eq!(
-            built_in_state(&states, BuiltIn::Ongoing),
-            Some(ongoing_a.id)
-        );
+        assert_eq!(built_in_state(&states, BuiltIn::Ongoing), Some(ongoing.id));
         assert_eq!(built_in_state(&states, BuiltIn::Ended), Some(ended.id));
         assert_eq!(
             built_in_state(std::slice::from_ref(&draft), BuiltIn::Ongoing),

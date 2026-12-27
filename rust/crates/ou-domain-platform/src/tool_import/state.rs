@@ -14,6 +14,7 @@ use super::types::{
     ToolImportResourceKind as Kind, ToolImportSource,
 };
 use ou_db_pg::grant_ceiling;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::metadata::{find_column, find_table};
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PlanType, RbacEngine};
 use ou_model_hooks::resource_defaults::{
@@ -380,14 +381,15 @@ async fn read_incident_defaults(
     ),
     DbError,
 > {
-    let states = sqlx::query(
+    let states = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id"::text AS id, "name",
                   COALESCE("isCreatedState", false) AS is_created,
                   COALESCE("isResolvedState", false) AS is_resolved
              FROM "IncidentState"
             WHERE "projectId" = $1 AND "deletedAt" IS NULL
-            ORDER BY "order" ASC NULLS LAST, "_id" ASC"#,
-    )
+            ORDER BY {}"#,
+        in_list_order("IncidentState")
+    )))
     .bind(project)
     .fetch_all(pool)
     .await
