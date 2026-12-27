@@ -59,6 +59,30 @@ async fn insert_user(pool: &sqlx::PgPool, id: Uuid, email: &str, name: &str) -> 
     Ok(())
 }
 
+/// An AI insight of each status there is, named after it.
+async fn insert_insights(pool: &sqlx::PgPool, project_id: Uuid) -> TestResult {
+    for status in [
+        "Detected",
+        "ActionRequired",
+        "FixOpened",
+        "Resolved",
+        "Dismissed",
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIInsight" (
+                   "version", "projectId", "insightType", "status", "severity", "fingerprint",
+                   "title", "detailMarkdown", "firstSeenAt", "lastSeenAt"
+               ) VALUES (1, $1, 'TraceLatencyRegression', $2, 'High', $2, $3, 'Details', NOW(), NOW())"#,
+        )
+        .bind(project_id)
+        .bind(status)
+        .bind(format!("Latency jump: {status}"))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn header_counts_live_pg_full_parity_and_rbac() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -465,29 +489,7 @@ async fn header_counts_live_pg_full_parity_and_rbac() -> TestResult {
         .await?;
     }
 
-    // AIInsight: 1 Detected, 1 ActionRequired, 1 Dismissed => 2 new/active insights.
-    for (status, fp) in [
-        ("Detected", "fp-1"),
-        ("ActionRequired", "fp-2"),
-        ("Dismissed", "fp-3"),
-    ] {
-        sqlx::query(
-            r#"INSERT INTO "AIInsight" (
-                   "_id", "version", "projectId", "insightType", "status", "severity",
-                   "fingerprint", "title", "detailMarkdown", "firstSeenAt", "lastSeenAt",
-                   "createdAt", "updatedAt"
-               ) VALUES (
-                   $1, 1, $2, 'Anomaly', $3, 'High',
-                   $4, 'Latency jump', 'Details', NOW(), NOW(), NOW(), NOW()
-               )"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(proj_a)
-        .bind(status)
-        .bind(fp)
-        .execute(&pool)
-        .await?;
-    }
+    insert_insights(&pool, proj_a).await?;
 
     // Authorize owner_id as ProjectOwner in BOTH proj_a and proj_b.
     let owner_str = owner_id.to_string();
@@ -523,7 +525,8 @@ async fn header_counts_live_pg_full_parity_and_rbac() -> TestResult {
     assert_eq!(body["dataSecurityIssuesCount"], 1);
     assert_eq!(body["dataObservabilityIssuesCount"], 6);
     assert_eq!(body["unresolvedExceptionsCount"], 2);
-    assert_eq!(body["aiInsightsCount"], 2);
+    // What asks for attention: neither what is only noted nor what has its fix on its way.
+    assert_eq!(body["aiInsightsCount"], 1);
 
     // 2. Product flags omitted/false -> product-gated counts stay 0 while core counts stay live.
     let base_resp = send_json(
@@ -588,6 +591,7 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     insert_user(&pool, owner_id, "owner@home.test", "Owner").await?;
     insert_user(&pool, member_id, "member@home.test", "Member").await?;
     insert_user(&pool, other_id, "other@home.test", "Other").await?;
+    insert_insights(&pool, project_id).await?;
 
     // Monitor statuses & monitors.
     let mon_op = Uuid::new_v4();
@@ -919,6 +923,12 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     assert_eq!(
         body["pendingSecurityApprovals"]["items"][0]["playbookName"],
         "Contain"
+    );
+    // As many insights as the header counts.
+    assert_eq!(body["newAiInsights"]["count"], 1);
+    assert_eq!(
+        body["newAiInsights"]["items"][0]["title"],
+        "Latency jump: ActionRequired"
     );
 
     // 2. Owner filter (`owners` OwnedBy wire object): narrows to only incidents owned by owner_id.

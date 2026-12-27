@@ -299,6 +299,82 @@ describe("AI Insights inline quick-triage & bulk triage", () => {
     ).toBeInTheDocument();
   });
 
+  /*
+   * Undo puts back what was there: an insight that was only noted does not
+   * come to ask for attention by it (Reopen, a person's own word, does).
+   */
+  test("Undo of closing noted insights leaves them noted, one by one and together", async () => {
+    const reopened: () => Array<JSONObject> = (): Array<JSONObject> => {
+      return POST_CALLS.filter((call: { url: string }): boolean => {
+        return call.url.endsWith("/ai-insight/reopen");
+      }).map((call: { data: JSONObject }): JSONObject => {
+        return call.data;
+      });
+    };
+    const undo: (testId: string) => Promise<void> = async (
+      testId: string,
+    ): Promise<void> => {
+      await act(async () => {
+        Toast.getToasts()
+          .find((item: ToastItem): boolean => {
+            return item.dataTestId === testId;
+          })
+          ?.action?.onClick();
+      });
+    };
+    rows = [
+      buildInsight({ index: 1, status: AIInsightStatus.Detected }),
+      buildInsight({
+        index: 2,
+        status: AIInsightStatus.Detected,
+        verdict: AIInsightHumanVerdict.Confirmed,
+      }),
+      buildInsight({ index: 3, status: AIInsightStatus.ActionRequired }),
+    ];
+    renderInbox();
+    await screen.findByText("Latency spike in checkout-1");
+
+    const firstRow: HTMLElement = screen.getAllByTestId("ai-insight-row")[0]!;
+    await act(async () => {
+      fireEvent.click(within(firstRow).getByTestId("ai-insight-quick-resolve"));
+    });
+    expect(firstRow).toHaveTextContent("Resolved");
+    await undo("ai-insight-triage-toast");
+    expect(reopened()).toEqual([
+      { insightId: "00000000-0000-4000-8000-000000000001", asNoted: true },
+    ]);
+    expect(firstRow).toHaveTextContent("Noted");
+
+    POST_CALLS.length = 0;
+    fireEvent.click(screen.getByTestId("ai-insights-select-all"));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("ai-insights-bulk-dismiss"));
+    });
+    await undo("ai-insights-bulk-toast");
+    await waitFor(() => {
+      expect(reopened()).toHaveLength(3);
+    });
+    expect(
+      reopened()
+        .map((data: JSONObject): string => {
+          return JSON.stringify(data);
+        })
+        .sort(),
+    ).toEqual([
+      '{"insightId":"00000000-0000-4000-8000-000000000001","asNoted":true}',
+      '{"insightId":"00000000-0000-4000-8000-000000000002","asNoted":true}',
+      '{"insightId":"00000000-0000-4000-8000-000000000003"}',
+    ]);
+    // What a person had confirmed is confirmed again, and still only noted.
+    expect(
+      POST_CALLS.filter((call: { data: JSONObject }): boolean => {
+        return call.data["verdict"] === AIInsightHumanVerdict.Confirmed;
+      }).map((call: { data: JSONObject }): unknown => {
+        return call.data["insightId"];
+      }),
+    ).toEqual(["00000000-0000-4000-8000-000000000002"]);
+  });
+
   test("bulk-triage bar dismisses and resolves selected rows via runBulkAction with Undo toast", async () => {
     renderInbox();
 

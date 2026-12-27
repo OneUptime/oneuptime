@@ -17,6 +17,7 @@ use super::{
     build, window_start, ActivityInsights, Commands, Input, Investigation, PreventiveInsight,
     Scope, Subject,
 };
+use crate::insight_scan::attention::IN_FRONT_OF_PEOPLE;
 use crate::investigation_card::SubjectKind;
 use crate::unified_approval::{row_text, row_time};
 
@@ -32,12 +33,9 @@ const MAX_LISTED_RUNS: usize = 100;
 /// The most findings that are read. The page lists fewer.
 const MAX_FINDINGS: i64 = 200;
 
-/// Where a finding stands that nobody has dealt with yet (`AIInsightStatus`).
-const OPEN: [&str; 3] = ["Detected", "ActionRequired", "FixOpened"];
-
-/// The newest open findings about one resource: those whose fingerprint has its id between two
-/// colons, and those about an exception of its own.
-const OPEN_FINDINGS: &str = r#"SELECT finding."_id" FROM "AIInsight" finding
+/// The newest findings about one resource that stand at one of these statuses: those whose
+/// fingerprint has its id between two colons, and those about an exception of its own.
+const FINDINGS: &str = r#"SELECT finding."_id" FROM "AIInsight" finding
  WHERE finding."projectId" = $1 AND finding.status = ANY($2) AND finding."deletedAt" IS NULL
    AND ($3::text = ANY(string_to_array(lower(finding.fingerprint), ':'))
         OR EXISTS (SELECT 1 FROM "TelemetryException" raised
@@ -361,14 +359,14 @@ impl Reads<'_> {
     }
 
     /// What OneUptime AI found wrong with the resource before anybody was paged for it, of what
-    /// the reader may see.
+    /// the reader may see: what is only noted is no risk to lead with.
     async fn open_findings(
         &mut self,
         resource: &Resource,
     ) -> Result<Vec<PreventiveInsight>, DbError> {
-        let ids: Vec<Uuid> = sqlx::query_scalar(OPEN_FINDINGS)
+        let ids: Vec<Uuid> = sqlx::query_scalar(FINDINGS)
             .bind(self.by.project_id)
-            .bind(&OPEN[..])
+            .bind(&IN_FRONT_OF_PEOPLE[..])
             .bind(resource.id.to_string())
             .bind(resource.id)
             .bind(MAX_FINDINGS)

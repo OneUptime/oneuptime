@@ -1,4 +1,3 @@
-import AIInsightSeverity from "../../Types/AI/AIInsightSeverity";
 import {
   ProfileFixReason,
   ProfileHotspotEvidence,
@@ -69,10 +68,6 @@ export const PROFILE_INSIGHT_MIN_WINDOW_SAMPLES: number = 500;
 export const PROFILE_INSIGHT_MIN_FUNCTION_SAMPLES: number = 50;
 export const PROFILE_INSIGHT_MIN_BASELINE_SAMPLES: number = 500;
 
-// A finding this large, or a growth this large, is High; the rest Medium.
-export const PROFILE_INSIGHT_HIGH_SHARE_PERCENT: number = 25;
-export const PROFILE_INSIGHT_HIGH_GROWTH_POINTS: number = 10;
-
 // The kinds of profile slow code is looked for in: time.
 export const PROFILE_INSIGHT_CATEGORIES: ReadonlyArray<ProfileCategory> = [
   ProfileCategory.Cpu,
@@ -141,25 +136,6 @@ export function getProfileInsightReason(
   }
 
   return null;
-}
-
-export function getProfileInsightSeverity(
-  reading: ProfileInsightReading,
-  reason: ProfileFixReason,
-): AIInsightSeverity {
-  const growth: number = isFiniteNumber(reading.ownShareBefore)
-    ? reading.ownShare - reading.ownShareBefore
-    : 0;
-
-  if (
-    reading.ownShare >= PROFILE_INSIGHT_HIGH_SHARE_PERCENT ||
-    (reason === ProfileFixReason.Grew &&
-      growth >= PROFILE_INSIGHT_HIGH_GROWTH_POINTS)
-  ) {
-    return AIInsightSeverity.High;
-  }
-
-  return AIInsightSeverity.Medium;
 }
 
 /*

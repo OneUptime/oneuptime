@@ -8,6 +8,7 @@ use super::super::verdict::{
 };
 use super::*;
 use crate::code_fix::lessons::capture::CaptureOutcome;
+use crate::insight_scan::attention::is_only_noted;
 use crate::pipelines::ClosedLoopEventNotification;
 use crate::recent_changes::{
     first_value, COMMIT_SHA_KEYS, REPOSITORY_URL_KEYS, SOURCE_KEYS, VERSION_KEYS,
@@ -857,10 +858,10 @@ impl FixProductionVerifier {
         Ok(())
     }
 
-    /// A verified fix resolves the insight that asked for it; a regressed one puts it back in
-    /// front of people (`markInsight`). An insight someone dismissed stays dismissed, and one
-    /// already where the verdict would put it is left as it is. A failure is logged: the
-    /// verdict stands either way.
+    /// A verified fix resolves the insight that asked for it; a regressed one puts it back where
+    /// it was (`markInsight`): in front of people, or among what is only noted. An insight someone
+    /// dismissed stays dismissed, and one already where the verdict would put it is left as it is.
+    /// A failure is logged: the verdict stands either way.
     pub(super) async fn mark_insight(
         &self,
         fix: &FollowedFix,
@@ -868,8 +869,8 @@ impl FixProductionVerifier {
         status: FixProductionStatus,
     ) {
         let marked = async {
-            let current: Option<String> = sqlx::query_scalar(
-                r#"SELECT "status" FROM "AIInsight"
+            let current: Option<(String, String)> = sqlx::query_as(
+                r#"SELECT "status", "severity" FROM "AIInsight"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(insight_id)
@@ -877,7 +878,7 @@ impl FixProductionVerifier {
             .fetch_optional(&self.pool)
             .await
             .map_err(database_error)?;
-            let Some(current) = current else {
+            let Some((current, severity)) = current else {
                 return Ok(());
             };
             if current == INSIGHT_DISMISSED {
@@ -885,6 +886,8 @@ impl FixProductionVerifier {
             }
             let next = if status == FixProductionStatus::Verified {
                 INSIGHT_RESOLVED
+            } else if is_only_noted(&severity) {
+                INSIGHT_NOTED
             } else {
                 INSIGHT_ACTION_REQUIRED
             };

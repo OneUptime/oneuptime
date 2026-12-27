@@ -117,7 +117,7 @@ Scope it to some services with the dropdown beside the time picker. When a time 
 
 ## Find and fix slow and failing operations with AI
 
-Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's traces from the last hour for operations that are slow, that fail, or whose traces cannot say why, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request to fix it when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 An operation is a service's spans of one name, such as `GET /orders`. OneUptime reads a service once it sent at least 100 spans in the last hour, and files three kinds of finding:
 
@@ -139,7 +139,7 @@ OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all th
 
 ### AI rules
 
-With no rule, OneUptime AI looks into every problem it finds in your traces right away, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into every problem it finds in your traces, and opens a pull request for each one it can fix while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |

@@ -169,7 +169,7 @@ AI behöver tre saker först: en LLM-leverantör, ett anslutet förråd (på Git
 
 ## Hitta och åtgärda nya och ökande undantag med AI
 
-Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request för vart och ett den kan åtgärda när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plötsligt inträffar mycket oftare och efter tjänster vars undantag saknar stack trace, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request för vart och ett den kan åtgärda när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telem
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI varje undantag den hittar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

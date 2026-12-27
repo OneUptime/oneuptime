@@ -337,7 +337,7 @@ De pagina van een trace linkt ook naar de Profiler op de service van de trace, v
 
 ## Trage code vinden en oplossen met AI
 
-Elk uur doorzoekt OneUptime de profielen van elke dienst op uw eigen code die een groot of groeiend deel van de tijd van de dienst kost, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan en opent een pull request die de code lichter maakt wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
+Elk uur doorzoekt OneUptime de profielen van elke dienst op uw eigen code die een groot of groeiend deel van de tijd van de dienst kost, en legt wat het vindt vast als AI-inzichten, met het bewijs. Daarna onderzoekt OneUptime AI elk ervan dat aanhoudt en opent een pull request die de code lichter maakt wanneer oplossen aan staat. Er wordt nooit iets samengevoegd: uw team beoordeelt elke pull request.
 
 Een functie van uw eigen code wordt vastgelegd als de dienst in het afgelopen uur minstens 500 samples stuurde, de functie minstens 50 daarvan, en:
 
@@ -354,7 +354,7 @@ OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle teleme
 
 ### AI-regels
 
-Zonder regel onderzoekt OneUptime AI alle gevonden trage code meteen en opent voor elk een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
+Zonder regel onderzoekt OneUptime AI alle gevonden trage code en opent voor elk een pull request zolang oplossen aan staat. De **AI-regels** onder **Meer instellingen** beperken dat, in drie stappen:
 
 | Stap | Wat die beslist |
 | --- | --- |

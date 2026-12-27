@@ -364,7 +364,26 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_ne!(body["status"], "Resolved");
+    assert_eq!(body["status"], "ActionRequired");
+
+    // The closing of a noted insight is undone: it is noted again and asks for nothing.
+    let (st, _, _) = post_json(
+        &app,
+        "/api/ai-insight/resolve",
+        json!({ "projectId": project_id, "insightId": insight_id }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body, _) = post_json(
+        &app,
+        "/api/ai-insight/reopen",
+        json!({ "projectId": project_id, "insightId": insight_id, "asNoted": true }),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "Detected");
 
     // 3. Auto-remediation approve, dry-run, dismiss, save-as-runbook, try-again, round, round-try-again (in-memory)
     let sugg_id = Uuid::new_v4().to_string();

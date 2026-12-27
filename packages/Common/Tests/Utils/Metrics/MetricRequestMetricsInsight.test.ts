@@ -11,7 +11,6 @@
  * OneUptime asks the AI for it.
  */
 
-import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightType from "../../../Types/AI/AIInsightType";
 import { MetricInsightEvidence } from "../../../Types/AI/AIInsightEvidence";
 import {
@@ -42,7 +41,6 @@ import {
   getEvidenceServedProtocols,
   getMetricFixRequestTitle,
   getMetricInsightFingerprint,
-  getMetricInsightSeverity,
   getMetricInsightTitle,
   getMissingRequestMetricNames,
   isMetricInsightFingerprintOfService,
@@ -589,10 +587,6 @@ describe("the Missing Request Metrics finding", () => {
         serviceName: "checkout",
       }),
     ).toBe("checkout sends no metrics for the requests it handles");
-  });
-
-  test("is Low: nothing is wrong yet, what it costs is visibility", () => {
-    expect(getMetricInsightSeverity(evidence())).toBe(AIInsightSeverity.Low);
   });
 
   test("its problem, in sentences: the spans, the metrics it sent, the ones it never did, and its busiest requests", () => {

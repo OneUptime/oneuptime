@@ -4,7 +4,7 @@
 //! (`enableInsightFixTasks`), what AI Insights itself finds gets the fix its evidence points at,
 //! for the team to review - never merged:
 //!
-//! - a trace latency regression, as it is filed: the performance fix the findings of its
+//! - a trace latency regression, as it asks for attention: the performance fix the findings of its
 //!   slowest request's spans ground (`FixPerformance`), only with a finding worth fixing
 //!   ([`route_new_latency_fix`]);
 //! - a new or rising exception, once its investigation found a fault of the code: the
@@ -118,8 +118,8 @@ fn latency_fix_of(
     (!findings.is_empty()).then_some((trace_id, findings, locations))
 }
 
-/// The performance fix of a latency regression AI Insights just filed (`routeInsightFix` for
-/// `TraceLatencyRegression`), linked to it: its run, or none - AI Insights' fixes off, the
+/// The performance fix of a latency regression that asks for attention now (`routeInsightFix`
+/// for `TraceLatencyRegression`), linked to it: its run, or none - AI Insights' fixes off, the
 /// Traces product fixing its own, no finding worth fixing, or a gate of the fix in the way.
 pub async fn route_new_latency_fix(
     code: &CodeTaskApiState,

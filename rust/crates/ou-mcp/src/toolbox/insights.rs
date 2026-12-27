@@ -24,7 +24,7 @@ const STATUSES: [&str; 5] = [
 
 /// What the insights inbox calls a status, a severity and what the triage made of one.
 const STATUS_NAMES: [(&str, &str); 5] = [
-    ("Detected", "Detected"),
+    ("Detected", "Noted"),
     ("ActionRequired", "Needs Attention"),
     ("FixOpened", "Fix task"),
     ("Resolved", "Resolved"),

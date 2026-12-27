@@ -21,6 +21,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 mod about;
+mod attention;
 mod first_day;
 mod turns;
 
@@ -62,6 +63,22 @@ async fn seed_project(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// Minutes go by: what the project's scans found so far is that much older.
+async fn time_passes(pool: &PgPool, project_id: Uuid, minutes: i32) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "AIInsight"
+              SET "createdAt" = "createdAt" - make_interval(mins => $2),
+                  "firstSeenAt" = "firstSeenAt" - make_interval(mins => $2),
+                  "lastSeenAt" = "lastSeenAt" - make_interval(mins => $2)
+            WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .bind(minutes)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// A service that OneUptime has known for a month.
@@ -145,7 +162,8 @@ fn about_of(row: &sqlx::postgres::PgRow) -> Result<About, sqlx::Error> {
 }
 
 #[tokio::test]
-async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal() -> TestResult {
+async fn a_new_exception_is_noted_asks_once_it_lasts_and_is_quiet_after_a_dismissal() -> TestResult
+{
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool, true, false).await?;
     let service_id = seed_service(&pool, project_id, "checkout").await?;
@@ -230,14 +248,13 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     let summary = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(summary.skipped, None);
     assert_eq!(summary.projects_scanned, 1);
-    assert_eq!(summary.created, 1);
-    assert_eq!(summary.routed, 1);
+    assert_eq!((summary.created, summary.now_asking), (1, 0));
 
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row.try_get::<String, _>("insightType")?, "NewException");
-    assert_eq!(row.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(row.try_get::<String, _>("status")?, "Detected");
     assert_eq!(row.try_get::<String, _>("severity")?, "Medium");
     assert_eq!(row.try_get::<i32, _>("occurrenceCount")?, 1);
     assert_eq!(
@@ -301,13 +318,23 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     .await?;
     let summary = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!((summary.created, summary.refreshed), (0, 1));
+    assert_eq!(summary.now_asking, 0);
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].try_get::<i32, _>("occurrenceCount")?, 2);
-    assert_eq!(rows[0].try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(rows[0].try_get::<String, _>("status")?, "Detected");
     let kept: Value = rows[0].try_get("evidence")?;
     assert_eq!(kept["exception"]["totalOccurrenceCount"], 8);
     assert_eq!(kept["codeOwners"], owners);
+
+    // It goes on, so it asks for attention, once.
+    time_passes(&pool, project_id, 75).await?;
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.refreshed, summary.now_asking), (1, 1));
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows[0].try_get::<String, _>("status")?, "ActionRequired");
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.refreshed, summary.now_asking), (1, 0));
 
     // Dismissed: quiet for 30 days, then filed again.
     let insight_id: Uuid = rows[0].try_get("_id")?;
@@ -330,7 +357,7 @@ async fn a_new_exception_is_filed_routed_refreshed_and_quiet_after_a_dismissal()
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].try_get::<String, _>("status")?, "Dismissed");
-    assert_eq!(rows[1].try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(rows[1].try_get::<String, _>("status")?, "Detected");
     Ok(())
 }
 
@@ -471,7 +498,11 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
 
     let scanner = InsightScanner::new(pool.clone(), None, products(&pool, ""), None);
     let summary = scanner.scan_all_projects(&never_out_of_time).await;
-    assert_eq!((summary.created, summary.routed), (1, 1));
+    assert_eq!((summary.created, summary.now_asking), (1, 0));
+    // A suggestion is noted, however long it holds.
+    time_passes(&pool, project_id, 75).await?;
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((summary.refreshed, summary.now_asking), (1, 0));
 
     let rows = insights(&pool, project_id).await?;
     assert_eq!(rows.len(), 1);
@@ -480,7 +511,7 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
         row.try_get::<String, _>("insightType")?,
         "ExceptionMissingStackTrace"
     );
-    assert_eq!(row.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(row.try_get::<String, _>("status")?, "Detected");
     assert_eq!(row.try_get::<String, _>("severity")?, "Low");
     assert_eq!(
         row.try_get::<String, _>("fingerprint")?,
@@ -561,18 +592,18 @@ async fn the_exceptions_lane_files_a_service_whose_exceptions_carry_no_stack_tra
 }
 
 #[tokio::test]
-async fn a_stranded_insight_is_routed_and_the_server_switch_stops_the_scan() -> TestResult {
+async fn the_server_switch_stops_the_scan_and_what_was_noted_asks_on_the_next() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     // The Exceptions lane alone has the scan run.
     let project_id = seed_project(&pool, false, true).await?;
-    let stranded = Uuid::new_v4();
+    let noted = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status",
                "severity", "fingerprint", "title", "detailMarkdown", "firstSeenAt", "lastSeenAt")
            VALUES ($1, 1, $2, 'NewException', 'Detected', 'Medium', 'new-exception:x', 'x', 'x',
-                   NOW(), NOW())"#,
+                   NOW() - INTERVAL '75 minutes', NOW())"#,
     )
-    .bind(stranded)
+    .bind(noted)
     .bind(project_id)
     .execute(&pool)
     .await?;
@@ -583,7 +614,7 @@ async fn a_stranded_insight_is_routed_and_the_server_switch_stops_the_scan() -> 
     assert!(summary.skipped.is_some());
     assert_eq!(summary.projects_scanned, 0);
     let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
-        .bind(stranded)
+        .bind(noted)
         .fetch_one(&pool)
         .await?;
     assert_eq!(status, "Detected");
@@ -596,9 +627,9 @@ async fn a_stranded_insight_is_routed_and_the_server_switch_stops_the_scan() -> 
 
     let summary = on.scan_all_projects(&never_out_of_time).await;
     assert_eq!(summary.projects_scanned, 1);
-    assert_eq!(summary.routed, 1);
+    assert_eq!(summary.now_asking, 1);
     let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIInsight" WHERE "_id" = $1"#)
-        .bind(stranded)
+        .bind(noted)
         .fetch_one(&pool)
         .await?;
     assert_eq!(status, "ActionRequired");
@@ -784,7 +815,7 @@ async fn spiking_exceptions_and_error_logs_are_counted_in_clickhouse() -> TestRe
         spike.try_get::<String, _>("fingerprint")?,
         format!("exception-spike:{spiking}")
     );
-    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(spike.try_get::<String, _>("status")?, "Detected");
     assert_eq!(spike.try_get::<String, _>("severity")?, "High");
     assert_eq!(
         spike.try_get::<String, _>("title")?,
@@ -1180,7 +1211,7 @@ async fn the_traces_lane_files_slow_failing_and_untraced_operations() -> TestRes
     .with_look_claims(Arc::clone(&claims));
     let summary = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(summary.created, 3, "{summary:?}");
-    assert_eq!(summary.routed, 3, "{summary:?}");
+    assert_eq!(summary.now_asking, 0, "{summary:?}");
 
     let rows = insights(&pool, project_id).await?;
     let of = |insight_type: &str| {
@@ -1200,7 +1231,7 @@ async fn the_traces_lane_files_slow_failing_and_untraced_operations() -> TestRes
         slow.try_get::<String, _>("fingerprint")?,
         format!("trace-slow:{checkout}:GET /orders")
     );
-    assert_eq!(slow.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(slow.try_get::<String, _>("status")?, "Detected");
     assert_eq!(slow.try_get::<String, _>("severity")?, "High");
     assert_eq!(
         slow.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
@@ -1522,7 +1553,7 @@ async fn the_profiles_lane_reads_the_profiled_services_and_files_slow_code() -> 
         insight.try_get::<String, _>("insightType")?,
         "ProfileHotspot"
     );
-    assert_eq!(insight.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(insight.try_get::<String, _>("status")?, "Detected");
     assert_eq!(
         insight.try_get::<String, _>("title")?,
         "parseOrder grew to 30% of the CPU time in checkout, from 5.0%"
@@ -1765,7 +1796,7 @@ async fn the_logs_lane_files_error_missing_and_noisy_logs() -> TestResult {
         format!("log-error:{checkout}:payment <num> failed for order <uuid>")
     );
     assert_eq!(error.try_get::<String, _>("severity")?, "Medium");
-    assert_eq!(error.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(error.try_get::<String, _>("status")?, "Detected");
     assert_eq!(
         error.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
         Some(checkout)
@@ -2099,8 +2130,8 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
         attribute.try_get::<String, _>("title")?,
         "http.client.duration in checkout records 1,200 different user.id values an hour"
     );
-    assert_eq!(attribute.try_get::<String, _>("severity")?, "Medium");
-    assert_eq!(attribute.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(attribute.try_get::<String, _>("severity")?, "Low");
+    assert_eq!(attribute.try_get::<String, _>("status")?, "Detected");
     assert_eq!(
         attribute.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
         Some(checkout)
@@ -2129,7 +2160,7 @@ async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> Tes
         histogram.try_get::<String, _>("title")?,
         "orders.placed in checkout puts 95% of its values in its smallest bucket"
     );
-    assert_eq!(histogram.try_get::<String, _>("severity")?, "Medium");
+    assert_eq!(histogram.try_get::<String, _>("severity")?, "Low");
     let evidence: Value = histogram.try_get("evidence")?;
     assert_eq!(evidence["metric"]["bucketProblem"], "BelowSmallestBucket");
     assert_eq!(evidence["metric"]["bucketShare"], 95);
@@ -3200,7 +3231,7 @@ async fn ai_insights_files_an_ai_service_whose_answers_went_bad() -> TestResult 
         spike.try_get::<String, _>("insightType")?,
         "LlmBadAnswerSpike"
     );
-    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(spike.try_get::<String, _>("status")?, "Detected");
     assert_eq!(
         spike.try_get::<String, _>("title")?,
         "AI bad answers spiked to 31.7% (Cut off) on gpt-4o chat in support-copilot"
@@ -3964,7 +3995,7 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
         format!("rum-frustration:{storefront}:/checkout")
     );
     assert_eq!(spike.try_get::<String, _>("severity")?, "High");
-    assert_eq!(spike.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(spike.try_get::<String, _>("status")?, "Detected");
     assert_eq!(
         spike
             .try_get::<Option<String>, _>("serviceName")?
@@ -4037,9 +4068,14 @@ async fn ai_insights_files_rum_frustration_spikes_and_web_vitals_regressions() -
             .collect::<Vec<_>>()
     );
 
-    // Still found on the next scan: refreshed, not filed again.
+    // Still found on the next scan: refreshed, not filed again, and asking for attention once
+    // they lasted.
     let again = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!((again.created, again.refreshed), (0, 2), "{again:?}");
+    assert_eq!(again.now_asking, 0, "{again:?}");
+    time_passes(&pool, project_id, 75).await?;
+    let later = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!((later.refreshed, later.now_asking), (2, 2), "{later:?}");
     Ok(())
 }
 

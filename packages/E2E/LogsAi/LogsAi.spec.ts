@@ -641,7 +641,7 @@ test.describe("Logs → AI → Settings", () => {
     await expect(advanced).toBeVisible({ timeout: 60000 });
     // A pull request for each problem it can fix, not for each problem.
     await expect(advanced).toContainText(
-      "OneUptime AI looks into every problem it finds in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
+      "OneUptime AI looks into every problem it finds in your logs, and opens a pull request for each one it can fix while fixing is on.",
     );
     await advanced.getByRole("button", { name: /More settings/ }).click();
 
@@ -649,7 +649,7 @@ test.describe("Logs → AI → Settings", () => {
     if (!isPhone(testInfo)) {
       await expect(
         page.getByText(
-          "With no rule, OneUptime AI looks into every problem in your logs right away, and opens a pull request for each one it can fix while fixing is on.",
+          "With no rule, OneUptime AI looks into every problem in your logs, and opens a pull request for each one it can fix while fixing is on.",
           { exact: false },
         ),
       ).toBeVisible();
@@ -686,7 +686,7 @@ test.describe("Logs → AI → Settings", () => {
     // Investigate: right away, or only if the problem is still found.
     await next.click();
     await expect(dialog).toContainText(
-      "OneUptime AI starts as soon as the problem is found.",
+      "OneUptime AI starts as soon as it is clear that the problem lasts.",
     );
     await dialog.getByText("Only if still found after a wait").click();
     await expect(dialog).toContainText(

@@ -15,6 +15,7 @@ import {
   getStatusLabel,
   getTriageVerdictElement,
 } from "../../../Components/AIInsights/InsightPresentation";
+import { getInsightNotedReason } from "../../../Components/AIInsights/InsightNotedReason";
 import InsightFactsList, {
   InsightFact,
 } from "../../../Components/AIInsights/InsightFactsList";
@@ -956,7 +957,11 @@ const AIInsightViewPage: FunctionComponent<
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {getInsightTypeElement(insight.insightType)}
                   {getSeverityElement(insight.severity)}
-                  {getStatusElement(status || undefined, fixTask)}
+                  {getStatusElement(
+                    status || undefined,
+                    fixTask,
+                    getInsightNotedReason(insight),
+                  )}
                   {getHumanVerdictElement(humanVerdict)}
                 </div>
               </div>
@@ -1121,10 +1126,13 @@ const AIInsightViewPage: FunctionComponent<
         </div>
 
         {/*
-         * Says what a closed insight means and — the part that was missing —
-         * that it is not a dead end.
+         * Says why a noted insight asks for nothing, what a closed insight
+         * means and — the part that was missing — that it is not a dead end.
          */}
         <p className="border-t border-gray-100 bg-gray-50 px-5 py-3 text-xs text-gray-500 md:px-6">
+          {status === AIInsightStatus.Detected
+            ? `${translator.translateText(getInsightNotedReason(insight).sentence)} `
+            : ""}
           {isTerminal
             ? translator.translateTemplate(
                 "This insight is closed as {{status}}. OneUptime does not reopen it, and files a new one if this happens again, but you can reopen it here, or change your answer, at any time.",

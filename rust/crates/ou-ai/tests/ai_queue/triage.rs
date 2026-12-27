@@ -632,6 +632,70 @@ async fn what_is_found_is_triaged_by_itself_as_its_products_rules_say() -> TestR
     Ok(())
 }
 
+/// What is only noted has no triage, but for the suggestions about a product whose AI looks into
+/// them: not a problem that did not last yet, and not a drift.
+#[tokio::test]
+async fn of_what_is_only_noted_the_products_suggestions_alone_are_triaged() -> TestResult {
+    let f = ou_testkit::or_skip!(fixture().await?);
+    sqlx::query(
+        r#"UPDATE "Project" SET "enableAiInsights" = TRUE, "enableExceptionInsights" = TRUE,
+                  "enableProfileInsights" = TRUE, "enableTraceInsights" = TRUE,
+                  "enableLogInsights" = TRUE, "enableMetricInsights" = TRUE WHERE "_id" = $1"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    let mut suggestions = Vec::new();
+    for (insight_type, severity, is_triaged) in [
+        ("NewException", "High", false),
+        ("ErrorLogSpike", "High", false),
+        ("TraceSlowOperation", "High", false),
+        ("LogErrorPattern", "Medium", false),
+        ("MetricDrift", "Low", false),
+        ("DataDrift", "Low", false),
+        ("ExceptionMissingStackTrace", "Low", true),
+        ("ProfileHotspot", "Low", true),
+        ("TraceMissingTracing", "Low", true),
+        ("LogNoisyPattern", "Low", true),
+        ("MetricHistogramBuckets", "Low", true),
+    ] {
+        let insight = f
+            .found(Found {
+                insight_type,
+                severity,
+                ..NEW_EXCEPTION
+            })
+            .await?;
+        if is_triaged {
+            suggestions.push(insight);
+        }
+    }
+    sqlx::query(r#"UPDATE "AIInsight" SET status = 'Detected'"#)
+        .execute(&f.pool)
+        .await?;
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        suggestions.len() as u64
+    );
+    let mut triaged = f.triaged().await?;
+    triaged.sort();
+    suggestions.sort();
+    assert_eq!(triaged, suggestions);
+
+    // Once they ask for attention, every one of them but the drifts is triaged.
+    sqlx::query(
+        r#"UPDATE "AIInsight" SET status = 'ActionRequired'
+            WHERE severity <> 'Low'"#,
+    )
+    .execute(&f.pool)
+    .await?;
+    assert_eq!(
+        start_waiting_triages(&f.starter(), f.project, &StillFound::default()).await?,
+        4
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_time() -> TestResult {
     let f = ou_testkit::or_skip!(fixture().await?);

@@ -1040,7 +1040,8 @@ async fn count_project_header_badges(
         count_or_zero_if_unauthorized(|| async {
             let query = json_object([
                 ("projectId", json!(pid)),
-                ("status", includes_value(&["ActionRequired", "Detected"])),
+                // What asks for attention: what is only noted is counted on the page itself.
+                ("status", json!("ActionRequired")),
             ]);
             Ok(service
                 .count_by(db_table("AIInsight")?, query, None, project_props, false)

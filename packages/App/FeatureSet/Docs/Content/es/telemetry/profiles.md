@@ -337,7 +337,7 @@ La página de una traza también enlaza al Profiler en el servicio de la traza, 
 
 ## Encontrar y corregir código lento con IA
 
-Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno y abre una pull request que aligera el código cuando la corrección está activada. Nunca se fusiona nada: tu equipo revisa cada pull request.
+Cada hora OneUptime revisa los perfiles de cada servicio en busca de tu propio código que ocupa una parte grande o creciente del tiempo del servicio, y registra lo que encuentra como hallazgos de IA, con las pruebas. Después, la IA de OneUptime analiza cada uno que persiste y abre una pull request que aligera el código cuando la corrección está activada. Nunca se fusiona nada: tu equipo revisa cada pull request.
 
 Una función de tu propio código se registra cuando su servicio envió al menos 500 muestras en la última hora, la función al menos 50 de ellas, y:
 
@@ -354,7 +354,7 @@ La IA de OneUptime abre por su cuenta como máximo 5 pull requests al día (UTC)
 
 ### Reglas de IA
 
-Sin reglas, la IA de OneUptime analiza de inmediato todo código lento que encuentra y abre una pull request para cada uno mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
+Sin reglas, la IA de OneUptime analiza todo código lento que encuentra y abre una pull request para cada uno mientras la corrección está activada. Las **Reglas de IA** de **Más ajustes** lo acotan, en tres pasos:
 
 | Paso | Qué decide |
 | --- | --- |

@@ -44,6 +44,7 @@ use crate::code_task::normalize_path;
 use crate::code_task::present::utf16_prefix;
 use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
 use crate::insight_scan::about::{kind_in_words, SERVICE};
+use crate::insight_scan::attention::is_worked_on;
 use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::insight_scan::turns::{turn_of_finding, StillFound};
@@ -415,9 +416,15 @@ pub(crate) async fn allowance_of_triage(
     })
 }
 
-/// The insights of the project `$1`, not older than `$2`, that no triage has finished.
-const UNTRIAGED: &str = r#"i."projectId" = $1 AND i.status IN ('ActionRequired', 'FixOpened')
-              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL"#;
+/// The insights of the project `$1` that OneUptime AI works on, not older than `$2`, that no
+/// triage has finished.
+fn untriaged() -> String {
+    format!(
+        r#"i."projectId" = $1 AND {}
+              AND i."triageCompletedAt" IS NULL AND i."createdAt" >= $2 AND i."deletedAt" IS NULL"#,
+        is_worked_on()
+    )
+}
 
 /// The insights that one of those who work on them has no finished triage of.
 struct Share {
@@ -440,8 +447,9 @@ async fn untriaged_shares(
         r#"SELECT i."insightType"::text, COUNT(*), COUNT(*) FILTER (WHERE r.status::text <> ALL($3))
              FROM "AIInsight" i
              LEFT JOIN "AIRun" r ON r."_id" = i."triageAiRunId" AND r."deletedAt" IS NULL
-            WHERE {UNTRIAGED}
-            GROUP BY 1"#
+            WHERE {}
+            GROUP BY 1"#,
+        untriaged()
     )))
     .bind(project_id)
     .bind(now - Duration::days(MAX_AGE_DAYS))
@@ -490,10 +498,11 @@ async fn untriaged_insights(
                   ARRAY(SELECT "labelId" FROM "ServiceLabel" WHERE "serviceId" = s."_id") AS "labelIds"
              FROM "AIInsight" i
              LEFT JOIN "Service" s ON s."_id" = i."telemetryServiceId" AND s."projectId" = $1
-            WHERE {UNTRIAGED} AND i."insightType"::text = ANY($6)
+            WHERE {} AND i."insightType"::text = ANY($6)
             ORDER BY array_position(ARRAY['Critical', 'High', 'Medium', 'Low'], i.severity::text) NULLS LAST,
                      i."occurrenceCount" DESC, i."lastSeenAt" DESC, i."_id"
-            LIMIT $3 OFFSET $4"#
+            LIMIT $3 OFFSET $4"#,
+        untriaged()
     )))
     .bind(project_id)
     .bind(now - Duration::days(MAX_AGE_DAYS))

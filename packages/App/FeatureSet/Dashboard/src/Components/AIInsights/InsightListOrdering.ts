@@ -1,4 +1,5 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
+import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import Sort from "Common/Types/BaseDatabase/Sort";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
@@ -6,8 +7,9 @@ import OneUptimeDate from "Common/Types/Date";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * How the insights inbox can be ordered and narrowed in time, kept apart from
- * the page so the rules are testable without rendering it.
+ * How the insights inbox can be ordered and narrowed in time, and what it
+ * opens with, kept apart from the page so the rules are testable without
+ * rendering it.
  *
  * Every live insight a scan re-detects is stamped with that scan's single
  * lastSeenAt, so in a busy project hundreds of rows share "last seen 12
@@ -17,14 +19,45 @@ import { translationKey } from "Common/UI/Utils/TranslateTemplate";
  */
 
 export enum InsightSortValue {
+  MostSevere = "severity",
   LastSeenNewest = "lastSeen",
   LastSeenOldest = "lastSeenOldest",
   FirstSeenNewest = "firstSeen",
   MostDetections = "detections",
 }
 
-export const DEFAULT_INSIGHT_SORT: InsightSortValue =
-  InsightSortValue.LastSeenNewest;
+// The filters' value that narrows nothing.
+export const ALL_FILTER_VALUE: string = "All";
+
+// The status and the order an insights list opens with.
+export interface InsightFirstView {
+  status: string;
+  sort: InsightSortValue;
+}
+
+// AI Insights itself: what asks for attention, the most severe first.
+export const WHAT_ASKS_FIRST_VIEW: InsightFirstView = {
+  status: AIInsightStatus.ActionRequired,
+  sort: InsightSortValue.MostSevere,
+};
+
+// A product's own list: all of its insights, the last seen first.
+export const PRODUCT_FIRST_VIEW: InsightFirstView = {
+  status: ALL_FILTER_VALUE,
+  sort: InsightSortValue.LastSeenNewest,
+};
+
+/*
+ * The status of an address that names none: the one the list opens with, or
+ * every status once the address narrows or orders the list by something
+ * else. Such a link was shared when the list still opened with all insights.
+ */
+export function getUnsaidStatus(
+  firstView: InsightFirstView,
+  isOtherwiseSet: boolean,
+): string {
+  return isOtherwiseSet ? ALL_FILTER_VALUE : firstView.status;
+}
 
 export interface InsightSortOption {
   // English, translated when drawn.
@@ -33,6 +66,10 @@ export interface InsightSortOption {
 }
 
 export const INSIGHT_SORT_OPTIONS: Array<InsightSortOption> = [
+  {
+    label: translationKey("Most severe first"),
+    value: InsightSortValue.MostSevere,
+  },
   {
     label: translationKey("Last seen: newest first"),
     value: InsightSortValue.LastSeenNewest,
@@ -51,13 +88,14 @@ export const INSIGHT_SORT_OPTIONS: Array<InsightSortOption> = [
   },
 ];
 
-// A sort value from the URL, or the default when it is not one of ours.
+// A sort value from the URL, or `otherwise` when it is not one of ours.
 export function parseInsightSort(
   value: string | null | undefined,
+  otherwise: InsightSortValue,
 ): InsightSortValue {
   return Object.values(InsightSortValue).includes(value as InsightSortValue)
     ? (value as InsightSortValue)
-    : DEFAULT_INSIGHT_SORT;
+    : otherwise;
 }
 
 /**
@@ -68,6 +106,12 @@ export function parseInsightSort(
  */
 export function getInsightSort(value: InsightSortValue): Sort<AIInsight> {
   switch (value) {
+    case InsightSortValue.MostSevere:
+      return {
+        severity: SortOrder.Descending,
+        lastSeenAt: SortOrder.Descending,
+        _id: SortOrder.Descending,
+      };
     case InsightSortValue.LastSeenOldest:
       return {
         lastSeenAt: SortOrder.Ascending,

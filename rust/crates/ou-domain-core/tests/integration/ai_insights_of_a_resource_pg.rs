@@ -320,7 +320,7 @@ async fn a_clusters_insights_tell_what_was_done_and_found_there() -> TestResult 
         let mut finding = json!({
             "title": title,
             "insightType": "LogErrorSpike",
-            "status": "Detected",
+            "status": "ActionRequired",
             "severity": "Medium",
             "fingerprint": "log-error-spike:shop",
             "detailMarkdown": "More errors than usual",
@@ -342,8 +342,10 @@ async fn a_clusters_insights_tell_what_was_done_and_found_there() -> TestResult 
         json!({ "fingerprint": named(Uuid::new_v4()) }),
     )
     .await?;
-    let dealt_with = json!({ "fingerprint": named(shop.id), "status": "Resolved" });
-    finding("Dealt with", dealt_with).await?;
+    for (title, status) in [("Dealt with", "Resolved"), ("Only noted", "Detected")] {
+        let of = json!({ "fingerprint": named(shop.id), "status": status });
+        finding(title, of).await?;
+    }
 
     let about = json!({ "clusterId": shop.id });
     let page = world.page(INSIGHTS, &member, about).await?;

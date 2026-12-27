@@ -1447,7 +1447,7 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
     assert_eq!(stored_status(insight_id.clone()).await?, "Resolved");
 
     let reopened = store
-        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: false })
         .await?
         .ok_or("missing insight")?;
     assert_eq!(reopened.status, "ActionRequired");
@@ -1457,7 +1457,7 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
 
     // Reopening an open insight changes nothing.
     let still_open = store
-        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: false })
         .await?
         .ok_or("missing insight")?;
     assert_eq!(still_open.status, "ActionRequired");
@@ -1494,11 +1494,32 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
         .execute(&pool)
         .await?;
     let fix_reopened = store
-        .apply_insight_action(&insight_id, AiInsightAction::Reopen)
+        .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: false })
         .await?
         .ok_or("missing insight")?;
     assert_eq!(fix_reopened.status, "FixOpened");
     assert_eq!(stored_status(insight_id.clone()).await?, "FixOpened");
+
+    // The closing of a noted insight is undone: it is noted again, unless its fix is on its way.
+    for (has_fix, status) in [(true, "FixOpened"), (false, "Detected")] {
+        sqlx::query(
+            r#"UPDATE "AIInsight"
+               SET "status" = 'Dismissed', "humanVerdict" = 'Dismissed',
+                   "fixAiRunId" = CASE WHEN $2 THEN "fixAiRunId" END
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::parse_str(&insight_id)?)
+        .bind(has_fix)
+        .execute(&pool)
+        .await?;
+        let undone = store
+            .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted: true })
+            .await?
+            .ok_or("missing insight")?;
+        assert_eq!(undone.status, status);
+        assert_eq!(undone.human_verdict, None);
+        assert_eq!(stored_status(insight_id.clone()).await?, status);
+    }
 
     // SecurityCase triage, evidence, action approval/denial, take-over, and page-now.
     assert!(

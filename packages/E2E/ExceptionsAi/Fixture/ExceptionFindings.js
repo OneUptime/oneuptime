@@ -301,7 +301,7 @@ export function aiInsights(now) {
       _id: AI_INSIGHT_IDS.stackTrace,
       title: stackTraceTitle(now),
       insightType: AIInsightType.ExceptionMissingStackTrace,
-      severity: AIInsightSeverity.Medium,
+      severity: AIInsightSeverity.Low,
       status: AIInsightStatus.Detected,
       serviceName: "edge",
       telemetryServiceId: new ObjectID(SERVICE_IDS.edge),

@@ -337,7 +337,7 @@ Et spors side linker også til Profileren for sporets tjeneste i de 15 minutter 
 
 ## Find og ret langsom kode med AI
 
-Hver time gennemgår OneUptime hver tjenestes profiler for din egen kode, der bruger en stor eller voksende del af tjenestens tid, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt og åbner en pull request, der gør koden lettere, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
+Hver time gennemgår OneUptime hver tjenestes profiler for din egen kode, der bruger en stor eller voksende del af tjenestens tid, og gemmer det, den finder, som AI-indsigter med beviserne. Derefter undersøger OneUptime AI hver enkelt, der varer ved, og åbner en pull request, der gør koden lettere, når rettelse er slået til. Intet bliver nogensinde flettet: dit team gennemgår hver pull request.
 
 En funktion i din egen kode gemmes, når dens tjeneste har sendt mindst 500 samples i den seneste time, funktionen mindst 50 af dem, og:
 
@@ -354,7 +354,7 @@ OneUptime AI åbner selv højst 5 pull requests om dagen (UTC), for al den telem
 
 ### AI-regler
 
-Uden regler undersøger OneUptime AI straks al langsom kode, den finder, og åbner en pull request for hver, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
+Uden regler undersøger OneUptime AI al langsom kode, den finder, og åbner en pull request for hver, mens rettelse er slået til. **AI-regler** under **Yderligere indstillinger** indsnævrer det, i tre trin:
 
 | Trin | Hvad det afgør |
 | --- | --- |

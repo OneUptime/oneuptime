@@ -266,7 +266,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
         let text = match &summary.skipped {
             Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
             None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, pull requests opened {}, suppressed {}, dropped by the cap {}",
+                "{}: scanned {} projects{}; created {}, refreshed {}, asking for attention {}, triages started {}, pull requests opened {}, suppressed {}, dropped by the cap {}",
                 spec.name,
                 summary.projects_scanned,
                 if summary.stopped_early {
@@ -276,7 +276,7 @@ impl DomainJobExecutor for AiInsightScanExecutor {
                 },
                 summary.created,
                 summary.refreshed,
-                summary.routed,
+                summary.now_asking,
                 summary.triages,
                 summary.fixes,
                 summary.suppressed,

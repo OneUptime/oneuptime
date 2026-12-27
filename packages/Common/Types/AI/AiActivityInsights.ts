@@ -410,8 +410,9 @@ export enum AiActivityInsightKind {
    */
   NotInvestigated = "NotInvestigated",
   /*
-   * An open High or Medium preventive finding about the scope's own
-   * telemetry: a risk spotted before anything paged.
+   * A High or Medium preventive finding about the scope's own telemetry that
+   * asks for attention, or whose fix is on its way: a risk spotted before
+   * anything paged.
    */
   RiskSpotted = "RiskSpotted",
 }

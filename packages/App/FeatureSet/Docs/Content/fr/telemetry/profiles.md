@@ -337,7 +337,7 @@ La page d'une trace renvoie aussi vers le Profiler sur le service de la trace, p
 
 ## Trouver et corriger le code lent avec l'IA
 
-Chaque heure, OneUptime parcourt les profils de chaque service à la recherche de votre propre code qui prend une part importante ou croissante du temps du service, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune d'elles et ouvre une pull request qui allège le code lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
+Chaque heure, OneUptime parcourt les profils de chaque service à la recherche de votre propre code qui prend une part importante ou croissante du temps du service, et enregistre ce qu'il trouve comme analyses IA, avec les preuves. OneUptime AI examine ensuite chacune de celles qui durent et ouvre une pull request qui allège le code lorsque la correction est activée. Rien n'est jamais fusionné : votre équipe relit chaque pull request.
 
 Une fonction de votre propre code est enregistrée quand son service a envoyé au moins 500 échantillons au cours de la dernière heure, la fonction au moins 50 d'entre eux, et :
 
@@ -354,7 +354,7 @@ OneUptime AI ouvre de lui-même au plus 5 pull requests par jour (UTC), pour tou
 
 ### Règles IA
 
-Sans règle, OneUptime AI examine immédiatement tout code lent qu'il trouve et ouvre une pull request pour chacun tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
+Sans règle, OneUptime AI examine tout code lent qu'il trouve et ouvre une pull request pour chacun tant que la correction est activée. Les **Règles IA** sous **Plus de paramètres** restreignent cela, en trois étapes :
 
 | Étape | Ce qu'elle décide |
 | --- | --- |

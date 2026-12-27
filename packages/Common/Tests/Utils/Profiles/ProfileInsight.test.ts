@@ -4,12 +4,9 @@
  * "Fix with AI" offer, and never to less.
  */
 
-import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import {
   PROFILE_INSIGHT_BASELINE_OFFSET_HOURS,
   PROFILE_INSIGHT_CATEGORIES,
-  PROFILE_INSIGHT_HIGH_GROWTH_POINTS,
-  PROFILE_INSIGHT_HIGH_SHARE_PERCENT,
   PROFILE_INSIGHT_MAX_FINDINGS_PER_SERVICE,
   PROFILE_INSIGHT_MAX_SERVICES_PER_SCAN,
   PROFILE_INSIGHT_MIN_BASELINE_SAMPLES,
@@ -22,7 +19,6 @@ import {
   ProfileInsightReading,
   getProfileInsightFingerprint,
   getProfileInsightReason,
-  getProfileInsightSeverity,
   getProfileInsightTitle,
   getProfileInsightWindows,
 } from "../../../Utils/Profiles/ProfileInsight";
@@ -249,47 +245,6 @@ describe("getProfileInsightReason", () => {
 
     // The sweep is not vacuous: plenty of readings pass.
     expect(filed).toBeGreaterThan(50);
-  });
-});
-
-describe("getProfileInsightSeverity", () => {
-  test("a quarter of the time, or 10 points of growth, is High; the rest Medium", () => {
-    expect(
-      getProfileInsightSeverity(
-        reading({ ownShare: PROFILE_INSIGHT_HIGH_SHARE_PERCENT }),
-        ProfileFixReason.Hot,
-      ),
-    ).toBe(AIInsightSeverity.High);
-    expect(
-      getProfileInsightSeverity(
-        reading({ ownShare: 24.9 }),
-        ProfileFixReason.Hot,
-      ),
-    ).toBe(AIInsightSeverity.Medium);
-    expect(
-      getProfileInsightSeverity(
-        reading({
-          ownShare: 12,
-          ownShareBefore: 12 - PROFILE_INSIGHT_HIGH_GROWTH_POINTS,
-        }),
-        ProfileFixReason.Grew,
-      ),
-    ).toBe(AIInsightSeverity.High);
-    expect(
-      getProfileInsightSeverity(
-        reading({ ownShare: 12, ownShareBefore: 6 }),
-        ProfileFixReason.Grew,
-      ),
-    ).toBe(AIInsightSeverity.Medium);
-  });
-
-  test("growth only counts for a Grew finding", () => {
-    expect(
-      getProfileInsightSeverity(
-        reading({ ownShare: 12, ownShareBefore: 0 }),
-        ProfileFixReason.Hot,
-      ),
-    ).toBe(AIInsightSeverity.Medium);
   });
 });
 

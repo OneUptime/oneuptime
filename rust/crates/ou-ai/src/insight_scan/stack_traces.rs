@@ -29,8 +29,7 @@ use uuid::Uuid;
 use super::exception_text::{format_count, join_lines, line, plain, sanitize_exception_message};
 use super::exceptions::NON_ACTIONABLE_ERROR_CLASSES;
 use super::{
-    DetectorContext, InsightCandidate, InsightDetector, EXCEPTION_MISSING_STACK_TRACE,
-    SEVERITY_LOW, SEVERITY_MEDIUM,
+    DetectorContext, InsightCandidate, InsightDetector, EXCEPTION_MISSING_STACK_TRACE, SEVERITY_LOW,
 };
 
 /// The day each look reads: the exceptions last seen in it.
@@ -48,9 +47,6 @@ pub const EXCEPTION_STACK_TRACE_GROUP_SCAN_LIMIT: i64 = 200;
 
 /// The exceptions a finding names, the loudest first.
 pub const EXCEPTION_STACK_TRACE_GROUPS_KEPT: usize = 5;
-
-/// A finding this loud is Medium; the rest Low: it costs visibility.
-pub const EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES: i64 = 1000;
 
 /// What every such finding's fingerprint starts with.
 pub const EXCEPTION_STACK_TRACE_FINGERPRINT_PREFIX: &str = "exception-missing-stack-trace";
@@ -225,15 +221,6 @@ impl StackTraceEvidence {
     /// Whether none of the service's exceptions of the day carried a stack trace.
     fn is_every_exception(&self) -> bool {
         self.with_stack_trace_count == 0
-    }
-
-    /// `getExceptionStackTraceSeverity`.
-    pub fn severity(&self) -> &'static str {
-        if self.occurrence_count >= EXCEPTION_STACK_TRACE_MEDIUM_OCCURRENCES {
-            SEVERITY_MEDIUM
-        } else {
-            SEVERITY_LOW
-        }
     }
 }
 
@@ -661,7 +648,8 @@ impl InsightDetector for ExceptionMissingStackTraceDetector {
                 fingerprint: stack_trace_fingerprint(&pick.service_id),
                 title: stack_trace_title(&evidence, &service_name),
                 detail_markdown: build_stack_trace_detail(&service_name, &evidence),
-                severity: evidence.severity(),
+                // The exceptions are problems of their own: this one costs visibility.
+                severity: SEVERITY_LOW,
                 evidence: json!({ "exceptionStackTrace": evidence }),
                 service_name: Some(service_name).filter(|name| !name.is_empty()),
                 resource_id: None,
@@ -824,13 +812,11 @@ mod tests {
             stack_trace_title(&every, "checkout"),
             "Exceptions in checkout have no stack trace"
         );
-        assert_eq!(every.severity(), "Medium");
         let one = evidence(1, 999, 4);
         assert_eq!(
             stack_trace_title(&one, ""),
             "An exception in a service has no stack trace"
         );
-        assert_eq!(one.severity(), "Low");
         assert_eq!(
             stack_trace_title(&evidence(1_200, 5_000, 2), "api"),
             "1,200 exceptions in api have no stack trace"

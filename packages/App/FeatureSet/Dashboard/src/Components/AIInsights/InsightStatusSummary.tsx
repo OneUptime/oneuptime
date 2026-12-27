@@ -31,7 +31,7 @@ const InsightStatusSummary: FunctionComponent<ComponentProps> = (
 
   return (
     <div
-      className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+      className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6"
       role="radiogroup"
       aria-label={translator.translateText("Filter insights by status")}
     >
@@ -66,7 +66,11 @@ const InsightStatusSummary: FunctionComponent<ComponentProps> = (
               <span className="mt-1.5 h-6 w-10 animate-pulse rounded bg-gray-100" />
             ) : (
               <span className="mt-1.5 text-2xl font-semibold leading-none tracking-tight text-gray-900 tabular-nums">
-                {bucket.count === null ? <EmptyFigure /> : bucket.count}
+                {bucket.count === null ? (
+                  <EmptyFigure />
+                ) : (
+                  translator.formatNumber(bucket.count)
+                )}
               </span>
             )}
           </button>

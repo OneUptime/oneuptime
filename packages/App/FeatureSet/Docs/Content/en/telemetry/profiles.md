@@ -337,7 +337,7 @@ A trace's page also links to Profiles on the trace's service for the 15 minutes 
 
 ## Find and fix slow code with AI
 
-Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one, and opens a pull request that makes the code lighter when fixing is on. Nothing is ever merged: your team reviews each pull request.
+Every hour OneUptime looks through each service's profiles for your own code that takes a large or growing share of the service's time, and files what it finds as AI insights, with the evidence. OneUptime AI then looks into each one that lasts, and opens a pull request that makes the code lighter when fixing is on. Nothing is ever merged: your team reviews each pull request.
 
 A function of your own code is filed when its service sent at least 500 samples in the last hour, the function at least 50 of them, and:
 
@@ -354,7 +354,7 @@ OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all th
 
 ### AI rules
 
-With no rule, OneUptime AI looks into all slow code it finds right away, and opens a pull request for each while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
+With no rule, OneUptime AI looks into all slow code it finds, and opens a pull request for each while fixing is on. The **AI rules** under **More settings** narrow that, in three steps:
 
 | Step | What it decides |
 | --- | --- |

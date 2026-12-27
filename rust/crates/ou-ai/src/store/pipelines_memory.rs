@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::insight_scan::attention::IN_FRONT_OF_PEOPLE;
 use crate::llm::LLMProviderConfig;
 use crate::pipelines::{
     CodeFixTaskRecord, GlobalLlmEntry, InvestigationRecord, RemediationHandoff,
@@ -1664,9 +1665,13 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                     }
                 }
             }
-            AiInsightAction::Reopen => {
+            AiInsightAction::Reopen { as_noted } => {
                 if is_closed {
-                    rec.status = reopen_status.to_string();
+                    rec.status = if as_noted && rec.fix_ai_run_id.is_none() {
+                        "Detected".to_string()
+                    } else {
+                        reopen_status.to_string()
+                    };
                     rec.human_verdict = None;
                     rec.human_verdict_at = None;
                     rec.human_verdict_by_user_id = None;
@@ -1686,30 +1691,27 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(Some(rec.clone()))
     }
 
-    async fn list_open_insights(
+    async fn list_asking_insights(
         &self,
         project_id: &str,
         _caller: Option<&ou_db_pg::InteractionProps>,
         limit: u32,
     ) -> Result<Vec<AiInsightHighlightRow>, DbError> {
         let tables = self.tables.read();
-        let mut open: Vec<&AiInsightRecord> = tables
+        let mut asking: Vec<&AiInsightRecord> = tables
             .insights
             .values()
             .filter(|rec| {
                 rec.project_id.eq_ignore_ascii_case(project_id)
-                    && matches!(
-                        rec.status.as_str(),
-                        "Detected" | "ActionRequired" | "FixOpened"
-                    )
+                    && IN_FRONT_OF_PEOPLE.contains(&rec.status.as_str())
             })
             .collect();
-        open.sort_by(|a, b| {
+        asking.sort_by(|a, b| {
             b.last_seen_at
                 .cmp(&a.last_seen_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(open
+        Ok(asking
             .into_iter()
             .take(limit as usize)
             .map(|rec| AiInsightHighlightRow {

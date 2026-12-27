@@ -246,7 +246,7 @@ async fn seed(pool: &PgPool) -> TestResult {
         (
             HIGH_CARDINALITY,
             "MetricHighCardinality",
-            "Medium",
+            "Low",
             json!({ "metric": {
                 "serviceId": SERVICE, "kind": "HighCardinality", "shape": "Attribute",
                 "windowStartTime": "2026-12-18T08:00:00.000Z", "windowEndTime": "2026-12-18T09:00:00.000Z",
@@ -260,7 +260,7 @@ async fn seed(pool: &PgPool) -> TestResult {
         (
             NO_STACK_TRACES,
             "ExceptionMissingStackTrace",
-            "Medium",
+            "Low",
             json!({ "exceptionStackTrace": {
                 "serviceId": SERVICE,
                 "windowStartTime": "2026-12-17T09:00:00.000Z",
@@ -276,7 +276,7 @@ async fn seed(pool: &PgPool) -> TestResult {
         (
             HOTSPOT,
             "ProfileHotspot",
-            "Medium",
+            "Low",
             json!({ "profile": {
                 "serviceId": SERVICE, "functionName": "parse", "fileName": "", "lineNumber": 12,
                 "profileType": "cpu", "category": "cpu", "reason": "Hot", "ownShare": 50,
@@ -290,8 +290,10 @@ async fn seed(pool: &PgPool) -> TestResult {
             r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status",
                    "severity", "fingerprint", "title", "detailMarkdown", "serviceName",
                    "telemetryServiceId", "evidence", "firstSeenAt", "lastSeenAt")
-               VALUES ($1::uuid, 1, $2::uuid, $3, 'ActionRequired', $4, $1, 'A finding',
-                   'Its detail', 'checkout', $5::uuid, $6, now() - interval '10 minutes', now())"#,
+               VALUES ($1::uuid, 1, $2::uuid, $3,
+                   CASE WHEN $4 = 'Low' THEN 'Detected' ELSE 'ActionRequired' END, $4, $1,
+                   'A finding', 'Its detail', 'checkout', $5::uuid, $6,
+                   now() - interval '10 minutes', now())"#,
         )
         .bind(id)
         .bind(PROJ)
@@ -684,9 +686,13 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
 
     // Nothing opens for the error log (Logs opens none on its own), the metric (its rule asks
     // first) or the failing operation (no verdict yet).
-    for waiting in [ERROR_LOG, HIGH_CARDINALITY, FAILING] {
+    for (waiting, status) in [
+        (ERROR_LOG, "ActionRequired"),
+        (HIGH_CARDINALITY, "Detected"),
+        (FAILING, "ActionRequired"),
+    ] {
         assert_eq!(h.fix_of(waiting).await?, None, "{waiting}");
-        assert_eq!(h.status_of(waiting).await?, "ActionRequired", "{waiting}");
+        assert_eq!(h.status_of(waiting).await?, status, "{waiting}");
     }
 
     // Once the investigation finds the code at fault, the failing operation's opens - but the
@@ -702,7 +708,7 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
         r#"INSERT INTO "AIInsight" ("_id", "version", "projectId", "insightType", "status",
                "severity", "fingerprint", "title", "detailMarkdown", "serviceName",
                "telemetryServiceId", "evidence", "firstSeenAt", "lastSeenAt")
-           VALUES ($1::uuid, 1, $2::uuid, 'TraceSlowOperation', 'ActionRequired', 'Low', $1,
+           VALUES ($1::uuid, 1, $2::uuid, 'TraceSlowOperation', 'ActionRequired', 'Medium', $1,
                'Another', 'Its detail', 'checkout', $3::uuid, $4, now(), now())"#,
     )
     .bind(SLOWER)
@@ -737,6 +743,30 @@ async fn each_product_opens_the_pull_requests_its_ai_rules_let_open_on_their_own
     Ok(())
 }
 
+/// Of what is only noted, a suggestion about a product gets its pull request. A problem that did
+/// not last yet gets none.
+#[tokio::test]
+async fn a_noted_suggestion_gets_its_pull_request_and_a_problem_that_did_not_last_none(
+) -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    sqlx::query(r#"UPDATE "AIInsight" SET status = 'Detected'"#)
+        .execute(&h.pool)
+        .await?;
+    let sweep = h.sweep().await?;
+    assert_eq!(sweep.fixes_started, 2, "{sweep:?}");
+    assert_eq!(sweep.waiting_for_verdict, 0, "{sweep:?}");
+    for suggestion in [NO_STACK_TRACES, HOTSPOT] {
+        let fix = h.fix_of(suggestion).await?.ok_or(suggestion)?;
+        assert!(fix.linked, "{suggestion}");
+        assert_eq!(fix.status, "FixOpened", "{suggestion}");
+    }
+    for noted in [SLOW, FAILING, NEW_EXCEPTION, RISING, ERROR_LOG] {
+        assert_eq!(h.fix_of(noted).await?, None, "{noted}");
+        assert_eq!(h.status_of(noted).await?, "Detected", "{noted}");
+    }
+    Ok(())
+}
+
 /// What people hold at Level 0 under AI Insights > Autonomy waits for them, and the other kinds
 /// of fix go on. Raised again, or with the hold gone, the next look opens what waited.
 #[tokio::test]
@@ -748,9 +778,14 @@ async fn a_kind_held_at_level_0_gets_no_pull_request_on_its_own() -> TestResult 
     let sweep = h.sweep().await?;
     assert_eq!(sweep.fixes_started, 1, "{sweep:?}");
     assert!(h.fix_of(RISING).await?.is_some_and(|fix| fix.linked));
-    for held in [SLOW, NO_STACK_TRACES, HOTSPOT, NEW_EXCEPTION] {
+    for (held, status) in [
+        (SLOW, "ActionRequired"),
+        (NO_STACK_TRACES, "Detected"),
+        (HOTSPOT, "Detected"),
+        (NEW_EXCEPTION, "ActionRequired"),
+    ] {
         assert_eq!(h.fix_of(held).await?, None, "{held}");
-        assert_eq!(h.status_of(held).await?, "ActionRequired", "{held}");
+        assert_eq!(h.status_of(held).await?, status, "{held}");
     }
 
     hold(&h.pool, PROJ, None, "CodeRequest", 1).await?;

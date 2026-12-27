@@ -37,7 +37,7 @@ use super::exception_text::{join_lines, line, plain};
 use super::turns::{services_past, PastGate, Turns};
 use super::{
     clickhouse_time, restricted_service_ids, DetectorContext, InsightCandidate, InsightDetector,
-    PROFILE_HOTSPOT, SEVERITY_HIGH, SEVERITY_MEDIUM,
+    PROFILE_HOTSPOT, SEVERITY_HIGH, SEVERITY_LOW, SEVERITY_MEDIUM,
 };
 use crate::code_fix::profile_evidence::{
     format_share, read_function, resolve_kind, share_of, with_commas, Neighbour, ProfileCategory,
@@ -62,7 +62,7 @@ pub const PROFILE_INSIGHT_MIN_WINDOW_SAMPLES: f64 = 500.0;
 pub const PROFILE_INSIGHT_MIN_FUNCTION_SAMPLES: f64 = 50.0;
 /// The fewest samples of the hour it is compared with.
 pub const PROFILE_INSIGHT_MIN_BASELINE_SAMPLES: f64 = 500.0;
-/// A finding this large is High.
+/// What grew to this much is High.
 pub const PROFILE_INSIGHT_HIGH_SHARE_PERCENT: f64 = 25.0;
 /// A growth this large is High.
 pub const PROFILE_INSIGHT_HIGH_GROWTH_POINTS: f64 = 10.0;
@@ -144,18 +144,22 @@ pub fn insight_reason(reading: &ProfileInsightReading) -> Option<ProfileFixReaso
     (reading.own_share >= PROFILE_INSIGHT_MIN_OWN_SHARE_PERCENT).then_some(ProfileFixReason::Hot)
 }
 
-/// `getProfileInsightSeverity`.
+/// How severe a finding is: something changed where code grew, while code that is as hot as it was
+/// the day before is only a place to save time.
 pub fn insight_severity(reading: &ProfileInsightReading, reason: ProfileFixReason) -> &'static str {
     let growth = reading
         .own_share_before
         .filter(|before| before.is_finite())
         .map_or(0.0, |before| reading.own_share - before);
-    if reading.own_share >= PROFILE_INSIGHT_HIGH_SHARE_PERCENT
-        || (reason == ProfileFixReason::Grew && growth >= PROFILE_INSIGHT_HIGH_GROWTH_POINTS)
-    {
-        SEVERITY_HIGH
-    } else {
-        SEVERITY_MEDIUM
+    match reason {
+        ProfileFixReason::Hot => SEVERITY_LOW,
+        ProfileFixReason::Grew
+            if reading.own_share >= PROFILE_INSIGHT_HIGH_SHARE_PERCENT
+                || growth >= PROFILE_INSIGHT_HIGH_GROWTH_POINTS =>
+        {
+            SEVERITY_HIGH
+        }
+        ProfileFixReason::Grew => SEVERITY_MEDIUM,
     }
 }
 
@@ -988,18 +992,17 @@ mod tests {
         library.is_own_code = false;
         assert_eq!(insight_reason(&library), None);
 
-        assert_eq!(
-            insight_severity(&reading(25.0, None), ProfileFixReason::Hot),
-            "High"
-        );
-        assert_eq!(
-            insight_severity(&reading(24.0, None), ProfileFixReason::Hot),
-            "Medium"
-        );
-        assert_eq!(
-            insight_severity(&reading(14.0, Some(4.0)), ProfileFixReason::Grew),
-            "High"
-        );
+        for (share, before, reason, severity) in [
+            (90.0, None, ProfileFixReason::Hot, "Low"),
+            (90.0, Some(89.0), ProfileFixReason::Hot, "Low"),
+            (13.9, Some(4.0), ProfileFixReason::Grew, "Medium"),
+            (14.0, Some(4.0), ProfileFixReason::Grew, "High"),
+            (24.9, Some(19.0), ProfileFixReason::Grew, "Medium"),
+            (25.0, Some(19.0), ProfileFixReason::Grew, "High"),
+        ] {
+            let found = insight_severity(&reading(share, before), reason);
+            assert_eq!(found, severity, "{share}% after {before:?}");
+        }
         assert_eq!(
             insight_fingerprint(" ABC ", ProfileCategory::Wall, "Parse", "src/a.ts"),
             "profile-hotspot:abc:wall:Parse:src/a.ts"

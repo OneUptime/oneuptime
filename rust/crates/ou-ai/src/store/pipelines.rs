@@ -808,7 +808,11 @@ pub enum AiInsightAction {
     },
     /// Reopen a closed insight to `"FixOpened"` (when it has a fix run) or
     /// `"ActionRequired"`, clearing its verdict; an open insight is left as it is.
-    Reopen,
+    Reopen {
+        /// The closing of an insight that was only noted is undone: it is noted again
+        /// (`"Detected"`), and asks for nothing.
+        as_noted: bool,
+    },
     /// Record AI triage output on the insight.
     RecordTriage {
         /// Optional triage `AIRun` UUID.
@@ -1637,12 +1641,12 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         action: AiInsightAction,
     ) -> Result<Option<AiInsightRecord>, DbError>;
 
-    /// The project's open (`Detected`, `ActionRequired`, `FixOpened`) insights, newest seen
-    /// first (`lastSeenAt` descending, then `_id`), at most `limit` of them
-    /// (`InsightHighlights.read`). With `caller`, they are read under the caller's own
+    /// The project's insights in front of people (`ActionRequired`, `FixOpened`; what is only
+    /// noted is not), newest seen first (`lastSeenAt` descending, then `_id`), at most `limit` of
+    /// them (`InsightHighlights.read`). With `caller`, they are read under the caller's own
     /// permissions where the store can apply them, so a caller whose grants reach only the
     /// services they own hears only about those (`AIInsight` is owned through its service).
-    async fn list_open_insights(
+    async fn list_asking_insights(
         &self,
         project_id: &str,
         caller: Option<&ou_db_pg::InteractionProps>,

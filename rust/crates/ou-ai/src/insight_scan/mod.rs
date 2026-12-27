@@ -4,9 +4,10 @@
 //! (`enableAiInsights`) or a telemetry lane's insights switch on, runs the detectors each one
 //! has on, files what they find through the store (one row per finding, refreshed while it
 //! stays open, quiet for a while after a person resolves or dismisses it, at most
-//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and moves each
-//! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
-//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
+//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and has those ask
+//! for attention that hurt somebody and last ([`attention`]); the others are noted. What waits for
+//! a triage then gets one ([`crate::insight_triage`]). Nothing runs while the server has AI
+//! Insights switched off.
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
@@ -38,6 +39,7 @@
 //! automatic Git revert PR creation, and privacy-safe PR regression alert comments).
 
 pub mod about;
+pub(crate) mod attention;
 pub mod change_rollback;
 pub mod connected_services;
 pub mod correlator;

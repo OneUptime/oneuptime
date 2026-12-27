@@ -137,7 +137,7 @@ Välj ett av de vanligaste felen för att se vad som hände runt det: när det i
 
 ## Hitta och åtgärda felloggar, saknade och brusiga loggar med AI
 
-Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
+Varje timme går OneUptime igenom varje tjänsts loggar från den senaste timmen efter fel som den loggar om och om igen, misslyckanden som den inte loggar och rader som översvämmar dess loggar, och registrerar det den hittar som AI-insikter, med bevisen. Sedan undersöker OneUptime AI varje fynd som håller i sig och öppnar en pull request som åtgärdar det när åtgärdande är påslaget. Inget slås någonsin ihop: ditt team granskar varje pull request.
 
 OneUptime registrerar tre sorters fynd:
 
@@ -161,7 +161,7 @@ OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telem
 
 ### AI-regler
 
-Utan regler undersöker OneUptime AI direkt varje problem i dina loggar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
+Utan regler undersöker OneUptime AI varje problem i dina loggar och öppnar en pull request för vart och ett den kan åtgärda medan åtgärdande är påslaget. **AI-regler** under **Fler inställningar** begränsar det, i tre steg:
 
 | Steg | Vad det avgör |
 | --- | --- |

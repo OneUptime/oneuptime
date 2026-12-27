@@ -459,7 +459,8 @@ pub(super) async fn read_home_overview_signal_pg(
         "newAiInsights" => {
             let query = json_object([
                 ("projectId", json!(project_id)),
-                ("status", includes_value(&["ActionRequired", "Detected"])),
+                // What asks for attention: what is only noted is counted on the page itself.
+                ("status", json!("ActionRequired")),
             ]);
             let select = json_object([
                 ("_id", json!(true)),

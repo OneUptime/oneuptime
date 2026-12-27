@@ -913,7 +913,7 @@ describe("Logs' AI section", () => {
     const words: string = "repeated errors, unlogged failures and noisy lines";
 
     expect(copy.insightsIntro).toBe(
-      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding, and opens a pull request when fixing is on.",
+      "Every hour OneUptime checks your services' logs for repeated errors, unlogged failures and noisy lines, and files what it finds here with the evidence. OneUptime AI looks into each finding that lasts, and opens a pull request when fixing is on.",
     );
     expect(copy.insightsIntro).toContain(words);
     expect(

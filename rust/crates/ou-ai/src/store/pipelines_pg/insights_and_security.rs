@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::insight_scan::attention::IN_FRONT_OF_PEOPLE;
 use crate::pipelines::{GlobalLlmEntry, SecurityCaseAiRecord};
 use crate::store::pipelines::{
     truncate_chars, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,
@@ -186,15 +187,18 @@ impl PgAiPipelinesStore {
                     .map_err(failed("AIInsight"))?;
                 (row, true)
             }
-            AiInsightAction::Reopen => {
-                // `AIInsightService.reopenInsight`: a Resolved or Dismissed insight goes
-                // back to the open state the scanner would have routed it to, and the
+            AiInsightAction::Reopen { as_noted } => {
+                // `AIInsightService.reopenInsight`: a Resolved or Dismissed insight is in
+                // front of people again, or noted where it was only noted, and the
                 // verdict that closed it is cleared (it must not count toward a
                 // detector's precision, nor anchor a later cooldown). Reopening an open
                 // insight changes nothing: the row is returned as it is.
                 let sql = format!(
                     r#"UPDATE "AIInsight"
-                       SET "status" = {REOPEN_STATUS_SQL},
+                       SET "status" = CASE
+                               WHEN $2 AND "fixAiRunId" IS NULL THEN 'Detected'
+                               ELSE {REOPEN_STATUS_SQL}
+                           END,
                            "humanVerdict" = NULL,
                            "humanVerdictAt" = NULL,
                            "humanVerdictByUserId" = NULL,
@@ -207,6 +211,7 @@ impl PgAiPipelinesStore {
                 );
                 let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id)
+                    .bind(as_noted)
                     .fetch_optional(&self.pool)
                     .await
                     .map_err(failed("AIInsight"))?;
@@ -250,7 +255,7 @@ impl PgAiPipelinesStore {
             .map_err(failed("AIInsight"))
     }
 
-    pub(super) async fn pg_list_open_insights(
+    pub(super) async fn pg_list_asking_insights(
         &self,
         project_id: &str,
         caller: Option<&ou_db_pg::InteractionProps>,
@@ -259,14 +264,14 @@ impl PgAiPipelinesStore {
         let project_uuid = parse_uuid("projectId", project_id)?;
         if let (Some(service), Some(props)) = (self.service.as_ref(), caller) {
             // Under the caller's own props (`AIInsightService.findBy`): the read ACL and the
-            // owned-through-service scope decide which open insights they may see.
+            // owned-through-service scope decide which insights they may see.
             let table = ou_db_pg::find_table("AIInsight")
                 .ok_or_else(|| DbError::Database("AIInsight is not a known table".to_string()))?;
             let mut query = serde_json::Map::new();
             query.insert("projectId".to_string(), json!(project_uuid.to_string()));
             query.insert(
                 "status".to_string(),
-                json!({ "_type": "Includes", "value": OPEN_INSIGHT_STATUSES }),
+                json!({ "_type": "Includes", "value": IN_FRONT_OF_PEOPLE }),
             );
             let mut select = serde_json::Map::new();
             for column in [
@@ -284,9 +289,10 @@ impl PgAiPipelinesStore {
             ] {
                 select.insert(column.to_string(), Value::Bool(true));
             }
+            // One column alone: a JSON object does not keep the order of two, and every sort
+            // ends with the ID by itself.
             let mut sort = serde_json::Map::new();
             sort.insert("lastSeenAt".to_string(), json!("DESC"));
-            sort.insert("_id".to_string(), json!("ASC"));
             let found = service
                 .find_by(
                     table,
@@ -318,12 +324,7 @@ impl PgAiPipelinesStore {
                LIMIT $3"#,
         )
         .bind(project_uuid)
-        .bind(
-            OPEN_INSIGHT_STATUSES
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-        )
+        .bind(&IN_FRONT_OF_PEOPLE[..])
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await

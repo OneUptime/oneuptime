@@ -585,13 +585,14 @@ impl AiPipelineStore for PgAiPipelinesStore {
     ) -> Result<Option<AiInsightRecord>, DbError> {
         self.pg_apply_insight_action(insight_id, action).await
     }
-    async fn list_open_insights(
+    async fn list_asking_insights(
         &self,
         project_id: &str,
         caller: Option<&ou_db_pg::InteractionProps>,
         limit: u32,
     ) -> Result<Vec<AiInsightHighlightRow>, DbError> {
-        self.pg_list_open_insights(project_id, caller, limit).await
+        self.pg_list_asking_insights(project_id, caller, limit)
+            .await
     }
     async fn record_security_case_triage(
         &self,
