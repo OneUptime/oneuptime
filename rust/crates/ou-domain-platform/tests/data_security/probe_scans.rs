@@ -368,6 +368,45 @@ async fn a_scan_stopped_at_its_limits_says_so_and_goes_on_there_next_time() -> T
 }
 
 #[tokio::test]
+async fn a_database_holds_the_records_of_all_the_scans_that_get_around_it() -> TestResult {
+    let Some(office) = Office::open().await? else {
+        return Ok(());
+    };
+    let store = office.store("PostgreSQL").await?;
+    // An older probe, whose scans these are first and once in between, says how many there are in
+    // what it read, and not where.
+    for (read, records) in [
+        (Value::Null, 100),
+        (json!({ "public.users": 900, "public.logs": 0 }), 900),
+        (Value::Null, 100),
+        (
+            json!({ "public.orders": 40.4, "": -1, "public.carts": "7" }),
+            940,
+        ),
+        (json!({ "public.users": 800 }), 840),
+    ] {
+        let mut stopped = cards_and_emails();
+        if !read.is_null() {
+            stopped["isComplete"] = json!(false);
+            stopped["sensitiveRecords"] = read.clone();
+            stopped["nextState"] = json!({
+                "resumeAt": "public.orders", "part": { "passed": 1, "all": 3 },
+            });
+        }
+        assert_eq!(office.report(store, "result", stopped).await?, FOUND);
+        let record = office.record(store).await?;
+        assert_eq!(record["estimatedRecords"], records, "{read}");
+    }
+
+    // One that reads all of it says all it holds.
+    let mut whole = cards_and_emails();
+    whole["sensitiveRecords"] = json!({ "public.orders": 45 });
+    assert_eq!(office.report(store, "result", whole).await?, FOUND);
+    assert_eq!(office.record(store).await?["estimatedRecords"], 45);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_finding_that_could_not_be_saved_is_looked_for_again_by_the_next_scan() -> TestResult {
     let Some(office) = Office::open().await? else {
         return Ok(());

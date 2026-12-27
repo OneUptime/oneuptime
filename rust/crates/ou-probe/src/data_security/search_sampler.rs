@@ -899,7 +899,7 @@ struct SearchScanAccumulator {
     plaintext_password_fields: Vec<String>,
     unplaced_fields: Vec<UnplacedField>,
     shadow_counts: ShadowCounts,
-    estimated_records: f64,
+    sensitive_records: BTreeMap<String, u64>,
 }
 
 fn build_search_http_client(
@@ -985,7 +985,11 @@ async fn classify_search_group_sources(
         .filter(|f| !is_search_field_excluded(group, &f.path.to_string(), exclusion_lines))
         .collect();
 
-    if sources.is_empty() || fields.is_empty() {
+    if sources.is_empty() {
+        return;
+    }
+    if fields.is_empty() {
+        acc.sensitive_records.insert(group.name.clone(), 0);
         return;
     }
 
@@ -1030,7 +1034,8 @@ async fn classify_search_group_sources(
     }
 
     let total_docs = group.documents.max(sources.len() as u64) as f64;
-    acc.estimated_records += classified.sensitive_share * total_docs;
+    let records = (classified.sensitive_share * total_docs).round() as u64;
+    acc.sensitive_records.insert(group.name.clone(), records);
 }
 
 /// Which limit of its own a scan of `total` index groups has reached, in words the store's page
@@ -1070,7 +1075,7 @@ pub(super) async fn sample_search_store(
         plaintext_password_fields: Vec::new(),
         unplaced_fields: Vec::new(),
         shadow_counts: BTreeMap::new(),
-        estimated_records: 0.0,
+        sensitive_records: BTreeMap::new(),
     };
     let mut is_complete = true;
 
@@ -1162,6 +1167,7 @@ pub(super) async fn sample_search_store(
         if group.documents == 0 {
             consecutive_failures = 0;
             is_unread[turn] = false;
+            acc.sensitive_records.insert(group.name.clone(), 0);
             continue;
         }
 
@@ -1287,8 +1293,9 @@ pub(super) async fn sample_search_store(
     result.plaintext_password_fields = acc.plaintext_password_fields;
     result.warnings = warnings;
     result.is_complete = is_complete;
+    result.sensitive_records = acc.sensitive_records;
     result.estimated_records =
-        (result.objects_read > 0).then_some(acc.estimated_records.round() as u64);
+        (result.objects_read > 0).then(|| result.sensitive_records.values().sum());
     result.unplaced_fields = acc.unplaced_fields;
     if !options.shadow_detectors.is_empty() {
         result.shadow_counts = Some(acc.shadow_counts);

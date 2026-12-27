@@ -587,7 +587,11 @@ pub struct ContentScanResult {
     /// The store's password-named columns/fields holding non-hashed values: those this scan found,
     /// and those that earlier ones found in what it did not read.
     pub plaintext_password_fields: Vec<String>,
-    /// Estimated sensitive rows/documents scaled to the store.
+    /// How many rows or documents hold sensitive data, scaled from what was read, in each table or
+    /// index pattern that was read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sensitive_records: BTreeMap<String, u64>,
+    /// How many that is in all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_records: Option<u64>,
     /// Whether the scan finished all eligible tables/indices within budgets.

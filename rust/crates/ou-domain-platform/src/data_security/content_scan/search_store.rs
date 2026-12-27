@@ -38,7 +38,7 @@ use ou_http_kit::{trusting_only, trusting_process_roots};
 use percent_encoding::utf8_percent_encode;
 use reqwest::{Certificate, Client};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 use url::Url;
@@ -946,7 +946,7 @@ struct SearchScanAccumulator {
     shadow_counts: ShadowCounts,
     plaintext_password_fields: Vec<String>,
     consecutive_failures: usize,
-    estimated_records: f64,
+    sensitive_records: BTreeMap<String, i64>,
 }
 
 fn is_search_group_excluded(group: &IndexGroup, exclusion_lines: &[String]) -> bool {
@@ -1219,7 +1219,9 @@ async fn sample_single_search_group(
             acc.plaintext_password_fields.push(path);
         }
     }
-    acc.estimated_records += (group.documents as f64) * classified.sensitive_share;
+    let records = (group.documents as f64) * classified.sensitive_share;
+    acc.sensitive_records
+        .insert(group.name.clone(), records.round() as i64);
     ended
 }
 
@@ -1347,7 +1349,7 @@ pub async fn sample_search_store(
         shadow_counts: ShadowCounts::new(),
         plaintext_password_fields: Vec::new(),
         consecutive_failures: 0,
-        estimated_records: 0.0,
+        sensitive_records: BTreeMap::new(),
     };
     let mut is_cut = false;
 
@@ -1368,6 +1370,7 @@ pub async fn sample_search_store(
         if group.documents == 0 {
             acc.consecutive_failures = 0;
             is_unread[turn] = false;
+            acc.sensitive_records.insert(group.name.clone(), 0);
             continue;
         }
         match sample_single_search_group(
@@ -1437,8 +1440,7 @@ pub async fn sample_search_store(
     result.plaintext_password_fields = acc.plaintext_password_fields;
     result.warnings = warnings;
     result.is_complete = is_complete;
-    result.estimated_records =
-        (result.objects_read > 0).then(|| acc.estimated_records.round() as i64);
+    result.sensitive_records = acc.sensitive_records;
     Ok(result)
 }
 
@@ -2534,7 +2536,7 @@ mod tests {
                                         "mystery_val": "some unplaced text"
                                     }},
                                     {"_source": {
-                                        "email": "carol@example.com",
+                                        "email": "carol@acme.io",
                                         "password": "AnotherPlainPassword99!",
                                         "badge": "EMP-654321"
                                     }}
@@ -2581,7 +2583,7 @@ mod tests {
         assert!(!res.is_complete, "max_tables cap should mark incomplete");
         assert!(res.warnings.iter().any(|w| w.contains("not sampled")));
         assert!(res.objects_read >= 4);
-        assert!(res.estimated_records.is_some());
+        assert!(res.sensitive_records.values().any(|records| *records > 0));
         assert!(res.next_state.is_some());
         assert!(res
             .locations

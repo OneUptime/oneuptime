@@ -198,11 +198,19 @@ impl ReportReader<'_> {
                 MAX_NOTES,
                 MAX_NOTE_LENGTH,
             ),
-            estimated_records: raw
-                .get("estimatedRecords")
-                .and_then(Value::as_f64)
-                .filter(|records| *records >= 0.0)
-                .map(|records| records.round().min(MAX_RECORDS) as i64),
+            sensitive_records: raw
+                .get("sensitiveRecords")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .take(MAX_LOCATIONS)
+                .filter_map(|(place, records)| {
+                    let place = utf16_prefix(place, MAX_LOCATION_LENGTH).to_string();
+                    Some((place, read_records(records)?))
+                })
+                .collect(),
+            estimated_records: raw.get("estimatedRecords").and_then(read_records),
+            has_unread: false,
             is_complete: is_true(raw, "isComplete"),
             next_state: read_next_state(raw.get("nextState")),
             posture: raw
@@ -286,6 +294,12 @@ impl ReportReader<'_> {
             .take(MAX_FINGERPRINTED_DATA_TYPES)
             .collect()
     }
+}
+
+/// An estimate of records; none where it is not a number of them.
+fn read_records(value: &Value) -> Option<i64> {
+    let records = value.as_f64().filter(|records| *records >= 0.0)?;
+    Some(records.round().min(MAX_RECORDS) as i64)
 }
 
 /// The 16 bits of every slot; none where that is not what it is (`isFingerprint`).
