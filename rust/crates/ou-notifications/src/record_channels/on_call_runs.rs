@@ -6,7 +6,7 @@
 
 use ou_db_pg::workspace_messaging::{
     OnCallRunAlarm, OnCallRunEnding, OnCallRunMessage, OnCallRunReader, WorkspaceMessage,
-    WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -100,29 +100,50 @@ impl RecordChannels {
             connections: &connections,
             run: &run,
         };
-        drawing.draw(kept).await.map_err(|error| error.to_string())
+        let drawn = match &run.record {
+            Some(record) => drawing.draw(record, kept).await,
+            None => drawing.edit(&kept).await.map_err(Unread::from),
+        };
+        drawn.map_err(|error| error.to_string())
     }
 }
 
 impl Drawing<'_> {
-    async fn draw(&self, kept: Vec<Kept>) -> Result<(), Unread> {
+    async fn draw(&self, record: &WorkspaceRecord, kept: Vec<Kept>) -> Result<(), Unread> {
         let (where_paged, announced): (Vec<Kept>, Vec<Kept>) =
             kept.into_iter().partition(is_where_paged);
         let mut shown_in: Vec<Place> = where_paged.iter().chain(&announced).map(place_of).collect();
         if announced.is_empty() {
-            shown_in.extend(self.announce().await?);
+            shown_in.extend(self.announce(record).await?);
         } else {
-            self.update_announced(&announced).await?;
+            self.update_announced(record, &announced).await?;
         }
-        self.draw_where_paged(&where_paged, shown_in).await?;
+        self.draw_where_paged(record, &where_paged, shown_in)
+            .await?;
+        Ok(())
+    }
+
+    /// Brings the messages that are there up to date, and posts nothing.
+    async fn edit(&self, kept: &[Kept]) -> Result<(), sqlx::Error> {
+        let run = self.run;
+        for message in kept {
+            let (markdown, text) = if is_where_paged(message) {
+                (&run.markdown_where_paged, &run.text_where_paged)
+            } else {
+                (&run.markdown, &run.text)
+            };
+            let blocks = [PostBlock::Markdown(markdown.clone())];
+            self.update(message, &blocks, text, &raised_by([message]))
+                .await?;
+        }
         Ok(())
     }
 
     /// Posts the message where the record's updates go. The record's Created card is there first:
     /// until then the message waits, and is drawn with what the run came to by then.
-    async fn announce(&self) -> Result<Vec<Place>, Unread> {
+    async fn announce(&self, record: &WorkspaceRecord) -> Result<Vec<Place>, Unread> {
         let run = self.run;
-        let is_waiting = held::is_waiting(&self.channels.pool, &run.record).await;
+        let is_waiting = held::is_waiting(&self.channels.pool, record).await;
         if is_waiting.map_err(Unread::of(WAITING))? {
             return Ok(Vec::new());
         }
@@ -130,7 +151,7 @@ impl Drawing<'_> {
         let is_alarming = !run.alarms.is_empty();
         self.channels
             .post_everywhere(
-                &run.record,
+                record,
                 &KINDS,
                 is_alarming,
                 &LivePost {
@@ -143,10 +164,14 @@ impl Drawing<'_> {
             .await
     }
 
-    async fn update_announced(&self, kept: &[Kept]) -> Result<(), sqlx::Error> {
+    async fn update_announced(
+        &self,
+        record: &WorkspaceRecord,
+        kept: &[Kept],
+    ) -> Result<(), sqlx::Error> {
         let mut raised = raised_by(kept);
         for alarm in self.not_raised(&raised) {
-            let mut message = WorkspaceMessage::new(self.run.record.clone(), &alarm.markdown);
+            let mut message = WorkspaceMessage::new(record.clone(), &alarm.markdown);
             message.notification_text = Some(alarm.text.clone());
             message.update_kinds = Some(KINDS.to_vec());
             message.broadcast_in_thread = true;
@@ -165,10 +190,11 @@ impl Drawing<'_> {
     /// for one where the record's updates go.
     async fn draw_where_paged(
         &self,
+        record: &WorkspaceRecord,
         kept: &[Kept],
         mut shown_in: Vec<Place>,
     ) -> Result<(), sqlx::Error> {
-        let places = match live::page_request_key(&self.run.record) {
+        let places = match live::page_request_key(record) {
             Some(key) => live::find(&self.channels.pool, self.project_id, &key, None).await?,
             None => Vec::new(),
         };
@@ -178,7 +204,7 @@ impl Drawing<'_> {
             let mut raised = raised_by([message]);
             for alarm in self.not_raised(&raised) {
                 let alarm_blocks = [PostBlock::Markdown(alarm.markdown.clone())];
-                self.post_there(message, &alarm_blocks, &alarm.text, None)
+                self.post_there(record, message, &alarm_blocks, &alarm.text, None)
                     .await;
                 raised.push(alarm.key.clone());
             }
@@ -190,7 +216,8 @@ impl Drawing<'_> {
             }
             let mut data = self.remembered(&Value::Null, &self.alarm_keys());
             data["isPageRequestPlace"] = json!(true);
-            shown_in.extend(self.post_there(place, &blocks, text, Some(data)).await);
+            let posted = self.post_there(record, place, &blocks, text, Some(data));
+            shown_in.extend(posted.await);
         }
         Ok(())
     }
@@ -198,6 +225,7 @@ impl Drawing<'_> {
     /// Posts a message in one place, and keeps it with `kept_with` to edit it later.
     async fn post_there(
         &self,
+        record: &WorkspaceRecord,
         place: &Kept,
         blocks: &[PostBlock],
         text: &str,
@@ -215,7 +243,6 @@ impl Drawing<'_> {
         }
         post.team_id = place.team_id.as_deref();
         post.text = Some(text);
-        let record = &self.run.record;
         let Some(data) = kept_with else {
             self.channels.send(record, connection, &post, None).await;
             return Vec::new();

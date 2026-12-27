@@ -592,37 +592,13 @@ impl ModelHooks for RecordHooks {
                     if project_id.is_empty() {
                         continue;
                     }
-                    let mut monitor_ids: Vec<String> = row
+                    let monitor_ids: Vec<String> = row
                         .get("monitors")
                         .and_then(Value::as_array)
                         .into_iter()
                         .flatten()
                         .filter_map(|m| m.get("_id").and_then(read_id).or_else(|| read_id(m)))
                         .collect();
-                    if monitor_ids.is_empty() {
-                        if let (Some(pool), Ok(inc_uuid)) =
-                            (self.postgres.as_ref(), Uuid::parse_str(&rec_id))
-                        {
-                            match sqlx::query_scalar::<_, Uuid>(
-                                r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1"#,
-                            )
-                            .bind(inc_uuid)
-                            .fetch_all(pool)
-                            .await
-                            {
-                                Ok(ids) => {
-                                    monitor_ids = ids.into_iter().map(|u| u.to_string()).collect();
-                                }
-                                Err(err) => {
-                                    tracing::error!(
-                                        incident_id = %rec_id,
-                                        error = %err,
-                                        "Failed to read IncidentMonitor rows for deleted incident"
-                                    );
-                                }
-                            }
-                        }
-                    }
                     if !monitor_ids.is_empty() {
                         if let Err(err) = feeds::release_monitors_for_incident(
                             ctx,
@@ -644,53 +620,16 @@ impl ModelHooks for RecordHooks {
             }
         }
 
-        // 2. Soft-delete orphaned episode members, tell of the episodes counted again without them,
-        //    and cancel active on-call runs triggered by the deleted incidents/alerts.
-        if let Some(ref pool) = self.postgres {
-            let (member_table, member_rec_col, run_col, noun) = match self.record {
-                Record::Incident => (
-                    "IncidentEpisodeMember",
-                    "incidentId",
-                    "triggeredByIncidentId",
-                    "incident",
-                ),
-                Record::Alert => (
-                    "AlertEpisodeMember",
-                    "alertId",
-                    "triggeredByAlertId",
-                    "alert",
-                ),
-            };
-
-            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE "{member_table}"
-                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "{member_rec_col}" = ANY($1) AND "deletedAt" IS NULL"#
-            )))
-            .bind(deleted_ids)
-            .execute(pool)
-            .await
-            {
-                tracing::error!(
-                    table = member_table,
-                    error = %err,
-                    "Failed to soft-delete episode members for deleted records"
-                );
+        // 2. Their episodes, counted again without them (`findEpisodesOfIncidents`).
+        let counted = carried.as_ref().and_then(|carry| carry.counted.as_ref());
+        if let Some(counted) = counted {
+            for episode in counted.tell().await {
+                // Its title may say how many it has.
+                self.feeds
+                    .workspace_messaging
+                    .refresh_channel_topic(&episode)
+                    .await;
             }
-
-            // Their episodes, counted again without them (`findEpisodesOfIncidents`).
-            let counted = carried.as_ref().and_then(|carry| carry.counted.as_ref());
-            if let Some(counted) = counted {
-                for episode in counted.tell().await {
-                    // Its title may say how many it has.
-                    self.feeds
-                        .workspace_messaging
-                        .refresh_channel_topic(&episode)
-                        .await;
-                }
-            }
-
-            cancel_active_on_call_runs_for_records(pool, run_col, deleted_ids, noun).await;
         }
 
         // 3. Tombstone ClickHouse analytics & measurement points for deleted records (`A4-T2-04`).

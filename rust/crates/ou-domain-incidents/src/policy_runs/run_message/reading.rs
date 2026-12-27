@@ -656,6 +656,22 @@ impl RunRows {
         })
     }
 
+    /// The run as its message tells it once its record is deleted: that ends it.
+    pub(super) fn into_run_of_deleted(
+        mut self,
+        run_id: Uuid,
+        dashboard_url: &DashboardUrl,
+    ) -> Option<OnCallRun> {
+        self.run.status = RUN_COMPLETED.to_string();
+        let mut run = self.to_run(run_id, dashboard_url)?;
+        run.outcome = RunOutcome::RecordDeleted;
+        run.outcome_detail = None;
+        for person in &mut run.paged {
+            person.is_being_paged = false;
+        }
+        Some(run)
+    }
+
     /// The people the run paged, with how the notifications that went out reached them.
     fn people(&self, paged: Vec<(Uuid, PagedPerson)>) -> Vec<PagedPerson> {
         paged
@@ -821,18 +837,12 @@ impl RunRow {
     }
 }
 
-/// A run as its message tells it, and the record its message is about.
-pub(super) struct RunReading {
-    pub(super) run: OnCallRun,
-    pub(super) record: WorkspaceRecord,
-}
-
-/// Reads the run `run_id`; none when it is gone, or pages about no record.
+/// Reads the run `run_id`, and the record its message is about; none when it is gone, or pages
+/// about no record.
 pub(super) async fn read_run(
     pool: &PgPool,
-    dashboard_url: &DashboardUrl,
     run_id: Uuid,
-) -> Result<Option<RunReading>, DomainError> {
+) -> Result<Option<(RunRows, WorkspaceRecord)>, DomainError> {
     let Some(run) = read_rows::<RunRow>(pool, RUN, run_id).await?.pop() else {
         return Ok(None);
     };
@@ -856,7 +866,11 @@ pub(super) async fn read_run(
             read_record_lifecycle_state(pool, run.project_id, kind.kind, record_id).await?,
             RecordLifecycleState::Acknowledged | RecordLifecycleState::Resolved
         );
-    let project_id = run.project_id;
+    let about = WorkspaceRecord::new(
+        run.project_id.to_string(),
+        kind.event_type,
+        record_id.to_string(),
+    );
     let rows = RunRows {
         run,
         levels,
@@ -865,14 +879,7 @@ pub(super) async fn read_run(
         record,
         is_somebody_on_it,
     };
-    Ok(rows.to_run(run_id, dashboard_url).map(|run| RunReading {
-        record: WorkspaceRecord::new(
-            project_id.to_string(),
-            kind.event_type,
-            record_id.to_string(),
-        ),
-        run,
-    }))
+    Ok(Some((rows, about)))
 }
 
 /// The rows of `select`, whose one parameter is `id`.

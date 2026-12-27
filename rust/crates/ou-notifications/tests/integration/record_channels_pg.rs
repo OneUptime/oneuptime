@@ -1580,7 +1580,8 @@ async fn an_approved_step_that_was_skipped_says_so_and_why() -> TestResult {
 /// A run as the on-call domain reads it.
 #[derive(Clone)]
 struct Run {
-    record: WorkspaceRecord,
+    /// None once it is deleted.
+    record: Option<WorkspaceRecord>,
     says: &'static str,
     alarm: Option<&'static str>,
     ended: Option<&'static str>,
@@ -1692,7 +1693,7 @@ async fn a_run_s_message_follows_it_in_the_record_s_thread_of_every_workspace() 
     world.forget_calls();
     let id = Uuid::new_v4();
     let mut run = Run {
-        record: incident.clone(),
+        record: Some(incident.clone()),
         says: "is paging Ana",
         alarm: None,
         ended: None,
@@ -1797,7 +1798,7 @@ async fn a_run_s_message_waits_for_the_message_that_says_what_its_record_is() ->
     .await?;
     let id = Uuid::new_v4();
     let run = Run {
-        record: incident.clone(),
+        record: Some(incident.clone()),
         says: "is paging Ana",
         alarm: Some("Nobody is on call"),
         ended: None,
@@ -1858,7 +1859,7 @@ async fn a_run_s_message_is_where_somebody_paged_from_too() -> TestResult {
     }
     let id = Uuid::new_v4();
     let mut run = Run {
-        record: incident,
+        record: Some(incident),
         says: "is paging Bo",
         alarm: None,
         ended: None,
@@ -1904,6 +1905,28 @@ async fn a_run_s_message_is_where_somebody_paged_from_too() -> TestResult {
     );
     world.forget_calls();
     world.draw(id, &run).await?;
+    assert_eq!(world.call_count(), 0);
+
+    // Its record is deleted: the messages that are there say so, and no new one does.
+    let is_deleted = Run {
+        record: None,
+        says: "stopped paging",
+        alarm: None,
+        ended: Some("RecordDeleted"),
+    };
+    world.draw(id, &is_deleted).await?;
+    let mut edited = said(&world.sent("/api/chat.update"));
+    edited.sort();
+    assert_eq!(
+        edited,
+        [
+            pair("C_LUNCH", "*Ana* stopped paging"),
+            pair("C_OPS", "*Primary* stopped paging"),
+        ]
+    );
+    assert!(world.sent(post).is_empty(), "{:?}", world.sent(post));
+    world.forget_calls();
+    world.draw(Uuid::new_v4(), &is_deleted).await?;
     assert_eq!(world.call_count(), 0);
     Ok(())
 }

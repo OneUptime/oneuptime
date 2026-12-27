@@ -827,8 +827,9 @@ pub struct OnCallRunAlarm {
 /// What the message that follows an on-call run says now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnCallRunMessage {
-    /// The record the run pages about.
-    pub record: WorkspaceRecord,
+    /// The record the run pages about; none once it is deleted. The messages that are there are
+    /// edited then, and nothing is posted any more.
+    pub record: Option<WorkspaceRecord>,
     /// The message.
     pub markdown: String,
     /// The line its notification shows.

@@ -75,7 +75,6 @@ use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::{tell_runs_created, tell_why_ai_does_not_hold};
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::execute_pending::PendingRecordKind;
-use crate::policy_runs::page_endings::record_deleted_message;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::created_handled::tell_that_no_one_was_paged;
 use crate::record_on_call::{
@@ -1064,65 +1063,6 @@ pub(super) async fn topic_follows_edit(
             .workspace_messaging
             .refresh_channel_topic(record)
             .await;
-    }
-}
-
-/// Cancels all active `OnCallDutyPolicyExecutionLog` runs and their active `UserOnCallLog` rows
-/// triggered by any of `deleted_ids` on `run_column`.
-pub(super) async fn cancel_active_on_call_runs_for_records(
-    pool: &PgPool,
-    run_column: &str,
-    deleted_ids: &[Uuid],
-    noun: &str,
-) {
-    let message = record_deleted_message(noun);
-    let stopped_runs: Result<Vec<Uuid>, sqlx::Error> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog"
-               SET "status" = 'Execution Completed',
-                   "statusMessage" = $2,
-                   "acknowledgementTimeoutStartedAt" = NULL,
-                   "updatedAt" = NOW()
-               WHERE "{run_column}" = ANY($1)
-                 AND "status" IN ('Scheduled', 'Started', 'Executing', 'Waiting')
-                 AND "deletedAt" IS NULL
-               RETURNING "_id""#
-        )))
-        .bind(deleted_ids)
-        .bind(&message)
-        .fetch_all(pool)
-        .await;
-
-    match stopped_runs {
-        Ok(run_ids) if !run_ids.is_empty() => {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "UserOnCallLog"
-                   SET "status" = 'Completed',
-                       "statusMessage" = $2,
-                       "updatedAt" = NOW()
-                   WHERE "onCallDutyPolicyExecutionLogId" = ANY($1)
-                     AND "status" IN ('Scheduled', 'Started', 'Executing', 'Already Paged')
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(&run_ids)
-            .bind(&message)
-            .execute(pool)
-            .await
-            {
-                tracing::error!(
-                    error = %err,
-                    "Failed to cancel active UserOnCallLog rows for deleted record"
-                );
-            }
-        }
-        Ok(_) => {}
-        Err(err) => {
-            tracing::error!(
-                column = run_column,
-                error = %err,
-                "Failed to cancel active OnCallDutyPolicyExecutionLog rows for deleted record"
-            );
-        }
     }
 }
 

@@ -23,16 +23,16 @@ mod outage;
 pub use any_record::{any_record, holds_a_time_zone, store_record};
 pub use outage::Outage;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::pending;
 use std::sync::{Arc, OnceLock};
 
 use crate::service::RecordingWorkflowEmitter;
 use crate::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
-    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceType,
+    ChannelMembersNotAdded, OnCallRunMessage, OnCallRunReader, PlaybookApproval, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceRecordChannel, WorkspaceType,
 };
 use crate::{
     install_server_service, run_schema_migrations_with, rust_schema_migrations, Baseline,
@@ -52,6 +52,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{Connection, PgConnection, PgPool};
+use uuid::Uuid;
 
 /// What comes of connecting with `options` to a server of `ou_tls::testing::postgres_over_tls`:
 /// its `NO_USER_IS_LET_IN`, or why TLS failed.
@@ -167,7 +168,8 @@ fn records_of(events: Vec<WorkflowTriggerEvent>) -> Vec<(String, Value)> {
 }
 
 /// A project's workspaces that post nowhere: what a test's records asked to have posted, whose
-/// topics they asked for again, and the accounts its people connected.
+/// topics they asked for again, what the message of each on-call run says, and the accounts its
+/// people connected.
 #[derive(Debug, Default)]
 pub struct RecordedChannels {
     /// Whether they take each message and never answer.
@@ -178,6 +180,7 @@ pub struct RecordedChannels {
     accounts: Vec<(String, WorkspaceType, WorkspaceAccount)>,
     posted: Mutex<Vec<WorkspaceMessage>>,
     topics: Mutex<Vec<WorkspaceRecord>>,
+    runs: Mutex<HashMap<String, OnCallRunMessage>>,
 }
 
 impl RecordedChannels {
@@ -192,6 +195,7 @@ impl RecordedChannels {
             accounts,
             posted: Mutex::default(),
             topics: Mutex::default(),
+            runs: Mutex::default(),
         }
     }
 
@@ -221,6 +225,11 @@ impl RecordedChannels {
     /// The records whose channels were asked for a new topic since the last look, in order.
     pub fn take_topics(&self) -> Vec<WorkspaceRecord> {
         std::mem::take(&mut *self.topics.lock())
+    }
+
+    /// What the message of the on-call run `run_id` says, as it was drawn last.
+    pub fn message_of_run(&self, run_id: Uuid) -> Option<OnCallRunMessage> {
+        self.runs.lock().get(&run_id.to_string()).cloned()
     }
 }
 
@@ -295,6 +304,20 @@ impl WorkspaceMessaging for RecordedChannels {
     }
 
     async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    async fn draw_on_call_run(
+        &self,
+        _project_id: &str,
+        run_id: &str,
+        reader: &dyn OnCallRunReader,
+    ) -> Result<(), String> {
+        let drawn = self.runs.lock().get(run_id).cloned();
+        let told_as = drawn.and_then(|message| message.ending);
+        if let Some(message) = reader.read_run(told_as.as_ref()).await? {
+            self.runs.lock().insert(run_id.to_string(), message);
+        }
+        Ok(())
+    }
 
     async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
         0

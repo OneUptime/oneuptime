@@ -15,6 +15,8 @@ pub(super) enum RunOutcome {
     RecordHandled,
     /// The same, before it had paged anybody.
     HandledWhileWaiting,
+    /// Its record was deleted, and the run with it.
+    RecordDeleted,
     PolicyArchived,
     /// It paged everybody it could, and nobody acknowledged.
     NobodyAcknowledged,
@@ -27,10 +29,11 @@ pub(super) enum RunOutcome {
 }
 
 /// The endings, each with its name in the kept message, as Node writes it.
-const ENDINGS: [(RunOutcome, &str); 9] = [
+const ENDINGS: [(RunOutcome, &str); 10] = [
     (RunOutcome::Acknowledged, "Acknowledged"),
     (RunOutcome::RecordHandled, "RecordHandled"),
     (RunOutcome::HandledWhileWaiting, "HandledWhileWaiting"),
+    (RunOutcome::RecordDeleted, "RecordDeleted"),
     (RunOutcome::PolicyArchived, "PolicyArchived"),
     (RunOutcome::NobodyAcknowledged, "NobodyAcknowledged"),
     (RunOutcome::NobodyAnswered, "NobodyAnswered"),
