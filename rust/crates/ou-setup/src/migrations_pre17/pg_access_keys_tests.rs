@@ -126,7 +126,8 @@ async fn seed_access_and_file_fixtures(
     .execute(pool)
     .await?;
 
-    // Unlinked Slack & MicrosoftTeams chat accounts + linked Slack account (must survive)
+    // A Slack and a Microsoft Teams account that were typed in, and a Slack account that was
+    // signed in to (must survive)
     let slack_id = Uuid::new_v4();
     let teams_id = Uuid::new_v4();
     sqlx::query(
@@ -166,11 +167,11 @@ async fn seed_access_and_file_fixtures(
     .execute(pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId", "authToken", "workspaceUserId", "workspaceType", "miscData")
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId", "authToken", "workspaceUserId", "workspaceType", "miscData", "createdByUserId")
            VALUES
-             ($1, 1, $2, $3, 't1', 'U1', 'Slack', '{}'::jsonb),
-             ($4, 1, $2, $3, 't2', 'U2', 'MicrosoftTeams', '{"linkedBySignIn":false}'::jsonb),
-             ($5, 1, $2, $3, 't3', 'U3', 'Slack', '{"linkedBySignIn":true}'::jsonb)"#,
+             ($1, 1, $2, $3, 't1', 'U1', 'Slack', '{"userId":"U1"}'::jsonb, $3),
+             ($4, 1, $2, $3, 't2', 'U2', 'MicrosoftTeams', '{"userId":"U2"}'::jsonb, $3),
+             ($5, 1, $2, $3, 't3', 'U3', 'Slack', '{"userId":"U3"}'::jsonb, NULL)"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -497,7 +498,7 @@ async fn pre17_access_files_and_keys_links_migrations_execute_end_to_end() -> Te
         assert_eq!(is_pub, expected, "file {fid} visibility mismatch");
     }
 
-    // Former member rows cleaned; linked chat token kept, unlinked removed
+    // Former member rows cleaned; the chat account that was signed in to stays connected
     let former_grants: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "McpOAuthGrant" WHERE "userId" = $1"#)
             .bind(former_id)
@@ -651,8 +652,8 @@ async fn pre17_access_files_and_keys_links_migrations_execute_end_to_end() -> Te
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId", "authToken", "workspaceUserId", "workspaceType", "miscData")
-           VALUES ($1, 1, $2, $3, 't9', 'U9', 'Slack', '{}'::jsonb)"#,
+        r#"INSERT INTO "WorkspaceUserAuthToken" ("_id", "version", "projectId", "userId", "authToken", "workspaceUserId", "workspaceType", "miscData", "createdByUserId")
+           VALUES ($1, 1, $2, $3, 't9', 'U9', 'Slack', '{"userId":"U9"}'::jsonb, $3)"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -775,5 +776,196 @@ async fn pre17_access_files_and_keys_links_migrations_execute_end_to_end() -> Te
     .await
     .ok_or("expected Some")??;
 
+    Ok(())
+}
+
+/// A chat account of the test below: whose it is, in which chat, and whether they signed in to it,
+/// wrote the link through the API, or did both.
+struct ChatAccount {
+    of: Uuid,
+    chat: &'static str,
+    account: &'static str,
+    signed_in: bool,
+    typed: bool,
+}
+
+impl ChatAccount {
+    /// The table of the notification methods made from accounts of this chat, the column with the
+    /// account, and the column by which a rule uses such a method.
+    fn method(&self) -> (&'static str, &'static str, &'static str) {
+        match self.chat {
+            "Slack" => ("UserSlack", "slackUserId", "userSlackId"),
+            _ => (
+                "UserMicrosoftTeams",
+                "microsoftTeamsUserId",
+                "userMicrosoftTeamsId",
+            ),
+        }
+    }
+
+    /// What the older releases stored about the account beside its ID: Slack's sign-in told them
+    /// the ID alone, Microsoft's the name and the address too.
+    fn details(&self) -> Value {
+        match self.chat {
+            "Slack" => json!({ "userId": self.account }),
+            _ => json!({
+                "userId": self.account,
+                "displayName": "Mia Example",
+                "email": "mia@acme.example.com",
+            }),
+        }
+    }
+
+    /// Stores its links as the older releases wrote them, a notification method made from it and
+    /// a rule that uses the method. A sign-in wrote its link as OneUptime, so that link names
+    /// nobody; one written through the API names who sent it.
+    async fn store(&self, pool: &PgPool, project: Uuid) -> TestResult {
+        for writer in [
+            self.signed_in.then_some(None),
+            self.typed.then_some(Some(self.of)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            sqlx::query(
+                r#"INSERT INTO "WorkspaceUserAuthToken"
+                   ("_id", "version", "projectId", "userId", "authToken", "workspaceUserId",
+                    "workspaceType", "miscData", "createdByUserId")
+                   VALUES ($1, 1, $2, $3, 'a-token', $4, $5, $6, $7)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(self.of)
+            .bind(self.account)
+            .bind(self.chat)
+            .bind(self.details())
+            .bind(writer)
+            .execute(pool)
+            .await?;
+        }
+        let (table, account, used_by) = self.method();
+        let method = Uuid::new_v4();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("_id", "version", "projectId", "userId", "{account}")
+               VALUES ($1, 1, $2, $3, $4)"#
+        )))
+        .bind(method)
+        .bind(project)
+        .bind(self.of)
+        .bind(self.account)
+        .execute(pool)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "UserNotificationRule"
+               ("_id", "version", "projectId", "userId", "ruleType", "{used_by}")
+               VALUES ($1, 1, $2, $3, 'When on-call policy is executed', $4)"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(self.of)
+        .bind(method)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// How many links that a sign-in made, links that were typed in, methods and rules are left.
+    async fn left(&self, pool: &PgPool) -> Result<[i64; 4], sqlx::Error> {
+        let (table, account, used_by) = self.method();
+        let (signed_in, typed, methods, rules) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT
+                 (SELECT COUNT(*) FROM "WorkspaceUserAuthToken"
+                  WHERE "userId" = $1 AND "workspaceUserId" = $2 AND "createdByUserId" IS NULL),
+                 (SELECT COUNT(*) FROM "WorkspaceUserAuthToken"
+                  WHERE "userId" = $1 AND "workspaceUserId" = $2 AND "createdByUserId" IS NOT NULL),
+                 (SELECT COUNT(*) FROM "{table}" WHERE "userId" = $1 AND "{account}" = $2),
+                 (SELECT COUNT(*) FROM "UserNotificationRule" AS "rule"
+                  JOIN "{table}" AS "method" ON "method"."_id" = "rule"."{used_by}"
+                  WHERE "method"."userId" = $1 AND "method"."{account}" = $2)"#
+        )))
+        .bind(self.of)
+        .bind(self.account)
+        .fetch_one(pool)
+        .await?;
+        Ok([signed_in, typed, methods, rules])
+    }
+}
+
+/// Whoever signed in to Slack or Microsoft Teams stays connected by the upgrade, and goes on being
+/// paged there. Only an account that was typed in through an old release's API is disconnected,
+/// with the methods and the rules made from that one account.
+#[tokio::test]
+async fn an_account_somebody_signed_in_to_stays_connected_and_goes_on_being_paged() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', 'acme')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let [mia, ben] = [("mia", Uuid::new_v4()), ("ben", Uuid::new_v4())];
+    for (name, id) in [mia, ben] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $3)"#,
+        )
+        .bind(id)
+        .bind(format!("{name}@acme.example.com"))
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
+    let account = |of: (&str, Uuid), chat, account, signed_in, typed| ChatAccount {
+        of: of.1,
+        chat,
+        account,
+        signed_in,
+        typed,
+    };
+    let accounts = [
+        (account(mia, "Slack", "U1", true, false), [1, 0, 1, 1]),
+        (
+            account(mia, "MicrosoftTeams", "T1", true, false),
+            [1, 0, 1, 1],
+        ),
+        (account(ben, "Slack", "U2", false, true), [0, 0, 0, 0]),
+        (
+            account(ben, "MicrosoftTeams", "T2", false, true),
+            [0, 0, 0, 0],
+        ),
+        // What Ben has beside the account that was typed in is his.
+        (account(ben, "Slack", "U3", true, false), [1, 0, 1, 1]),
+        (account(ben, "Slack", "U4", true, true), [1, 0, 1, 1]),
+        (
+            account(ben, "MicrosoftTeams", "T4", true, true),
+            [1, 0, 1, 1],
+        ),
+    ];
+    for (account, _) in &accounts {
+        account.store(&pool, project).await?;
+    }
+
+    // An upgrade that was cut short runs the step again.
+    for _ in 0..2 {
+        run_pre17_data_migration(
+            "RemoveChatAccountLinksNotMadeBySignIn",
+            &pool,
+            "enc-secret-1",
+            None,
+            None,
+        )
+        .await
+        .ok_or("expected Some")??;
+    }
+
+    for (account, left) in &accounts {
+        assert_eq!(
+            account.left(&pool).await?,
+            *left,
+            "links of a sign-in, typed links, methods and rules of {} {}",
+            account.chat,
+            account.account
+        );
+    }
     Ok(())
 }

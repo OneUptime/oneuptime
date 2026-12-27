@@ -22,10 +22,8 @@
 
 use crate::error_text;
 use crate::migrations_17x::postgres_simple::add_security_case_notification_settings_for_members;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use uuid::Uuid;
-
-const PAGE_SIZE: i64 = 500;
 
 // ============================================================================
 // 1. RemoveCanFromPermissions (#26)
@@ -982,144 +980,86 @@ pub(super) async fn remove_project_access_of_former_members(pool: &PgPool) -> Re
 // 12. RemoveChatAccountLinksNotMadeBySignIn (#138)
 // ============================================================================
 
-/// `RemoveChatAccountLinksNotMadeBySignIn`: removes `WorkspaceUserAuthToken`
-/// rows not linked by sign-in along with matching `UserSlack` /
-/// `UserMicrosoftTeams` rows and their dependent `UserNotificationRule` rows.
+/// Removes one chat account link that a person wrote through the API, with the notification
+/// methods made from it; a method takes the rules that use it along.
+///
+/// The methods are those of the link's own account. A member who signed in to that same account
+/// as well keeps them.
+const REMOVE_A_TYPED_CHAT_LINK: &str = r#"
+    WITH "gone" AS (
+        DELETE FROM "WorkspaceUserAuthToken"
+        WHERE "_id" = $1 AND "createdByUserId" IS NOT NULL AND "deletedAt" IS NULL
+        RETURNING "projectId", "userId", "workspaceType", "workspaceUserId"
+    ), "account" AS (
+        SELECT "projectId", "userId", "workspaceType", "workspaceUserId" FROM "gone"
+        WHERE NOT EXISTS (
+            SELECT 1 FROM "WorkspaceUserAuthToken" AS "link"
+            WHERE "link"."projectId" = "gone"."projectId"
+              AND "link"."userId" = "gone"."userId"
+              AND "link"."workspaceType" = "gone"."workspaceType"
+              AND "link"."workspaceUserId" = "gone"."workspaceUserId"
+              AND "link"."createdByUserId" IS NULL
+              AND "link"."deletedAt" IS NULL
+        )
+    ), "slack" AS (
+        DELETE FROM "UserSlack" AS "method" USING "account"
+        WHERE "account"."workspaceType" = 'Slack'
+          AND "method"."projectId" = "account"."projectId"
+          AND "method"."userId" = "account"."userId"
+          AND "method"."slackUserId" = "account"."workspaceUserId"
+        RETURNING "method"."_id"
+    ), "teams" AS (
+        DELETE FROM "UserMicrosoftTeams" AS "method" USING "account"
+        WHERE "account"."workspaceType" = 'MicrosoftTeams'
+          AND "method"."projectId" = "account"."projectId"
+          AND "method"."userId" = "account"."userId"
+          AND "method"."microsoftTeamsUserId" = "account"."workspaceUserId"
+        RETURNING "method"."_id"
+    )
+    SELECT (SELECT COUNT(*) FROM "gone"),
+           (SELECT COUNT(*) FROM "slack"),
+           (SELECT COUNT(*) FROM "teams")
+"#;
+
+/// `RemoveChatAccountLinksNotMadeBySignIn`: removes the chat account links
+/// (`WorkspaceUserAuthToken`) that people wrote through the API, in the releases whose API took
+/// them, with what was made from them ([`REMOVE_A_TYPED_CHAT_LINK`]).
+///
+/// Such a link names who wrote it. Signing in to the chat writes the link as OneUptime, which
+/// names nobody, so every account that somebody signed in to stays connected. A link that cannot
+/// be removed is logged, and the others go on.
 pub(super) async fn remove_chat_account_links_not_made_by_sign_in(
     pool: &PgPool,
 ) -> Result<(), String> {
-    let mut after_id: Option<Uuid> = None;
-    let mut removed: usize = 0;
+    let typed: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "WorkspaceUserAuthToken"
+           WHERE "createdByUserId" IS NOT NULL AND "deletedAt" IS NULL"#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(error_text)?;
 
-    loop {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "userId", "workspaceType"
-               FROM "WorkspaceUserAuthToken"
-               WHERE "deletedAt" IS NULL
-                 AND ("miscData" ->> 'linkedBySignIn') IS DISTINCT FROM 'true'
-                 AND ($2::uuid IS NULL OR "_id" > $2::uuid)
-               ORDER BY "_id" ASC
-               LIMIT $1"#,
-        )
-        .bind(PAGE_SIZE)
-        .bind(after_id)
-        .fetch_all(pool)
-        .await
-        .map_err(error_text)?;
-
-        let page_len = rows.len();
-        let mut last_id = None;
-
-        for row in rows {
-            let id: Uuid = row.try_get("_id").map_err(error_text)?;
-            last_id = Some(id);
-            let project_id: Option<Uuid> = row.try_get("projectId").map_err(error_text)?;
-            let user_id: Option<Uuid> = row.try_get("userId").map_err(error_text)?;
-            let workspace_type: Option<String> =
-                row.try_get("workspaceType").map_err(error_text)?;
-
-            let deleted = match sqlx::query(
-                r#"DELETE FROM "WorkspaceUserAuthToken"
-                   WHERE "_id" = $1
-                     AND "deletedAt" IS NULL
-                     AND ("miscData" ->> 'linkedBySignIn') IS DISTINCT FROM 'true'"#,
-            )
-            .bind(id)
-            .execute(pool)
-            .await
-            {
-                Ok(done) => done.rows_affected(),
-                Err(err) => {
-                    tracing::error!(
-                        "RemoveChatAccountLinksNotMadeBySignIn: failed deleting token {id}: {err}"
-                    );
-                    continue;
-                }
-            };
-
-            if deleted == 0 {
-                continue;
+    let (mut links, mut slack_methods, mut teams_methods) = (0, 0, 0);
+    for id in typed {
+        let removed: Result<(i64, i64, i64), sqlx::Error> =
+            sqlx::query_as(REMOVE_A_TYPED_CHAT_LINK)
+                .bind(id)
+                .fetch_one(pool)
+                .await;
+        match removed {
+            Ok((link, slack, teams)) => {
+                links += link;
+                slack_methods += slack;
+                teams_methods += teams;
             }
-            removed += 1;
-
-            let (Some(project_id), Some(user_id), Some(ws)) = (project_id, user_id, workspace_type)
-            else {
-                continue;
-            };
-
-            if ws == "Slack" {
-                if let Err(err) = sqlx::query(
-                    r#"DELETE FROM "UserNotificationRule"
-                       WHERE "projectId" = $1
-                         AND "userSlackId" IN (
-                             SELECT "_id" FROM "UserSlack"
-                             WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-                         )"#,
-                )
-                .bind(project_id)
-                .bind(user_id)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        "RemoveChatAccountLinksNotMadeBySignIn: failed deleting Slack rules for {project_id}/{user_id}: {err}"
-                    );
-                }
-                if let Err(err) = sqlx::query(
-                    r#"DELETE FROM "UserSlack"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(user_id)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        "RemoveChatAccountLinksNotMadeBySignIn: failed deleting UserSlack for {project_id}/{user_id}: {err}"
-                    );
-                }
-            } else if ws == "MicrosoftTeams" {
-                if let Err(err) = sqlx::query(
-                    r#"DELETE FROM "UserNotificationRule"
-                       WHERE "projectId" = $1
-                         AND "userMicrosoftTeamsId" IN (
-                             SELECT "_id" FROM "UserMicrosoftTeams"
-                             WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-                         )"#,
-                )
-                .bind(project_id)
-                .bind(user_id)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        "RemoveChatAccountLinksNotMadeBySignIn: failed deleting Teams rules for {project_id}/{user_id}: {err}"
-                    );
-                }
-                if let Err(err) = sqlx::query(
-                    r#"DELETE FROM "UserMicrosoftTeams"
-                       WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(project_id)
-                .bind(user_id)
-                .execute(pool)
-                .await
-                {
-                    tracing::error!(
-                        "RemoveChatAccountLinksNotMadeBySignIn: failed deleting UserMicrosoftTeams for {project_id}/{user_id}: {err}"
-                    );
-                }
-            }
+            Err(error) => tracing::error!(
+                "RemoveChatAccountLinksNotMadeBySignIn: the link {id} could not be removed: {error}"
+            ),
         }
-
-        if (page_len as i64) < PAGE_SIZE {
-            break;
-        }
-        after_id = last_id;
     }
 
     tracing::info!(
-        "RemoveChatAccountLinksNotMadeBySignIn: removed {removed} unlinked chat account token(s)."
+        "RemoveChatAccountLinksNotMadeBySignIn: removed {links} chat account link(s) that no sign-in made, with {slack_methods} Slack and {teams_methods} Microsoft Teams notification method(s) made from them."
     );
     Ok(())
 }
