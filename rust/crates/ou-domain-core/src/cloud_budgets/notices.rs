@@ -8,6 +8,8 @@
 //! run that stops part way leaves the rest `Pending`, and the next run tells them
 //! (`OwnerNotificationDeliveries.resume`), giving up on one a third run could not tell.
 
+use super::budget::ALERT_FROM_PERCENT;
+use super::decide::AlertState;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::find_table;
 use ou_notifications::email_templates::EmailEnvelope;
@@ -62,8 +64,74 @@ pub fn threshold_of_occurrence(occurrence: i32) -> f64 {
     f64::from(occurrence % 10_000)
 }
 
+/// The alert of a budget that a notice tells of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RaisedAlert {
+    /// Its window is on course to be passed.
+    OnCourse,
+    /// Its spend passed this share, in percent.
+    Share(f64),
+}
+
+/// The alerts of a budget, as its notices tell of them: the one it raised in its window, and those
+/// that its people can count on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetAlerts {
+    raised: Option<RaisedAlert>,
+    /// The next share that raises one as it is passed.
+    next_share: Option<f64>,
+    /// Whether it raises one when it is on course to be passed.
+    on_projection: bool,
+}
+
+impl BudgetAlerts {
+    /// Those of a budget that alerts at `thresholds`, lowest first, and told `told` in its window.
+    pub(super) fn of(thresholds: &[f64], on_projection: bool, told: &AlertState) -> Self {
+        let told_up_to = told.thresholds.iter().copied().fold(0.0, f64::max);
+        let raised = if told_up_to >= ALERT_FROM_PERCENT {
+            Some(RaisedAlert::Share(told_up_to))
+        } else {
+            told.projection.then_some(RaisedAlert::OnCourse)
+        };
+        let mut shares = thresholds.iter().copied();
+        Self {
+            raised,
+            next_share: shares.find(|share| *share >= ALERT_FROM_PERCENT && *share > told_up_to),
+            on_projection,
+        }
+    }
+
+    /// What a notice says of them.
+    fn sentence(&self) -> String {
+        match (self.raised, self.next_share) {
+            (Some(RaisedAlert::OnCourse), Some(next)) => format!(
+                "An alert was raised that the budget is on course to be passed. It raises another at {next}%."
+            ),
+            (Some(RaisedAlert::OnCourse), None) => format!(
+                "An alert was raised that the budget is on course to be passed. None follows at {ALERT_FROM_PERCENT}%."
+            ),
+            (Some(RaisedAlert::Share(share)), Some(next)) => {
+                format!("An alert was raised at {share}%. The budget raises another at {next}%.")
+            }
+            (Some(RaisedAlert::Share(share)), None) => format!("An alert was raised at {share}%."),
+            (None, Some(next)) if self.on_projection => format!(
+                "No alert was raised: the budget raises one at {next}%, and when it is on course to be passed."
+            ),
+            (None, Some(next)) => {
+                format!("No alert was raised: the budget raises one at {next}%.")
+            }
+            (None, None) if self.on_projection => format!(
+                "No alert was raised: the budget raises one when it is on course to be passed, but none at {ALERT_FROM_PERCENT}%."
+            ),
+            (None, None) => {
+                format!("No alert was raised, and none follows at {ALERT_FROM_PERCENT}%.")
+            }
+        }
+    }
+}
+
 /// What a notice says (`CloudBudgetNoticeFacts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NoticeFacts {
     /// The budget.
     pub budget_id: Uuid,
@@ -81,6 +149,8 @@ pub struct NoticeFacts {
     pub description: String,
     /// What cost the most.
     pub root_cause: Option<String>,
+    /// The budget's alerts.
+    pub alerts: BudgetAlerts,
     /// The budget's page.
     pub budget_link: String,
 }
@@ -90,14 +160,9 @@ pub fn budget_link(base_url: &str, project_id: Uuid, budget_id: Uuid) -> String 
     format!("{base_url}/dashboard/{project_id}/cloud/budgets/{budget_id}")
 }
 
-/// `getNoAlertSentence`.
-pub fn no_alert_sentence() -> &'static str {
-    "No alert was raised: the budget raises one at 100%, and when it is on course to be passed."
-}
-
 /// `buildContent`: the notice, for each channel.
 pub fn notice_request(facts: &NoticeFacts, user_id: Uuid) -> SendUserNotificationRequest {
-    let no_alert = no_alert_sentence();
+    let alerts = facts.alerts.sentence();
     let mut vars = Map::new();
     vars.insert("budgetName".to_string(), json!(facts.budget_name));
     vars.insert("projectName".to_string(), json!(facts.project_name));
@@ -111,10 +176,15 @@ pub fn notice_request(facts: &NoticeFacts, user_id: Uuid) -> SendUserNotificatio
         "rootCause".to_string(),
         json!(facts.root_cause.clone().unwrap_or_default()),
     );
-    vars.insert("alertsFrom".to_string(), json!("100%"));
+    vars.insert("alerts".to_string(), json!(alerts));
     vars.insert("budgetLink".to_string(), json!(facts.budget_link));
     let subject = format!("[Cloud Budget] {}", facts.title.replace(['{', '}'], ""));
-    let sentence = format!("{}. {} {no_alert}", facts.title, facts.description);
+    let sentence = format!("{}. {} {alerts}", facts.title, facts.description);
+    // A phone shows little of a long text: that no alert was raised is left to the other channels.
+    let push_body = match facts.alerts.raised {
+        Some(_) => format!("{} {alerts} Tap to see the budget.", facts.description),
+        None => format!("{} Tap to see the budget.", facts.description),
+    };
     SendUserNotificationRequest {
         project_id: facts.project_id,
         user_id,
@@ -133,7 +203,7 @@ pub fn notice_request(facts: &NoticeFacts, user_id: Uuid) -> SendUserNotificatio
             "This is a message from OneUptime. {sentence} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
         ),
         push_title: facts.title.clone(),
-        push_body: format!("{} Tap to see the budget.", facts.description),
+        push_body,
         push_url: Some(facts.budget_link.clone()),
         whatsapp: None,
         telegram_html: None,
@@ -701,6 +771,50 @@ pub async fn give_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_notifications::email_templates::{render_email, EmailRenderSettings};
+
+    /// What a budget told in its window: the shares, and whether it is on course to be passed.
+    fn told(thresholds: &[f64], projection: bool) -> AlertState {
+        AlertState {
+            month: "2026-11".to_string(),
+            told_of: None,
+            thresholds: thresholds.to_vec(),
+            projection,
+            anomalies: Vec::new(),
+            alert_ids: Vec::new(),
+        }
+    }
+
+    /// The notice that a budget with these alerts passed 80%.
+    fn passed_80_percent(alerts: BudgetAlerts) -> NoticeFacts {
+        NoticeFacts {
+            budget_id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            budget_name: "Production".to_string(),
+            project_name: "Acme".to_string(),
+            threshold: "80".to_string(),
+            title: "Cloud budget \"Production\" passed 80%".to_string(),
+            description: "This month's cloud spend is high.".to_string(),
+            root_cause: None,
+            alerts,
+            budget_link: budget_link("https://oneuptime.example", Uuid::nil(), Uuid::nil()),
+        }
+    }
+
+    /// What that notice says on each channel. The chats say what the text does.
+    fn on_each_channel(
+        alerts: BudgetAlerts,
+    ) -> Result<[(&'static str, String); 4], Box<dyn std::error::Error>> {
+        let request = notice_request(&passed_80_percent(alerts), Uuid::nil());
+        let settings = EmailRenderSettings::default();
+        let email = render_email(&request.email_envelope, &settings, true)?;
+        Ok([
+            ("email", email.body),
+            ("text", request.sms_message),
+            ("call", request.call_message),
+            ("push", request.push_body),
+        ])
+    }
 
     #[test]
     fn a_window_and_threshold_are_one_occurrence() {
@@ -711,18 +825,8 @@ mod tests {
 
     #[test]
     fn a_notice_reads_as_node_writes_it() {
-        let facts = NoticeFacts {
-            budget_id: Uuid::nil(),
-            project_id: Uuid::nil(),
-            budget_name: "Production".to_string(),
-            project_name: "Acme".to_string(),
-            threshold: "80".to_string(),
-            title: "Cloud budget \"Production\" passed 80%".to_string(),
-            description: "This month's cloud spend is high.".to_string(),
-            root_cause: None,
-            budget_link: budget_link("https://oneuptime.example", Uuid::nil(), Uuid::nil()),
-        };
-        let request = notice_request(&facts, Uuid::nil());
+        let alerts = BudgetAlerts::of(&[80.0, 100.0], true, &told(&[80.0], false));
+        let request = notice_request(&passed_80_percent(alerts), Uuid::nil());
         assert_eq!(
             request.email_envelope.subject,
             "[Cloud Budget] Cloud budget \"Production\" passed 80%"
@@ -743,6 +847,77 @@ mod tests {
             request.email_envelope.vars.get("threshold"),
             Some(&json!("80%"))
         );
+    }
+
+    #[test]
+    fn a_notice_promises_the_alerts_that_its_budget_raises_and_no_other(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The shares it alerts at, whether it does when on course to be passed, what its notice
+        // says, and what that does not.
+        for (shares, on_projection, says, never) in [
+            (
+                [80.0, 120.0],
+                true,
+                "one at 120%, and when it is on course to be passed",
+                "at 100%",
+            ),
+            ([80.0, 120.0], false, "raises one at 120%", "on course"),
+            (
+                [50.0, 80.0],
+                true,
+                "one when it is on course to be passed, but none at 100%",
+                "raises one at",
+            ),
+            ([50.0, 80.0], false, "none follows at 100%", "raises one"),
+        ] {
+            let alerts = BudgetAlerts::of(&shares, on_projection, &told(&[80.0], false));
+            for (channel, words) in on_each_channel(alerts)? {
+                if channel == "push" {
+                    assert!(!words.contains("alert"), "{words}");
+                    continue;
+                }
+                assert!(words.contains("No alert was raised"), "{channel}: {words}");
+                assert!(words.contains(says), "{channel} of {shares:?}: {words}");
+                assert!(!words.contains(never), "{channel} of {shares:?}: {words}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_notice_says_on_every_channel_that_an_alert_was_raised(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let on_course = "An alert was raised that the budget is on course to be passed";
+        for (shares, told, raised, next) in [
+            (
+                [80.0, 100.0],
+                told(&[80.0], true),
+                on_course,
+                "raises another at 100%",
+            ),
+            (
+                [50.0, 80.0],
+                told(&[50.0, 80.0], true),
+                on_course,
+                "None follows at 100%",
+            ),
+            // More was spent while the notice was still to be told.
+            (
+                [100.0, 120.0],
+                told(&[80.0, 100.0], true),
+                "An alert was raised at 100%",
+                "raises another at 120%",
+            ),
+        ] {
+            for (channel, words) in on_each_channel(BudgetAlerts::of(&shares, true, &told))? {
+                assert!(words.contains(raised), "{channel} of {shares:?}: {words}");
+                assert!(words.contains(next), "{channel} of {shares:?}: {words}");
+                assert!(!words.contains("No alert was raised"), "{channel}: {words}");
+            }
+        }
+        let no_other = BudgetAlerts::of(&[80.0, 100.0], true, &told(&[80.0, 100.0], true));
+        assert_eq!(no_other.sentence(), "An alert was raised at 100%.");
+        Ok(())
     }
 
     #[tokio::test]
@@ -797,6 +972,7 @@ mod tests {
             title: "Budget passed 80%".into(),
             description: "High spend".into(),
             root_cause: Some("EC2".into()),
+            alerts: BudgetAlerts::of(&[80.0, 100.0], true, &told(&[80.0], false)),
             budget_link: budget_link("https://oneuptime.test", pid, bid),
         };
         let _ = tell(&deps, &delivery, &facts).await;

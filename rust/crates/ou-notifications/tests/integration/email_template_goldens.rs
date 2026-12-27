@@ -492,7 +492,11 @@ fn rendered_as_node_slots(envelope: &Value) -> Result<RenderedEmail, Box<dyn std
 }
 
 /// The templates that say something else than Node's, and why. None of their renders is Node's.
-const WRITTEN_ANEW: [(&str, &str); 2] = [
+const WRITTEN_ANEW: [(&str, &str); 3] = [
+    (
+        "CloudBudgetThresholdPassed.hbs",
+        "It says when its budget raises an alert, and that one was raised. Node's promised one at 100% of every budget, and denied any.",
+    ),
     (
         "EnterpriseLicenseExpiryReminder.hbs",
         "It names everything that stops with the license. Node's named three things, and said that on-call was not affected.",

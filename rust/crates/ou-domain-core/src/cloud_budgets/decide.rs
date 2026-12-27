@@ -113,7 +113,7 @@ impl AlertState {
 
     /// The state of the window called `window_key` as it starts: of what `previous` told, only the
     /// unusual days stay told, for as long as one is told of at all.
-    fn starting(window_key: &str, previous: Option<&Self>, today: NaiveDate) -> Self {
+    pub(super) fn starting(window_key: &str, previous: Option<&Self>, today: NaiveDate) -> Self {
         let oldest = oldest_anomaly_day(today);
         let is_recent = |key: &&String| {
             let day = key.rsplit('|').next().unwrap_or_default();
