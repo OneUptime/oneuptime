@@ -171,7 +171,7 @@ fn changed_columns<'a>(before: &Value, after: &'a Value) -> Vec<&'a str> {
 
 /// The table `table_name` names. The name is the code's own: one that is no table is a mistake
 /// in it, and is logged.
-fn announced_table(table_name: &str) -> Option<&'static PgTableDescriptor> {
+pub(super) fn announced_table(table_name: &str) -> Option<&'static PgTableDescriptor> {
     let table = find_table(table_name);
     if table.is_none() {
         tracing::error!(

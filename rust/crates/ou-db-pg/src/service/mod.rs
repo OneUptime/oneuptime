@@ -50,6 +50,7 @@ pub(crate) mod direct_writes;
 mod emitters;
 mod events_and_diff;
 mod executor;
+pub(crate) mod found_out;
 #[cfg(any(test, feature = "testkit"))]
 mod in_memory;
 mod list_entries;

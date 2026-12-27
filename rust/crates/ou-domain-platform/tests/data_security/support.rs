@@ -1,6 +1,7 @@
 //! What these tests share: the deps of a server on a database of its own, running the hooks the
 //! server registers and mailing to a mailbox, and the records a project starts with.
 
+use crate::started_workflows::emitter;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::billing::{AiBilling, RechargeGuard};
@@ -10,7 +11,7 @@ use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::usage::AiUsage;
 use ou_ai::ProjectLlm;
-use ou_base_api::{InMemoryAuthResolver, PgAuthResolver, PgAuthSettings};
+use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::CodeHostTransport;
 use ou_config::EnvSource;
@@ -40,8 +41,7 @@ use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
-use ou_workers::{ExecutorDeps, PgQueueBackend};
-use ou_workflow::{PgRunQueue, PgWorkflowTriggerEmitter};
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -259,19 +259,8 @@ impl Harness {
     /// The same server, whose writes start the project's workflows as a server's do. Nobody carries
     /// the runs out: they wait among the jobs.
     pub fn with_workflows(mut self) -> TestResult<Self> {
-        let standing = PgAuthResolver::with_signing_key(
-            self.pool.clone(),
-            PgAuthSettings::default(),
-            String::new(),
-        );
-        let runs = PgRunQueue::new(
-            self.pool.clone(),
-            Arc::clone(&self.deps.service),
-            Arc::new(standing),
-            Arc::new(PgQueueBackend::new(self.pool.clone())),
-        );
-        let emitter = PgWorkflowTriggerEmitter::new(self.pool.clone(), Arc::new(runs));
-        self.deps.service = records_of(&self.pool, Some(Arc::new(emitter)))?;
+        let emitter = emitter(&self.pool, &self.deps.service);
+        self.deps.service = records_of(&self.pool, Some(emitter))?;
         Ok(self)
     }
 

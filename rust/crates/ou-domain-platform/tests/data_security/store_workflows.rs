@@ -4,9 +4,9 @@
 
 use crate::discovery::sources;
 use crate::evaluation::{bucket, set_posture};
+use crate::started_workflows::{self, names, ANY};
 use crate::support::{at, Harness, TestResult};
 use chrono::Duration;
-use ou_db_pg::WORKFLOWS_OF_CHANGE_JOB;
 use ou_domain_platform::data_security::access::UnreadAccess;
 use ou_domain_platform::data_security::content_scan::findings::{
     record_failed_scan, ScanOf, FAILED,
@@ -16,55 +16,19 @@ use ou_domain_platform::data_security::discovery::{
 };
 use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::data_security::kinds::kind;
-use ou_workflow::WORKFLOW_RUN_JOB_NAME;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-/// What a workflow without **Fields to watch** is called.
-const ANY: &str = "any change";
-
 /// A workflow of the project that starts on `trigger` of a store, for a change of the column
-/// `watched`, by which it is called, or for any change.
+/// `watched` or for any change.
 async fn add_workflow(h: &Harness, trigger: &str, watched: Option<&str>) -> TestResult {
-    let id = Uuid::new_v4();
-    let name = watched.unwrap_or(ANY);
-    let fields: Map<String, Value> = (watched.iter())
-        .map(|column| ((*column).to_string(), json!(true)))
-        .collect();
-    let arguments = json!({ "listen-on": fields });
-    h.run(&[&format!(
-        r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled",
-               "isArchived", "triggerId", "triggerArguments")
-           VALUES ('{id}', 1, '{{project}}', '{name}', '{id}', true, false,
-                   'data-store-{trigger}', '{arguments}')"#
-    )])
-    .await
+    let trigger = format!("data-store-{trigger}");
+    started_workflows::add_workflow(&h.pool, h.project, &trigger, watched).await?;
+    Ok(())
 }
 
-/// The runs that started since this was asked last, by the name of their workflow, each with the
-/// fields it was told had changed. Nothing is left that would start one of them again.
 async fn started(h: &Harness) -> TestResult<Vec<(String, Value)>> {
-    let mut runs = Vec::new();
-    for (job, data) in h.take_jobs().await? {
-        assert_ne!(job, WORKFLOWS_OF_CHANGE_JOB, "{data}");
-        if job != WORKFLOW_RUN_JOB_NAME {
-            continue;
-        }
-        let id = data["workflowId"].as_str().unwrap_or_default();
-        let sql = format!(r#"SELECT "name" FROM "Workflow" WHERE "_id" = '{id}'"#);
-        let workflow = h.read(&sql).await?;
-        let name = workflow
-            .first()
-            .and_then(|workflow| workflow["name"].as_str());
-        let changed = &data["data"]["data"]["miscData"]["updatedFields"];
-        runs.push((name.ok_or("no such workflow")?.to_string(), changed.clone()));
-    }
-    runs.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(runs)
-}
-
-fn names(runs: &[(String, Value)]) -> Vec<&str> {
-    runs.iter().map(|(name, _)| name.as_str()).collect()
+    Ok(started_workflows::started(&h.pool).await?)
 }
 
 #[tokio::test]

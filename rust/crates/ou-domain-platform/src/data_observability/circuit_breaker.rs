@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use ou_database_agent::js::{is_js_uuid, js_number, utf16_len};
 use ou_db_pg::data_check_health::DataCheckHealth;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{relation_id, DbError, PgService, COUNT_BY_GROUP_MAX_GROUPS};
+use ou_db_pg::{relation_id, write_found, DbError, FoundRow, PgService, COUNT_BY_GROUP_MAX_GROUPS};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
@@ -761,11 +761,19 @@ impl CircuitBreaker<'_> {
 
     /// The answer kept on the pipeline (`record`): when it was asked, and while it says stop, since
     /// when - the first stop of a row, so Needs Attention says how long it has been held - and the
-    /// latest reasons. A go clears the stop.
+    /// latest reasons. A go clears the stop. The workflows that wait for a stop, or for its end,
+    /// are told.
     async fn record(&self, pipeline: &Pipeline, reasons: &[StopReason]) -> Result<(), DbError> {
         let is_stop = !reasons.is_empty();
         let kept = is_stop.then(|| Value::Array(reasons.iter().map(StopReason::to_json).collect()));
-        sqlx::query(
+        let row = FoundRow {
+            table_name: "DataPipeline",
+            id: pipeline.id,
+            project_id: self.scope.project_id,
+            news: &["circuitBreakerStoppedAt"],
+            moves_with_every_pass: &["circuitBreakerCheckedAt"],
+        };
+        let statement = sqlx::query(
             r#"UPDATE "DataPipeline"
                SET "circuitBreakerCheckedAt" = $2, "circuitBreakerStoppedAt" = $3,
                    "circuitBreakerReasons" = $4, "updatedAt" = now()
@@ -774,10 +782,8 @@ impl CircuitBreaker<'_> {
         .bind(pipeline.id)
         .bind(self.now)
         .bind(is_stop.then(|| pipeline.stopped_at.unwrap_or(self.now)))
-        .bind(kept)
-        .execute(self.pool)
-        .await
-        .map_err(db)?;
+        .bind(kept);
+        write_found(self.pool, row, statement).await.map_err(db)?;
         self.write_metric(pipeline, is_stop).await;
         Ok(())
     }

@@ -3,6 +3,7 @@
 use crate::common::{api_key_headers, TestResult};
 use crate::support::Platform;
 use axum::http::StatusCode;
+use ou_db_pg::testing::ToldWorkflows;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -114,6 +115,35 @@ async fn a_run_stops_while_a_table_it_reads_has_a_failing_check() -> TestResult 
         (&state["stoppedAt"], &state["reasons"]),
         (&json!(null), &json!([]))
     );
+    Ok(())
+}
+
+/// A pipeline asks before each of its runs. That it stops is told once, and so is that it goes on.
+#[tokio::test]
+async fn the_workflows_that_wait_for_a_pipeline_hear_of_a_stop_and_of_its_end() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    pipeline(&platform).await?;
+    let told = ToldWorkflows::install(&platform.pool);
+    let key = api_key_headers(platform.project);
+    for (check, verdict) in [
+        ("Failed", "stop"),
+        ("Failed", "stop"),
+        ("Passed", "go"),
+        ("Passed", "go"),
+    ] {
+        let reports = format!(r#"UPDATE "DataCheck" SET "lastRunStatus" = '{check}'"#);
+        platform.run(&[&reports]).await?;
+        let body = json!({ "pipeline": "airflow/load_revenue" });
+        let asked = platform.ask(&key, "/circuit-breaker", body).await?;
+        assert_eq!(asked["verdict"], verdict);
+    }
+    let news = told.news("DataPipeline");
+    let stops: Vec<bool> = (news.iter())
+        .map(|(_, changed)| changed["circuitBreakerStoppedAt"].is_string())
+        .collect();
+    assert_eq!(stops, [true, false], "{news:?}");
     Ok(())
 }
 
