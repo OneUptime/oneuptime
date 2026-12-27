@@ -390,8 +390,7 @@ impl AiRemediationApprovalPresses {
             self.dashboard_url.as_deref(),
             Some(&approvals),
             &self.product_name,
-        )
-        .into_string();
+        );
         let teams_parts = describe_approval_parts(
             &loaded.fix,
             &subject_name,

@@ -22,12 +22,14 @@ use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::chat_members::ChatMember;
+use crate::slack::slack_sections;
 
 mod evidence;
 pub(crate) mod message;
@@ -693,8 +695,8 @@ pub struct ApproveSomeForm {
     pub round: ApprovalRound,
     /// The words of whoever opens it.
     pub words: ApprovalWords,
-    /// What the step does, in Markdown.
-    pub action: String,
+    /// What the step does.
+    pub action: MarkdownText,
     pub targets: Vec<FormTarget>,
 }
 
@@ -703,13 +705,11 @@ pub struct ApproveSomeForm {
 /// button's value; the boxes left ticked are what the step acts on.
 pub fn approve_some_modal(form: &ApproveSomeForm, token_signing_key: &str) -> Value {
     let label = |english: &str| form.words.label(english);
-    let mut blocks = vec![json!({
-        "type": "section",
-        "text": {
-            "type": "mrkdwn",
-            "text": format!("{}\n\n{}", form.action, label(FORM_INTRO))
-        }
-    })];
+    let intro = label(FORM_INTRO);
+    let mut blocks = slack_sections(&FeedMarkdown::join(
+        &[MarkdownArg::from(&form.action), MarkdownArg::from(&intro)],
+        "\n\n",
+    ));
     for (index, target) in form.targets.iter().enumerate() {
         let field = target_field(index);
         let option = json!({
@@ -751,7 +751,7 @@ pub fn approve_some_card(form: &ApproveSomeForm, token_signing_key: &str) -> Val
     let label = |english: &str| form.words.label(english);
     let mut body = vec![
         json!({ "type": "TextBlock", "text": label(FORM_TITLE), "size": "Large", "weight": "Bolder", "wrap": true }),
-        json!({ "type": "TextBlock", "text": form.action, "wrap": true, "spacing": "Medium" }),
+        json!({ "type": "TextBlock", "text": form.action.as_str(), "wrap": true, "spacing": "Medium" }),
         json!({ "type": "TextBlock", "text": label(FORM_INTRO), "wrap": true, "spacing": "Small" }),
     ];
     for (index, target) in form.targets.iter().enumerate() {
@@ -1128,7 +1128,7 @@ mod tests {
         let form = ApproveSomeForm {
             round: round(),
             words: ApprovalWords::in_language(Some("de")),
-            action: "**Benutzer in Okta sperren**".to_owned(),
+            action: FeedMarkdown::as_markdown("**Benutzer in Okta sperren**"),
             targets: vec![
                 FormTarget {
                     label: "alice@acme.com: the case is grouped on it".to_owned(),
@@ -1148,7 +1148,7 @@ mod tests {
         let intro = "Entfernen Sie den Haken bei allem, was der Schritt nicht anrühren soll. Auf den Rest wirkt er, in Ihrem Namen.";
         assert_eq!(
             modal["blocks"][0]["text"]["text"],
-            format!("**Benutzer in Okta sperren**\n\n{intro}")
+            format!("*Benutzer in Okta sperren*\n\n{intro}")
         );
         assert_eq!(
             read_value(modal["private_metadata"].as_str().unwrap_or_default(), KEY),
@@ -1178,6 +1178,7 @@ mod tests {
 
         let card = approve_some_card(&form, KEY);
         assert_eq!(card["body"][0]["text"], "Teilweise genehmigen");
+        assert_eq!(card["body"][1]["text"], "**Benutzer in Okta sperren**");
         assert_eq!(card["body"][2]["text"], intro);
         assert_eq!(card["actions"][0]["title"], "Genehmigen");
         assert_eq!(card["body"][3]["type"], "Input.Toggle");
@@ -1188,6 +1189,35 @@ mod tests {
             teams_ticked_fields(&data),
             vec!["approveTarget1".to_owned()]
         );
+    }
+
+    /// The Slack form is written as a message is (#20906): bold is bold, and the name of a
+    /// connection stands as it was typed.
+    #[test]
+    fn the_slack_form_names_the_connection_as_it_was_typed() {
+        let words = ApprovalWords::in_english();
+        let connection = "[EU] Okta & 3 * 4 <prod>";
+        let action = words.action("Suspend User", Some(connection)).markdown;
+        let form = ApproveSomeForm {
+            round: round(),
+            words,
+            action: FeedMarkdown::as_markdown(&action),
+            targets: Vec::new(),
+        };
+        let modal = approve_some_modal(&form, KEY);
+        let said = modal["blocks"][0]["text"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        let (action, intro) = said.split_once("\n\n").unwrap_or_default();
+        assert!(
+            action.starts_with('*') && !action.contains("**"),
+            "{action}"
+        );
+        assert!(
+            action.ends_with("*, through [EU] Okta &amp; 3 * 4 &lt;prod&gt;"),
+            "{action}"
+        );
+        assert_eq!(intro, words.label(FORM_INTRO));
     }
 
     #[test]

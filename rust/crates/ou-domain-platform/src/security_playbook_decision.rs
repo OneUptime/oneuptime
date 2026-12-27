@@ -1144,12 +1144,11 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                     })
                 })
                 .collect();
+            let action = words.action(&read.action, connection_name.as_deref());
             return PressOutcome::ShowForm(ApproveSomeForm {
                 round: read.round.clone(),
                 words,
-                action: words
-                    .action(&read.action, connection_name.as_deref())
-                    .markdown,
+                action: FeedMarkdown::as_markdown(&action.markdown),
                 targets: form_targets,
             });
         }

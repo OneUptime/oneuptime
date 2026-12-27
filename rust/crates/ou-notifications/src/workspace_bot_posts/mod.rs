@@ -74,9 +74,9 @@ pub(super) use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 pub(super) use crate::matrix_markdown::{matrix_content, MatrixPiece};
 pub(super) use crate::mattermost_text::message_text;
 pub(super) use crate::slack::{
-    markdown_to_slack_mrkdwn, slack_blocks_of_long_message,
-    trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks, NamedSlackChannel, SlackBlockInput,
-    SlackButton, SlackChannelNames, SlackClient, SlackError, SlackReply,
+    slack_blocks_of_long_message, trim_trailing_blank_lines_outside_fence, BuiltSlackBlocks,
+    NamedSlackChannel, SlackBlockInput, SlackButton, SlackChannelNames, SlackClient, SlackError,
+    SlackReply,
 };
 pub(super) use crate::teams::{validate_graph_next_link, MicrosoftTeamsClient, TeamsError};
 use crate::tries::Failure;
@@ -1030,9 +1030,7 @@ fn slack_inputs(blocks: &[PostBlock]) -> Vec<SlackBlockInput> {
         .map(|block| match block {
             PostBlock::Header(text) => SlackBlockInput::Header(text.clone()),
             PostBlock::Markdown(text) => SlackBlockInput::Markdown(text.clone()),
-            PostBlock::Context(text) => {
-                SlackBlockInput::Context(vec![markdown_to_slack_mrkdwn(text)])
-            }
+            PostBlock::Context(text) => SlackBlockInput::Context(vec![text.clone()]),
             PostBlock::Buttons(buttons) => {
                 SlackBlockInput::Buttons(buttons.iter().map(slack_button).collect())
             }

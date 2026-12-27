@@ -8,9 +8,10 @@ pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
     is_slack_inline_image_supported, neutralize_chat_control_sequences, split_slack_section_text,
-    with_addresses_in_place, ChatInlineImages, ChatMarkdownPiece, CodeFence, InlineImageDataUri,
-    SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
-    SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
+    with_addresses_in_place, ChatInlineImages, ChatMarkdownPiece, CodeFence, FeedMarkdown,
+    InlineImageDataUri, MarkdownArg, MarkdownText, SLACK_HEADER_TEXT_MAX_LENGTH,
+    SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE, SLACK_MAX_BLOCKS_PER_MODAL,
+    SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
     SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, SLACK_SECTION_TEXT_MAX_LENGTH,
     SLACK_TRUNCATED_SECTION_NOTE, TRUNCATED_NAME_NOTE, TRUNCATED_TEXT_NOTE, WORD_JOINER,
 };
@@ -115,7 +116,7 @@ pub enum SlackBlockInput {
     /// Markdown text (tables converted, cut to one section more than it may take, split into
     /// `<= 3,000`-char `mrkdwn` sections, at most 10, the last noting a cut).
     Markdown(String),
-    /// Context footer lines.
+    /// Context footer lines, in Markdown.
     Context(Vec<String>),
     /// Interactive buttons (`<= 5` inline buttons; overflow menu for `> 5` buttons!).
     Buttons(Vec<SlackButton>),
@@ -841,6 +842,13 @@ pub fn build_slack_blocks(
     }
 }
 
+/// Markdown as the text of a window (a modal), or of a message put together by hand: written as
+/// Slack reads it, and cut, as the Markdown of every message is.
+pub(crate) fn slack_sections(markdown: &MarkdownText) -> Vec<Value> {
+    let markdown = SlackBlockInput::Markdown(markdown.as_str().to_owned());
+    slack_blocks(&[markdown], None, SLACK_MAX_BLOCKS_PER_MODAL)
+}
+
 /// Every block of a message that may go out as several, 50 blocks each
 /// (`SlackUtil.sendBlocksToChannel`): none is left out, however many `inputs` there are. An
 /// image with no file among `uploaded_file_ids` is its alt text.
@@ -910,9 +918,9 @@ fn slack_blocks(
                 let elements: Vec<Value> = items
                     .iter()
                     .take(10)
-                    .map(|t| {
+                    .map(|line| {
                         let fitted = fit_text_to_length(
-                            t,
+                            &markdown_to_slack_mrkdwn(line),
                             SLACK_SECTION_TEXT_MAX_LENGTH,
                             TRUNCATED_TEXT_NOTE,
                         );
@@ -949,11 +957,15 @@ fn slack_blocks(
                 }
             }
             SlackBlockInput::Image { file_id, alt_text } => {
-                pending.push(PendingBlock::Rendered(match uploaded_file_ids {
-                    Some(_) => slack_image_block(file_id, alt_text),
-                    None if alt_text.trim().is_empty() => mrkdwn_section("[image]"),
-                    None => mrkdwn_section(alt_text.trim()),
-                }));
+                pending.push(match (uploaded_file_ids, alt_text.trim()) {
+                    (Some(_), _) => PendingBlock::Rendered(slack_image_block(file_id, alt_text)),
+                    (None, name) => {
+                        let name =
+                            MarkdownArg::Text(if name.is_empty() { "[image]" } else { name });
+                        let name = FeedMarkdown::template(&["", ""], &[name]);
+                        PendingBlock::Markdown(name.into_string(), None)
+                    }
+                });
             }
             SlackBlockInput::Markdown(raw_md) => {
                 for piece in ChatInlineImages::split(&with_addresses_in_place(raw_md)).pieces {
