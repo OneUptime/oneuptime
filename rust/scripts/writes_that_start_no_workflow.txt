@@ -129,6 +129,9 @@ rust/crates/ou-domain-core/src/retired_cloud_metrics/job.rs
 rust/crates/ou-domain-incidents/src/domain_jobs/recurring_maintenance.rs
   write: UPDATE ScheduledMaintenanceTemplate - told by create_events
 
+rust/crates/ou-domain-incidents/src/grouping/memberships.rs
+  mark_first_membership: UPDATE {member_table} - part of the create of the membership, which starts them
+
 rust/crates/ou-domain-incidents/src/grouping/pg_grouping.rs
   handle_cannot_open_episode_in_tx: UPDATE {rec_table} - Node: IncidentGroupingEngineService.waitForEpisode, without hooks
   collect_pg_waiting_buffer_in_tx: UPDATE {rec_table} - Node: IncidentGroupingEngineService.waitForEpisode, without hooks

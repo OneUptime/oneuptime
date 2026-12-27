@@ -603,21 +603,6 @@ impl PgIncidentsStore {
         row.map(decode).transpose()
     }
 
-    pub(super) async fn list_episodes_impl(
-        &self,
-        project_id: &str,
-        kind: EpisodeKind,
-    ) -> Result<Vec<EpisodeRecord>, DomainError> {
-        let Some(id) = uuid_of(project_id) else {
-            return Ok(Vec::new());
-        };
-        let sql = format!(
-            "{} ORDER BY e.\"createdAt\" DESC, e.\"_id\"",
-            episode_select(kind, r#"e."projectId" = $1"#)
-        );
-        decode_all(self.all(&sql, id).await?)
-    }
-
     /// Writes the episode's own columns and owners. Node keeps an alert episode's flapping,
     /// how many times it was opened again and when it started flapping; an incident
     /// episode's postmortem and whether it shows on status pages. The times it was opened
@@ -717,41 +702,6 @@ impl PgIncidentsStore {
         )
         .await?;
         tx.commit().await.map_err(failed)
-    }
-
-    pub(super) async fn list_memberships_for_record_impl(
-        &self,
-        project_id: &str,
-        kind: EpisodeKind,
-        record_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(member_select(
-            kind,
-            r#"m."projectId" = $1 AND m."{record}" = $2"#,
-        )))
-        .bind(project_id)
-        .bind(record_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        decode_all(rows)
-    }
-
-    pub(super) async fn list_members_of_episode_impl(
-        &self,
-        kind: EpisodeKind,
-        episode_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        let Some(id) = uuid_of(episode_id) else {
-            return Ok(Vec::new());
-        };
-        decode_all(
-            self.all(&member_select(kind, r#"m."{episode}" = $1"#), id)
-                .await?,
-        )
     }
 
     /// Adds the record to the episode, once, as `IncidentEpisodeMemberService` does: the

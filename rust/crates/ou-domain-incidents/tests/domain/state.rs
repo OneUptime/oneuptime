@@ -2,9 +2,9 @@
 //! in-memory stores (src/state.rs).
 
 use crate::common::{
-    alert, api_key_in, at, episode, in_memory, incident, root, state, three_states, user_in,
-    with_rows, TestResult, OTHER_PROJ, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1, TEAM_2,
-    USER_A, USER_B, USER_C,
+    alert, api_key_in, at, in_memory, incident, root, state, three_states, user_in, with_rows,
+    TestResult, OTHER_PROJ, PROJ, ST_ACK, ST_CLOSED, ST_CREATED, ST_RES, TEAM_1, TEAM_2, USER_A,
+    USER_B, USER_C,
 };
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -26,7 +26,7 @@ use ou_domain_incidents::state::{
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
     AffectedResourceEntry, AiDraftProvider, CallSummaryStatus, DomainClock, DomainError, DraftKind,
-    DraftRequest, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    DraftRequest, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
     IncidentsSharedParts, ManualClock, MonitorSummary, NoteAudience, NotificationDispatcher,
     OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, PostmortemActionItemRecord,
     ProjectReadinessSettings, ProjectRecord, ProviderTranscriptResult,
@@ -87,19 +87,6 @@ async fn each_error_is_answered_with_its_status_and_message() -> TestResult {
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
         assert_eq!(body_of(response).await?, json!({ "message": message }));
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_record_in_another_episode_says_so_in_its_error_code() -> TestResult {
-    let error = DomainError::RecordInAnotherEpisode("Already in episode IE-4.".into());
-    assert_eq!(error.status_code(), StatusCode::BAD_REQUEST);
-    let response = error.into_response();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_of(response).await?,
-        json!({ "message": "Already in episode IE-4.", "errorCode": "RecordInAnotherEpisode" })
-    );
     Ok(())
 }
 
@@ -931,20 +918,10 @@ async fn records_are_listed_newest_first_per_project() -> TestResult {
         let created = if i == 2 { t0 } else { t0 + Duration::hours(1) };
         store.upsert_incident(incident(id, created)).await?;
         store.upsert_alert(alert(id, created)).await?;
-        store
-            .upsert_episode(episode(id, EpisodeKind::Incident, created))
-            .await?;
     }
     let mut elsewhere = alert("d0000009-0000-4000-8000-000000000009", t0);
     elsewhere.project_id = OTHER_PROJ.to_string();
     store.upsert_alert(elsewhere).await?;
-    store
-        .upsert_episode(episode(
-            "d0000008-0000-4000-8000-000000000008",
-            EpisodeKind::Alert,
-            t0,
-        ))
-        .await?;
 
     let expected = vec![ids[0].to_string(), ids[1].to_string(), ids[2].to_string()];
     let incidents: Vec<String> = store
@@ -961,13 +938,6 @@ async fn records_are_listed_newest_first_per_project() -> TestResult {
         .map(|a| a.id)
         .collect();
     assert_eq!(alerts, expected);
-    let episodes: Vec<String> = store
-        .list_episodes(PROJ, EpisodeKind::Incident)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(episodes, expected);
     assert_eq!(
         store.get_alert(ids[0]).await?.map(|a| a.id),
         Some(ids[0].to_string())
@@ -1525,12 +1495,9 @@ async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() 
     }
 
     // A refusal is told as it was.
-    let refused = answered(|| DomainError::RecordInAnotherEpisode("Taken.".to_string())).await?;
+    let refused = answered(|| DomainError::BadData("Taken.".to_string())).await?;
     assert_eq!(refused.status, 400);
-    assert_eq!(
-        refused.body,
-        json!({ "message": "Taken.", "errorCode": "RecordInAnotherEpisode" })
-    );
+    assert_eq!(refused.body, json!({ "message": "Taken." }));
     assert!(refused.log.is_empty(), "{:?}", refused.log);
     Ok(())
 }

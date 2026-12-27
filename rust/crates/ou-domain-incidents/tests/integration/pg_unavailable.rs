@@ -122,13 +122,9 @@ async fn an_id_that_is_no_uuid_finds_nothing_without_asking_the_database() -> Te
         .await?
         .is_none());
     assert!(incidents
-        .list_episodes(bad, EpisodeKind::Alert)
+        .episode_in_the_way(EpisodeKind::Alert, PROJECT, bad, bad)
         .await?
-        .is_empty());
-    assert!(incidents
-        .list_members_of_episode(EpisodeKind::Incident, bad)
-        .await?
-        .is_empty());
+        .is_none());
     assert!(incidents
         .get_note(NoteKind::IncidentInternalNote, bad)
         .await?

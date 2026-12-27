@@ -4,33 +4,6 @@ use crate::rules::{PrivacyOfNew, PrivacyRules, RuleSubject};
 use crate::state::StateDefinition;
 use ou_model_hooks::rule_evaluation::RuleEvaluation;
 
-/// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or
-/// `Alert`, returning `(outcome, suppress_record_notifications)` (`#14089`, `#14419` F7).
-///
-/// Supports:
-/// - full structured `criteria` JSONB + legacy filters (severities, monitors, record labels,
-///   monitor labels, title/description/monitor patterns, `monitorType`);
-/// - Node's grouping keys (`build_node_raw_grouping_key`, private titles hashed), the services a
-///   record is on compared with those of the open episodes ([`resources`]), and the keys earlier
-///   versions of this server gave the same groups;
-/// - the locks of what it puts together, among all servers ([`RuleLocks`]);
-/// - single-episode holding check (`findHoldingEpisodeId`);
-/// - disabled time window (`enableTimeWindow = false`) matching open episodes regardless of age;
-/// - DB-backed waiting buffer via `groupingWaitKey` when `minimumCount > 1`;
-/// - reopen window + member-rate flapping detection;
-/// - copying episode labels and on-call policies (the project's own), the default assignee (one
-///   of the project's), status-page visibility, severity elevation, templates, and
-///   `suppressAlertNotifications`.
-///
-/// The episode it opens and the records it puts in one are written under its lock, and then
-/// announced through `service` as Node's `IncidentEpisodeService.create` and
-/// `IncidentEpisodeMemberService.create` made them (`PgService::announce_create`): the audit log,
-/// the workflows that start on a create, and the episode's and its members' hooks (its first
-/// state, the rule's Episode Owners handed over with it, its "Episode Created by grouping rule"
-/// entry, its label, owner and on-call rules, its follow-up job, and one entry of the records
-/// added). The roles an incident rule gives on the episode it opens are its caller's to give,
-/// through the service, so that the episode's incidents are given them too
-/// (`IncidentEpisodeRoleMember`'s hooks).
 /// Options governing whether episode grouping may open or reopen an episode
 /// (Node's `GroupingOptions` in `Common/Utils/StartingStage.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,9 +76,34 @@ pub(crate) fn grouping_keys_of(
     (store_key, match_keys)
 }
 
-/// Runs Node-parity episode grouping against PostgreSQL with explicit [`PgGroupingOptions`],
-/// returning `(outcome, suppress_record_notifications)` (`#14089`, `#14419` F7, `A4-T2-02`,
-/// `A4-T2-06`).
+/// Runs Node-parity episode grouping against PostgreSQL for a newly created `Incident` or
+/// `Alert`, returning `(outcome, suppress_record_notifications)` (`#14089`, `#14419` F7).
+///
+/// Supports:
+/// - full structured `criteria` JSONB + legacy filters (severities, monitors, record labels,
+///   monitor labels, title/description/monitor patterns, `monitorType`);
+/// - Node's grouping keys (`build_node_raw_grouping_key`, private titles hashed), the services a
+///   record is on compared with those of the open episodes ([`resources`]), and the keys earlier
+///   versions of this server gave the same groups;
+/// - the locks of what it puts together, among all servers ([`RuleLocks`]);
+/// - one episode for each record where the project says so, decided while the record's memberships
+///   are held ([`hold_memberships`]);
+/// - disabled time window (`enableTimeWindow = false`) matching open episodes regardless of age;
+/// - DB-backed waiting buffer via `groupingWaitKey` when `minimumCount > 1`;
+/// - reopen window + member-rate flapping detection;
+/// - copying episode labels and on-call policies (the project's own), the default assignee (one
+///   of the project's), status-page visibility, severity elevation, templates, and
+///   `suppressAlertNotifications`.
+///
+/// The episode it opens and the records it puts in one are written under its lock, and then
+/// announced through `service` as Node's `IncidentEpisodeService.create` and
+/// `IncidentEpisodeMemberService.create` made them (`PgService::announce_create`): the audit log,
+/// the workflows that start on a create, and the episode's and its members' hooks (its first
+/// state, the rule's Episode Owners handed over with it, its "Episode Created by grouping rule"
+/// entry, its label, owner and on-call rules, its follow-up job, and one entry of the records
+/// added). The roles an incident rule gives on the episode it opens are its caller's to give,
+/// through the service, so that the episode's incidents are given them too
+/// (`IncidentEpisodeRoleMember`'s hooks).
 #[allow(clippy::too_many_arguments)]
 pub async fn group_record_in_postgres_with_grouping_options(
     service: &PgService,
@@ -131,9 +129,7 @@ pub async fn group_record_in_postgres_with_grouping_options(
         }
     }
 
-    if let Some(holding) =
-        find_holding_episode_if_limited(pool, meta, project_id, record_id).await?
-    {
+    if let Some(holding) = holding_episode(pool, kind, (project_id, record_id)).await? {
         locks.release().await;
         return Ok((holding, false));
     }
@@ -233,10 +229,11 @@ pub async fn group_record_in_postgres_with_grouping_options(
 
     let mut tx = pool.begin().await.map_err(pg_err("grouping"))?;
 
-    // Re-check single-episode holding inside the locked transaction.
-    if let Some(holding) =
-        find_holding_episode_if_limited_in_tx(&mut tx, meta, project_id, record_id).await?
-    {
+    // Whoever else adds the record to an episode waits from here on: asked again, the answer holds.
+    hold_memberships(&mut tx, kind, &[record_id])
+        .await
+        .map_err(pg_err("grouping"))?;
+    if let Some(holding) = holding_episode(&mut *tx, kind, (project_id, record_id)).await? {
         let _ = tx.rollback().await;
         locks.release().await;
         return Ok((holding, false));
@@ -737,98 +734,18 @@ async fn find_candidate_episode_ids(
     Ok(candidates)
 }
 
-async fn find_holding_episode_if_limited(
-    pool: &PgPool,
-    meta: PgEpisodeMeta,
-    project_id: Uuid,
-    record_id: Uuid,
+/// The episode the record is in, in a project that allows one for each: the record stays there.
+async fn holding_episode(
+    executor: impl sqlx::PgExecutor<'_>,
+    kind: EpisodeKind,
+    record: (Uuid, Uuid),
 ) -> Result<Option<GroupingOutcome>, DomainError> {
-    let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COALESCE("{}", FALSE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        meta.limit_one_col
-    )))
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(pg_err("grouping"))?
-    .unwrap_or(false);
-
-    if !limit_one {
-        return Ok(None);
-    }
-
-    let holding: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT e."_id", e."{rule_col}"
-           FROM "{member_table}" m
-           JOIN "{ep_table}" e ON e."_id" = m."{ep_col}" AND e."deletedAt" IS NULL
-           WHERE m."{rec_col}" = $1
-             AND m."deletedAt" IS NULL
-           ORDER BY m."addedAt" ASC, m."createdAt" ASC
-           LIMIT 1"#,
-        rule_col = meta.ep_rule_col,
-        member_table = meta.member_table,
-        ep_table = meta.ep_table,
-        ep_col = meta.ep_col,
-        rec_col = meta.rec_col,
-    )))
-    .bind(record_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(pg_err("grouping"))?;
-
-    Ok(holding.map(
-        |(ep_id, existing_rule_id)| GroupingOutcome::AddedToExistingEpisode {
-            episode_id: ep_id.to_string(),
-            rule_id: existing_rule_id.map(|u| u.to_string()).unwrap_or_default(),
-        },
-    ))
-}
-
-async fn find_holding_episode_if_limited_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: PgEpisodeMeta,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Option<GroupingOutcome>, DomainError> {
-    let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COALESCE("{}", FALSE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        meta.limit_one_col
-    )))
-    .bind(project_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(pg_err("grouping"))?
-    .unwrap_or(false);
-
-    if !limit_one {
-        return Ok(None);
-    }
-
-    let holding: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT e."_id", e."{rule_col}"
-           FROM "{member_table}" m
-           JOIN "{ep_table}" e ON e."_id" = m."{ep_col}" AND e."deletedAt" IS NULL
-           WHERE m."{rec_col}" = $1
-             AND m."deletedAt" IS NULL
-           ORDER BY m."addedAt" ASC, m."createdAt" ASC
-           LIMIT 1"#,
-        rule_col = meta.ep_rule_col,
-        member_table = meta.member_table,
-        ep_table = meta.ep_table,
-        ep_col = meta.ep_col,
-        rec_col = meta.rec_col,
-    )))
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(pg_err("grouping"))?;
-
-    Ok(holding.map(
-        |(ep_id, existing_rule_id)| GroupingOutcome::AddedToExistingEpisode {
-            episode_id: ep_id.to_string(),
-            rule_id: existing_rule_id.map(|u| u.to_string()).unwrap_or_default(),
-        },
-    ))
+    let holding = episode_in_the_way(executor, kind, record, None)
+        .await
+        .map_err(pg_err("grouping"))?;
+    Ok(holding.map(|id| GroupingOutcome::HeldByEpisode {
+        episode_id: id.to_string(),
+    }))
 }
 
 /// The first of `candidate_ids` that is open, and the first that is resolved and may be reopened.
@@ -941,6 +858,66 @@ async fn handle_cannot_open_episode_in_tx(
     Ok(GroupingOutcome::NoRuleMatched)
 }
 
+/// The records that wait for the group's episode with the one of `input`, the newest first: of
+/// those `among` which it is asked, or of all.
+async fn read_waiting_records(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: PgEpisodeMeta,
+    input: &PgWaitingBufferInput<'_>,
+    wait_keys: &[String],
+    among: Option<&[Uuid]>,
+) -> Result<Vec<WaitingRecord>, DomainError> {
+    // One that is resolved is over and waits no more.
+    let mut waiting_rows: Vec<WaitingRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "_id", "{sev_col}", "createdAt"
+           FROM "{rec_table}"
+           WHERE "projectId" = $1
+             AND "groupingWaitKey" = ANY($2::text[])
+             AND "{ep_col}" IS NULL
+             AND "deletedAt" IS NULL
+             AND "_id" <> $3
+             AND NOT COALESCE("{state_col}" = ANY($4::uuid[]), FALSE)
+             AND ($5::uuid[] IS NULL OR "_id" = ANY($5))
+           ORDER BY "createdAt" DESC, "_id" DESC"#,
+        sev_col = meta.sev_col,
+        rec_table = meta.rec_table,
+        ep_col = meta.ep_col,
+        state_col = meta.ep_state_col,
+    )))
+    .bind(input.project_id)
+    .bind(wait_keys)
+    .bind(input.record_id)
+    .bind(resolved_state_ids(input.states))
+    .bind(among)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(pg_err("grouping"))?;
+    if !input.connected_services.is_empty() {
+        // Every record on a service waits under the same key: only those on a connected service
+        // wait with this one.
+        let ids: Vec<Uuid> = waiting_rows.iter().map(|row| row.0).collect();
+        let services = read_services_of_records(&mut **tx, meta, input.project_id, &ids).await?;
+        waiting_rows.retain(|(id, ..)| {
+            services
+                .get(id)
+                .is_some_and(|on| !on.is_disjoint(input.connected_services))
+        });
+    }
+    if let Some(window) = input.window {
+        // Each came within the window of the one after it, the newest within it of this one: a
+        // longer gap leaves out all before it.
+        let mut next = input.now;
+        let together = waiting_rows.iter().take_while(|(.., came)| {
+            let gap = next - *came;
+            next = *came;
+            gap <= window
+        });
+        let together = together.count();
+        waiting_rows.truncate(together);
+    }
+    Ok(waiting_rows)
+}
+
 async fn collect_pg_waiting_buffer_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     meta: PgEpisodeMeta,
@@ -953,10 +930,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         raw_grouping_key,
         former_raw_keys,
         rec_extra,
-        states,
-        window,
-        now,
-        connected_services,
+        ..
     } = input;
     let min_count = if rule.enable_minimum_count {
         rule.minimum_count.max(1)
@@ -992,51 +966,15 @@ async fn collect_pg_waiting_buffer_in_tx(
             .iter()
             .map(|key| EpisodeGroupingKey::wait_key(&rule_id, key)),
     );
-    // The others that wait, the newest first: one that is resolved is over and waits no more.
-    let mut waiting_rows: Vec<WaitingRecord> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "_id", "{sev_col}", "createdAt"
-           FROM "{rec_table}"
-           WHERE "projectId" = $1
-             AND "groupingWaitKey" = ANY($2::text[])
-             AND "{ep_col}" IS NULL
-             AND "deletedAt" IS NULL
-             AND "_id" <> $3
-             AND NOT COALESCE("{state_col}" = ANY($4::uuid[]), FALSE)
-           ORDER BY "createdAt" DESC, "_id" DESC"#,
-        sev_col = meta.sev_col,
-        rec_table = meta.rec_table,
-        ep_col = meta.ep_col,
-        state_col = meta.ep_state_col,
-    )))
-    .bind(project_id)
-    .bind(&wait_keys)
-    .bind(record_id)
-    .bind(resolved_state_ids(states))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(pg_err("grouping"))?;
-    if !connected_services.is_empty() {
-        // Every record on a service waits under the same key: only those on a connected service
-        // wait with this one.
-        let ids: Vec<Uuid> = waiting_rows.iter().map(|row| row.0).collect();
-        let services = read_services_of_records(&mut **tx, meta, project_id, &ids).await?;
-        waiting_rows.retain(|(id, ..)| {
-            services
-                .get(id)
-                .is_some_and(|on| !on.is_disjoint(connected_services))
-        });
-    }
-    if let Some(window) = window {
-        // Each came within the window of the one after it, the newest within it of this one: a
-        // longer gap leaves out all before it.
-        let mut next = now;
-        let together = waiting_rows.iter().take_while(|(.., came)| {
-            let gap = next - *came;
-            next = *came;
-            gap <= window
-        });
-        let together = together.count();
-        waiting_rows.truncate(together);
+    let mut waiting_rows = read_waiting_records(tx, meta, &input, &wait_keys, None).await?;
+    if waiting_rows.len() + 1 >= min_count {
+        // One that somebody adds to an episode at this moment waits no more: they are held, and
+        // read again.
+        let found: Vec<Uuid> = waiting_rows.iter().map(|row| row.0).collect();
+        hold_memberships(tx, meta.kind, &found)
+            .await
+            .map_err(pg_err("grouping"))?;
+        waiting_rows = read_waiting_records(tx, meta, &input, &wait_keys, Some(&found)).await?;
     }
 
     let count = waiting_rows.len() + 1;

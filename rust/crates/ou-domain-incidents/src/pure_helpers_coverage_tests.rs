@@ -17,9 +17,6 @@ use crate::escalation::{
 use crate::fire_drill::{
     build_who_is_told_from_monitor, fire_drill_policy_too_soon_message, MonitorWhoIsToldContext,
 };
-use crate::grouping::{
-    EpisodeGroupingEngine, EpisodeGroupingKey, GroupableRecord, GroupingOutcome, GroupingRule,
-};
 use crate::maintenance_schedule::{
     next_subscriber_notification_before_event, parse_timezone, MaintenanceTemplateSchedule,
     RecurrenceIntervalUnit, RecurringInterval,
@@ -61,14 +58,12 @@ use crate::setup_health::model::{
 };
 use crate::setup_health::tool::{fix_page, tool_data};
 use crate::state::{
-    EpisodeKind, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord, IncidentsDomainState,
+    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentRecord, IncidentsDomainState,
     IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary, OnCallRuleKind,
     OnCallRuleRecord, OnCallRuleWhenToPage, OnCallTestPageEventsObserver, PrivacyScope,
-    ProjectReadinessSettings, ProjectRecord, ReadinessMethodRecord,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateDefinition, StateTimelineRecordKind, StatusPageSummary, UserReadinessProfile,
+    ProjectReadinessSettings, ReadinessMethodRecord, RecordingNotificationDispatcher,
+    ReferenceAiDraftProvider, ReferenceTranscriptProvider, StatusPageSummary, UserReadinessProfile,
 };
-use crate::state_timeline::StateTimelineEngine;
 use crate::subscriber_audience::{
     build_subscriber_audience, parse_subscriber_audience_request, SubscriberAudienceRequest,
 };
@@ -720,131 +715,6 @@ async fn twilio_callback_health_and_maintenance_schedule_and_fire_drill_cover_al
     assert!(mem_aud.is_ok_and(|a| a.status_pages.len() == 1
         && a.excluded_status_pages.len() == 1
         && a.selected_status_pages_not_listing_monitors.len() == 1));
-}
-
-#[tokio::test]
-async fn grouping_engine_covers_title_description_templates_and_wait_key_parity() {
-    ou_testkit::trace_everything();
-    let Some(now) = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).single() else {
-        return;
-    };
-    // Verify wait_key always fits VARCHAR(100) (64 hex chars) & matches Node SHA-256 format!
-    let rule_id = Uuid::new_v4().to_string();
-    let long_key = format!(
-        "monitor:{}|severity:{}|title:{}",
-        Uuid::new_v4(),
-        Uuid::new_v4(),
-        "x".repeat(300)
-    );
-    let wk = EpisodeGroupingKey::wait_key(&rule_id, &long_key);
-    assert_eq!(wk.len(), 64);
-    assert!(wk.chars().all(|c| c.is_ascii_hexdigit()));
-
-    let proj = Uuid::new_v4().to_string();
-    let mon = Uuid::new_v4().to_string();
-    let sev = Uuid::new_v4().to_string();
-    let st_open = Uuid::new_v4().to_string();
-    let st_res = Uuid::new_v4().to_string();
-    let store = Arc::new(InMemoryIncidentsStore::default());
-    let _ = store.upsert_project(ProjectRecord::new(&proj, "Tpl")).await;
-    for st in [
-        StateDefinition {
-            id: st_open,
-            project_id: proj.clone(),
-            name: "Open".to_string(),
-            order: Some(1),
-            is_created_state: true,
-            is_acknowledged_state: false,
-            is_resolved_state: false,
-        },
-        StateDefinition {
-            id: st_res,
-            project_id: proj.clone(),
-            name: "Resolved".to_string(),
-            order: Some(2),
-            is_created_state: false,
-            is_acknowledged_state: false,
-            is_resolved_state: true,
-        },
-    ] {
-        let _ = store
-            .upsert_state(StateTimelineRecordKind::Incident, st)
-            .await;
-    }
-
-    let clock = Arc::new(ManualClock::new(now));
-    let timeline = Arc::new(StateTimelineEngine::new(
-        Arc::clone(&store) as Arc<dyn IncidentsStore>,
-        Arc::clone(&clock) as Arc<dyn crate::state::DomainClock>,
-    ));
-    let engine = EpisodeGroupingEngine::new(
-        Arc::clone(&store) as Arc<dyn IncidentsStore>,
-        timeline,
-        "secret-0123456789abcdef".to_string(),
-        clock,
-    );
-    let rule = GroupingRule {
-        id: rule_id.clone(),
-        project_id: proj.clone(),
-        name: "Template Rule".to_string(),
-        priority: 1,
-        is_enabled: true,
-        match_severity_ids: Vec::new(),
-        match_monitor_ids: Vec::new(),
-        group_by_monitor: true,
-        group_by_severity: true,
-        group_by_title: false,
-        group_by_labels: false,
-        group_by_services: false,
-        group_by_affected_resource: false,
-        group_by_series_fingerprint: false,
-        time_window_minutes: Some(60),
-        minimum_count: 1,
-        reopen_window_minutes: None,
-        inactivity_timeout_minutes: None,
-        resolve_delay_minutes: None,
-        flapping_reopen_threshold: None,
-        flapping_window_minutes: None,
-        episode_title_template: Some(
-            "[{{incidentCount}}] {{monitorName}} - {{incidentTitle}}".to_string(),
-        ),
-        episode_description_template: Some(
-            "Affected ({{incidentCount}}): {{incidentDescription}}".to_string(),
-        ),
-    };
-
-    let rec1 = GroupableRecord {
-        id: Uuid::new_v4().to_string(),
-        project_id: proj.clone(),
-        kind: EpisodeKind::Incident,
-        title: "API 502 error".to_string(),
-        description: Some("Gateway failed".to_string()),
-        is_private: false,
-        monitor_id: Some(mon.clone()),
-        monitor_name: Some("Gateway".to_string()),
-        severity_id: Some(sev.clone()),
-        severity_name: Some("Critical".to_string()),
-        label_ids: Vec::new(),
-        service_ids: Vec::new(),
-        affected_resource_id: None,
-        series_fingerprint: None,
-        created_at: now,
-    };
-    let o1 = engine
-        .process_record(std::slice::from_ref(&rule), rec1.clone())
-        .await;
-    assert!(matches!(o1, Ok(GroupingOutcome::CreatedEpisode { .. })));
-
-    let mut rec2 = rec1;
-    rec2.id = Uuid::new_v4().to_string();
-    rec2.title = "API 503 error".to_string();
-    let o2 = engine
-        .process_record(std::slice::from_ref(&rule), rec2)
-        .await;
-    assert!(matches!(
-        o2,
-        Ok(GroupingOutcome::AddedToExistingEpisode { .. })
-    ));
 }
 
 #[test]

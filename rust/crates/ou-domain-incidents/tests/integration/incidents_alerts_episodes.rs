@@ -1,6 +1,6 @@
-//! Exhaustive Wave 3 tests: State timelines, atomic numbering, SLA computation,
-//! episode grouping & private-title HMAC dedup, postmortem CRDT & compaction, and the Wave 3
-//! HTTP routes but those that approve public notes (`incidents::public_note_approvals`).
+//! Exhaustive Wave 3 tests: State timelines, atomic numbering, SLA computation, postmortem CRDT &
+//! compaction, and the Wave 3 HTTP routes but those that approve public notes
+//! (`incidents::public_note_approvals`).
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -10,9 +10,6 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_db_pg::{
     InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
-};
-use ou_domain_incidents::grouping::{
-    EpisodeGroupingKey, GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
 };
 use ou_domain_incidents::postmortem::create_state_change_feed_items;
 use ou_domain_incidents::sla::{
@@ -41,7 +38,6 @@ const ST_CREATED: &str = "c1111111-1111-4111-8111-111111111111";
 const ST_ACK: &str = "c2222222-2222-4222-8222-222222222222";
 const ST_RES: &str = "c3333333-3333-4333-8333-333333333333";
 const INC_1: &str = "d1111111-1111-4111-8111-111111111111";
-const INC_2: &str = "d2222222-2222-4222-8222-222222222222";
 const ALERT_1: &str = "e1111111-1111-4111-8111-111111111111";
 const EP_1: &str = "f1111111-1111-4111-8111-111111111111";
 const ALERT_EP_1: &str = "f2222222-2222-4222-8222-222222222222";
@@ -504,155 +500,6 @@ fn incident_sla_computation_at_risk_precedence_and_reminders() -> TestResult {
     ));
     let final_status = IncidentSlaEngine::mark_resolved(&mut sla, t0 + Duration::minutes(30));
     assert_eq!(final_status, IncidentSlaStatus::Met);
-    Ok(())
-}
-
-async fn episode_grouping_private_hmac_interoperability_waiting_buffer_and_single_membership(
-) -> TestResult {
-    assert_eq!(
-        EpisodeGroupingKey::normalize_title("Disk 91% full on node-04"),
-        EpisodeGroupingKey::normalize_title("Disk 99% full on node-12")
-    );
-    let long_key = "x".repeat(600);
-    let fitted = EpisodeGroupingKey::fit_to_column(&long_key);
-    assert!(fitted.starts_with(FITTED_KEY_PREFIX));
-    assert!(fitted.len() < 100);
-
-    let raw_pub = format!(
-        "rule:gr-1|{}",
-        EpisodeGroupingKey::get_title_part("Disk 91% full")
-    );
-    let raw_priv = format!(
-        "rule:gr-1|{}",
-        EpisodeGroupingKey::get_title_part("Disk 95% full")
-    );
-    let (pub_stored, _pub_lookups) = EpisodeGroupingKey::keys_for_record(
-        &raw_pub,
-        "enc-secret",
-        PROJ_ID,
-        "Disk 91% full",
-        false,
-    );
-    let (priv_stored, priv_lookups) = EpisodeGroupingKey::keys_for_record(
-        &raw_priv,
-        "enc-secret",
-        PROJ_ID,
-        "Disk 95% full",
-        true,
-    );
-    assert!(priv_stored.contains("titleHmac:"));
-    assert!(!priv_stored.contains("disk"));
-    assert!(priv_lookups.iter().any(|k| k == &pub_stored));
-
-    let (resolver, _owner_jwt) = build_wave3_auth()?;
-    let (state, inc_store, _oncall, _disp, _tr, clock, _members) =
-        ou_domain_incidents::testing::bundle(resolver, "enc-secret");
-    let t0 = Utc
-        .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
-        .single()
-        .ok_or("dt")?;
-    clock.set(t0);
-
-    let mut proj = ProjectRecord::new(PROJ_ID, "Prod");
-    proj.limit_incidents_to_one_episode = true;
-    inc_store.upsert_project(proj).await?;
-    seed_states(inc_store.as_ref(), StateTimelineRecordKind::IncidentEpisode).await?;
-
-    let rule = GroupingRule {
-        id: "6e000000-0000-4000-8000-000000000001".to_string(),
-        project_id: PROJ_ID.to_string(),
-        name: "Disk alerts".to_string(),
-        priority: 1,
-        is_enabled: true,
-        match_severity_ids: Vec::new(),
-        match_monitor_ids: Vec::new(),
-        group_by_monitor: false,
-        group_by_severity: false,
-        group_by_title: true,
-        group_by_labels: false,
-        group_by_services: false,
-        group_by_affected_resource: false,
-        group_by_series_fingerprint: false,
-        time_window_minutes: Some(60),
-        minimum_count: 2,
-        reopen_window_minutes: Some(30),
-        inactivity_timeout_minutes: Some(120),
-        resolve_delay_minutes: Some(5),
-        flapping_reopen_threshold: Some(2),
-        flapping_window_minutes: Some(60),
-        episode_title_template: None,
-        episode_description_template: None,
-    };
-
-    let rec1 = GroupableRecord {
-        id: INC_1.to_string(),
-        project_id: PROJ_ID.to_string(),
-        kind: EpisodeKind::Incident,
-        title: "Disk 91% full".to_string(),
-        description: None,
-        is_private: false,
-        monitor_id: None,
-        monitor_name: None,
-        severity_id: None,
-        severity_name: None,
-        label_ids: Vec::new(),
-        service_ids: Vec::new(),
-        affected_resource_id: None,
-        series_fingerprint: None,
-        created_at: t0,
-    };
-    let rec2 = GroupableRecord {
-        id: INC_2.to_string(),
-        project_id: PROJ_ID.to_string(),
-        kind: EpisodeKind::Incident,
-        title: "Disk 95% full".to_string(),
-        description: None,
-        is_private: true,
-        monitor_id: None,
-        monitor_name: None,
-        severity_id: None,
-        severity_name: None,
-        label_ids: Vec::new(),
-        service_ids: Vec::new(),
-        affected_resource_id: None,
-        series_fingerprint: None,
-        created_at: t0 + Duration::minutes(1),
-    };
-
-    // First record hits waiting buffer (`minimum_count = 2`).
-    let o1 = state
-        .grouping_engine
-        .process_record(std::slice::from_ref(&rule), rec1)
-        .await?;
-    assert!(matches!(
-        o1,
-        GroupingOutcome::WaitingForMinimumCount {
-            buffered_count: 1,
-            ..
-        }
-    ));
-
-    // Second private record with matching normalized title reaches minimum_count -> creates episode!
-    let o2 = state
-        .grouping_engine
-        .process_record(std::slice::from_ref(&rule), rec2)
-        .await?;
-    let ep_id = match o2 {
-        GroupingOutcome::CreatedEpisode { episode_id, .. } => episode_id,
-        other => return Err(format!("expected CreatedEpisode, got {other:?}").into()),
-    };
-
-    // Single-membership check blocks adding INC_1 to a DIFFERENT episode!
-    let conflict = state
-        .grouping_engine
-        .assert_single_membership(PROJ_ID, EpisodeKind::Incident, INC_1, EP_1)
-        .await;
-    assert!(conflict.is_err());
-    // Same episode is idempotent/allowed.
-    state
-        .grouping_engine
-        .assert_single_membership(PROJ_ID, EpisodeKind::Incident, INC_1, &ep_id)
-        .await?;
     Ok(())
 }
 
@@ -1154,20 +1001,9 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
         assert_eq!(st, reach_status, "failed route {path}");
     }
 
-    // Grouping flapping & auto-resolve evaluation
-    let flap = ou_domain_incidents::grouping::EpisodeGroupingEngine::evaluate_episode_flapping(
-        &[t0, t0 + Duration::minutes(10), t0 + Duration::minutes(20)],
-        2,
-        60,
-        t0 + Duration::minutes(30),
-    );
-    assert!(flap.is_flapping);
-    assert_eq!(flap.reopens_in_window, 3);
-
     Ok(())
 }
 
 ou_domain_incidents::twin_tests!(
     state_timeline_monotonicity_numbering_privacy_and_deletion_invariants,
-    episode_grouping_private_hmac_interoperability_waiting_buffer_and_single_membership,
 );

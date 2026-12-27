@@ -627,28 +627,6 @@ pub(super) fn due_date_of(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, Do
         .ok_or_else(|| DomainError::BadData(format!("\"{raw}\" is not a valid due date.")))
 }
 
-/// An episode's members of a kind, in the order they were added.
-pub(super) fn member_select(kind: EpisodeKind, filter: &str) -> String {
-    let t = episode_table(kind);
-    let kind_name = match kind {
-        EpisodeKind::Incident => "Incident",
-        EpisodeKind::Alert => "Alert",
-    };
-    let filter = filter
-        .replace("{record}", t.member_record)
-        .replace("{episode}", t.member_episode);
-    format!(
-        r#"SELECT jsonb_build_object('id', m."_id", 'projectId', m."projectId",
-               'kind', '{kind_name}', 'episodeId', m."{episode}", 'recordId', m."{record}",
-               'addedAt', COALESCE(m."addedAt", m."createdAt"))
-           FROM "{members}" m WHERE {filter} AND m."deletedAt" IS NULL
-           ORDER BY COALESCE(m."addedAt", m."createdAt"), m."_id""#,
-        episode = t.member_episode,
-        record = t.member_record,
-        members = t.members,
-    )
-}
-
 pub(super) const ACTION_ITEMS: &str = r#"SELECT jsonb_build_object('id', a."_id", 'projectId', a."projectId",
         'incidentId', a."incidentId", 'title', a."title", 'dueDate', a."dueDate",
         'status', a."status")

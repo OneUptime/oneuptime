@@ -623,9 +623,9 @@ async fn a_private_episode_is_there_only_for_those_it_is_private_to() -> TestRes
     assert_refused(&answer, StatusCode::BAD_REQUEST, "The episode to add the incidents to does not exist in this project, or you do not have access to it.");
     assert!(w
         .store
-        .list_members_of_episode(EpisodeKind::Incident, EP_1)
+        .episode_in_the_way(EpisodeKind::Incident, PROJ, INC_1, EP_1)
         .await?
-        .is_empty());
+        .is_none());
 
     // A member of a team it is private to sees it.
     assert_eq!(
