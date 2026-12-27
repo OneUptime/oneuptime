@@ -35,17 +35,14 @@ use ou_notifications::workspace_app_health::{
     MicrosoftTeamsAppSettings,
 };
 use ou_notifications::TelegramClient;
-use ou_runtime::job_places::WaitsOutside;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
 const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
@@ -277,51 +274,6 @@ pub async fn check_due_server_credentials(
         }
     }
     Ok(checked)
-}
-
-/// Where every self-hosted install checks in once a day (Node's
-/// `Common/Server/Utils/InstanceCheckIn.ts::INSTANCE_CHECK_IN_URL`).
-const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
-
-/// `InstanceCheckIn:CheckIn`: honors `DISABLE_INSTANCE_CHECK_IN` and
-/// `billing_enabled`, recording state in cache and sending the daily
-/// check-in payload to `INSTANCE_CHECK_IN_URL`. (The update check,
-/// `InstanceUpdate:CheckForNewVersion`, is [`crate::update_check`].)
-pub async fn instance_check_in(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    if deps.billing_enabled || deps.env.is_switch_on("DISABLE_INSTANCE_CHECK_IN") {
-        return Ok(0);
-    }
-    let version = deps
-        .env
-        .get_non_empty("APP_VERSION")
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .timeout(Duration::from_secs(15))
-        .build();
-    if let Ok(c) = client {
-        let _ = c
-            .post(INSTANCE_CHECK_IN_URL)
-            .json(&json!({
-                "instanceUrl": deps.public_base_url(),
-                "oneuptimeVersion": version,
-            }))
-            .send()
-            .outside()
-            .await;
-        let _ = deps
-            .cache
-            .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
-            .await;
-        return Ok(1);
-    }
-    Ok(0)
 }
 
 // ============================================================================
@@ -1910,19 +1862,12 @@ mod tests {
             check_server_sending_credentials(&base_deps, &expired).await?,
             0
         );
-        assert_eq!(instance_check_in(&base_deps, &expired).await?, 0);
         assert_eq!(evaluate_clickhouse_pruning(&base_deps, &expired).await?, 0);
         assert_eq!(check_microsoft_teams_app(&base_deps, &expired).await?, 0);
         assert_eq!(check_expo_push_receipts(&base_deps, &expired).await?, 0);
         assert_eq!(poll_telegram_updates(&base_deps, &expired).await?, 0);
         // No clickhouse client -> Ok(0)
         assert_eq!(evaluate_clickhouse_pruning(&base_deps, &deadline).await?, 0);
-        // Instance check-in disabled when DISABLE_INSTANCE_CHECK_IN=true
-        let mut env_dis = EnvSource::new();
-        env_dis.set("DISABLE_INSTANCE_CHECK_IN", "true");
-        let mut deps_dis = base_deps.clone();
-        deps_dis.env = Arc::new(env_dis);
-        assert_eq!(instance_check_in(&deps_dis, &deadline).await?, 0);
         // Baseline non-expired calls with empty config
         assert_eq!(check_microsoft_teams_app(&base_deps, &deadline).await?, 0);
         assert_eq!(check_expo_push_receipts(&base_deps, &deadline).await?, 0);

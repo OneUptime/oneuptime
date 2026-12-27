@@ -24,10 +24,8 @@ use sqlx::PgPool;
 use crate::executors::server_sending_states::{
     read_extended_settings, read_server_sending_states, ServerExtendedChannel,
 };
+use crate::instance_check_in::InstanceCheckIn;
 use crate::update_check::job::DEFAULT_LATEST_RELEASE_CHECK_URL;
-
-/// Where the daily check-in goes (`INSTANCE_CHECK_IN_URL`).
-pub const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
 
 /// The license server, unless `ENTERPRISE_LICENSE_SERVER_URL` names another.
 pub const DEFAULT_ENTERPRISE_LICENSE_SERVER_URL: &str = "https://oneuptime.com";
@@ -208,7 +206,6 @@ impl NetworkSettingsSource for HealthNetworkSettings {
         .await
         .map_err(|err| err.to_string())?
         .flatten();
-        let is_billing_enabled = self.env.is_switch_on("BILLING_ENABLED");
         Ok(NetworkCheckSettings {
             email: if states.email.set_up_problem.is_none() {
                 self.email().await
@@ -251,10 +248,7 @@ impl NetworkSettingsSource for HealthNetworkSettings {
                 env.get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
                     .unwrap_or_else(|| DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string())
             }),
-            // As the Workers' check-in job decides: never on OneUptime's cloud.
-            check_in_url: (!is_billing_enabled
-                && !self.env.is_switch_on("DISABLE_INSTANCE_CHECK_IN"))
-            .then(|| INSTANCE_CHECK_IN_URL.to_string()),
+            check_in_url: InstanceCheckIn::of(env).map(|server| server.check_in_url()),
             push_url: self.push_url().await,
         })
     }
@@ -595,6 +589,7 @@ mod tests {
             ),
         ] {
             let env = EnvSource::from_pairs(env_pairs);
+            let is_cloud = env.is_switch_on("BILLING_ENABLED");
             let mail = Arc::new(MailService::new(
                 Arc::new(PgEmailStore::new(Arc::clone(&pg))),
                 Arc::new(CaptureMailTransports::default()),
@@ -623,9 +618,9 @@ mod tests {
                 .llm_base_urls
                 .contains(&"https://ollama.internal:11434".to_string()));
             assert!(out.push_url.is_some());
+            assert_eq!(out.check_in_url.is_none(), is_cloud);
             if enterprise {
                 assert!(out.license_server_url.is_some());
-                assert!(out.check_in_url.is_some());
                 assert!(out.is_slack_set_up);
                 assert_eq!(out.microsoft_teams_origins.len(), 2);
                 assert!(out.update_check_url.is_some());

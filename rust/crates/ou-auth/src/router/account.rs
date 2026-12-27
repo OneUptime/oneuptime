@@ -164,6 +164,7 @@ pub(super) async fn handle_signup(
         is_first,
         attribution,
         profile,
+        wants_release_news: body["miscDataProps"]["notifySelfHosted"] == true,
     };
 
     // An invitation's registration token proves ownership of the invited mailbox
@@ -370,6 +371,7 @@ async fn claim_invited_account(
             );
         }
     }
+    account.ask_for_release_news(state);
     Ok(Some(claimed))
 }
 
@@ -455,8 +457,9 @@ pub(super) fn assert_fits_an_account(
 }
 
 /// What a sign-up asks for: the account's address, name and password,
-/// optional marketing attribution, optional company/profile fields, and
-/// whether it is the server's first account, which becomes its master admin.
+/// optional marketing attribution, optional company/profile fields,
+/// whether it is the server's first account, which becomes its master admin,
+/// and whether its person wants to hear of security patches and releases.
 pub(super) struct NewAccount {
     pub(super) email: String,
     pub(super) name: String,
@@ -464,6 +467,22 @@ pub(super) struct NewAccount {
     pub(super) is_first: bool,
     pub(super) attribution: Option<SignUpAttribution>,
     pub(super) profile: SignUpProfile,
+    pub(super) wants_release_news: bool,
+}
+
+impl NewAccount {
+    /// Tells the server that its person wants release news. For when the account is theirs: an
+    /// address that had one before asks for nothing.
+    fn ask_for_release_news(&self, state: &IdentityAppState) {
+        if self.wants_release_news {
+            state.notify_release_news_asked(ReleaseNewsSubscriber {
+                email: self.email.clone(),
+                name: self.name.clone(),
+                company_name: self.profile.company_name.clone(),
+                company_phone_number: self.profile.company_phone_number.clone(),
+            });
+        }
+    }
 }
 
 pub(super) fn extract_sign_up_profile(data: &Value) -> SignUpProfile {
@@ -577,6 +596,7 @@ pub(super) async fn create_account(
         company_name: account.profile.company_name.clone(),
         attribution: account.attribution.clone(),
     });
+    account.ask_for_release_news(state);
     Ok(saved)
 }
 

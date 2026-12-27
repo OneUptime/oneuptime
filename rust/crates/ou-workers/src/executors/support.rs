@@ -586,15 +586,9 @@ impl ExecutorDeps {
         Arc::new(mail.build(&mut Vec::new()))
     }
 
-    /// Base URL of this OneUptime installation (`{HTTP_PROTOCOL}://{HOST}`),
-    /// trimming any trailing slash.
+    /// This server's address, without a slash at its end.
     pub fn public_base_url(&self) -> String {
-        let protocol = self.env.http_protocol();
-        let host = self
-            .env
-            .get_non_empty("HOST")
-            .unwrap_or_else(|| "localhost".to_string());
-        format!("{protocol}://{}", host.trim_end_matches('/'))
+        self.env.server_address()
     }
 
     /// Where this installation serves its status pages, as messages name them.

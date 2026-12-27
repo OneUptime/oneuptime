@@ -65,6 +65,7 @@ pub mod licensing;
 pub mod mail;
 pub mod mcp_docs;
 pub mod milestones;
+mod new_accounts;
 pub mod not_ported;
 pub mod own_telemetry;
 pub mod platform;
