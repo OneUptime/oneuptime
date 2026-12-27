@@ -1620,3 +1620,108 @@ async fn pre17_access_billing_and_analytics_refusal_conflict_and_retry_paths() -
 
     Ok(())
 }
+
+/// A right without labels reaches the whole project, so a step that copies a labelled one saves
+/// both or neither, and gives it when it runs again.
+#[tokio::test]
+async fn a_copied_right_is_never_given_without_its_labels() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[("BILLING_ENABLED", "false")]);
+    let ds = Datastores::connect(&env, LIMIT).await?;
+    let pool = &ds.postgres;
+    let runner = AppDomainDataMigrationRunner::new(
+        pool.clone(),
+        Some(ds.clickhouse.clone()),
+        None,
+        &env,
+        SECRET.to_string(),
+        None,
+    );
+
+    let project = seed_project(pool, "Labelled rights", None).await?;
+    let label = seed_label(pool, project, "production").await?;
+    let team = seed_team(pool, project, "Operators", true).await?;
+    let api_key: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ApiKey" ("version", "projectId", "name", "slug", "apiKey", "expiresAt")
+           VALUES (1, $1, 'Operators', 'operators', gen_random_uuid(), now() + interval '30 days')
+           RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    let holders = [
+        ("TeamPermission", "teamId", "teamPermissionId", team),
+        (
+            "ApiKeyPermission",
+            "apiKeyId",
+            "apiKeyPermissionId",
+            api_key,
+        ),
+    ];
+    for (rights, holder_column, right_column, holder) in holders {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"WITH held AS (
+                   INSERT INTO "{rights}" ("version", "projectId", "{holder_column}", "permission")
+                   SELECT 1, $1, $2, unnest(ARRAY[
+                       'CreateScheduledMaintenanceOwnerTeam', 'ReadTelemetryServiceTraces'
+                   ])
+                   RETURNING "_id"
+               )
+               INSERT INTO "{rights}Label" ("{right_column}", "labelId")
+               SELECT "_id", $3 FROM held"#
+        )))
+        .bind(project)
+        .bind(holder)
+        .bind(label)
+        .execute(pool)
+        .await?;
+        refuse_table_op(pool, &format!("{rights}Label"), "INSERT", "P0001").await?;
+    }
+
+    for labels_are_saved in [false, true] {
+        if labels_are_saved {
+            for (rights, ..) in holders {
+                allow_table_op(pool, &format!("{rights}Label"), "INSERT").await?;
+            }
+        }
+        for step in [
+            "AddScheduledMaintenanceTemplateOwnerPermissions",
+            "AddTelemetryServiceMetricsPermissions",
+        ] {
+            runner.run_domain_migration(step).await?;
+        }
+        let expected = if labels_are_saved {
+            vec![
+                "CreateScheduledMaintenanceOwnerTeam",
+                "CreateScheduledMaintenanceTemplateOwnerTeam",
+                "ReadTelemetryServiceMetrics",
+                "ReadTelemetryServiceTraces",
+            ]
+        } else {
+            vec![
+                "CreateScheduledMaintenanceOwnerTeam",
+                "ReadTelemetryServiceTraces",
+            ]
+        };
+        for (rights, holder_column, right_column, holder) in holders {
+            let held: Vec<(String, Vec<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT held."permission", ARRAY(
+                       SELECT "labelId" FROM "{rights}Label" WHERE "{right_column}" = held."_id"
+                   )
+                   FROM "{rights}" held WHERE held."{holder_column}" = $1 ORDER BY 1"#
+            )))
+            .bind(holder)
+            .fetch_all(pool)
+            .await?;
+            let expected: Vec<(String, Vec<Uuid>)> = expected
+                .iter()
+                .map(|permission| (permission.to_string(), vec![label]))
+                .collect();
+            assert_eq!(held, expected, "{rights}, labels saved: {labels_are_saved}");
+        }
+    }
+    Ok(())
+}
