@@ -16,7 +16,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_domain_incidents::policy_runs::run_starter::RunStarterRelay;
 use ou_jobs::PgJobQueue;
 use ou_workers::queues::QueueName;
-use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerRuntime};
+use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerQueueBackend, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use std::collections::BTreeSet;
@@ -294,7 +294,10 @@ async fn one_that_joins_while_the_others_are_told_is_in_the_next_message_pg() ->
         let fifth = world.open(5).await?;
         assert_eq!(world.waiting().await?, [(BTreeSet::from([fifth]), 10.0)]);
         tokio::time::sleep(Duration::from_millis(5)).await;
-        queue.reclaim_expired_leases(QUEUE.as_str()).await?;
+        let taken_back = PgQueueBackend::new(world.w.pool.clone())
+            .reclaim_stalled(QUEUE, 1)
+            .await?;
+        assert_eq!(taken_back.len(), 1);
         world.run_jobs().await?;
         let told = world.told(episode).await?;
         assert_eq!(told.len(), 3, "{told:?}");

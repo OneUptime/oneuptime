@@ -810,25 +810,21 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
             .await?
     );
     queue_backend.expire_lease_now(reclaim_retry_id);
-    assert_eq!(
-        queue_backend
-            .reclaim_expired_leases(QueueName::MonitorIngest)
-            .await?,
-        1
-    );
+    let taken_back = queue_backend
+        .reclaim_stalled(QueueName::MonitorIngest, 1)
+        .await?;
+    assert_eq!(taken_back.len(), 1);
     assert_eq!(
         queue_backend.get_job(reclaim_retry_id).map(|r| r.status),
         Some(InMemoryJobStatus::Queued)
     );
 
-    // Crash recovery: expire active_id lease and reclaim it (exhausted max_attempts -> DLQ)
+    // Crash recovery: a job that stalled more often than its queue allows is a dead letter.
     queue_backend.expire_lease_now(active_id);
-    assert_eq!(
-        queue_backend
-            .reclaim_expired_leases(QueueName::WorkerCritical)
-            .await?,
-        1
-    );
+    let taken_back = queue_backend
+        .reclaim_stalled(QueueName::WorkerCritical, 0)
+        .await?;
+    assert_eq!(taken_back.len(), 1);
     assert!(!queue_backend.dead_letters().is_empty());
 
     // Start & cleanly shut down ServerAlerts:Standby BasicCron
@@ -924,10 +920,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         .await
         .is_err());
     assert!(pg_q.backlog_size(QueueName::Worker).await.is_err());
-    assert!(pg_q
-        .reclaim_expired_leases(QueueName::Worker)
-        .await
-        .is_err());
+    assert!(pg_q.reclaim_stalled(QueueName::Worker, 1).await.is_err());
 
     Ok(())
 }
