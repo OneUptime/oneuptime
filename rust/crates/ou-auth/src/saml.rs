@@ -27,6 +27,7 @@ use std::io::Read;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use url::Url;
+use uuid::Uuid;
 
 mod single_logout;
 
@@ -1389,7 +1390,17 @@ impl SamlProviderKind {
 pub struct SamlAssertionOneTimeUse;
 
 impl SamlAssertionOneTimeUse {
-    /// Cache key: `saml-assertion-used:{providerKind}:{providerId_lower}:{sha256_hex(assertionId)}`.
+    /// Canonical provider identifier for replay keys: a UUID in any accepted spelling (uppercase,
+    /// non-hyphenated, braced, `urn:uuid:`) normalizes to canonical lowercase hyphenated form so
+    /// alternate Reply URL spellings share one replay namespace (`ebacc47a761`, #21239).
+    fn canonical_provider_id(provider_id: &str) -> String {
+        let trimmed = provider_id.trim();
+        Uuid::parse_str(trimmed)
+            .map(|id| id.to_string())
+            .unwrap_or_else(|_| trimmed.to_ascii_lowercase())
+    }
+
+    /// Cache key: `saml-assertion-used:{providerKind}:{canonicalProviderId}:{sha256_hex(assertionId)}`.
     pub fn cache_key(
         provider_kind: SamlProviderKind,
         provider_id: &str,
@@ -1399,7 +1410,7 @@ impl SamlAssertionOneTimeUse {
         format!(
             "saml-assertion-used:{}:{}:{}",
             provider_kind.as_str(),
-            provider_id.to_ascii_lowercase(),
+            Self::canonical_provider_id(provider_id),
             hash
         )
     }
@@ -2993,6 +3004,53 @@ mod tests {
             now,
         )
         .await?;
+
+        // Alternate UUID spellings of the same provider ID share one replay key (#21239).
+        let canonical = "550e8400-e29b-41d4-a716-446655440000";
+        let expected_key = SamlAssertionOneTimeUse::cache_key(
+            SamlProviderKind::GlobalSso,
+            canonical,
+            "_assertion_uuid_spellings",
+        );
+        for alt in [
+            "550E8400-E29B-41D4-A716-446655440000",
+            "550e8400e29b41d4a716446655440000",
+            "550E8400E29B41D4A716446655440000",
+            "{550e8400-e29b-41d4-a716-446655440000}",
+            "urn:uuid:550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            assert_eq!(
+                SamlAssertionOneTimeUse::cache_key(
+                    SamlProviderKind::GlobalSso,
+                    alt,
+                    "_assertion_uuid_spellings",
+                ),
+                expected_key,
+                "alternate spelling {alt} must map to canonical replay key"
+            );
+        }
+        let replay_assertion = VerifiedSamlResponse {
+            assertion_id: "_assertion_uuid_spellings".to_string(),
+            acceptable_until: now + ChronoDuration::minutes(5),
+            ..past_assertion
+        };
+        SamlAssertionOneTimeUse::claim(
+            &mem_store,
+            SamlProviderKind::GlobalSso,
+            "550e8400e29b41d4a716446655440000",
+            &replay_assertion,
+            now,
+        )
+        .await?;
+        assert!(SamlAssertionOneTimeUse::claim(
+            &mem_store,
+            SamlProviderKind::GlobalSso,
+            canonical,
+            &replay_assertion,
+            now,
+        )
+        .await
+        .is_err());
 
         // SLO Redirect & POST error branches
         assert!(SamlSingleLogout::build_signed_redirect_url(

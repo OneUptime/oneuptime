@@ -333,8 +333,10 @@ pub(super) async fn sign_in_with_project_oidc(
         return refused;
     }
     let now = Utc::now();
+    let resolved_provider_id = provider.id.as_str();
+    let resolved_project_id = provider.owner_id.as_deref().unwrap_or(project_id);
     let sign_in_again = sign_in_again_outcome(
-        ("project OpenID Connect provider", provider_id),
+        ("project OpenID Connect provider", resolved_provider_id),
         read_state_requested_at(stored.sign_in_again_requested_at, now),
         outcome.auth_time,
         now,
@@ -342,15 +344,15 @@ pub(super) async fn sign_in_with_project_oidc(
     let provider_sign_in = oidc_sign_in_for_sign_out(
         &provider,
         PROJECT_OIDC,
-        provider_id,
+        resolved_provider_id,
         &outcome,
         stored.is_mobile,
     );
     complete_project_sso_login(
         state,
         ProjectSsoCompletion {
-            project_id,
-            provider_id,
+            project_id: resolved_project_id,
+            provider_id: resolved_provider_id,
             provider_name: &provider.name,
             kind: "oidc",
             provider_type: PROJECT_OIDC,
@@ -529,18 +531,24 @@ pub(super) async fn sign_in_with_global_oidc(
         return refused;
     }
     let now = Utc::now();
+    let resolved_provider_id = provider.id.as_str();
     let sign_in_again = sign_in_again_outcome(
-        ("Global OpenID Connect provider", provider_id),
+        ("Global OpenID Connect provider", resolved_provider_id),
         read_state_requested_at(stored.sign_in_again_requested_at, now),
         outcome.auth_time,
         now,
     );
-    let provider_sign_in =
-        oidc_sign_in_for_sign_out(&provider, GLOBAL_OIDC, provider_id, &outcome, is_mobile);
+    let provider_sign_in = oidc_sign_in_for_sign_out(
+        &provider,
+        GLOBAL_OIDC,
+        resolved_provider_id,
+        &outcome,
+        is_mobile,
+    );
     complete_global_sso_login(
         state,
         GlobalSsoCompletion {
-            provider_id,
+            provider_id: resolved_provider_id,
             provider_name: &provider.name,
             provider_type: GLOBAL_OIDC,
             disable_sign_up_with_sso: provider.disable_sign_up_with_sso,

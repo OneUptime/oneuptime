@@ -480,10 +480,12 @@ pub(super) async fn handle_project_saml_acs(
     let now = Utc::now();
     let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
     assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
+    let resolved_provider_id = provider.id.as_str();
+    let resolved_project_id = provider.owner_id.as_deref().unwrap_or(&project_id);
     SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::ProjectSso,
-        &provider_id,
+        resolved_provider_id,
         &verified,
         now,
     )
@@ -491,21 +493,26 @@ pub(super) async fn handle_project_saml_acs(
 
     let saml_sign_in = saml_sign_in_for_sign_out(&provider, "ProjectSSO", &verified);
     let requested_at = verified.in_response_to.as_deref().and_then(|id| {
-        read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id, now)
+        read_saml_sign_in_again_request_id(
+            &state.config.token_signing_key,
+            resolved_provider_id,
+            id,
+            now,
+        )
     });
     let sign_in_again = sign_in_again_outcome(
-        ("project SSO", &provider_id),
+        ("project SSO", resolved_provider_id),
         requested_at,
         verified.authn_instant,
         now,
     );
     let relay_state = fields.get("RelayState").and_then(Value::as_str);
-    let is_mobile = is_mobile_sso_callback(&provider_id, &headers, relay_state, None);
+    let is_mobile = is_mobile_sso_callback(resolved_provider_id, &headers, relay_state, None);
     let answer = complete_project_sso_login(
         &state,
         ProjectSsoCompletion {
-            project_id: &project_id,
-            provider_id: &provider_id,
+            project_id: resolved_project_id,
+            provider_id: resolved_provider_id,
             provider_name: &provider.name,
             kind: "saml",
             provider_type: "ProjectSSO",
@@ -522,7 +529,12 @@ pub(super) async fn handle_project_saml_acs(
         },
     )
     .await;
-    Ok(forgetting_the_app(is_mobile, answer, &provider_id, &meta))
+    Ok(forgetting_the_app(
+        is_mobile,
+        answer,
+        resolved_provider_id,
+        &meta,
+    ))
 }
 
 /// `answer`, taking the mobile app's intent away with it when the sign-in was one the app
@@ -670,10 +682,11 @@ async fn sign_in_with_global_saml(
         let for_the_app = ("issuer_mismatch", UNEXPECTED_ISSUER_FOR_THE_APP);
         return send_back_to_app_or(is_mobile, for_the_app, refusal);
     }
+    let resolved_provider_id = provider.id.as_str();
     let claimed = SamlAssertionOneTimeUse::claim(
         state.challenges.as_ref(),
         SamlProviderKind::GlobalSso,
-        provider_id,
+        resolved_provider_id,
         &verified,
         now,
     )
@@ -685,10 +698,15 @@ async fn sign_in_with_global_saml(
 
     let saml_sign_in = saml_sign_in_for_sign_out(&provider, "GlobalSSO", &verified);
     let requested_at = verified.in_response_to.as_deref().and_then(|id| {
-        read_saml_sign_in_again_request_id(&state.config.token_signing_key, provider_id, id, now)
+        read_saml_sign_in_again_request_id(
+            &state.config.token_signing_key,
+            resolved_provider_id,
+            id,
+            now,
+        )
     });
     let sign_in_again = sign_in_again_outcome(
-        ("Global SSO", provider_id),
+        ("Global SSO", resolved_provider_id),
         requested_at,
         verified.authn_instant,
         now,
@@ -696,7 +714,7 @@ async fn sign_in_with_global_saml(
     complete_global_sso_login(
         state,
         GlobalSsoCompletion {
-            provider_id,
+            provider_id: resolved_provider_id,
             provider_name: &provider.name,
             provider_type: "GlobalSSO",
             disable_sign_up_with_sso: provider.disable_sign_up_with_sso,

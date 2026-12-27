@@ -1064,11 +1064,19 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn find_saml_provider(&self, id: &str) -> Result<Option<SamlProviderConfig>, AuthError> {
-        Ok(self.inner.read().saml_providers.get(id).cloned())
+        let guard = self.inner.read();
+        Ok(guard.saml_providers.get(id).cloned().or_else(|| {
+            let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();
+            guard.saml_providers.get(&canonical).cloned()
+        }))
     }
 
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
-        Ok(self.inner.read().oidc_providers.get(id).cloned())
+        let guard = self.inner.read();
+        Ok(guard.oidc_providers.get(id).cloned().or_else(|| {
+            let canonical = Uuid::parse_str(id.trim()).ok()?.to_string();
+            guard.oidc_providers.get(&canonical).cloned()
+        }))
     }
 
     async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
