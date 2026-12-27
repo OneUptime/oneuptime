@@ -12,9 +12,9 @@ use ou_db_pg::unused_code_connections::delete_unused_code_connections;
 use ou_db_pg::{
     DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnDelete, PgHookRegistry,
 };
+use ou_testkit::until_a_statement_waits;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 use crate::support::{table, Db, Logged, RefusedWrites, TestResult, OTHER_PROJECT, PROJECT};
@@ -438,23 +438,6 @@ async fn a_repository_connected_meanwhile_keeps_its_connection() -> TestResult {
     Ok(())
 }
 
-/// Waits until a statement of another connection waits for a row that is locked.
-async fn until_a_statement_waits(db: &Db) -> TestResult {
-    for _ in 0..600 {
-        let waiting: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM pg_stat_activity
-               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
-        )
-        .fetch_one(&db.pool)
-        .await?;
-        if waiting > 0 {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Err("nothing waited for the row".into())
-}
-
 /// A repository that is being saved with a connection found unused is waited for, and keeps it.
 #[tokio::test]
 async fn a_repository_saved_in_the_same_moment_keeps_its_connection() -> TestResult {
@@ -474,7 +457,7 @@ async fn a_repository_saved_in_the_same_moment_keeps_its_connection() -> TestRes
 
     let delete = delete_unused_code_connections(&db.service, PROJECT);
     let store = async {
-        until_a_statement_waits(&db).await?;
+        until_a_statement_waits(&db.pool).await?;
         save.commit().await?;
         TestResult::Ok(())
     };

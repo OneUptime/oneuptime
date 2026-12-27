@@ -5,10 +5,9 @@
 use super::support::{refusal, TestResult, World};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, InteractionProps, UpdateBy, WriteSource};
+use ou_testkit::until_a_statement_waits;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
 use std::collections::BTreeSet;
-use std::time::Duration;
 use uuid::Uuid;
 
 const WORKFLOW: &str = "Workflow";
@@ -62,23 +61,6 @@ fn conflict<T: std::fmt::Debug>(result: Result<T, DbError>) -> String {
         Err(DbError::Conflict(sentence)) => sentence,
         other => format!("not refused as a conflict: {other:?}"),
     }
-}
-
-/// Waits until a statement of another connection waits for a row that is locked.
-async fn until_a_write_waits(pool: &PgPool) -> TestResult {
-    for _ in 0..600 {
-        let waiting: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM pg_stat_activity
-               WHERE datname = current_database() AND wait_event_type = 'Lock'"#,
-        )
-        .fetch_one(pool)
-        .await?;
-        if waiting > 0 {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Err("no write waited for the row".into())
 }
 
 /// What the version history tells of each version of a workflow, the first one first: its
@@ -139,7 +121,7 @@ async fn two_saves_that_land_together_count_two() -> TestResult {
     let ids = [id];
     let save = world.update(WORKFLOW, &ids, json!({"graph": graph("schedule")}), &owner);
     let land = async {
-        until_a_write_waits(&world.pool).await?;
+        until_a_statement_waits(&world.pool).await?;
         other_save.commit().await?;
         TestResult::Ok(())
     };
@@ -227,7 +209,7 @@ async fn a_save_held_to_a_revision_is_refused_where_another_lands_first() -> Tes
         let ids = [id];
         let save = save_to_revision(&world, &ids, json!({"graph": graph("schedule")}), json!(3));
         let land = async {
-            until_a_write_waits(&world.pool).await?;
+            until_a_statement_waits(&world.pool).await?;
             other_write.commit().await?;
             TestResult::Ok(())
         };
@@ -313,7 +295,7 @@ async fn a_version_whose_number_another_save_took_gets_the_next() -> TestResult 
     let ids = [id];
     let save = world.update(WORKFLOW, &ids, json!({"graph": graph("schedule")}), &ada);
     let land = async {
-        until_a_write_waits(&world.pool).await?;
+        until_a_statement_waits(&world.pool).await?;
         other_save.commit().await?;
         TestResult::Ok(())
     };
