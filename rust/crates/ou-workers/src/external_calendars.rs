@@ -142,8 +142,8 @@ pub struct CalendarReadFailure {
     pub http_status: Option<u16>,
 }
 
-impl CalendarReadFailure {
-    fn of(error: CalendarReadError) -> Self {
+impl From<CalendarReadError> for CalendarReadFailure {
+    fn from(error: CalendarReadError) -> Self {
         Self {
             error,
             http_status: None,
@@ -208,10 +208,11 @@ impl LinkAccess {
     }
 }
 
-/// The text of the calendar at `link`: one GET, and the redirects it answers with. Every address,
-/// a redirect's included, is looked up and checked before anything is sent to it, and is the one
-/// connected to, so DNS cannot answer differently a moment later - or, behind an outbound proxy,
-/// checked before the proxy is asked. What the server said is never part of why it failed.
+/// The text of the calendar at `link`, one of a maintenance calendar or a holiday calendar: one
+/// GET, and the redirects it answers with. Every address, a redirect's included, is looked up and
+/// checked before anything is sent to it, and is the one connected to, so DNS cannot answer
+/// differently a moment later - or, behind an outbound proxy, checked before the proxy is asked.
+/// What the server said is never part of why it failed.
 pub async fn fetch_calendar(
     link: &str,
     access: &LinkAccess,
@@ -219,11 +220,11 @@ pub async fn fetch_calendar(
     // One deadline for the whole read, redirects included.
     tokio::time::timeout(FETCH_TIMEOUT, follow(link, access))
         .await
-        .unwrap_or(Err(CalendarReadFailure::of(CalendarReadError::Timeout)))
+        .unwrap_or(Err(CalendarReadFailure::from(CalendarReadError::Timeout)))
 }
 
 async fn follow(link: &str, access: &LinkAccess) -> Result<String, CalendarReadFailure> {
-    let failed = CalendarReadFailure::of;
+    let failed = CalendarReadFailure::from;
     let request = RetryConfig {
         max_attempts: 1,
         // The whole read's deadline comes first.
@@ -332,6 +333,17 @@ pub fn calendar_window(now: DateTime<Utc>) -> Window {
         starts_at: today - Span::days(PAST_DAYS),
         ends_at: today + Span::days(FUTURE_DAYS + 1),
     }
+}
+
+/// What `work` makes of a calendar's text, on a thread of its own: a large calendar takes long
+/// enough to hold up the requests beside it.
+pub async fn work_out<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CalendarError> + Send + 'static,
+) -> Result<T, CalendarReadError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| CalendarReadError::TooComplex)?
+        .map_err(CalendarReadError::from)
 }
 
 /// What a read worked out from: the calendar's text, and the window's first day.
@@ -584,7 +596,7 @@ impl ExternalCalendarReader {
         let held = match events_of(text, now).await {
             Ok(held) => held,
             Err(error) => {
-                let failure = CalendarReadFailure::of(error);
+                let failure = CalendarReadFailure::from(error);
                 return self.write_failure(id, &calendar, now, failure).await;
             }
         };
@@ -732,16 +744,10 @@ impl ExternalCalendarReader {
     }
 }
 
-/// The events the calendar `text` holds in the window around `now`, worked out on a thread of its
-/// own: a large calendar takes long enough to hold up the requests beside it.
+/// The events the calendar `text` holds in the window around `now`.
 async fn events_of(text: String, now: DateTime<Utc>) -> Result<CalendarEvents, CalendarReadError> {
     let window = calendar_window(now);
-    tokio::task::spawn_blocking(move || {
-        ou_ical::read_events(&text, now, window, &Limits::default())
-    })
-    .await
-    .map_err(|_| CalendarReadError::TooComplex)?
-    .map_err(CalendarReadError::from)
+    work_out(move || ou_ical::read_events(&text, now, window, &Limits::default())).await
 }
 
 #[cfg(test)]
@@ -794,6 +800,13 @@ mod tests {
         assert_eq!(minutes(Some(61), false), 360);
         assert_eq!(minutes(Some(10_000), false), 1440);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_calendar_is_worked_out_beside_the_servers_other_work() {
+        let here = std::thread::current().id();
+        let there = work_out(|| Ok(std::thread::current().id())).await;
+        assert!(there.is_ok_and(|there| there != here));
     }
 
     #[test]

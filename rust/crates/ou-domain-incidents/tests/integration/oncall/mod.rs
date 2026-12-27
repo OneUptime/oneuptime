@@ -33,7 +33,6 @@ use ou_domain_incidents::escalation::{
     RunPlace, StartExecutionRequest, TriggeredRecordKind, UserNotificationExecutionStatus,
     UserOnCallLogRecord, UserOnCallLogTimelineRecord,
 };
-use ou_domain_incidents::live_notifications::ExternalCalendarReadError;
 use ou_domain_incidents::page_links::{is_valid_page_link_token, sign_page_link_token};
 use ou_domain_incidents::readiness::PersonReadiness;
 use ou_domain_incidents::schedule_layers_save::unchanged_request;
@@ -61,6 +60,7 @@ use ou_domain_incidents::twilio::{
     expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TwilioCallbackKey,
     KEYPAD_CALLBACK, TWILIO_SIGNATURE_HEADER,
 };
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

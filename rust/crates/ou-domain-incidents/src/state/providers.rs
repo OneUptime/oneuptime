@@ -7,6 +7,7 @@ use crate::schedule_math::HolidayDates;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
 use ou_db_pg::InteractionProps;
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -448,14 +449,14 @@ pub trait NotificationDispatcher: Send + Sync + fmt::Debug {
         Ok(())
     }
 
-    /// Refreshes an external holiday calendar link and returns parsed holidays + HTTP status.
+    /// Reads a holiday calendar's link: the holidays it gives, or why it could not be read.
     async fn refresh_holiday_calendar(
         &self,
         calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError>;
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure>;
 }
 
-type HolidayResponseMap = HashMap<String, Result<(Vec<HolidayDates>, u16), String>>;
+type HolidayResponseMap = HashMap<String, Result<Vec<HolidayDates>, CalendarReadFailure>>;
 
 /// Reference dispatcher recording all dispatches and supporting simulated failures, for
 /// tests: it sends nothing. A server that cannot page yet runs
@@ -544,7 +545,7 @@ impl RecordingNotificationDispatcher {
     pub fn set_holiday_refresh(
         &self,
         calendar_id: impl Into<String>,
-        res: Result<(Vec<HolidayDates>, u16), String>,
+        res: Result<Vec<HolidayDates>, CalendarReadFailure>,
     ) {
         self.holiday_responses
             .write()
@@ -684,7 +685,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
     async fn refresh_holiday_calendar(
         &self,
         calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
         let key = calendar.id.to_lowercase();
         self.sent.write().push(DispatchedNotification {
             kind: "holidayRefresh".to_string(),
@@ -692,23 +693,14 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
             target_id: key.clone(),
             message: format!("Refreshing calendar {}", calendar.name),
         });
-        if let Some(canned) = self.holiday_responses.read().get(&key) {
-            return match canned {
-                Ok(v) => Ok(v.clone()),
-                Err(msg) => Err(DomainError::ServiceUnavailable(msg.clone())),
-            };
-        }
-        Ok((calendar.holidays.clone(), 200))
+        let canned = self.holiday_responses.read().get(&key).cloned();
+        canned.unwrap_or_else(|| Ok(calendar.holidays.clone()))
     }
 }
 
 /// What a setup reminder that could not be sent answers (Node's
 /// `OnCallSetupReminderService`, `SetupReminderOutcome.Failed`).
 pub const SETUP_REMINDER_NOT_SENT_MESSAGE: &str = "We could not send this reminder. Nothing was delivered - try again, and check the notification settings for this install if it keeps failing.";
-
-/// What a holiday calendar's read says when its link could not be read (Node's
-/// `ExternalCalendarReadError.Unreachable`, written in `lastReadError`).
-pub const HOLIDAY_CALENDAR_UNREACHABLE: &str = "Unreachable";
 
 /// The dispatcher of a server that cannot page anybody yet (#14048): it sends nothing and
 /// keeps nothing. Each page is not delivered, so the page and the run's line for it end as
@@ -742,9 +734,7 @@ impl NotificationDispatcher for UndeliveredNotificationDispatcher {
     async fn refresh_holiday_calendar(
         &self,
         _calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
-        Err(DomainError::ServiceUnavailable(
-            HOLIDAY_CALENDAR_UNREACHABLE.to_string(),
-        ))
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
+        Err(CalendarReadError::Unreachable.into())
     }
 }

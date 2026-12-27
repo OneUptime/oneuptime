@@ -22,6 +22,7 @@ use ou_domain_incidents::record_on_call::{on_record_state_changed, RecordStateCh
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{DomainError, HolidayCalendarRecord, NotificationDispatcher};
 use ou_testkit::TestPgDatabase;
+use ou_workers::external_calendars::CalendarReadFailure;
 use parking_lot::Mutex;
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio::sync::Notify;
@@ -244,8 +245,8 @@ impl NotificationDispatcher for Pager {
     async fn refresh_holiday_calendar(
         &self,
         _: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
-        Ok((Vec::new(), 200))
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
+        Ok(Vec::new())
     }
 }
 

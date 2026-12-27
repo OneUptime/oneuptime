@@ -420,7 +420,7 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
     // A holiday is a whole calendar day (`YYYY-MM-DD`), as Node keeps it.
     let juneteenth = HolidayDates::new(Some("Juneteenth".to_string()), "2026-06-19", "2026-06-19");
     w.dispatcher
-        .set_holiday_refresh(CALENDAR, Ok((vec![juneteenth.clone()], 200)));
+        .set_holiday_refresh(CALENDAR, Ok(vec![juneteenth.clone()]));
     let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
@@ -454,8 +454,11 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
 
     // A read that fails is answered too: what failed, and a read again in an hour.
     w.clock.advance(Duration::seconds(1));
-    w.dispatcher
-        .set_holiday_refresh(CALENDAR, Err("The link answered 404.".to_string()));
+    let gone = CalendarReadFailure {
+        error: CalendarReadError::NotFound,
+        http_status: Some(404),
+    };
+    w.dispatcher.set_holiday_refresh(CALENDAR, Err(gone));
     let later = t0() + Duration::seconds(30);
     let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -501,7 +504,7 @@ async fn a_read_is_kept_only_for_the_link_it_read() -> TestResult {
         outcome,
     };
     let found = read(Ok(vec![day_off.clone()]));
-    let failed = read(Err((ExternalCalendarReadError::NotFound, Some(404))));
+    let failed = read(Err(CalendarReadError::Unreachable.into()));
     // The first read is not the calendar's last one any more, and neither has its link now.
     let mut replaced = second.clone();
     replaced.calendar_url = Some("https://calendar.example.com/new.ics".to_string());
