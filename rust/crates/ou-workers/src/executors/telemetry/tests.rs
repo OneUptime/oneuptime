@@ -1088,9 +1088,8 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
     let future_ret = (now + ChronoDuration::days(10))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
-    let past_ret = (now - ChronoDuration::hours(2))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    // Past, and ClickHouse keeps the header for the rest of the day.
+    let past_ret = now.format("%Y-%m-%d 00:00:00").to_string();
     let created_ts = (now - ChronoDuration::hours(1))
         .format("%Y-%m-%d %H:%M:%S")
         .to_string();
@@ -1428,8 +1427,8 @@ async fn pinned_sessions_never_resurrect_gdpr_erased_data_and_retention_cleans_b
         Err(BlobError::NotFound(_))
     ));
 
-    // Lapsed session had 0 remaining non-pinned chunks, so `revert_pinned_session`
-    // wrote a past `retentionDate = now() - 1 day` (evicted by ClickHouse TTL) and
+    // Lapsed session had 0 remaining non-pinned chunks, so `take_back` wrote a past
+    // `retentionDate = now() - 1 day` (evicted by ClickHouse TTL) and
     // submitted `ALTER DELETE` on `isPinnedCopy = true` -> zero live rows remain.
     let lapsed_live_hdr_cnt = ch
         .query_readonly_json_rows::<CntRow>(

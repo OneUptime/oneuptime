@@ -4,7 +4,7 @@
 
 use crate::support::{bad_data, refusal, Api, TestResult};
 use http::StatusCode;
-use ou_db_pg::{find_table, DbError, DeleteBy, UpdateBy};
+use ou_db_pg::{find_table, relation_id, DbError, DeleteBy, UpdateBy};
 use ou_model_hooks::email_rollup::ROLLUP_SETTING_EXISTS_MESSAGE;
 use ou_model_hooks::llm_costs::{BUDGET_PROBLEM, SPEND_SOURCE_PROBLEM};
 use ou_model_hooks::runbook_variable::{
@@ -217,6 +217,53 @@ async fn pinning_a_recording_again_answers_with_its_pin() -> TestResult {
         bad_data("sessionId is required"),
         "{answer:?}"
     );
+    Ok(())
+}
+
+/// A recording that is pinned until a day, and pinned again for longer, is kept for longer: the
+/// one pin it has gets the later end, or none. A shorter one leaves it as it is.
+#[tokio::test]
+async fn pinning_a_recording_for_longer_moves_the_end_of_its_pin() -> TestResult {
+    let api = ou_testkit::or_skip!(Api::start().await?);
+    let application = api.rum_application().await?;
+    let path = "rum-session-pin";
+    let until = |end: Value| {
+        json!({
+            "rumApplicationId": application,
+            "sessionId": "0123456789abcdef0123456789abcdef",
+            "expiresAt": end,
+        })
+    };
+    let pin = api
+        .added(path, until(json!("2099-01-31T00:00:00.000Z")))
+        .await?;
+    for (asked, ends_at) in [
+        (json!("2099-01-01T00:00:00.000Z"), Some("2099-01-31")),
+        (
+            json!({ "_type": "DateTime", "value": "2099-06-30T00:00:00.000Z" }),
+            Some("2099-06-30"),
+        ),
+        (json!(null), None),
+        (json!("2099-12-31T00:00:00.000Z"), None),
+    ] {
+        let (status, answer) = api.add(path, until(asked.clone())).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            relation_id::read(&answer["_id"]),
+            Some(pin.to_string()),
+            "{asked}: {answer}"
+        );
+        let day = |end: &Value| {
+            let end = end.get("value").unwrap_or(end);
+            end.as_str()
+                .and_then(|end| end.split('T').next())
+                .map(str::to_string)
+        };
+        let ends_at = ends_at.map(str::to_string);
+        assert_eq!(day(&answer["expiresAt"]), ends_at, "{asked}: {answer}");
+        let saved = api.saved("RumSessionPin", pin, "expiresAt").await?;
+        assert_eq!(day(&saved), ends_at, "{asked}");
+    }
     Ok(())
 }
 

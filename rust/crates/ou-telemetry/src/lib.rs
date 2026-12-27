@@ -61,6 +61,7 @@ mod otlp_body;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
+pub mod pinned_replays;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod probe_readings;
