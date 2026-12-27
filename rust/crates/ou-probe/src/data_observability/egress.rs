@@ -470,3 +470,82 @@ pub(super) async fn execute_checks_and_freshness<R: CheckQueryRunner>(
     let reported_checks = (!work.checks.is_empty()).then_some(check_results);
     (extra_warnings, reported_checks, freshness_ages)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeFreshnessRunner {
+        collected_at: DateTime<Utc>,
+    }
+
+    #[async_trait]
+    impl CheckQueryRunner for FakeFreshnessRunner {
+        async fn run_check_query(
+            &mut self,
+            sql: &str,
+            _params: &[String],
+            _max_bytes_scanned: Option<u64>,
+        ) -> Result<Vec<Row>, String> {
+            if sql.contains("OK_TABLE") {
+                let ts = self.collected_at - chrono::Duration::seconds(90);
+                Ok(vec![Row {
+                    cells: vec![("value".to_string(), Cell::Time(ts))],
+                }])
+            } else {
+                Err("boom with super-secret-pw".to_string())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_checks_and_freshness_handles_none_sql_age_and_scrubbed_errors() {
+        let collected_at = Utc::now();
+        let work = DataObservabilityProbeStoreWork {
+            data_store_id: "store-1".to_string(),
+            engine: Some("bigquery".to_string()),
+            probe_connection_variable: "BQ_CONN".to_string(),
+            max_tables: 100,
+            max_columns: 1000,
+            exclusions: Vec::new(),
+            checks: Vec::new(),
+            freshness_reads: vec![
+                PlannedFreshnessRead {
+                    table_key: "ds.skipped".to_string(),
+                    sql: None,
+                    params: Vec::new(),
+                    limits: None,
+                },
+                PlannedFreshnessRead {
+                    table_key: "ds.ok".to_string(),
+                    sql: Some("SELECT MAX(ts) AS value FROM OK_TABLE".to_string()),
+                    params: Vec::new(),
+                    limits: None,
+                },
+                PlannedFreshnessRead {
+                    table_key: "ds.failing".to_string(),
+                    sql: Some("SELECT MAX(ts) AS value FROM BAD_TABLE".to_string()),
+                    params: Vec::new(),
+                    limits: None,
+                },
+            ],
+            wait_when_busy: false,
+            query_history_lookback_in_seconds: 0,
+            watched_tables: Vec::new(),
+            skipped_tables: None,
+        };
+        let secrets = vec!["super-secret-pw".to_string()];
+        let mut runner = FakeFreshnessRunner { collected_at };
+
+        let (warnings, check_results, ages) =
+            execute_checks_and_freshness(&work, &secrets, collected_at, &mut runner).await;
+
+        assert!(check_results.is_none());
+        assert_eq!(ages.get("ds.skipped"), Some(&None));
+        assert_eq!(ages.get("ds.ok"), Some(&Some(90)));
+        assert!(!ages.contains_key("ds.failing"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("ds.failing"));
+        assert!(!warnings[0].contains("super-secret-pw"));
+    }
+}

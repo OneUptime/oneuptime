@@ -645,3 +645,206 @@ async fn collect_bigquery_at(
         secrets,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::serve;
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::RsaKeyPair;
+    use axum::{
+        extract::{Path, Query},
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+    use base64::engine::general_purpose::STANDARD as B64_STANDARD;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    fn test_connection() -> Result<BigQueryConnection, Box<dyn std::error::Error>> {
+        let key_pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
+        let pkcs8 = key_pair.as_der().map_err(|_| "pkcs8 encode failed")?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            B64_STANDARD.encode(pkcs8.as_ref())
+        );
+        let sa_json = json!({
+            "client_email": "ou-reader@my-gcp-project.iam.gserviceaccount.com",
+            "private_key": pem
+        })
+        .to_string();
+        Ok(BigQueryConnection {
+            project_id: "my-gcp-project".to_string(),
+            dataset: "warehouse".to_string(),
+            location: Some("US".to_string()),
+            service_account_json: sa_json,
+        })
+    }
+
+    #[tokio::test]
+    async fn request_reports_http_errors_redirects_and_non_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({ "access_token": "tok", "expires_in": 3600 })) }),
+            )
+            .route(
+                "/json-err",
+                get(|| async {
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": { "message": "Access Denied" } })),
+                    )
+                }),
+            )
+            .route(
+                "/plain-err",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "backend boom") }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "https://example.com")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route("/not-json", get(|| async { (StatusCode::OK, "not json") }));
+
+        let addr = serve(app).await?;
+        let origin = format!("http://{addr}");
+        let mut client = BigQueryApiClient::new(
+            test_connection()?,
+            origin.clone(),
+            format!("{origin}/token"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .map_err(|e| format!("init failed: {e}"))?;
+
+        let err_json = client
+            .request(Method::GET, &format!("{origin}/json-err"), None, "querying")
+            .await
+            .err()
+            .ok_or("expected 403")?;
+        assert!(err_json.contains("HTTP 403"));
+        assert!(err_json.contains("Access Denied"));
+
+        let err_plain = client
+            .request(
+                Method::GET,
+                &format!("{origin}/plain-err"),
+                None,
+                "querying",
+            )
+            .await
+            .err()
+            .ok_or("expected 500")?;
+        assert!(err_plain.contains("HTTP 500"));
+        assert!(err_plain.contains("backend boom"));
+
+        let err_redir = client
+            .request(Method::GET, &format!("{origin}/redirect"), None, "querying")
+            .await
+            .err()
+            .ok_or("expected 302")?;
+        assert!(err_redir.contains("redirect"));
+
+        let err_non_json = client
+            .request(Method::GET, &format!("{origin}/not-json"), None, "querying")
+            .await
+            .err()
+            .ok_or("expected non-json")?;
+        assert!(err_non_json.contains("non-JSON"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn query_sends_positional_params_max_bytes_and_follows_page_tokens(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page_hits = Arc::new(AtomicUsize::new(0));
+        let page_hits_bg = Arc::clone(&page_hits);
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async { Json(json!({ "access_token": "tok", "expires_in": 3600 })) }),
+            )
+            .route(
+                "/bigquery/v2/projects/{project}/queries",
+                post(|Json(body): Json<Value>| async move {
+                    assert_eq!(body.get("parameterMode"), Some(&json!("POSITIONAL")));
+                    assert_eq!(body.get("maximumBytesBilled"), Some(&json!("1048576")));
+                    assert_eq!(body.get("location"), Some(&json!("US")));
+                    assert_eq!(
+                        body.get("queryParameters")
+                            .and_then(Value::as_array)
+                            .map(Vec::len),
+                        Some(2)
+                    );
+                    Json(json!({
+                        "jobComplete": true,
+                        "jobReference": { "jobId": "job-paged", "location": "US" },
+                        "schema": { "fields": [{ "name": "k" }] },
+                        "rows": [{ "f": [{ "v": "first" }] }],
+                        "pageToken": "tok-2"
+                    }))
+                }),
+            )
+            .route(
+                "/bigquery/v2/projects/{project}/queries/{job_id}",
+                get(
+                    move |Path((_, job_id)): Path<(String, String)>,
+                          Query(q): Query<HashMap<String, String>>| {
+                        let hits = Arc::clone(&page_hits_bg);
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(job_id, "job-paged");
+                            assert_eq!(q.get("location").map(String::as_str), Some("US"));
+                            assert_eq!(q.get("pageToken").map(String::as_str), Some("tok-2"));
+                            // Repeat tok-2 to verify duplicate pageToken terminates pagination.
+                            Json(json!({
+                                "jobComplete": true,
+                                "rows": [{ "f": [{ "v": "second" }] }],
+                                "pageToken": "tok-2"
+                            }))
+                        }
+                    },
+                ),
+            );
+
+        let addr = serve(app).await?;
+        let origin = format!("http://{addr}");
+        let mut client = BigQueryApiClient::new(
+            test_connection()?,
+            origin.clone(),
+            format!("{origin}/token"),
+            &TrustedCas::default(),
+            &default_data_observability_ssrf_policy(),
+        )
+        .map_err(|e| format!("init failed: {e}"))?;
+
+        let rows = client
+            .query(
+                "SELECT k FROM t WHERE a = ? AND b = ?",
+                &["x".to_string(), "y".to_string()],
+                Some(1_048_576),
+                "paged check",
+            )
+            .await
+            .map_err(|e| format!("query failed: {e}"))?;
+
+        assert_eq!(page_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("k"), Some(&json!("first")));
+        assert_eq!(rows[1].get("k"), Some(&json!("second")));
+        Ok(())
+    }
+}
