@@ -26,6 +26,7 @@ pub use outage::Outage;
 use std::collections::HashSet;
 use std::future::pending;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::service::RecordingWorkflowEmitter;
 use crate::workspace_messaging::{
@@ -79,6 +80,9 @@ pub enum TestingError {
     /// `OU_TEST_PG_URL` is not a URL.
     #[error("OU_TEST_PG_URL: {0}")]
     Url(#[from] url::ParseError),
+    /// [`until_a_statement_waits`] waited in vain.
+    #[error("no statement waits for another transaction")]
+    NothingWaits,
 }
 
 /// The workflows a server would start, only noted: what is told to the server's own service
@@ -369,6 +373,25 @@ pub async fn owed_notices(pool: &PgPool, job: &str) -> Result<Vec<Value>, sqlx::
     .bind(job)
     .fetch_all(pool)
     .await
+}
+
+/// Returns once a statement on the test's database waits for what another transaction holds, a row
+/// that it has changed say: for the tests of two changes at the same moment.
+pub async fn until_a_statement_waits(pool: &PgPool) -> Result<(), TestingError> {
+    for _ in 0..600 {
+        let waits: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pg_stat_activity
+                 WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if waits {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Err(TestingError::NothingWaits)
 }
 
 /// `fresh_database`, with a pool of connections to it.

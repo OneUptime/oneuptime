@@ -526,6 +526,9 @@ rust/crates/ou-model-hooks/src/custom_role_sync/mod.rs
   reconcile_api_key_permission_copies: INSERT ApiKeyPermission - told by tell
   sync_all_custom_roles: DELETE TeamPermission, ApiKeyPermission - copies of roles that are gone, swept when the server starts; Node: the cascade
 
+rust/crates/ou-model-hooks/src/latest_incoming_request.rs
+  write_readers_copy_again: UPDATE Monitor - Node: MonitorService.rewriteLatestIncomingRequestForReaders, without hooks
+
 rust/crates/ou-model-hooks/src/monitor_rules/slos.rs
   adopt: INSERT ServiceLevelObjectiveMonitorRule - Node: SloLegacyMonitorLabelAdoption.adopt, raw SQL
 

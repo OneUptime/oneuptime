@@ -324,143 +324,38 @@ pub(super) async fn notify_owners_of_stopped_api_keys_and_scim(
 // 10. RedactLatestIncomingRequests (#162)
 // ============================================================================
 
-fn should_keep_response_content(monitor_steps: Option<&Value>) -> bool {
-    let Some(steps) = monitor_steps
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("value").or(monitor_steps))
-        .and_then(Value::as_object)
-        .and_then(|v| v.get("monitorStepsInstanceArray"))
-        .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    steps.iter().any(|step| {
-        step.as_object()
-            .and_then(|o| o.get("value").and_then(Value::as_object).or(Some(o)))
-            .and_then(|s| s.get("doNotRedactResponseContent"))
-            .and_then(Value::as_bool)
-            == Some(true)
-    })
-}
-
 pub(super) async fn redact_latest_incoming_requests(pool: &PgPool) -> Result<(), String> {
     redact_latest_incoming_requests_with_page_size(pool, PAGE_SIZE).await
 }
 
+/// Each request that was kept once is kept as it came from now on, beside a copy for the
+/// monitor's readers that goes by its Keep request content.
 pub(super) async fn redact_latest_incoming_requests_with_page_size(
     pool: &PgPool,
     page_size: i64,
 ) -> Result<(), String> {
     let mut after_id: Option<Uuid> = None;
-    let mut rewritten: u64 = 0;
+    let mut rewritten = 0;
 
     loop {
-        let ids: Vec<Uuid> = match after_id {
-            Some(cursor) => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor"
-                   WHERE "incomingMonitorRequest" IS NOT NULL
-                     AND "deletedAt" IS NULL
-                     AND "_id" > $2
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(page_size)
-            .bind(cursor)
-            .fetch_all(pool)
-            .await
-            .map_err(|err| err.to_string())?,
-            None => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor"
-                   WHERE "incomingMonitorRequest" IS NOT NULL
-                     AND "deletedAt" IS NULL
-                   ORDER BY "_id" ASC
-                   LIMIT $1"#,
-            )
-            .bind(page_size)
-            .fetch_all(pool)
-            .await
-            .map_err(|err| err.to_string())?,
-        };
-
-        if ids.is_empty() {
+        let monitors: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Monitor"
+               WHERE "incomingMonitorRequest" IS NOT NULL
+                 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" > $2)
+               ORDER BY "_id" ASC
+               LIMIT $1"#,
+        )
+        .bind(page_size)
+        .bind(after_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        rewritten += write_readers_copies_again(pool, &monitors).await;
+        if (monitors.len() as i64) < page_size {
             break;
         }
-        let len = ids.len();
-        let last = ids.last().copied();
-
-        for monitor_id in ids {
-            let row = match sqlx::query(
-                r#"SELECT "incomingMonitorRequest",
-                          "incomingMonitorRequestAsReceived",
-                          "monitorSteps"
-                   FROM "Monitor"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(monitor_id)
-            .fetch_optional(pool)
-            .await
-            {
-                Ok(Some(r)) => r,
-                Ok(None) => continue,
-                Err(err) => {
-                    tracing::error!(
-                        %monitor_id,
-                        error = %err,
-                        "RedactLatestIncomingRequests: failed reading monitor"
-                    );
-                    continue;
-                }
-            };
-            let current_req: Option<Value> = row.try_get("incomingMonitorRequest").ok().flatten();
-            let Some(current_req) = current_req else {
-                continue;
-            };
-            let current_as_received: Option<Value> = row
-                .try_get("incomingMonitorRequestAsReceived")
-                .ok()
-                .flatten();
-            let monitor_steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
-
-            let keep_response = should_keep_response_content(monitor_steps.as_ref());
-            let as_received = current_as_received
-                .clone()
-                .unwrap_or_else(|| current_req.clone());
-            let storable_as_received = to_storable_json(&as_received);
-            let storable_readers_copy =
-                to_storable_json(&readers_copy_for(&as_received, keep_response));
-
-            match sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "incomingMonitorRequest" = $1::jsonb,
-                       "incomingMonitorRequestAsReceived" = $2::jsonb
-                   WHERE "_id" = $3
-                     AND "deletedAt" IS NULL
-                     AND "incomingMonitorRequest" IS NOT DISTINCT FROM $4::jsonb
-                     AND "incomingMonitorRequestAsReceived" IS NOT DISTINCT FROM $5::jsonb"#,
-            )
-            .bind(&storable_readers_copy)
-            .bind(&storable_as_received)
-            .bind(monitor_id)
-            .bind(&current_req)
-            .bind(&current_as_received)
-            .execute(pool)
-            .await
-            {
-                Ok(done) => rewritten += done.rows_affected(),
-                Err(err) => {
-                    tracing::error!(
-                        %monitor_id,
-                        error = %err,
-                        "RedactLatestIncomingRequests: failed updating monitor"
-                    );
-                }
-            }
-        }
-
-        if (len as i64) < page_size {
-            break;
-        }
-        after_id = last;
+        after_id = monitors.last().copied();
     }
 
     tracing::info!("RedactLatestIncomingRequests: rewrote {rewritten} monitor row(s).");

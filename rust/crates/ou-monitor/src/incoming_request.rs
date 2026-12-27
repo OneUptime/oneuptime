@@ -5,7 +5,6 @@
 //! the monitor is judged on (`IncomingMonitorRequest`), stored as Postgres
 //! takes JSON (`toStorableJson`).
 
-use crate::evidence_redaction::to_stored_check;
 use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
@@ -262,50 +261,6 @@ impl IncomingMonitorRequest {
         }
         Value::Object(request)
     }
-}
-
-/// The copy of a stored request the monitor's readers see when the monitor
-/// keeps no response content (`keepResponseContent = false`): omits
-/// `requestHeaders` and `requestBody` and marks `isResponseContentOmitted`.
-///
-/// For monitors governed by `Monitor.keepResponseContent`, call
-/// [`readers_copy_for`] instead.
-pub fn readers_copy(stored: &Value) -> Value {
-    let Some(fields) = stored.as_object() else {
-        return stored.clone();
-    };
-    let mut copy = Map::new();
-    let mut is_content_omitted = false;
-    for (key, value) in fields {
-        if key == "requestHeaders" || key == "requestBody" || key == REQUEST_BODY_TEXT {
-            is_content_omitted = true;
-            continue;
-        }
-        copy.insert(key.clone(), value.clone());
-    }
-    if is_content_omitted {
-        copy.insert("isResponseContentOmitted".to_string(), Value::Bool(true));
-    }
-    Value::Object(copy)
-}
-
-/// The copy of an incoming request that readers see (`Monitor.incomingMonitorRequest`,
-/// matching `MonitorRecordEvidence.toStoredLatestRequest`), governed by
-/// `keep_response_content`:
-/// - `true`: retains `requestHeaders` and `requestBody` with credentials/PII
-///   redacted (while preserving genuine Amazon SNS / Azure Event Grid
-///   subscription confirmation fields) and without `isResponseContentOmitted`.
-/// - `false`: omits `requestHeaders` and `requestBody` and sets
-///   `isResponseContentOmitted: true`.
-pub fn readers_copy_for(stored: &Value, keep_response_content: bool) -> Value {
-    let redacted = to_stored_check(
-        stored,
-        Some(INCOMING_REQUEST),
-        None,
-        keep_response_content,
-        false,
-    );
-    to_storable_json(&redacted)
 }
 
 /// A JSON value as Postgres keeps it (`toStorableJson`).
