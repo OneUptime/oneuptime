@@ -21,6 +21,7 @@ pub(super) use crate::session_replay::access::{
     SESSION_REPLAY_LIST_PERMISSIONS,
 };
 pub(super) use crate::session_replay::body::{read_limit, read_object_id};
+use crate::session_replay::kept_recordings;
 pub(super) use crate::telemetry_api::{json_to_f64, json_to_i64, json_to_u64};
 pub(super) use crate::{AnalyticsApiError, AnalyticsApiState};
 pub(super) use axum::extract::State;

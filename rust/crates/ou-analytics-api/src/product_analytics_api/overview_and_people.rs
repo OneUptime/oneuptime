@@ -1002,7 +1002,7 @@ pub async fn rum_pa_person(
          paEntryPage, paPageList, paDevice, paBrowser, paOs, paCountry, paAppVersion, \
          toFloat64(paErrorCount) AS paErrors, \
          toFloat64(paFrustrationCount) AS paFrustration, \
-         paFinished, paReplayRetention >= now() AS paReplayKept FROM (",
+         paFinished FROM (",
     );
     append_sessions_of_person(
         &mut sess_stmt,
@@ -1019,7 +1019,6 @@ pub async fn rum_pa_person(
             "max(errorCount) AS paErrorCount",
             "max(frustrationCount) AS paFrustrationCount",
             "max(isFinalized) AS paFinished",
-            "max(replayRetentionDate) AS paReplayRetention",
         ],
     );
     sess_stmt.push_sql(&format!(
@@ -1067,6 +1066,14 @@ pub async fn rum_pa_person(
     if has_more {
         sess_rows.truncate(limit);
     }
+    // Not by `replayRetentionDate`, which keeps the date of a pin that has gone.
+    let session_ids: Vec<String> = sess_rows
+        .iter()
+        .filter_map(|row| row["paSessionId"].as_str())
+        .map(str::to_string)
+        .collect();
+    let application_id = &pa.application.id;
+    let kept = kept_recordings(&st, &pa.project_id, application_id, &session_ids).await?;
 
     let sessions: Vec<Value> = sess_rows
         .iter()
@@ -1084,8 +1091,9 @@ pub async fn rum_pa_person(
                         .collect()
                 })
                 .unwrap_or_default();
+            let session_id = o.get("paSessionId").and_then(Value::as_str).unwrap_or("");
             json!({
-                "sessionId": o.get("paSessionId").and_then(Value::as_str).unwrap_or(""),
+                "sessionId": session_id,
                 "startedAt": json_to_i64(o.get("paStartedAt")).unwrap_or(0),
                 "durationMs": json_to_i64(o.get("paDuration")).unwrap_or(0),
                 "pageCount": json_to_u64(o.get("paPages")),
@@ -1099,7 +1107,7 @@ pub async fn rum_pa_person(
                 "errorCount": json_to_u64(o.get("paErrors")),
                 "frustrationCount": json_to_u64(o.get("paFrustration")),
                 "isFinished": json_to_u64(o.get("paFinished")) > 0 || o.get("paFinished").and_then(Value::as_bool).unwrap_or(false),
-                "isReplayKept": json_to_u64(o.get("paReplayKept")) > 0 || o.get("paReplayKept").and_then(Value::as_bool).unwrap_or(false),
+                "isReplayKept": kept.contains(session_id),
             })
         })
         .collect();
