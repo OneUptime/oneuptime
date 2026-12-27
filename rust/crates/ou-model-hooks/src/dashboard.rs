@@ -662,4 +662,23 @@ mod tests {
 
         Ok(())
     }
+
+    /// The first change to a dashboard saves again all that its template gave it.
+    #[test]
+    fn a_dashboard_made_from_any_template_can_be_saved_again() -> TestResult {
+        let templates: Map<String, Value> = serde_json::from_str(TEMPLATES)?;
+        assert!(templates.len() > 20, "{} templates", templates.len());
+
+        for name in templates.keys() {
+            let config = template_view_config(name).ok_or(name.as_str())?;
+            assert!(count_dashboard_components(&config) > 0, "{name}");
+            assert!(!config.to_string().contains("{{id "), "{name}");
+
+            let mut stored = Map::new();
+            stored.insert("dashboardViewConfig".to_string(), config);
+            assert_eq!(assert_dashboard_write_values(&stored), Ok(()), "{name}");
+        }
+
+        Ok(())
+    }
 }

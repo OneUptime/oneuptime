@@ -39,11 +39,11 @@
 | --- | --- |
 | 监控与 APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | 事件响应 | Incident Dashboard, Alert Dashboard |
-| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| 基础设施 | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **推荐** 包含 Monitor Dashboard、Incident Dashboard、Alert Dashboard、Kubernetes Dashboard、Hosts Dashboard 和 Metrics Dashboard。模板只是起点，而不是关联：仪表板创建后，你可以随意修改。之后模板不会再更新它。
 
-每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。
+每个基础设施模板都通过其变量的 [资源类型](/docs/dashboards/variables#telemetry-attribute) 只显示自己那一类资源：在没有 swarm 的项目中，Docker Swarm Dashboard 会保持为空并说明这一点，而不是显示其他所有内容的容器和日志。例外是 Active Directory Dashboard 上的帐户、组和策略更改列表：它显示整个项目的安全事件。
 
 ## 编辑与保存
 

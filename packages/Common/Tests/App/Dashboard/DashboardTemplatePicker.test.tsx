@@ -573,7 +573,7 @@ describe("the category select", () => {
         });
       }),
     );
-    expect(new Set(listed()).size).toBe(21);
+    expect(new Set(listed()).size).toBe(ALL_TEMPLATES.length);
     expect(
       within(getListbox())
         .getAllByRole("group")

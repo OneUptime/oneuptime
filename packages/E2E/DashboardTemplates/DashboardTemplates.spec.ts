@@ -84,6 +84,7 @@ const CATEGORIES: Array<{ name: string; templates: Array<CatalogTemplate> }> = [
       { type: "Kubernetes", name: "Kubernetes Dashboard" },
       { type: "KubernetesCost", name: "Kubernetes Cost Dashboard" },
       { type: "Host", name: "Hosts Dashboard" },
+      { type: "ActiveDirectory", name: "Active Directory Dashboard" },
       { type: "Proxmox", name: "Proxmox Dashboard" },
       { type: "VMware", name: "VMware Dashboard" },
       // XCP-ng's after VMware's (#11093).
@@ -673,7 +674,7 @@ test.describe("Create a dashboard", () => {
     await expect(page.getByRole("dialog")).toHaveCount(1);
   });
 
-  test("the category select: each category its own templates, All templates all twenty-one under three headings", async ({
+  test("the category select: each category its own templates, All templates all twenty-two under three headings", async ({
     page,
   }: {
     page: Page;
@@ -694,8 +695,8 @@ test.describe("Create a dashboard", () => {
     /*
      * Each category its own templates, named, in the catalog's order:
      * Monitoring & APM's eight, the OneUptime Dashboard after Metrics'
-     * (#12833); Incident Response's two; Infrastructure's eleven, XCP-ng's
-     * after VMware's (#11093).
+     * (#12833); Incident Response's two; Infrastructure's twelve, Active
+     * Directory's after Hosts' and XCP-ng's after VMware's (#11093).
      */
     for (const category of CATEGORIES) {
       await pickDropdownOption(page, select, category.name);

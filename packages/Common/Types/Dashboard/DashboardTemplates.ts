@@ -5,6 +5,7 @@ import DashboardComponentType from "./DashboardComponentType";
 import DashboardChartType from "./Chart/ChartType";
 import ObjectID from "../ObjectID";
 import GreaterThanOrEqual from "../BaseDatabase/GreaterThanOrEqual";
+import Wildcard from "../BaseDatabase/Wildcard";
 import DashboardBaseComponent from "./DashboardComponents/DashboardBaseComponent";
 import DashboardVariable, { DashboardVariableType } from "./DashboardVariable";
 import { DashboardResourceScope } from "./DashboardResourceScope";
@@ -16,6 +17,10 @@ import MonitorMetricType from "../Monitor/MonitorMetricType";
 import MonitorType from "../Monitor/MonitorType";
 import MetricDashboardMetricType from "../Metrics/MetricDashboardMetricType";
 import { DashboardValueTrendDirection } from "./DashboardComponents/DashboardValueComponent";
+import DashboardTableComponent, {
+  TableColumnKind,
+  TableThresholdDirection,
+} from "./DashboardComponents/DashboardTableComponent";
 import {
   SloWidgetDisplayType,
   SloWidgetMetric,
@@ -48,6 +53,7 @@ export enum DashboardTemplateType {
   Kubernetes = "Kubernetes",
   KubernetesCost = "KubernetesCost",
   Host = "Host",
+  ActiveDirectory = "ActiveDirectory",
   Proxmox = "Proxmox",
   VMware = "VMware",
   XcpNg = "XcpNg",
@@ -224,6 +230,15 @@ export const DashboardTemplates: Array<DashboardTemplate> = [
     icon: IconProp.Server,
     category: DashboardTemplateCategory.Infrastructure,
     keywords: ["servers", "machines"],
+  },
+  {
+    type: DashboardTemplateType.ActiveDirectory,
+    name: "Active Directory Dashboard",
+    description:
+      "Your domain controllers side by side: LDAP sessions, binds and searches, pending replication, the state of their services, the errors they log, and the latest changes to accounts, groups and policies.",
+    icon: IconProp.Identification,
+    category: DashboardTemplateCategory.Infrastructure,
+    keywords: ["ntds", "kerberos", "sysvol", "windows"],
   },
   {
     type: DashboardTemplateType.Proxmox,
@@ -649,6 +664,8 @@ function createLogStreamComponent(data: {
   width: number;
   height: number;
   severityFilter?: LogSeverity | undefined;
+  // The attributes a line must have, as the logs explorer's search writes them.
+  attributeFilterQuery?: string | undefined;
   maxRows?: number | undefined;
 }): DashboardBaseComponent {
   return {
@@ -665,6 +682,9 @@ function createLogStreamComponent(data: {
       title: data.title,
       maxRows: data.maxRows ?? 50,
       ...(data.severityFilter ? { severityFilter: data.severityFilter } : {}),
+      ...(data.attributeFilterQuery
+        ? { attributeFilterQuery: data.attributeFilterQuery }
+        : {}),
     },
   };
 }
@@ -845,6 +865,71 @@ function createTableComponent(data: {
               groupBy: undefined,
             },
           },
+    },
+  };
+}
+
+/*
+ * A table with a row for each combination of the attributes it groups by,
+ * in the shape its settings store: the columns, what they group by and what
+ * narrows them.
+ */
+function createGroupedTableComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  maxRows: number;
+  sort: string;
+  columns: DashboardTableComponent["arguments"]["columns"];
+  groupByAttributes: DashboardTableComponent["arguments"]["groupByAttributes"];
+  attributeFilters: DashboardTableComponent["arguments"]["attributeFilters"];
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.Table,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      tableTitle: data.title,
+      maxRows: data.maxRows,
+      sort: data.sort,
+      columns: data.columns,
+      groupByAttributes: data.groupByAttributes,
+      attributeFilters: data.attributeFilters,
+    },
+  };
+}
+
+function createSecurityEventsListComponent(data: {
+  title: string;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  // OCSF's names of the event classes it lists.
+  classNames: Array<string>;
+}): DashboardBaseComponent {
+  return {
+    _type: ObjectType.DashboardComponent,
+    componentType: DashboardComponentType.SecurityEventsList,
+    componentId: ObjectID.generate(),
+    topInDashboardUnits: data.top,
+    leftInDashboardUnits: data.left,
+    widthInDashboardUnits: data.width,
+    heightInDashboardUnits: data.height,
+    minHeightInDashboardUnits: 3,
+    minWidthInDashboardUnits: 6,
+    arguments: {
+      title: data.title,
+      classNameFilters: data.classNames,
+      limit: 25,
     },
   };
 }
@@ -4583,6 +4668,267 @@ function createHostDashboardConfig(): DashboardViewConfig {
   };
 }
 
+/*
+ * The services a domain controller cannot do without that only it runs, or a
+ * server with the DNS or DFS role: the directory, its DNS, the copying of
+ * SYSVOL, Kerberos and the web services that PowerShell asks. Netlogon and
+ * W32Time matter as much but run on every Windows host, so a table of them
+ * would list the whole fleet: Windows Service Stopped tells of those.
+ */
+const DOMAIN_CONTROLLER_SERVICES: Array<string> = [
+  "NTDS",
+  "DNS",
+  "DFSR",
+  "Kdc",
+  "ADWS",
+];
+
+function createActiveDirectoryDashboardConfig(): DashboardViewConfig {
+  /*
+   * Layout notes:
+   *
+   * - The numbers are those that the default collector config of a Windows
+   *   host reads from the counters of its directory service
+   *   (WINDOWS_DIRECTORY_COUNTERS): a host without a directory has none, so
+   *   the board shows domain controllers alone without asking which hosts
+   *   are.
+   *
+   * - A service's state is Windows' own number: 4 is running and 1 is
+   *   stopped, so what is not running stands on top, in red.
+   *
+   * - The log lines are those of the three logs that only the directory, the
+   *   copying of SYSVOL and the DNS server write, which the default sends
+   *   from warnings up.
+   *
+   * - A security event is of the project, not of a host: the Host variable
+   *   does not narrow the last list.
+   */
+  const byController: Array<string> = ["resource.host.name"];
+
+  const components: Array<DashboardBaseComponent> = [
+    // Row 0: Title
+    createTextComponent({
+      text: "Active Directory Dashboard",
+      top: 0,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 1: The directory at a glance
+    createValueComponent({
+      title: "Avg LDAP Sessions",
+      top: 1,
+      left: 0,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.client.session.count",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Avg LDAP Binds",
+      top: 1,
+      left: 3,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.rate",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Avg LDAP Searches",
+      top: 1,
+      left: 6,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.search.rate",
+        aggregationType: MetricsAggregationType.Avg,
+      },
+    }),
+    createValueComponent({
+      title: "Max Pending Replication",
+      top: 1,
+      left: 9,
+      width: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.replication.operation.pending",
+        aggregationType: MetricsAggregationType.Max,
+      },
+      trendDirection: DashboardValueTrendDirection.HigherIsWorse,
+    }),
+
+    // Row 2: Section header
+    createTextComponent({
+      text: "Services & Replication",
+      top: 2,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 3-6: The state of each service, and what waits to be copied
+    createGroupedTableComponent({
+      title: "Domain Controller Services",
+      top: 3,
+      left: 0,
+      width: 6,
+      height: 4,
+      maxRows: 100,
+      sort: "col:state:asc",
+      columns: [
+        {
+          id: "state",
+          variable: "a",
+          header: "State (4 is running)",
+          kind: TableColumnKind.Metric,
+          metricName: "windows.service.status",
+          aggregation: MetricsAggregationType.Max,
+          decimals: 0,
+          thresholds: {
+            critical: 3,
+            direction: TableThresholdDirection.LowerIsWorse,
+          },
+        },
+      ],
+      groupByAttributes: [
+        { key: "resource.host.name", header: "Host" },
+        { key: "name", header: "Service" },
+      ],
+      // Patterns, as Windows does not tell cases apart in a service's name.
+      attributeFilters: { name: new Wildcard(DOMAIN_CONTROLLER_SERVICES) },
+    }),
+    createChartComponent({
+      title: "Pending Replication Operations by Host",
+      chartType: DashboardChartType.Line,
+      top: 3,
+      left: 6,
+      width: 6,
+      height: 4,
+      metricConfig: {
+        metricName: "active_directory.ds.replication.operation.pending",
+        aggregationType: MetricsAggregationType.Max,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 7: Section header
+    createTextComponent({
+      text: "LDAP",
+      top: 7,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 8-10: Who is connected, and how long a sign-in takes
+    createChartComponent({
+      title: "LDAP Sessions by Host",
+      chartType: DashboardChartType.Line,
+      top: 8,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.client.session.count",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+    createChartComponent({
+      title: "LDAP Bind Time by Host",
+      chartType: DashboardChartType.Line,
+      top: 8,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.last_successful.time",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 11-13: What the directory is asked
+    createChartComponent({
+      title: "LDAP Binds by Host",
+      chartType: DashboardChartType.Line,
+      top: 11,
+      left: 0,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.bind.rate",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+    createChartComponent({
+      title: "LDAP Searches by Host",
+      chartType: DashboardChartType.Line,
+      top: 11,
+      left: 6,
+      width: 6,
+      height: 3,
+      metricConfig: {
+        metricName: "active_directory.ds.ldap.search.rate",
+        aggregationType: MetricsAggregationType.Avg,
+        groupByAttributeKeys: byController,
+      },
+    }),
+
+    // Row 14: Section header
+    createTextComponent({
+      text: "Logs & Security Events",
+      top: 14,
+      left: 0,
+      width: 12,
+      height: 1,
+      isBold: true,
+    }),
+
+    // Row 15-18: What the controllers report, and who changed what
+    createLogStreamComponent({
+      title: "Directory, Replication and DNS Warnings and Errors",
+      top: 15,
+      left: 0,
+      width: 6,
+      height: 4,
+      attributeFilterQuery:
+        '@winlog.channel:("Directory Service" OR "DFS Replication" OR "DNS Server")',
+    }),
+    createSecurityEventsListComponent({
+      title: "Account, Group and Policy Changes",
+      top: 15,
+      left: 6,
+      width: 6,
+      height: 4,
+      classNames: ["Account Change", "Group Management", "Entity Management"],
+    }),
+  ];
+
+  // Hosts' own telemetry alone, as on the Hosts template.
+  const variables: Array<DashboardVariable> = [
+    createTelemetryAttributeVariable({
+      name: "host",
+      label: "Host",
+      attributeKey: "resource.host.name",
+      isMultiSelect: true,
+      resourceScope: DashboardResourceScope.Host,
+    }),
+  ];
+
+  return {
+    _type: ObjectType.DashboardViewConfig,
+    components,
+    variables,
+    heightInDashboardUnits: Math.max(DashboardSize.heightInDashboardUnits, 19),
+  };
+}
+
 function createProxmoxDashboardConfig(): DashboardViewConfig {
   /*
    * Layout notes:
@@ -6708,6 +7054,8 @@ export function getTemplateConfig(
       return createKubernetesCostDashboardConfig();
     case DashboardTemplateType.Host:
       return createHostDashboardConfig();
+    case DashboardTemplateType.ActiveDirectory:
+      return createActiveDirectoryDashboardConfig();
     case DashboardTemplateType.Proxmox:
       return createProxmoxDashboardConfig();
     case DashboardTemplateType.VMware:

@@ -379,6 +379,8 @@ describe("Your own sort and the order everyone sees, against the product", () =>
 
   it("lists the template lists that open worst first, and only those", () => {
     const sorted: Array<string> = [];
+    // A table is no list: it is sorted by a column that is its own.
+    const sortedTables: Array<string> = [];
 
     for (const type of Object.values(DashboardTemplateType)) {
       const config: DashboardViewConfig | null = getTemplateConfig(type);
@@ -392,6 +394,11 @@ describe("Your own sort and the order everyone sees, against the product", () =>
           );
 
         if (!sort) {
+          continue;
+        }
+
+        if (widget.componentType === DashboardComponentType.Table) {
+          sortedTables.push(`${type} ${sort.column} ${sort.direction}`);
           continue;
         }
 
@@ -431,6 +438,10 @@ describe("Your own sort and the order everyone sees, against the product", () =>
         DashboardComponentType.MonitorList,
       ].sort(),
     );
+    // The services of the domain controllers: 1 is stopped, 4 is running.
+    expect(sortedTables).toEqual([
+      `${DashboardTemplateType.ActiveDirectory} col:state ${DashboardWidgetSortDirection.Ascending}`,
+    ]);
     expect(everyone).toContain(
       "The dashboard templates open their lists of hosts, nodes, pods, Swarm services and network devices worst first.",
     );
