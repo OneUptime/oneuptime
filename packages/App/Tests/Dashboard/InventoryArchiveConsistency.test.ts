@@ -15,10 +15,9 @@ import { INVENTORY_SUMMARY_TILES } from "../../FeatureSet/Dashboard/src/Componen
  * archived rows while the list excluded them. "Total Items: 100" landing on a
  * list of 95, with no error anywhere.
  *
- * The Overview's query now runs on the server (InventoryItemService's
- * getOverviewCounts, plus the "Recently added" read in the Overview
- * endpoint), so this reads those sources beside the list's, at source level,
- * which is the only place the two are comparable.
+ * The Overview's query runs on the server (inventory_overview.rs), so this
+ * reads that source beside the list's, at source level, which is the only
+ * place the two are comparable.
  */
 
 const DASHBOARD_SRC: string = path.join(
@@ -69,6 +68,9 @@ const readCode: ReadCodeFunction = (...segments: Array<string>): string => {
 describe("the Overview and the list count the same rows", () => {
   const overview: string = readCode("Pages", "Inventory", "Overview.tsx");
   const rustInventory: string = readRustModuleSource(RUST_NETWORK_INVENTORY);
+  const rustOverview: string = readRustModuleSource(
+    path.join(RUST_NETWORK_INVENTORY, "inventory_overview.rs"),
+  );
   const rustSchema: string = fs.readFileSync(RUST_PG_BASELINE_SCHEMA, "utf8");
   const table: string = readCode(
     "Components",
@@ -76,11 +78,11 @@ describe("the Overview and the list count the same rows", () => {
     "InventoryTable.tsx",
   );
 
-  test("the Rust server mounts POST /inventory-item/overview behind project auth and indexes isArchived", () => {
-    expect(rustInventory).toContain(
-      '.route("/inventory-item/overview", post(inventory_overview))',
+  test("the Rust server counts the rows of the Overview without the archived ones, by an index", () => {
+    expect(rustInventory).toMatch(
+      /\.route\(\s*"\/inventory-item\/overview",\s*post\(inventory_overview::overview\)/,
     );
-    expect(rustInventory).toContain("async fn inventory_overview(");
+    expect(rustOverview).toContain('json!({ "isArchived": false })');
     expect(rustSchema).toContain(
       'ON public."InventoryItem" USING btree ("projectId", "isArchived")',
     );
@@ -92,7 +94,7 @@ describe("the Overview and the list count the same rows", () => {
 
   test("both scope by project", () => {
     // The tenant boundary is not optional on either.
-    expect(rustInventory).toContain(
+    expect(rustOverview).toContain(
       "auth_project_request(&state, &headers, qp, &body, false).await?",
     );
     expect(table).toContain("ProjectUtil.getCurrentProjectId()!");
