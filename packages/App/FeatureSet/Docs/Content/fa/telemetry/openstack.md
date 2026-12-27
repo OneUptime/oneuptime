@@ -1222,7 +1222,7 @@ Keystone برای نقشی که روی system داده شود چیزی نمی‌
 روشن باشید که چه چیزی را روشن می‌کنید:
 
 - **تا نخواهید خاموش است، و برای هر درخواست است.** span فقط برای درخواستی وجود دارد که [با یک کلید HMAC امضا شده](https://docs.openstack.org/osprofiler/latest/user/integration.html) که سرویس‌های شما دارند. بدون چیز امضاشده چیزی فرستاده نمی‌شود، پس این هرگز یک فید همیشه‌روشن نیست.
-- **[درایور OTLP](https://github.com/openstack/osprofiler/blob/master/osprofiler/drivers/otlp.py) آن** توسط OpenStack **آزمایشی** علامت‌گذاری شده، پس ابتدا روی ابری امتحان کنید که تحملش را دارد.
+- **[درایور OTLP](https://github.com/openstack/osprofiler/blob/master/osprofiler/drivers/otlp.py) آن آزمایشی است**، چون OpenStack آن را چنین علامت‌گذاری کرده، پس ابتدا روی ابری امتحان کنید که تحملش را دارد.
 - **فقط می‌تواند HTTP ساده بفرستد**، و برای همین یک collector روی هر ماشین spanهایش را می‌گیرد و از طریق TLS به OneUptime می‌فرستد.
 - **در هر سرویس به `opentelemetry-sdk` و `opentelemetry-exporter-otlp` نیاز دارد**، که ایمیج‌های هیچ ابزار استقراری ندارند.
 

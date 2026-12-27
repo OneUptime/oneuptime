@@ -375,7 +375,7 @@ OneUptime stellt OTLP/gRPC auf demselben Host wie die Web-App bereit, auf Port 4
 
 Eine selbst gehostete Installation nimmt OTLP/gRPC über TLS auf Port 443 an, wenn sie HTTPS selbst bereitstellt, und ohne TLS auf Port 4317, dem Standard von OpenTelemetry: Setzen Sie `OTEL_EXPORTER_OTLP_ENDPOINT` auf `http://your-oneuptime-host:4317`, dessen `http://` TLS ausschaltet, oder setzen Sie im `otlp`-Exporter eines Collectors `tls.insecure: true`. Auf Port 443 wird eine reine HTTP-Verbindung (h2c) abgelehnt. Mit Docker Compose veröffentlicht `ONEUPTIME_OTLP_GRPC_PORT` den Port 4317 (siehe [OTLP über gRPC senden](/docs/installation/docker-compose#otlp-über-grpc-senden)), auf Kubernetes der Wert `nginx.ports.otlpGrpc` des Helm-Charts.
 
-Zwei Einstellungen eines Schlüssels gelten nur für OTLP/HTTP: sein **Limit für Anfragen pro Minute** und sein **Festgelegter Dienstname**. Über gRPC gesendete Daten behalten den `service.name`, mit dem sie gesendet wurden, und zählen nicht gegen das Limit.
+Eine Einstellung eines Schlüssels gilt nur für OTLP/HTTP: sein **Festgelegter Dienstname**. Über gRPC gesendete Daten behalten den `service.name`, mit dem sie gesendet wurden.
 
 ### Antworten
 
@@ -409,7 +409,7 @@ Die Seite jedes Schlüssels unter **Projekteinstellungen → Telemetrie & APM �
 | **Festgelegter Dienstname** | Wenn gesetzt, ersetzt er `service.name` bei allem, was mit diesem Schlüssel über OTLP/HTTP gesendet wird. |
 | **Aktiviert** | Ausschalten, um mit dem Schlüssel gesendete Daten sofort nicht mehr anzunehmen, ohne ihn zu löschen. |
 | **Läuft ab am** | Nach diesem Datum wird der Schlüssel abgelehnt. Leer bedeutet, dass er nie abläuft. |
-| **Limit für Anfragen pro Minute** | Die höchste Zahl an OTLP/HTTP-Anfragen pro Minute, die mit dem Schlüssel angenommen wird, über alle Clients hinweg, die ihn nutzen. Leer bedeutet bei einem Server-Schlüssel kein Limit und bei einem Browser-Schlüssel 6.000. |
+| **Limit für Anfragen pro Minute** | Die höchste Zahl an OTLP-Anfragen pro Minute, die mit dem Schlüssel angenommen wird, über alle Clients hinweg, die ihn nutzen. Leer bedeutet bei einem Server-Schlüssel kein Limit und bei einem Browser-Schlüssel 6.000. |
 | **Zuletzt verwendet am** | Wann zuletzt Daten mit dem Schlüssel angenommen wurden. Damit finden Sie Schlüssel, die sich gefahrlos rotieren oder löschen lassen. |
 
 **Geheimen Schlüssel zurücksetzen** auf der Seite des Schlüssels ersetzt das Geheimnis. Jede Anwendung und jeder Collector, der mit dem alten sendet, wird abgelehnt, bis Sie ihn aktualisieren. Zu Browser-Schlüsseln, dem sicheren Austausch eines Schlüssels und der Bedeutung jeder Ablehnung siehe [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys).

@@ -47,8 +47,8 @@ Deze pagina beschrijft wat elke editie bevat, hoe u de Enterprise Edition draait
 | IP-toelatingslijsten voor statuspagina's, openbare dashboards en formulieren | Nee | Ja | Abonnement Scale en hoger |
 | Toegangsbeheer voor statuspagina's: hoe lang lezers van een privé-statuspagina aangemeld blijven, en wie zich kan abonneren | Nee | Ja | Abonnement Scale en hoger |
 | "Powered by OneUptime" verbergen op statuspagina's | Nee | Ja | Abonnement Scale en hoger |
-| **Health**-dashboards van het beheer: overzicht van de instantie, achtergrondwachtrijen, PostgreSQL, Valkey, ClickHouse-cluster en telemetrie-inname | Nee | Ja | Niet van toepassing |
-| **Query Console** van het beheer | Nee | Ja | Niet beschikbaar |
+| Dashboards onder **OneUptime-gezondheid** in het beheer: overzicht van de instantie, achtergrondwachtrijen, PostgreSQL, Valkey, ClickHouse-cluster en telemetrie-inname | Nee | Ja | Niet van toepassing |
+| **Queryconsole** van het beheer | Nee | Ja | Niet beschikbaar |
 | Health-alerts voor PostgreSQL en Valkey (Redis) | Nee | Ja | Niet van toepassing |
 | [Back-ups](/docs/installation/backups) van PostgreSQL en ClickHouse naar uw eigen opslag, volgens een schema, met terugzetten | Nee | Ja | Niet van toepassing |
 | [Aangepaste meldingskanalen](/docs/self-hosted/custom-notification-channels): mensen oproepen via uw eigen dienst, zoals de app van uw bedrijf | Nee | Ja | Niet van toepassing |
@@ -236,7 +236,7 @@ stateDiagram-v2
 | --- | --- |
 | **Geldige licentie** | Elke enterprisefunctie werkt. Boven het gelicentieerde aantal plaatsen kunnen geen nieuwe gebruikers worden toegevoegd. Bestaande gebruikers worden nooit verwijderd. |
 | **Proefperiode of respijtperiode** (de eerste 14 dagen van een installatie zonder licentie, of 30 dagen nadat een licentie is verlopen), of een installatie met een licentie waarvan de vervaldatum nooit is vastgelegd | Elke enterprisefunctie werkt, en het editielabel toont een waarschuwing. Tijdens de respijtperiode na het verlopen blijft de limiet voor plaatsen gelden. Een installatie met een licentie zonder vastgelegde vervaldatum doorloopt dezelfde proefperiode van 14 dagen als een installatie zonder licentie, en de limiet voor plaatsen wordt niet afgedwongen, omdat het licentierecord dat ze bewaart al onvolledig is. |
-| **Na de proefperiode of respijtperiode** (verlopen, ontbrekende of ongeldige licentie, of een licentie die de functie niet bevat) | SCIM-provisioning, auditlogging en bewaar-overschrijvingen **stoppen** (zie hieronder). De enterpriseconfiguratie wordt **alleen-lezen**: u kunt haar bekijken en verwijderen, maar niet aanmaken of wijzigen. Eén wijziging werkt altijd, zodat u op een incident kunt reageren: een SCIM-bearertoken vervangen. De SCIM-instellingspagina's bieden haar aan terwijl al het andere alleen-lezen is: **Bearer-token opnieuw instellen** op een SCIM-configuratie, dat het nieuwe token één keer toont. Via de API stuurt u alleen `bearerToken` (minstens 32 tekens). Auditlogging kan niet worden ingeschakeld of uitgebreid. De enterprise Health-dashboards en de Query Console zijn vergrendeld. De limiet voor plaatsen wordt niet langer afgedwongen. |
+| **Na de proefperiode of respijtperiode** (verlopen, ontbrekende of ongeldige licentie, of een licentie die de functie niet bevat) | SCIM-provisioning, auditlogging en bewaar-overschrijvingen **stoppen** (zie hieronder). De enterpriseconfiguratie wordt **alleen-lezen**: u kunt haar bekijken en verwijderen, maar niet aanmaken of wijzigen. Eén wijziging werkt altijd, zodat u op een incident kunt reageren: een SCIM-bearertoken vervangen. De SCIM-instellingspagina's bieden haar aan terwijl al het andere alleen-lezen is: **Bearer-token opnieuw instellen** op een SCIM-configuratie, dat het nieuwe token één keer toont. Via de API stuurt u alleen `bearerToken` (minstens 32 tekens). Auditlogging kan niet worden ingeschakeld of uitgebreid. De enterprise-dashboards onder OneUptime-gezondheid en de Queryconsole zijn vergrendeld. De limiet voor plaatsen wordt niet langer afgedwongen. |
 
 Wat stopt als een licentie afloopt:
 
@@ -275,7 +275,7 @@ Uw configuratie blijft in de database. Terugwisselen naar de Enterprise-image he
 - **De sessieduur geldt niet meer.** Elke aanmelding duurt zo lang als in de Community Edition. De duur blijft in de database staan en geldt weer wanneer u terugschakelt.
 - **Hulp en ondersteuning keert terug naar de standaardwaarden van OneUptime.** Uw opgeslagen instellingen blijven in de database staan en gelden weer zodra u terugschakelt.
 - **Enterprise-instellingspagina's tonen een upgradeprompt.** Via de API kunt u de enterpriseconfiguratie nog lezen en verwijderen en een SCIM-bearertoken opnieuw instellen, maar niets anders aanmaken of wijzigen. Auditlogging kan niet worden ingeschakeld.
-- **De enterprise Health-dashboards, de Query Console en de Health-alerts voor PostgreSQL en Valkey stoppen.** Capaciteitsbewaking en opschoning van ClickHouse, de migratiestatus en de supportbundel blijven werken.
+- **De enterprise-dashboards onder OneUptime-gezondheid, de Queryconsole en de gezondheidswaarschuwingen voor PostgreSQL en Valkey stoppen.** Capaciteitsbewaking en opschoning van ClickHouse, de migratiestatus en de supportbundel blijven werken.
 
 > [!CAUTION]
 > **Controleer wie toegang heeft voordat u een installatie waarvan de identiteitsprovider gebruikers via SCIM deprovisioneert overzet naar de Community-image.** Zonder SCIM houden de mensen die u bij uw identiteitsprovider verwijdert hun OneUptime-accounts, en tenzij "Require SSO to sign in" voor hen geldt, kan iedereen die de e-mailinbox van zo'n account nog kan bereiken een wachtwoord instellen en zich aanmelden. Verwijder die gebruikers eerst.
