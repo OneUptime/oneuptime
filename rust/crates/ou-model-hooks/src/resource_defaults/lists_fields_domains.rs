@@ -5,14 +5,16 @@ use super::status_page_reports::{
     check_sms_is_on_where_visitors_subscribe_by_it, write_report_columns_of_pages,
     ReportColumnsOfPages,
 };
-use super::status_page_users::object_of;
 use super::workspace_rule_updates::{
-    check_updates_to_post, check_updates_written, keep_updates_left_out, needs_the_rules_written,
-    start_on_key_updates,
+    check_updates_to_post, keep_updates_left_out, start_on_key_updates,
 };
 use super::*;
-use crate::workspace_condition_ids::{check_records_named, names_records};
+use crate::common::{row_after, select_of};
+use crate::workspace_conditions::{check_conditions, check_filter_condition};
+use crate::workspace_destinations::destination_problem;
 use ou_db_pg::key_from_name::{second_custom_field_keys, CUSTOM_FIELD_KEY};
+use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_db_pg::PgService;
 
 // ============================================================================
 // Numbered-list append order hooks + OnCallDutyPolicyScheduleLayer defaults
@@ -271,10 +273,8 @@ impl ModelHooks for IncidentCustomFieldHooks {
 // ============================================================================
 
 /// `WorkspaceNotificationRule` hooks (`WorkspaceNotificationRuleService`):
-/// - On create and on update: refuses a rule saved to post updates its kind of rule has none
-///   of, or to post them in a way it cannot (`super::workspace_rule_updates`).
-/// - On create and on update: refuses conditions that name people, teams or policies the project
-///   does not have (`crate::workspace_condition_ids`).
+/// - On create and on update: refuses a rule that could never post what it says, whoever saves
+///   it ([`check_rule_can_post`]).
 /// - On create: starts an on-call policy rule on the key updates when it is sent none.
 /// - On update: keeps what on-call policy rules post when the edit leaves it out.
 /// - A rule whose `notificationRule` is written again forgets what its channel
@@ -330,9 +330,42 @@ pub(super) fn assert_may_set_up_security_rules(
     }
 }
 
-/// The conditions a write gives a rule.
-fn filters_of(data: &mut PgRow) -> Option<&mut Value> {
-    data.get_mut("notificationRule")?.get_mut("filters")
+const EVENT_TYPE: &str = "eventType";
+const WORKSPACE_TYPE: &str = "workspaceType";
+const NOTIFICATION_RULE: &str = "notificationRule";
+
+/// The columns that say which records a rule is for, where it posts them and what it posts.
+const POSTS_BY: [&str; 3] = [EVENT_TYPE, WORKSPACE_TYPE, NOTIFICATION_RULE];
+
+/// Refuses a rule that could never post what it says: updates its kind of rule has none of, or in
+/// a way it cannot (`super::workspace_rule_updates`), conditions that none of its records can
+/// match (`crate::workspace_conditions`), or nowhere to post (`crate::workspace_destinations`).
+/// `before` is the stored rule that is changed into it: what its conditions name already stays.
+async fn check_rule_can_post(
+    service: &PgService,
+    project_id: &str,
+    rule: &mut PgRow,
+    before: Option<&PgRow>,
+) -> Result<(), DbError> {
+    let text = |column: &str| extract_str(rule.get(column));
+    let kind = text(EVENT_TYPE).and_then(|kind| WorkspaceEventType::from_value(&kind));
+    let workspace = text(WORKSPACE_TYPE).and_then(|name| WorkspaceType::from_value(&name));
+    let posts = rule
+        .get_mut(NOTIFICATION_RULE)
+        .filter(|rule| !rule.is_null());
+    // A rule without one of them, or with a kind or a workspace that is none, is refused for
+    // that, as a record of any table is.
+    let (Some(kind), Some(workspace), Some(posts)) = (kind, workspace, posts) else {
+        return Ok(());
+    };
+    check_updates_to_post(posts, kind, workspace)?;
+    check_filter_condition(posts)?;
+    if let Some(filters) = posts.get_mut("filters") {
+        let before = before.and_then(|rule| rule.get(NOTIFICATION_RULE)?.get("filters"));
+        check_conditions(service, project_id, kind, filters, before).await?;
+    }
+    let problem = destination_problem(posts, kind, workspace);
+    problem.map_or(Ok(()), |problem| Err(DbError::BadData(problem)))
 }
 
 #[async_trait]
@@ -342,23 +375,12 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let event_type = extract_str(create_by.data.get("eventType"));
-        if let Some(event_type) = &event_type {
-            assert_may_set_up_security_rules(&create_by.props, event_type)?;
+        if let Some(event_type) = extract_str(create_by.data.get("eventType")) {
+            assert_may_set_up_security_rules(&create_by.props, &event_type)?;
         }
-        check_updates_to_post(
-            create_by.data.get("notificationRule"),
-            event_type.as_deref(),
-            extract_str(create_by.data.get("workspaceType")).as_deref(),
-        )?;
         start_on_key_updates(&mut create_by.data);
-        if !create_by.props.is_root {
-            if let (Some(project_id), Some(filters)) = (
-                project_id_of(&create_by.data, &create_by.props),
-                filters_of(&mut create_by.data),
-            ) {
-                check_records_named(ctx.service, &project_id, filters, None).await?;
-            }
+        if let Some(project_id) = project_id_of(&create_by.data, &create_by.props) {
+            check_rule_can_post(ctx.service, &project_id, &mut create_by.data, None).await?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -374,24 +396,17 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         let sent_security_type = extract_str(update_by.data.get("eventType"))
             .filter(|event_type| security_rule_refusal(event_type).is_some());
         let reads_stored_type = !is_root && sent_security_type.is_none();
-        let written = update_by.data.get("notificationRule");
-        let names_records = !is_root && names_records(written.and_then(|rule| rule.get("filters")));
-        let reads_rules =
-            reads_stored_type || names_records || needs_the_rules_written(&update_by.data);
-        let rules = if reads_rules {
+        let is_written = |column: &&str| update_by.data.contains_key(*column);
+        let rules = if reads_stored_type || POSTS_BY.iter().any(is_written) {
             let select = [
                 "_id",
                 "projectId",
-                "eventType",
-                "workspaceType",
-                "notificationRule",
+                EVENT_TYPE,
+                WORKSPACE_TYPE,
+                NOTIFICATION_RULE,
             ];
             ctx.service
-                .find_rows_and_hold_update_to_them(
-                    ctx.table,
-                    &mut update_by,
-                    &object_of(select.map(|column| (column, json!(true)))),
-                )
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select_of(&select))
                 .await?
         } else {
             Vec::new()
@@ -400,18 +415,18 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         if let Some(event_type) = security_type.filter(|_| !is_root) {
             assert_may_set_up_security_rules(&update_by.props, &event_type)?;
         }
-        if let Some(filters) = filters_of(&mut update_by.data).filter(|_| names_records) {
-            for rule in &rules {
-                let before = rule
-                    .get("notificationRule")
-                    .and_then(|rule| rule.get("filters"));
-                if let Some(project_id) = rule.get("projectId").and_then(relation_id::read) {
-                    check_records_named(ctx.service, &project_id, filters, before).await?;
-                }
+        keep_updates_left_out(&mut update_by.data, &rules)?;
+        for stored in &rules {
+            let Some(mut rule) = row_after(stored, &update_by.data, &POSTS_BY) else {
+                continue;
+            };
+            if let Some(project_id) = stored.get("projectId").and_then(relation_id::read) {
+                check_rule_can_post(ctx.service, &project_id, &mut rule, Some(stored)).await?;
+            }
+            if let Some(posts) = update_by.data.get_mut(NOTIFICATION_RULE) {
+                *posts = rule.remove(NOTIFICATION_RULE).unwrap_or_default();
             }
         }
-        check_updates_written(&update_by.data, &rules)?;
-        keep_updates_left_out(&mut update_by.data, &rules)?;
         Ok(OnUpdate::new(update_by))
     }
 

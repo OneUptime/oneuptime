@@ -1,20 +1,18 @@
-pub(super) use crate::tzif;
-pub(super) use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, Timelike, Utc, Weekday};
-pub(super) use ou_cache::CacheBackend;
-pub(super) use parking_lot::Mutex;
-pub(super) use serde::{Deserialize, Serialize};
-pub(super) use serde_json::{json, Map, Value};
-pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-pub(super) use std::sync::Arc;
-pub(super) use std::time::Duration;
-pub(super) use thiserror::Error;
+use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
 
-mod restrictions_workspace;
+mod conditions;
 
-pub use ou_wire::{
-    LEGACY_RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEY, RESTRICTION_TYPE_KEYS_IN_ANSWERS,
-};
-pub use restrictions_workspace::*;
+pub use conditions::{does_condition_value_match, Condition, ConditionValue};
+pub(crate) use conditions::{is_js_truthy, js_number};
+pub use ou_model_hooks::workspace_conditions::ConditionType;
 
 pub const NO_NOTIFICATION_REPEAT: u32 = 0;
 pub const REPEAT_EVERY_MINUTES_OPTIONS: &[u32] = &[1, 2, 3, 5, 10, 15, 30];
@@ -906,6 +904,14 @@ pub struct UserNotificationTickInput<'a> {
     pub methods: &'a [UserNotificationMethod],
     pub fallback_account_email: Option<&'a str>,
     pub policy: UserRuleEvaluationPolicy,
+}
+
+/// The chats a person can be paged in through their project's connection to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspacePlatform {
+    Slack,
+    MicrosoftTeams,
+    Mattermost,
 }
 
 /// Project & server settings governing Node's `UserNotificationRuleService.chooseFallbackChannels`.

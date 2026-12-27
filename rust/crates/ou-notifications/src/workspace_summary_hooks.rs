@@ -4,24 +4,33 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceEventType;
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, PgService,
+    UpdateBy,
 };
+use ou_model_hooks::common::{row_after, select_of};
 use ou_model_hooks::report_schedule::{self, ScheduleColumns};
-use ou_model_hooks::workspace_condition_ids::{check_records_named, names_records};
-use serde_json::{json, Map, Value};
+use ou_model_hooks::workspace_conditions::check_conditions;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::workspace_summary_setup::{normalize_write, DEFAULT_LOOKBACK_DAYS};
 
 const NEXT_SEND: &str = "nextSendAt";
+const SUMMARY_TYPE: &str = "summaryType";
+const FILTERS: &str = "filters";
 
-/// The columns of a stored summary that say when a change of it lets it go out, and whom its
-/// conditions name already.
-const STORED: [&str; 8] = [
+/// The columns that say which records a summary includes, and by which conditions.
+const INCLUDES: [&str; 2] = [SUMMARY_TYPE, FILTERS];
+
+/// The columns of a stored summary that a change of it is judged by: when it goes out, and which
+/// records it includes.
+const STORED: [&str; 9] = [
     "_id",
     "projectId",
-    "filters",
+    SUMMARY_TYPE,
+    FILTERS,
     "recurringInterval",
     "sendFirstReportAt",
     NEXT_SEND,
@@ -37,6 +46,25 @@ fn refuse(problem: Option<&'static str>) -> Result<(), DbError> {
     problem.map_or(Ok(()), |problem| Err(DbError::BadData(problem.to_owned())))
 }
 
+/// Refuses a summary whose conditions none of its records can match. `before` is the stored one
+/// that is changed into it: what its conditions name already stays.
+async fn check_records_included(
+    service: &PgService,
+    project_id: &str,
+    summary: &mut PgRow,
+    before: Option<&PgRow>,
+) -> Result<(), DbError> {
+    let kind = summary.get(SUMMARY_TYPE).and_then(Value::as_str);
+    let kind = kind.and_then(WorkspaceEventType::from_value);
+    // One without a type, or of a type there is not, is refused for that, as a record of any
+    // table is.
+    let (Some(kind), Some(filters)) = (kind, summary.get_mut(FILTERS)) else {
+        return Ok(());
+    };
+    let before = before.and_then(|summary| summary.get(FILTERS));
+    check_conditions(service, project_id, kind, filters, before).await
+}
+
 #[async_trait]
 impl ModelHooks for WorkspaceNotificationSummaryHooks {
     /// What a summary is made without it gets: the last 7 days, every week, the first one at 9:00
@@ -47,13 +75,9 @@ impl ModelHooks for WorkspaceNotificationSummaryHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         refuse(normalize_write(&mut create_by.data))?;
-        if !create_by.props.is_root {
-            let project = create_by.data.get("projectId").and_then(relation_id::read);
-            let project = project.or_else(|| create_by.props.normalized_tenant_id());
-            let filters = create_by.data.get_mut("filters");
-            if let (Some(project), Some(filters)) = (project, filters) {
-                check_records_named(ctx.service, &project, filters, None).await?;
-            }
+        let project = create_by.data.get("projectId").and_then(relation_id::read);
+        if let Some(project) = project.or_else(|| create_by.props.normalized_tenant_id()) {
+            check_records_included(ctx.service, &project, &mut create_by.data, None).await?;
         }
         let data = &mut create_by.data;
         data.entry("numberOfDaysOfData")
@@ -88,23 +112,24 @@ impl ModelHooks for WorkspaceNotificationSummaryHooks {
             refuse(report_schedule::write_problem(&schedule))?;
         }
         let moves_next_send = reschedules && schedule.next_send_at.is_none();
-        let names_records =
-            !update_by.props.is_root && names_records(update_by.data.get("filters"));
-        if !moves_next_send && !names_records {
+        let is_written = |column: &&str| update_by.data.contains_key(*column);
+        if !moves_next_send && !INCLUDES.iter().any(is_written) {
             return Ok(OnUpdate::new(update_by));
         }
 
-        let select = STORED.map(|column| (column.to_owned(), json!(true)));
         let summaries = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &Map::from_iter(select))
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select_of(&STORED))
             .await?;
-        if let Some(filters) = update_by.data.get_mut("filters").filter(|_| names_records) {
-            for summary in &summaries {
-                if let Some(project) = summary.get("projectId").and_then(relation_id::read) {
-                    check_records_named(ctx.service, &project, filters, summary.get("filters"))
-                        .await?;
-                }
+        for stored in &summaries {
+            let Some(mut summary) = row_after(stored, &update_by.data, &INCLUDES) else {
+                continue;
+            };
+            if let Some(project) = stored.get("projectId").and_then(relation_id::read) {
+                check_records_included(ctx.service, &project, &mut summary, Some(stored)).await?;
+            }
+            if let Some(filters) = update_by.data.get_mut(FILTERS) {
+                *filters = summary.remove(FILTERS).unwrap_or_default();
             }
         }
         if moves_next_send {

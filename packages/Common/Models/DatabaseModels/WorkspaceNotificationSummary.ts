@@ -602,7 +602,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.JSON,
     title: "Filters",
     description:
-      "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.",
+      "Which records the summary includes: those that match its conditions, or every one when it has none. A condition has checkOn, the field it checks, conditionType, how it compares, and value, what with. The fields by summaryType: Incident (Incident Title, Incident Description, Incident Severity, Incident State, Incident Labels, Incident Owner, Monitor Labels, Monitors), Alert (Alert Title, Alert Description, Alert Severity, Alert State, Alert Labels, Alert Owner, Monitor Labels, Monitors), Incident Episode (Incident Episode Title, Incident Episode Description, Incident Episode Severity, Incident Episode State, Incident Episode Labels, Incident Episode Owner) and Alert Episode (Alert Episode Title, Alert Episode Description, Alert Episode Severity, Alert Episode State, Alert Episode Labels, Alert Episode Owner). Titles and descriptions compare with a text, by Equal To, Not Equal To, Contains, Not Contains, Starts With or Ends With. Every other field compares with a list of IDs of this project's records, of people and teams for an owner, by Contains Any or Not Contains, and labels and monitors also by Contains All.",
     required: false,
   })
   public filters?: Array<NotificationRuleCondition> = undefined;

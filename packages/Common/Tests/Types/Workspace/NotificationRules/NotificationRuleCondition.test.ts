@@ -137,19 +137,20 @@ describe("NotificationRuleConditionUtil", () => {
       expect(validate(makeRule())).toBeNull();
     });
 
-    test("skips channel validation for event types that do not post to channels", () => {
+    test("asks a monitor's rule for a destination too: it posts nowhere without one", () => {
       const rule: IncidentNotificationRule = makeRule({
         shouldCreateNewChannel: false,
         shouldPostToExistingChannel: false,
       });
-      // Monitor events are not in the channel-required set.
       expect(
         NotificationRuleConditionUtil.getValidationError({
           notificationRule: rule,
           eventType: NotificationRuleEventType.Monitor,
           workspaceType: WorkspaceType.Slack,
         }),
-      ).toBeNull();
+      ).toBe(
+        "Please select a destination: create a Slack channel or post to an existing Slack channel",
+      );
     });
   });
 
@@ -234,7 +235,7 @@ describe("NotificationRuleConditionUtil", () => {
       expect(validateTeams(rule)).toBeNull();
     });
 
-    test("chat-id validation still runs for the Monitor event type (either/or block is skipped)", () => {
+    test("chat-id validation runs for the Monitor event type", () => {
       const rule: IncidentNotificationRule = makeRule({
         shouldCreateNewChannel: false,
         shouldPostToExistingChannel: false,
@@ -246,7 +247,7 @@ describe("NotificationRuleConditionUtil", () => {
       );
     });
 
-    test("chat-id validation still runs for the OnCallDutyPolicy event type", () => {
+    test("chat-id validation runs for the OnCallDutyPolicy event type", () => {
       const rule: IncidentNotificationRule = makeRule({
         shouldCreateNewChannel: false,
         shouldPostToExistingChannel: false,

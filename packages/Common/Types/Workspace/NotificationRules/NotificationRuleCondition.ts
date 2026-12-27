@@ -31,6 +31,7 @@ import BaseNotificationRule, {
   splitExistingChannelNames,
 } from "./BaseNotificationRule";
 import NotificationRuleEventType from "./EventType";
+import { canRuleCreateChannel } from "./NotificationRuleOwnChannel";
 import IncidentNotificationRule from "./NotificationRuleTypes/IncidentNotificationRule";
 
 export enum NotificationRuleConditionCheckOn {
@@ -267,9 +268,9 @@ export class NotificationRuleConditionUtil {
   }
 
   /*
-   * Where the rule posts: an event that can get a channel of its own needs
-   * at least one destination, and every destination picked needs what it
-   * posts to.
+   * Where the rule posts: at least one destination, and every destination
+   * picked needs what it posts to. The server asks for the same of a rule
+   * saved any other way (workspace_destinations.rs, #20598).
    */
   public static getDestinationValidationError(data: {
     notificationRule: IncidentNotificationRule | undefined;
@@ -279,94 +280,50 @@ export class NotificationRuleConditionUtil {
     const { eventType, workspaceType } = data;
     const notificationRule: Partial<IncidentNotificationRule> =
       data.notificationRule || {};
+    const workspaceDisplayName: string =
+      getWorkspaceTypeDisplayName(workspaceType);
+    const isTeams: boolean = workspaceType === WorkspaceType.MicrosoftTeams;
+    const canCreateChannel: boolean = canRuleCreateChannel(eventType);
 
     if (
-      eventType === NotificationRuleEventType.Incident ||
-      eventType === NotificationRuleEventType.Alert ||
-      eventType === NotificationRuleEventType.AlertEpisode ||
-      eventType === NotificationRuleEventType.IncidentEpisode ||
-      eventType === NotificationRuleEventType.ScheduledMaintenance
+      !(canCreateChannel && notificationRule.shouldCreateNewChannel) &&
+      !notificationRule.shouldPostToExistingChannel &&
+      !notificationRule.shouldPostToExistingChat
     ) {
-      // either create a channel, post to an existing channel, or post to a chat.
-
-      const workspaceDisplayName: string =
-        getWorkspaceTypeDisplayName(workspaceType);
-
-      if (
-        !notificationRule.shouldCreateNewChannel &&
-        !notificationRule.shouldPostToExistingChannel &&
-        !notificationRule.shouldPostToExistingChat
-      ) {
-        return workspaceType === WorkspaceType.MicrosoftTeams
-          ? `Please select a destination: create a ${workspaceDisplayName} channel, post to an existing ${workspaceDisplayName} channel, or post to an existing ${workspaceDisplayName} chat`
-          : `Please select a destination: create a ${workspaceDisplayName} channel or post to an existing ${workspaceDisplayName} channel`;
-      }
-
-      if (notificationRule.shouldPostToExistingChannel) {
-        const existingChannelError: string | null =
-          this.getExistingChannelValidationError({
-            notificationRule,
-            workspaceType,
-            workspaceDisplayName,
-          });
-
-        if (existingChannelError) {
-          return existingChannelError;
-        }
-      }
-
-      /*
-       * A channel the rule creates needs no name: it is named after its
-       * record (inc-42), and the rule's prefix, when it has one, goes in
-       * front (WorkspaceChannelName).
-       */
-    }
-
-    /*
-     * A security case, a hunt and an SLO have no channel of their own, so
-     * their rules post somewhere that exists: a channel, or (Microsoft
-     * Teams) a chat.
-     */
-    if (
-      eventType === NotificationRuleEventType.SecurityCase ||
-      eventType === NotificationRuleEventType.SecurityHunt ||
-      eventType === NotificationRuleEventType.ServiceLevelObjective
-    ) {
-      const workspaceDisplayName: string =
-        getWorkspaceTypeDisplayName(workspaceType);
-
-      if (
-        !notificationRule.shouldPostToExistingChannel &&
-        !notificationRule.shouldPostToExistingChat
-      ) {
-        return workspaceType === WorkspaceType.MicrosoftTeams
+      if (!canCreateChannel) {
+        return isTeams
           ? `Please select a destination: post to an existing ${workspaceDisplayName} channel or to an existing ${workspaceDisplayName} chat`
           : `Please select a destination: post to an existing ${workspaceDisplayName} channel`;
       }
 
-      if (notificationRule.shouldPostToExistingChannel) {
-        const existingChannelError: string | null =
-          this.getExistingChannelValidationError({
-            notificationRule,
-            workspaceType,
-            workspaceDisplayName,
-          });
+      return isTeams
+        ? `Please select a destination: create a ${workspaceDisplayName} channel, post to an existing ${workspaceDisplayName} channel, or post to an existing ${workspaceDisplayName} chat`
+        : `Please select a destination: create a ${workspaceDisplayName} channel or post to an existing ${workspaceDisplayName} channel`;
+    }
 
-        if (existingChannelError) {
-          return existingChannelError;
-        }
+    /*
+     * A channel the rule creates needs no name: it is named after its
+     * record (inc-42), and the rule's prefix, when it has one, goes in
+     * front (WorkspaceChannelName).
+     */
+    if (notificationRule.shouldPostToExistingChannel) {
+      const existingChannelError: string | null =
+        this.getExistingChannelValidationError({
+          notificationRule,
+          workspaceType,
+          workspaceDisplayName,
+        });
+
+      if (existingChannelError) {
+        return existingChannelError;
       }
     }
 
-    if (notificationRule.shouldPostToExistingChat) {
-      if (
-        !notificationRule.existingChatIds ||
-        notificationRule.existingChatIds.length === 0
-      ) {
-        const workspaceDisplayName: string =
-          getWorkspaceTypeDisplayName(workspaceType);
-        return `Please select at least one ${workspaceDisplayName} chat to post to. If no chats are listed, add the OneUptime app to a chat in ${workspaceDisplayName} first.`;
-      }
+    if (
+      notificationRule.shouldPostToExistingChat &&
+      !notificationRule.existingChatIds?.length
+    ) {
+      return `Please select at least one ${workspaceDisplayName} chat to post to. If no chats are listed, add the OneUptime app to a chat in ${workspaceDisplayName} first.`;
     }
 
     return null;

@@ -77,7 +77,7 @@ import {
 import {
   CHANNEL_RECORD_EVENT_TYPES,
   ChannelRecordEventType,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleOwnChannel";
+} from "../../../Types/Workspace/NotificationRules/NotificationRuleOwnChannel";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import { WorkspaceChannelNumberPrefixes } from "../../../Utils/Workspace/WorkspaceChannelName";
