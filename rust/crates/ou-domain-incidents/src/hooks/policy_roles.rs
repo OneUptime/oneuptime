@@ -14,7 +14,7 @@ use super::episode_roles::EPISODE_ROLES;
 use super::incident_roles::INCIDENT_ROLES;
 use super::role_feed_text::RoleCause;
 use super::roles::{IncidentRole, RoleTable};
-use super::{columns, find_rows, id_of, is_project_member, object, table};
+use super::{columns, find_rows, id_of, object, table};
 use crate::escalation::{ExecutionLogRecord, TriggeredRecordKind};
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgService};
 use serde_json::{json, Value};
@@ -81,8 +81,11 @@ impl PagedByPolicy {
         let Some((role, cause)) = self.role(ctx).await? else {
             return Ok(());
         };
+        let record = (self.project_id.as_str(), self.record_id.as_str());
         for person in &self.people {
-            if let Err(error) = self.give_to(ctx, person, &role, &cause).await {
+            let root = InteractionProps::root();
+            let given = role.give(ctx, self.roles, record, person, root, Some(&cause));
+            if let Err(error) = given.await {
                 self.log(person, &error);
             }
         }
@@ -121,24 +124,5 @@ impl PagedByPolicy {
             .unwrap_or_default()
             .to_string();
         Ok(role.map(|role| (role, RoleCause::OnCallPolicy { policy_name })))
-    }
-
-    /// Gives `person` the role where it is free for them: not when they are no member of the
-    /// project.
-    async fn give_to(
-        &self,
-        ctx: HookContext<'_>,
-        person: &str,
-        role: &IncidentRole,
-        cause: &RoleCause,
-    ) -> Result<(), DbError> {
-        if !is_project_member(ctx, &self.project_id, person).await? {
-            return Ok(());
-        }
-        let record = (self.project_id.as_str(), self.record_id.as_str());
-        let root = InteractionProps::root();
-        role.give(ctx, self.roles, record, person, root, Some(cause))
-            .await?;
-        Ok(())
     }
 }

@@ -1,7 +1,6 @@
-//! The tables whose Node service extends `ProjectReferencesService`, each with what the
-//! check needs of it. Written by `Scripts/RustCodegen/GenerateProjectReferenceTables.js`
-//! from Node's sources: run it after a model or a service changes (Node's
-//! `RustProjectReferenceTablesGuard` test says when).
+//! The tables whose writes are held to the records of their project, each with what the check
+//! needs of it. First written from the sources of the Node server, and kept by hand since that
+//! server is gone: a table's entry changes with its model and with what its hooks check.
 //!
 //! # Why this file exceeds 2,000 lines (`#14410`)
 //!
@@ -4868,7 +4867,7 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "IncidentRole",
             },
         ],
-        checked_by_service: &[],
+        checked_by_service: &["user"],
         json_columns: &[],
     },
     ProjectReferenceTable {
@@ -5104,7 +5103,7 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "IncidentRole",
             },
         ],
-        checked_by_service: &[],
+        checked_by_service: &["user"],
         json_columns: &[],
     },
     ProjectReferenceTable {

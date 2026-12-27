@@ -20,18 +20,23 @@ use super::roles::{
     check_role_change, check_role_given, holders_of, invite_holder, is_among, refresh_topic,
     role_is_written, IncidentRole, RoleChange, RoleTable,
 };
-use super::{columns, find_rows, id_of, is_project_member, object, read, table};
+use super::{columns, find_rows, id_of, object, read, table};
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, StepsLeft, UpdateBy,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, ProjectReferenceWrite, StepsLeft,
+    UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// What a person who is no member of the project is told when given a role on one of its incident
+/// episodes, or handed one.
+pub const NOT_A_PROJECT_MEMBER_EPISODE_ROLE_MESSAGE: &str =
+    "This user is not a member of this project and cannot be assigned a role on this episode.";
 /// A Reassign that names nobody (`EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE`).
 pub const EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE: &str =
     "An episode role is always held by someone. To take this person off the role, remove them from it instead.";
@@ -59,9 +64,9 @@ pub(super) static EPISODE_ROLES: RoleTable = RoleTable {
     record: "episode",
     tells_holder: false,
     already_given: "This user is already assigned to this role for this episode",
+    not_a_member: NOT_A_PROJECT_MEMBER_EPISODE_ROLE_MESSAGE,
     holder_required: EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE,
     reassign_one_at_a_time: REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
-    not_a_member: None,
     already_holds: ALREADY_HOLDS_EPISODE_ROLE_MESSAGE,
     role_required: EPISODE_ROLE_REQUIRED_MESSAGE,
     move_one_at_a_time: MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
@@ -245,9 +250,9 @@ fn member_roles_of(assignments: Option<&Value>) -> Vec<(String, String)> {
 /// Gives the episode `episode_id` the roles the grouping rule that opened it names
 /// (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode`): each as OneUptime, through the
 /// service, so that its incidents are given them too and the person is invited to its channels. A
-/// person who has left the project is given none, nor one that is not free for them on the episode
-/// ([`IncidentRole::is_free_for`]). What fails is logged and `left` to do, and the other roles are
-/// given.
+/// person who has not joined the project, or has left it since, is given none, nor one that is not
+/// free for them on the episode ([`IncidentRole::give`]). What fails is logged and `left` to do,
+/// and the other roles are given.
 pub(super) async fn give_grouping_rule_roles(
     ctx: HookContext<'_>,
     project_id: &str,
@@ -303,10 +308,6 @@ async fn give_grouping_rule_role(
     user_id: &str,
     role_id: &str,
 ) -> Result<(), DbError> {
-    // The rule can name a person who has since left the project.
-    if !is_project_member(ctx, project_id, user_id).await? {
-        return Ok(());
-    }
     if let Some(role) = IncidentRole::read(ctx, project_id, role_id).await? {
         let episode = (project_id, episode_id);
         let root = InteractionProps::root();
@@ -422,6 +423,12 @@ async fn change_role_in_incidents(
 
 #[async_trait]
 impl ModelHooks for EpisodeRoleHooks {
+    /// Whom a role goes to is left to its own checks ([`check_role_given`],
+    /// [`check_role_change`]): the general one takes somebody whose invitation still waits.
+    fn relations_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        vec!["user"]
+    }
+
     async fn on_create_permitted(
         &self,
         ctx: HookContext<'_>,
