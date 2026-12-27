@@ -10,8 +10,8 @@ use crate::auth::{
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, decode_http_body, header_str, json_refusal, parse_multipart_form,
-    sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, decode_http_body, header_str, json_refusal, map_wire_codec_error,
+    parse_multipart_form, sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -46,8 +46,7 @@ pub const DEFAULT_MAX_SOURCE_MAP_FILE_BYTES: usize =
     ou_config::limits::SOURCE_MAP_FILE_SIZE_CEILING;
 /// Default maximum source map files per upload request (50,
 /// `SOURCE_MAP_MAX_FILES_PER_REQUEST`).
-pub const DEFAULT_MAX_FILES_PER_REQUEST: usize =
-    ou_config::limits::SOURCE_MAP_FILES_PER_REQUEST_CEILING;
+pub const DEFAULT_MAX_FILES_PER_REQUEST: usize = ou_config::limits::MAX_FORM_FILES;
 /// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)`
 /// release (1000, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
 pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 1000;
@@ -811,16 +810,16 @@ async fn upload_source_maps(
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let parsed = match parse_multipart_form(ct, &decoded, state.max_files_per_request) {
         Ok(mp) => mp,
-        Err(WireCodecError::TooLarge { .. }) => {
+        Err(WireCodecError::TooManyFiles { max_files }) => {
             return json_refusal(
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "At most {} source maps can be uploaded in one request. Split the upload across requests — up to {} maps are kept per release.",
-                    state.max_files_per_request, state.max_maps_per_release
+                    "At most {max_files} source maps can be uploaded in one request. Split the upload across requests — up to {} maps are kept per release.",
+                    state.max_maps_per_release
                 ),
             )
         }
-        Err(err) => return json_refusal(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => return map_wire_codec_error(err),
     };
 
     let service_name = parsed.field("serviceName").unwrap_or("").trim().to_string();

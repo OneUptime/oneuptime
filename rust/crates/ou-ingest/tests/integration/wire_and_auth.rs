@@ -25,7 +25,7 @@ use ou_telemetry::auth::{
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
     MISSING_INGESTION_TOKEN_MESSAGE,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::Write;
 use std::time::Duration;
 
@@ -307,7 +307,7 @@ fn compression_multipart_crypto_and_header_helpers() -> TestResult {
     // Exceeds max_files
     assert!(matches!(
         parse_multipart_form(ct, mp_body.as_bytes(), 0),
-        Err(WireCodecError::TooLarge { .. })
+        Err(WireCodecError::TooManyFiles { max_files: 0 })
     ));
     // Malformed multipart cases
     assert!(parse_multipart_form("text/plain", b"x", 1).is_err());
@@ -702,7 +702,7 @@ async fn auth_store_shedding_job_queue_and_buffer() -> TestResult {
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     let body = axum::body::to_bytes(refused.into_body(), 1 << 16).await?;
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body)?,
+        serde_json::from_slice::<Value>(&body)?,
         json!({ "message": MISSING_INGESTION_TOKEN_MESSAGE })
     );
     shed.set_shed(IngestSignal::Metrics, Some(7));
@@ -786,6 +786,80 @@ fn multipart_headers_are_read_leniently_and_a_body_that_stops_is_refused() -> Te
             }
             other => return Err(format!("expected a refusal, got {other:?}").into()),
         }
+    }
+    Ok(())
+}
+
+/// #20733: a `;` or a quote in a name in quotes is part of it.
+#[test]
+fn a_name_in_quotes_is_read_whole() -> TestResult {
+    let ct = r#"multipart/form-data; charset=utf-8; Boundary = "b""#;
+    for (parameters, name, file_name) in [
+        (
+            r#"name="files"; filename="page;1.js.map""#,
+            "files",
+            "page;1.js.map",
+        ),
+        (
+            r#"filename="a \"b\"; name=c.map" ; NAME="files""#,
+            "files",
+            r#"a "b"; name=c.map"#,
+        ),
+        (
+            r#"name="a;b=c"; filename="C:\\maps\\a.map""#,
+            "a;b=c",
+            r"C:\maps\a.map",
+        ),
+        (
+            r#"name="files"; filename="C:\maps\a.map""#,
+            "files",
+            r"C:\maps\a.map",
+        ),
+        (
+            "name=files; filename=page 1.js.map; size=7",
+            "files",
+            "page 1.js.map",
+        ),
+        (r#"name="files"; filename="cut off"#, "files", "cut off"),
+    ] {
+        let body =
+            format!("--b\r\nContent-Disposition: form-data; {parameters}\r\n\r\n{{}}\r\n--b--\r\n");
+        let parsed = parse_multipart_form(ct, body.as_bytes(), 1)?;
+        let file = parsed.files.first().ok_or(parameters)?;
+        assert_eq!(
+            (file.field_name.as_str(), file.file_name.as_str()),
+            (name, file_name),
+            "{parameters}"
+        );
+    }
+    Ok(())
+}
+
+/// #20733: a form holds at most 200 text fields of at most 25 MB each.
+#[tokio::test]
+async fn a_form_with_too_much_text_is_told_how_much_it_may_hold() -> TestResult {
+    let ct = "multipart/form-data; boundary=b";
+    let form = |fields: usize, length: usize| {
+        let value = "v".repeat(length);
+        let field = format!("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n{value}\r\n");
+        field.repeat(fields) + "--b--\r\n"
+    };
+    let most = 25 * 1024 * 1024;
+    for (fields, length) in [(200, 1), (1, most)] {
+        let parsed = parse_multipart_form(ct, form(fields, length).as_bytes(), 0)?;
+        assert_eq!(parsed.fields.len(), fields);
+    }
+    for (fields, length) in [(201, 1), (1, most + 1)] {
+        let refusal = parse_multipart_form(ct, form(fields, length).as_bytes(), 0)
+            .err()
+            .ok_or("it was taken")?;
+        let answer = map_wire_codec_error(refusal);
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let said = axum::body::to_bytes(answer.into_body(), 1 << 16).await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&said)?,
+            json!({ "error": "A form can hold at most 200 text fields of at most 25 MB each." })
+        );
     }
     Ok(())
 }

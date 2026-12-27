@@ -1,6 +1,5 @@
 //! HTTP hardening & abuse-prevention guards for OneUptime Axum services:
 //! - `GzipRequestBody` & incremental `JsonElementTally`
-//! - `MultipartFormData` strict RFC 7578 parser & limit enforcer
 //! - `CaptchaVerifier` (hCaptcha `siteverify` POST client)
 //! - `SameOriginRequest` (`Sec-Fetch-Site` + `Origin` + page-script header + JSON checks)
 //! - `CorsConfig` & `cors_middleware` (with CloudEvents `OPTIONS` bypass)

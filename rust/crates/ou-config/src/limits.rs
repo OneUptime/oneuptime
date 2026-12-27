@@ -8,10 +8,9 @@ use crate::{ConfigWarning, EnvSource};
 /// gzip is unpacked: a request, telemetry, a file Data Security reads.
 pub const MAX_GZIP_STREAMS: usize = 50_000;
 
-/// The most source map files one upload may carry, and what
-/// `SOURCE_MAP_MAX_FILES_PER_REQUEST` is narrowed to: the shared multipart
-/// ceiling (`MAX_MULTIPART_FILES`).
-pub const SOURCE_MAP_FILES_PER_REQUEST_CEILING: usize = 50;
+/// The most files that one form may hold (Node's `MAX_MULTIPART_FILES`), and
+/// what `SOURCE_MAP_MAX_FILES_PER_REQUEST` is narrowed to.
+pub const MAX_FORM_FILES: usize = 50;
 
 /// The largest one source map may be, and what
 /// `SOURCE_MAP_MAX_FILE_SIZE_BYTES` is narrowed to: the shared multipart
@@ -40,7 +39,7 @@ impl Default for SourceMapLimits {
     /// Node's defaults, which `config.example.env` and the chart ship.
     fn default() -> Self {
         Self {
-            max_files_per_request: SOURCE_MAP_FILES_PER_REQUEST_CEILING,
+            max_files_per_request: MAX_FORM_FILES,
             max_file_size_bytes: SOURCE_MAP_FILE_SIZE_CEILING,
             max_maps_per_release: 1000,
         }
@@ -57,10 +56,7 @@ impl SourceMapLimits {
             max_files_per_request: narrowed(
                 env,
                 "SOURCE_MAP_MAX_FILES_PER_REQUEST",
-                (
-                    defaults.max_files_per_request,
-                    SOURCE_MAP_FILES_PER_REQUEST_CEILING,
-                ),
+                (defaults.max_files_per_request, MAX_FORM_FILES),
                 warnings,
             ),
             max_file_size_bytes: narrowed(

@@ -387,6 +387,29 @@ async fn dsym_files_sent_as_invalid_parts_are_refused_with_bad_request() -> Test
     Ok(())
 }
 
+/// #20733.
+#[tokio::test]
+async fn an_upload_of_too_many_symbol_files_is_told_how_many_it_may_hold() -> TestResult {
+    let (state, _) = setup();
+    let set_lower = state.clone().with_upload_max_files_per_request(2);
+    for (state, most) in [(state, 50), (set_lower, 2)] {
+        let files = vec![("dsym", "MyApp", &b"DATA"[..]); most + 1];
+        let sent = upload(
+            &secondary::router(state),
+            "build-key",
+            "multipart/form-data; boundary=d1",
+            multipart_body("d1", Some("ios-app"), &files),
+        )
+        .await?;
+        assert_eq!(sent.status, StatusCode::PAYLOAD_TOO_LARGE);
+        let said = format!(
+            "At most {most} files can be uploaded in one request. Split the upload across requests."
+        );
+        assert_eq!(sent.body, json!({ "error": said }));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_an_unpinned_server_key_uploads_dsyms() -> TestResult {
     let (state, app) = setup();

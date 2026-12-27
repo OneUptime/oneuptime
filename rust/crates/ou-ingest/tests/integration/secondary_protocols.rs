@@ -4905,18 +4905,23 @@ async fn an_older_pyroscope_sdks_upload_is_stored_under_its_service_and_time() -
     Ok(())
 }
 
-/// An SDK may send other files beside the profile, in any order.
+/// An SDK may send other files beside the profile, in any order. Of more than one form may hold it
+/// is told how many that is (#20733).
 #[tokio::test]
 async fn the_profile_of_an_upload_is_the_file_that_is_named_so() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k-1", "proj-1", "srv-secret"));
     let app = secondary::router(state);
-    for files in [
-        &[
-            ("prev_profile", "main;idle 7\n"),
-            ("profile", "main;query 42\n"),
-        ][..],
-        &[("cpu", "main;query 42\n")],
+    let beside = |files: usize| {
+        let mut files = vec![("prev_profile", "main;idle 7\n"); files];
+        files.push(("profile", "main;query 42\n"));
+        files
+    };
+    for (files, status) in [
+        (beside(1), StatusCode::OK),
+        (vec![("cpu", "main;query 42\n")], StatusCode::OK),
+        (beside(49), StatusCode::OK),
+        (beside(50), StatusCode::PAYLOAD_TOO_LARGE),
     ] {
         let parts: String = files
             .iter()
@@ -4933,10 +4938,17 @@ async fn the_profile_of_an_upload_is_the_file_that_is_named_so() -> TestResult {
             .header("authorization", "Bearer srv-secret")
             .header("content-type", "multipart/form-data; boundary=p")
             .body(Body::from(format!("{parts}--p--\r\n")))?;
-        assert_eq!(send(&app, request).await?.0, StatusCode::OK);
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.0, status);
+        if status != StatusCode::OK {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&answer.2)?,
+                json!({ "error": "At most 50 files can be uploaded in one request. Split the upload across requests." })
+            );
+        }
     }
     let samples = buffer.rows_for_table("ProfileSampleItemV3");
-    assert_eq!(samples.len(), 2);
+    assert_eq!(samples.len(), 3);
     assert!(samples.iter().all(|sample| sample["value"] == 42));
     Ok(())
 }

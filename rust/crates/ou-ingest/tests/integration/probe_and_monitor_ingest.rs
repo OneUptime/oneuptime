@@ -2703,8 +2703,12 @@ async fn inbound_emails_are_read_as_node_reads_them() -> TestResult {
         json!([{ "filename": "1.log", "contentType": "text/plain", "size": 6 }])
     );
     assert!(!emails[0].to_string().contains("secret"));
-    let (status, _, _) = send(&app, post(form, with_files(51))?).await?;
+    let (status, _, answer) = send(&app, post(form, with_files(51))?).await?;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer)?,
+        json!({ "error": "The email has more than 50 attachments." })
+    );
     assert!(queued().0.is_empty());
     Ok(())
 }

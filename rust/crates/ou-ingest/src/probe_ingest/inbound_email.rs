@@ -2,14 +2,12 @@ use super::*;
 use crate::wire::{map_wire_codec_error, multipart_parts, ParsedMultipart};
 use ou_config::js;
 use ou_config::js_json::{js_to_string, JsValue};
+use ou_config::limits::MAX_FORM_FILES;
 use ou_monitor::email_addresses::parse_addresses;
 use ou_security::request_body::text_in;
 
 /// Node's refusal of an email addressed to nothing on the inbound domain.
 pub const INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE: &str = "Invalid recipient. The email was not sent to the address of a monitor or a workflow on the inbound email domain.";
-
-/// The most attachments an email may have (`MAX_MULTIPART_FILES`).
-const MAX_ATTACHMENTS: usize = 50;
 
 /// An email as SendGrid's Inbound Parse posts it: a form, or the same fields as JSON.
 enum PostedEmail {
@@ -20,7 +18,7 @@ enum PostedEmail {
 /// SendGrid hands the text of an email on as it was written, and says in `charsets` which
 /// character set each field is in.
 fn read_form(content_type: &str, body: &[u8]) -> Result<ParsedMultipart, WireCodecError> {
-    let parts = multipart_parts(content_type, body, MAX_ATTACHMENTS)?;
+    let parts = multipart_parts(content_type, body, MAX_FORM_FILES)?;
     let charsets: Map<String, Value> = parts
         .iter()
         .find(|part| part.field_name == "charsets")
@@ -40,9 +38,9 @@ impl PostedEmail {
         {
             return match read_form(content_type, body) {
                 Ok(form) => Ok(Self::Form(form)),
-                Err(WireCodecError::TooLarge { .. }) => Err(json_refusal(
+                Err(WireCodecError::TooManyFiles { max_files }) => Err(json_refusal(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    format!("The email has more than {MAX_ATTACHMENTS} attachments."),
+                    format!("The email has more than {max_files} attachments."),
                 )),
                 Err(error) => Err(map_wire_codec_error(error)),
             };

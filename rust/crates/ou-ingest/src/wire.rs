@@ -207,6 +207,17 @@ pub enum WireCodecError {
     /// More than is accepted once its rows are counted.
     #[error(transparent)]
     UnpackedTooLarge(#[from] UnpackedTooLarge),
+    /// More files than one form may hold.
+    #[error(
+        "At most {max_files} files can be uploaded in one request. Split the upload across requests."
+    )]
+    TooManyFiles {
+        /// How many it may hold.
+        max_files: usize,
+    },
+    /// More text fields than one form may hold, or a longer one.
+    #[error("A form can hold at most {MAX_FORM_FIELDS} text fields of at most {MAX_FORM_FIELD_MB} MB each.")]
+    TooMuchFormText,
     /// Unsupported `Content-Encoding`.
     #[error("unsupported content encoding: {0}")]
     UnsupportedEncoding(String),
@@ -917,6 +928,11 @@ impl ProtoWriter {
 // 4. Pure-Rust RFC 7578 Multipart Form Parser
 // ============================================================================
 
+/// The most text fields that one form may hold (Node's `MAX_MULTIPART_FIELDS`).
+const MAX_FORM_FIELDS: usize = 200;
+/// The most that one of them may hold, in MB (Node's `MAX_MULTIPART_FIELD_BYTES`).
+const MAX_FORM_FIELD_MB: usize = 25;
+
 /// A file part extracted from a `multipart/form-data` request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultipartFile {
@@ -973,16 +989,10 @@ pub fn extract_multipart_boundary(content_type: &str) -> Option<String> {
     if !lower.contains("multipart/form-data") {
         return None;
     }
-    for part in content_type.split(';').skip(1) {
-        let Some((name, val)) = part.trim().split_at_checked("boundary=".len()) else {
-            continue;
-        };
-        let val = val.trim().trim_matches('"');
-        if name.eq_ignore_ascii_case("boundary=") && !val.is_empty() {
-            return Some(val.to_string());
-        }
-    }
-    None
+    header_parameters(content_type)
+        .into_iter()
+        .find(|(name, value)| name == "boundary" && !value.is_empty())
+        .map(|(_, boundary)| boundary)
 }
 
 /// Parses a `multipart/form-data` payload into text fields and file parts.
@@ -1005,7 +1015,8 @@ pub(crate) struct MultipartPart<'a> {
     pub(crate) payload: &'a [u8],
 }
 
-/// The parts of a `multipart/form-data` payload, at most `max_files` of them files.
+/// The parts of a `multipart/form-data` payload, at most `max_files` of them files and
+/// [`MAX_FORM_FIELDS`] of them text fields.
 pub(crate) fn multipart_parts<'a>(
     content_type: &str,
     body: &'a [u8],
@@ -1017,7 +1028,7 @@ pub(crate) fn multipart_parts<'a>(
 
     let delimiter = format!("--{boundary}").into_bytes();
     let mut parts = Vec::new();
-    let mut files = 0;
+    let (mut files, mut fields) = (0, 0);
     let mut pos = find_subsequence(body, &delimiter, 0).ok_or_else(|| {
         WireCodecError::InvalidMultipart("opening boundary not found".to_string())
     })?;
@@ -1057,11 +1068,16 @@ pub(crate) fn multipart_parts<'a>(
         let headers = String::from_utf8_lossy(header_bytes);
         let (field_name, file_name) = parse_content_disposition(&headers)?;
 
-        files += usize::from(file_name.is_some());
-        if files > max_files {
-            return Err(WireCodecError::TooLarge {
-                max_bytes: max_files,
-            });
+        if file_name.is_some() {
+            files += 1;
+            if files > max_files {
+                return Err(WireCodecError::TooManyFiles { max_files });
+            }
+        } else {
+            fields += 1;
+            if fields > MAX_FORM_FIELDS || payload.len() > MAX_FORM_FIELD_MB * 1024 * 1024 {
+                return Err(WireCodecError::TooMuchFormText);
+            }
         }
         parts.push(MultipartPart {
             field_name,
@@ -1109,26 +1125,19 @@ fn find_subsequence(haystack: &[u8], needle: &[u8], start: usize) -> Option<usiz
         .map(|idx| start + idx)
 }
 
+/// The name of a part's field, and of its file when it is one.
 fn parse_content_disposition(headers: &str) -> Result<(String, Option<String>), WireCodecError> {
-    let mut name: Option<String> = None;
-    let mut filename: Option<String> = None;
-
-    for line in headers.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-disposition") {
-                for param in v.split(';').skip(1) {
-                    let trimmed = param.trim();
-                    if let Some((pk, pv)) = trimmed.split_once('=') {
-                        let pk_lower = pk.trim().to_ascii_lowercase();
-                        let cleaned = pv.trim().trim_matches('"').to_string();
-                        if pk_lower == "name" {
-                            name = Some(cleaned);
-                        } else if pk_lower == "filename" {
-                            filename = Some(cleaned);
-                        }
-                    }
-                }
-            }
+    let parameters = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(header, _)| header.trim().eq_ignore_ascii_case("content-disposition"))
+        .flat_map(|(_, value)| header_parameters(value));
+    let (mut name, mut filename) = (None, None);
+    for (parameter, value) in parameters {
+        match parameter.as_str() {
+            "name" => name = Some(value),
+            "filename" => filename = Some(value),
+            _ => {}
         }
     }
 
@@ -1136,6 +1145,50 @@ fn parse_content_disposition(headers: &str) -> Result<(String, Option<String>), 
         WireCodecError::InvalidMultipart("part missing Content-Disposition name".to_string())
     })?;
     Ok((field_name, filename))
+}
+
+/// The parameters of a header such as `form-data; name="map"; filename="page;1.js.map"`, each
+/// with its name in small letters. A value in quotes is read whole, a `;` in it too.
+fn header_parameters(header: &str) -> Vec<(String, String)> {
+    let mut parameters = Vec::new();
+    let mut rest = header;
+    while let Some((_, parameter)) = rest.split_once(';') {
+        rest = parameter;
+        let Some(name_end) = rest.find([';', '=']) else {
+            break;
+        };
+        let (name, value) = rest.split_at(name_end);
+        // One without a value says nothing here.
+        let Some(value) = value.strip_prefix('=').map(str::trim_start) else {
+            continue;
+        };
+        let value = if let Some(quoted) = value.strip_prefix('"') {
+            let (text, after) = until_quote(quoted);
+            rest = after;
+            text
+        } else {
+            rest = value;
+            let end = value.find(';').unwrap_or(value.len());
+            value[..end].trim_end().to_string()
+        };
+        parameters.push((name.trim().to_ascii_lowercase(), value));
+    }
+    parameters
+}
+
+/// The text before the quote that ends it, with `\"` and `\\` in it as the character that each
+/// stands for, and what comes after that quote.
+fn until_quote(quoted: &str) -> (String, &str) {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(next) = chars.next() {
+        match next {
+            '"' => break,
+            '\\' if chars.as_str().starts_with(['"', '\\']) => text.extend(chars.next()),
+            next => text.push(next),
+        }
+    }
+    (text, chars.as_str())
 }
 
 /// The address of the transport peer a request came over, when the server is
@@ -1440,7 +1493,9 @@ pub fn map_wire_codec_error(err: WireCodecError) -> Response {
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("Payload exceeds maximum size of {max_bytes} bytes."),
         ),
-        WireCodecError::UnpackedTooLarge(err) => {
+        WireCodecError::UnpackedTooLarge(_)
+        | WireCodecError::TooManyFiles { .. }
+        | WireCodecError::TooMuchFormText => {
             json_refusal(StatusCode::PAYLOAD_TOO_LARGE, err.to_string())
         }
         WireCodecError::UnsupportedEncoding(enc) => json_refusal(
