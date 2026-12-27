@@ -2092,4 +2092,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn weak_tls_fix_matches_every_cloud_spelling_and_skips_safe_versions() {
+        for (weak, fixed) in [
+            ("tls1_0", "TLS1_2"),
+            ("tls1_1", "TLS1_2"),
+            ("tls10", "Tls12"),
+            ("tls11", "Tls12"),
+            ("tls1.0", "TLS1.2"),
+            ("tls1.1", "TLS1.2"),
+            ("tlsv1", "TLSv1.2"),
+            ("tlsv1.0", "TLSv1.2"),
+            ("tlsv1.1", "TLSv1.2"),
+            ("tlsv1_0", "TLSv1_2"),
+            ("tlsv1_1", "TLSv1_2"),
+            ("1.0", "1.2"),
+            ("1.1", "1.2"),
+            ("tls_1_0", "TLS_1_2"),
+            ("tls_1_1", "TLS_1_2"),
+            ("policy-min-tls-1-0-2019-07", "Policy-Min-TLS-1-2-2019-07"),
+        ] {
+            assert_eq!(weak_tls_fix(weak), Some(fixed), "{weak}");
+        }
+        assert_eq!(weak_tls_fix("tls1_2"), None);
+        assert_eq!(weak_tls_fix("1.3"), None);
+    }
 }

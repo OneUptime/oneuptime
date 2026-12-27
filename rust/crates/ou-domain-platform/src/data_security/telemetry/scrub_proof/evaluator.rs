@@ -1138,4 +1138,144 @@ mod tests {
         assert!(!is_clean_value("body", &before, &setup, recognitions));
         Ok(())
     }
+
+    #[test]
+    fn scrub_row_for_proof_covers_rum_sessions_logs_and_exceptions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let email_rule =
+            |fields_to_scrub: ScrubFieldsTarget| -> Result<CompiledScrubRule, &'static str> {
+                compile_scrub_rules(vec![ScrubRule {
+                    id: "00000000-0000-4000-8000-000000000001".to_string(),
+                    name: "Mask email".to_string(),
+                    pattern_type: ScrubPatternType::Email,
+                    custom_regex: None,
+                    scrub_action: ScrubActionType::Mask,
+                    fields_to_scrub,
+                    service_id: None,
+                    service_name: None,
+                    attribute_keys: Vec::new(),
+                    sort_order: 0,
+                }])
+                .into_iter()
+                .next()
+                .ok_or("compiled email rule")
+            };
+
+        let log_both_rule = email_rule(ScrubFieldsTarget::Both)?;
+        let all_rule = email_rule(ScrubFieldsTarget::All)?;
+        let attrs_only_rule = email_rule(ScrubFieldsTarget::Attributes)?;
+
+        // 1. RumSessions: scrubs `readTags` while preserving numeric tag when rule keeps numbers.
+        let mut rum_row = Map::new();
+        rum_row.insert(
+            "readTags".to_string(),
+            json!([["user.email", "alice@acme.example"], ["retry.count", "42"]]),
+        );
+        let rum_out = scrub_row_for_proof(
+            &ScrubRowContext {
+                project_id: "proj-1",
+                owner_id: "rum-1",
+                source: TelemetrySampleSource::RumSessions,
+                signal: ScrubRuleSignal::Trace,
+                compiled: &log_both_rule,
+                place_key: Some("retry.count"),
+                encryption_secret: "proof-secret",
+            },
+            &rum_row,
+        );
+        let rum_tags = rum_out["readTags"].to_string();
+        assert!(!rum_tags.contains("alice@acme.example"), "{rum_tags}");
+        assert!(rum_tags.contains("\"42\""), "{rum_tags}");
+
+        // 2. Log: scrubs both `readBody` and `readAttributes`.
+        let mut log_row = Map::new();
+        log_row.insert("readBody".to_string(), json!("Contact bob@acme.example"));
+        log_row.insert(
+            "readAttributes".to_string(),
+            json!([
+                ["user.email", "bob@acme.example"],
+                ["http.status_code", "200"]
+            ]),
+        );
+        let log_out = scrub_row_for_proof(
+            &ScrubRowContext {
+                project_id: "proj-1",
+                owner_id: "svc-1",
+                source: TelemetrySampleSource::Logs,
+                signal: ScrubRuleSignal::Log,
+                compiled: &log_both_rule,
+                place_key: Some("http.status_code"),
+                encryption_secret: "proof-secret",
+            },
+            &log_row,
+        );
+        assert!(
+            !log_out["readBody"]
+                .as_str()
+                .unwrap_or("")
+                .contains("bob@acme.example"),
+            "{log_out:?}"
+        );
+        assert!(!log_out["readAttributes"]
+            .to_string()
+            .contains("bob@acme.example"));
+        assert!(log_out["readAttributes"].to_string().contains("\"200\""));
+
+        // 3. Exceptions: attributes-only rule leaves exception untouched; `All`/`Events` rule
+        //    scrubs `readAttributes`, `readMessage`, and `readStackTrace`.
+        let mut exc_row = Map::new();
+        exc_row.insert(
+            "readAttributes".to_string(),
+            json!([["user.email", "carol@acme.example"]]),
+        );
+        exc_row.insert(
+            "readMessage".to_string(),
+            json!("Failed for carol@acme.example"),
+        );
+        exc_row.insert(
+            "readStackTrace".to_string(),
+            json!("at send(carol@acme.example)"),
+        );
+        let untouched = scrub_row_for_proof(
+            &ScrubRowContext {
+                project_id: "proj-1",
+                owner_id: "svc-1",
+                source: TelemetrySampleSource::Exceptions,
+                signal: ScrubRuleSignal::Trace,
+                compiled: &attrs_only_rule,
+                place_key: None,
+                encryption_secret: "proof-secret",
+            },
+            &exc_row,
+        );
+        assert_eq!(
+            untouched["readMessage"],
+            json!("Failed for carol@acme.example")
+        );
+
+        let scrubbed_exc = scrub_row_for_proof(
+            &ScrubRowContext {
+                project_id: "proj-1",
+                owner_id: "svc-1",
+                source: TelemetrySampleSource::Exceptions,
+                signal: ScrubRuleSignal::Trace,
+                compiled: &all_rule,
+                place_key: None,
+                encryption_secret: "proof-secret",
+            },
+            &exc_row,
+        );
+        assert!(!scrubbed_exc["readMessage"]
+            .as_str()
+            .unwrap_or("")
+            .contains("carol@acme.example"));
+        assert!(!scrubbed_exc["readStackTrace"]
+            .as_str()
+            .unwrap_or("")
+            .contains("carol@acme.example"));
+        assert!(!scrubbed_exc["readAttributes"]
+            .to_string()
+            .contains("carol@acme.example"));
+        Ok(())
+    }
 }
