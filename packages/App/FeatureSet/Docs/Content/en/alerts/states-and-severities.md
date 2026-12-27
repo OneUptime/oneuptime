@@ -48,7 +48,7 @@ Every new project starts with three alert states, in this order:
 | **Acknowledged** | `2`     | `isAcknowledgedState` | `#ffbf53` | Someone is on it, and paging stops.             |
 | **Resolved**     | `3`     | `isResolvedState`     | `#2ab57d` | The alert is over and no longer counts as active. |
 
-The three flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, created before acknowledged before resolved, and they cannot be deleted: their **Delete** stays locked, and says why.
+The three flagged states carry a **Built-in** tag on the settings page. You can rename, recolor and drag them, but they keep their order, created before acknowledged before resolved, and they cannot be deleted: their **Delete** stays locked, and says why. They keep their flags too: a change sent through the API, Terraform or a workflow that would take a flag off, or give it to a second state, is refused, and says why.
 
 ## What each flag does
 

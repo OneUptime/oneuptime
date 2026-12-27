@@ -122,7 +122,7 @@ stateDiagram-v2
 | **인지됨**       | 2    | 노랑 (`#ffbf53`)     | 누군가 인시던트를 맡아 작업하고 있습니다.                                 |
 | **해결됨**       | 3    | 초록 (`#2ab57d`)     | 인시던트가 끝났습니다. 해결하면 상태 페이지에서 내려갑니다.               |
 
-이름은 그저 레이블입니다. 실제로 동작을 결정하는 것은 상태 행의 세 가지 불리언 값 `isCreatedState`, `isAcknowledgedState`, `isResolvedState`입니다. 각 플래그는 프로젝트마다 한 상태만 갖는 것이 전제입니다.
+이름은 그저 레이블입니다. 실제로 동작을 결정하는 것은 상태 행의 세 가지 불리언 값 `isCreatedState`, `isAcknowledgedState`, `isResolvedState`입니다. 각 플래그는 프로젝트마다 한 상태만 갖습니다.
 
 이 구분은 생각보다 중요합니다.
 

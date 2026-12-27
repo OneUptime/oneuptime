@@ -333,7 +333,7 @@ Dra statusen i håndtaket. En status lenger ned i listen regnes som verre enn al
 En status gjør ingenting før et kriterium flytter monitorer til den. Velg den i **Endre monitorstatus til** på kriteriet som skal sette den.
 :::
 
-Den driftsklare statusen og offline-statusen er merket **Innebygd**: du kan gi dem nytt navn og endre fargen, men ikke slette dem. På OneUptime Cloud krever det Growth-planen å opprette eller endre en status. Å administrere statuser krever rollen Prosjekteier, Prosjektadministrator eller Monitoradministrator, eller en egendefinert rolle med tilsvarende tillatelse for monitorstatuser.
+Den driftsklare statusen og offline-statusen er merket **Innebygd**: du kan gi dem nytt navn og endre fargen, men ikke slette dem. Gjennom API-et og Terraform kan du merke flere statuser som driftsklare eller offline, og et prosjekt beholder alltid minst én av hver. På OneUptime Cloud krever det Growth-planen å opprette eller endre en status. Å administrere statuser krever rollen Prosjekteier, Prosjektadministrator eller Monitoradministrator, eller en egendefinert rolle med tilsvarende tillatelse for monitorstatuser.
 
 ### Statustidslinjen
 

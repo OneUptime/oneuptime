@@ -50,7 +50,7 @@ Varje nytt projekt börjar med fyra underhållstillstånd, i den här ordningen:
 | **Avslutad**   | `3`     | `isEndedState`     | `#4a4a4a` | Fönstret är över, och kontrollerna återupptas.                 |
 | **Slutförd**   | `4`     | `isResolvedState`  | `#2ab57d` | Någon har godkänt arbetet, och påminnelserna till ägarna upphör. |
 
-De fyra flaggade tillstånden har märket **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en ny färg och dra dem, men de behåller sin ordning och kan inte tas bort: deras **Ta bort** förblir låst och säger varför.
+De fyra flaggade tillstånden har märket **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en ny färg och dra dem, men de behåller sin ordning och kan inte tas bort: deras **Ta bort** förblir låst och säger varför. De behåller även sina flaggor: en ändring som skickas genom API:t, Terraform eller ett arbetsflöde och som skulle ta bort en flagga, eller ge den till ett andra tillstånd, avvisas med orsaken.
 
 **Avslutad** och **Slutförd** är båda över. Skillnaden är vem som flyttar händelsen: OneUptime flyttar den till **Avslutad** vid dess **Slutar den**, och en person, en chattknapp eller API:et flyttar den till **Slutförd** när arbetet är kontrollerat.
 

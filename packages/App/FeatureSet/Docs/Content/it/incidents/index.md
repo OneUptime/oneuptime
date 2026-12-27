@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Riconosciuto**   | 2      | Giallo (`#ffbf53`)  | Qualcuno ha preso in carico l'incidente e ci sta lavorando.              |
 | **Risolto**        | 3      | Verde (`#2ab57d`)   | L'incidente è finito. È la risoluzione a toglierlo dalla vostra pagina di stato. |
 
-I nomi sono solo etichette: ciò che governa davvero il comportamento sono tre booleani sulla riga dello stato: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Ci si aspetta che un solo stato per progetto abbia ciascun flag.
+I nomi sono solo etichette: ciò che governa davvero il comportamento sono tre booleani sulla riga dello stato: `isCreatedState`, `isAcknowledgedState` e `isResolvedState`. Un progetto ha un solo stato con ciascun flag.
 
 Questa distinzione conta più di quanto sembri:
 

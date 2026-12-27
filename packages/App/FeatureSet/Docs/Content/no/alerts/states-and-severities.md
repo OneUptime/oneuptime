@@ -48,7 +48,7 @@ Hvert nytt prosjekt starter med tre varseltilstander, i denne rekkefølgen:
 | **Bekreftet**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Noen tar seg av det, og tilkallingen stopper.     |
 | **Løst**         | `3`     | `isResolvedState`     | `#2ab57d` | Varselet er over og teller ikke lenger som aktivt. |
 
-De tre tilstandene med flagg har merket **Innebygd** på innstillingssiden. Du kan gi dem nytt navn, ny farge og dra dem, men de beholder rekkefølgen, opprettet før bekreftet før løst, og de kan ikke slettes: **Slett** forblir låst og forteller hvorfor.
+De tre tilstandene med flagg har merket **Innebygd** på innstillingssiden. Du kan gi dem nytt navn, ny farge og dra dem, men de beholder rekkefølgen, opprettet før bekreftet før løst, og de kan ikke slettes: **Slett** forblir låst og forteller hvorfor. De beholder også flaggene sine: en endring sendt gjennom API-et, Terraform eller en arbeidsflyt som ville fjerne et flagg, eller gi det til enda en tilstand, avvises med en begrunnelse.
 
 ## Hva hvert flagg gjør
 

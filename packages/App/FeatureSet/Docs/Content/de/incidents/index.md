@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bestätigt** | 2 | Gelb (`#ffbf53`) | Jemand hat den Vorfall übernommen und arbeitet daran. |
 | **Behoben** | 3 | Grün (`#2ab57d`) | Der Vorfall ist vorbei. Erst das Beheben nimmt ihn von Ihrer Statusseite. |
 
-Die Namen sind nur Beschriftungen – was das Verhalten tatsächlich steuert, sind drei boolesche Werte am Status: `isCreatedState`, `isAcknowledgedState` und `isResolvedState`. Pro Projekt soll jeweils nur ein Status jedes Flag tragen.
+Die Namen sind nur Beschriftungen – was das Verhalten tatsächlich steuert, sind drei boolesche Werte am Status: `isCreatedState`, `isAcknowledgedState` und `isResolvedState`. Ein Projekt hat zu jedem Flag genau einen Status.
 
 Diese Unterscheidung ist wichtiger, als sie klingt:
 

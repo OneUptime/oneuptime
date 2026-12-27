@@ -122,7 +122,7 @@ stateDiagram-v2
 | **已确认**       | 2    | 黄色（`#ffbf53`）  | 有人接手了事件并正在处理。                                                |
 | **已解决**       | 3    | 绿色（`#2ab57d`）  | 事件已经结束。正是解决操作让它从状态页上撤下。                            |
 
-名称只是标签——真正决定行为的是状态行上的三个布尔值：`isCreatedState`、`isAcknowledgedState` 和 `isResolvedState`。每个项目中，每个标志预期只由一个状态持有。
+名称只是标签——真正决定行为的是状态行上的三个布尔值：`isCreatedState`、`isAcknowledgedState` 和 `isResolvedState`。每个项目中，每个标志只由一个状态持有。
 
 这个区别比听起来更重要：
 

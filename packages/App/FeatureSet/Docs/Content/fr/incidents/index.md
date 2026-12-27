@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Pris en compte** | 2     | Jaune (`#ffbf53`)    | Quelqu'un a pris l'incident en main et travaille dessus.                  |
 | **Résolu**         | 3     | Vert (`#2ab57d`)     | L'incident est terminé. C'est sa résolution qui le retire de votre page de statut. |
 
-Les noms ne sont que des libellés — ce qui pilote réellement le comportement, ce sont trois booléens sur la ligne d'état : `isCreatedState`, `isAcknowledgedState` et `isResolvedState`. Un seul état par projet est censé porter chaque indicateur.
+Les noms ne sont que des libellés — ce qui pilote réellement le comportement, ce sont trois booléens sur la ligne d'état : `isCreatedState`, `isAcknowledgedState` et `isResolvedState`. Dans un projet, chaque indicateur est porté par un seul état.
 
 Cette distinction compte plus qu'il n'y paraît :
 
