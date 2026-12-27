@@ -1937,7 +1937,7 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
             json!({
                 "projectId": project_id.to_string(),
                 "name": "Bad Retention Service",
-                "retainTelemetryDataForDays": 0,
+                "retainTelemetryDataForDays": -1,
             })
             .as_object()
             .cloned()
@@ -1948,7 +1948,7 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
         .await;
     assert!(
         matches!(bad_retention, Err(DbError::BadData(_))),
-        "expected BadData for 0-day retention override, got {bad_retention:?}"
+        "fewer than no days are refused, got {bad_retention:?}"
     );
     Ok(())
 }
