@@ -192,7 +192,7 @@ Forpliktelser lager varsler som tilkaller via vaktpolicyer som ethvert varsel. U
 - **Varsle ved utnyttelse under**: til å begynne med 80 %, av de siste 7 dagene til en forpliktelse, når den har kjørt en uke. Varselet løses når bruken er tilbake.
 - **Varsle ved dekning under**: til å begynne med 60 %, av forbruket en kontos forpliktelser av én type kunne dekket, etter å ha dekket mer. Det løses når dekningen er tilbake. Tomt lager dekning ikke noe varsel.
 
-**Varsle om forpliktelser** slår dem alle av, og **Varselsalvor**, **Vaktpolicyer** og **Eiere** sier hvor alvorlige de er, hvem som tilkalles og hvem som eier dem. Hvert varsel sier hva forpliktelsen dekker og hva den betalte for, og viser til fornyelsesplanen. Et varsel løses av seg selv når forpliktelsen utløper, fornyes eller ikke lenger vises. Når de slås på igjen, varsler en forpliktelse som har nådd en av de dagene på nytt, og det gjør også en konto der dekningen fortsatt er under.
+**Varsle om forpliktelser** slår dem alle av, og **Varselsalvor**, **Vaktpolicyer** og **Eiere** sier hvor alvorlige de er, hvem som tilkalles og hvem som eier dem. Hvert varsel sier hva forpliktelsen dekker og hva den betalte for, og viser til fornyelsesplanen. Et varsel løses av seg selv når forpliktelsen utløper, fornyes eller ikke lenger vises. Å slette en skykonto løser også varslene om forpliktelsene og dekningen dens, innen en time. Når de slås på igjen, varsler en forpliktelse som har nådd en av de dagene på nytt, og det gjør også en konto der dekningen fortsatt er under.
 
 ## Gjennomfør besparelser
 
