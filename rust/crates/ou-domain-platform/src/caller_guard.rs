@@ -863,4 +863,34 @@ mod tests {
                 if message == "One project at a time."
         ));
     }
+
+    #[tokio::test]
+    async fn envelopes_format_mattermost_press_dialog_and_plain_text_refusals(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let press = Envelope::MattermostPress.answer(ExceptionCode::BadDataException, "nope");
+        assert_eq!(press.status(), StatusCode::OK);
+        let press_body = axum::body::to_bytes(press.into_body(), 4096).await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&press_body)?,
+            json!({ "ephemeral_text": "nope" })
+        );
+
+        let dialog = Envelope::MattermostDialog.answer(ExceptionCode::NotAuthorizedException, "no");
+        assert_eq!(dialog.status(), StatusCode::OK);
+        let dialog_body = axum::body::to_bytes(dialog.into_body(), 4096).await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&dialog_body)?,
+            json!({ "error": "no" })
+        );
+
+        let plain = Envelope::PlainText.answer(ExceptionCode::BadDataException, "broken");
+        assert_eq!(plain.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            plain.headers().get(header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/plain; charset=utf-8"))
+        );
+        let plain_body = axum::body::to_bytes(plain.into_body(), 4096).await?;
+        assert_eq!(plain_body.as_ref(), b"broken");
+        Ok(())
+    }
 }

@@ -36,7 +36,8 @@ use ou_domain_platform::security_playbook_decision::{
 };
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
+    SecurityPlaybookRunRecord,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::PgJobQueue;
@@ -1613,5 +1614,367 @@ async fn declare_incident_clips_overlong_security_case_title() -> TestResult {
             .await?;
     assert_eq!(title.chars().count(), 500);
     assert!(title.starts_with("CASE-42: ") || title.starts_with("#42: ") || title.contains("42: "));
+    Ok(())
+}
+
+#[tokio::test]
+async fn playbook_approval_routes_waf_write_auth_and_pg_playbook_store_edges() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let (project, starter_user) = seed_project_and_user(&pool, "Approval & WAF Tenant").await?;
+    let approver_user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 'approver@acme.test', 'Ada Approver', 'ada-approver', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(approver_user)
+    .execute(&pool)
+    .await?;
+
+    let (status_id, priority_id) = seed_case_taxonomy(&pool, project).await?;
+    let case_id = seed_case(
+        &pool,
+        SeedCase {
+            project_id: project,
+            status_id,
+            priority_id,
+            incident_id: None,
+            number: 55,
+            title: "Approval & WAF Case",
+            entities: json!([]),
+        },
+    )
+    .await?;
+
+    // 1. decide_playbook_run PG targets validation (non-array, empty item, valid narrowing).
+    let run_id = Uuid::new_v4();
+    let steps = json!([{
+        "id": "step-1",
+        "action": "Block Address",
+        "requiresApproval": true,
+        "config": {}
+    }]);
+    let step_results = json!([{
+        "stepId": "step-1",
+        "action": "Block Address",
+        "status": "Waiting for Approval",
+        "targets": [
+            { "type": "IP Address", "value": "198.51.100.10", "state": "Proposed" },
+            { "type": "IP Address", "value": "198.51.100.11", "state": "Proposed" }
+        ]
+    }]);
+    sqlx::query(
+        r#"INSERT INTO "SecurityPlaybookRun" (
+               "_id", "version", "projectId", "securityCaseId", "playbookName",
+               "trigger", "status", "steps", "stepResults", "currentStepIndex",
+               "triggeredByUserId", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES (
+               $1, 1, $2, $3, 'Containment',
+               'Manual', 'Waiting for Approval', $4, $5, 0,
+               $6, 'System', NOW(), NOW()
+           )"#,
+    )
+    .bind(run_id)
+    .bind(project)
+    .bind(case_id)
+    .bind(&steps)
+    .bind(&step_results)
+    .bind(starter_user)
+    .execute(&pool)
+    .await?;
+
+    let (state, router) = build_hooked_platform(&pool)?;
+    let pid = project.to_string();
+    let approver_uid = approver_user.to_string();
+    let approver_headers = common::user_headers(&approver_uid, &pid);
+
+    let non_array = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &approver_headers,
+        &json!({ "targets": "198.51.100.10" }),
+    )
+    .await?;
+    assert_eq!(non_array.status, StatusCode::BAD_REQUEST);
+    assert!(
+        non_array
+            .text()?
+            .contains("targets must be an array of target values."),
+        "body: {}",
+        non_array.text()?
+    );
+
+    let blank_target = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &approver_headers,
+        &json!({ "targets": ["  "] }),
+    )
+    .await?;
+    assert_eq!(blank_target.status, StatusCode::BAD_REQUEST);
+    assert!(
+        blank_target
+            .text()?
+            .contains("Each target in targets must be a non-empty string."),
+        "body: {}",
+        blank_target.text()?
+    );
+
+    let narrowed = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/security-playbook-run/{run_id}/approve"),
+        &approver_headers,
+        &json!({ "targets": ["198.51.100.10"], "comment": "Only block .10" }),
+    )
+    .await?;
+    assert_eq!(
+        narrowed.status,
+        StatusCode::OK,
+        "body: {}",
+        narrowed.text()?
+    );
+    let narrowed_json = narrowed.json()?;
+    assert_eq!(narrowed_json["keptTargets"], json!(["198.51.100.10"]));
+
+    // 2. approval_readout: pick_asked_step_index (multi-step finished run walking back to step 0)
+    //    and approval_source (AI trigger, active automatic response policy, deleted policy fallback).
+    let policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityAutomaticResponsePolicy" (
+               "_id", "version", "projectId", "name", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Scanners Policy', NOW(), NOW())"#,
+    )
+    .bind(policy_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+
+    let missing_policy_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityAutomaticResponsePolicy" (
+               "_id", "version", "projectId", "name", "deletedAt", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Removed Policy', NOW(), NOW(), NOW())"#,
+    )
+    .bind(missing_policy_id)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let multi_steps = json!([
+        { "id": "s0", "action": "Block Address", "requiresApproval": true, "config": {} },
+        { "id": "s1", "action": "Add Note", "requiresApproval": false, "config": {} }
+    ]);
+    let multi_results = json!([
+        {
+            "stepId": "s0",
+            "action": "Block Address",
+            "status": "Succeeded",
+            "approval": { "decision": "Approved", "decidedByUserId": approver_uid, "decidedAt": Utc::now().to_rfc3339() },
+            "targets": [{ "type": "IP Address", "value": "198.51.100.10", "state": "Done" }]
+        },
+        { "stepId": "s1", "action": "Add Note", "status": "Succeeded" }
+    ]);
+
+    for (trigger, policy_opt, expected_source_piece) in [
+        ("OneUptime AI", None, "OneUptime AI"),
+        ("Automatic Response", Some(policy_id), "Scanners Policy"),
+        (
+            "Automatic Response",
+            Some(missing_policy_id),
+            "Automatic Response Policy",
+        ),
+    ] {
+        let r_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "SecurityPlaybookRun" (
+                   "_id", "version", "projectId", "securityCaseId",
+                   "securityAutomaticResponsePolicyId", "playbookName",
+                   "trigger", "status", "steps", "stepResults", "currentStepIndex",
+                   "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4, 'Multi-Step',
+                   $5, 'Succeeded', $6, $7, 1,
+                   'System', NOW(), NOW()
+               )"#,
+        )
+        .bind(r_id)
+        .bind(project)
+        .bind(case_id)
+        .bind(policy_opt)
+        .bind(trigger)
+        .bind(&multi_steps)
+        .bind(&multi_results)
+        .execute(&pool)
+        .await?;
+
+        let readout = send(
+            &router,
+            Method::POST,
+            &format!("/api/security-playbook-run/{r_id}/approval"),
+            &approver_headers,
+            None,
+        )
+        .await?;
+        assert_eq!(
+            readout.status,
+            StatusCode::OK,
+            "trigger={trigger} body={}",
+            readout.text()?
+        );
+        let body = readout.json()?;
+        assert_eq!(
+            body["stepIndex"],
+            json!(0),
+            "pick_asked_step_index {trigger}"
+        );
+        assert!(
+            body["source"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected_source_piece)),
+            "trigger={trigger} source={}",
+            body["source"]
+        );
+    }
+
+    // 3. POST /api/security-block-cloud-waf/candidates (`authorize_cloud_waf_write`):
+    //    unauthenticated -> 401, member without SecurityAdmin/ProjectAdmin -> refused,
+    //    invalid project UUID -> 400, owner on PG -> 200.
+    let unauth = send(
+        &router,
+        Method::POST,
+        "/api/security-block-cloud-waf/candidates",
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+
+    let viewer_headers =
+        common::member_with_grants(&approver_uid, &pid, &[("ReadSecurityCase", &[])]);
+    let viewer = send(
+        &router,
+        Method::POST,
+        "/api/security-block-cloud-waf/candidates",
+        &viewer_headers,
+        None,
+    )
+    .await?;
+    assert!(
+        viewer.status == StatusCode::FORBIDDEN || viewer.status == StatusCode::UNPROCESSABLE_ENTITY,
+        "unexpected viewer status {} body {}",
+        viewer.status,
+        viewer.text()?
+    );
+    assert!(viewer
+        .text()?
+        .contains("Adding, checking and removing a WAF takes a role"));
+
+    let bad_tenant = common::user_headers(&approver_uid, "not-a-uuid");
+    let invalid_proj = send(
+        &router,
+        Method::POST,
+        "/api/security-block-cloud-waf/candidates",
+        &bad_tenant,
+        None,
+    )
+    .await?;
+    assert_eq!(invalid_proj.status, StatusCode::BAD_REQUEST);
+
+    let waf_admin_headers = common::member_headers(&approver_uid, &pid, "SecurityAdmin");
+    let ok_candidates = send(
+        &router,
+        Method::POST,
+        "/api/security-block-cloud-waf/candidates",
+        &waf_admin_headers,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        ok_candidates.status,
+        StatusCode::OK,
+        "body: {}",
+        ok_candidates.text()?
+    );
+    assert_eq!(
+        ok_candidates.json()?,
+        json!({ "candidates": [], "connections": [] })
+    );
+
+    // 4. PgPlatformStore::upsert_playbook_run + decode_playbook_step_results:
+    //    creates a soft-deleted holder SecurityCase when no case ID is provided, preserves
+    //    holder on conflict update, and round-trips non-UUID triggered_by_user_id via object JSONB.
+    let synthetic_run_id = Uuid::new_v4();
+    let run_record = SecurityPlaybookRunRecord {
+        id: synthetic_run_id.to_string(),
+        project_id: pid.clone(),
+        security_case_id: None,
+        playbook_name: "Holder Test".to_string(),
+        status: PlaybookRunStatus::Running,
+        triggered_by_user_id: "system-automation".to_string(),
+        current_step_index: 0,
+        step_results: vec![PlaybookStepResult {
+            step_id: "s0".to_string(),
+            step_index: 0,
+            title: "Block".to_string(),
+            targets: vec![PlaybookStepTarget {
+                value: "198.51.100.20".to_string(),
+                kind: "ip".to_string(),
+                state: "Pending".to_string(),
+            }],
+            decision: None,
+            decided_by_user_id: None,
+            decision_comment: None,
+            kept_targets: Vec::new(),
+        }],
+        version: 1,
+    };
+    state.store.upsert_playbook_run(run_record.clone()).await?;
+    let loaded = state
+        .store
+        .get_playbook_run(&pid, &synthetic_run_id.to_string())
+        .await?
+        .ok_or("upserted playbook run missing")?;
+    assert_eq!(loaded.triggered_by_user_id, "system-automation");
+    assert_eq!(
+        loaded.security_case_id, None,
+        "holder case stays soft-deleted"
+    );
+    assert_eq!(loaded.step_results.len(), 1);
+    assert_eq!(loaded.step_results[0].targets[0].value, "198.51.100.20");
+
+    // Upsert again with Completed status -> conflict update preserves holder & bumps version.
+    let mut updated = run_record;
+    updated.status = PlaybookRunStatus::Completed;
+    updated.version = 2;
+    state.store.upsert_playbook_run(updated).await?;
+    let loaded_again = state
+        .store
+        .get_playbook_run(&pid, &synthetic_run_id.to_string())
+        .await?
+        .ok_or("updated playbook run missing")?;
+    assert_eq!(loaded_again.status, PlaybookRunStatus::Completed);
+    assert!(loaded_again.version >= 2);
+
+    // Also exercise legacy `steps` object shape in `decode_playbook_step_results`.
+    sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun"
+           SET "stepResults" = '{"triggeredByUserId":"legacy-bot","steps":[{"id":"legacy-1","name":"Legacy","targets":["198.51.100.21"]}]}'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(synthetic_run_id)
+    .execute(&pool)
+    .await?;
+    let legacy = state
+        .store
+        .get_playbook_run(&pid, &synthetic_run_id.to_string())
+        .await?
+        .ok_or("legacy playbook run missing")?;
+    assert_eq!(legacy.triggered_by_user_id, "legacy-bot");
+    assert_eq!(legacy.step_results[0].step_id, "legacy-1");
+    assert_eq!(legacy.step_results[0].targets[0].value, "198.51.100.21");
+
     Ok(())
 }
