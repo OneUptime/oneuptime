@@ -362,16 +362,17 @@ pub(crate) fn render_safe_markdown(raw: &str) -> String {
 /// What a person chose for how the server writes to them: their time zone, their clock and
 /// their language.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct UserLocalePrefs {
+pub struct UserLocalePrefs {
     /// Their time zone (IANA), when they chose one.
-    pub(crate) timezone: Option<String>,
+    pub timezone: Option<String>,
     /// Their clock (`clockFormat`), when they chose one.
-    pub(crate) clock_format: Option<String>,
+    pub clock_format: Option<String>,
     /// Their language, when they chose one.
-    pub(crate) language: Option<String>,
+    pub language: Option<String>,
 }
 
-pub(crate) async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> UserLocalePrefs {
+/// What `user_id` chose; nothing when that cannot be read.
+pub async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> UserLocalePrefs {
     let row = sqlx::query(
         r#"SELECT "timezone", "clockFormat", "language"
            FROM "User"

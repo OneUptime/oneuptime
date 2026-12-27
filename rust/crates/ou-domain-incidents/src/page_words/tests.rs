@@ -2,10 +2,12 @@
 
 use super::call::{names_value, CallMessage, PageCall};
 use super::email::{EmailRecord, EpisodeMember};
+use super::open_since::{News, OpenSince};
 use super::sms::text_message;
 use super::{AskedFor, PageLinks, PageWords, PagedAgain, PushWords};
 use crate::policy_runs::execute_pending::PendingRecordKind;
-use ou_i18n::ServerTranslator;
+use chrono::{TimeZone, Utc};
+use ou_i18n::{ServerTranslator, SUPPORTED_LOCALES};
 use ou_markdown::render_email_markdown;
 use ou_notifications::email_templates::{render_email, EmailEnvelope, EmailRenderSettings};
 use ou_notifications::subscriber_messages::DefaultNames;
@@ -43,6 +45,7 @@ fn page(kind: PendingRecordKind, language: &str) -> PageWords<'static> {
         project: "Acme Prod",
         severity: "High",
         again: None,
+        open_since: None,
         asked_for: None,
         is_observer: false,
     }
@@ -189,6 +192,7 @@ impl Recorded {
             project: self.project,
             severity,
             again: self.again,
+            open_since: None,
             asked_for: self.asked_for.as_ref(),
             is_observer: self.is_observer,
         }
@@ -1164,4 +1168,185 @@ fn a_call_is_in_one_language_and_says_which_key_does_what() {
             assert!(!english.contains(sentence), "{language}: {sentence}");
         }
     }
+}
+
+/// A page about a record that is not new says what is so and since when it is open, on every
+/// channel and in every language, without calling it new or created (#20883).
+#[test]
+fn a_page_about_a_record_that_is_not_new_says_what_is_so_and_since_when() -> TestResult {
+    let Some(at) = Utc.with_ymd_and_hms(2026, 12, 27, 14, 5, 0).single() else {
+        return Ok(());
+    };
+    let same_day = at + chrono::Duration::hours(2);
+    let next_day = at + chrono::Duration::days(1);
+    let open = |news, paged_at| OpenSince {
+        at,
+        news,
+        timezone: Some("UTC".to_string()),
+        clock_format: Some("12h".to_string()),
+        paged_at,
+    };
+
+    // A brand-new record keeps its exact words and adds no Open Since row.
+    let created = open(Some(News::Created), same_day);
+    let fresh = PageWords {
+        open_since: Some(&created),
+        ..page(PendingRecordKind::Incident, "en")
+    };
+    let baseline = page(PendingRecordKind::Incident, "en");
+    assert_eq!(fresh.push(), baseline.push());
+    assert_eq!(fresh.email_subject(), baseline.email_subject());
+    assert_eq!(fresh.chat_headline(), baseline.chat_headline());
+    assert_eq!(fresh.chat_notification(), baseline.chat_notification());
+    assert_eq!(fresh.custom_channel(), baseline.custom_channel());
+    assert_eq!(
+        fresh.call(&CallMessage::default()),
+        baseline.call(&CallMessage::default())
+    );
+    let fresh_email = fresh.email(&RECORD, &LINKS);
+    assert!(!fresh_email.vars.contains_key("openSince"));
+    assert!(!fresh_email.vars.contains_key("openSinceInfo"));
+
+    // Raised to Critical: every channel says so and since when, never "New" or "created".
+    let raised = open(Some(News::Severity), same_day);
+    let incident = PageWords {
+        severity: "Critical",
+        open_since: Some(&raised),
+        ..page(PendingRecordKind::Incident, "en")
+    };
+    assert_eq!(
+        incident.push(),
+        PushWords {
+            title: "Incident INC-42 now has severity Critical: Checkout API is down".to_string(),
+            body: "Severity: Critical\nOpen since Dec 27, 2026, 2:05 PM UTC. Checkout API is down, in Acme Prod. Click to view details.".to_string(),
+        }
+    );
+    assert_eq!(
+        incident.email_subject(),
+        "ACTION REQUIRED: Incident INC-42 now has severity Critical - Checkout API is down"
+    );
+    let email = incident.email(&RECORD, &LINKS);
+    assert_eq!(
+        email.vars.get("openSince").and_then(Value::as_str),
+        Some("Dec 27, 2026, 2:05 PM UTC")
+    );
+    assert_eq!(
+        email.vars.get("openSinceInfo").and_then(Value::as_str),
+        Some("Incident INC-42 now has severity Critical. Open since Dec 27, 2026, 2:05 PM UTC.")
+    );
+    let html = render_email(&email, &EmailRenderSettings::default(), true)?.body;
+    assert!(html.contains("Open Since"), "{html}");
+    assert!(html.contains("Dec 27, 2026, 2:05 PM UTC"), "{html}");
+    assert!(!html.contains("has been created"), "{html}");
+    assert_eq!(
+        incident.chat_headline(),
+        "Incident INC-42 now has severity Critical"
+    );
+    assert_eq!(
+        incident.chat_notification(),
+        "🚨 Incident INC-42 now has severity Critical: Checkout API is down"
+    );
+    let chat = incident.chat_markdown(&LINKS);
+    assert!(
+        chat.contains("🕒 Open since Dec 27, 2026, 2:05 PM UTC"),
+        "{chat}"
+    );
+    assert!(!chat.contains("New incident"), "{chat}");
+    let call = incident.call(&CallMessage::default());
+    let spoken: Vec<&str> = call
+        .sentences
+        .iter()
+        .map(|sentence| sentence.text.as_str())
+        .collect();
+    assert_eq!(
+        spoken,
+        [
+            "This is a call from Acme Prod.",
+            "Incident INC-42 now has severity Critical.",
+            "Open since 2:05 PM UTC.",
+            "Checkout API is down.",
+        ]
+    );
+    // On another day, the call includes the date in the spoken time.
+    let next_day_open = open(None, next_day);
+    let held = PageWords {
+        severity: "Critical",
+        open_since: Some(&next_day_open),
+        ..page(PendingRecordKind::Incident, "en")
+    };
+    let held_call = held.call(&CallMessage::default());
+    let held_spoken: Vec<&str> = held_call
+        .sentences
+        .iter()
+        .map(|sentence| sentence.text.as_str())
+        .collect();
+    assert_eq!(
+        held_spoken,
+        [
+            "This is a call from Acme Prod.",
+            "Critical incident INC-42 is still not resolved.",
+            "Open since Dec 27, 2026, 2:05 PM UTC.",
+            "Checkout API is down.",
+        ]
+    );
+    assert_eq!(
+        held.email_subject(),
+        "ACTION REQUIRED: Incident INC-42 still not resolved - Checkout API is down"
+    );
+    // Reopened episode.
+    let reopened = open(Some(News::Reopened), same_day);
+    let episode = PageWords {
+        open_since: Some(&reopened),
+        ..page(PendingRecordKind::IncidentEpisode, "en")
+    };
+    assert_eq!(
+        episode.email_subject(),
+        "ACTION REQUIRED: Incident Episode #3 was reopened - Checkout API is down"
+    );
+    assert_eq!(
+        episode.chat_notification(),
+        "🚨 Incident Episode #3 was reopened (High): Checkout API is down"
+    );
+    // SMS keeps its compact form without adding parts.
+    assert_eq!(
+        text_message(&incident, LINK),
+        text_message(
+            &PageWords {
+                severity: "Critical",
+                ..baseline
+            },
+            LINK
+        )
+    );
+    // Every supported language translates the non-new page sentences (none falls back to English).
+    for &language in SUPPORTED_LOCALES {
+        if language == "en" {
+            continue;
+        }
+        let raised_words = PageWords {
+            severity: "Critical",
+            open_since: Some(&raised),
+            ..page(PendingRecordKind::Incident, language)
+        };
+        assert_ne!(
+            raised_words.email_subject(),
+            incident.email_subject(),
+            "{language}"
+        );
+        assert!(
+            !raised_words.push().body.contains("Open since "),
+            "{language}: {}",
+            raised_words.push().body
+        );
+        let reopened_words = PageWords {
+            open_since: Some(&reopened),
+            ..page(PendingRecordKind::AlertEpisode, language)
+        };
+        assert!(
+            !reopened_words.chat_headline().contains("was reopened"),
+            "{language}: {}",
+            reopened_words.chat_headline()
+        );
+    }
+    Ok(())
 }

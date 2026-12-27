@@ -7,6 +7,7 @@ use super::{about, duration, within, AskedFor, PageWords};
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_notifications::voice_sms::CallSentence;
 use std::cell::Cell;
+use std::iter;
 use unicode_normalization::char::is_combining_mark;
 
 /// The most characters of a title, or of a value in a Call Message, that a call says.
@@ -59,7 +60,7 @@ fn ends_a_sentence(text: &str) -> bool {
 }
 
 /// `text` as a sentence of `language`.
-fn as_sentence(text: &str, language: &str) -> String {
+pub(super) fn as_sentence(text: &str, language: &str) -> String {
     if text.is_empty() || ends_a_sentence(text) {
         return text.to_string();
     }
@@ -355,22 +356,61 @@ impl PageWords<'_> {
         }
     }
 
-    /// What happened, and to which record: one sentence in English, two in any other language.
+    /// What happened, and since when the record is open, for one that is not new.
     fn what_happened(&self) -> Vec<CallSentence> {
+        let mut sentences = if self.is_of_open_record() {
+            self.what_is_so_of_open_record()
+        } else {
+            self.what_happened_to_record()
+        };
+        let since = self.open_since_spoken();
+        sentences.extend(since.map(|since| self.sentence(&since, false)));
+        sentences
+    }
+
+    /// `text` as a sentence of what happened, which the call says again at its end.
+    /// `names_the_record` says whether the record's number is in it.
+    fn sentence(&self, text: &str, names_the_record: bool) -> CallSentence {
         let number = self.number.trim();
-        let severity = self.severity.trim();
-        let said = |text: String, names_the_record: bool| CallSentence {
-            text,
+        CallSentence {
+            text: as_sentence(text, self.translator.language()),
             record_number: (names_the_record && !number.is_empty()).then(|| number.to_string()),
             is_repeated: true,
             ..CallSentence::default()
+        }
+    }
+
+    /// "Incident Episode #7 was reopened. Severity: Critical.", and of a record that nothing is new
+    /// about "Critical incident INC-42 is still not resolved."
+    fn what_is_so_of_open_record(&self) -> Vec<CallSentence> {
+        if let Some(news) = self.news(self.translator) {
+            let severity = self.severity_line();
+            let severity = severity.filter(|_| !self.has_severity_in_news());
+            return iter::once(self.sentence(&news, true))
+                .chain(severity.map(|severity| self.sentence(&severity, false)))
+                .collect();
+        }
+        let (number, severity) = (self.number.trim(), self.severity.trim());
+        let record = if self.translator.language() == DEFAULT_LANGUAGE {
+            format!("{} {number}", severity_and_kind(severity, self.kind))
+        } else {
+            self.record_with_severity(number, severity)
         };
-        let language = self.translator.language();
-        if language != DEFAULT_LANGUAGE {
-            let mut sentences = vec![said(self.lead_of_call(), false)];
+        let is_open = self.translator.translate_template(
+            "{{record}} is still not resolved",
+            &[("record", record.trim_end())],
+        );
+        vec![self.sentence(&is_open, true)]
+    }
+
+    /// What happened, and to which record: one sentence in English, two in any other language.
+    fn what_happened_to_record(&self) -> Vec<CallSentence> {
+        let (number, severity) = (self.number.trim(), self.severity.trim());
+        if self.translator.language() != DEFAULT_LANGUAGE {
+            let mut sentences = vec![self.sentence(&self.lead_of_call(), false)];
             if !(number.is_empty() && severity.is_empty()) {
                 let record = self.record_with_severity(number, severity);
-                sentences.push(said(as_sentence(&record, language), true));
+                sentences.push(self.sentence(&record, true));
             }
             return sentences;
         }
@@ -395,7 +435,7 @@ impl PageWords<'_> {
         } else {
             format!("A new {kind} has been created: {number}")
         };
-        vec![said(as_sentence(&text, language), true)]
+        vec![self.sentence(&text, true)]
     }
 
     /// What happened, without which record it is.

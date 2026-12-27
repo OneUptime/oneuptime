@@ -72,6 +72,24 @@ pub(crate) enum Changed {
     Owners,
 }
 
+/// Notes that `runs` page because the severity of their record changed: their pages say so. Those
+/// of a run whose note is lost say that the record is still open.
+pub(super) async fn note_new_severity(pool: &PgPool, runs: &[Uuid]) {
+    if runs.is_empty() {
+        return;
+    }
+    let noted = sqlx::query(
+        r#"INSERT INTO "ou_runs_for_new_severities" ("run_id")
+           SELECT UNNEST($1::uuid[]) ON CONFLICT DO NOTHING"#,
+    )
+    .bind(runs)
+    .execute(pool)
+    .await;
+    if let Err(error) = noted {
+        tracing::warn!(?runs, %error, "Could not note that on-call runs page for a new severity: their pages do not say so.");
+    }
+}
+
 /// A change of a record that decides who is paged, or reminded of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,7 +155,6 @@ impl RecordChange {
         if self.changed == Changed::Owners {
             return run_owner_rules(feed, record, run_starter).await;
         }
-        let start = |runs| run_starter.start_in_background(runs);
         let (pool, kind) = (feed.pool, self.kind);
         let mut done = Ok(());
         if self.changed != (Changed::Reminders { details: false }) {
@@ -148,7 +165,7 @@ impl RecordChange {
                 self.project_id,
                 self.record_id,
             );
-            done = waiting.await.map(start);
+            done = self.start(pool, run_starter, waiting.await).await;
             if kind == TriggeredRecordKind::Incident {
                 done = self.ask_for_video_calls(pool).await.and(done);
             }
@@ -162,11 +179,12 @@ impl RecordChange {
                 self.record_id,
                 Utc::now(),
             );
-            done = held.await.map(start).and(done);
+            done = self.start(pool, run_starter, held.await).await.and(done);
             let what_changed = changed_in_words(severity, labels)
                 .filter(|_| kind == TriggeredRecordKind::Incident);
             if let Some(what_changed) = what_changed {
-                done = run_incident_rules_again(feed, record, what_changed, run_starter)
+                let changed = (what_changed, severity);
+                done = run_incident_rules_again(feed, record, changed, run_starter)
                     .await
                     .and(done);
             }
@@ -181,6 +199,24 @@ impl RecordChange {
             done = self.refresh_reminders(feed.pool).await.and(done);
         }
         done
+    }
+
+    /// Hands `run_starter` the `runs` that waited, and page for the change now.
+    async fn start(
+        &self,
+        pool: &PgPool,
+        run_starter: &RunStarterRelay,
+        runs: Result<Vec<Uuid>, DomainError>,
+    ) -> Result<(), DomainError> {
+        let runs = runs?;
+        if matches!(
+            self.changed,
+            Changed::SeverityOrLabels { severity: true, .. }
+        ) {
+            note_new_severity(pool, &runs).await;
+        }
+        run_starter.start_in_background(runs);
+        Ok(())
     }
 
     /// Has the video calls started that rules ask for on the incident as it is now.

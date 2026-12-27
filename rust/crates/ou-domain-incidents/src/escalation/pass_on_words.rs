@@ -190,9 +190,9 @@ impl<'a> PassOnWords<'a> {
         })
     }
 
-    /// When the policy goes on, on the reader's clock (`getOnCallPassOnTime`): "5:28 AM UTC" or
-    /// "05:28 UTC", and "Oct 17, 2026, 12:10 AM UTC" on another day than today.
-    fn time(&self, at: DateTime<Utc>) -> String {
+    /// `at` on the reader's clock (`getOnCallPassOnTime`): "5:28 AM UTC" or "05:28 UTC", and
+    /// "Oct 17, 2026, 12:10 AM UTC" on another day than today.
+    pub(crate) fn time(&self, at: DateTime<Utc>) -> String {
         let zone = self.zone();
         let time = if self.is_today(at) {
             let time_of_day = match self.clock {

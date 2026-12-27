@@ -221,6 +221,27 @@ impl PendingRecordKind {
         }
     }
 
+    /// The table of its records.
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::AlertEpisode => "AlertEpisode",
+        }
+    }
+
+    /// When a `record` of its kind began, in SQL. Whoever declares an incident may say that it
+    /// happened earlier.
+    pub(crate) const fn began_at_sql(self) -> &'static str {
+        match self {
+            Self::Incident | Self::IncidentEpisode => {
+                r#"COALESCE(record."declaredAt", record."createdAt")"#
+            }
+            Self::Alert | Self::AlertEpisode => r#"record."createdAt""#,
+        }
+    }
+
     /// The table of the states it goes through.
     pub(crate) const fn state_table(self) -> &'static str {
         match self {

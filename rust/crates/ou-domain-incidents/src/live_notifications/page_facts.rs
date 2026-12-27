@@ -4,13 +4,16 @@
 use super::{LiveNotificationDispatcher, LoadedPageRow, PageContent};
 use crate::page_words::call::{CallMessage, PageCall};
 use crate::page_words::email::{EmailRecord, EpisodeMember};
+use crate::page_words::open_since::{News, OpenSince};
 use crate::page_words::{AskedFor, PageWords, PagedAgain};
+use crate::policy_runs::acknowledgement_clocks::read_last_moves;
 use crate::policy_runs::execute_pending::PendingRecordKind;
+use chrono::{DateTime, Duration, Utc};
 use ou_i18n::ServerTranslator;
 use ou_markdown::series_labels::build_inline_summary;
 use ou_notifications::subscriber_messages::DefaultNames;
 use ou_workers::affected_resources;
-use ou_workers::executors::owner_notifications::load_user_language;
+use ou_workers::executors::owner_notifications::load_user_locale_prefs;
 use serde_json::Value;
 use sqlx::Row;
 use std::fmt::Display;
@@ -21,6 +24,9 @@ use uuid::Uuid;
 const MOST_MEMBERS_LISTED: usize = 25;
 /// The most affected resources an email names.
 const MOST_RESOURCES_NAMED: usize = 100;
+/// For how many minutes a record is a new one to whoever is paged about it, and one that was
+/// reopened pages because of that.
+const NEW_FOR_MINUTES: i32 = 2;
 
 /// What all messages of a page tell, read once for them.
 #[derive(Debug, Clone)]
@@ -34,6 +40,8 @@ pub(super) struct PageFacts {
     severity: String,
     state: String,
     again: Option<PagedAgain>,
+    /// None for a record that is gone.
+    open_since: Option<OpenSince>,
     asked_for: Option<AskedFor>,
     is_observer: bool,
 }
@@ -97,6 +105,7 @@ impl PageFacts {
             project: &content.project_name,
             severity: &self.severity,
             again: self.again,
+            open_since: self.open_since.as_ref(),
             asked_for: self.asked_for.as_ref(),
             is_observer: self.is_observer,
         }
@@ -172,6 +181,9 @@ impl LiveNotificationDispatcher {
                        AND run."triggeredByWorkflowId" IS NULL) AS "isByAPerson",
                       policy."name" AS "policyName",
                       policy."acknowledgementTimeoutInMinutes" AS "againAfterMinutes",
+                      run."createdAt" AS "startedAt",
+                      EXISTS (SELECT 1 FROM "ou_runs_for_new_severities" noted
+                              WHERE noted."run_id" = run."_id") AS "isForNewSeverity",
                       level."order" AS "level", team."name" AS "teamName",
                       schedule."name" AS "scheduleName"
                FROM "OnCallDutyPolicyExecutionLog" run
@@ -194,7 +206,10 @@ impl LiveNotificationDispatcher {
         let is_again = content.page_again_number.is_some_and(|number| number > 0);
         let is_observer = content.is_observer_page && !is_again;
         let (mut again, mut asked_for) = (is_again.then(PagedAgain::default), None);
+        let (mut started_at, mut is_for_new_severity) = (None, false);
         if let Some(run) = run {
+            started_at = run.try_get::<Option<DateTime<Utc>>, _>("startedAt")?;
+            is_for_new_severity = run.try_get("isForNewSeverity")?;
             let named = |column: &str| -> Result<String, sqlx::Error> {
                 Ok(run
                     .try_get::<Option<String>, _>(column)?
@@ -226,8 +241,38 @@ impl LiveNotificationDispatcher {
             }
         }
 
-        let language = load_user_language(&self.pool, page.user_id).await;
-        let translator = ServerTranslator::for_reader(language.as_deref());
+        let reader = load_user_locale_prefs(&self.pool, page.user_id).await;
+        let translator = ServerTranslator::for_reader(reader.language.as_deref());
+        let open_since = match self.read_began(kind, record_id).await? {
+            Some((declared_at, is_new)) => {
+                let record = (page.project_id, kind, record_id);
+                let reopened_at = if is_new {
+                    None
+                } else {
+                    self.read_reopened_at(record).await
+                };
+                let pages_for_that = reopened_at.zip(started_at).is_some_and(|(at, started_at)| {
+                    started_at - at <= Duration::minutes(NEW_FOR_MINUTES.into())
+                });
+                let news = if is_for_new_severity {
+                    Some(News::Severity)
+                } else if is_new {
+                    Some(News::Created)
+                } else if pages_for_that {
+                    Some(News::Reopened)
+                } else {
+                    None
+                };
+                Some(OpenSince {
+                    at: reopened_at.unwrap_or(declared_at),
+                    news,
+                    timezone: reader.timezone,
+                    clock_format: reader.clock_format,
+                    paged_at: Utc::now(),
+                })
+            }
+            None => None,
+        };
         Ok(Some(PageFacts {
             kind,
             record_id,
@@ -235,9 +280,42 @@ impl LiveNotificationDispatcher {
             severity: severities_of(kind).in_language(&content.severity_name, &translator),
             state: DefaultNames::IncidentStates.in_language(&content.state_name, &translator),
             again,
+            open_since,
             asked_for,
             is_observer,
         }))
+    }
+
+    /// When a record began, and whether it is a new one still. None for one that is gone.
+    async fn read_began(
+        &self,
+        kind: PendingRecordKind,
+        record_id: Uuid,
+    ) -> Result<Option<(DateTime<Utc>, bool)>, sqlx::Error> {
+        let (table, began_at) = (kind.table(), kind.began_at_sql());
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {began_at}, record."createdAt" >= NOW() - make_interval(mins => $2)
+               FROM "{table}" record
+               WHERE record."_id" = $1 AND record."deletedAt" IS NULL"#
+        )))
+        .bind(record_id)
+        .bind(NEW_FOR_MINUTES)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// When a record was reopened last, if it was resolved before.
+    async fn read_reopened_at(
+        &self,
+        (project_id, kind, record_id): (Uuid, PendingRecordKind, Uuid),
+    ) -> Option<DateTime<Utc>> {
+        match read_last_moves(&self.pool, project_id, kind, record_id).await {
+            Ok(moves) => moves.reopened_at,
+            Err(error) => {
+                tracing::warn!(%record_id, %error, "Could not read whether the record of a page was reopened: the page says since when it was declared.");
+                None
+            }
+        }
     }
 
     /// What the email of a page tells of the record of `facts`: everything its "Affected
