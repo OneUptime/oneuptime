@@ -253,6 +253,12 @@ describe("MonitorType keywords", () => {
       ["icmp", MonitorType.Ping],
       ["tcp", MonitorType.Port],
       ["udp", MonitorType.Port],
+      // A directory server is watched on its port, which can require an LDAP answer (#14359).
+      ["ldap", MonitorType.Port],
+      ["ldaps", MonitorType.Port],
+      ["active directory", MonitorType.Port],
+      ["openldap", MonitorType.Port],
+      ["freeipa", MonitorType.Port],
       ["ipv6", MonitorType.IP],
       ["whois", MonitorType.Domain],
       ["aws", MonitorType.ExternalStatusPage],

@@ -51,10 +51,11 @@ export interface ComponentProps {
 
 /*
  * Says which probes are too old for what a monitor's steps need (OneUptime
- * issues #9759, #10788, #13123): a one-time code, or an API step's request
- * body that is a JSON array, a single value or text (ProbesTooOld). A probe
- * (custom or global) too old for one fails such a check, with a sentence
- * saying to update it. Drawn where probes are picked and where the steps
+ * issues #9759, #10788, #13123, #14359): a one-time code, an API step's
+ * request body that is a JSON array, a single value or text, or the LDAP
+ * answer that a Port step requires (ProbesTooOld). A probe (custom or
+ * global) too old for one fails such a check, with a sentence saying to
+ * update it. Drawn where probes are picked and where the steps
  * are written, and only when both hold: a step needs the feature, and a
  * probe that checks the monitor is too old for it - one list of probes for
  * each feature, then how to update a probe. A global probe that reports no

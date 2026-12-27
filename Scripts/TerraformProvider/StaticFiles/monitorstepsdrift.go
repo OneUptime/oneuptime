@@ -92,6 +92,7 @@ var monitorStepsUnsetValues = map[monitorStepsLevel]map[string]interface{}{
 		// MonitorStep.fromJSON writes GET when none is sent.
 		"requestType": "GET",
 		// Read as off when absent.
+		"requireLdapAnswer":           false,
 		"doNotFollowRedirects":        false,
 		"allowSelfSignedCertificates": false,
 		// A body with no format is JSON (MonitorRequestBodyFormatUtil).

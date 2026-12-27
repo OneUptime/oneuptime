@@ -1,5 +1,6 @@
 import ProbeCapability, {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+  FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
   FIRST_PROBE_VERSION_WITH_SNMP_TABLES,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
   MAX_PROBE_CAPABILITIES,
@@ -38,6 +39,8 @@ describe("ProbeCapability", () => {
     expect(ProbeCapability.HideSecretValuesInLogs).toBe(
       "hideSecretValuesInLogs",
     );
+    // Only a probe declaring this is handed a Port step that requires an LDAP answer (#14359).
+    expect(ProbeCapability.LdapAnswer).toBe("ldapAnswer");
   });
 
   test("a probe that reads a 429 from its scheduling fetches alone does not declare it reads one from all its work fetches", () => {
@@ -94,6 +97,28 @@ describe("ProbeCapability", () => {
 
   test("any request body ships in the release after 17.2.0, which was cut before it merged", () => {
     expect(FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY).toBe("17.2.1");
+  });
+
+  test("the LDAP answer ships in the release that main leads up to: the last one out was 18.7.6", () => {
+    expect(FIRST_PROBE_VERSION_WITH_LDAP_ANSWER).toBe("18.8.0");
+  });
+
+  test("a probe from before the LDAP answer does not declare it asks for one", () => {
+    const before14359: Array<string> = ProbeCapabilityUtil.parse([
+      "networkDevicePing",
+      "totpCodes",
+      "anyRequestBody",
+    ]);
+
+    expect(
+      ProbeCapabilityUtil.has(before14359, ProbeCapability.LdapAnswer),
+    ).toBe(false);
+    expect(
+      ProbeCapabilityUtil.has(
+        ProbeCapabilityUtil.parse([...before14359, "ldapAnswer"]),
+        ProbeCapability.LdapAnswer,
+      ),
+    ).toBe(true);
   });
 
   test("a probe from before any request body does not declare it sends one", () => {

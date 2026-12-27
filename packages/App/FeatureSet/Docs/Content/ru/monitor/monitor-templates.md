@@ -201,7 +201,7 @@ flowchart TB
 | Веб-сайт, API, Ping, IP, Порт, SSL-сертификат, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Только API | `requestHeaders`, `requestType`, `requestBody` |
 | Веб-сайт и API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (клиентский сертификат, ключ и парольная фраза вместе) |
-| Порт, NTP | `monitorDestinationPort` |
+| Порт, NTP | `monitorDestinationPort` (порт монитора порта и его проверка LDAP вместе) |
 | Синтетический монитор, Пользовательский код JavaScript | `customCode` |
 | Синтетический монитор | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-сервер и порт вместе), `dnsMonitor.timeout`, `dnsMonitor.retries` |

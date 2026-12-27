@@ -126,6 +126,15 @@ enum ProbeCapability {
    * this, and only pings it on any other until the probe is updated.
    */
   SnmpV3Context = "snmpV3Context",
+  /*
+   * The probe asks for an LDAP answer where a Port step requires one
+   * (MonitorStep.requireLdapAnswer, #14359). A probe from before
+   * FIRST_PROBE_VERSION_WITH_LDAP_ANSWER reads the open port alone and says
+   * it is up, whatever the directory behind it does. So the server hands
+   * such a step only to a probe that declares this, and fails it, with a
+   * sentence saying to update the probe, on any other custom probe.
+   */
+  LdapAnswer = "ldapAnswer",
 }
 
 // The first probe release that walks SNMP tables.
@@ -173,6 +182,13 @@ export const FIRST_PROBE_VERSION_WITH_TOTP_CODES: string = "17.1.0";
  * once it is out.
  */
 export const FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY: string = "17.2.1";
+
+/*
+ * The first probe release that asks for an LDAP answer
+ * (ProbeCapability.LdapAnswer, #14359): the one that main led up to when it
+ * was merged. Write the release here once it is out.
+ */
+export const FIRST_PROBE_VERSION_WITH_LDAP_ANSWER: string = "18.8.0";
 
 // How many capabilities, of how many characters, a request is read for.
 export const MAX_PROBE_CAPABILITIES: number = 32;

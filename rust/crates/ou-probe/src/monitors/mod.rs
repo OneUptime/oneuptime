@@ -6,6 +6,7 @@ pub(crate) mod check_budget;
 pub mod custom_code;
 pub(crate) mod database;
 mod device_pings;
+mod directory;
 mod dispatch;
 pub mod dns_domain;
 pub(crate) mod dns_monitor;
@@ -47,8 +48,8 @@ use crate::monitors::dns_monitor::{
 };
 use crate::monitors::icmp_capability::{IcmpCapability, IcmpStatus};
 use crate::monitors::network::{
-    check_port_with_resolver, query_ntp, strip_ipv6_brackets, AlsoAnswers, HostResolver,
-    PinnedHostResolver, SystemResolver,
+    check_port_with_resolver, query_ntp, strip_ipv6_brackets, HostResolver, PinnedHostResolver,
+    PortAnswer, SystemResolver,
 };
 use crate::monitors::network_path::{NetworkPathMonitor, RouteTo, MAX_HOPS_AFTER_A_FAILED_CHECK};
 use crate::monitors::online_check::OnlineCheck;
@@ -458,7 +459,7 @@ impl MonitorExecutor {
                 self.icmp.fallback_port(),
                 timeout,
                 0,
-                AlsoAnswers::Refusal,
+                PortAnswer::ConnectionOrRefusal,
             )
             .await;
             let resolved_address = pinned_ip.map(|ip| ip.to_string());
@@ -1753,6 +1754,7 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     mod device_pings;
+    mod directories;
     mod older_servers;
     mod private_networks;
     mod time_servers;

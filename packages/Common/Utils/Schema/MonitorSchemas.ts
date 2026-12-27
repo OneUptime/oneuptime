@@ -239,6 +239,7 @@ export function getMonitorStepSchema(): ZodSchema {
       tlsClientKey: Zod.string().optional(),
       tlsClientKeyPassphrase: Zod.string().optional(),
       monitorDestinationPort: Zod.any().optional(),
+      requireLdapAnswer: Zod.boolean().optional(),
       customCode: Zod.string().optional(),
       screenSizeTypes: Zod.any().optional(),
       browserTypes: Zod.any().optional(),

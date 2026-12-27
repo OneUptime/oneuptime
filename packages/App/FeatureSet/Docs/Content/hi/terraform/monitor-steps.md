@@ -162,6 +162,7 @@ resource "oneuptime_monitor" "website" {
 | `monitor_destination` | string | वेबसाइट, API, Ping, IP, पोर्ट, SSL प्रमाणपत्र, NTP | जाँचने का URL, होस्टनेम या IP पता। `monitor_destination_type` ज़रूरी है। |
 | `monitor_destination_type` | string | वही | `URL`, `Hostname` या `IP`, जैसा मॉनिटर का प्रकार लेता है: वेबसाइट, API और SSL प्रमाणपत्र मॉनिटर के लिए URL; Ping, IP, पोर्ट और NTP मॉनिटर के लिए होस्टनेम या IP पता। |
 | `port` | number | पोर्ट, NTP | जाँचने का TCP पोर्ट, जैसे `443`। NTP के लिए, वह UDP पोर्ट जिस पर टाइम सर्वर जवाब देता है: सेट न होने पर `123`। |
+| `require_ldap_answer` | bool | पोर्ट | पोर्ट के कनेक्शन स्वीकार करने के बाद [LDAP जवाब](/docs/monitor/port-monitor#डायरेक्टरी-सर्वर) भी ज़रूरी हो। |
 | `request_type` | string | वेबसाइट, API | HTTP मेथड: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` या `PATCH`। सेट न होने पर सर्वर `GET` इस्तेमाल करता है। |
 | `request_headers` | map(string) | वेबसाइट, API | भेजने के हेडर: `{ "Accept" = "application/json" }`। |
 | `request_body` | string | API | अनुरोध का बॉडी, टेक्स्ट के रूप में। |

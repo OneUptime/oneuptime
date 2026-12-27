@@ -365,7 +365,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 Pour garder la sonde sur la version de OneUptime sans que personne n'exécute `update.sh`, définissez `ONEUPTIME_PROBE_DAILY_UPDATE=true` quand vous exécutez `install.sh` : il ajoute `update.sh` à la crontab de l'utilisateur qui l'exécute, une fois par jour.
 :::
 
-La page de la sonde indique la version qu'elle exécute, sous **Statut de la sonde**. Une sonde antérieure à 17.1.0 ne peut pas produire les codes d'un [secret de code à usage unique](/docs/monitor/monitor-secrets#se-connecter-avec-un-code-à-usage-unique) : sa page le signale, tout comme le formulaire d'un moniteur qu'elle vérifie. Il en va de même pour une sonde trop ancienne pour envoyer le corps de requête d'un moniteur API qui est un tableau JSON, une valeur unique ou du texte.
+La page de la sonde indique la version qu'elle exécute, sous **Statut de la sonde**. Une sonde antérieure à 17.1.0 ne peut pas produire les codes d'un [secret de code à usage unique](/docs/monitor/monitor-secrets#se-connecter-avec-un-code-à-usage-unique) : sa page le signale, tout comme le formulaire d'un moniteur qu'elle vérifie. Il en va de même pour une sonde trop ancienne pour envoyer le corps de requête d'un moniteur API qui est un tableau JSON, une valeur unique ou du texte, ou pour demander la [réponse LDAP](/docs/monitor/port-monitor#serveurs-dannuaire) qu'exige un moniteur de port.
 
 Une sonde sur une version plus récente que OneUptime, comme une sonde lancée depuis `oneuptime/probe:release` avant qu'un OneUptime auto-hébergé ne soit mis à niveau vers cette version, l'indique aussi sur sa page, avec l'image de la version de OneUptime depuis laquelle la lancer.
 

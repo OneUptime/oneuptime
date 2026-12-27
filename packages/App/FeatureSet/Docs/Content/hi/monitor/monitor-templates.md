@@ -201,7 +201,7 @@ flowchart TB
 | वेबसाइट, API, Ping, IP, पोर्ट, SSL प्रमाणपत्र, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | केवल API | `requestHeaders`, `requestType`, `requestBody` |
 | वेबसाइट और API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (क्लाइंट प्रमाणपत्र, कुंजी और पासफ़्रेज़ एक साथ) |
-| पोर्ट, NTP | `monitorDestinationPort` |
+| पोर्ट, NTP | `monitorDestinationPort` (पोर्ट मॉनिटर का पोर्ट और उसकी LDAP जाँच एक साथ) |
 | सिंथेटिक मॉनिटर, कस्टम JavaScript कोड | `customCode` |
 | सिंथेटिक मॉनिटर | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS सर्वर और पोर्ट एक साथ), `dnsMonitor.timeout`, `dnsMonitor.retries` |

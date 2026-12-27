@@ -201,7 +201,7 @@ Lassen Sie das Array weg oder setzen Sie es auf `[]`, um jede unterstützte Schr
 | Website, API, Ping, IP, Port, SSL-Zertifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Nur API | `requestHeaders`, `requestType`, `requestBody` |
 | Website und API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (Client-Zertifikat, Schlüssel und Passphrase zusammen) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (der Port eines Port-Monitors und seine LDAP-Prüfung zusammen) |
 | Synthetischer Monitor, Benutzerdefinierter JavaScript-Code | `customCode` |
 | Synthetischer Monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-Server und Port zusammen), `dnsMonitor.timeout`, `dnsMonitor.retries` |

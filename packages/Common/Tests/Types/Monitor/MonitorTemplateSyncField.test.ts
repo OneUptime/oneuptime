@@ -97,6 +97,42 @@ describe("MonitorTemplateSyncFieldUtil", () => {
     }).toThrow("Unsupported do not sync field");
   });
 
+  test("a Port monitor's port and its LDAP check are a single option", (): void => {
+    const portOf: (
+      monitorType: MonitorType,
+    ) => Array<MonitorTemplateSyncField> = (
+      monitorType: MonitorType,
+    ): Array<MonitorTemplateSyncField> => {
+      return MonitorTemplateSyncFieldUtil.getFields(monitorType).filter(
+        (field: MonitorTemplateSyncField): boolean => {
+          return field.path === "monitorDestinationPort";
+        },
+      );
+    };
+
+    // The form says that both go together, only where there is an LDAP check.
+    expect(portOf(MonitorType.Port)).toEqual([
+      {
+        path: "monitorDestinationPort",
+        label: "Port",
+        description: "Keep the port and its LDAP check together.",
+      },
+    ]);
+    expect(portOf(MonitorType.NTP)).toHaveLength(1);
+    expect(portOf(MonitorType.NTP)[0]!.description || "").not.toContain("LDAP");
+    expect(portOf(MonitorType.Ping)).toEqual([]);
+
+    expect(
+      MonitorTemplateSyncFieldUtil.getPaths("monitorDestinationPort"),
+    ).toEqual(["monitorDestinationPort", "requireLdapAnswer"]);
+    expect((): void => {
+      MonitorTemplateSyncFieldUtil.parse(
+        ["requireLdapAnswer"],
+        MonitorType.Port,
+      );
+    }).toThrow("Unsupported do not sync field");
+  });
+
   test("TLS credentials are a single option", (): void => {
     expect(
       MonitorTemplateSyncFieldUtil.getPaths("tlsClientAuthentication"),

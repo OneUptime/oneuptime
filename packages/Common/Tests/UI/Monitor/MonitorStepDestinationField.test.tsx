@@ -17,7 +17,10 @@ import {
 import React, { ReactElement, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import MonitorStepForm from "../../../../App/FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorStep";
-import { getMonitorDestinationFieldCopy } from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
+import {
+  getMonitorDestinationFieldCopy,
+  REQUIRE_LDAP_ANSWER_COPY,
+} from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
 import Hostname from "../../../Types/API/Hostname";
 import URL from "../../../Types/API/URL";
 import IP from "../../../Types/IP/IP";
@@ -772,5 +775,149 @@ describe("what is typed in a port's box", () => {
     expect(box).toHaveAccessibleDescription(
       "The TCP or UDP port to check, like 443. Enter a port from 1 to 65535.",
     );
+  });
+});
+
+/*
+ * A directory server that hangs still accepts connections, so a Port monitor
+ * of a directory's port can require an LDAP answer as well (#14359).
+ */
+describe("the LDAP answer that a Port monitor can require", () => {
+  function directory(data: {
+    port?: number | undefined;
+    isRequired?: boolean | undefined;
+  }): MonitorStep {
+    const step: MonitorStep = stepWith({
+      destination: Hostname.fromString("dc01.corp.example.com"),
+    });
+
+    if (data.port !== undefined) {
+      step.setPort(new Port(data.port));
+    }
+
+    if (data.isRequired !== undefined) {
+      step.setRequireLdapAnswer(data.isRequired);
+    }
+
+    return step;
+  }
+
+  function checkbox(): HTMLElement | null {
+    return screen.queryByRole("checkbox", {
+      name: REQUIRE_LDAP_ANSWER_COPY.title,
+    });
+  }
+
+  describe.each([
+    ["in the form's own boxes", false],
+    ["with the type, on Create Monitor", true],
+  ])("the address asked %s", (_where: string, isAddressAskedFirst: boolean) => {
+    test.each([389, 636, 3268, 3269])(
+      "port %s, a directory's: offered, turned off, and explained",
+      async (port: number) => {
+        drawAndEdit(MonitorType.Port, {
+          value: directory({ port }),
+          isAddressAskedFirst,
+        });
+
+        await screen.findByText("Monitor Target");
+
+        expect(checkbox()).not.toBeChecked();
+        expect(checkbox()).toHaveAccessibleDescription(
+          REQUIRE_LDAP_ANSWER_COPY.description,
+        );
+      },
+    );
+
+    test.each([undefined, 38, 88, 443, 3389, 6360])(
+      "port %s, not a directory's: not offered",
+      async (port: number | undefined) => {
+        drawAndEdit(MonitorType.Port, {
+          value: directory({ port, isRequired: false }),
+          isAddressAskedFirst,
+        });
+
+        await screen.findByText("Monitor Target");
+
+        expect(checkbox()).not.toBeInTheDocument();
+      },
+    );
+
+    test("a directory on a port of its own: offered while it is on, to turn it off", async () => {
+      const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+        value: directory({ port: 10389, isRequired: true }),
+        isAddressAskedFirst,
+      });
+
+      await screen.findByText("Monitor Target");
+
+      expect(checkbox()).toBeChecked();
+
+      fireEvent.click(checkbox()!);
+
+      expect(step().data?.requireLdapAnswer).toBe(false);
+      expect(checkbox()).not.toBeInTheDocument();
+    });
+  });
+
+  test("a directory's port typed: offered, and the step keeps what is ticked", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: directory({}),
+    });
+
+    const box: HTMLElement = await screen.findByPlaceholderText("443");
+
+    for (const [value, isOffered] of [
+      ["3", false],
+      ["38", false],
+      ["389", true],
+    ] as Array<[string, boolean]>) {
+      fireEvent.change(box, { target: { value } });
+      expect([value, Boolean(checkbox())]).toEqual([value, isOffered]);
+    }
+
+    // Offered is not on: a port alone changes nothing of the check.
+    expect(step().data?.requireLdapAnswer).toBeUndefined();
+
+    fireEvent.click(checkbox()!);
+
+    expect(checkbox()).toBeChecked();
+    expect(step().data).toMatchObject({ requireLdapAnswer: true });
+    expect(step().data?.monitorDestinationPort?.toNumber()).toBe(389);
+
+    fireEvent.click(checkbox()!);
+
+    expect(checkbox()).not.toBeChecked();
+    expect(step().data?.requireLdapAnswer).toBe(false);
+  });
+
+  test("another port typed once it is on: it stays on, and shown", async () => {
+    const step: () => MonitorStep = drawAndEdit(MonitorType.Port, {
+      value: directory({ port: 636, isRequired: true }),
+    });
+
+    const box: HTMLElement = await screen.findByPlaceholderText("443");
+
+    for (const value of ["63", "", "10636", "1063699"]) {
+      fireEvent.change(box, { target: { value } });
+      expect([value, step().data?.requireLdapAnswer]).toEqual([value, true]);
+      expect(checkbox()).toBeChecked();
+    }
+  });
+
+  test.each([
+    MonitorType.Ping,
+    MonitorType.IP,
+    MonitorType.NTP,
+    MonitorType.SSLCertificate,
+    MonitorType.Website,
+  ])("%s: never offered", async (monitorType: MonitorType) => {
+    drawAndEdit(monitorType, {
+      value: directory({ port: 389, isRequired: true }),
+    });
+
+    await screen.findByText("Monitor Target");
+
+    expect(checkbox()).not.toBeInTheDocument();
   });
 });

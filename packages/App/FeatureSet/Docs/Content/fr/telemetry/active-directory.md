@@ -113,7 +113,7 @@ Un contrôleur de domaine peut sembler sain vu de l'intérieur alors que personn
 
 | Ce qu'il faut vérifier | Moniteur | Ce qu'il faut saisir |
 | --- | --- | --- |
-| L'annuaire accepte les connexions | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` et le port `389`. Le port `3268` est le catalogue global, `88` est Kerberos |
+| L'annuaire répond | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` et le port `389`, avec **Exiger une réponse LDAP** activé. Le port `3268` est le catalogue global, `88` est Kerberos |
 | Son certificat pour LDAP sur TLS est valide et n'expire pas bientôt | [Certificat SSL](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. Pour un certificat de votre propre autorité, [modifiez les critères](/docs/monitor/ssl-certificate-monitor#dépannage) |
 | Les ordinateurs trouvent les contrôleurs de domaine | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, le type d'enregistrement `SRV` et un contrôleur de domaine comme serveur DNS |
 | Son horloge est à l'heure | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. Les critères par défaut alertent dès une seconde ; Kerberos refuse les connexions à partir de cinq minutes |

@@ -201,7 +201,7 @@ Laat de array weg of zet hem op `[]` om elke ondersteunde stapinstelling te sync
 | Website, API, Ping, IP, Poort, SSL-certificaat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Alleen API | `requestHeaders`, `requestType`, `requestBody` |
 | Website en API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (het clientcertificaat, de sleutel en de wachtwoordzin samen) |
-| Poort, NTP | `monitorDestinationPort` |
+| Poort, NTP | `monitorDestinationPort` (de poort van een poortmonitor en de LDAP-controle ervan samen) |
 | Synthetische monitor, Aangepaste JavaScript-code | `customCode` |
 | Synthetische monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (de DNS-server en de poort samen), `dnsMonitor.timeout`, `dnsMonitor.retries` |

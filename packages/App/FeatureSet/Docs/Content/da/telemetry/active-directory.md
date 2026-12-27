@@ -113,7 +113,7 @@ En domænecontroller kan se sund ud indefra, mens ingen kan nå den. Tilføj dis
 
 | Hvad der skal tjekkes | Monitor | Hvad du skriver |
 | --- | --- | --- |
-| Kataloget tager imod forbindelser | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` og port `389`. Port `3268` er det globale katalog, `88` er Kerberos |
+| Kataloget svarer | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` og port `389` med **Kræv et LDAP-svar** slået til. Port `3268` er det globale katalog, `88` er Kerberos |
 | Dets certifikat til LDAP over TLS er gyldigt og udløber ikke snart | [SSL-certifikat](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. Har du et certifikat fra dit eget nøglecenter, så [ændr kriterierne](/docs/monitor/ssl-certificate-monitor#fejlfinding) |
 | Computere kan finde domænecontrollerne | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, posttypen `SRV` og en domænecontroller som DNS-server |
 | Dens ur går rigtigt | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. Standardkriterierne advarer ved ét sekund; Kerberos afviser logins ved fem minutter |

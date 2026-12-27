@@ -736,6 +736,7 @@ function stepToHcl(
   }
 
   attributes.addNumber("port", apiInteger(step["monitorDestinationPort"]));
+  attributes.addBool("require_ldap_answer", apiBool(step["requireLdapAnswer"]));
   attributes.addString("request_type", unwrapApiString(step["requestType"]));
   attributes.add(
     "request_headers",

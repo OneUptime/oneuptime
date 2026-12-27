@@ -220,6 +220,13 @@ export interface MonitorStepType {
   // this is for port monitors.
   monitorDestinationPort?: Port | undefined;
 
+  /*
+   * Whether a Port monitor is up only once the directory behind its port has
+   * answered an LDAP question (#14359): one that hangs still accepts
+   * connections. Off when unset.
+   */
+  requireLdapAnswer?: boolean | undefined;
+
   // this is for custom code monitors or synthetic monitors.
   customCode?: string | undefined;
 
@@ -422,6 +429,7 @@ export default class MonitorStep extends DatabaseProperty {
       tlsClientKey: undefined,
       tlsClientKeyPassphrase: undefined,
       monitorDestinationPort: undefined,
+      requireLdapAnswer: undefined,
       monitorCriteria: new MonitorCriteria(),
       requestType: HTTPMethod.GET,
       requestHeaders: undefined,
@@ -487,6 +495,7 @@ export default class MonitorStep extends DatabaseProperty {
       tlsClientKey: undefined,
       tlsClientKeyPassphrase: undefined,
       monitorDestinationPort: undefined,
+      requireLdapAnswer: undefined,
       monitorCriteria: MonitorCriteria.getDefaultMonitorCriteria(arg),
       requestType: HTTPMethod.GET,
       requestHeaders: undefined,
@@ -740,6 +749,11 @@ export default class MonitorStep extends DatabaseProperty {
     monitorDestination: URL | IP | Hostname | undefined,
   ): MonitorStep {
     this.data!.monitorDestination = monitorDestination;
+    return this;
+  }
+
+  public setRequireLdapAnswer(requireLdapAnswer: boolean): MonitorStep {
+    this.data!.requireLdapAnswer = requireLdapAnswer;
     return this;
   }
 
@@ -1020,6 +1034,7 @@ export default class MonitorStep extends DatabaseProperty {
         tlsClientKey: undefined,
         tlsClientKeyPassphrase: undefined,
         monitorDestinationPort: undefined,
+        requireLdapAnswer: undefined,
         monitorCriteria: MonitorCriteria.getNewMonitorCriteriaAsJSON(),
         requestType: HTTPMethod.GET,
         requestHeaders: undefined,
@@ -1571,6 +1586,7 @@ export default class MonitorStep extends DatabaseProperty {
           tlsClientKeyPassphrase: this.data.tlsClientKeyPassphrase,
           monitorDestinationPort:
             this.data?.monitorDestinationPort?.toJSON() || undefined,
+          requireLdapAnswer: this.data.requireLdapAnswer,
           monitorCriteria: this.data.monitorCriteria.toJSON(),
           requestType: this.data.requestType,
           requestHeaders: this.data.requestHeaders || undefined,
@@ -1850,6 +1866,7 @@ export default class MonitorStep extends DatabaseProperty {
       tlsClientKeyPassphrase:
         (json["tlsClientKeyPassphrase"] as string) ?? undefined,
       monitorDestinationPort: monitorDestinationPort || undefined,
+      requireLdapAnswer: json["requireLdapAnswer"] ?? undefined,
       monitorCriteria: MonitorCriteria.fromJSON(
         json["monitorCriteria"] as JSONObject,
       ),

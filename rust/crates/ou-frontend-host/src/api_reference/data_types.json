@@ -137,6 +137,12 @@
         "description": "The port number to check. Required for the Port monitor type. Optional for the NTP monitor type, where it is the UDP port the time server answers on, 123 when unset. A number between 1 and 65535."
       },
       {
+        "name": "requireLdapAnswer",
+        "type": "boolean",
+        "required": false,
+        "description": "If true, an open port is not enough: once it accepts the connection, the monitor asks for an LDAP answer, and the check fails when none comes. For directory servers such as Active Directory and OpenLDAP. It asks over TLS on ports 636 and 3269, without TLS on every other port, and needs no sign-in. Defaults to false. Used for Port monitors."
+      },
+      {
         "name": "monitorCriteria",
         "type": "MonitorCriteria",
         "required": true,

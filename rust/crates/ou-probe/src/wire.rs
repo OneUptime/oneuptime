@@ -46,6 +46,7 @@ pub const PROBE_CAPABILITIES: &[&str] = &[
     "anyRequestBody",
     "hideSecretValuesInLogs",
     "snmpV3Context",
+    "ldapAnswer",
 ];
 
 /// Character set matching JavaScript `encodeURIComponent` (leaves `A-Z a-z 0-9 - _ . ! ~ * ' ( )` unescaped).

@@ -201,7 +201,7 @@ flowchart TB
 | ウェブサイト、API、Ping、IP、ポート、SSL 証明書、NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API のみ | `requestHeaders`, `requestType`, `requestBody` |
 | ウェブサイトと API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`（クライアント証明書、鍵、パスフレーズをまとめて） |
-| ポート、NTP | `monitorDestinationPort` |
+| ポート、NTP | `monitorDestinationPort`（ポートモニターのポートとその LDAP チェックをまとめて） |
 | シンセティックモニター、カスタム JavaScript コード | `customCode` |
 | シンセティックモニター | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`（DNS サーバーとポートをまとめて）, `dnsMonitor.timeout`, `dnsMonitor.retries` |

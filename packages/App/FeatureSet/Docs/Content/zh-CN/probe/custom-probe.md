@@ -365,7 +365,7 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 要让探测器在无人运行 `update.sh` 的情况下保持在 OneUptime 的版本上，请在运行 `install.sh` 时设置 `ONEUPTIME_PROBE_DAILY_UPDATE=true`：它会把 `update.sh` 加入运行它的用户的 crontab，每天运行一次。
 :::
 
-探测器的页面在 **探测器状态** 下显示它运行的版本。早于 17.1.0 的探测器无法生成[一次性验证码密钥](/docs/monitor/monitor-secrets#使用一次性验证码登录)的验证码：它的页面会说明这一点，它检查的监视器的表单也会。过旧而无法发送 JSON 数组、单个值或文本形式的 API 监视器请求正文的探测器也是如此。
+探测器的页面在 **探测器状态** 下显示它运行的版本。早于 17.1.0 的探测器无法生成[一次性验证码密钥](/docs/monitor/monitor-secrets#使用一次性验证码登录)的验证码：它的页面会说明这一点，它检查的监视器的表单也会。过旧而无法发送 JSON 数组、单个值或文本形式的 API 监视器请求正文，或无法请求端口监视器所要求的 [LDAP 应答](/docs/monitor/port-monitor#目录服务器)的探测器也是如此。
 
 版本比 OneUptime 更新的探测器（例如在自托管 OneUptime 升级到某个版本之前，就已从 `oneuptime/probe:release` 启动的探测器）也会在其页面上说明这一点，并给出用于启动它的 OneUptime 版本的镜像。
 

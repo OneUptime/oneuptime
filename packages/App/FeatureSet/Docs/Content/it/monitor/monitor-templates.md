@@ -201,7 +201,7 @@ Omettete l'array o impostatelo a `[]` per sincronizzare tutte le impostazioni de
 | Sito web, API, Ping, IP, Porta, Certificato SSL, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Solo API | `requestHeaders`, `requestType`, `requestBody` |
 | Sito web e API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (il certificato client, la chiave e la passphrase insieme) |
-| Porta, NTP | `monitorDestinationPort` |
+| Porta, NTP | `monitorDestinationPort` (la porta di un monitor porta e il suo controllo LDAP insieme) |
 | Monitor sintetico, Codice JavaScript personalizzato | `customCode` |
 | Monitor sintetico | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (il server DNS e la porta insieme), `dnsMonitor.timeout`, `dnsMonitor.retries` |

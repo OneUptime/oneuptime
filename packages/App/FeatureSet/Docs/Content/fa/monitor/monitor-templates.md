@@ -201,7 +201,7 @@ flowchart TB
 | وب‌سایت، API، Ping، IP، پورت، گواهی SSL، NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | فقط API | `requestHeaders`, `requestType`, `requestBody` |
 | وب‌سایت و API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (گواهی کلاینت، کلید و عبارت عبور با هم) |
-| پورت، NTP | `monitorDestinationPort` |
+| پورت، NTP | `monitorDestinationPort` (پورت یک مانیتور پورت و بررسی LDAP آن با هم) |
 | مانیتور سینتتیک، کد JavaScript سفارشی | `customCode` |
 | مانیتور سینتتیک | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (سرور DNS و پورت با هم), `dnsMonitor.timeout`, `dnsMonitor.retries` |

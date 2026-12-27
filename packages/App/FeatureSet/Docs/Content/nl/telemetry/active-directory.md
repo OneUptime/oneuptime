@@ -113,7 +113,7 @@ Een domeincontroller kan er van binnen gezond uitzien terwijl niemand hem bereik
 
 | Wat te controleren | Monitor | Wat je invoert |
 | --- | --- | --- |
-| De directory neemt verbindingen aan | [Poort](/docs/monitor/port-monitor) | `dc01.corp.example.com` en poort `389`. Poort `3268` is de globale catalogus, `88` is Kerberos |
+| De directory antwoordt | [Poort](/docs/monitor/port-monitor) | `dc01.corp.example.com` en poort `389`, met **Een LDAP-antwoord vereisen** ingeschakeld. Poort `3268` is de globale catalogus, `88` is Kerberos |
 | Haar certificaat voor LDAP over TLS is geldig en verloopt niet binnenkort | [SSL-certificaat](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. Voor een certificaat van je eigen certificeringsinstantie [wijzig je de criteria](/docs/monitor/ssl-certificate-monitor#problemen-oplossen) |
 | Computers vinden de domeincontrollers | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, het recordtype `SRV` en een domeincontroller als DNS-server |
 | Zijn klok loopt goed | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. De standaardcriteria waarschuwen bij één seconde; Kerberos weigert aanmeldingen bij vijf minuten |

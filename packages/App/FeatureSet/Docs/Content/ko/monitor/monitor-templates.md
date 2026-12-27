@@ -201,7 +201,7 @@ flowchart TB
 | 웹사이트, API, Ping, IP, 포트, SSL 인증서, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | API만 | `requestHeaders`, `requestType`, `requestBody` |
 | 웹사이트와 API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`(클라이언트 인증서, 키, 암호를 함께) |
-| 포트, NTP | `monitorDestinationPort` |
+| 포트, NTP | `monitorDestinationPort` (포트 모니터의 포트와 그 LDAP 검사를 함께) |
 | 합성 모니터, 사용자 지정 JavaScript 코드 | `customCode` |
 | 합성 모니터 | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`(DNS 서버와 포트를 함께), `dnsMonitor.timeout`, `dnsMonitor.retries` |

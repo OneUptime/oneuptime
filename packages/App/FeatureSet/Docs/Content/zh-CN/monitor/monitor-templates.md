@@ -201,7 +201,7 @@ flowchart TB
 | 网站、API、Ping、IP、端口、SSL 证书、NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | 仅 API | `requestHeaders`, `requestType`, `requestBody` |
 | 网站和 API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication`（客户端证书、密钥和密码一起） |
-| 端口、NTP | `monitorDestinationPort` |
+| 端口、NTP | `monitorDestinationPort`（端口监视器的端口及其 LDAP 检查一起） |
 | 合成监视器、自定义 JavaScript 代码 | `customCode` |
 | 合成监视器 | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver`（DNS 服务器和端口一起）, `dnsMonitor.timeout`, `dnsMonitor.retries` |

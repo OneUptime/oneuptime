@@ -113,7 +113,7 @@ Ein Domänencontroller kann von innen gesund aussehen, während ihn niemand erre
 
 | Was zu prüfen ist | Monitor | Was Sie eingeben |
 | --- | --- | --- |
-| Das Verzeichnis nimmt Verbindungen an | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` und den Port `389`. Port `3268` ist der globale Katalog, `88` ist Kerberos |
+| Das Verzeichnis antwortet | [Port](/docs/monitor/port-monitor) | `dc01.corp.example.com` und den Port `389`, mit eingeschaltetem **LDAP-Antwort verlangen**. Port `3268` ist der globale Katalog, `88` ist Kerberos |
 | Sein Zertifikat für LDAP über TLS ist gültig und läuft nicht bald ab | [SSL-Zertifikat](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. Für ein Zertifikat Ihrer eigenen Zertifizierungsstelle [ändern Sie die Kriterien](/docs/monitor/ssl-certificate-monitor#fehlerbehebung) |
 | Computer finden die Domänencontroller | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, den Eintragstyp `SRV` und einen Domänencontroller als DNS-Server |
 | Seine Uhr geht richtig | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. Die Standardkriterien warnen ab einer Sekunde; Kerberos verweigert Anmeldungen ab fünf Minuten |

@@ -201,7 +201,7 @@ Omita el array o póngalo en `[]` para sincronizar todos los ajustes de paso adm
 | Sitio web, API, Ping, IP, Puerto, Certificado SSL, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Solo API | `requestHeaders`, `requestType`, `requestBody` |
 | Sitio web y API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (el certificado de cliente, la clave y la frase de contraseña juntos) |
-| Puerto, NTP | `monitorDestinationPort` |
+| Puerto, NTP | `monitorDestinationPort` (el puerto de un monitor de puerto y su comprobación LDAP juntos) |
 | Monitor sintético, Código JavaScript personalizado | `customCode` |
 | Monitor sintético | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (el servidor DNS y el puerto juntos), `dnsMonitor.timeout`, `dnsMonitor.retries` |

@@ -1,5 +1,6 @@
 import {
   FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+  FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
   FIRST_PROBE_VERSION_WITH_TOTP_CODES,
 } from "../../../Types/Probe/ProbeCapability";
 import ProbeReportedVersionUtil, {
@@ -374,6 +375,9 @@ describe("the features a probe has from some release on", () => {
       FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
     );
     expect(FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY).toBe("17.2.1");
+    expect(PROBE_FEATURE_FIRST_RELEASES[ProbeFeature.LdapAnswer]).toBe(
+      FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
+    );
     // Both came in one change: a probe says its release from 17.1.0 on.
     expect(FIRST_PROBE_VERSION_THAT_SAYS_ITS_RELEASE).toBe(
       FIRST_PROBE_VERSION_WITH_TOTP_CODES,
@@ -446,6 +450,36 @@ describe("the features a probe has from some release on", () => {
         ProbeReportedVersionUtil.getFeatureSupport(
           { reportedVersion, lastAlive: CONNECTED_AT },
           ProbeFeature.AnyRequestBody,
+        ),
+      ).toBe(support);
+    },
+  );
+
+  test.each([
+    ["its first release", "18.8.0", ProbeFeatureSupport.Supported],
+    ["a later release", "18.8.1", ProbeFeatureSupport.Supported],
+    ["a later major release", "19.0.0", ProbeFeatureSupport.Supported],
+    [
+      "a pre-release of its first release",
+      "18.8.0-rc.1",
+      ProbeFeatureSupport.Supported,
+    ],
+    ["main's test build", "18.8.0-test", ProbeFeatureSupport.Supported],
+    ["the release before", "18.7.6", ProbeFeatureSupport.TooOld],
+    ["an older major release", "17.2.1", ProbeFeatureSupport.TooOld],
+    [
+      "a test build of an older release",
+      "18.7.6-test",
+      ProbeFeatureSupport.Unknown,
+    ],
+    ["a build that is no release", "unknown", ProbeFeatureSupport.Unknown],
+  ])(
+    "the LDAP answer of a directory's port, on %s",
+    (_label: string, reportedVersion: string, support: ProbeFeatureSupport) => {
+      expect(
+        ProbeReportedVersionUtil.getFeatureSupport(
+          { reportedVersion, lastAlive: CONNECTED_AT },
+          ProbeFeature.LdapAnswer,
         ),
       ).toBe(support);
     },
@@ -526,13 +560,21 @@ describe("the features a probe has from some release on", () => {
         reportedVersion: null,
         lastAlive: CONNECTED_AT,
       }),
-    ).toEqual([ProbeFeature.OneTimeCodes, ProbeFeature.AnyRequestBody]);
+    ).toEqual([
+      ProbeFeature.OneTimeCodes,
+      ProbeFeature.AnyRequestBody,
+      ProbeFeature.LdapAnswer,
+    ]);
     expect(
       ProbeReportedVersionUtil.getMissedFeatures({
         reportedVersion: "16.0.0",
         lastAlive: CONNECTED_AT,
       }),
-    ).toEqual([ProbeFeature.OneTimeCodes, ProbeFeature.AnyRequestBody]);
+    ).toEqual([
+      ProbeFeature.OneTimeCodes,
+      ProbeFeature.AnyRequestBody,
+      ProbeFeature.LdapAnswer,
+    ]);
     // Global probes reporting older releases miss the same features (#13123).
     expect(
       ProbeReportedVersionUtil.getMissedFeatures({
@@ -540,14 +582,18 @@ describe("the features a probe has from some release on", () => {
         reportedVersion: "16.0.0",
         lastAlive: CONNECTED_AT,
       }),
-    ).toEqual([ProbeFeature.OneTimeCodes, ProbeFeature.AnyRequestBody]);
+    ).toEqual([
+      ProbeFeature.OneTimeCodes,
+      ProbeFeature.AnyRequestBody,
+      ProbeFeature.LdapAnswer,
+    ]);
     expect(
       ProbeReportedVersionUtil.getMissedFeatures({
         isGlobalProbe: true,
         reportedVersion: "17.2.0",
         lastAlive: CONNECTED_AT,
       }),
-    ).toEqual([ProbeFeature.AnyRequestBody]);
+    ).toEqual([ProbeFeature.AnyRequestBody, ProbeFeature.LdapAnswer]);
 
     // It makes one-time codes, and sends only an object as a body (#10737).
     for (const reportedVersion of ["17.1.0", "17.1.4", "17.2.0"]) {
@@ -557,22 +603,45 @@ describe("the features a probe has from some release on", () => {
           reportedVersion,
           lastAlive: CONNECTED_AT,
         }),
-      ]).toEqual([reportedVersion, [ProbeFeature.AnyRequestBody]]);
+      ]).toEqual([
+        reportedVersion,
+        [ProbeFeature.AnyRequestBody, ProbeFeature.LdapAnswer],
+      ]);
+    }
+
+    // It sends any body, and reads the port of a directory alone (#14359).
+    for (const reportedVersion of [
+      FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+      "18.0.0",
+      "18.7.6",
+    ]) {
+      for (const isGlobalProbe of [false, true]) {
+        expect([
+          reportedVersion,
+          ProbeReportedVersionUtil.getMissedFeatures({
+            isGlobalProbe,
+            reportedVersion,
+            lastAlive: CONNECTED_AT,
+          }),
+        ]).toEqual([reportedVersion, [ProbeFeature.LdapAnswer]]);
+      }
     }
 
     for (const probe of [
       {
-        reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+        reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
         lastAlive: CONNECTED_AT,
       },
       {
         isGlobalProbe: true,
-        reportedVersion: FIRST_PROBE_VERSION_WITH_ANY_REQUEST_BODY,
+        reportedVersion: FIRST_PROBE_VERSION_WITH_LDAP_ANSWER,
         lastAlive: CONNECTED_AT,
       },
-      { reportedVersion: "17.2.0-test", lastAlive: CONNECTED_AT },
-      { reportedVersion: "18.0.0", lastAlive: CONNECTED_AT },
+      { reportedVersion: "18.8.0-test", lastAlive: CONNECTED_AT },
+      { reportedVersion: "19.0.0", lastAlive: CONNECTED_AT },
       // A test build of an older release cannot be told.
+      { reportedVersion: "18.7.6-test", lastAlive: CONNECTED_AT },
+      { reportedVersion: "17.2.0-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "17.1.0-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "17.0.0-test", lastAlive: CONNECTED_AT },
       { reportedVersion: "unknown", lastAlive: CONNECTED_AT },

@@ -162,6 +162,7 @@ Cada item de `monitor_steps` é uma coisa a verificar:
 | `monitor_destination` | string | Site, API, Ping, IP, Porta, Certificado SSL, NTP | A URL, o nome de host ou o endereço IP a verificar. Precisa de `monitor_destination_type`. |
 | `monitor_destination_type` | string | os mesmos | `URL`, `Hostname` ou `IP`, conforme o que o tipo de monitor aceita: uma URL para monitores de site, API e certificado SSL; um nome de host ou um endereço IP para monitores Ping, IP, Porta e NTP. |
 | `port` | number | Porta, NTP | A porta TCP a verificar, como `443`. Para NTP, a porta UDP em que o servidor de hora responde: `123` quando não definida. |
+| `require_ldap_answer` | bool | Porta | Exigir uma [resposta LDAP](/docs/monitor/port-monitor#servidores-de-diretório) depois que a porta aceitou a conexão. |
 | `request_type` | string | Site, API | O método HTTP: `GET`, `POST`, `PUT`, `DELETE`, `HEAD` ou `PATCH`. O servidor usa `GET` quando não está definido. |
 | `request_headers` | map(string) | Site, API | Os cabeçalhos a enviar: `{ "Accept" = "application/json" }`. |
 | `request_body` | string | API | O corpo da requisição, como texto. |

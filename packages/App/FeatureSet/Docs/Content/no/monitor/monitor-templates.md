@@ -201,7 +201,7 @@ Utelat matrisen, eller sett den til `[]`, for å synkronisere alle støttede tri
 | Nettsted, API, Ping, IP, Port, SSL-sertifikat, NTP | `monitorDestination`, `requestTimeoutInMs`, `retryCount` |
 | Bare API | `requestHeaders`, `requestType`, `requestBody` |
 | Nettsted og API | `doNotFollowRedirects`, `allowSelfSignedCertificates`, `tlsClientAuthentication` (klientsertifikatet, nøkkelen og passordfrasen sammen) |
-| Port, NTP | `monitorDestinationPort` |
+| Port, NTP | `monitorDestinationPort` (porten til en port-monitor og LDAP-kontrollen av den sammen) |
 | Syntetisk monitor, Egendefinert JavaScript-kode | `customCode` |
 | Syntetisk monitor | `browserTypes`, `screenSizeTypes`, `retryCountOnError` |
 | DNS | `dnsMonitor.queryName`, `dnsMonitor.recordType`, `dnsMonitor.resolver` (DNS-serveren og porten sammen), `dnsMonitor.timeout`, `dnsMonitor.retries` |

@@ -365,7 +365,7 @@ O `update.sh` fica na pasta da sonda, `./oneuptime-probe`, a menos que você def
 Para manter a sonda na versão do OneUptime sem que ninguém execute `update.sh`, defina `ONEUPTIME_PROBE_DAILY_UPDATE=true` ao executar `install.sh`: ele adiciona `update.sh` ao crontab do usuário que o executa, uma vez por dia.
 :::
 
-A página da sonda mostra a versão que ela executa, em **Status da sonda**. Uma sonda anterior à 17.1.0 não consegue gerar os códigos de um [segredo de código de uso único](/docs/monitor/monitor-secrets#entrar-com-um-código-de-uso-único): a página dela diz isso, assim como o formulário de um monitor que ela verifica. O mesmo vale para uma sonda antiga demais para enviar o corpo da requisição de um monitor de API que seja um array JSON, um único valor ou texto.
+A página da sonda mostra a versão que ela executa, em **Status da sonda**. Uma sonda anterior à 17.1.0 não consegue gerar os códigos de um [segredo de código de uso único](/docs/monitor/monitor-secrets#entrar-com-um-código-de-uso-único): a página dela diz isso, assim como o formulário de um monitor que ela verifica. O mesmo vale para uma sonda antiga demais para enviar o corpo da requisição de um monitor de API que seja um array JSON, um único valor ou texto, ou para pedir a [resposta LDAP](/docs/monitor/port-monitor#servidores-de-diretório) que um monitor de porta exige.
 
 Uma sonda em uma versão posterior à do OneUptime, como uma iniciada a partir de `oneuptime/probe:release` antes de um OneUptime auto-hospedado ser atualizado para ela, também diz isso na página dela, com a imagem da versão do OneUptime a partir da qual iniciá-la.
 

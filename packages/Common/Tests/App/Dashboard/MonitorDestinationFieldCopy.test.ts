@@ -1,15 +1,19 @@
 import { describe, expect, test } from "@jest/globals";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorType, {
   MonitorTypeHelper,
 } from "../../../Types/Monitor/MonitorType";
 import {
   getMonitorDestinationFieldCopy,
   getMonitorTargetAddress,
+  isLdapAnswerOffered,
   MONITOR_PORT_FIELD_DESCRIPTION,
   MonitorDestinationFieldCopy,
   NTP_PORT_FIELD_DESCRIPTION,
   NTP_PORT_FIELD_ERROR,
+  REQUIRE_LDAP_ANSWER_COPY,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/Form/Monitor/MonitorDestinationFieldCopy";
+import Port from "../../../Types/Port";
 import MonitorDestinationUtil, {
   ParsedMonitorDestination,
 } from "../../../Utils/Monitor/MonitorDestinationUtil";
@@ -162,6 +166,60 @@ describe("the address field of a probe check", () => {
  * What Create Monitor's Criteria step says it checks, once the address was
  * asked with the type (#7463): "Checks {{address}}.".
  */
+describe("the LDAP answer that a Port monitor can require (#14359)", () => {
+  function stepOn(
+    port: number | undefined,
+    requireLdapAnswer?: boolean,
+  ): MonitorStep {
+    const step: MonitorStep = new MonitorStep();
+    step.data!.monitorDestinationPort =
+      port === undefined ? undefined : new Port(port);
+    step.data!.requireLdapAnswer = requireLdapAnswer;
+
+    return step;
+  }
+
+  test("is offered on the ports of a directory and of a global catalog alone", () => {
+    const step: MonitorStep = stepOn(undefined);
+    const offered: Array<number> = [];
+
+    for (let port: number = 0; port <= 65535; port++) {
+      if (isLdapAnswerOffered(step.setPort(new Port(port)))) {
+        offered.push(port);
+      }
+    }
+
+    expect(offered).toEqual([389, 636, 3268, 3269]);
+    expect(isLdapAnswerOffered(stepOn(undefined))).toBe(false);
+  });
+
+  test("is offered on any port while it is on, and no longer once it is off", () => {
+    for (const port of [undefined, 443, 10389]) {
+      expect(isLdapAnswerOffered(stepOn(port, true))).toBe(true);
+      expect(isLdapAnswerOffered(stepOn(port, false))).toBe(false);
+    }
+
+    expect(isLdapAnswerOffered(stepOn(389, false))).toBe(true);
+  });
+
+  test("a port saved as something else is no directory's", () => {
+    const step: MonitorStep = stepOn(undefined);
+    step.data!.monitorDestinationPort = Port.fromJSON({
+      _type: "Port",
+      value: "ldap",
+    } as never);
+
+    expect(isLdapAnswerOffered(step)).toBe(false);
+  });
+
+  test("says in one line what is checked, and what it needs", () => {
+    expect(REQUIRE_LDAP_ANSWER_COPY.title).toBe("Require an LDAP answer");
+    expect(REQUIRE_LDAP_ANSWER_COPY.description).toBe(
+      "An open port is not enough: the check fails when the directory behind it does not answer. Works without a sign-in.",
+    );
+  });
+});
+
 describe("the address Monitor Target says it checks", () => {
   test("a bare host's URL as it was typed, without the slash its root adds", () => {
     expect(

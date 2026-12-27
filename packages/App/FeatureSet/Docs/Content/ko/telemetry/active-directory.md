@@ -113,7 +113,7 @@ auditpol /set /subcategory:"{0CCE9242-69AE-11D9-BED3-505054503030}" /failure:ena
 
 | 확인할 것 | 모니터 | 입력할 것 |
 | --- | --- | --- |
-| 디렉터리가 연결을 받음 | [포트](/docs/monitor/port-monitor) | `dc01.corp.example.com`과 포트 `389`. 포트 `3268`은 글로벌 카탈로그, `88`은 Kerberos입니다 |
+| 디렉터리가 응답함 | [포트](/docs/monitor/port-monitor) | `dc01.corp.example.com`과 포트 `389`, **LDAP 응답 필수** 켜기. 포트 `3268`은 글로벌 카탈로그, `88`은 Kerberos입니다 |
 | LDAP over TLS용 인증서가 유효하고 곧 만료되지 않음 | [SSL 인증서](/docs/monitor/ssl-certificate-monitor) | `https://dc01.corp.example.com:636`. 자체 인증 기관의 인증서라면 [조건을 변경합니다](/docs/monitor/ssl-certificate-monitor#문제-해결) |
 | 컴퓨터가 도메인 컨트롤러를 찾음 | [DNS](/docs/monitor/dns-monitor) | `_ldap._tcp.dc._msdcs.corp.example.com`, 레코드 유형 `SRV`, 그리고 DNS 서버로 도메인 컨트롤러 |
 | 시계가 맞음 | [NTP](/docs/monitor/ntp-monitor) | `dc01.corp.example.com`. 기본 조건은 1초부터 경고하며, Kerberos는 5분부터 로그인을 거부합니다 |
