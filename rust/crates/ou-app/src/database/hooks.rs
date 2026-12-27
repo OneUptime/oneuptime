@@ -876,11 +876,17 @@ pub(super) async fn retention_maximum_of(
     Ok(RetentionMaximum::of(own, server))
 }
 
+/// Refuses days a resource may not keep its telemetry for. 0 stands for no days of its own, as
+/// an empty value does: whoever reads the days takes it so, and the released versions save it.
 pub(super) fn validate_resource_retention_patch(
     data: &PgRow,
     maximum: Option<RetentionMaximum>,
 ) -> Result<(), DbError> {
     let refused = |why: TelemetryValidationError| DbError::BadData(why.to_string());
+    let in_range = |days: i64| match days {
+        0 => Ok(()),
+        _ => validate_telemetry_retention_days(days, None, None).map_err(refused),
+    };
     if let Some(raw) = data.get("retainTelemetryDataForDays") {
         if !raw.is_null() {
             let days = row_opt_i64(data, "retainTelemetryDataForDays").ok_or_else(|| {
@@ -888,7 +894,7 @@ pub(super) fn validate_resource_retention_patch(
                     "retainTelemetryDataForDays must be a whole number of days.".to_string(),
                 )
             })?;
-            validate_telemetry_retention_days(days, None, None).map_err(refused)?;
+            in_range(days)?;
             if let Some(maximum) = maximum {
                 maximum
                     .check(days as f64, "Telemetry Retention (Days)")
@@ -901,7 +907,7 @@ pub(super) fn validate_resource_retention_patch(
             let mut days_list = Vec::new();
             collect_retention_config_days(cfg, &mut days_list)?;
             for days in days_list {
-                validate_telemetry_retention_days(days, None, None).map_err(refused)?;
+                in_range(days)?;
             }
             if let Some(maximum) = maximum {
                 maximum.check_config(cfg).map_err(refused)?;
