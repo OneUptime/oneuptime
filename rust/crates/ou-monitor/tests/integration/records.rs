@@ -1966,6 +1966,14 @@ async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_execut
                 None,
             )]
         );
+        let run_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "triggeredByIncidentId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(inc_id)
+        .fetch_all(&pool)
+        .await?;
+        assert!(run_ids.iter().all(|id| id.get_version_num() == 7));
     }
     assert!(
         verified_incident_run,

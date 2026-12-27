@@ -387,7 +387,7 @@ async fn insert_health_log_with_words(
     pool: &PgPool,
     entry: &HealthLogEntry<'_>,
 ) -> Result<Uuid, sqlx::Error> {
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let (message_template, message_values) = match entry.words.as_ref() {
         Some((tpl, vals)) => (Some(tpl.as_str()), Some(vals)),
         None => (None, None),
@@ -616,7 +616,7 @@ pub(super) async fn record_and_prune_samples(
                VALUES ($1, NOW(), NOW(), 1, $2, $3, $4::float8::numeric, $5::float8::numeric, $6,
                        'System')"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(sample.check)
         .bind(&sample.scope)
         .bind(sample.value)

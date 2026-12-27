@@ -160,7 +160,7 @@ impl WorkflowEngine {
         let log_id = req
             .workflow_log_id
             .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
+            .unwrap_or_else(|| Uuid::now_v7().to_string());
         let existing_log = self.store.get_log(&log_id).await?;
 
         let (resume, existing_log) = match self

@@ -732,7 +732,7 @@ impl RecordCreatedFollowUpConsumer {
             } else {
                 ("", "")
             };
-            let state_row = Uuid::new_v4();
+            let state_row = Uuid::now_v7();
             sqlx::query(AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{record_column}",
                        "{state_column}", "startsAt", "isOwnerNotified",

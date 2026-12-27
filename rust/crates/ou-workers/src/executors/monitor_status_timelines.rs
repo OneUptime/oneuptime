@@ -266,40 +266,69 @@ pub async fn restore_missing_status_timelines(
     let created_before = now - ChronoDuration::minutes(RESTORE_GRACE_PERIOD_IN_MINUTES);
     let mut restored = Vec::new();
     for _ in 0..MAX_ROUNDS {
+        let mut tx = pool.begin().await?;
+        let may_run: bool = sqlx::query_scalar(
+            r#"SELECT pg_try_advisory_xact_lock(
+                 hashtext('MonitorStatusTimelineReconciler.restoreMissingStatusTimelines')
+               )"#,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !may_run {
+            tx.commit().await?;
+            break;
+        }
+        let missing: Vec<(Uuid, Uuid, Uuid, DateTime<Utc>, bool)> = sqlx::query_as(
+            r#"SELECT m."_id",
+                      m."projectId",
+                      m."currentMonitorStatusId",
+                      m."createdAt",
+                      m."disableActiveMonitoring" IS TRUE
+               FROM "Monitor" m
+               WHERE m."deletedAt" IS NULL
+                 AND m."currentMonitorStatusId" IS NOT NULL
+                 AND m."createdAt" < $1
+                 AND NOT EXISTS (
+                   SELECT 1
+                   FROM "MonitorStatusTimeline" t
+                   WHERE t."monitorId" = m."_id"
+                     AND t."deletedAt" IS NULL
+                 )
+                 AND EXISTS (
+                   SELECT 1
+                   FROM "MonitorStatus" s
+                   WHERE s."_id" = m."currentMonitorStatusId"
+                     AND s."projectId" = m."projectId"
+                     AND s."deletedAt" IS NULL
+                 )
+               ORDER BY m."_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(created_before)
+        .bind(batch_size)
+        .fetch_all(&mut *tx)
+        .await?;
+        if missing.is_empty() {
+            tx.commit().await?;
+            break;
+        }
+        let mut ids = Vec::with_capacity(missing.len());
+        let mut project_ids = Vec::with_capacity(missing.len());
+        let mut monitor_ids = Vec::with_capacity(missing.len());
+        let mut status_ids = Vec::with_capacity(missing.len());
+        let mut created_ats = Vec::with_capacity(missing.len());
+        let mut monitoring_offs = Vec::with_capacity(missing.len());
+        for (monitor_id, project_id, status_id, created_at, is_monitoring_off) in missing {
+            ids.push(Uuid::now_v7());
+            project_ids.push(project_id);
+            monitor_ids.push(monitor_id);
+            status_ids.push(status_id);
+            created_ats.push(created_at);
+            monitoring_offs.push(is_monitoring_off);
+        }
         let batch: Vec<Uuid> = sqlx::query_scalar(
-            r#"WITH run AS (
-                 SELECT pg_try_advisory_xact_lock(
-                   hashtext('MonitorStatusTimelineReconciler.restoreMissingStatusTimelines')
-                 ) AS "mayRun"
-               ),
-               missing AS (
-                 SELECT m."_id" AS "monitorId",
-                        m."projectId" AS "projectId",
-                        m."currentMonitorStatusId" AS "monitorStatusId",
-                        m."createdAt" AS "monitorCreatedAt",
-                        m."disableActiveMonitoring" IS TRUE AS "isMonitoringOff"
-                 FROM "Monitor" m
-                 WHERE (SELECT "mayRun" FROM run)
-                   AND m."deletedAt" IS NULL
-                   AND m."currentMonitorStatusId" IS NOT NULL
-                   AND m."createdAt" < $1
-                   AND NOT EXISTS (
-                     SELECT 1
-                     FROM "MonitorStatusTimeline" t
-                     WHERE t."monitorId" = m."_id"
-                       AND t."deletedAt" IS NULL
-                   )
-                   AND EXISTS (
-                     SELECT 1
-                     FROM "MonitorStatus" s
-                     WHERE s."_id" = m."currentMonitorStatusId"
-                       AND s."projectId" = m."projectId"
-                       AND s."deletedAt" IS NULL
-                   )
-                 ORDER BY m."_id" ASC
-                 LIMIT $2
-               )
-               INSERT INTO "MonitorStatusTimeline" (
+            r#"INSERT INTO "MonitorStatusTimeline" (
+                 "_id",
                  "projectId",
                  "monitorId",
                  "monitorStatusId",
@@ -309,36 +338,43 @@ pub async fn restore_missing_status_timelines(
                  "startsAt",
                  "version", "createdByActorType"
                )
-               SELECT missing."projectId",
+               SELECT missing."id",
+                      missing."projectId",
                       missing."monitorId",
                       missing."monitorStatusId",
                       TRUE,
                       missing."isMonitoringOff",
-                      $3,
+                      $7,
                       LEAST(
                         GREATEST(
                           (
                             SELECT MAX(COALESCE(f."postedAt", f."createdAt"))
                             FROM "MonitorFeed" f
                             WHERE f."monitorId" = missing."monitorId"
-                              AND f."monitorFeedEventType" = $4
+                              AND f."monitorFeedEventType" = $8
                               AND f."deletedAt" IS NULL
                           ),
                           missing."monitorCreatedAt"
                         ),
-                        $5::timestamptz
+                        $9::timestamptz
                       ),
                       1, 'System'
-               FROM missing
+               FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::bool[])
+                 AS missing("id", "projectId", "monitorId", "monitorStatusId", "monitorCreatedAt", "isMonitoringOff")
                RETURNING "monitorId""#,
         )
-        .bind(created_before)
-        .bind(batch_size)
+        .bind(&ids)
+        .bind(&project_ids)
+        .bind(&monitor_ids)
+        .bind(&status_ids)
+        .bind(&created_ats)
+        .bind(&monitoring_offs)
         .bind(root_cause)
         .bind(MONITOR_STATUS_CHANGED)
         .bind(now)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let is_short = batch.len() < usize::try_from(batch_size).unwrap_or(usize::MAX);
         restored.extend(batch);
         if is_short {
@@ -565,13 +601,14 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(cur_st, st_down);
-        let restored_cnt: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#,
+        let restored_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "MonitorStatusTimeline" WHERE "monitorId" = $1"#,
         )
         .bind(mon_missing)
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await?;
-        assert_eq!(restored_cnt, 1);
+        assert_eq!(restored_ids.len(), 1);
+        assert_eq!(restored_ids[0].get_version_num(), 7);
         Ok(())
     }
 }

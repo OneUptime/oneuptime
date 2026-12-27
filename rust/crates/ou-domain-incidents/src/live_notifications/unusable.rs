@@ -219,7 +219,7 @@ pub(super) struct UnusableLine {
 impl UnusableLine {
     pub(super) fn new(rule_id: Uuid, method: &UnusableMethod) -> Self {
         Self {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             rule_id,
             method: method.clone(),
         }

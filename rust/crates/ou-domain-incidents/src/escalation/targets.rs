@@ -526,7 +526,7 @@ impl EscalationEngine {
     ) -> Result<(), DomainError> {
         self.oncall_store
             .add_execution_log_timeline(ExecutionLogTimelineRecord {
-                id: Uuid::new_v4().to_string(),
+                id: Uuid::now_v7().to_string(),
                 execution_log_id: run.id.clone(),
                 project_id: run.project_id.clone(),
                 on_call_duty_policy_id: run.on_call_duty_policy_id.clone(),

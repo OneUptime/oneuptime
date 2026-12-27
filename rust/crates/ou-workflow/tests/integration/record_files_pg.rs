@@ -240,6 +240,7 @@ impl Server {
             ),
         ];
         let log = self.run(&steps, id).await?;
+        assert_eq!(Uuid::parse_str(&log.id)?.get_version_num(), 7);
         assert_eq!(log.workflow_status, WorkflowStatus::Success, "{}", log.logs);
         let sent = self.mail.lock().pop().ok_or("nothing was sent")?;
         Ok((sent, log))

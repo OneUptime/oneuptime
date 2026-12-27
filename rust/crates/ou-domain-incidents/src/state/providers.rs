@@ -620,7 +620,7 @@ impl NotificationDispatcher for RecordingNotificationDispatcher {
                 .ok_or_else(|| DomainError::Failed(PAGE_NOT_WRITTEN_MESSAGE.to_string()))?;
             store
                 .upsert_user_on_call_log_timeline(crate::escalation::UserOnCallLogTimelineRecord {
-                    id: Uuid::new_v4().to_string(),
+                    id: Uuid::now_v7().to_string(),
                     project_id: page.project_id,
                     user_id: page.user_id,
                     execution_log_id: page.execution_log_id,

@@ -158,7 +158,7 @@ impl RunActivity {
                )
                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, 'System')"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(self.project_id)
         .bind(self.run_id)
         .bind(sequence)

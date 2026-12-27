@@ -629,7 +629,7 @@ async fn schedule_single_candidate_policy(
     let record_id_str = ctx.record_id.to_string();
 
     if is_archived {
-        let log_id = Uuid::new_v4();
+        let log_id = Uuid::now_v7();
         let archived_log = ExecutionLogRecord {
             id: log_id.to_string(),
             project_id: project_id_str,

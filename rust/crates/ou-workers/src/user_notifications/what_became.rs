@@ -212,7 +212,7 @@ impl ChannelDispatcher {
         let Some(project) = message.about.project_id else {
             return;
         };
-        let (id, pool) = (Uuid::new_v4(), self.pool.clone());
+        let (id, pool) = (Uuid::now_v7(), self.pool.clone());
         let (message, became) = (Arc::new(message), Arc::new(became));
         until_taken("TelegramLog", id, Arc::clone(&became), move || {
             let (pool, message, became) = (pool.clone(), Arc::clone(&message), Arc::clone(&became));

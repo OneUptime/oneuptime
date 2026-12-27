@@ -613,7 +613,10 @@ impl PgAiPipelinesStore {
         &self,
         event: AppendRunEventInput,
     ) -> Result<AiRunEventRecord, DbError> {
-        let id = parse_or_new_uuid("eventId", event.id.as_deref())?;
+        let id = match event.id.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => parse_uuid("eventId", raw)?,
+            _ => Uuid::now_v7(),
+        };
         let project_id = parse_uuid("projectId", &event.project_id)?;
         let ai_run_id = parse_uuid("aiRunId", &event.ai_run_id)?;
         let user_id = parse_opt_uuid("userId", event.user_id.as_deref())?;

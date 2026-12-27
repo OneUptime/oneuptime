@@ -138,7 +138,7 @@ pub(super) const READ_INCIDENT_NUMBER: &str = r#"SELECT "incidentNumber", "incid
 pub(super) const INSERT_POSTMORTEM_VERSION: &str = r#"INSERT INTO "IncidentPostmortemVersion" ("projectId", "incidentId", "markdown", "kind", "editorUserIds", "createdByUserId", "version") VALUES ($1, $2, $3, $4, $5::jsonb, $6, 1) RETURNING "_id""#;
 
 /// Records one `PostmortemNote` feed entry in `IncidentFeed` when an editing session closes.
-pub(super) const INSERT_INCIDENT_FEED: &str = r#"INSERT INTO "IncidentFeed" ("projectId", "incidentId", "feedInfoInMarkdown", "incidentFeedEventType", "displayColor", "userId", "createdByUserId", "postedAt", "version") VALUES ($1, $2, $3, $4, $5, $6, $6, now(), 1) RETURNING "_id""#;
+pub(super) const INSERT_INCIDENT_FEED: &str = r#"INSERT INTO "IncidentFeed" ("_id", "projectId", "incidentId", "feedInfoInMarkdown", "incidentFeedEventType", "displayColor", "userId", "createdByUserId", "postedAt", "version") VALUES ($1, $2, $3, $4, $5, $6, $7, $7, now(), 1) RETURNING "_id""#;
 
 /// What is kept of an editing session that changed the postmortem, written as it is closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -595,6 +595,7 @@ impl PgPostmortemDocumentStore {
             .await
             .map_err(failed)?;
         let feed_id: Uuid = sqlx::query_scalar(INSERT_INCIDENT_FEED)
+            .bind(Uuid::now_v7())
             .bind(project_id)
             .bind(incident_id)
             .bind(&feed_markdown)

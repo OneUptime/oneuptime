@@ -322,7 +322,7 @@ impl StepContext<'_> {
         let response_body = delivery
             .and_then(|delivery| delivery.response_body.as_deref())
             .map(|body| truncated_for_webhook_log(body, LOGGED_BODY_LIMIT));
-        let log_id = Uuid::new_v4();
+        let log_id = Uuid::now_v7();
         let logged = sqlx::query(
             r#"INSERT INTO "WebhookLog" ("_id", "createdAt", "updatedAt", "version", "projectId",
                    "webhookUrl", "requestBody", "responseStatusCode", "responseBody", "status",

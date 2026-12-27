@@ -197,7 +197,7 @@ pub async fn write(
                 "createdAt", "updatedAt", "createdByActorType")
                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 'System')"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(action.project_id)
         .bind(resource_id)
         .bind(&line)
@@ -221,7 +221,7 @@ pub async fn write(
             "createdAt", "updatedAt", "createdByActorType")
            VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 'System')"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(Uuid::now_v7())
     .bind(action.project_id)
     .bind(action.cloud_account_id)
     .bind(&line)
