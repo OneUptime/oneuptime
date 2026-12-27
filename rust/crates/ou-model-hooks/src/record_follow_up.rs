@@ -304,17 +304,23 @@ pub async fn are_privacy_rules_unread(
     .await
 }
 
-/// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its
-/// Created message is out, every other message about the record waits for it.
-pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
-    let (Some(pool), Some(idempotency_key)) = (pool, record_created_follow_up_key(record)) else {
-        return;
-    };
-    let job = JobWithRecord {
+/// The held follow-up job for a new record, for [`ou_db_pg::hooks::OnCreate::job`] so it is
+/// written in the same transaction as the record's INSERT, before any creator-owner row is written.
+pub fn hold_job(record: &WorkspaceRecord) -> Option<JobWithRecord> {
+    let idempotency_key = record_created_follow_up_key(record)?;
+    Some(JobWithRecord {
         queue: RECORD_FOLLOW_UP_QUEUE,
         idempotency_key,
         payload: payload(record),
         held_for: Duration::from_secs(u64::from(HELD_FOR_AT_MOST_SECONDS)),
+    })
+}
+
+/// Queues a new record's follow-up job, to run once [`let_go`] says its create is done: until its
+/// Created message is out, every other message about the record waits for it.
+pub async fn hold(pool: Option<&PgPool>, record: &WorkspaceRecord) {
+    let (Some(pool), Some(job)) = (pool, hold_job(record)) else {
+        return;
     };
     if let Err(error) = queue(pool, &job).await {
         tracing::warn!(

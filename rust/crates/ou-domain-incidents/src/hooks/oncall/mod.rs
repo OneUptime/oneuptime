@@ -655,6 +655,28 @@ impl ModelHooks for PolicyHooks {
         ))
     }
 
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        // Hold workspace messages in the INSERT transaction itself (before `make_creator_owner_or_undo`
+        // writes the creator's owner row for Owned-scoped callers, matching Incident/Alert/Monitor).
+        let create_by = &on_create.create_by;
+        if let (Some(policy_id), Some(project_id)) = (
+            create_by.data.get("_id").and_then(read_id),
+            project_of(&create_by.data, create_by.props.tenant_id.as_deref()),
+        ) {
+            let record = WorkspaceRecord::new(
+                &project_id,
+                WorkspaceEventType::OnCallDutyPolicy,
+                &policy_id,
+            );
+            on_create.job = record_follow_up::hold_job(&record);
+        }
+        Ok(())
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
