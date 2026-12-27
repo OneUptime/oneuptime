@@ -470,28 +470,80 @@ fn parse_uuid(raw: &str) -> Result<Uuid, DbError> {
     Uuid::try_parse(raw.trim()).map_err(|_| DbError::BadData(format!("Invalid UUID: {raw}")))
 }
 
-fn policy_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallPolicyRecord {
-    IncomingCallPolicyRecord {
-        id: r.get::<Uuid, _>("_id").to_string(),
-        project_id: r
-            .get::<Option<Uuid>, _>("projectId")
-            .map(|u| u.to_string())
-            .unwrap_or_default(),
-        project_call_sms_config_id: r
-            .get::<Option<Uuid>, _>("projectCallSMSConfigId")
-            .map(|u| u.to_string()),
-        is_enabled: r.get::<Option<bool>, _>("isEnabled").unwrap_or(true),
-        greeting_message: r.get::<Option<String>, _>("greetingMessage"),
-        no_answer_message: r.get::<Option<String>, _>("noAnswerMessage"),
-        no_one_available_message: r.get::<Option<String>, _>("noOneAvailableMessage"),
-        greeting_language: r.get::<Option<String>, _>("greetingLanguage"),
-        repeat_policy_if_no_one_answers: r
-            .get::<Option<bool>, _>("repeatPolicyIfNoOneAnswers")
-            .unwrap_or(false),
+fn row_id(row: &sqlx::postgres::PgRow, table: &'static str) -> Result<Uuid, DbError> {
+    row.try_get("_id")
+        .map_err(|e| DbError::Database(format!("Failed reading {table}._id: {e}")))
+}
+
+fn row_col_err(
+    table: &'static str,
+    id: Uuid,
+    col: &'static str,
+) -> impl FnOnce(sqlx::Error) -> DbError {
+    move |e| DbError::Database(format!("Failed reading {table}.{col} (id {id}): {e}"))
+}
+
+fn table_col_err(table: &'static str, col: &'static str) -> impl FnOnce(sqlx::Error) -> DbError {
+    move |e| DbError::Database(format!("Failed reading {table}.{col}: {e}"))
+}
+
+fn policy_from_row(r: &sqlx::postgres::PgRow) -> Result<IncomingCallPolicyRecord, DbError> {
+    let id = row_id(r, "IncomingCallPolicy")?;
+    let project_id: Option<Uuid> =
+        r.try_get("projectId")
+            .map_err(row_col_err("IncomingCallPolicy", id, "projectId"))?;
+    let project_call_sms_config_id: Option<Uuid> = r.try_get("projectCallSMSConfigId").map_err(
+        row_col_err("IncomingCallPolicy", id, "projectCallSMSConfigId"),
+    )?;
+    let is_enabled: Option<bool> =
+        r.try_get("isEnabled")
+            .map_err(row_col_err("IncomingCallPolicy", id, "isEnabled"))?;
+    let repeat_policy_if_no_one_answers: Option<bool> = r
+        .try_get("repeatPolicyIfNoOneAnswers")
+        .map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "repeatPolicyIfNoOneAnswers",
+        ))?;
+    Ok(IncomingCallPolicyRecord {
+        id: id.to_string(),
+        project_id: project_id.map(|u| u.to_string()).unwrap_or_default(),
+        project_call_sms_config_id: project_call_sms_config_id.map(|u| u.to_string()),
+        is_enabled: is_enabled.unwrap_or(true),
+        greeting_message: r.try_get("greetingMessage").map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "greetingMessage",
+        ))?,
+        no_answer_message: r.try_get("noAnswerMessage").map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "noAnswerMessage",
+        ))?,
+        no_one_available_message: r.try_get("noOneAvailableMessage").map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "noOneAvailableMessage",
+        ))?,
+        greeting_language: r.try_get("greetingLanguage").map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "greetingLanguage",
+        ))?,
+        repeat_policy_if_no_one_answers: repeat_policy_if_no_one_answers.unwrap_or(false),
         repeat_policy_if_no_one_answers_times: r
-            .get::<Option<i32>, _>("repeatPolicyIfNoOneAnswersTimes"),
-        routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
-    }
+            .try_get("repeatPolicyIfNoOneAnswersTimes")
+            .map_err(row_col_err(
+                "IncomingCallPolicy",
+                id,
+                "repeatPolicyIfNoOneAnswersTimes",
+            ))?,
+        routing_phone_number: r.try_get("routingPhoneNumber").map_err(row_col_err(
+            "IncomingCallPolicy",
+            id,
+            "routingPhoneNumber",
+        ))?,
+    })
 }
 
 /// The columns [`call_log_from_row`] reads.
@@ -499,52 +551,102 @@ const CALL_LOG_COLUMNS: &str = r#""_id", "projectId", "incomingCallPolicyId", "r
     "callerPhoneNumber", "callProviderCallId", "status",
     "currentEscalationRuleOrder", "repeatCount", "endedAt""#;
 
-fn call_log_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallLogRecord {
-    IncomingCallLogRecord {
-        id: r.get::<Uuid, _>("_id").to_string(),
-        project_id: r
-            .get::<Option<Uuid>, _>("projectId")
+fn call_log_from_row(r: &sqlx::postgres::PgRow) -> Result<IncomingCallLogRecord, DbError> {
+    let id = row_id(r, "IncomingCallLog")?;
+    let project_id: Option<Uuid> =
+        r.try_get("projectId")
+            .map_err(row_col_err("IncomingCallLog", id, "projectId"))?;
+    let incoming_call_policy_id: Option<Uuid> = r
+        .try_get("incomingCallPolicyId")
+        .map_err(row_col_err("IncomingCallLog", id, "incomingCallPolicyId"))?;
+    let status: Option<String> =
+        r.try_get("status")
+            .map_err(row_col_err("IncomingCallLog", id, "status"))?;
+    let current_escalation_rule_order: Option<i32> = r
+        .try_get("currentEscalationRuleOrder")
+        .map_err(row_col_err(
+            "IncomingCallLog",
+            id,
+            "currentEscalationRuleOrder",
+        ))?;
+    let repeat_count: Option<i32> =
+        r.try_get("repeatCount")
+            .map_err(row_col_err("IncomingCallLog", id, "repeatCount"))?;
+    Ok(IncomingCallLogRecord {
+        id: id.to_string(),
+        project_id: project_id.map(|u| u.to_string()).unwrap_or_default(),
+        incoming_call_policy_id: incoming_call_policy_id
             .map(|u| u.to_string())
             .unwrap_or_default(),
-        incoming_call_policy_id: r
-            .get::<Option<Uuid>, _>("incomingCallPolicyId")
-            .map(|u| u.to_string())
-            .unwrap_or_default(),
-        routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
-        caller_phone_number: r.get::<Option<String>, _>("callerPhoneNumber"),
-        call_provider_call_id: r.get::<Option<String>, _>("callProviderCallId"),
-        status: r.get::<Option<String>, _>("status").unwrap_or_default(),
-        current_escalation_rule_order: r
-            .get::<Option<i32>, _>("currentEscalationRuleOrder")
-            .unwrap_or(1),
-        repeat_count: r.get::<Option<i32>, _>("repeatCount").unwrap_or(0),
-        ended_at: r.get::<Option<DateTime<Utc>>, _>("endedAt"),
-    }
+        routing_phone_number: r.try_get("routingPhoneNumber").map_err(row_col_err(
+            "IncomingCallLog",
+            id,
+            "routingPhoneNumber",
+        ))?,
+        caller_phone_number: r.try_get("callerPhoneNumber").map_err(row_col_err(
+            "IncomingCallLog",
+            id,
+            "callerPhoneNumber",
+        ))?,
+        call_provider_call_id: r.try_get("callProviderCallId").map_err(row_col_err(
+            "IncomingCallLog",
+            id,
+            "callProviderCallId",
+        ))?,
+        status: status.unwrap_or_default(),
+        current_escalation_rule_order: current_escalation_rule_order.unwrap_or(1),
+        repeat_count: repeat_count.unwrap_or(0),
+        ended_at: r
+            .try_get("endedAt")
+            .map_err(row_col_err("IncomingCallLog", id, "endedAt"))?,
+    })
 }
 
 /// The columns [`call_log_item_from_row`] reads.
 const CALL_LOG_ITEM_COLUMNS: &str = r#""_id", "projectId", "incomingCallLogId",
     "incomingCallPolicyEscalationRuleId", "userId", "userPhoneNumber", "status", "isAnswered""#;
 
-fn call_log_item_from_row(r: &sqlx::postgres::PgRow) -> IncomingCallLogItemRecord {
-    IncomingCallLogItemRecord {
-        id: r.get::<Uuid, _>("_id").to_string(),
-        project_id: r
-            .get::<Option<Uuid>, _>("projectId")
+fn call_log_item_from_row(r: &sqlx::postgres::PgRow) -> Result<IncomingCallLogItemRecord, DbError> {
+    let id = row_id(r, "IncomingCallLogItem")?;
+    let project_id: Option<Uuid> =
+        r.try_get("projectId")
+            .map_err(row_col_err("IncomingCallLogItem", id, "projectId"))?;
+    let incoming_call_log_id: Option<Uuid> = r
+        .try_get("incomingCallLogId")
+        .map_err(row_col_err("IncomingCallLogItem", id, "incomingCallLogId"))?;
+    let incoming_call_policy_escalation_rule_id: Option<Uuid> = r
+        .try_get("incomingCallPolicyEscalationRuleId")
+        .map_err(row_col_err(
+            "IncomingCallLogItem",
+            id,
+            "incomingCallPolicyEscalationRuleId",
+        ))?;
+    let user_id: Option<Uuid> =
+        r.try_get("userId")
+            .map_err(row_col_err("IncomingCallLogItem", id, "userId"))?;
+    let status: Option<String> =
+        r.try_get("status")
+            .map_err(row_col_err("IncomingCallLogItem", id, "status"))?;
+    let is_answered: Option<bool> =
+        r.try_get("isAnswered")
+            .map_err(row_col_err("IncomingCallLogItem", id, "isAnswered"))?;
+    Ok(IncomingCallLogItemRecord {
+        id: id.to_string(),
+        project_id: project_id.map(|u| u.to_string()).unwrap_or_default(),
+        incoming_call_log_id: incoming_call_log_id
             .map(|u| u.to_string())
             .unwrap_or_default(),
-        incoming_call_log_id: r
-            .get::<Option<Uuid>, _>("incomingCallLogId")
-            .map(|u| u.to_string())
-            .unwrap_or_default(),
-        incoming_call_policy_escalation_rule_id: r
-            .get::<Option<Uuid>, _>("incomingCallPolicyEscalationRuleId")
+        incoming_call_policy_escalation_rule_id: incoming_call_policy_escalation_rule_id
             .map(|u| u.to_string()),
-        user_id: r.get::<Option<Uuid>, _>("userId").map(|u| u.to_string()),
-        user_phone_number: r.get::<Option<String>, _>("userPhoneNumber"),
-        status: r.get::<Option<String>, _>("status").unwrap_or_default(),
-        is_answered: r.get::<Option<bool>, _>("isAnswered").unwrap_or(false),
-    }
+        user_id: user_id.map(|u| u.to_string()),
+        user_phone_number: r.try_get("userPhoneNumber").map_err(row_col_err(
+            "IncomingCallLogItem",
+            id,
+            "userPhoneNumber",
+        ))?,
+        status: status.unwrap_or_default(),
+        is_answered: is_answered.unwrap_or(false),
+    })
 }
 
 /// Whether the write that made the log `now` of `before` ended a call that reached nobody.
@@ -630,10 +732,22 @@ impl IncomingCallStore for PgIncomingCallStore {
         .map_err(|e| DbError::Database(e.to_string()))?;
 
         if let Some(child_row) = child {
-            if let Some(policy_id) = child_row.get::<Option<Uuid>, _>("incomingCallPolicyId") {
+            let policy_id: Option<Uuid> =
+                child_row
+                    .try_get("incomingCallPolicyId")
+                    .map_err(table_col_err(
+                        "IncomingCallPolicyPhoneNumber",
+                        "incomingCallPolicyId",
+                    ))?;
+            if let Some(policy_id) = policy_id {
                 if let Some(policy) = self.find_policy_by_id(&policy_id.to_string()).await? {
-                    let config_id = child_row
-                        .get::<Option<Uuid>, _>("projectCallSMSConfigId")
+                    let config_id: Option<Uuid> = child_row
+                        .try_get("projectCallSMSConfigId")
+                        .map_err(table_col_err(
+                            "IncomingCallPolicyPhoneNumber",
+                            "projectCallSMSConfigId",
+                        ))?;
+                    let config_id = config_id
                         .map(|u| u.to_string())
                         .or_else(|| policy.project_call_sms_config_id.clone());
                     return Ok(Some((policy, config_id)));
@@ -658,11 +772,13 @@ impl IncomingCallStore for PgIncomingCallStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.map(|r| {
-            let p = policy_from_row(&r);
-            let cfg = p.project_call_sms_config_id.clone();
-            (p, cfg)
-        }))
+        row.as_ref()
+            .map(|r| {
+                let p = policy_from_row(r)?;
+                let cfg = p.project_call_sms_config_id.clone();
+                Ok((p, cfg))
+            })
+            .transpose()
     }
 
     async fn find_policy_by_id(
@@ -686,7 +802,7 @@ impl IncomingCallStore for PgIncomingCallStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.map(|r| policy_from_row(&r)))
+        row.as_ref().map(policy_from_row).transpose()
     }
 
     async fn find_phone_config_id(
@@ -714,7 +830,13 @@ impl IncomingCallStore for PgIncomingCallStore {
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
             if let Some(r) = row {
-                if let Some(cfg) = r.get::<Option<Uuid>, _>("projectCallSMSConfigId") {
+                let cfg: Option<Uuid> =
+                    r.try_get("projectCallSMSConfigId").map_err(row_col_err(
+                        "IncomingCallPolicyPhoneNumber",
+                        policy_uuid,
+                        "projectCallSMSConfigId",
+                    ))?;
+                if let Some(cfg) = cfg {
                     return Ok(Some(cfg.to_string()));
                 }
             }
@@ -758,18 +880,42 @@ impl IncomingCallStore for PgIncomingCallStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(rows
-            .into_iter()
-            .map(|r| IncomingCallEscalationRuleRecord {
-                id: r.get::<Uuid, _>("_id").to_string(),
-                order: r.get::<Option<i32>, _>("order").unwrap_or(1),
-                escalate_after_seconds: r.get::<Option<i32>, _>("escalateAfterSeconds"),
-                user_id: r.get::<Option<Uuid>, _>("userId").map(|u| u.to_string()),
-                on_call_duty_policy_schedule_id: r
-                    .get::<Option<Uuid>, _>("onCallDutyPolicyScheduleId")
-                    .map(|u| u.to_string()),
+        rows.into_iter()
+            .map(|r| {
+                let id = row_id(&r, "IncomingCallPolicyEscalationRule")?;
+                let order: Option<i32> = r.try_get("order").map_err(row_col_err(
+                    "IncomingCallPolicyEscalationRule",
+                    id,
+                    "order",
+                ))?;
+                let escalate_after_seconds: Option<i32> =
+                    r.try_get("escalateAfterSeconds").map_err(row_col_err(
+                        "IncomingCallPolicyEscalationRule",
+                        id,
+                        "escalateAfterSeconds",
+                    ))?;
+                let user_id: Option<Uuid> = r.try_get("userId").map_err(row_col_err(
+                    "IncomingCallPolicyEscalationRule",
+                    id,
+                    "userId",
+                ))?;
+                let on_call_duty_policy_schedule_id: Option<Uuid> = r
+                    .try_get("onCallDutyPolicyScheduleId")
+                    .map_err(row_col_err(
+                        "IncomingCallPolicyEscalationRule",
+                        id,
+                        "onCallDutyPolicyScheduleId",
+                    ))?;
+                Ok(IncomingCallEscalationRuleRecord {
+                    id: id.to_string(),
+                    order: order.unwrap_or(1),
+                    escalate_after_seconds,
+                    user_id: user_id.map(|u| u.to_string()),
+                    on_call_duty_policy_schedule_id: on_call_duty_policy_schedule_id
+                        .map(|u| u.to_string()),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn resolve_responder_for_rule(
@@ -834,7 +980,7 @@ impl IncomingCallStore for PgIncomingCallStore {
                 .await
                 .map_err(database)?;
             if let Some(row) = known {
-                return Ok(call_log_from_row(&row));
+                return call_log_from_row(&row);
             }
         }
         let inserted = sqlx::query(
@@ -897,7 +1043,7 @@ impl IncomingCallStore for PgIncomingCallStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.as_ref().map(call_log_from_row))
+        row.as_ref().map(call_log_from_row).transpose()
     }
 
     async fn end_call(&self, end: &CallEnd) -> Result<(), DbError> {
@@ -991,7 +1137,7 @@ impl IncomingCallStore for PgIncomingCallStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.as_ref().map(call_log_item_from_row))
+        row.as_ref().map(call_log_item_from_row).transpose()
     }
 
     async fn find_call_log_item_by_id(
@@ -1009,7 +1155,7 @@ impl IncomingCallStore for PgIncomingCallStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.as_ref().map(call_log_item_from_row))
+        row.as_ref().map(call_log_item_from_row).transpose()
     }
 
     async fn update_call_log_item(
@@ -1495,5 +1641,155 @@ mod tests {
             .spoken(None, DEFAULT_INCOMING_CALL_GREETING_MESSAGE, None),
             greeting
         );
+    }
+
+    #[tokio::test]
+    async fn incoming_call_row_readers_handle_nullable_columns_and_errors_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let service = Arc::new(ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        ));
+        let data_store = Arc::new(crate::router::stores::PgNotificationDataStore::new(
+            pool.clone(),
+            service,
+        ));
+        let store = PgIncomingCallStore::new(pool.clone(), data_store);
+
+        let project_id = Uuid::new_v4();
+        let policy_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        let log_id = Uuid::new_v4();
+        let item_id = Uuid::new_v4();
+        let phone = "+14155550199";
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Null Incoming Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("nic-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicy" (
+                   "_id", "version", "projectId", "name", "slug",
+                   "projectCallSMSConfigId", "isEnabled",
+                   "greetingMessage", "noAnswerMessage", "noOneAvailableMessage",
+                   "greetingLanguage", "repeatPolicyIfNoOneAnswers",
+                   "repeatPolicyIfNoOneAnswersTimes", "routingPhoneNumber"
+               ) VALUES (
+                   $1, 1, $2, 'Null Policy', $3,
+                   NULL, TRUE,
+                   NULL, NULL, NULL,
+                   NULL, FALSE,
+                   1, $4
+               )"#,
+        )
+        .bind(policy_id)
+        .bind(project_id)
+        .bind(format!("np-{}", policy_id.simple()))
+        .bind(phone)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallPolicyEscalationRule" (
+                   "_id", "version", "projectId", "incomingCallPolicyId",
+                   "order", "escalateAfterSeconds", "userId", "onCallDutyPolicyScheduleId"
+               ) VALUES ($1, 1, $2, $3, 1, 20, NULL, NULL)"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .bind(policy_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallLog" (
+                   "_id", "version", "projectId", "incomingCallPolicyId",
+                   "routingPhoneNumber", "callerPhoneNumber", "callProviderCallId",
+                   "status", "currentEscalationRuleOrder", "repeatCount", "endedAt"
+               ) VALUES ($1, 1, $2, $3, NULL, NULL, NULL, 'Initiated', NULL, NULL, NULL)"#,
+        )
+        .bind(log_id)
+        .bind(project_id)
+        .bind(policy_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "IncomingCallLogItem" (
+                   "_id", "version", "projectId", "incomingCallLogId",
+                   "incomingCallPolicyEscalationRuleId", "userId", "userPhoneNumber",
+                   "status", "isAnswered"
+               ) VALUES ($1, 1, $2, $3, NULL, NULL, NULL, 'Ringing', FALSE)"#,
+        )
+        .bind(item_id)
+        .bind(project_id)
+        .bind(log_id)
+        .execute(&pool)
+        .await?;
+
+        let (found_policy, cfg_id) = store
+            .find_policy_by_phone(phone)
+            .await?
+            .ok_or("expected policy by phone")?;
+        assert_eq!(found_policy.id, policy_id.to_string());
+        assert!(cfg_id.is_none());
+        assert!(found_policy.greeting_message.is_none());
+        assert!(found_policy.greeting_language.is_none());
+
+        let rules = store.list_escalation_rules(&policy_id.to_string()).await?;
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].user_id.is_none());
+        assert!(rules[0].on_call_duty_policy_schedule_id.is_none());
+
+        let log = store
+            .find_call_log_by_id(&log_id.to_string())
+            .await?
+            .ok_or("expected IncomingCallLog")?;
+        assert_eq!(log.id, log_id.to_string());
+        assert!(log.caller_phone_number.is_none());
+        assert!(log.ended_at.is_none());
+        assert_eq!(log.current_escalation_rule_order, 1);
+
+        let item = store
+            .find_call_log_item_by_id(&item_id.to_string())
+            .await?
+            .ok_or("expected IncomingCallLogItem")?;
+        assert_eq!(item.id, item_id.to_string());
+        assert!(item.user_id.is_none());
+        assert!(item.user_phone_number.is_none());
+
+        // Malformed rows return structured DbError naming table and column instead of panicking.
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        let policy_err = policy_from_row(&bad_row)
+            .err()
+            .ok_or("expected IncomingCallPolicy._id error")?;
+        assert!(
+            policy_err.to_string().contains("IncomingCallPolicy._id"),
+            "{policy_err}"
+        );
+        let log_err = call_log_from_row(&bad_row)
+            .err()
+            .ok_or("expected IncomingCallLog._id error")?;
+        assert!(
+            log_err.to_string().contains("IncomingCallLog._id"),
+            "{log_err}"
+        );
+        let item_err = call_log_item_from_row(&bad_row)
+            .err()
+            .ok_or("expected IncomingCallLogItem._id error")?;
+        assert!(
+            item_err.to_string().contains("IncomingCallLogItem._id"),
+            "{item_err}"
+        );
+
+        Ok(())
     }
 }

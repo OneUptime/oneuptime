@@ -37,36 +37,93 @@ fn log_words(said: Option<&str>) -> Option<String> {
     said.map(|said| clip_text(said, 500))
 }
 
-fn sms_log_of(row: &sqlx::postgres::PgRow) -> SmsLogCallbackRecord {
-    let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
-    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
-    SmsLogCallbackRecord {
-        id: row.get::<Uuid, _>("_id").to_string(),
-        project_id: id("projectId"),
-        status: row.get("status"),
-        status_callback_token: row.get("statusCallbackToken"),
-        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
-        from_number: row.get("fromNumber"),
-        to_number: row.get("toNumber"),
-        created_at,
-    }
+fn row_id(row: &sqlx::postgres::PgRow, table: &'static str) -> Result<Uuid, DbError> {
+    row.try_get("_id")
+        .map_err(|e| DbError::Database(format!("Failed reading {table}._id: {e}")))
 }
 
-fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
-    let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
-    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
-    CallLogCallbackRecord {
-        id: row.get::<Uuid, _>("_id").to_string(),
-        project_id: id("projectId"),
-        provider_type: row.get("providerType"),
-        status: row.get("status"),
-        status_message: row.get("statusMessage"),
-        status_callback_token: row.get("statusCallbackToken"),
-        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
-        from_number: row.get("fromNumber"),
-        to_number: row.get("toNumber"),
+fn row_col_err(
+    table: &'static str,
+    id: Uuid,
+    col: &'static str,
+) -> impl FnOnce(sqlx::Error) -> DbError {
+    move |e| DbError::Database(format!("Failed reading {table}.{col} (id {id}): {e}"))
+}
+
+fn sms_log_of(row: &sqlx::postgres::PgRow) -> Result<SmsLogCallbackRecord, DbError> {
+    let id = row_id(row, "SmsLog")?;
+    let project_id: Option<Uuid> =
+        row.try_get("projectId")
+            .map_err(row_col_err("SmsLog", id, "projectId"))?;
+    let user_on_call_log_timeline_id: Option<Uuid> = row
+        .try_get("userOnCallLogTimelineId")
+        .map_err(row_col_err("SmsLog", id, "userOnCallLogTimelineId"))?;
+    let created_at: Option<DateTime<Utc>> =
+        row.try_get("createdAt")
+            .map_err(row_col_err("SmsLog", id, "createdAt"))?;
+    Ok(SmsLogCallbackRecord {
+        id: id.to_string(),
+        project_id: project_id.map(|u| u.to_string()),
+        status: row
+            .try_get("status")
+            .map_err(row_col_err("SmsLog", id, "status"))?,
+        status_callback_token: row.try_get("statusCallbackToken").map_err(row_col_err(
+            "SmsLog",
+            id,
+            "statusCallbackToken",
+        ))?,
+        user_on_call_log_timeline_id: user_on_call_log_timeline_id.map(|u| u.to_string()),
+        from_number: row
+            .try_get("fromNumber")
+            .map_err(row_col_err("SmsLog", id, "fromNumber"))?,
+        to_number: row
+            .try_get("toNumber")
+            .map_err(row_col_err("SmsLog", id, "toNumber"))?,
         created_at,
-    }
+    })
+}
+
+fn call_log_of(row: &sqlx::postgres::PgRow) -> Result<CallLogCallbackRecord, DbError> {
+    let id = row_id(row, "CallLog")?;
+    let project_id: Option<Uuid> =
+        row.try_get("projectId")
+            .map_err(row_col_err("CallLog", id, "projectId"))?;
+    let user_on_call_log_timeline_id: Option<Uuid> = row
+        .try_get("userOnCallLogTimelineId")
+        .map_err(row_col_err("CallLog", id, "userOnCallLogTimelineId"))?;
+    let created_at: Option<DateTime<Utc>> =
+        row.try_get("createdAt")
+            .map_err(row_col_err("CallLog", id, "createdAt"))?;
+    Ok(CallLogCallbackRecord {
+        id: id.to_string(),
+        project_id: project_id.map(|u| u.to_string()),
+        provider_type: row.try_get("providerType").map_err(row_col_err(
+            "CallLog",
+            id,
+            "providerType",
+        ))?,
+        status: row
+            .try_get("status")
+            .map_err(row_col_err("CallLog", id, "status"))?,
+        status_message: row.try_get("statusMessage").map_err(row_col_err(
+            "CallLog",
+            id,
+            "statusMessage",
+        ))?,
+        status_callback_token: row.try_get("statusCallbackToken").map_err(row_col_err(
+            "CallLog",
+            id,
+            "statusCallbackToken",
+        ))?,
+        user_on_call_log_timeline_id: user_on_call_log_timeline_id.map(|u| u.to_string()),
+        from_number: row
+            .try_get("fromNumber")
+            .map_err(row_col_err("CallLog", id, "fromNumber"))?,
+        to_number: row
+            .try_get("toNumber")
+            .map_err(row_col_err("CallLog", id, "toNumber"))?,
+        created_at,
+    })
 }
 
 #[async_trait]
@@ -366,7 +423,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.as_ref().map(sms_log_of))
+        row.as_ref().map(sms_log_of).transpose()
     }
 
     async fn update_sms_log_status(
@@ -517,7 +574,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.as_ref().map(call_log_of))
+        row.as_ref().map(call_log_of).transpose()
     }
 
     async fn update_call_log_status(
@@ -693,12 +750,25 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.map(|r| UserContactRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            email: r.get::<Option<String>, _>("email"),
-            is_email_verified: r.get::<Option<bool>, _>("isEmailVerified").unwrap_or(false),
-            language: r.get::<Option<String>, _>("language"),
-        }))
+        row.map(|r| {
+            let id = row_id(&r, "User")?;
+            let email: Option<String> = r
+                .try_get("email")
+                .map_err(row_col_err("User", id, "email"))?;
+            let is_email_verified: Option<bool> = r
+                .try_get("isEmailVerified")
+                .map_err(row_col_err("User", id, "isEmailVerified"))?;
+            let language: Option<String> = r
+                .try_get("language")
+                .map_err(row_col_err("User", id, "language"))?;
+            Ok(UserContactRecord {
+                id: id.to_string(),
+                email,
+                is_email_verified: is_email_verified.unwrap_or(false),
+                language,
+            })
+        })
+        .transpose()
     }
 
     async fn list_user_push_devices(
@@ -721,26 +791,31 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                let token = r.get::<Option<String>, _>("deviceToken")?;
-                if token.trim().is_empty() {
-                    return None;
-                }
-                Some(UserPushDeviceRecord {
-                    id: r.get::<Uuid, _>("_id").to_string(),
-                    device_token: token,
-                    device_name: r
-                        .get::<Option<String>, _>("deviceName")
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| "Unknown Device".to_owned()),
-                    device_type: r
-                        .get::<Option<String>, _>("deviceType")
-                        .unwrap_or_else(|| "Expo".to_owned()),
-                })
-            })
-            .collect())
+        let mut devices = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id = row_id(&r, "UserPush")?;
+            let token: Option<String> =
+                r.try_get("deviceToken")
+                    .map_err(row_col_err("UserPush", id, "deviceToken"))?;
+            let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            let device_name: Option<String> =
+                r.try_get("deviceName")
+                    .map_err(row_col_err("UserPush", id, "deviceName"))?;
+            let device_type: Option<String> =
+                r.try_get("deviceType")
+                    .map_err(row_col_err("UserPush", id, "deviceType"))?;
+            devices.push(UserPushDeviceRecord {
+                id: id.to_string(),
+                device_token: token,
+                device_name: device_name
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Unknown Device".to_owned()),
+                device_type: device_type.unwrap_or_else(|| "Expo".to_owned()),
+            });
+        }
+        Ok(devices)
     }
 
     async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
@@ -896,7 +971,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.as_ref().map(sms_log_of))
+        row.as_ref().map(sms_log_of).transpose()
     }
 
     async fn find_call_log_by_provider_call_id(
@@ -921,7 +996,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.as_ref().map(call_log_of))
+        row.as_ref().map(call_log_of).transpose()
     }
 
     async fn find_call_log_call_data(&self, call_log_id: &str) -> Result<Option<Value>, DbError> {
@@ -939,7 +1014,12 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.and_then(|r| r.get::<Option<Value>, _>("callData")))
+        row.map(|r| {
+            r.try_get::<Option<Value>, _>("callData")
+                .map_err(row_col_err("CallLog", uuid, "callData"))
+        })
+        .transpose()
+        .map(Option::flatten)
     }
 
     async fn set_sms_log_provider_message_id(
@@ -1362,5 +1442,152 @@ impl NotificationDataStore for PgNotificationDataStore {
             MessagingError::Validation(why) | MessagingError::Crypto(why) => DbError::BadData(why),
             error => DbError::Database(error.to_string()),
         })
+    }
+}
+
+#[cfg(test)]
+mod row_get_tests {
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use serde_json::json;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn pg_store_readers_handle_nullable_columns_and_return_errors_without_panicking(
+    ) -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let store = PgNotificationDataStore::new(pool.clone(), service);
+
+        let project_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+        let push_id = Uuid::new_v4();
+        let sms_log_id = Uuid::new_v4();
+        let call_log_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Null Store Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ns-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "User" (
+                   "_id", "version", "email", "slug", "isEmailVerified", "language"
+               ) VALUES ($1, 1, $2, $3, FALSE, NULL)"#,
+        )
+        .bind(user_id)
+        .bind(format!("null-store-{}@example.test", user_id.simple()))
+        .bind(format!("nsu-{}", user_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "UserPush" (
+                   "_id", "version", "projectId", "userId", "deviceToken",
+                   "deviceName", "deviceType", "isVerified"
+               ) VALUES ($1, 1, $2, $3, 'ExponentPushToken[null-test]', NULL, 'Expo', TRUE)"#,
+        )
+        .bind(push_id)
+        .bind(project_id)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "SmsLog" (
+                   "_id", "version", "projectId", "toNumber", "fromNumber", "status",
+                   "statusMessage", "providerType", "statusCallbackToken",
+                   "userOnCallLogTimelineId"
+               ) VALUES ($1, 1, $2, '+14155550101', NULL, 'Success', NULL, NULL, NULL, NULL)"#,
+        )
+        .bind(sms_log_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "CallLog" (
+                   "_id", "version", "projectId", "toNumber", "fromNumber", "callData",
+                   "status", "statusMessage", "providerType", "statusCallbackToken",
+                   "userOnCallLogTimelineId"
+               ) VALUES ($1, 1, $2, '+14155550102', NULL, $3, 'Success', NULL, NULL, NULL, NULL)"#,
+        )
+        .bind(call_log_id)
+        .bind(project_id)
+        .bind(json!({"data": []}))
+        .execute(&pool)
+        .await?;
+
+        let sms = store
+            .find_sms_log_for_callback(&sms_log_id.to_string())
+            .await?
+            .ok_or("expected SmsLog row")?;
+        assert_eq!(sms.id, sms_log_id.to_string());
+        assert!(sms.from_number.is_none());
+        assert!(sms.status_callback_token.is_none());
+        assert!(sms.user_on_call_log_timeline_id.is_none());
+
+        let call = store
+            .find_call_log_for_callback(&call_log_id.to_string())
+            .await?
+            .ok_or("expected CallLog row")?;
+        assert_eq!(call.id, call_log_id.to_string());
+        assert!(call.from_number.is_none());
+        assert!(call.provider_type.is_none());
+        assert!(call.status_message.is_none());
+        assert!(call.status_callback_token.is_none());
+
+        let call_data = store
+            .find_call_log_call_data(&call_log_id.to_string())
+            .await?;
+        assert_eq!(call_data, Some(json!({"data": []})));
+
+        let user = store
+            .find_user_contact(&user_id.to_string())
+            .await?
+            .ok_or("expected User row")?;
+        assert_eq!(user.id, user_id.to_string());
+        assert!(user.language.is_none());
+
+        let devices = store.list_user_push_devices(&user_id.to_string()).await?;
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].device_name, "Unknown Device");
+
+        // Missing or mismatched columns return structured DbError naming table and column.
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        let sms_err = sms_log_of(&bad_row)
+            .err()
+            .ok_or("expected SmsLog._id error")?;
+        assert!(sms_err.to_string().contains("SmsLog._id"), "{sms_err}");
+        let call_err = call_log_of(&bad_row)
+            .err()
+            .ok_or("expected CallLog._id error")?;
+        assert!(call_err.to_string().contains("CallLog._id"), "{call_err}");
+
+        let wrong_col = sqlx::query(r#"SELECT $1::uuid AS "_id", 'not-a-uuid' AS "projectId""#)
+            .bind(sms_log_id)
+            .fetch_one(&pool)
+            .await?;
+        let col_err = sms_log_of(&wrong_col)
+            .err()
+            .ok_or("expected SmsLog.projectId error")?;
+        let col_msg = col_err.to_string();
+        assert!(
+            col_msg.contains("SmsLog.projectId") && col_msg.contains(&sms_log_id.to_string()),
+            "{col_msg}"
+        );
+
+        Ok(())
     }
 }
