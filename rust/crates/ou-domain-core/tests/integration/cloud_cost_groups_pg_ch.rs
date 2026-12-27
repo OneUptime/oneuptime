@@ -6,6 +6,9 @@
 //! - a view made per tag value or owner team queues the making of its groups when it is saved,
 //!   and `Cloud:MakeCloudCostGroups`, run as the worker runs it, makes one per value in the
 //!   costs, or per team that owns cloud resources, once;
+//! - a view changed to another tag, or between a tag and owner teams, has the groups of what it
+//!   names now in the place of those made before, and is refused the change while one of those is
+//!   somebody's;
 //! - `POST /cloud-cost-view/:viewId/make-groups` makes them now, for whoever may create a group.
 
 use axum::body::Body;
@@ -29,6 +32,7 @@ use ou_domain_core::cloud_cost_groups::routes::{
     routes, CostGroupRoutesState, MAY_NOT_MAKE_GROUPS,
 };
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_rules::testing::seed;
 use ou_testkit::or_skip;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -105,6 +109,22 @@ async fn groups_of(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
     .await?)
 }
 
+/// Their names.
+async fn names_of(pool: &PgPool, view: Uuid) -> Result<Vec<String>, AnyError> {
+    let groups = groups_of(pool, view).await?;
+    Ok(groups
+        .iter()
+        .map(|group| group["name"].as_str().unwrap_or_default().to_string())
+        .collect())
+}
+
+/// The rules of a group that takes the costs with this value of a tag.
+fn tag_rule(key: &str, value: &str) -> Value {
+    json!([{"conditions": [
+        {"field": "tag", "operator": "is", "key": key, "values": [value]}
+    ]}])
+}
+
 /// The runs queued to make a view's groups.
 async fn queued_for(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
     let payloads: Vec<Value> =
@@ -116,6 +136,17 @@ async fn queued_for(pool: &PgPool, view: Uuid) -> Result<Vec<Value>, AnyError> {
         .into_iter()
         .filter(|payload| payload["data"]["cloudCostViewId"] == json!(view.to_string()))
         .collect())
+}
+
+/// A team of the project that owns one of its cloud resources.
+async fn seed_owner_team(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, AnyError> {
+    let p = project.to_string();
+    let team = seed(pool, &p, "Team", json!({"name": name})).await?;
+    let resource = json!({"name": "db", "resourceIdentifier": "i-db"});
+    let resource = seed(pool, &p, "CloudResource", resource).await?;
+    let owner = json!({"cloudResourceId": resource, "teamId": team});
+    seed(pool, &p, "CloudResourceOwnerTeam", owner).await?;
+    Ok(Uuid::parse_str(&team)?)
 }
 
 async fn insert_costs(
@@ -393,34 +424,7 @@ async fn a_views_groups_are_made_as_its_tag_and_owners_say() -> TestResult {
     assert_eq!(groups[0]["key"], "core");
 
     // An hour later: a resource got an owner, and a new value came with a read of the costs.
-    let (team, resource) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query(
-        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Platform', $3)"#,
-    )
-    .bind(team)
-    .bind(project)
-    .bind(format!("t-{}", team.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug", "resourceIdentifier")
-           VALUES ($1, 1, $2, 'db', $3, 'i-db')"#,
-    )
-    .bind(resource)
-    .bind(project)
-    .bind(format!("r-{}", resource.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "CloudResourceOwnerTeam" ("_id", "version", "projectId", "cloudResourceId", "teamId")
-           VALUES ($1, 1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(resource)
-    .bind(team)
-    .execute(&pool)
-    .await?;
+    let team = seed_owner_team(&pool, project, "Platform").await?;
     let by_owner = create(
         &service,
         "CloudCostView",
@@ -463,6 +467,286 @@ async fn a_views_groups_are_made_as_its_tag_and_owners_say() -> TestResult {
         .map_err(|error| format!("{error:?}"))?;
     assert_eq!(made.records_processed, 0, "{}", made.summary);
     assert!(groups_of(&pool, by_hand).await?.is_empty());
+    Ok(())
+}
+
+/// Saves `fields` of a view and runs what that queued.
+async fn save_view(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    clickhouse: &ClickHouseClient,
+    view: Uuid,
+    fields: Value,
+) -> Result<u64, AnyError> {
+    let table = find_table("CloudCostView").ok_or("CloudCostView is a table")?;
+    service
+        .update_one_by_id(table, view, data(fields), None, &InteractionProps::root())
+        .await?;
+    make_groups(pool, service, clickhouse, view).await
+}
+
+/// Makes a view's groups as the run queued by its save does, and says how many it made.
+async fn make_groups(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    clickhouse: &ClickHouseClient,
+    view: Uuid,
+) -> Result<u64, AnyError> {
+    let queued = queued_for(pool, view).await?;
+    let queued = queued.last().cloned().ok_or("a run is queued")?;
+    let made = run(pool, service, clickhouse, queued)
+        .await?
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(made.records_processed)
+}
+
+/// A view changed to another tag, to owner teams and back sorts by what it names now: its groups
+/// come in the place of those made before, a value both tags have gets its group, and the groups
+/// a person wrote keep their place and their rules. A save that changes none of it changes no
+/// group.
+#[tokio::test]
+async fn a_changed_view_has_the_groups_of_what_it_names_now() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let root = InteractionProps::root();
+    let p = project.to_string();
+    let costs = [
+        (
+            "USD",
+            json!({"team": "platform", "cost-center": "cc-100"}),
+            40.0,
+        ),
+        (
+            "USD",
+            json!({"team": "payments", "cost-center": "platform"}),
+            10.0,
+        ),
+        ("USD", json!({"cost-center": "cc-200"}), 5.0),
+    ];
+    insert_costs(&clickhouse, project, &costs).await?;
+    let view = create(
+        &service,
+        "CloudCostView",
+        json!({"projectId": p, "name": "By team", "grouping": "TagValue", "tagKey": "team"}),
+        &root,
+    )
+    .await?;
+    let written = |name: &str, tag: &str| {
+        json!({
+            "projectId": p, "cloudCostViewId": view.to_string(), "name": name,
+            "rules": tag_rule(tag, "yes"),
+        })
+    };
+    create(
+        &service,
+        "CloudCostGroup",
+        written("Marketplace", "marketplace"),
+        &root,
+    )
+    .await?;
+    assert_eq!(make_groups(&pool, &service, &clickhouse, view).await?, 2);
+    create(
+        &service,
+        "CloudCostGroup",
+        written("The rest", "billed"),
+        &root,
+    )
+    .await?;
+    let by_team = ["Marketplace", "platform", "payments", "The rest"];
+    assert_eq!(names_of(&pool, view).await?, by_team);
+
+    let ids = || {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "_id" FROM "CloudCostGroup" WHERE "cloudCostViewId" = $1 ORDER BY "order""#,
+        )
+        .bind(view)
+        .fetch_all(&pool)
+    };
+    let before = ids().await?;
+    let same = json!({"name": "By team, still", "grouping": "TagValue", "tagKey": "team"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, same).await?,
+        0
+    );
+    assert_eq!(ids().await?, before);
+
+    // Three in the place of two: the group behind them moves on.
+    let another_tag = json!({"tagKey": "cost-center"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, another_tag).await?,
+        3
+    );
+    assert_eq!(
+        names_of(&pool, view).await?,
+        ["Marketplace", "cc-100", "platform", "cc-200", "The rest"]
+    );
+    let groups = groups_of(&pool, view).await?;
+    assert_eq!(groups[0]["rules"], tag_rule("marketplace", "yes"));
+    assert_eq!(groups[2]["rules"], tag_rule("cost-center", "platform"));
+    assert_eq!(groups[4]["rules"], tag_rule("billed", "yes"));
+
+    let team = seed_owner_team(&pool, project, "Checkout").await?;
+    let owners = json!({"grouping": "OwnerTeam"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, owners).await?,
+        1
+    );
+    assert_eq!(
+        names_of(&pool, view).await?,
+        ["Marketplace", "Checkout", "The rest"]
+    );
+    assert_eq!(
+        groups_of(&pool, view).await?[1]["key"],
+        json!(team.to_string())
+    );
+
+    let back = json!({"grouping": "TagValue", "tagKey": "team"});
+    assert_eq!(
+        save_view(&pool, &service, &clickhouse, view, back).await?,
+        2
+    );
+    assert_eq!(names_of(&pool, view).await?, by_team);
+
+    // A view that was changed already when a budget came to name one of its groups keeps that
+    // one, and the tag's value of the same name still gets its own.
+    let named: Uuid = ids().await?[1];
+    let budget = json!({"name": "Platform", "monthlyAmount": 100, "scope": "costGroup", "cloudCostGroupId": named.to_string()});
+    seed(&pool, &p, "CloudBudget", budget).await?;
+    sqlx::query(r#"UPDATE "CloudCostView" SET "tagKey" = 'cost-center' WHERE "_id" = $1"#)
+        .bind(view)
+        .execute(&pool)
+        .await?;
+    let with_the_named = [
+        "Marketplace",
+        "platform",
+        "cc-100",
+        "platform (2)",
+        "cc-200",
+        "The rest",
+    ];
+    for made in [3, 0] {
+        assert_eq!(make_groups(&pool, &service, &clickhouse, view).await?, made);
+        assert_eq!(names_of(&pool, view).await?, with_the_named);
+    }
+    assert_eq!(ids().await?[1], named);
+    Ok(())
+}
+
+/// A group OneUptime made that was changed since, or that something names, is not taken away
+/// without a word: the change of the view that would do it is refused, naming the group, and
+/// nothing is saved. Once nothing names it any more, the view is changed.
+#[tokio::test]
+async fn a_view_is_not_changed_while_that_takes_a_group_of_somebodys_away() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?;
+    let service = hooked(&pool)?;
+    let root = InteractionProps::root();
+    let p = project.to_string();
+    let views = find_table("CloudCostView").ok_or("CloudCostView is a table")?;
+    let groups = find_table("CloudCostGroup").ok_or("CloudCostGroup is a table")?;
+    let widget = |id: Value| json!({"components": [{"arguments": {"cloudCostGroupId": id}}]});
+    // What names the group `id` of the view `view`: a record of this table.
+    let naming = |id: &str, view: &str| {
+        [
+            (
+                "CloudBudget",
+                json!({"name": "Payments", "monthlyAmount": 100, "scope": "costGroup", "cloudCostGroupId": id}),
+            ),
+            (
+                "CloudCostLineItem",
+                json!({"name": "Support", "amount": 5, "startDate": "2026-01-01T00:00:00Z", "cloudCostGroupId": id}),
+            ),
+            (
+                "CloudCostReport",
+                json!({"name": "Payments", "recurringInterval": {}, "cloudCostGroupId": id}),
+            ),
+            (
+                "CloudCostGroup",
+                json!({"name": "Shared", "order": 9, "cloudCostViewId": view, "sharedPercentages": {id: 100}}),
+            ),
+            (
+                "Dashboard",
+                json!({"name": "Spend", "dashboardViewConfig": widget(json!(id))}),
+            ),
+            (
+                "Dashboard",
+                json!({"name": "Spend", "dashboardViewConfig": widget(json!({"_type": "ObjectID", "value": id}))}),
+            ),
+        ]
+    };
+    for case in 0..7 {
+        let view = json!({"projectId": p, "name": format!("View {case}"), "grouping": "TagValue", "tagKey": "team"});
+        let view = create(&service, "CloudCostView", view, &root).await?;
+        let mut payments = Uuid::nil();
+        for value in ["core", "payments"] {
+            let made = json!({
+                "projectId": p, "cloudCostViewId": view.to_string(), "name": value,
+                "automaticKey": value, "rules": tag_rule("team", value),
+            });
+            payments = create(&service, "CloudCostGroup", made, &root).await?;
+        }
+        let named_by = naming(&payments.to_string(), &view.to_string());
+        let named_by = match named_by.into_iter().nth(case) {
+            Some((table, record)) => {
+                let id = seed(&pool, &p, table, record).await?;
+                Some((find_table(table).ok_or("a table")?, Uuid::parse_str(&id)?))
+            }
+            // The last case: a person renamed it.
+            None => {
+                let person = InteractionProps {
+                    is_root: false,
+                    is_master_admin: true,
+                    tenant_id: Some(p.clone()),
+                    ..InteractionProps::root()
+                };
+                let renamed = data(json!({"name": "payments and checkout"}));
+                service
+                    .update_one_by_id(groups, payments, renamed, None, &person)
+                    .await?;
+                None
+            }
+        };
+        let before = groups_of(&pool, view).await?;
+        for change in [
+            json!({"tagKey": "cost-center"}),
+            json!({"grouping": "OwnerTeam"}),
+        ] {
+            let refused = refusal(
+                service
+                    .update_one_by_id(views, view, data(change), None, &root)
+                    .await,
+            );
+            assert!(refused.contains("name: payments"), "{case}: {refused}");
+            assert!(refused.contains("Make a new view instead."), "{refused}");
+        }
+        let held: (String, Option<String>) =
+            sqlx::query_as(r#"SELECT "grouping", "tagKey" FROM "CloudCostView" WHERE "_id" = $1"#)
+                .bind(view)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(held, ("TagValue".to_string(), Some("team".to_string())));
+        assert_eq!(groups_of(&pool, view).await?, before);
+
+        // Its groups are written by hand from now on: they stay as they are.
+        let by_hand = data(json!({"grouping": "Rules"}));
+        service
+            .update_one_by_id(views, view, by_hand, None, &root)
+            .await?;
+        let another_tag = json!({"grouping": "TagValue", "tagKey": "cost-center"});
+        if let Some((table, id)) = named_by {
+            service.delete_one_by_id(table, id, false, &root).await?;
+            service
+                .update_one_by_id(views, view, data(another_tag), None, &root)
+                .await?;
+        } else {
+            let refused = service.update_one_by_id(views, view, data(another_tag), None, &root);
+            assert!(refusal(refused.await).contains("payments and checkout"));
+        }
+    }
     Ok(())
 }
 
