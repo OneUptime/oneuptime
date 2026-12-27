@@ -18,7 +18,6 @@ use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{FnJobHandler, WorkerJobContext};
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::executors::monitor_status_follow_up::{
     follow_up_job, follow_up_together_job, history_follow_up_job, queue_key, LOOK_AGAIN_AFTER,
@@ -261,9 +260,7 @@ async fn worker_on(
             async move { executor.execute(spec, &ctx).await.map(|_| ()) }
         }),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     Ok(runtime)
 }
 

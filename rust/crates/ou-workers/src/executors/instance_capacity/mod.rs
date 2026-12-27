@@ -144,30 +144,6 @@ impl CapacityCheckKind {
             Self::ProbeBacklog => "Global probes",
         }
     }
-
-    /// Default remediation setting guidance.
-    pub const fn default_remediation(self) -> &'static str {
-        match self {
-            Self::ValkeyMemory => {
-                "Raise Valkey's maxmemory limit or scale Valkey memory before writes are evicted or refused."
-            }
-            Self::QueueBacklog => {
-                "Scale worker replicas or inspect failing jobs on the Queues page so background queues drain."
-            }
-            Self::PostgresConnections => {
-                "Increase PostgreSQL max_connections or enable PgBouncer connection pooling."
-            }
-            Self::PostgresDisk => {
-                "Expand the PostgreSQL data volume and update POSTGRES_VOLUME_SIZE_BYTES, or tighten retention."
-            }
-            Self::ClickHouseDisk => {
-                "Expand ClickHouse storage, shorten telemetry retention, or enable ClickHouse data pruning."
-            }
-            Self::ProbeBacklog => {
-                "Scale global probe replicas or increase probe concurrency so scheduled checks stay on time."
-            }
-        }
-    }
 }
 
 /// Evaluation result of one capacity check.

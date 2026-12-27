@@ -547,6 +547,7 @@ fn add_column_sql((table, column, kind): &(&str, &str, &str)) -> String {
 
 /// What makes the job queue's tables in a database that has none of them, as
 /// [`PgJobQueue::ensure_schema`] leaves it: for a database that is copied for many tests.
+#[cfg(any(test, feature = "testkit"))]
 pub fn schema_sql() -> String {
     let made = |relations: &[(&str, &str)]| {
         relations

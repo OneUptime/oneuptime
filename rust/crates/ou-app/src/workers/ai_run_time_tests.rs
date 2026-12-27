@@ -156,7 +156,7 @@ async fn worker_with(
 ) -> TestResult<Arc<WorkerRuntime>> {
     let env = EnvSource::from_pairs([("WORKER_QUEUES", "all")]);
     let worker = Arc::new(WorkerRuntime::in_memory(WorkerConfig::from_env(&env)));
-    worker.open_boot_gate(true, true)?;
+    worker.open_boot_gate();
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),

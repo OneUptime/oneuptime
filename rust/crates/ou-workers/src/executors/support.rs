@@ -355,6 +355,7 @@ impl ExecutorDeps {
 
     /// The same stores, using `blob_store` for object storage operations (such as
     /// deleting offloaded session replay chunks on GDPR erasure or retention cleanup).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: BlobStore) -> Self {
         self.blob_store = Some(blob_store);

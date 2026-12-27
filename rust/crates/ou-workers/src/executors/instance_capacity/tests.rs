@@ -24,15 +24,30 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
-#[test]
-fn byte_quantities_and_forecasts_are_read() {
-    assert_eq!(parse_byte_quantity("1024"), Some(1024));
-    assert_eq!(parse_byte_quantity("25Gi"), Some(25 * 1024 * 1024 * 1024));
-    assert_eq!(parse_byte_quantity("500Mi"), Some(500 * 1024 * 1024));
-    assert_eq!(parse_byte_quantity("10G"), Some(10_000_000_000));
-    assert_eq!(parse_byte_quantity("0"), None);
-    assert_eq!(parse_byte_quantity(""), None);
+/// What the check says of a Valkey that uses `used_bytes` of `max_bytes`.
+fn evaluate_valkey_memory_reading(
+    name: &str,
+    used_bytes: u64,
+    max_bytes: u64,
+    refuse_percent: f64,
+    was_near_limit: bool,
+) -> CapacityEvaluation {
+    let instance = if name.eq_ignore_ascii_case("Queue Valkey") {
+        CapacityValkey::QueueValkey
+    } else {
+        CapacityValkey::Valkey
+    };
+    let reading = ValkeyReading {
+        instance,
+        used_bytes: Some(used_bytes as f64),
+        max_bytes: Some(max_bytes as f64),
+    };
+    let result = evaluate_valkey(&[reading], refuse_percent, was_near_limit);
+    evaluation_from_result(result, true, Utc::now())
+}
 
+#[test]
+fn valkey_readings_and_forecasts_are_read() {
     // Valkey hysteresis & critical thresholds
     let unlimited = evaluate_valkey_memory_reading("Valkey", 100, 0, 85.0, false);
     assert_eq!(unlimited.state, CapacityState::NearLimit);
@@ -734,21 +749,6 @@ fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
         .single()
         .unwrap_or_else(Utc::now);
 
-    // 1. All parse_byte_quantity units & error cases + forecast edge cases.
-    for (raw, expected) in [
-        ("10B", Some(10)),
-        ("2Ki", Some(2048)),
-        ("2KiB", Some(2048)),
-        ("1Ti", Some(1024_u64.pow(4))),
-        ("3K", Some(3_000)),
-        ("4M", Some(4_000_000)),
-        ("5T", Some(5_000_000_000_000)),
-        ("10XB", None),
-        ("-5Gi", None),
-        ("abcGi", None),
-    ] {
-        assert_eq!(parse_byte_quantity(raw), expected, "raw={raw}");
-    }
     assert_eq!(forecast_days_until_full(&[], 10.0, 0.0), None);
     assert_eq!(forecast_days_until_full(&[], 100.0, 100.0), Some(0.0));
     assert_eq!(
@@ -789,7 +789,6 @@ fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
         assert!(!kind.check_slug().is_empty());
         assert!(!kind.event_type().is_empty());
         assert!(!kind.title().is_empty());
-        assert!(!kind.default_remediation().is_empty());
     }
 
     // 2. Build real CapacityResult values across all 6 checks, all Forecast Growth variants,

@@ -394,7 +394,7 @@ pub(super) async fn worker_of(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     register_telemetry_monitor_evaluation(&runtime, telemetry);
     Ok(runtime)
 }

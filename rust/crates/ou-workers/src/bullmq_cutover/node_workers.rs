@@ -56,6 +56,7 @@ impl NodeWorkers {
     }
 
     /// Looks `every` so often, and waits `at_most` so long.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn waited_for(mut self, every: Duration, at_most: Duration) -> Self {
         self.look_every = every;

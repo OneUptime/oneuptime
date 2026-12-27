@@ -8,8 +8,7 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{CronOptions, HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-    PgCronLeaseStore,
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, PgCronLeaseStore,
 };
 use ou_workers::owner_dispatch::{
     InMemoryOwnerProbeRunner, OwnerNotificationDispatcher, OwnerProbeRunner,
@@ -107,9 +106,7 @@ pub fn runtime_in_memory(
 /// Registers the catalog on `registry` and opens the boot gate.
 pub async fn booted(runtime: &WorkerRuntime, registry: DomainExecutorRegistry) -> TestResult {
     runtime.init_catalog(registry).await?;
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     Ok(())
 }
 

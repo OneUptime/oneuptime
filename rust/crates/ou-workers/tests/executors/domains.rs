@@ -14,7 +14,7 @@ use ou_config::EnvSource;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
 use ou_workers::consumers::probe_offline::PROBE_OFFLINE_NOTICE_JOB_NAME;
-use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks};
+use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::{
     OwnerNotificationDispatcher, OwnerNotificationKind, PgOwnerProbeRunner,
     OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
@@ -802,9 +802,7 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
             })
             .count()
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
 
     // Drain startup jobs queued during init_catalog
     while runtime.process_next_job(QueueName::Worker).await?.is_some() {}
@@ -1141,9 +1139,7 @@ async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_an
     );
     ou_workers::register_queue_consumers(&runtime, &deps);
     runtime.also_work(QueueName::MonitorIngest);
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
 
     // 1. Ping-only report -> zero emails!
     pg_queue

@@ -17,14 +17,11 @@ pub const CRITICAL_WORKER_APP_ROLE: &str = "critical-worker";
 /// Keyword in `WORKER_QUEUES` expanding to all 13 queues.
 pub const WORKER_QUEUES_ALL: &str = "all";
 
-/// Keyword in `WORKER_QUEUES` expanding to [`CRITICAL_WORKER_QUEUES`].
+/// Keyword in `WORKER_QUEUES` expanding to the critical queues ([`QueueName::is_critical`]).
 pub const WORKER_QUEUES_CRITICAL: &str = "critical";
 
 /// Prefix in `WORKER_QUEUES` excluding a token (`-critical`, `-Telemetry`, ...).
 pub const WORKER_QUEUES_EXCLUDE: char = '-';
-
-/// Standard `WORKER_QUEUES` value given to regular worker pods alongside critical workers.
-pub const WORKER_QUEUES_ALL_BUT_CRITICAL: &str = "-critical";
 
 /// Maximum jobs enqueued per bulk batch (`Queue.MAX_JOBS_PER_BULK_ADD`).
 pub const MAX_JOBS_PER_BULK_ADD: usize = 1000;
@@ -77,21 +74,6 @@ pub const ALL_QUEUES: [QueueName; 13] = [
     QueueName::MarketingEvent,
     QueueName::AIInvestigation,
     QueueName::RecordCreatedFollowUp,
-    QueueName::AuditLogWrite,
-];
-
-/// The 4 queues owned by dedicated `critical-worker` deployments, most urgent first.
-pub const CRITICAL_WORKER_QUEUES: [QueueName; 4] = [
-    QueueName::WorkerCritical,
-    QueueName::MonitorIngest,
-    QueueName::TelemetryMonitorEvaluation,
-    QueueName::RecordCreatedFollowUp,
-];
-
-/// Queues whose jobs bulk-insert into ClickHouse (excluded from KEDA backlog during CH backpressure).
-pub const CLICKHOUSE_INSERT_QUEUES: [QueueName; 3] = [
-    QueueName::Telemetry,
-    QueueName::SessionReplay,
     QueueName::AuditLogWrite,
 ];
 
@@ -184,7 +166,7 @@ impl QueueName {
             .find(|q| q.as_str().to_ascii_lowercase() == lower)
     }
 
-    /// Returns `true` if this queue belongs to [`CRITICAL_WORKER_QUEUES`].
+    /// Whether this is one of the 4 queues owned by dedicated `critical-worker` deployments.
     pub const fn is_critical(self) -> bool {
         matches!(
             self,
@@ -195,7 +177,8 @@ impl QueueName {
         )
     }
 
-    /// Returns `true` if this queue bulk-inserts into ClickHouse.
+    /// Whether this queue's jobs bulk-insert into ClickHouse. Its backlog does not count for KEDA
+    /// while ClickHouse is pushing back.
     pub const fn is_clickhouse_insert_queue(self) -> bool {
         matches!(
             self,
@@ -624,60 +607,4 @@ pub fn read_worker_queues(value: Option<&str>, role: Option<&str>) -> WorkerQueu
         is_set: is_any_known,
         left_to_critical_workers,
     }
-}
-
-/// Returns the critical queues handled by critical workers from this process's perspective.
-pub fn read_critical_worker_queues(value: Option<&str>, role: Option<&str>) -> Vec<QueueName> {
-    let setting = read_worker_queues(value, role);
-    if is_critical_worker_role(role) {
-        setting.queues
-    } else {
-        setting.left_to_critical_workers
-    }
-}
-
-/// Separates genuine retry/deferred delayed jobs from healthy recurring schedule placeholders.
-pub const fn split_delayed_and_scheduled_counts(
-    raw_delayed: u64,
-    scheduler_count: u64,
-) -> (u64, u64) {
-    (raw_delayed.saturating_sub(scheduler_count), scheduler_count)
-}
-
-/// Bounds metric job-name cardinality for UUID-named workflow/dynamic jobs
-/// (`QueueWorker.getMetricJobName`): the name as given, `"unknown"` when it is
-/// missing or empty.
-pub fn metric_job_name(queue: QueueName, raw_job_name: Option<&str>) -> String {
-    let name = raw_job_name.filter(|s| !s.is_empty()).unwrap_or("unknown");
-
-    if name.strip_suffix("-resume").is_some_and(is_hyphenated_uuid) {
-        return if queue == QueueName::Workflow {
-            "ResumeWorkflow".to_string()
-        } else {
-            "dynamic".to_string()
-        };
-    }
-
-    if is_hyphenated_uuid(name) {
-        return if queue == QueueName::Workflow {
-            "ExecuteWorkflow".to_string()
-        } else {
-            "dynamic".to_string()
-        };
-    }
-
-    name.to_string()
-}
-
-/// Node's `UUID_JOB_NAME_PATTERN`,
-/// `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`: the
-/// hyphenated form only, where `uuid::Uuid::parse_str` also takes the simple,
-/// braced and URN forms.
-fn is_hyphenated_uuid(name: &str) -> bool {
-    let groups: Vec<&str> = name.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .zip([8, 4, 4, 4, 12])
-            .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }

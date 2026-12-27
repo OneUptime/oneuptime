@@ -250,6 +250,7 @@ impl UserNotificationService {
 
     /// Dispatches a user notification across every channel enabled in the user's
     /// membership-gated `"UserNotificationSetting"` row for `req.event_type`.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn send_user_notification(
         &self,
         req: &SendUserNotificationRequest,

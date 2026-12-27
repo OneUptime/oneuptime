@@ -492,7 +492,7 @@ async fn queue_worker(pool: &PgPool, deps: &ExecutorDeps) -> Res<WorkerRuntime> 
         Arc::new(dispatcher),
     );
     runtime.init_catalog(executors).await?;
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     // The jobs a server runs as it starts are not the test's.
     sqlx::query(r#"DELETE FROM "ou_jobs""#)
         .execute(pool)

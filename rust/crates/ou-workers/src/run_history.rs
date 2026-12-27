@@ -214,6 +214,7 @@ const RUN_SUMMARY_MAX_LEN: usize = 300;
 
 /// Redacts and summarizes an error string using `ou_log_redaction::redact_error_summary`
 /// with a custom character cap and empty-input fallback (`#14096`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn describe_run_error_with_limit(
     error: Option<&str>,
     max_length: usize,

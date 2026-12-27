@@ -37,32 +37,10 @@ pub const SERVER_ALERTS_STANDBY_AFTER_MS: u64 = 7 * 60 * 1000;
 
 /// Standard OneUptime cron schedule expressions matching `packages/Common/Utils/CronTime.ts`.
 pub mod cron_time {
-    /// Every 5 seconds (6-field).
-    pub const EVERY_FIVE_SECONDS: &str = "*/5 * * * * *";
-    /// Every 10 seconds (6-field).
-    pub const EVERY_TEN_SECONDS: &str = "*/10 * * * * *";
-    /// Every 30 seconds (6-field).
-    pub const EVERY_THIRTY_SECONDS: &str = "*/30 * * * * *";
     /// Every minute (5-field).
     pub const EVERY_MINUTE: &str = "* * * * *";
-    /// Every 2 minutes (5-field).
-    pub const EVERY_TWO_MINUTES: &str = "*/2 * * * *";
-    /// Every 5 minutes (5-field).
-    pub const EVERY_FIVE_MINUTE: &str = "*/5 * * * *";
-    /// Every 15 minutes (5-field).
-    pub const EVERY_FIFTEEN_MINUTE: &str = "*/15 * * * *";
-    /// Every 30 minutes (5-field).
-    pub const EVERY_THIRTY_MINUTES: &str = "*/30 * * * *";
     /// Every hour at minute 0 (5-field).
     pub const EVERY_HOUR: &str = "0 * * * *";
-    /// Every 3 hours at minute 0 (5-field).
-    pub const EVERY_THREE_HOURS: &str = "0 */3 * * *";
-    /// Daily at 08:00 UTC (5-field).
-    pub const EVERY_DAY: &str = "0 8 * * *";
-    /// Weekly on Sunday 00:00 UTC (5-field).
-    pub const EVERY_WEEK: &str = "0 0 * * 0";
-    /// Weekly on Monday 08:00 UTC (5-field).
-    pub const EVERY_MONDAY_MORNING: &str = "0 8 * * 1";
 }
 
 /// The 19 cron job names routed automatically to `QueueName::WorkerCritical`
@@ -390,6 +368,7 @@ impl WorkerJobContext {
     }
 
     /// The same run on a server that ends `shutdown` as it begins to shut down.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_shutdown(mut self, shutdown: crate::execution::JobDeadline) -> Self {
         self.shutdown = shutdown;
@@ -407,6 +386,7 @@ impl WorkerJobContext {
     }
 
     /// The same run as attempt `attempt` of `max_attempts`.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_attempt(mut self, attempt: i32, max_attempts: i32) -> Self {
         self.attempt = attempt;
@@ -539,11 +519,13 @@ pub(crate) async fn run_handler(
 }
 
 /// Function-backed adapter implementing [`WorkerJobHandler`].
+#[cfg(any(test, feature = "testkit"))]
 pub struct FnJobHandler<F> {
     name: String,
     func: F,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl<F> fmt::Debug for FnJobHandler<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FnJobHandler")
@@ -552,6 +534,7 @@ impl<F> fmt::Debug for FnJobHandler<F> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl<F, Fut> FnJobHandler<F>
 where
     F: Fn(WorkerJobContext) -> Fut + Send + Sync + 'static,
@@ -566,6 +549,7 @@ where
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl<F, Fut> WorkerJobHandler for FnJobHandler<F>
 where
@@ -746,13 +730,11 @@ impl JobDictionary {
     }
 
     /// Total number of registered job handlers (scheduled + one-off).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn handler_count(&self) -> usize {
         self.handlers.read().len()
     }
 }
-
-/// Alias emphasizing the OneUptime Health scheduled-job metadata view.
-pub type ScheduledJobRegistry = JobDictionary;
 
 // ============================================================================
 // BasicCron: Local non-overlapping in-process runner (for ServerAlerts:Standby)
@@ -1014,6 +996,7 @@ impl BasicCronRegistry {
     ///
     /// Returns `true` if this call ran the tick, or `false` if the job does not exist
     /// or was already running (in which case one follow-up run is coalesced).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn run_now(&self, job_name: &str) -> bool {
         let entry = self.entries.read().get(job_name).cloned();
         match entry {
@@ -1023,6 +1006,7 @@ impl BasicCronRegistry {
     }
 
     /// Triggers a scheduled (non-coalescing) tick immediately (useful for testing).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn trigger_scheduled_tick(&self, job_name: &str) -> bool {
         let entry = self.entries.read().get(job_name).cloned();
         match entry {
@@ -1040,6 +1024,7 @@ impl BasicCronRegistry {
     }
 
     /// Returns the names of all registered local cron jobs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn job_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.entries.read().keys().cloned().collect();
         names.sort();
@@ -1061,12 +1046,14 @@ pub trait ServerAlertsCheckStore: Send + Sync + fmt::Debug {
 }
 
 /// In-memory [`ServerAlertsCheckStore`] implementation.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryServerAlertsCheckStore {
     last: RwLock<Option<DateTime<Utc>>>,
     fail_reads: AtomicBool,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryServerAlertsCheckStore {
     /// Creates an empty store with no recorded run yet.
     pub fn new() -> Self {
@@ -1079,6 +1066,7 @@ impl InMemoryServerAlertsCheckStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ServerAlertsCheckStore for InMemoryServerAlertsCheckStore {
     async fn last_run(&self) -> Result<Option<DateTime<Utc>>, String> {
@@ -1132,6 +1120,7 @@ impl CacheServerAlertsCheckStore {
     }
 
     /// Overrides the cache key (for parallel Valkey tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_key(mut self, key: impl Into<String>) -> Self {
         self.key = key.into();

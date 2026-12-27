@@ -41,6 +41,7 @@ use ou_db_pg::WORKFLOWS_OF_CHANGE_JOB;
 use std::sync::Arc;
 
 /// All 5 queues registered by [`register_queue_consumers`].
+#[cfg(any(test, feature = "testkit"))]
 pub const CONSUMER_QUEUES: [QueueName; 5] = [
     QueueName::MarketingEvent,
     QueueName::AuditLogWrite,

@@ -15,17 +15,12 @@
 use crate::execution::ProcessRegistry;
 use crate::queues::QueueName;
 use async_trait::async_trait;
-use ou_jobs::{queue_worker_lease_name, PgJobQueue};
+use ou_jobs::PgJobQueue;
 use sqlx::{PgPool, Row};
 use std::time::Duration;
 
 /// The `ou_cron_leases` row prefix of a schedule claim.
 pub const SCHEDULE_CLAIM_PREFIX: &str = "schedule-claim:";
-
-/// The `ou_cron_leases` row of `worker_id`'s heartbeat on `queue` (`queue-worker:<queue>:<worker>`).
-pub fn queue_worker_row(queue: QueueName, worker_id: &str) -> String {
-    queue_worker_lease_name(queue.as_str(), worker_id)
-}
 
 /// [`ProcessRegistry`] on PostgreSQL's `ou_cron_leases`.
 #[derive(Debug, Clone)]

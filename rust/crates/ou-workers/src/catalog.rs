@@ -21,8 +21,10 @@ use crate::cron::{
 use crate::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use crate::queues::{QueueName, WorkerQueuesSetting};
 use async_trait::async_trait;
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "testkit"))]
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -32,10 +34,8 @@ use std::sync::{Arc, OnceLock};
 mod catalog_data;
 
 /// How many core OneUptime worker jobs the catalog lists.
+#[cfg(any(test, feature = "testkit"))]
 pub const CORE_JOB_COUNT: usize = catalog_data::CORE_JOBS.len();
-
-/// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
-pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 20;
 
 /// Exact 20 scheduled Enterprise-owned job names (`App/Utils/EnterpriseLoader.ts`, and what
 /// settles the balance recharges, which Node had not).
@@ -356,16 +356,19 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
 /// Returns all core jobs in the Community catalog. Enterprise jobs
 /// are owned by `ee/Rust/ou-ee` and attached via
 /// [`DomainExecutorRegistry::register_extra_jobs`].
+#[cfg(any(test, feature = "testkit"))]
 pub fn all_jobs(_ee_enabled: bool) -> Vec<&'static JobSpec> {
     core_job_catalog().iter().collect()
 }
 
 /// Looks up a core job specification by exact name.
+#[cfg(any(test, feature = "testkit"))]
 pub fn find_job_spec(name: &str, _ee_enabled: bool) -> Option<&'static JobSpec> {
     core_job_catalog().iter().find(|s| s.name == name)
 }
 
 /// Returns all core jobs belonging to `domain`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn jobs_in_domain(domain: JobDomain, _ee_enabled: bool) -> Vec<&'static JobSpec> {
     core_job_catalog()
         .iter()
@@ -400,6 +403,7 @@ pub trait DomainJobExecutor: Send + Sync + fmt::Debug {
 }
 
 /// Recorded execution entry captured by [`InMemoryDomainExecutor`].
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionLogEntry {
     /// Job name executed.
@@ -416,6 +420,7 @@ pub struct ExecutionLogEntry {
 
 /// Working in-memory [`DomainJobExecutor`] that records invocations, respects
 /// cooperative `deadline.has_passed()`, and supports injectable errors for testing.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryDomainExecutor {
     log: Mutex<Vec<ExecutionLogEntry>>,
@@ -423,6 +428,7 @@ pub struct InMemoryDomainExecutor {
     partial_error_jobs: Mutex<HashMap<String, (String, u64, u64, String)>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryDomainExecutor {
     /// Creates a fresh in-memory domain executor.
     pub fn new() -> Self {
@@ -463,6 +469,7 @@ impl InMemoryDomainExecutor {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl DomainJobExecutor for InMemoryDomainExecutor {
     async fn execute(
@@ -840,6 +847,7 @@ impl DomainExecutorRegistry {
     /// on [`Self::ported_only`]: the jobs the domain crates own do not run on
     /// it. `OwnerNotifications:Dispatch` is activated on catalog
     /// initialization when an owner job runs.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn all_ported(deps: &crate::ExecutorDeps) -> Self {
         let mut registry = Self::ported_only();
         crate::register_executors(&mut registry, deps);
@@ -870,6 +878,7 @@ impl DomainExecutorRegistry {
     }
 
     /// The jobs with an executor of their own, sorted.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn job_overrides(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.by_job.keys().map(String::as_str).collect();
         names.sort_unstable();

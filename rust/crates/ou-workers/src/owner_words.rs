@@ -164,44 +164,6 @@ pub fn feed_note_posted(
     told(&sentence, is_project_owners, noun)
 }
 
-/// `OwnerNotificationFeedText.reminder`: "Owners were reminded that this incident is still
-/// **Acknowledged**, open for **2 hours**."
-pub fn feed_reminder(
-    noun: RecordNoun,
-    state_name: Option<&str>,
-    open_duration: Option<&str>,
-    is_project_owners: bool,
-) -> String {
-    let state_name = state_name.map(str::trim).unwrap_or_default();
-    let open_duration = open_duration.map(str::trim).unwrap_or_default();
-    let state = if state_name.is_empty() {
-        FeedMarkdown::builder().lit(" still open").build()
-    } else {
-        FeedMarkdown::builder()
-            .lit(" still **")
-            .text(state_name)
-            .lit("**")
-            .build()
-    };
-    let duration = if open_duration.is_empty() {
-        MarkdownText::default()
-    } else {
-        FeedMarkdown::builder()
-            .lit(", open for **")
-            .text(open_duration)
-            .lit("**")
-            .build()
-    };
-    let sentence = FeedMarkdown::builder()
-        .lit("were reminded that this ")
-        .text(noun.as_str())
-        .lit(" is")
-        .markdown(&state)
-        .markdown(&duration)
-        .build();
-    told(&sentence, is_project_owners, None)
-}
-
 /// `OwnerNotificationFeedText.membersAdded`: "Owners were notified that 2 incidents were added
 /// to this episode."
 pub fn feed_members_added(member_noun: &str, count: u64, is_project_owners: bool) -> String {
@@ -578,44 +540,6 @@ pub fn push_monitor_created(monitor_name: &str, view_link: &str, monitor_id: &st
     }
 }
 
-/// `createScheduledMaintenanceNotification`: "Scheduled Maintenance #3 Ongoing: {title}".
-pub fn push_scheduled_maintenance(
-    number_label: &str,
-    title: &str,
-    project_name: &str,
-    state: &str,
-    view_link: &str,
-    scheduled_maintenance_id: &str,
-    project_id: &str,
-) -> OwnerPush {
-    let number = if number_label.is_empty() {
-        String::new()
-    } else {
-        format!(" {number_label}")
-    };
-    OwnerPush {
-        title: format!("Scheduled Maintenance{number} {state}: {title}"),
-        body: format!(
-            "Scheduled maintenance {} {} in {project_name}. Click to view details.",
-            identifier(number_label, title),
-            state.to_lowercase()
-        ),
-        url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
-        tag: Some("scheduled-maintenance".to_string()),
-        require_interaction: false,
-        data: record_data(&[
-            ("type", "scheduled-maintenance"),
-            ("entityType", "scheduled-maintenance"),
-            ("entityId", scheduled_maintenance_id),
-            ("projectId", project_id),
-            ("title", title),
-            ("projectName", project_name),
-            ("state", state),
-            ("url", view_link),
-        ]),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,14 +595,6 @@ mod tests {
         assert_eq!(
             feed_members_added("alert", 3, true),
             "The Project Owners were notified that 3 alerts were added to this episode, as it has no owners yet."
-        );
-        assert_eq!(
-            feed_reminder(RecordNoun::Incident, Some("Acknowledged"), Some("2 hours"), false),
-            "Owners were reminded that this incident is still **Acknowledged**, open for **2 hours**."
-        );
-        assert_eq!(
-            feed_reminder(RecordNoun::Alert, None, None, false),
-            "Owners were reminded that this alert is still open."
         );
     }
 
@@ -775,18 +691,6 @@ mod tests {
         assert_eq!(
             state.body,
             "Incident #7 (DB down) state changed from Acknowledged to Resolved in Acme. Click to view details."
-        );
-        let maintenance =
-            push_scheduled_maintenance("#3", "Upgrade", "Acme", "Ongoing", "", "s", "p");
-        assert_eq!(
-            maintenance.title,
-            "Scheduled Maintenance #3 Ongoing: Upgrade"
-        );
-        assert_eq!(maintenance.tag.as_deref(), Some("scheduled-maintenance"));
-        assert!(!maintenance.require_interaction);
-        assert_eq!(
-            maintenance.body,
-            "Scheduled maintenance #3 (Upgrade) ongoing in Acme. Click to view details."
         );
         let monitor = push_monitor_status_changed("API", "Acme", "Offline", None, "", "m", "p");
         assert_eq!(monitor.title, "Monitor Offline: API");

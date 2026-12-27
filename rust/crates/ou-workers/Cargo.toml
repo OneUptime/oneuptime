@@ -63,6 +63,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 # What the tests of the jobs that tell people share, for the integration tests too.
+ou-realtime = { workspace = true, features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-workers = { path = ".", features = ["testkit"] }
 flate2.workspace = true
 http.workspace = true
@@ -80,6 +83,7 @@ ou-testkit.workspace = true
 # The certificates the served-certificate job reads are made as its tests run,
 # and served by a TLS server of the test's own.
 rcgen.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true

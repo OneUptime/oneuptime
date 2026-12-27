@@ -431,7 +431,7 @@ impl WorkerRuntime {
         settings: DriverSettings,
         shutdown: Pin<Box<dyn Future<Output = ()> + Send + '_>>,
     ) -> Result<WorkerRunReport, WorkerError> {
-        if !self.boot.is_gate_open() {
+        if !self.is_boot_gate_open() {
             return Err(WorkerError::BootGateClosed);
         }
         if self.config.disable_queue_workers {
@@ -1556,16 +1556,6 @@ pub(crate) fn due_run_payload(job_name: &str, due_at: DateTime<Utc>, is_late: bo
     payload
 }
 
-/// The name of the job `payload` runs.
-pub(crate) fn job_name_of(payload: &Value) -> String {
-    payload
-        .get("jobName")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
-}
-
 /// The name of the job `payload` runs on `queue`: explicit `jobName` when set,
 /// else the queue name on non-schedule-claimed consumer queues (`MarketingEvent`,
 /// `AuditLogWrite`, `Telemetry`, `SessionReplay`, `AIInvestigation`,
@@ -1583,14 +1573,6 @@ pub(crate) fn job_name_of_on(queue: QueueName, payload: &Value) -> String {
                 queue.as_str().to_string()
             }
         })
-}
-
-/// How often the job `payload` runs stalled.
-pub(crate) fn stalled_count(payload: &Value) -> i64 {
-    payload
-        .get("stalledCounter")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1642,8 +1624,7 @@ mod tests {
         env.set("WORKER_QUEUES", "Worker");
         let cfg = WorkerConfig::from_env(&env);
         let rt = Arc::new(WorkerRuntime::in_memory(cfg));
-        let opened = rt.open_boot_gate(true, true);
-        assert!(opened.is_ok());
+        rt.open_boot_gate();
 
         let ran = Arc::new(AtomicUsize::new(0));
         let slow_started = Arc::new(Notify::new());

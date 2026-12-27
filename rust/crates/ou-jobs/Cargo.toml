@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 chrono.workspace = true
 ou-runtime.workspace = true
@@ -20,4 +24,5 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

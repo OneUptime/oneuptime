@@ -16,9 +16,12 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -61,12 +64,6 @@ const UNKNOWN_JOB_MAX_WARNED_KEYS: usize = 5_000;
 
 /// Schedule claim TTL across rolling upgrades (10 minutes).
 pub const SCHEDULE_CLAIM_TTL_MS: u64 = 10 * 60 * 1000;
-
-/// Schedule claim refresh interval (60 seconds).
-pub const SCHEDULE_CLAIM_REFRESH_MS: u64 = 60 * 1000;
-
-/// Deterministic 64-bit Postgres session advisory lock ID serializing `StartupMigrations`.
-pub const STARTUP_MIGRATION_ADVISORY_LOCK_ID: i64 = 8_029_466_109_966_647_298;
 
 /// Maximum length of a single error description kept in a `CronRunReport` summary.
 const REPORT_MESSAGE_MAX_LEN: usize = 500;
@@ -541,6 +538,7 @@ impl CronLeaseStore for PgCronLeaseStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 struct InMemoryLeaseRow {
     owner_id: String,
@@ -548,6 +546,7 @@ struct InMemoryLeaseRow {
 }
 
 /// In-memory [`CronLeaseStore`] with full lease expiry, owner checks, and fault injection for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryCronLeaseStore {
     leases: Mutex<HashMap<String, InMemoryLeaseRow>>,
@@ -555,6 +554,7 @@ pub struct InMemoryCronLeaseStore {
     renewal_count: Mutex<HashMap<String, u64>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryCronLeaseStore {
     /// Creates an empty in-memory cron lease store.
     pub fn new() -> Self {
@@ -600,6 +600,7 @@ impl InMemoryCronLeaseStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl CronLeaseStore for InMemoryCronLeaseStore {
     async fn try_acquire(
@@ -957,11 +958,13 @@ pub trait ScheduledJobRunRecorder: Send + Sync + fmt::Debug {
 }
 
 /// In-memory [`ScheduledJobRunRecorder`] keeping recent history for health checks & tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryRunRecorder {
     records: Mutex<Vec<ScheduledJobRunRecord>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryRunRecorder {
     /// Creates an empty recorder.
     pub fn new() -> Self {
@@ -984,6 +987,7 @@ impl InMemoryRunRecorder {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ScheduledJobRunRecorder for InMemoryRunRecorder {
     fn record(&self, record: ScheduledJobRunRecord) {
         self.records.lock().push(record);
@@ -1420,6 +1424,7 @@ pub trait ProcessRegistry: Send + Sync + fmt::Debug {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 struct ScheduleClaimEntry {
     release: String,
@@ -1427,6 +1432,7 @@ struct ScheduleClaimEntry {
 }
 
 /// In-memory [`ProcessRegistry`] implementing schedule claims, retirement, and active releases.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryProcessRegistry {
     claims: Mutex<HashMap<(QueueName, String), ScheduleClaimEntry>>,
@@ -1437,6 +1443,7 @@ pub struct InMemoryProcessRegistry {
     fail_reads: AtomicBool,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryProcessRegistry {
     /// Creates an empty in-memory process registry.
     pub fn new() -> Self {
@@ -1488,6 +1495,7 @@ impl InMemoryProcessRegistry {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ProcessRegistry for InMemoryProcessRegistry {
     async fn claim_schedule(
@@ -1766,197 +1774,6 @@ pub async fn retire_legacy_dispatched_schedule(
             .await
             .ok(),
         Err(_) => None,
-    }
-}
-
-// ============================================================================
-// Boot & Migration Gating (StartupMigrations vs RUN_DATABASE_MIGRATIONS_ON_BOOT)
-// ============================================================================
-
-/// Error produced during worker boot gating.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum BootError {
-    /// Required PostgreSQL datastore is not connected.
-    #[error("worker boot blocked: PostgreSQL is not connected")]
-    PostgresNotConnected,
-    /// ClickHouse schema sync failed when `RUN_DATABASE_MIGRATIONS_ON_BOOT=true`.
-    #[error("clickhouse schema sync failed: {0}")]
-    ClickHouseSchemaSyncFailed(String),
-}
-
-/// One idempotent startup migration that runs on EVERY boot regardless of
-/// `RUN_DATABASE_MIGRATIONS_ON_BOOT` (e.g. master admin seed, bundled global Runner,
-/// global LLM provider, help/support seeds).
-#[async_trait]
-pub trait StartupMigration: Send + Sync + fmt::Debug {
-    /// Human-readable migration name.
-    fn name(&self) -> &'static str;
-    /// Executes the idempotent seed/sync logic.
-    async fn migrate(&self) -> Result<(), String>;
-}
-
-/// Gated schema/data migration runners (only executed when `RUN_DATABASE_MIGRATIONS_ON_BOOT=true`).
-#[async_trait]
-pub trait BootMigrationHooks: Send + Sync + fmt::Debug {
-    /// Reconciles ClickHouse tables & materialized views (`ClickhouseSchemaSync.run()`).
-    async fn run_clickhouse_schema_sync(&self) -> Result<(), String>;
-    /// Runs tracked one-time Postgres/ClickHouse data migrations (`RunDatabaseMigrations()`).
-    async fn run_data_migrations(&self) -> Result<(), String>;
-}
-
-/// No-op [`BootMigrationHooks`] used when no custom hooks are installed.
-#[derive(Debug, Default)]
-pub struct NoopBootMigrationHooks;
-
-#[async_trait]
-impl BootMigrationHooks for NoopBootMigrationHooks {
-    async fn run_clickhouse_schema_sync(&self) -> Result<(), String> {
-        Ok(())
-    }
-
-    async fn run_data_migrations(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// Snapshot of boot and migration gate completion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BootStatus {
-    /// Whether Postgres connectivity check passed.
-    pub postgres_ready: bool,
-    /// Whether ClickHouse connectivity check passed. The jobs run without it too.
-    pub clickhouse_ready: bool,
-    /// Whether `ClickhouseSchemaSync` ran on this boot.
-    pub clickhouse_schema_synced: bool,
-    /// Whether `DataMigrations` ran on this boot.
-    pub data_migrations_ran: bool,
-    /// Non-fatal data migration error, if any.
-    pub data_migration_error: Option<String>,
-    /// Names of `StartupMigrations` that succeeded on this boot.
-    pub startup_migrations_succeeded: Vec<String>,
-    /// Names & errors of `StartupMigrations` that failed (non-fatal, logged & recorded).
-    pub startup_migrations_failed: BTreeMap<String, String>,
-    /// `true` once workers are permitted to begin pulling jobs from queues.
-    pub workers_gate_open: bool,
-}
-
-/// Coordinates datastore readiness, `RUN_DATABASE_MIGRATIONS_ON_BOOT` gating, and
-/// always-run `StartupMigrations` before opening the worker job-pulling gate.
-#[derive(Debug, Default)]
-pub struct BootCoordinator {
-    gate_open: AtomicBool,
-}
-
-impl BootCoordinator {
-    /// Creates a new boot coordinator with the worker job-pulling gate closed.
-    pub fn new() -> Self {
-        Self {
-            gate_open: AtomicBool::new(false),
-        }
-    }
-
-    /// Returns `true` once datastores are connected and boot migrations completed.
-    pub fn is_gate_open(&self) -> bool {
-        self.gate_open.load(Ordering::SeqCst)
-    }
-
-    /// Opens the worker job-pulling gate once PostgreSQL is there, where the jobs and all that
-    /// checks and paging need are, for callers (such as `oneuptime` server startup) whose schema,
-    /// data, and startup migrations have already been executed externally before worker start.
-    pub fn open_after_external_migrations(
-        &self,
-        postgres_connected: bool,
-        clickhouse_connected: bool,
-    ) -> Result<BootStatus, BootError> {
-        if !postgres_connected {
-            return Err(BootError::PostgresNotConnected);
-        }
-
-        self.gate_open.store(true, Ordering::SeqCst);
-
-        Ok(BootStatus {
-            postgres_ready: postgres_connected,
-            clickhouse_ready: clickhouse_connected,
-            clickhouse_schema_synced: false,
-            data_migrations_ran: false,
-            data_migration_error: None,
-            startup_migrations_succeeded: Vec::new(),
-            startup_migrations_failed: BTreeMap::new(),
-            workers_gate_open: true,
-        })
-    }
-
-    /// Runs the complete worker boot sequence and opens the worker gate on success.
-    ///
-    /// Contract (`Workers/Index.ts`):
-    /// - Workers NEVER pull jobs until Postgres is connected and boot migrations finish.
-    ///   They do not wait for ClickHouse: checks and paging go on without it.
-    /// - `ClickhouseSchemaSync` and `DataMigrations` run ONLY when
-    ///   `run_database_migrations_on_boot == true`.
-    /// - `StartupMigrations` ALWAYS run on every boot (idempotent, non-fatal per item).
-    pub async fn run_boot(
-        &self,
-        postgres_connected: bool,
-        clickhouse_connected: bool,
-        run_database_migrations_on_boot: bool,
-        migration_hooks: &dyn BootMigrationHooks,
-        startup_migrations: &[Arc<dyn StartupMigration>],
-    ) -> Result<BootStatus, BootError> {
-        if !postgres_connected {
-            return Err(BootError::PostgresNotConnected);
-        }
-
-        let mut clickhouse_schema_synced = false;
-        let mut data_migrations_ran = false;
-        let mut data_migration_error = None;
-
-        if run_database_migrations_on_boot {
-            if clickhouse_connected {
-                migration_hooks
-                    .run_clickhouse_schema_sync()
-                    .await
-                    .map_err(BootError::ClickHouseSchemaSyncFailed)?;
-                clickhouse_schema_synced = true;
-            }
-            data_migrations_ran = true;
-            if let Err(err) = migration_hooks.run_data_migrations().await {
-                tracing::error!("Data migrations failed during boot: {err}");
-                data_migration_error = Some(err);
-            }
-        } else {
-            tracing::info!(
-                "RUN_DATABASE_MIGRATIONS_ON_BOOT=false: skipping ClickhouseSchemaSync & DataMigrations (owned by migrate Job)"
-            );
-        }
-
-        // StartupMigrations ALWAYS run on every boot (non-fatal per migration).
-        let mut succeeded = Vec::new();
-        let mut failed = BTreeMap::new();
-        for migration in startup_migrations {
-            match migration.migrate().await {
-                Ok(()) => succeeded.push(migration.name().to_string()),
-                Err(err) => {
-                    tracing::error!(
-                        "Startup migration '{}' failed (non-fatal; continuing boot): {err}",
-                        migration.name()
-                    );
-                    failed.insert(migration.name().to_string(), err);
-                }
-            }
-        }
-
-        self.gate_open.store(true, Ordering::SeqCst);
-
-        Ok(BootStatus {
-            postgres_ready: postgres_connected,
-            clickhouse_ready: clickhouse_connected,
-            clickhouse_schema_synced,
-            data_migrations_ran,
-            data_migration_error,
-            startup_migrations_succeeded: succeeded,
-            startup_migrations_failed: failed,
-            workers_gate_open: true,
-        })
     }
 }
 

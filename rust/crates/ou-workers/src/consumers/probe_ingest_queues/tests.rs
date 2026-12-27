@@ -13,7 +13,7 @@ use super::helpers::{
     XcpNgTelemetryImporterQueue,
 };
 use super::{
-    count_pcap_packets, register_probe_ingest_queue_consumers, resolve_agentless_collection_status,
+    register_probe_ingest_queue_consumers, resolve_agentless_collection_status,
     ProbeIngestQueueConsumer, ProbeIngestQueueKind, PROBE_INGEST_RAW_QUEUES,
 };
 use crate::cron::{WorkerJobContext, WorkerJobHandler};
@@ -39,24 +39,6 @@ fn an_https_address_is_told_from_a_name_in_any_script() {
     for name in ["マスター.local", "http://10.0.0.21", "xcp", ""] {
         assert_eq!(https_address(name), None, "{name}");
     }
-}
-
-#[test]
-fn count_pcap_packets_parses_classic_little_endian_pcap() {
-    let mut buf = Vec::new();
-    // Global header: magic (LE), major=2, minor=4, thiszone=0, sigfigs=0, snaplen=65535, network=1
-    buf.extend_from_slice(&0xa1b2_c3d4_u32.to_le_bytes());
-    buf.extend_from_slice(&[0u8; 20]);
-    // Two 4-byte packets
-    for _ in 0..2 {
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&4u32.to_le_bytes());
-        buf.extend_from_slice(&4u32.to_le_bytes());
-        buf.extend_from_slice(&[1, 2, 3, 4]);
-    }
-    assert_eq!(count_pcap_packets(&buf), 2);
-    assert_eq!(count_pcap_packets(b"not-a-pcap"), 0);
 }
 
 #[test]

@@ -68,38 +68,29 @@ fn fnv1a_stagger_vectors_and_critical_exclusion() {
     let k8s_phase = (k8s_h >> 8) % 5;
     let expected_mins: Vec<String> = (0..12).map(|i| (k8s_phase + i * 5).to_string()).collect();
     assert_eq!(
-        stagger_cron_schedule(
-            "Kubernetes:CleanupStaleResources",
-            cron_time::EVERY_FIVE_MINUTE
-        ),
+        stagger_cron_schedule("Kubernetes:CleanupStaleResources", "*/5 * * * *"),
         format!("{k8s_sec} {} * * * *", expected_mins.join(","))
     );
 
     // Every 3 hours: "0 */3 * * *"
     let h3 = hash_cron_job_name("TelemetryEntity:PruneStaleEntities");
     assert_eq!(
-        stagger_cron_schedule(
-            "TelemetryEntity:PruneStaleEntities",
-            cron_time::EVERY_THREE_HOURS
-        ),
+        stagger_cron_schedule("TelemetryEntity:PruneStaleEntities", "0 */3 * * *"),
         format!("{} {} */3 * * *", 1 + (h3 % 59), (h3 >> 8) % 60)
     );
 
     // Daily & weekly at minute 0
     let h_day = hash_cron_job_name("Billing:CheckSubscriptionStatus");
     assert_eq!(
-        stagger_cron_schedule("Billing:CheckSubscriptionStatus", cron_time::EVERY_DAY),
+        stagger_cron_schedule("Billing:CheckSubscriptionStatus", "0 8 * * *"),
         format!("{} {} 8 * * *", 1 + (h_day % 59), (h_day >> 8) % 60)
     );
     assert_eq!(
-        stagger_cron_schedule("Billing:CheckSubscriptionStatus", cron_time::EVERY_WEEK),
+        stagger_cron_schedule("Billing:CheckSubscriptionStatus", "0 0 * * 0"),
         format!("{} {} 0 * * 0", 1 + (h_day % 59), (h_day >> 8) % 60)
     );
     assert_eq!(
-        stagger_cron_schedule(
-            "Billing:CheckSubscriptionStatus",
-            cron_time::EVERY_MONDAY_MORNING
-        ),
+        stagger_cron_schedule("Billing:CheckSubscriptionStatus", "0 8 * * 1"),
         format!("{} {} 8 * * 1", 1 + (h_day % 59), (h_day >> 8) % 60)
     );
 
@@ -151,19 +142,19 @@ fn fnv1a_stagger_vectors_and_critical_exclusion() {
 fn the_schedules_of_jobs_come_as_often_as_their_names_say() -> Result<(), Box<dyn std::error::Error>>
 {
     let expected_intervals = [
-        (cron_time::EVERY_FIVE_SECONDS, 5),
-        (cron_time::EVERY_TEN_SECONDS, 10),
-        (cron_time::EVERY_THIRTY_SECONDS, 30),
+        ("*/5 * * * * *", 5),
+        ("*/10 * * * * *", 10),
+        ("*/30 * * * * *", 30),
         (cron_time::EVERY_MINUTE, 60),
-        (cron_time::EVERY_TWO_MINUTES, 120),
-        (cron_time::EVERY_FIVE_MINUTE, 300),
-        (cron_time::EVERY_FIFTEEN_MINUTE, 900),
-        (cron_time::EVERY_THIRTY_MINUTES, 1800),
+        ("*/2 * * * *", 120),
+        ("*/5 * * * *", 300),
+        ("*/15 * * * *", 900),
+        ("*/30 * * * *", 1800),
         (cron_time::EVERY_HOUR, 3600),
-        (cron_time::EVERY_THREE_HOURS, 10_800),
-        (cron_time::EVERY_DAY, 86_400),
-        (cron_time::EVERY_WEEK, 604_800),
-        (cron_time::EVERY_MONDAY_MORNING, 604_800),
+        ("0 */3 * * *", 10_800),
+        ("0 8 * * *", 86_400),
+        ("0 0 * * 0", 604_800),
+        ("0 8 * * 1", 604_800),
     ];
     for (expr_str, expected_secs) in expected_intervals {
         let parsed = CronExpression::parse(expr_str)?;
@@ -204,7 +195,7 @@ fn job_dictionary_always_registers_metadata_even_when_disabled_or_excluded() {
     // 1. DISABLE_QUEUE_WORKERS=true STILL registers metadata & handler
     let out_disabled = dict.register_cron(
         "ApiPod:MetadataOnly",
-        CronOptions::new(cron_time::EVERY_FIVE_MINUTE),
+        CronOptions::new("*/5 * * * *"),
         Arc::clone(&handler),
         true,
         &all_queues,
@@ -346,7 +337,7 @@ async fn basic_cron_non_overlap_coalesced_rerun_and_server_alerts_standby(
         )
         .is_err());
 
-    let mut opts = BasicCronOptions::new(cron_time::EVERY_DAY);
+    let mut opts = BasicCronOptions::new("0 8 * * *");
     opts.run_on_startup = true;
     opts.jitter_ms = 5;
     registry.schedule("probe:sync", opts, slow_task)?;

@@ -8,9 +8,9 @@ use ou_admin::instance_capacity::{
     clickhouse_disk_scope, evaluate_clickhouse_disks, evaluate_pgbouncer, evaluate_postgres,
     evaluate_postgres_disk, evaluate_probes, evaluate_queues, evaluate_valkey, is_critical,
     probe_near_limit_late_monitors, without_valkey, CapacityCheck, CapacityForecast,
-    CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey,
-    ClickhouseDiskSettings, ClickhouseDisks, ForecastBasis, Growth, ProbeReading, QueueJobsRunBy,
-    ValkeyReading, CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+    CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, ClickhouseDiskSettings,
+    ClickhouseDisks, ForecastBasis, Growth, ProbeReading, QueueJobsRunBy,
+    CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
     POSTGRES_DISK_NEAR_LIMIT_PERCENT, PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
     VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 };
@@ -32,43 +32,6 @@ use uuid::Uuid;
 // ============================================================================
 // Pure Helpers & Canonical Evaluation Builder
 // ============================================================================
-
-/// Parses a byte quantity from raw digits or Kubernetes-style suffixes (`25Gi`, `25G`, `500Mi`, `1Ti`).
-pub fn parse_byte_quantity(raw: &str) -> Option<u64> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(n) = s.parse::<u64>() {
-        return (n > 0).then_some(n);
-    }
-    let idx = s
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(s.len());
-    let num_part = s[..idx].trim();
-    let unit_part = s[idx..].trim();
-    let val: f64 = num_part.parse().ok()?;
-    if !val.is_finite() || val <= 0.0 {
-        return None;
-    }
-    let mult: f64 = match unit_part {
-        "" | "B" | "b" => 1.0,
-        "Ki" | "KiB" => 1024.0,
-        "Mi" | "MiB" => 1024.0 * 1024.0,
-        "Gi" | "GiB" => 1024.0 * 1024.0 * 1024.0,
-        "Ti" | "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        "K" | "k" | "KB" => 1_000.0,
-        "M" | "MB" => 1_000_000.0,
-        "G" | "GB" => 1_000_000_000.0,
-        "T" | "TB" => 1_000_000_000_000.0,
-        _ => return None,
-    };
-    let bytes = (val * mult).round();
-    if !bytes.is_finite() || bytes < 1.0 || bytes > (u64::MAX as f64) {
-        return None;
-    }
-    Some(bytes as u64)
-}
 
 fn map_check_kind(check: CapacityCheck) -> CapacityCheckKind {
     match check {
@@ -172,28 +135,6 @@ pub(super) fn evaluation_from_result(
         metadata,
         result,
     }
-}
-
-/// Pure Valkey memory evaluator (`>= 70%` near / `< 60%` healthy / `>= 85%` or refuse percent critical; `max == 0` -> NearLimit warning).
-pub fn evaluate_valkey_memory_reading(
-    name: &str,
-    used_bytes: u64,
-    max_bytes: u64,
-    refuse_percent: f64,
-    was_near_limit: bool,
-) -> CapacityEvaluation {
-    let instance = if name.eq_ignore_ascii_case("Queue Valkey") {
-        CapacityValkey::QueueValkey
-    } else {
-        CapacityValkey::Valkey
-    };
-    let reading = ValkeyReading {
-        instance,
-        used_bytes: Some(used_bytes as f64),
-        max_bytes: Some(max_bytes as f64),
-    };
-    let result = evaluate_valkey(&[reading], refuse_percent, was_near_limit);
-    evaluation_from_result(result, true, Utc::now())
 }
 
 // ============================================================================

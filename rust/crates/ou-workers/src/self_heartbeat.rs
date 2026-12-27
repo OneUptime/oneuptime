@@ -121,26 +121,6 @@ pub fn scrub_secret_url(message: &str, raw_url: &str, host: Option<&str>) -> Str
     }
 }
 
-/// Strictly parses and validates a cached JSON [`SelfHeartbeatAttempt`], matching
-/// Node's `SelfHeartbeatHealth.readAttempt`.
-pub fn read_self_heartbeat_attempt(raw: &str) -> Option<SelfHeartbeatAttempt> {
-    let mut parsed: SelfHeartbeatAttempt = serde_json::from_str(raw).ok()?;
-    DateTime::parse_from_rfc3339(&parsed.at).ok()?;
-    if let Some(code) = parsed.status_code {
-        if !(100..=599).contains(&code) {
-            return None;
-        }
-        parsed.error = None;
-        return Some(parsed);
-    }
-    let err = parsed.error.as_deref()?.trim();
-    if err.is_empty() {
-        return None;
-    }
-    parsed.error = Some(err.chars().take(MAX_HEARTBEAT_ERROR_CHARS).collect());
-    Some(parsed)
-}
-
 /// Evaluates queue liveness for [`SELF_HEARTBEAT_QUEUES`].
 ///
 /// Returns `Some(reason)` when the heartbeat must be held back:
@@ -380,6 +360,26 @@ mod tests {
     use parking_lot::Mutex;
     use std::sync::Arc;
     use tokio::net::TcpListener;
+
+    /// Strictly parses and validates a cached JSON [`SelfHeartbeatAttempt`], matching
+    /// Node's `SelfHeartbeatHealth.readAttempt`.
+    fn read_self_heartbeat_attempt(raw: &str) -> Option<SelfHeartbeatAttempt> {
+        let mut parsed: SelfHeartbeatAttempt = serde_json::from_str(raw).ok()?;
+        DateTime::parse_from_rfc3339(&parsed.at).ok()?;
+        if let Some(code) = parsed.status_code {
+            if !(100..=599).contains(&code) {
+                return None;
+            }
+            parsed.error = None;
+            return Some(parsed);
+        }
+        let err = parsed.error.as_deref()?.trim();
+        if err.is_empty() {
+            return None;
+        }
+        parsed.error = Some(err.chars().take(MAX_HEARTBEAT_ERROR_CHARS).collect());
+        Some(parsed)
+    }
 
     #[test]
     fn host_parsing_and_secret_scrubbing_never_leak_token() {

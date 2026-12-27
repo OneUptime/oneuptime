@@ -167,7 +167,7 @@ pub(crate) async fn work(
         ..SsrfPolicy::default()
     };
     Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     let settings = DriverSettings {
         lock_duration: Some(lease),
         stalled_check_every: Some(look_for_lost),

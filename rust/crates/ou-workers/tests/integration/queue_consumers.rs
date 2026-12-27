@@ -46,7 +46,6 @@ use ou_workers::consumers::{record_created_follow_up, CONSUMER_QUEUES};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -109,9 +108,7 @@ async fn make_runtime(
         }
         None => WorkerRuntime::in_memory(config),
     };
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate();
     Ok(runtime)
 }
 

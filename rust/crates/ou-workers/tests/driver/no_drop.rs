@@ -56,14 +56,7 @@ async fn a_server_schedules_only_the_jobs_it_has_executors_for() -> TestResult {
         json!({ "queuesWorked": ["Worker", "WorkerCritical", "WorkerNotifications"] })
     );
 
-    runtime
-        .boot(
-            true,
-            true,
-            &ou_workers::execution::NoopBootMigrationHooks,
-            &[],
-        )
-        .await?;
+    runtime.open_boot_gate();
     let driving = drive(&runtime, quick());
     eventually(
         "queue the ported job's run",
@@ -253,14 +246,7 @@ async fn owner_dispatch_queues_only_the_owner_jobs_that_run_here() -> TestResult
         .catalog
         .without_executor
         .contains(&OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME));
-    runtime
-        .boot(
-            true,
-            true,
-            &ou_workers::execution::NoopBootMigrationHooks,
-            &[],
-        )
-        .await?;
+    runtime.open_boot_gate();
 
     runtime
         .enqueue_named_job(NamedJobRequest::scheduled(

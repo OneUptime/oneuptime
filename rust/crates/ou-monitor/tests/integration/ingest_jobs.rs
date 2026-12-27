@@ -349,7 +349,7 @@ pub(super) async fn worker(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     register(&runtime, &[job]);
     // The worker works the queue the reports wait in.
     assert!(runtime.driven_queues().contains(&QueueName::MonitorIngest));

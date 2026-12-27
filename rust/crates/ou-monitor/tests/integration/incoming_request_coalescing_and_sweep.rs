@@ -568,7 +568,7 @@ async fn build_worker_runtime(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     register(&runtime, jobs_to_register);
     Ok(runtime)
 }

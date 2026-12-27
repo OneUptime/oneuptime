@@ -246,7 +246,7 @@ async fn worker(pool: &PgPool, job: Arc<dyn IngestJob>) -> Result<WorkerRuntime,
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime.open_boot_gate(true, true)?;
+    runtime.open_boot_gate();
     register(&runtime, &[job]);
     Ok(runtime)
 }
