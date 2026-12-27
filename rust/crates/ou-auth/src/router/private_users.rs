@@ -911,6 +911,7 @@ pub(super) async fn private_reset_password_common(
     if let Some(error) = password_validation_error(password) {
         return Err(AuthError::BadData(error.to_string()));
     }
+    let had_password = !user.password_hash.is_empty();
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     let user = state
@@ -921,6 +922,10 @@ pub(super) async fn private_reset_password_common(
     if kind == PrivateResourceKind::StatusPage {
         InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
             .await;
+    }
+    // A first password, set with an invitation's link or one they asked for, changed nothing.
+    if !had_password {
+        return Ok(empty_success());
     }
     let ext_kind = match kind {
         PrivateResourceKind::StatusPage => ExtendedAccountMailKind::StatusPagePasswordChanged,

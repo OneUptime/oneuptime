@@ -1019,6 +1019,108 @@ async fn private_password_reset_enforces_rule_revokes_sessions_ends_window_and_e
     Ok(())
 }
 
+/// The "Password Changed." emails sent so far.
+async fn told_of_a_new_password(app: &App) -> Result<usize, Box<dyn std::error::Error>> {
+    let sent = app.extended_outbox().await?;
+    let of_a_password = |mail: &&ExtendedAccountMail| {
+        matches!(
+            mail.kind,
+            ExtendedAccountMailKind::StatusPagePasswordChanged
+                | ExtendedAccountMailKind::PrivateUserPasswordChanged
+        )
+    };
+    Ok(sent.iter().filter(of_a_password).count())
+}
+
+/// Sets `password` with the reset link that carries `token`.
+async fn set_password(
+    app: &App,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    token: &str,
+    password: &str,
+) -> TestResult {
+    let ask = json!({ "resetPasswordToken": token, "password": password });
+    let (status, _, answer) = app
+        .post(
+            &route(kind, "reset-password", resource_id),
+            body(kind, resource_id, ask),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{kind:?} {answer}");
+    Ok(())
+}
+
+/// The token of the link that "Forgot password" emails.
+async fn asked_for_link(
+    app: &App,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let ask = body(kind, resource_id, json!({ "email": ADA }));
+    let (status, _, answer) = app
+        .post(&route(kind, "forgot-password", resource_id), ask)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{kind:?} {answer}");
+    let link = last_mail(app).await?.link.ok_or("no reset link")?;
+    let token = link.rsplit(['/', '=']).next().unwrap_or_default();
+    Ok(token.to_string())
+}
+
+/// Nothing of a reader who had no password was changed when they set their first one, with the
+/// link of their invitation or with one they asked for, and nobody is told that it was (#20891).
+/// The one they choose after it is told.
+async fn a_first_password_is_not_told_as_a_changed_one() -> TestResult {
+    let app = App::new()?;
+    let mut told = 0;
+    for (kind, resource_id, public_url) in [
+        (
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+            STATUS_PAGE_URL,
+        ),
+        (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL),
+        (PrivateResourceKind::Form, FORM, FORM_URL),
+    ] {
+        // As the team's "add" writes them: no password, and the hash of the invitation's token.
+        let invitation = "f".repeat(64);
+        let mut reader = seed(&app, kind, resource_id, public_url, false).await?;
+        reader.password_hash = String::new();
+        reader.password_salt = None;
+        reader.reset_password_token = Some(hash_link_token(&invitation, SECRET));
+        reader.reset_password_expires_at = Some(Utc::now() + Duration::hours(24));
+        app.store.upsert_private_user(reader).await?;
+        set_password(&app, kind, resource_id, &invitation, &password()).await?;
+        assert_eq!(
+            told_of_a_new_password(&app).await?,
+            told,
+            "{kind:?} invited"
+        );
+
+        let token = asked_for_link(&app, kind, resource_id).await?;
+        let another = format!("{}-another", password());
+        set_password(&app, kind, resource_id, &token, &another).await?;
+        told += 1;
+        assert_eq!(
+            told_of_a_new_password(&app).await?,
+            told,
+            "{kind:?} changed"
+        );
+
+        // One who has only ever used the page's sign-in links, and asks for a link to set one.
+        let mut reader = kept(&app, kind, resource_id).await?;
+        reader.password_hash = String::new();
+        reader.password_salt = None;
+        app.store.upsert_private_user(reader).await?;
+        let token = asked_for_link(&app, kind, resource_id).await?;
+        set_password(&app, kind, resource_id, &token, &password()).await?;
+        let reader = kept(&app, kind, resource_id).await?;
+        assert!(!reader.password_hash.is_empty(), "{kind:?}");
+        assert_eq!(told_of_a_new_password(&app).await?, told, "{kind:?} asked");
+    }
+    Ok(())
+}
+
 async fn private_resource_refusals_match_node_for_archived_master_password_and_sso_only(
 ) -> TestResult {
     let app = App::new()?;
@@ -1548,6 +1650,7 @@ ou_auth::twin_tests!(
     a_sign_in_page_answers_the_addresses_its_page_is_open_to,
     a_sign_out_that_ends_nothing_says_so,
     private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
+    a_first_password_is_not_told_as_a_changed_one,
     private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
     dashboard_and_form_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gates,
 );
