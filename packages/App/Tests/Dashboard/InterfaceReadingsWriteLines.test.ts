@@ -10,11 +10,6 @@ import {
   rankInterfacesForAttention,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/InterfaceAttentionUtil";
 import { NetworkTopologyEdge } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
-import InterfaceInventoryUtil, {
-  INTERFACE_SATURATION_THRESHOLD_PERCENT,
-  InterfaceExistingRowSnapshot,
-  InterfaceUpdateRow,
-} from "Common/Utils/Monitor/InterfaceInventoryUtil";
 
 /*
  * THE LINES A WALK ALWAYS WRITES AN INTERFACE'S READINGS ACROSS ARE THE
@@ -22,9 +17,9 @@ import InterfaceInventoryUtil, {
  *
  * A device walk writes an interface's stored readings (in / out rate,
  * utilization, errors per second) only when they move noticeably, and at
- * least every fifteen minutes (InterfaceInventoryUtil.ratesMoved). A small
- * move is not written - unless it crosses a line a reader draws, which is
- * always written:
+ * least every fifteen minutes (rust/crates/ou-monitor/src/network_device_ports.rs).
+ * A small move is not written - unless it crosses a line a reader draws,
+ * which is always written:
  *
  *   - utilization reaching or leaving 80%: the map draws the link
  *     saturated (LINK_SATURATION_THRESHOLD_PERCENT), and the device's
@@ -42,30 +37,21 @@ const DASHBOARD: string = path.resolve(
   "../../FeatureSet/Dashboard/src",
 );
 
-function row(overrides: Partial<InterfaceUpdateRow>): InterfaceUpdateRow {
-  return {
-    interfaceIndex: 1,
-    name: "Te1/0/1",
-    alias: null,
-    macAddress: null,
-    interfaceType: 6,
-    isOperationallyUp: true,
-    isAdministrativelyUp: true,
-    speedInMbps: 10000,
-    inRateMbps: 7950,
-    outRateMbps: 1200,
-    utilizationPercent: 79.5,
-    errorsPerSecond: 0,
-    fibreChannelPortType: null,
-    downReason: null,
-    lastSeenAt: new Date("2026-11-14T10:00:00.000Z"),
-    ...overrides,
-  };
-}
+const RUST_PORTS_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../rust/crates/ou-monitor/src/network_device_ports.rs",
+  ),
+  "utf8",
+);
 
-function stored(update: InterfaceUpdateRow): InterfaceExistingRowSnapshot {
-  return { ...update, isMonitored: true };
-}
+const SATURATED_MATCH: RegExpMatchArray | null = RUST_PORTS_SOURCE.match(
+  /const SATURATED_FROM_PERCENT: f64 = (\d+(?:\.\d+)?);/,
+);
+
+const INTERFACE_SATURATION_THRESHOLD_PERCENT: number = Number(
+  SATURATED_MATCH?.[1],
+);
 
 function edgeAt(utilizationPercent: number): NetworkTopologyEdge {
   return {
@@ -88,38 +74,9 @@ describe("the readings a walk always writes", () => {
     );
   });
 
-  test("a step across the line is written however small it is, and the map's link changes with it", () => {
-    const before: InterfaceUpdateRow = row({ utilizationPercent: 79.9 });
-    const after: InterfaceUpdateRow = row({ utilizationPercent: 80 });
-
-    expect(
-      InterfaceInventoryUtil.ratesMoved({
-        stored: stored(before),
-        update: after,
-      }),
-    ).toBe(true);
+  test("the map's link changes across the saturation threshold and stays unchanged below it", () => {
     expect(linkStateForEdge(edgeAt(79.9))).toBe("healthy");
     expect(linkStateForEdge(edgeAt(80))).toBe("saturated");
-
-    // And back.
-    expect(
-      InterfaceInventoryUtil.ratesMoved({
-        stored: stored(after),
-        update: before,
-      }),
-    ).toBe(true);
-  });
-
-  test("a step that crosses no line, and is under a tenth, waits for the refresh: the map draws the same", () => {
-    const before: InterfaceUpdateRow = row({ utilizationPercent: 40 });
-    const after: InterfaceUpdateRow = row({ utilizationPercent: 42 });
-
-    expect(
-      InterfaceInventoryUtil.ratesMoved({
-        stored: stored(before),
-        update: after,
-      }),
-    ).toBe(false);
     expect(linkStateForEdge(edgeAt(40))).toBe(linkStateForEdge(edgeAt(42)));
   });
 
@@ -137,23 +94,7 @@ describe("the readings a walk always writes", () => {
     );
   });
 
-  test("errors starting or stopping are written, and move the port in the preview's order", () => {
-    const quiet: InterfaceUpdateRow = row({ errorsPerSecond: 0 });
-    const erroring: InterfaceUpdateRow = row({ errorsPerSecond: 0.01 });
-
-    expect(
-      InterfaceInventoryUtil.ratesMoved({
-        stored: stored(quiet),
-        update: erroring,
-      }),
-    ).toBe(true);
-    expect(
-      InterfaceInventoryUtil.ratesMoved({
-        stored: stored(erroring),
-        update: quiet,
-      }),
-    ).toBe(true);
-
+  test("errors move a port ahead of a busy one in the preview's order", () => {
     const busy: RankableInterface = {
       interfaceIndex: 1,
       isOperationallyUp: true,

@@ -1,11 +1,11 @@
 import {
   NetworkTopologyDeviceRole,
   NetworkTopologyNodeShape,
-} from "../Monitor/SnmpMonitor/NetworkTopology";
+} from "../../Types/Monitor/SnmpMonitor/NetworkTopology";
 import {
   NetworkDeviceRoleIcon,
   suggestNetworkDeviceRoleIcon,
-} from "./NetworkDeviceRoleIcon";
+} from "../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 
 /*
  * The device roles seeded into every project.

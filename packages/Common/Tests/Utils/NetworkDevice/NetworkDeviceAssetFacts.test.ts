@@ -13,7 +13,7 @@ import {
   toOtelMacAddress,
 } from "../../../Utils/NetworkDevice/NetworkDeviceAssetFacts";
 import { TopologyDeviceRoleInput } from "../../../Utils/Monitor/NetworkDeviceRoleCatalog";
-import { DEFAULT_NETWORK_DEVICE_ROLES } from "../../../Types/NetworkDevice/DefaultNetworkDeviceRole";
+import { DEFAULT_NETWORK_DEVICE_ROLES } from "../../Helpers/DefaultNetworkDeviceRole";
 import { describe, expect, test } from "@jest/globals";
 
 /*
