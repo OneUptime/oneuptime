@@ -51,15 +51,35 @@ describe("CallAndSmsProviderResolver (mix-and-match & legacy fallback)", () => {
   });
 
   test("a provider that makes no calls is not the one of calls", () => {
-    expect(
-      CallAndSmsProviderResolver.resolveGlobalProvider(
-        {
-          callAndSmsProvider: CallAndSmsProvider.Gateway,
-          callProvider: CallAndSmsProviderType.Smpp,
-        },
-        Call,
-      ),
-    ).toBe(CallAndSmsProviderType.Gateway);
+    const row: GlobalCallAndSmsProviderColumns = {
+      callAndSmsProvider: CallAndSmsProvider.Gateway,
+      callProvider: CallAndSmsProviderType.Smpp,
+    };
+
+    expect(CallAndSmsProviderResolver.resolveGlobalProvider(row, Call)).toBe(
+      CallAndSmsProviderType.Gateway,
+    );
+    expect(CallAndSmsProviderResolver.getProviderOfItsOwn(row, Call)).toBe(
+      null,
+    );
+  });
+
+  test("tells a provider of SMS alone, or of calls alone, from the one of both", () => {
+    const row: GlobalCallAndSmsProviderColumns = {
+      callAndSmsProvider: CallAndSmsProvider.Gateway,
+      smsProvider: CallAndSmsProviderType.Twilio,
+      callProvider: null,
+    };
+
+    expect(CallAndSmsProviderResolver.getProviderOfItsOwn(row, SMS)).toBe(
+      CallAndSmsProviderType.Twilio,
+    );
+    expect(CallAndSmsProviderResolver.getProviderOfItsOwn(row, Call)).toBe(
+      null,
+    );
+    expect(CallAndSmsProviderResolver.getProviderOfItsOwn(null, SMS)).toBe(
+      null,
+    );
   });
 
   test("CallAndSmsConfigJSON round-trips Twilio and non-Twilio resolved configs", () => {

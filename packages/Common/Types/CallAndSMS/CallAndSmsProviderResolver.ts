@@ -19,24 +19,32 @@ export interface GlobalCallAndSmsProviderColumns {
 }
 
 export default class CallAndSmsProviderResolver {
-  public static resolveGlobalProvider(
+  // The provider chosen for that one of the two alone, where one was.
+  public static getProviderOfItsOwn(
     config: GlobalCallAndSmsProviderColumns | null | undefined,
     kind: TwilioMessageKind,
-  ): CallAndSmsProviderType {
+  ): CallAndSmsProviderType | null {
     const chosen: unknown =
       kind === TwilioMessageKind.SMS
         ? config?.smsProvider
         : config?.callProvider;
 
-    if (
-      CallAndSmsProviderTypes.isProviderType(chosen) &&
+    return CallAndSmsProviderTypes.isProviderType(chosen) &&
       CallAndSmsProviderTypes.supportsKind(chosen, kind)
-    ) {
-      return chosen;
-    }
+      ? chosen
+      : null;
+  }
 
-    return CallAndSmsProviders.isGateway(config?.callAndSmsProvider)
+  public static resolveGlobalProvider(
+    config: GlobalCallAndSmsProviderColumns | null | undefined,
+    kind: TwilioMessageKind,
+  ): CallAndSmsProviderType {
+    const ofBoth: CallAndSmsProviderType = CallAndSmsProviders.isGateway(
+      config?.callAndSmsProvider,
+    )
       ? CallAndSmsProviderType.Gateway
       : CallAndSmsProviderType.Twilio;
+
+    return this.getProviderOfItsOwn(config, kind) || ofBoth;
   }
 }

@@ -34,7 +34,7 @@ Das Gateway tritt an die Stelle des eigenen Twilio-Kontos des Servers, für alle
 4. Klicken Sie auf **Gateway prüfen**. Ihr Gateway sollte mit einem 2xx-Status antworten und nichts senden.
 :::
 
-Um das Geheimnis zu ersetzen, leeren Sie **Signing Secret** unter **Weitere Felder** und speichern: OneUptime erzeugt ein neues. Um zu Twilio zurückzukehren, wählen Sie **Twilio** und speichern.
+Um das Geheimnis zu ersetzen, leeren Sie **Signing Secret** unter **Weitere Felder** und speichern: OneUptime erzeugt ein neues. Um zu Twilio zurückzukehren, wählen Sie **Twilio** und speichern. Wenn SMS und Anrufe unter **SMS- und Anrufanbieter** je einen eigenen Anbieter haben, wird diese Karte nicht angezeigt: Wählen Sie dort für beide **Custom Webhook Gateway**.
 
 ## Was Ihr Gateway empfängt
 

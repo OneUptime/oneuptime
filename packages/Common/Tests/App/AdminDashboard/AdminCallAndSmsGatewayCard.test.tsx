@@ -33,6 +33,10 @@ import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
  * shows what it answered, delivered or not - offered only while the server
  * sends through its gateway: it was Send Test, on every server, beside the
  * page's Send test SMS and Make test call, which do send one (#7029).
+ *
+ * The card below it asks for the provider of SMS and for that of calls, each
+ * alone, and that one comes first (#20732): this card says for which of the
+ * two it still counts, and is not there when it counts for neither.
  */
 
 /*
@@ -53,6 +57,7 @@ jest.setTimeout(60000);
 
 const mockGetItem: MockFunction = getJestMockFunction();
 const mockCreateOrUpdate: MockFunction = getJestMockFunction();
+const mockUpdateById: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -63,6 +68,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       createOrUpdate: (...args: Array<unknown>): unknown => {
         return mockCreateOrUpdate(...args);
+      },
+      updateById: (...args: Array<unknown>): unknown => {
+        return mockUpdateById(...args);
       },
       getList: async (): Promise<unknown> => {
         return { data: [], count: 0, skip: 0, limit: 10 };
@@ -145,11 +153,18 @@ const ENGLISH: Locale = JSON.parse(
   fs.readFileSync(path.join(LOCALES_DIR, "en.json"), "utf8"),
 ) as Locale;
 
-// The card, where no variable names a provider.
+// The card, where neither a variable nor the card below names a provider.
 const TheCard: FunctionComponent = (): ReactElement => {
   return (
     <CallAndSmsGatewayCard
       environment={readTwilioEnvironmentAs("nothing is set")}
+      saved={{
+        config: new GlobalConfig(),
+        error: "",
+        reload: async (): Promise<void> => {
+          // Nothing else is saved here.
+        },
+      }}
     />
   );
 };
@@ -295,6 +310,19 @@ async function save(dialog: HTMLElement): Promise<void> {
   await settle();
 }
 
+async function saveGateway(dialog: HTMLElement): Promise<void> {
+  await choose(dialog, "Your own gateway");
+
+  await act(async () => {
+    fireEvent.change(within(dialog).getByPlaceholderText(URL_PLACEHOLDER), {
+      target: { value: GATEWAY_URL },
+    });
+  });
+  await settle();
+
+  await save(dialog);
+}
+
 async function sendTest(): Promise<HTMLElement> {
   const element: HTMLElement = await card();
 
@@ -340,6 +368,7 @@ beforeEach(() => {
 
   mockGetItem.mockReset();
   mockGetItem.mockImplementation(answerGetItem);
+  mockUpdateById.mockReset();
   mockCreateOrUpdate.mockReset();
   mockCreateOrUpdate.mockImplementation(
     async (request: unknown): Promise<unknown> => {
@@ -634,18 +663,7 @@ describe("Edit Provider", () => {
   test("saves the gateway and its URL, and leaves the secret for the server to make", async () => {
     await renderElement(<TheCard />);
 
-    const dialog: HTMLElement = await openEditDialog();
-
-    await choose(dialog, "Your own gateway");
-
-    await act(async () => {
-      fireEvent.change(within(dialog).getByPlaceholderText(URL_PLACEHOLDER), {
-        target: { value: GATEWAY_URL },
-      });
-    });
-    await settle();
-
-    await save(dialog);
+    await saveGateway(await openEditDialog());
 
     await waitFor(
       () => {
@@ -702,6 +720,112 @@ describe("Edit Provider", () => {
     );
 
     expect(savedValues()["callAndSmsProvider"]).toBe("Twilio");
+  });
+});
+
+describe("beside the providers of SMS alone and of calls alone, on the card below", () => {
+  const COUNTS_FOR_CALLS: string =
+    "This counts for calls only. What SMS go out through is set below.";
+  const COUNTS_FOR_SMS: string =
+    "This counts for SMS only. What calls go out through is set below.";
+
+  async function expectNamedBelow(names: {
+    sms: string;
+    call: string;
+  }): Promise<void> {
+    await waitFor(
+      () => {
+        expect({
+          sms: screen.getByTestId("admin-sms-provider-name").textContent,
+          call: screen.getByTestId("admin-call-provider-name").textContent,
+        }).toEqual(names);
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
+  }
+
+  test.each([
+    ["one of SMS leaves it calls", { smsProvider: "Telnyx" }, COUNTS_FOR_CALLS],
+    ["one of calls leaves it SMS", { callProvider: "Plivo" }, COUNTS_FOR_SMS],
+  ])(
+    "%s, as it says",
+    async (_case: string, own: Record<string, unknown>, sentence: string) => {
+      stored = own;
+      await renderElement(<CallSmsSettings />);
+
+      expect(await card()).toHaveTextContent(sentence);
+      expect(
+        within(await card()).getByRole("button", { name: "Edit Provider" }),
+      ).toBeEnabled();
+    },
+  );
+
+  test("none leaves it both, and it says nothing of them", async () => {
+    await renderElement(<CallSmsSettings />);
+    await expectNamedBelow({ sms: "Twilio", call: "Twilio" });
+
+    expect(await card()).not.toHaveTextContent("This counts for");
+  });
+
+  test("one of each leaves it nothing, and it is not there, though a gateway is saved on it", async () => {
+    stored = {
+      ...SENDS_THROUGH_GATEWAY,
+      smsProvider: "Telnyx",
+      callProvider: "Plivo",
+    };
+    await renderElement(<CallSmsSettings />);
+    await expectNamedBelow({ sms: "Telnyx", call: "Plivo" });
+
+    expect(screen.queryByTestId(CALL_AND_SMS_GATEWAY_CARD_TEST_ID)).toBeNull();
+  });
+
+  test("a gateway saved here is named below at once, for SMS and for calls", async () => {
+    mockCreateOrUpdate.mockImplementation(
+      async (request: unknown): Promise<unknown> => {
+        stored = SENDS_THROUGH_GATEWAY;
+        return { data: (request as SaveCall).model };
+      },
+    );
+    await renderElement(<CallSmsSettings />);
+    await expectNamedBelow({ sms: "Twilio", call: "Twilio" });
+
+    await saveGateway(await openEditDialog());
+
+    await expectNamedBelow({
+      sms: "Custom Webhook Gateway",
+      call: "Custom Webhook Gateway",
+    });
+  });
+
+  test("a provider saved below is taken from this card at once", async () => {
+    stored = SENDS_THROUGH_GATEWAY;
+    mockUpdateById.mockImplementation(
+      async (request: unknown): Promise<unknown> => {
+        stored = {
+          ...stored,
+          ...(request as { data: Record<string, unknown> }).data,
+        };
+        return {};
+      },
+    );
+    await renderElement(<CallSmsSettings />);
+    await expectNamedBelow({
+      sms: "Custom Webhook Gateway",
+      call: "Custom Webhook Gateway",
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("configure-sms-provider-btn"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("provider-option-Twilio"));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+
+    await expectNamedBelow({ sms: "Twilio", call: "Custom Webhook Gateway" });
+    expect(await card()).toHaveTextContent(COUNTS_FOR_CALLS);
   });
 });
 
