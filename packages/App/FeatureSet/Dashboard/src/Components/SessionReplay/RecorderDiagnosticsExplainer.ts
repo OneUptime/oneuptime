@@ -61,19 +61,43 @@ export interface RecorderDebugCodeCopy {
   isOutcome?: boolean;
 }
 
-/*
- * The server's word for a project whose plan does not include session replay
- * (issue #20436). It is the reason of a config-disabled, or of a stop when
- * the plan changed while a page was recorded, and no switch changes it.
- */
-const PLAN_NOT_INCLUDED: string = "plan-not-included";
+type ReasonCopy = Pick<RecorderDebugCodeCopy, "explanation" | "action">;
 
-const PLAN_NOT_INCLUDED_COPY: { explanation: string; action: string } = {
+const DAILY_BUDGET_SPENT_COPY: ReasonCopy = {
   explanation: translationKey(
-    "This project's plan does not include session replay, so nothing is recorded.",
+    "This project used its daily budget for session replay. Uploads resume tomorrow.",
   ),
-  action: SESSION_REPLAY_PLAN_ADVICE,
 };
+
+/*
+ * The server's words for why it takes no recording although recording is
+ * switched on: the project's plan does not include it (issue #20436), or a
+ * budget is spent (issue #20653). They are the reason of a config-disabled,
+ * or of a stop while a page was recorded, and say more than the code does: no
+ * switch changes them.
+ */
+const REASON_COPY: Map<string, ReasonCopy> = new Map([
+  [
+    "plan-not-included",
+    {
+      explanation: translationKey(
+        "This project's plan does not include session replay, so nothing is recorded.",
+      ),
+      action: SESSION_REPLAY_PLAN_ADVICE,
+    },
+  ],
+  ["project-daily-budget-exhausted", DAILY_BUDGET_SPENT_COPY],
+  /* The same budget, as the answer to a chunk names it. */
+  ["budget-exhausted", DAILY_BUDGET_SPENT_COPY],
+  [
+    "app-monthly-budget-exhausted",
+    {
+      explanation: translationKey(
+        "This application used its monthly budget. Uploads resume next month, or as soon as the budget is raised.",
+      ),
+    },
+  ],
+]);
 
 export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
   /* ---- Debug.ts ---- */
@@ -744,12 +768,9 @@ export function explainRecorderDebugCode(
     };
   }
 
-  const { explanation, action }: { explanation: string; action?: string } = [
-    detail["disabledDetail"],
-    detail["reason"],
-  ].includes(PLAN_NOT_INCLUDED)
-    ? PLAN_NOT_INCLUDED_COPY
-    : copy;
+  const { explanation, action }: ReasonCopy =
+    REASON_COPY.get(String(detail["disabledDetail"] ?? detail["reason"])) ??
+    copy;
 
   return {
     explanation: translateLine(explanation, translator),

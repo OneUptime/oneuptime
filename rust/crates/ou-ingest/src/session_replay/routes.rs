@@ -826,6 +826,9 @@ pub(super) struct EnabledConfig<'a> {
     /// Why nothing is recorded, when the recorder runs for the product analytics events alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) session_replay_disabled_detail: Option<&'a str>,
+    /// When the budget that it names clears.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) budget_resets_at: Option<&'a str>,
 }
 
 /// The config of a recorder told to stop, and why (`sendDisabledConfig`).
@@ -895,30 +898,42 @@ impl<'a> DisabledConfig<'a> {
     }
 }
 
-/// A spent budget a config is paused for (`SessionReplayBudgetPause`).
-pub(super) struct BudgetPause {
-    pub(super) detail: &'static str,
-    pub(super) resets_at: DateTime<Utc>,
+/// Why none of an application's sessions is recorded now, as its recorder says it.
+struct Unrecorded {
+    reason: &'static str,
+    /// Which switch, plan or budget it is.
+    detail: &'static str,
+    /// When a spent budget clears.
+    budget_resets_at: Option<String>,
+}
+
+impl Unrecorded {
+    fn budget_is_spent(detail: &'static str, resets_at: DateTime<Utc>) -> Self {
+        Self {
+            reason: BUDGET_EXHAUSTED_DISABLED_REASON,
+            detail,
+            budget_resets_at: Some(resets_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+        }
+    }
 }
 
 /// Whether the project's day or the application's month has used its
 /// bytes (`resolveBudgetPause`): counters that cannot be read pause nothing.
-pub(super) async fn resolve_budget_pause(
+async fn resolve_budget_pause(
     state: &SessionReplayState,
     project_id: &str,
     policy: &SessionReplayGatePolicy,
-) -> Option<BudgetPause> {
+) -> Option<Unrecorded> {
     let now = Utc::now();
     let valkey = state.valkey.as_deref();
     let daily_limit = state.settings.max_bytes_per_project_per_day;
     let used_today = read_byte_counter(valkey, &daily_project_byte_key(project_id, now)).await;
     if used_today.is_some_and(|used| used >= daily_limit) {
-        return Some(BudgetPause {
-            detail: "project-daily-budget-exhausted",
-            resets_at: (now.date_naive() + chrono::Days::new(1))
-                .and_time(NaiveTime::MIN)
-                .and_utc(),
-        });
+        let tomorrow = now.date_naive() + chrono::Days::new(1);
+        return Some(Unrecorded::budget_is_spent(
+            "project-daily-budget-exhausted",
+            tomorrow.and_time(NaiveTime::MIN).and_utc(),
+        ));
     }
     let monthly_budget = policy.monthly_budget_in_gb.filter(|gb| *gb > 0.0)?;
     let key = monthly_application_byte_key(project_id, &policy.rum_application_id, now);
@@ -934,10 +949,8 @@ pub(super) async fn resolve_budget_pause(
         1,
     )
     .map_or(now, |first| first.and_time(NaiveTime::MIN).and_utc());
-    Some(BudgetPause {
-        detail: "app-monthly-budget-exhausted",
-        resets_at,
-    })
+    let detail = "app-monthly-budget-exhausted";
+    Some(Unrecorded::budget_is_spent(detail, resets_at))
 }
 
 /// A header's value as Node reads it: its bytes, each a character.
@@ -1061,42 +1074,40 @@ pub(super) async fn session_replay_config(
             return config_response(StatusCode::OK, disabled("policy-unavailable"));
         }
     };
-    let refusal = resolution
-        .refusal
-        .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
-    let is_recorded = resolution.policy.is_some();
-    // A recorder that may record nothing still sends the application's product analytics events.
-    let unrecorded = resolution
-        .unrecorded
-        .filter(|policy| policy.is_product_analytics_enabled);
-    let Some(policy) = resolution.policy.or(unrecorded) else {
-        return config_response(
-            StatusCode::OK,
-            DisabledConfig {
-                disabled_detail: Some(refusal.as_str()),
-                ..disabled("not-enabled-for-application")
-            },
-        );
+    let off = |why: Unrecorded| {
+        let config = DisabledConfig {
+            disabled_detail: Some(why.detail),
+            budget_resets_at: why.budget_resets_at,
+            ..disabled(why.reason)
+        };
+        config_response(StatusCode::OK, config)
     };
-
+    let is_refused = resolution.policy.is_none();
+    let refused = Unrecorded {
+        reason: "not-enabled-for-application",
+        detail: resolution
+            .refusal
+            .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown)
+            .as_str(),
+        budget_resets_at: None,
+    };
+    let Some(policy) = resolution.policy.or(resolution.unrecorded) else {
+        return off(refused);
+    };
     state.mark_application_alive(&policy.rum_application_id, None);
-
-    let mut is_targeted = false;
-    if is_recorded {
-        if let Some(pause) = resolve_budget_pause(&state, project_id, &policy).await {
-            return config_response(
-                StatusCode::OK,
-                DisabledConfig {
-                    disabled_detail: Some(pause.detail),
-                    budget_resets_at: Some(
-                        pause.resets_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-                    ),
-                    ..disabled(BUDGET_EXHAUSTED_DISABLED_REASON)
-                },
-            );
-        }
-        is_targeted = resolve_is_targeted(&state, &headers, project_id, app_id).await;
-    }
+    let unrecorded = if is_refused {
+        Some(refused)
+    } else {
+        resolve_budget_pause(&state, project_id, &policy).await
+    };
+    let unrecorded = match unrecorded {
+        Some(why) if !policy.is_product_analytics_enabled => return off(why),
+        // A recorder that may record nothing still sends the application's product analytics events.
+        unrecorded => unrecorded,
+    };
+    let is_recorded = unrecorded.is_none();
+    let is_targeted =
+        is_recorded && resolve_is_targeted(&state, &headers, project_id, app_id).await;
     let is_dom = recorder_kind == "dom";
     let artifact_hash = if is_dom {
         state.artifacts.recorder_content_hash()
@@ -1153,7 +1164,10 @@ pub(super) async fn session_replay_config(
             None
         },
         recorder_artifact_hash: artifact_hash.as_deref(),
-        session_replay_disabled_detail: (!is_recorded).then(|| refusal.as_str()),
+        session_replay_disabled_detail: unrecorded.as_ref().map(|why| why.detail),
+        budget_resets_at: unrecorded
+            .as_ref()
+            .and_then(|why| why.budget_resets_at.as_deref()),
     };
 
     // `getSessionReplayConfigCacheControl`: only a DOM recorder's config,

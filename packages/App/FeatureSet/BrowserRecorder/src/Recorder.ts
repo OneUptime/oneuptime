@@ -1245,18 +1245,30 @@ export default class Recorder {
       this.config.captureTrigger === SessionReplayCaptureTrigger.Always &&
       !isSampled
     ) {
-      const disabledDetail: string | null =
-        this.extendedConfig.sessionReplayDisabledDetail;
+      this.startDecision = "not-sampled";
+      this.stopped = true;
+
+      const {
+        sessionReplayDisabledDetail: disabledDetail,
+        budgetResetsAt,
+      }: ExtendedReplayConfig = this.extendedConfig;
 
       if (disabledDetail) {
-        /* No draw: the server lets no session of this application be recorded. */
+        /*
+         * No draw: the server lets no session of this application be
+         * recorded now. What an earlier page kept offline stays there until
+         * a page opens that may record: sent now, it would be refused and
+         * lost.
+         */
         debugWarn(
           "config-disabled",
           "The server says replay is off here. Only product analytics events are sent.",
           {
-            disabledReason:
-              SessionReplayDisabledReason.NotEnabledForApplication,
+            disabledReason: budgetResetsAt
+              ? SessionReplayDisabledReason.BudgetExhausted
+              : SessionReplayDisabledReason.NotEnabledForApplication,
             disabledDetail: disabledDetail,
+            budgetResetsAt: budgetResetsAt ?? "not-reported",
           },
         );
       } else {
@@ -1276,17 +1288,15 @@ export default class Recorder {
             sessionId: this.identity.sessionId,
           },
         );
+
+        /*
+         * Nothing is recorded on THIS page, but an earlier, sampled page may
+         * have been closed offline with a recording still queued. Uploading
+         * it does not depend on this page's draw.
+         */
+        this.restoreOfflineChunks();
       }
 
-      this.startDecision = "not-sampled";
-      this.stopped = true;
-
-      /*
-       * Nothing is recorded on THIS page, but an earlier, sampled page may
-       * have been closed offline with a recording still queued. Uploading it
-       * does not depend on this page's draw.
-       */
-      this.restoreOfflineChunks();
       return;
     }
 

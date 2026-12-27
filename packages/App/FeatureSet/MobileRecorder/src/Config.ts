@@ -121,13 +121,15 @@ export interface ResolvedReplayConfig {
   readableEventPropertyKeys: Array<string>;
   disabledReason?: string;
   /*
-   * Which switch keeps the app's sessions from being recorded: beside a
-   * policy that is off, and beside one that lets the app send its events
-   * alone. Under the response's own field names, so that a cached policy
+   * What keeps the app's sessions from being recorded - a switch, the
+   * project's plan or a spent budget - beside a policy that is off, and
+   * beside one that lets the app send its events alone; and when that budget
+   * clears. Under the response's own field names, so that a cached policy
    * reads back the same.
    */
   disabledDetail?: string;
   sessionReplayDisabledDetail?: string;
+  budgetResetsAt?: string;
   /* The server's own sentence, when it refused the request for the policy. */
   disabledMessage?: string;
 }
@@ -410,10 +412,11 @@ export function normalizeReplayConfig(value: unknown): ResolvedReplayConfig {
   for (const field of [
     "disabledDetail",
     "sessionReplayDisabledDetail",
+    "budgetResetsAt",
   ] as const) {
-    const detail: unknown = config[field];
-    if (typeof detail === "string" && detail) {
-      resolved[field] = detail.slice(0, 100);
+    const said: unknown = config[field];
+    if (typeof said === "string" && said) {
+      resolved[field] = said.slice(0, 100);
     }
   }
   return resolved;
