@@ -237,7 +237,6 @@ pub(crate) fn build_state(parts: WiringParts<'_>, ai_service: Arc<AiService>) ->
     )
     .with_billing_enabled(crate::billing_enabled(env))
     .with_public_base_url(config.base_url())
-    .with_signing_key(signing_key.active_key())
     .with_env(env.clone())
     .with_enterprise_features(Arc::clone(&enterprise_features));
     if let Some(token) = env.get_non_empty("EXPO_ACCESS_TOKEN") {

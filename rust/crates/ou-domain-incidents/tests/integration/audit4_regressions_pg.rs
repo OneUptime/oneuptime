@@ -2636,7 +2636,6 @@ async fn a4_t5_11_custom_channel_http_and_mqtt_v1_payload_no_webhook_log_pg() ->
         None,
     )
     .with_public_base_url("https://app.test")
-    .with_signing_key(SECRET)
     .with_webhook_ssrf_policy(ssrf)
     .with_enterprise_features(Arc::new(ActiveCustomChannelFeatures));
 

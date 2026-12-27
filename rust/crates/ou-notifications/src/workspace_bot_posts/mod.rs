@@ -43,6 +43,7 @@ pub use mattermost_matrix::{answer_or_refusal, json_answer, CheckedMattermostSer
 
 use async_trait::async_trait;
 pub(super) use chrono::Utc;
+use ou_base_api::signing_key::token_signing_key;
 use ou_config::EnvSource;
 pub(super) use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::DbError;
@@ -1131,7 +1132,6 @@ pub struct WorkspaceBotPosts {
     teams_app: TeamsAppCredentials,
     http: Client,
     ssrf_policy: SsrfPolicy,
-    token_signing_key: Option<String>,
     interactive_api_base: String,
 }
 
@@ -1162,45 +1162,18 @@ impl WorkspaceBotPosts {
                 .build()
                 .unwrap_or_default(),
             ssrf_policy: webhook_ssrf_policy_from_process_env(),
-            token_signing_key: None,
             interactive_api_base: app_api_url(&env),
         }
     }
 
-    /// Sets the installation's token signing key used to HMAC-sign Mattermost action button
-    /// contexts.
-    #[must_use]
-    pub fn with_token_signing_key(mut self, key: impl Into<String>) -> Self {
-        let key = key.into();
-        if !key.trim().is_empty() {
-            self.token_signing_key = Some(key);
-        }
-        self
-    }
-
-    /// Resolves the signing key for Mattermost interactive button contexts: explicit key if
-    /// configured, else `"InstanceTokenSigningKey"` in PostgreSQL, else `PgService`'s
-    /// encryption secret.
+    /// The key Mattermost's buttons are signed with, which a press of one is checked with. None
+    /// while it cannot be read: a message goes out without its buttons then.
     pub(super) async fn mattermost_signing_key(&self) -> Option<String> {
-        if let Some(ref key) = self.token_signing_key {
-            return Some(key.clone());
-        }
-        let stored: Option<String> = sqlx::query_scalar::<_, String>(
-            r#"SELECT "signingKey" FROM "InstanceTokenSigningKey"
-               WHERE "_id" = '00000000-0000-0000-0000-000000000000'::uuid
-               LIMIT 1"#,
+        let key = token_signing_key(&self.pool, Some(self.service.encryption_secret())).await;
+        key.inspect_err(
+            |error| tracing::error!(%error, "Messages go to Mattermost without their buttons: the key that signs them could not be read."),
         )
-        .fetch_optional(&self.pool)
-        .await
         .ok()
-        .flatten()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-        if stored.is_some() {
-            return stored;
-        }
-        let fallback = self.service.encryption_secret().trim();
-        (!fallback.is_empty()).then(|| fallback.to_owned())
     }
 
     /// `blocks` as a direct message in Mattermost, whose buttons `token_signing_key` signs.

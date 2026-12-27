@@ -984,11 +984,7 @@ impl LiveNotificationDispatcher {
         let target = &notification.target;
         let now = Utc::now();
         let timeline_id_str = notification.id.to_string();
-        let page_token = if !signing_key.is_empty() {
-            sign_page_link_token(signing_key, &timeline_id_str, now)
-        } else {
-            None
-        };
+        let page_token = sign_page_link_token(signing_key, &timeline_id_str, now);
         let base_url = self.public_base_url.trim_end_matches('/');
         let ack_link = acknowledge_page_url(base_url, &timeline_id_str, page_token.as_deref());
         let pass_on_link = pass_on_page_url(base_url, &timeline_id_str, page_token.as_deref());
@@ -1099,7 +1095,7 @@ impl LiveNotificationDispatcher {
             content,
             message: message.to_string(),
             channel_dispatcher: self.build_channel_dispatcher(),
-            signing_key: self.resolve_signing_key().await?,
+            signing_key: self.signing_key().await?,
             page_start,
             scheduled_send,
             told_before: HashSet::new(),
@@ -1622,9 +1618,6 @@ fn sign_custom_channel_action_token(
     timeline_id: &str,
     now: DateTime<Utc>,
 ) -> Option<String> {
-    if signing_key.is_empty() || timeline_id.is_empty() {
-        return None;
-    }
     let iat = now.timestamp();
     let exp = iat.saturating_add(PAGE_LINK_TOKEN_EXPIRES_IN_SECONDS);
     let claims = json!({
