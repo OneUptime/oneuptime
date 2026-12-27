@@ -31,7 +31,7 @@ use crate::user_notification_rule_defaults::VerifiedNotificationMethod;
 
 use super::*;
 
-/// What the log of a call or an SMS says became of it, no longer than its column takes: a
+/// What the log of a call or a message says became of it, no longer than its column takes: a
 /// provider's words can be, and the log would not be written at all.
 fn log_words(said: Option<&str>) -> Option<String> {
     said.map(|said| clip_text(said, 500))
@@ -267,7 +267,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .bind(&record.message_text)
         .bind(record.provider_message_id.as_deref())
         .bind(&record.status)
-        .bind(record.status_message.as_deref())
+        .bind(log_words(record.status_message.as_deref()))
         .bind(record.cost_in_usd_cents)
         .bind(parse_opt_uuid(record.incident_id.as_ref()))
         .bind(parse_opt_uuid(record.alert_id.as_ref()))
@@ -321,7 +321,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .bind(&record.message_text)
         .bind(record.provider_message_id.as_deref())
         .bind(&record.status)
-        .bind(record.status_message.as_deref())
+        .bind(log_words(record.status_message.as_deref()))
         .bind(record.cost_in_usd_cents)
         .bind(parse_opt_uuid(record.incident_id.as_ref()))
         .bind(parse_opt_uuid(record.alert_id.as_ref()))
