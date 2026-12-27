@@ -4,7 +4,7 @@ En värdmonitor övervakar en maskin – dess CPU, minne, diskar, belastning och
 
 :::cards
 - [Skapa monitorn](#skapa-en-värdmonitor): Sex steg i instrumentpanelen.
-- [Mallar](#färdiga-larmmallar): Tio färdiga larm för en tyst eller omstartad värd, CPU, minne, swap, disk, inoder, belastning, processer och misslyckade systemd-enheter.
+- [Mallar](#färdiga-larmmallar): Elva färdiga larm för en tyst eller omstartad värd, CPU, minne, swap, disk, inoder, belastning, processer, misslyckade systemd-enheter och stoppade Windows-tjänster.
 - [Mätvärden](#insamlade-mätvärden): De värdmätvärden som du kan varna på, och deras enheter.
 - [Värd eller Server / VM?](#värdmonitor-eller-server-vm-monitor): Vilken av de två maskinmonitorerna du ska använda.
 - [Flera diskar](#värdar-med-flera-diskar): En monitor för alla diskar, en incident per disk.
@@ -96,7 +96,7 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 
 ## Färdiga larmmallar
 
-Listan under **Vad som ska larmas om** erbjuder tio mallar. Varje mall bygger en komplett monitor: en fråga, ett kriterium som utlöses och ett som återställer. Trösklarna är utgångspunkter som du kan redigera.
+Listan under **Vad som ska larmas om** erbjuder elva mallar. Varje mall bygger en komplett monitor: en fråga, ett kriterium som utlöses och ett som återställer. Trösklarna är utgångspunkter som du kan redigera.
 
 Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och det återställs 10 % förbi tröskeln, så att ett värde som pendlar vid gränsen inte fladdrar.
 
@@ -112,6 +112,7 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 | High Load Average (1m) | Varning | `system.cpu.load_average.1m`, Avg, senaste 5 minuterna | Över 4 | Vid eller under 3,6 |
 | High Process Count | Varning | `system.processes.count`, Max, senaste 5 minuterna | Över 2000 | Vid eller under 1800 |
 | Systemd Unit Failed | Varning | `systemd.unit.state` med `systemd.unit.active_state = failed`, Max per `resource.systemd.unit.name`, senaste 5 minuterna | Över 0 | Vid eller under 0 |
+| Windows Service Stopped | Varning | `windows.service.status` med `startup_mode = auto_start`, Max per `name`, senaste 5 minuterna | Inte 4 (körs) | Vid 4 |
 
 **Allvarlighetsgrad** är etiketten som väljaren visar. Incidenten och larmet som en mall skapar börjar på projektets allvarligaste incident- och larmgrad; ändra dem i kriterierna.
 
@@ -125,6 +126,7 @@ Ett kriterium utlöses bara när villkoret gäller varje minut i fönstret, och 
 - **Belastningsmedelvärde** är en rå längd på körkön, inte delad med antalet kärnor: 4 är mättnad på en värd med 2 kärnor och rutin på en med 32, så höj den på stora värdar.
 - **Antal processer** jämför det största enskilda processtillståndet (`running`, `sleeping`, …), inte värdens totala antal, så det stämmer inte med en processlista. Skraparen för processer rapporterar på Linux, macOS och BSD, inte på Windows.
 - **Systemd Unit Failed** öppnar ett larm per systemd-tjänst i tillståndet `failed`, från collectorns mottagare `systemd`, som OneUptimes standardkonfiguration läser på Linux-värdar med systemd. Den återställs när enheten körs igen, eller när `systemctl reset-failed` rensar den.
+- **Windows Service Stopped** öppnar ett larm per tjänst med starttypen **Automatiskt** som inte har körts på fem minuter, från collectorns mottagare `windows_service`, som OneUptimes standardkonfiguration läser på Windows-värdar. Det återställs när tjänsten körs igen, eller ställs in på **Manuell** eller **Inaktiverad**. Tjänster som stoppar av sig själva, till exempel uppdaterare, är undantagna: monitorns filter på `name` räknar upp dem, och du kan lägga till andra som du inte vill höra om.
 
 ## Android-enheter
 

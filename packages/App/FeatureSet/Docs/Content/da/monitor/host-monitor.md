@@ -4,7 +4,7 @@ En værts-monitor overvåger én maskine – dens CPU, hukommelse, diske, belast
 
 :::cards
 - [Opret monitoren](#opret-en-værts-monitor): Seks trin i dashboardet.
-- [Skabeloner](#færdige-advarselsskabeloner): Ti færdige advarsler for en tavs eller genstartet vært, CPU, hukommelse, swap, disk, inodes, belastning, processer og mislykkede systemd-units.
+- [Skabeloner](#færdige-advarselsskabeloner): Elleve færdige advarsler for en tavs eller genstartet vært, CPU, hukommelse, swap, disk, inodes, belastning, processer, mislykkede systemd-units og stoppede Windows-tjenester.
 - [Metrikker](#indsamlede-metrikker): De værtsmetrikker, du kan advare på, og deres enheder.
 - [Vært eller Server / VM?](#værts-monitor-eller-server-vm-monitor): Hvilken af de to maskinmonitorer du skal bruge.
 - [Flere diske](#værter-med-flere-diske): Én monitor til alle diske, én hændelse pr. disk.
@@ -96,7 +96,7 @@ Klik på **Opret monitor**. OneUptime åbner monitorens side og evaluerer den hv
 
 ## Færdige advarselsskabeloner
 
-Listen under **Hvad der skal advares om** tilbyder ti skabeloner. Hver bygger en komplet monitor: en forespørgsel, et kriterium, der udløses, og et, der genopretter. Tærsklerne er udgangspunkter, du kan redigere.
+Listen under **Hvad der skal advares om** tilbyder elleve skabeloner. Hver bygger en komplet monitor: en forespørgsel, et kriterium, der udløses, og et, der genopretter. Tærsklerne er udgangspunkter, du kan redigere.
 
 Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue, og det genopretter 10 % forbi tærsklen, så en værdi, der svæver ved grænsen, ikke blafrer.
 
@@ -112,6 +112,7 @@ Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue
 | High Load Average (1m) | Advarsel | `system.cpu.load_average.1m`, Avg, seneste 5 minutter | Over 4 | Ved eller under 3,6 |
 | High Process Count | Advarsel | `system.processes.count`, Max, seneste 5 minutter | Over 2000 | Ved eller under 1800 |
 | Systemd Unit Failed | Advarsel | `systemd.unit.state` med `systemd.unit.active_state = failed`, Max pr. `resource.systemd.unit.name`, seneste 5 minutter | Over 0 | Ved eller under 0 |
+| Windows Service Stopped | Advarsel | `windows.service.status` med `startup_mode = auto_start`, Max pr. `name`, seneste 5 minutter | Ikke 4 (kører) | Ved 4 |
 
 **Alvorlighed** er den etiket, vælgeren viser. Hændelsen og advarslen, som en skabelon opretter, starter på dit projekts mest alvorlige hændelses- og advarselsalvorlighed; ændr dem i kriterierne.
 
@@ -125,6 +126,7 @@ Et kriterium udløses kun, når betingelsen gælder i hvert minut af dets vindue
 - **Belastningsgennemsnit** er en rå længde af kørselskøen, ikke divideret med antallet af kerner: 4 er mætning på en vært med 2 kerner og rutine på en med 32, så hæv den på store værter.
 - **Antal processer** sammenligner den største enkelte procestilstand (`running`, `sleeping`, …), ikke værtens samlede antal, så det vil ikke svare til en procesliste. Scraperen for processer rapporterer på Linux, macOS og BSD, men ikke på Windows.
 - **Systemd Unit Failed** åbner én advarsel pr. systemd-tjeneste i tilstanden `failed`, fra collectorens receiver `systemd`, som OneUptimes standardkonfiguration læser på Linux-værter med systemd. Den løser sig selv, når unitten kører igen, eller når `systemctl reset-failed` rydder den.
+- **Windows Service Stopped** åbner én advarsel pr. tjeneste med starttypen **Automatisk**, der ikke har kørt i fem minutter, fra collectorens receiver `windows_service`, som OneUptimes standardkonfiguration læser på Windows-værter. Den løser sig selv, når tjenesten kører igen eller sættes til **Manuel** eller **Deaktiveret**. Tjenester, der stopper af sig selv, såsom opdateringsprogrammer, er udeladt: monitorens filter på `name` nævner dem og kan udvides med andre, du ikke vil høre om.
 
 ## Android-enheder
 

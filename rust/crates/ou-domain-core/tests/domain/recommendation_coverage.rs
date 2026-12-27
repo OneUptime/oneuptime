@@ -302,9 +302,9 @@ async fn a_member_limited_to_a_label_is_told_only_of_its_monitors() -> TestResul
     Ok(())
 }
 
-/// A service's page lists the alert on failed units, and a cluster's Events page the one on its
-/// warnings, once the Dashboard made them from the recommendation; those of another host or
-/// cluster do not.
+/// A service's page lists the alert on failed units or on stopped Windows services, and a cluster's
+/// Events page the one on its warnings, once the Dashboard made them from the recommendation; those
+/// of another host or cluster do not, nor that of a service the alert leaves out by its name.
 #[tokio::test]
 async fn a_page_finds_the_monitor_made_from_a_recommendation() -> TestResult {
     let fx = Fixture::new()?;
@@ -322,6 +322,15 @@ async fn a_page_finds_the_monitor_made_from_a_recommendation() -> TestResult {
             "hostIdentifier": host,
         })
     };
+    let windows_service = |name: &str| {
+        json!({
+            "kind": "WindowsService",
+            "serviceName": name,
+            "startupMode": "auto_start",
+            "hostId": id(0),
+            "hostIdentifier": r#"Host "Zürich\1""#,
+        })
+    };
     let cluster = |name: &str| json!({ "clusterIdentifier": name });
     let services = "/api/monitor/host-service-monitors";
     let warnings = "/api/monitor/kubernetes-warning-events-monitors";
@@ -332,6 +341,12 @@ async fn a_page_finds_the_monitor_made_from_a_recommendation() -> TestResult {
             json!(["Host:host-systemd-unit-failed"]),
         ),
         (services, unit_on("web-2"), json!([])),
+        (
+            services,
+            windows_service("Spooler"),
+            json!(["Host:host-windows-service-stopped"]),
+        ),
+        (services, windows_service("sppsvc"), json!([])),
         (
             warnings,
             cluster(r#"Kubernetes "Zürich\1""#),

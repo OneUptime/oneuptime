@@ -49,6 +49,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }

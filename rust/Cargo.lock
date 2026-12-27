@@ -5270,6 +5270,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "data-encoding",
+ "flate2",
  "fred",
  "hmac 0.12.1",
  "ou-analytics-api",

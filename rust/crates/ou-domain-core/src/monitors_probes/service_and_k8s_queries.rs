@@ -3,6 +3,7 @@
 //! `HostServiceMonitorsQuery`, `HostServiceMonitorMatch`, and `HostServicePromQL`, #12433/#16135).
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use ou_analytics_api::promql_loki::{
     compile_label_pattern, parse_promql, to_promql_label_name, BinaryOp, LabelMatcher, MatchOp,
@@ -27,6 +28,8 @@ const KUBERNETES_EVENT_TYPE_WARNING: &str = "Warning";
 
 /// `HOST_SERVICE_HOST_NAME_ATTRIBUTE` (`HostServiceMonitors.ts`).
 const HOST_SERVICE_HOST_NAME_ATTRIBUTE: &str = "resource.host.name";
+/// How Windows starts a service (`auto_start`, `demand_start`), beside its state.
+const WINDOWS_SERVICE_STARTUP_MODE_ATTRIBUTE: &str = "startup_mode";
 /// `SYSTEMD_UNIT_ACTIVE_STATE_ATTRIBUTE` (`HostServiceMonitors.ts`).
 const SYSTEMD_UNIT_ACTIVE_STATE_ATTRIBUTE: &str = "systemd.unit.active_state";
 /// `SYSTEMD_UNIT_ACTIVE_STATES` (`HostServiceMonitors.ts`).
@@ -176,6 +179,8 @@ pub(super) struct HostServiceMonitorSubject {
     pub(super) service_name: String,
     pub(super) host_id: String,
     pub(super) host_identifier: String,
+    /// How Windows starts the service, when the page knows it.
+    pub(super) startup_mode: Option<String>,
 }
 
 /// Why a PromQL monitor match is uncertain (Node's `HostServiceMonitorDoubt`).
@@ -246,11 +251,16 @@ pub(super) fn parse_host_service_monitors_request(
         ));
     }
     let host_identifier = read_text_field(payload, "hostIdentifier")?;
+    let startup_mode = match payload.get("startupMode") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(read_text_field(payload, "startupMode")?),
+    };
     Ok(HostServiceMonitorSubject {
         kind,
         service_name,
         host_id,
         host_identifier,
+        startup_mode,
     })
 }
 
@@ -286,18 +296,37 @@ fn json_string_value(value: &Value) -> String {
     }
 }
 
-fn read_filter_values(value: &Value) -> Option<Vec<String>> {
-    match value {
-        Value::String(s) => Some(vec![s.clone()]),
-        Value::Object(map)
-            if map.get("_type").and_then(Value::as_str) == Some("Includes")
-                && map.get("value").and_then(Value::as_array).is_some() =>
-        {
-            let arr = map.get("value").and_then(Value::as_array)?;
-            Some(arr.iter().map(json_string_value).collect())
-        }
-        _ => None,
+/// The values of a filter that holds a list, if it is one of the kind `operator`.
+fn listed_values(filter: &Value, operator: &str) -> Option<Vec<String>> {
+    if filter.get("_type").and_then(Value::as_str) != Some(operator) {
+        return None;
     }
+    let values = filter.get("value")?.as_array()?;
+    Some(values.iter().map(json_string_value).collect())
+}
+
+/// Whether `glob` takes in all of `name`, as the monitor's query reads it: `*` is any text, `?` one
+/// character, a backslash takes the next one as it is, and case makes no difference.
+fn glob_takes_in(glob: &str, name: &str) -> bool {
+    let mut pattern = "(?is)".to_string();
+    let mut characters = glob.chars();
+    while let Some(character) = characters.next() {
+        let literal = match character {
+            '*' => {
+                pattern.push_str(".*");
+                continue;
+            }
+            '?' => {
+                pattern.push('.');
+                continue;
+            }
+            '\\' => characters.next().unwrap_or(character),
+            _ => character,
+        };
+        let _ = write!(pattern, "\\x{{{:x}}}", u32::from(literal));
+    }
+    compile_label_pattern(&pattern, MAX_PROMQL_REGEX_NFA_BYTES)
+        .is_some_and(|whole_name| whole_name.is_match(name))
 }
 
 fn match_filter(
@@ -311,10 +340,20 @@ fn match_filter(
     if val.is_null() || val.as_str() == Some("") {
         return FilterMatch::None;
     }
-    let Some(values) = read_filter_values(val) else {
-        return FilterMatch::Other;
+    // One that leaves names out reads every other, and names none of them.
+    if let Some(left_out) = listed_values(val, "NotWildcard") {
+        return if left_out.iter().any(|glob| glob_takes_in(glob, name)) {
+            FilterMatch::Other
+        } else {
+            FilterMatch::None
+        };
+    }
+    let is_named = match val.as_str() {
+        Some(one) => is_same_name(one, name),
+        None => listed_values(val, "Includes")
+            .is_some_and(|values| values.iter().any(|one| is_same_name(one, name))),
     };
-    if values.iter().any(|candidate| is_same_name(candidate, name)) {
+    if is_named {
         FilterMatch::Named
     } else {
         FilterMatch::Other
@@ -370,6 +409,17 @@ fn reads_service_state(
             is_same_host_name,
         ) == FilterMatch::Other
     {
+        return None;
+    }
+
+    // A query of the services started one way does not read one that is started another.
+    if subject.startup_mode.as_deref().is_some_and(|startup_mode| {
+        match_filter(
+            attributes.get(WINDOWS_SERVICE_STARTUP_MODE_ATTRIBUTE),
+            startup_mode,
+            is_same_service_name,
+        ) == FilterMatch::Other
+    }) {
         return None;
     }
 
@@ -820,6 +870,7 @@ mod tests {
             service_name: "Spooler".to_string(),
             host_id: "12433000-0000-4000-8000-0000000000a1".to_string(),
             host_identifier: "Web-01".to_string(),
+            startup_mode: None,
         }
     }
 
@@ -829,6 +880,7 @@ mod tests {
             service_name: "nginx.service".to_string(),
             host_id: "12433000-0000-4000-8000-0000000000a2".to_string(),
             host_identifier: "app-01".to_string(),
+            startup_mode: None,
         }
     }
 
@@ -1053,5 +1105,139 @@ mod tests {
         assert!(!found[0].is_for_this_service);
         assert_eq!(found[1].monitor.name, "Host Spooler");
         assert!(found[1].is_for_this_service);
+    }
+
+    /// Whether a monitor of the host whose query has these `attributes` is listed on the page of
+    /// a service that Windows starts by `startup_mode`, and whether it names the service.
+    fn named_when_listed(
+        attributes: &Value,
+        service: &str,
+        startup_mode: Option<&str>,
+    ) -> Option<bool> {
+        let subject = HostServiceMonitorSubject {
+            service_name: service.to_string(),
+            startup_mode: startup_mode.map(str::to_string),
+            ..subject_windows()
+        };
+        let monitor = MonitorRecord {
+            monitor_type: "Host".to_string(),
+            monitor_steps: stored_steps(json!({
+                "hostMonitor": {
+                    "resourceId": subject.host_id,
+                    "metricViewConfig": {
+                        "queryConfigs": [{
+                            "metricQueryData": {
+                                "filterData": {
+                                    "metricName": "windows.service.status",
+                                    "attributes": attributes
+                                }
+                            }
+                        }]
+                    }
+                }
+            })),
+            ..MonitorRecord::default()
+        };
+        let found = find_monitors_watching_host_service(vec![monitor], &subject);
+        found.first().map(|entry| entry.is_for_this_service)
+    }
+
+    #[test]
+    fn a_monitor_of_every_service_but_some_is_listed_for_the_others() {
+        let left_out = json!({
+            "name": {
+                "_type": "NotWildcard",
+                "value": ["edgeupdate", "CDPUserSvc_*", "clr_v4.0*", "a?c", r"50\*", "MSSQL$*", ""]
+            }
+        });
+        for (service, listed) in [
+            ("Spooler", true),
+            // The query reads a glob in any case, and as a whole.
+            ("edgeupdate", false),
+            ("EdgeUpdate", false),
+            ("edgeupdatem", true),
+            ("myedgeupdate", true),
+            ("CDPUserSvc_3f2a1", false),
+            ("CDPUserSvc_", false),
+            ("CDPUserSvc", true),
+            // What means something else in another kind of pattern is only itself here.
+            ("clr_v4.0_64", false),
+            ("clr_v4x0_64", true),
+            ("MSSQL$SQLEXPRESS", false),
+            ("abc", false),
+            ("a\u{e9}c", false),
+            ("ac", true),
+            ("50*", false),
+            ("50x", true),
+        ] {
+            let expected = listed.then_some(false);
+            assert_eq!(
+                named_when_listed(&left_out, service, None),
+                expected,
+                "{service}"
+            );
+        }
+        for nothing_left_out in [json!([]), json!(["\\"])] {
+            let filter = json!({ "name": { "_type": "NotWildcard", "value": nothing_left_out } });
+            assert_eq!(named_when_listed(&filter, "Spooler", None), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_monitor_of_automatic_services_is_listed_only_for_one() {
+        let automatic = json!({ "startup_mode": "auto_start" });
+        let either = json!({
+            "startup_mode": { "_type": "Includes", "value": ["auto_start", "demand_start"] }
+        });
+        let both = json!({ "startup_mode": "auto_start", "name": "Spooler" });
+        let named = json!({ "name": "Spooler" });
+        for (attributes, startup_mode, expected) in [
+            (&automatic, Some("auto_start"), Some(false)),
+            (&automatic, Some("demand_start"), None),
+            (&automatic, Some("disabled"), None),
+            // The page knows no mode while it has no metrics: then the filter says nothing.
+            (&automatic, None, Some(false)),
+            (&either, Some("demand_start"), Some(false)),
+            (&either, Some("disabled"), None),
+            (&both, Some("auto_start"), Some(true)),
+            (&both, Some("demand_start"), None),
+            (&named, Some("demand_start"), Some(true)),
+        ] {
+            assert_eq!(
+                named_when_listed(attributes, "Spooler", startup_mode),
+                expected,
+                "{attributes} {startup_mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_says_how_a_service_starts_or_leaves_it_out() {
+        let asked = |startup_mode: Option<Value>| {
+            let mut question = json!({
+                "kind": "WindowsService",
+                "serviceName": "Spooler",
+                "hostId": "12433000-0000-4000-8000-0000000000a1",
+                "hostIdentifier": "Web-01",
+            });
+            if let Some(mode) = startup_mode {
+                question["startupMode"] = mode;
+            }
+            let question = question.as_object().cloned().unwrap_or_default();
+            parse_host_service_monitors_request(&question).ok()
+        };
+        for left_out in [None, Some(Value::Null)] {
+            assert_eq!(asked(left_out), Some(subject_windows()));
+        }
+        assert_eq!(
+            asked(Some(json!("auto_start"))),
+            Some(HostServiceMonitorSubject {
+                startup_mode: Some("auto_start".to_string()),
+                ..subject_windows()
+            })
+        );
+        for refused in [json!(2), json!(["auto_start"]), json!("a".repeat(501))] {
+            assert_eq!(asked(Some(refused)), None);
+        }
     }
 }

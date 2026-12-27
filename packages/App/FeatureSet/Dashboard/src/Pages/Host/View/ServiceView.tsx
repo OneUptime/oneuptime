@@ -1024,7 +1024,8 @@ const HostServiceView: FunctionComponent<
    * in, that opens an incident when it stops running.
    */
   const renderMonitors: () => ReactElement = (): ReactElement => {
-    if (!host?.hostIdentifier) {
+    // Asked for once the service's metrics have said how Windows starts it.
+    if (!host?.hostIdentifier || isInitialLoading) {
       return <Fragment />;
     }
 
@@ -1034,6 +1035,7 @@ const HostServiceView: FunctionComponent<
         serviceName={serviceName}
         hostId={modelId}
         hostIdentifier={host.hostIdentifier}
+        startupMode={identity?.startupMode || undefined}
       />
     );
   };

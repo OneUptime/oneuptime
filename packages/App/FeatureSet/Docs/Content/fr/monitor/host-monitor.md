@@ -4,7 +4,7 @@ Un moniteur d'hôte surveille une machine – son CPU, sa mémoire, ses disques,
 
 :::cards
 - [Créer le moniteur](#créer-un-moniteur-dhôte): Six étapes dans le tableau de bord.
-- [Modèles](#modèles-dalerte-prêts-à-lemploi): Dix alertes prêtes à l'emploi pour un hôte devenu silencieux ou redémarré, le CPU, la mémoire, le swap, le disque, les inodes, la charge, les processus et les unités systemd en échec.
+- [Modèles](#modèles-dalerte-prêts-à-lemploi): Onze alertes prêtes à l'emploi pour un hôte devenu silencieux ou redémarré, le CPU, la mémoire, le swap, le disque, les inodes, la charge, les processus, les unités systemd en échec et les services Windows arrêtés.
 - [Métriques](#métriques-collectées): Les métriques d'hôte sur lesquelles vous pouvez alerter, et leurs unités.
 - [Hôte ou Serveur / VM ?](#moniteur-dhôte-ou-moniteur-serveur-vm): Lequel des deux moniteurs de machines utiliser.
 - [Plusieurs disques](#hôtes-avec-plusieurs-disques): Un moniteur pour tous les disques, un incident par disque.
@@ -96,7 +96,7 @@ Cliquez sur **Créer un moniteur**. OneUptime ouvre la page du moniteur et l'év
 
 ## Modèles d'alerte prêts à l'emploi
 
-La liste de **Sur quoi alerter** propose dix modèles. Chacun construit un moniteur complet : une requête, un critère qui se déclenche et un autre qui rétablit. Les seuils sont des points de départ que vous pouvez modifier.
+La liste de **Sur quoi alerter** propose onze modèles. Chacun construit un moniteur complet : une requête, un critère qui se déclenche et un autre qui rétablit. Les seuils sont des points de départ que vous pouvez modifier.
 
 Un critère ne se déclenche que si la condition est remplie à chaque minute de sa fenêtre, et il se rétablit 10 % au-delà du seuil pour qu'une valeur qui oscille autour de la limite ne bascule pas sans cesse.
 
@@ -112,6 +112,7 @@ Un critère ne se déclenche que si la condition est remplie à chaque minute de
 | High Load Average (1m) | Avertissement | `system.cpu.load_average.1m`, Avg, 5 dernières minutes | Au-dessus de 4 | À 3,6 ou moins |
 | High Process Count | Avertissement | `system.processes.count`, Max, 5 dernières minutes | Au-dessus de 2000 | À 1800 ou moins |
 | Systemd Unit Failed | Avertissement | `systemd.unit.state` avec `systemd.unit.active_state = failed`, Max par `resource.systemd.unit.name`, 5 dernières minutes | Au-dessus de 0 | À 0 ou moins |
+| Windows Service Stopped | Avertissement | `windows.service.status` avec `startup_mode = auto_start`, Max par `name`, 5 dernières minutes | Différent de 4 (en cours d'exécution) | À 4 |
 
 **Gravité** est le libellé qu'affiche le sélecteur. L'incident et l'alerte qu'un modèle crée commencent avec la gravité d'incident et d'alerte la plus élevée de votre projet ; changez-les dans les critères.
 
@@ -125,6 +126,7 @@ Un critère ne se déclenche que si la condition est remplie à chaque minute de
 - **Charge moyenne** est une longueur brute de file d'exécution, non divisée par le nombre de cœurs : 4 est une saturation sur un hôte à 2 cœurs et une routine sur un hôte à 32 cœurs, alors relevez-le sur les grands hôtes.
 - **Nombre de processus** compare le plus grand état de processus (`running`, `sleeping`, …), pas le total de l'hôte, il ne correspondra donc pas à une liste de processus. Le scraper de processus remonte des données sous Linux, macOS et BSD, pas sous Windows.
 - **Systemd Unit Failed** ouvre une alerte par service systemd à l'état `failed`, à partir du receiver `systemd` du collecteur, que la configuration par défaut de OneUptime lit sur les hôtes Linux avec systemd. Elle se résout quand l'unité tourne de nouveau, ou une fois que `systemctl reset-failed` l'efface.
+- **Windows Service Stopped** ouvre une alerte par service dont le type de démarrage est **Automatique** et qui ne tourne pas depuis cinq minutes, à partir du receiver `windows_service` du collecteur, que la configuration par défaut de OneUptime lit sur les hôtes Windows. Elle se résout quand le service tourne de nouveau, ou qu'il passe à **Manuel** ou **Désactivé**. Les services qui s'arrêtent d'eux-mêmes, comme les programmes de mise à jour, sont laissés de côté : le filtre du moniteur sur `name` les énumère, et vous pouvez y ajouter tout autre service dont vous ne voulez pas entendre parler.
 
 ## Appareils Android
 
