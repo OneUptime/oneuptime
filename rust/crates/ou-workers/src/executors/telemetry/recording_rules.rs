@@ -12,8 +12,9 @@ use futures::future::join_all;
 use ou_config::EnvSource;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
-    format_clickhouse_datetime, pattern_for_clickhouse, ChParamType, ParamOptions, QuerySettings,
-    Statement, TimeoutOverflowMode,
+    attribute_keys, attribute_value, format_clickhouse_datetime, pattern_for_clickhouse,
+    rows_with_attribute_value, ChParamType, ParamOptions, QuerySettings, Statement,
+    TimeoutOverflowMode,
 };
 use ou_db_pg::relation_id;
 use ou_model_hooks::metric_name::stored_metric_name;
@@ -496,50 +497,10 @@ pub(super) fn ch_trace_agg_expr(agg_type: &str) -> (&'static str, bool) {
 
 /// A condition or a column of a rule's query, with the rule's own text bound as
 /// its parameters, never written into the SQL.
-pub(super) fn bound_text(before: &str, value: &str, after: &str) -> Statement {
+fn bound_text(before: &str, value: &str, after: &str) -> Statement {
     let mut part = Statement::from_sql(before);
     part.push_text_param(value, ParamOptions::plain());
     part.push_sql(after);
-    part
-}
-
-/// `attributes[<key>]`, the key bound.
-pub(super) fn attribute_of(key: &str) -> Statement {
-    bound_text("attributes[", key, "]")
-}
-
-/// `attributes[<key>] = <value>`, both bound.
-pub(super) fn attribute_is(key: &str, value: &str) -> Statement {
-    let mut part = attribute_of(key);
-    part.push_sql(" = ");
-    part.push_text_param(value, ParamOptions::plain());
-    part
-}
-
-/// Index-friendly, case-insensitive attribute matching for `LogItemV3` and `SpanItemV3`
-/// recording rules (`ComputeTraceRecordingRules.ts:555-575`, `#11741`, `#16597`):
-/// - Prefixes with `has(mapValues(attributes), {val})` (when non-empty) so the table's
-///   `idx_attribute_values` bloom filter prunes granules that never hold `value`.
-/// - Fast-paths exact key match (`has(attributeKeys, {key}) AND attributes[{key}] = {val}`).
-/// - Falls back to case-insensitive `arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8({key}) AND v = {val}, ...)`.
-pub(super) fn attribute_is_case_insensitive(key: &str, value: &str) -> Statement {
-    let mut part = Statement::from_sql("(");
-    if !value.is_empty() {
-        part.push_sql("has(mapValues(attributes), ");
-        part.push_text_param(value, ParamOptions::plain());
-        part.push_sql(") AND ");
-    }
-    part.push_sql("((has(attributeKeys, ");
-    part.push_text_param(key, ParamOptions::plain());
-    part.push_sql(") AND attributes[");
-    part.push_text_param(key, ParamOptions::plain());
-    part.push_sql("] = ");
-    part.push_text_param(value, ParamOptions::plain());
-    part.push_sql(") OR arrayExists((k, v) -> lowerUTF8(k) = lowerUTF8(");
-    part.push_text_param(key, ParamOptions::plain());
-    part.push_sql(") AND v = ");
-    part.push_text_param(value, ParamOptions::plain());
-    part.push_sql(", mapKeys(attributes), mapValues(attributes))))");
     part
 }
 
@@ -677,16 +638,17 @@ pub(super) async fn evaluate_log_recording_rule(
         }
         for row in listed_in(filter, "attributeFilters") {
             if let (Some(key), Some(value)) = (text_in(row, "key"), text_in(row, "value")) {
-                conditions.push(attribute_is_case_insensitive(&key, &value));
+                conditions.push(rows_with_attribute_value(&key, &value));
             }
         }
     }
 
     let aggregate = match value_attr {
         Some(attribute) if agg_type != "Count" => {
+            let read = attribute_value(attribute);
             let number = |before: &str, after: &str| {
                 let mut part = Statement::from_sql(format!("{before}toFloat64OrNull("));
-                part.append(&attribute_of(attribute));
+                part.append(&read);
                 part.push_sql(&format!("){after}"));
                 part
             };
@@ -694,9 +656,9 @@ pub(super) async fn evaluate_log_recording_rule(
             // `attributeKeys` bloom index first and reject non-finite floats (`nan`, `inf`).
             let mut finite_cond =
                 Statement::from_sql("(empty(attributeKeys) OR hasAny(attributeKeys, ");
-            finite_cond.push_text_array_param(&[attribute.to_string()], ParamOptions::plain());
+            finite_cond.push_text_array_param(&attribute_keys(attribute), ParamOptions::plain());
             finite_cond.push_sql(")) AND isFinite(toFloat64OrNull(");
-            finite_cond.append(&attribute_of(attribute));
+            finite_cond.append(&read);
             finite_cond.push_sql("))");
             conditions.push(finite_cond);
             match agg_type {
@@ -729,7 +691,7 @@ pub(super) async fn evaluate_log_recording_rule(
     let mut group_cols = vec!["bucket_epoch".to_string()];
     for (idx, gk) in group_by.iter().enumerate() {
         statement.push_sql(", ");
-        statement.append(&attribute_of(gk));
+        statement.append(&attribute_value(gk));
         statement.push_sql(&format!(" AS g{idx}"));
         group_cols.push(format!("g{idx}"));
     }
@@ -931,7 +893,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty());
                 if let (Some(key), Some(value)) = (text_in(src, "filterAttributeKey"), value) {
-                    conditions.push(attribute_is(&key, value));
+                    conditions.push(rows_with_attribute_value(&key, value));
                 }
                 let window = (window_start, window_end);
                 let statement = minutes.of_metric(metric_name, agg_type, window, &conditions);
@@ -966,7 +928,7 @@ pub(super) async fn evaluate_metric_or_trace_recording_rule(
                     conditions.push(bound_text("kind = ", kind, ""));
                 }
                 for (key, value) in trace_attribute_filters(src) {
-                    conditions.push(attribute_is_case_insensitive(&key, &value));
+                    conditions.push(rows_with_attribute_value(&key, &value));
                 }
                 let statement = minutes.of_rows("SpanItemV3", "startTime", agg_expr, &conditions);
                 (agg_type, statement)

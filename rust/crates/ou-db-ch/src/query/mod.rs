@@ -714,7 +714,9 @@ mod statements;
 
 pub use attributes::*;
 pub use exception_spans::ExceptionSpanScope;
-pub use map_key::{attribute_keys, attribute_value, has_attribute, resource_attribute_key};
+pub use map_key::{
+    attribute_keys, attribute_value, attribute_value_in, has_attribute, resource_attribute_key,
+};
 use map_key::{map_holds_a_value, MapKey};
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
