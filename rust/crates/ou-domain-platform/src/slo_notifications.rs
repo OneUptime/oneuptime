@@ -368,8 +368,14 @@ impl SloStatusChangeNotice {
 
     /// What `user_id` is told, by every channel they chose for the event, as Node's
     /// `sendStatusChangeNotification` says it: an email, a text, a call and a push, no WhatsApp
-    /// (no approved template).
-    fn request(&self, user_id: Uuid, project_name: &str) -> SendUserNotificationRequest {
+    /// (no approved template). `is_project_owner`: they are told as one of the project's owners,
+    /// the SLO having none of its own.
+    fn request(
+        &self,
+        user_id: Uuid,
+        is_project_owner: bool,
+        project_name: &str,
+    ) -> SendUserNotificationRequest {
         let slo_name = if self.slo_name.is_empty() {
             "SLO"
         } else {
@@ -396,6 +402,7 @@ impl SloStatusChangeNotice {
             Some(requests) => (requests, "errorBudgetRemainingRequests"),
             None => (budget_minutes, "errorBudgetRemainingMinutes"),
         };
+        let is_owner = (!is_project_owner).then(|| ("isOwner", "true".to_string()));
         let vars: Map<String, Value> = [
             ("sloName", slo_name.to_string()),
             ("projectName", project_name.to_string()),
@@ -408,6 +415,7 @@ impl SloStatusChangeNotice {
             ("subject", subject.clone()),
         ]
         .into_iter()
+        .chain(is_owner)
         .map(|(name, value)| (name.to_string(), Value::String(value)))
         .collect();
         let news = format!(
@@ -463,7 +471,7 @@ impl Notice for SloStatusChangeNotice {
         if !is_status_still(&deps.pool, self.slo_id, &self.new_status).await? {
             return Ok(());
         }
-        let (owners, _) = resolve_resource_owners(
+        let (owners, are_project_owners) = resolve_resource_owners(
             &deps.pool,
             self.project_id,
             "ServiceLevelObjectiveOwnerUser",
@@ -488,7 +496,7 @@ impl Notice for SloStatusChangeNotice {
         let service = UserNotificationService::from_executor_deps(deps);
         let requests = owners
             .into_iter()
-            .map(|user_id| self.request(user_id, &project_name))
+            .map(|user_id| self.request(user_id, are_project_owners, &project_name))
             .collect();
         telling.tell_people(&service, requests, true).await;
         if telling.has_told_somebody().await? {
@@ -699,6 +707,22 @@ mod tests {
             run_owed_notices(&registry, &self.pool).await
         }
 
+        /// Whom the move to `status` is told to, and the email each of them gets.
+        async fn emails_of(
+            &self,
+            status: &str,
+        ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+            let before = self.mail.taken().len();
+            let owed = self.notice(status).owed_at(Utc::now());
+            self.move_to(status, owed).await?;
+            assert_eq!(self.tell().await?, Vec::<String>::new());
+            let to = self.mail.taken().into_iter().map(|(to, _)| to);
+            let mut emails: Vec<(String, String)> =
+                to.zip(self.mail.bodies()).skip(before).collect();
+            emails.sort();
+            Ok(emails)
+        }
+
         async fn told_at(&self) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
             let told = r#"SELECT "statusChangeNotificationSentAt" FROM "ServiceLevelObjective"
                           WHERE "_id" = $1"#;
@@ -730,6 +754,54 @@ mod tests {
 
         assert!(world.tell().await?.is_empty());
         assert_eq!(world.mail.taken().len(), 1);
+        Ok(())
+    }
+
+    /// Owners of an SLO read that they are, and a project's owners that it has none. Each email
+    /// names the two statuses that they hear of, and does not promise word of a recovery.
+    #[tokio::test]
+    async fn an_email_says_why_its_reader_gets_it_and_what_they_hear_of_next(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let world = ou_testkit::or_skip!(World::new(HEALTHY).await?);
+        let (pool, project) = (&world.pool, world.project_id);
+        let own_it = "because you are the owner of this resource";
+        let has_none = "because no owners have been added to this resource";
+
+        let by_name = world.emails_of(AT_RISK).await?;
+
+        // Its owner is a team of Ben's.
+        let taken_off = sqlx::query(r#"DELETE FROM "ServiceLevelObjectiveOwnerUser""#);
+        taken_off.execute(pool).await?;
+        let team: Uuid =
+            sqlx::query_scalar(r#"SELECT "teamId" FROM "TeamMember" WHERE "userId" = $1"#)
+                .bind(world.ben)
+                .fetch_one(pool)
+                .await?;
+        let owner = json!({ "serviceLevelObjectiveId": world.slo_id, "teamId": team });
+        seed(pool, project, "ServiceLevelObjectiveOwnerTeam", owner).await?;
+        let by_team = world.emails_of(BUDGET_EXHAUSTED).await?;
+
+        let taken_off = sqlx::query(r#"DELETE FROM "ServiceLevelObjectiveOwnerTeam""#);
+        taken_off.execute(pool).await?;
+        let of_nobody = world.emails_of(AT_RISK).await?;
+
+        let (ada, ben) = ("ada@example.com", "ben@example.com");
+        for (emails, readers, why, not) in [
+            (by_name, vec![ada], own_it, has_none),
+            (by_team, vec![ben], own_it, has_none),
+            (of_nobody, vec![ada, ben], has_none, own_it),
+        ] {
+            let to: Vec<&str> = emails.iter().map(|(to, _)| to.as_str()).collect();
+            assert_eq!(to, readers);
+            for (to, html) in &emails {
+                assert!(html.contains(why), "{to}: {html}");
+                assert!(!html.contains(not), "{to}: {html}");
+                let hears_of =
+                    "when this SLO becomes At Risk and when its error budget is exhausted";
+                assert!(html.contains(hears_of), "{to}: {html}");
+                assert!(!html.contains("when the status of this SLO changes"));
+            }
+        }
         Ok(())
     }
 
@@ -832,7 +904,7 @@ mod tests {
             }),
             slo_view_link: "https://oneuptime.example.com/slo".to_string(),
         };
-        let request = notice.request(Uuid::nil(), "Acme");
+        let request = notice.request(Uuid::nil(), false, "Acme");
         let vars = &request.email_envelope.vars;
         assert_eq!(vars["sloName"], "SLO");
         assert_eq!(vars["errorBudgetRemainingRequests"], "-12 slow requests");

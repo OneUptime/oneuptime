@@ -113,10 +113,16 @@ fn renders_as_node(
 }
 
 /// The templates that say something else than Node's, and why. None of their renders is Node's.
-const WRITTEN_ANEW: [(&str, &str); 1] = [(
-    "EnterpriseLicenseExpiryReminder.hbs",
-    "It names everything that stops with the license. Node's named three things, and said that on-call was not affected.",
-)];
+const WRITTEN_ANEW: [(&str, &str); 2] = [
+    (
+        "EnterpriseLicenseExpiryReminder.hbs",
+        "It names everything that stops with the license. Node's named three things, and said that on-call was not affected.",
+    ),
+    (
+        "SloOwnerStatusChanged.hbs",
+        "It names the two statuses that owners are told of. Node's promised word of every change.",
+    ),
+];
 
 /// Whether the case called `name` renders a template that was written anew.
 fn is_written_anew(name: &str) -> bool {
