@@ -4,9 +4,7 @@
 use super::*;
 use crate::episode_causes::EPISODE_ACKNOWLEDGED_BY_USER;
 use crate::policy_runs::acknowledgement_clocks::read_acknowledger;
-use crate::policy_runs::execute_pending::{
-    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
-};
+use crate::policy_runs::execute_pending::{read_record_lifecycle_state, PendingRecordKind};
 use crate::rules::load_state_definitions;
 use ou_db_pg::{find_table, InteractionProps};
 use serde_json::Map;
@@ -68,10 +66,11 @@ impl PgOnCallStore {
         else {
             return Ok(false);
         };
-        if self
-            .is_triggered_record_taken_impl(project_id, record_kind, record_id, false)
-            .await?
-        {
+        let is_open = || async {
+            let state = self.read_triggered_record_state_impl(project_id, record_kind, record_id);
+            Ok::<_, DomainError>(state.await? == RecordLifecycleState::Open)
+        };
+        if !is_open().await? {
             return Ok(false);
         }
         let states = load_state_definitions(&self.pool, timeline.states, project_uuid).await?;
@@ -104,10 +103,7 @@ impl PgOnCallStore {
             .await;
         if let Err(error) = written {
             // A colleague who was quicker acknowledged it: what they wrote stands.
-            if self
-                .is_triggered_record_taken_impl(project_id, record_kind, record_id, false)
-                .await?
-            {
+            if !is_open().await? {
                 return Ok(false);
             }
             return Err(error.into());
@@ -115,28 +111,21 @@ impl PgOnCallStore {
         Ok(true)
     }
 
-    /// Whether a page about the record is over but for its answer: see
-    /// [`OnCallStore::is_triggered_record_taken`].
-    pub(super) async fn is_triggered_record_taken_impl(
+    /// See [`OnCallStore::read_triggered_record_state`].
+    pub(super) async fn read_triggered_record_state_impl(
         &self,
         project_id: &str,
         record_kind: TriggeredRecordKind,
         record_id: &str,
-        goes_on_until_answered: bool,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<RecordLifecycleState, DomainError> {
         let (Some(kind), Some(project_id), Some(record_id)) = (
             PendingRecordKind::of(record_kind),
             uuid_of(project_id),
             uuid_of(record_id),
         ) else {
-            return Ok(false);
+            return Ok(RecordLifecycleState::Open);
         };
-        let stage = read_record_lifecycle_state(&self.pool, project_id, kind, record_id).await?;
-        Ok(match stage {
-            RecordLifecycleState::Open => false,
-            RecordLifecycleState::Acknowledged => !goes_on_until_answered,
-            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => true,
-        })
+        read_record_lifecycle_state(&self.pool, project_id, kind, record_id).await
     }
 
     /// Whether the record was acknowledged or beyond at `since` or at any time after it, by its

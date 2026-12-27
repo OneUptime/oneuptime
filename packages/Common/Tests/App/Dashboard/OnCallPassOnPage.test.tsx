@@ -605,6 +605,7 @@ describe("the Dashboard's English is word for word the server's", () => {
     for (const refusal of [
       OnCallPassOnRefusal.PageOver,
       OnCallPassOnRefusal.NotPaged,
+      OnCallPassOnRefusal.ObserverPage,
     ]) {
       expect(describePassOnRefusal({ passedOn: false, refusal }, ENGLISH)).toBe(
         getOnCallPassOnRefusalSentence({ passedOn: false, refusal }),
@@ -640,7 +641,7 @@ describe("why a page could not be escalated", () => {
     );
   });
 
-  test("escalated already, the page is over, not paged", () => {
+  test("escalated already, the page is over, not paged, an observer's", () => {
     expect(
       describePassOnRefusal(
         refused(OnCallPassOnRefusal.AlreadyPassedOn),
@@ -653,6 +654,9 @@ describe("why a page could not be escalated", () => {
     expect(
       describePassOnRefusal(refused(OnCallPassOnRefusal.NotPaged), ENGLISH),
     ).toBe("You are not being paged about this right now.");
+    expect(
+      describePassOnRefusal(refused(OnCallPassOnRefusal.ObserverPage), ENGLISH),
+    ).toBe("You're paged as an observer, so there is nothing to escalate.");
   });
 
   test("a link's refusal never reaches the Dashboard as 'the link expired'", () => {
@@ -900,6 +904,7 @@ describe("the dialog's titles", () => {
     for (const refusal of [
       OnCallPassOnRefusal.PageOver,
       OnCallPassOnRefusal.NotPaged,
+      OnCallPassOnRefusal.ObserverPage,
       OnCallPassOnRefusal.InvalidLink,
     ]) {
       expect(
@@ -1655,6 +1660,7 @@ describe("in a record's header", () => {
     ["escalated already", OnCallPassOnRefusal.AlreadyPassedOn],
     ["the page is over", OnCallPassOnRefusal.PageOver],
     ["not paged", OnCallPassOnRefusal.NotPaged],
+    ["paged as an observer", OnCallPassOnRefusal.ObserverPage],
   ])(
     "%s: the record is as the page read it, so it is not told it changed",
     async (_name: string, answer: string) => {

@@ -19,10 +19,11 @@
 //! gateway.
 
 use crate::call_keypad::record_acknowledgement;
-use crate::escalation::{PassOnReader, PassOnWords, RECORD_LEFT_OPEN_MESSAGE};
+use crate::escalation::{PassOnReader, PassOnWords, TakenBefore, RECORD_LEFT_OPEN_MESSAGE};
 use crate::page_links::decode_signed_claims;
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
+use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use ou_model_hooks::state_order::{
     built_in_row, reached_built_in, state_list_of_table, to_state_list_row, StateListRow,
 };
@@ -291,9 +292,9 @@ pub async fn act(
 }
 
 /// Acknowledges the page as its own Acknowledge link does: the notification, written only while
-/// it is not acknowledged already, then the run and the record, credited to the person. A second
-/// press landing meanwhile acknowledges nothing again; a page that is not acknowledged is never
-/// answered as if it were.
+/// it is not acknowledged already, then the run and the record, credited to the person - or told
+/// whose the record was before. A second press landing meanwhile acknowledges nothing again; a
+/// page that is not acknowledged is never answered as if it were.
 async fn acknowledge(
     state: &IncidentsDomainState,
     notification: &PagedNotification,
@@ -319,11 +320,22 @@ async fn acknowledge(
                 RECORD_LEFT_OPEN_MESSAGE.to_string(),
             ));
         }
-        return Ok(CustomChannelActionAnswer::new(
-            action,
-            CustomChannelActionResult::Acknowledged,
-            "Acknowledged.",
-        ));
+        let Some(taken) = answered.taken_before else {
+            return Ok(CustomChannelActionAnswer::new(
+                action,
+                CustomChannelActionResult::Acknowledged,
+                "Acknowledged.",
+            ));
+        };
+        let result = match taken {
+            TakenBefore::Acknowledged { .. } => CustomChannelActionResult::AlreadyAcknowledged,
+            TakenBefore::Resolved | TakenBefore::Deleted => {
+                CustomChannelActionResult::AlreadyResolved
+            }
+        };
+        let words = ServerTranslator::plain(Some(DEFAULT_LANGUAGE));
+        let message = taken.told(&words, answered.run.record_kind);
+        return Ok(CustomChannelActionAnswer::new(action, result, message));
     }
     let acknowledged_meanwhile = state
         .oncall_store

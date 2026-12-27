@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter создан",
   "VMware vCenter Restored": "VMware vCenter восстановлен",
   "VMware vCenter Updated": "VMware vCenter обновлён",
+  "You're paged as an observer, so there is nothing to escalate.": "Вас вызвали как наблюдателя, поэтому эскалировать нечего.",
+  "{{name}} answered the page.": "На оповещение ответил пользователь {{name}}.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Подписчики по вебхуку всегда получают стандартную полезную нагрузку JSON, поэтому шаблоны вебхуков не используются.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "Копия {{name}} не завершена, так как не удалось добавить: {{parts}}. Удалите её или добавьте недостающее. {{error}}",
   "What went wrong in its last send:": "Что пошло не так при последней отправке:",

@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter aangemaakt",
   "VMware vCenter Restored": "VMware vCenter hersteld",
   "VMware vCenter Updated": "VMware vCenter bijgewerkt",
+  "You're paged as an observer, so there is nothing to escalate.": "U bent als waarnemer opgeroepen, dus er is niets te escaleren.",
+  "{{name}} answered the page.": "{{name}} heeft de oproep beantwoord.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Webhook-abonnees krijgen altijd de standaard-JSON-payload, dus webhook-sjablonen worden niet gebruikt.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} is niet af, omdat dit niet kon worden toegevoegd: {{parts}}. Verwijder de kopie of voeg toe wat ontbreekt. {{error}}",
   "What went wrong in its last send:": "Wat er misging bij de laatste verzending:",

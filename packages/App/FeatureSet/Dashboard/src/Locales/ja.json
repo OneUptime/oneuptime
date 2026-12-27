@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter 作成済み",
   "VMware vCenter Restored": "VMware vCenter 復元済み",
   "VMware vCenter Updated": "VMware vCenter 更新済み",
+  "You're paged as an observer, so there is nothing to escalate.": "オブザーバーとして呼び出されたため、エスカレーションするものはありません。",
+  "{{name}} answered the page.": "{{name}} が呼び出しに応答しました。",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Webhook の購読者は常に標準の JSON ペイロードを受け取るため、Webhook テンプレートは使用されません。",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} は未完成です。{{parts}}を追加できませんでした。コピーを削除するか、足りないものを追加してください。{{error}}",
   "What went wrong in its last send:": "前回の送信で発生した問題:",

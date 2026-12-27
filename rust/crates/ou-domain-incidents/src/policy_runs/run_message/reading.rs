@@ -22,6 +22,7 @@ use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
     POLICY_ARCHIVED_STOPPED_MESSAGE, POLICY_DELETED_STOPPED_MESSAGE,
 };
+use crate::policy_runs::page_endings::PAGE_ANSWERED_MESSAGE_START;
 use crate::state::DomainError;
 use chrono::{DateTime, Duration, DurationRound, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
@@ -267,6 +268,9 @@ impl RunRow {
             RUN_WAITING => (RunOutcome::Waiting, None),
             RUN_COMPLETED_NO_ONE_NOTIFIED => (RunOutcome::NobodyReached, None),
             RUN_ERROR => (RunOutcome::Failed, said(Some(message))),
+            RUN_COMPLETED if message.starts_with(PAGE_ANSWERED_MESSAGE_START) => {
+                (RunOutcome::PageAnswered, None)
+            }
             RUN_COMPLETED if self.acknowledged_by_user_id.is_some() => {
                 (RunOutcome::Acknowledged, None)
             }

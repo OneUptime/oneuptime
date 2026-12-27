@@ -5,6 +5,7 @@ use crate::escalation::{
     TestedKind, PASSED_ON_FROM_MESSAGE, PASSED_ON_STATUS_MESSAGE, PASS_ON_MOVES_ON_FROM,
 };
 use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_PASSED_ON, STEP_SKIPPED};
+use crate::policy_runs::execute_pending::RecordLifecycleState;
 use crate::readiness::ReadinessFacts;
 use crate::schedule_math::ScheduleLayersState;
 use async_trait::async_trait;
@@ -415,6 +416,17 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         from: &crate::escalation::RunPlace,
     ) -> Result<bool, DomainError>;
 
+    /// Says of a run that `user_id` answered what `log` says of it: who answered it, when, and in
+    /// which words. A colleague took its record while the answer was written, which happens only
+    /// in a store that several servers write to.
+    async fn correct_answered_run(
+        &self,
+        _log: &crate::escalation::ExecutionLogRecord,
+        _user_id: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
     /// Appends an execution log timeline row.
     async fn add_execution_log_timeline(
         &self,
@@ -632,18 +644,15 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Whether the record a run pages about is taken, so that there is nothing left to
-    /// escalate (`OnCallPagePassOn.isRecordAcknowledged`): it is resolved or gone, or somebody
-    /// acknowledged it - which does not count for a page that goes on until it is answered
-    /// (`goes_on_until_answered`).
-    async fn is_triggered_record_taken(
+    /// What has become of the record a run pages about. A store that keeps no states knows of
+    /// none that is taken, and neither is a test page's.
+    async fn read_triggered_record_state(
         &self,
         _project_id: &str,
         _record_kind: crate::escalation::TriggeredRecordKind,
         _record_id: &str,
-        _goes_on_until_answered: bool,
-    ) -> Result<bool, DomainError> {
-        Ok(false)
+    ) -> Result<RecordLifecycleState, DomainError> {
+        Ok(RecordLifecycleState::Open)
     }
 
     /// Whether the record a run pages about was acknowledged or beyond at `since` or at any time
@@ -1901,15 +1910,18 @@ impl OnCallStore for InMemoryOnCallStore {
         Ok(true)
     }
 
-    async fn is_triggered_record_taken(
+    async fn read_triggered_record_state(
         &self,
         _project_id: &str,
         record_kind: crate::escalation::TriggeredRecordKind,
         record_id: &str,
-        goes_on_until_answered: bool,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<RecordLifecycleState, DomainError> {
         let key = (record_kind, record_id.to_lowercase());
-        Ok(!goes_on_until_answered && self.acknowledged_records.read().contains_key(&key))
+        Ok(if self.acknowledged_records.read().contains_key(&key) {
+            RecordLifecycleState::Acknowledged
+        } else {
+            RecordLifecycleState::Open
+        })
     }
 
     async fn was_triggered_record_taken_since(
@@ -1919,8 +1931,8 @@ impl OnCallStore for InMemoryOnCallStore {
         record_id: &str,
         _since: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
-        self.is_triggered_record_taken(project_id, record_kind, record_id, false)
-            .await
+        let state = self.read_triggered_record_state(project_id, record_kind, record_id);
+        Ok(state.await? != RecordLifecycleState::Open)
     }
 
     async fn read_acknowledger(

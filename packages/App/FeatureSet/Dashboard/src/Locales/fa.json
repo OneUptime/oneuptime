@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter ساخته شد",
   "VMware vCenter Restored": "VMware vCenter بازیابی شد",
   "VMware vCenter Updated": "VMware vCenter به‌روزرسانی شد",
+  "You're paged as an observer, so there is nothing to escalate.": "شما به‌عنوان ناظر فراخوانده شده‌اید، بنابراین چیزی برای تشدید نیست.",
+  "{{name}} answered the page.": "{{name}} به هشدار پاسخ داد.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "مشترکان وب‌هوک همیشه محتوای JSON استاندارد را می‌گیرند، بنابراین قالب‌های وب‌هوک به کار نمی‌روند.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} کامل نیست، چون این موارد اضافه نشد: {{parts}}. نسخه کپی را حذف کنید یا آنچه را کم دارد اضافه کنید. {{error}}",
   "What went wrong in its last send:": "مشکلات آخرین ارسال:",

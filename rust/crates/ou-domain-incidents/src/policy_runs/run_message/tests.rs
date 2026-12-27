@@ -1,5 +1,6 @@
 use super::reading::{LevelRow, NotificationRow, RecordRow, RunRow, RunRows, StepRow};
 use super::run::OnCallRun;
+use crate::policy_runs::page_endings::page_answered_message;
 use ou_db_pg::workspace_messaging::OnCallRunEnding;
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::{set_installation_brand, InstallationBrand};
@@ -184,6 +185,45 @@ fn a_run_that_is_over_is_told_as_it_was_first() -> TestResult {
     run.outcome_detail = Some("Resolved".to_owned());
     assert_ne!(says(run.clone(), None), node_says);
     assert_eq!(says(run, Some(&first)), node_says);
+    Ok(())
+}
+
+/// Whoever answered a page about a record that somebody else acknowledged before is not said to
+/// have acknowledged the record.
+#[test]
+fn a_run_whose_page_was_answered_says_no_more_than_that() -> TestResult {
+    let mut cases: Vec<Value> = serde_json::from_str(RUNS)?;
+    let case = cases
+        .iter_mut()
+        .find(|case| case["name"] == "somebody it paged acknowledged")
+        .ok_or("the case is recorded")?;
+    case["run"]["statusMessage"] = json!(page_answered_message("Ana (ana@example.com)"));
+    let (_, run, acknowledged) = serde_json::from_value::<Case>(case.take())?.read();
+    let run = run.ok_or("it pages about a record")?;
+    let expected = acknowledged.map(|says| {
+        let page_only = |said: String| {
+            said.replace("** acknowledged **", "** acknowledged the page for **")
+                .replace("Ana acknowledged ", "Ana acknowledged the page for ")
+        };
+        Says {
+            ending: Some(Ending {
+                outcome: "PageAnswered".to_owned(),
+                detail: None,
+            }),
+            markdown: page_only(says.markdown),
+            text: page_only(says.text),
+            markdown_where_paged: page_only(says.markdown_where_paged),
+            text_where_paged: page_only(says.text_where_paged),
+            alarms: says.alarms,
+        }
+    });
+    let told = says(run, None);
+    assert_eq!(told, expected);
+    let text = told.ok_or("it has paged somebody")?.text;
+    assert!(
+        text.starts_with("Ana acknowledged the page for Incident INC-8"),
+        "{text}"
+    );
     Ok(())
 }
 

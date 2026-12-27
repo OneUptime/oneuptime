@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter oprettet",
   "VMware vCenter Restored": "VMware vCenter gendannet",
   "VMware vCenter Updated": "VMware vCenter opdateret",
+  "You're paged as an observer, so there is nothing to escalate.": "Du er kaldt som observatør, så der er intet at eskalere.",
+  "{{name}} answered the page.": "{{name}} besvarede tilkaldelsen.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "Webhook-abonnenter får altid standard-JSON-payloaden, så webhook-skabeloner bruges ikke.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} er ikke færdig, da dette ikke kunne tilføjes: {{parts}}. Slet kopien, eller tilføj det, der mangler. {{error}}",
   "What went wrong in its last send:": "Det gik galt i den seneste udsendelse:",

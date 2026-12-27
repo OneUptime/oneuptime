@@ -232,7 +232,7 @@ impl PendingRecordKind {
 
 /// Resolved / acknowledged status of a triggered record read from PostgreSQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecordLifecycleState {
+pub enum RecordLifecycleState {
     /// The record was soft-deleted or does not exist.
     Deleted,
     /// The record is in a resolved state.

@@ -19,6 +19,7 @@
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
 use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
+use crate::policy_runs::execute_pending::RecordLifecycleState;
 use crate::policy_runs::page_endings::{ends_only_by_answer, RunOrigin};
 use crate::policy_runs::run_wait::{PagingHold, WaitsFor};
 use crate::schedule_math::{
@@ -472,10 +473,14 @@ impl ExecutionLogRecord {
         })
     }
 
-    /// Whether a person answers their page in the run as the page it is once its record is
-    /// acknowledged (`isOnCallPageAnsweredAsAPage`). An observer says they have seen it instead.
-    pub(crate) fn is_answered_as_a_page(&self) -> bool {
-        self.ends_only_by_answer() && !self.is_observer_page
+    /// Whether the run is over now that its record is `state`, answered or not
+    /// (`OnCallPagePassOn.isRecordAcknowledged`): there is nothing left to escalate.
+    pub(crate) fn is_over_with(&self, state: RecordLifecycleState) -> bool {
+        match state {
+            RecordLifecycleState::Open => false,
+            RecordLifecycleState::Acknowledged => !self.ends_only_by_answer(),
+            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => true,
+        }
     }
 
     /// The place of the level the run is on, which it keeps when that level is deleted. None
@@ -714,6 +719,8 @@ pub enum PassOnRefusal {
     NotPaged,
     /// The level picked to page is not one passing on may page any more.
     LevelNotAvailable,
+    /// The person is paged as an observer: others respond, and theirs is only to know of it.
+    ObserverPage,
 }
 
 impl PassOnRefusal {
@@ -729,6 +736,7 @@ impl PassOnRefusal {
             Self::PageOver => "This page is over: the on-call policy has stopped paging.",
             Self::NotPaged => "You are not being paged about this right now.",
             Self::LevelNotAvailable => "The policy's levels have changed, so nothing was escalated. Escalate again to pick a level.",
+            Self::ObserverPage => "You're paged as an observer, so there is nothing to escalate.",
         }
     }
 }
@@ -992,7 +1000,7 @@ mod level_wait;
 mod pass_on_words;
 
 use actions::*;
-pub(crate) use actions::{AnsweredPage, RECORD_LEFT_OPEN_MESSAGE};
+pub(crate) use actions::{AnsweredPage, TakenBefore, RECORD_LEFT_OPEN_MESSAGE};
 pub(crate) use level_wait::{minutes_waited, LevelWait};
 pub use pass_on_words::{pass_on_refusal, PassOnReader, PassOnWords};
 use targets::{NamedTargets, PagedThrough, SkipReason, SkippedTarget, TargetPerson, TargetStep};

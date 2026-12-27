@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter 생성됨",
   "VMware vCenter Restored": "VMware vCenter 복원됨",
   "VMware vCenter Updated": "VMware vCenter 업데이트됨",
+  "You're paged as an observer, so there is nothing to escalate.": "관찰자로 호출되었으므로 에스컬레이션할 것이 없습니다.",
+  "{{name}} answered the page.": "{{name}} 님이 호출에 응답했습니다.",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "웹훅 구독자는 항상 표준 JSON 페이로드를 받으므로 웹훅 템플릿은 사용되지 않습니다.",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} 복사본이 완성되지 않았습니다. 추가하지 못한 항목: {{parts}}. 복사본을 삭제하거나 빠진 것을 추가하세요. {{error}}",
   "What went wrong in its last send:": "지난 발송에서 발생한 문제:",

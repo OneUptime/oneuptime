@@ -118,6 +118,27 @@ async fn world() -> TestResult<Option<OnCallWorld>> {
 
 /// `person` presses Acknowledge for their page about the record.
 async fn answer(w: &OnCallWorld, way: Way, kind: Kind, record: Uuid, person: Uuid) -> TestResult {
+    answer_expecting(
+        w,
+        way,
+        kind,
+        record,
+        person,
+        CustomChannelActionResult::Acknowledged,
+    )
+    .await
+}
+
+/// `person` presses Acknowledge for their page about the record, expecting `custom_result` when
+/// pressing in a custom channel.
+async fn answer_expecting(
+    w: &OnCallWorld,
+    way: Way,
+    kind: Kind,
+    record: Uuid,
+    person: Uuid,
+    custom_result: CustomChannelActionResult,
+) -> TestResult {
     let page = w.notification_of(kind, record, person).await?;
     match way {
         Way::Link | Way::Push => press_link(w, page, way == Way::Push).await,
@@ -137,7 +158,7 @@ async fn answer(w: &OnCallWorld, way: Way, kind: Kind, record: Uuid, person: Uui
         }
         Way::CustomChannel => {
             let answered = w.press_in_custom_channel(page, "acknowledge").await?;
-            assert_eq!(answered.result, CustomChannelActionResult::Acknowledged);
+            assert_eq!(answered.result, custom_result);
             Ok(())
         }
         Way::Slack => press_in_slack(w, person, acknowledge_action(kind), record).await,
@@ -503,7 +524,15 @@ async fn a_page_is_answered_though_a_colleague_was_quicker_with_the_record() -> 
                 "{way:?} {kind:?}"
             );
 
-            answer(&w, way, kind, record, ADA).await?;
+            answer_expecting(
+                &w,
+                way,
+                kind,
+                record,
+                ADA,
+                CustomChannelActionResult::AlreadyAcknowledged,
+            )
+            .await?;
             w.run_job(6).await?;
 
             assert_eq!(

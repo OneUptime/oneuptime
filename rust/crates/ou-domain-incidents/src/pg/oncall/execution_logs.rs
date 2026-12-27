@@ -435,6 +435,32 @@ impl PgOnCallStore {
         Ok(true)
     }
 
+    /// See [`OnCallStore::correct_answered_run`].
+    pub(super) async fn correct_answered_run_impl(
+        &self,
+        log: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<(), DomainError> {
+        let id = id_to_write(&log.id)?;
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+               SET "statusMessage" = $3, "acknowledgedByUserId" = $4, "acknowledgedAt" = $5,
+                   "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "acknowledgedByUserId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(id_to_write(user_id)?)
+        .bind(fit(&log.status_message, 500))
+        .bind(optional_id(log.acknowledged_by_user_id.as_deref())?)
+        .bind(log.acknowledged_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let written = ["statusMessage", "acknowledgedByUserId", "acknowledgedAt"];
+        announce_update("OnCallDutyPolicyExecutionLog", &[id], &written).await;
+        Ok(())
+    }
+
     /// Adds a line to the run's timeline ([`insert_line_of_run`]), and tells the record's feed.
     pub(super) async fn add_execution_log_timeline_impl(
         &self,

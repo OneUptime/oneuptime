@@ -57696,6 +57696,8 @@
   "VMware vCenter Created": "VMware vCenter बनाया गया",
   "VMware vCenter Restored": "VMware vCenter पुनर्स्थापित किया गया",
   "VMware vCenter Updated": "VMware vCenter अपडेट किया गया",
+  "You're paged as an observer, so there is nothing to escalate.": "आपको पर्यवेक्षक के रूप में बुलाया गया है, इसलिए एस्केलेट करने के लिए कुछ नहीं है।",
+  "{{name}} answered the page.": "{{name}} ने सूचना का उत्तर दिया।",
   "Webhook subscribers always get the standard JSON payload, so Webhook templates are not used.": "वेबहुक सब्सक्राइबर को हमेशा मानक JSON पेलोड मिलता है, इसलिए वेबहुक टेम्पलेट इस्तेमाल नहीं होते।",
   "{{name}} is not finished: its {{parts}} could not be added. Delete it, or add what is missing. {{error}}": "{{name}} अधूरी है, क्योंकि यह नहीं जोड़ा जा सका: {{parts}}। कॉपी को हटाएँ या जो बाकी है उसे जोड़ें। {{error}}",
   "What went wrong in its last send:": "पिछली बार भेजने में क्या गड़बड़ हुई:",

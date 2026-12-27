@@ -3,9 +3,12 @@
 //! it, or whoever acknowledged or resolved its record, in the Dashboard, an app or a chat.
 
 use crate::call_keypad::is_half_acknowledged;
-use crate::escalation::{ExecutionLogRecord, PassOnWords, UserOnCallLogTimelineRecord};
+use crate::escalation::{
+    ExecutionLogRecord, PassOnWords, TakenBefore, UserOnCallLogTimelineRecord,
+};
 use crate::policy_runs::acknowledgement_clocks::{read_last_moves, LastMoves, Moved};
 use crate::policy_runs::execute_pending::PendingRecordKind;
+use crate::policy_runs::page_endings::PAGE_ANSWERED_MESSAGE_START;
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -20,11 +23,21 @@ enum By {
     Unnamed,
 }
 
+/// What ended a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Its record was acknowledged, by its answer or another way.
+    Acknowledged,
+    /// Its record was resolved.
+    Resolved,
+    /// It was answered, about a record that was acknowledged before.
+    Answered,
+}
+
 /// How a page ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Ended {
-    /// Its record was resolved. Else it was answered, or its record acknowledged.
-    is_resolved: bool,
+    ending: Ending,
     by: By,
     at: Option<DateTime<Utc>>,
 }
@@ -45,9 +58,9 @@ pub(super) struct RecordLabels<'a> {
 }
 
 impl Ended {
-    const fn by_you(at: DateTime<Utc>) -> Self {
+    const fn by_you(ending: Ending, at: DateTime<Utc>) -> Self {
         Self {
-            is_resolved: false,
+            ending,
             by: By::You,
             at: Some(at),
         }
@@ -55,10 +68,11 @@ impl Ended {
 
     /// The heading over a page that is over.
     pub(super) const fn heading(&self, is_observer: bool) -> &'static str {
-        match (self.is_resolved, is_observer) {
-            (true, _) => "Already resolved",
-            (false, true) => "Already marked as seen",
-            (false, false) => "Already acknowledged",
+        match (self.ending, is_observer) {
+            (Ending::Resolved, _) => "Already resolved",
+            (_, true) => "Already marked as seen",
+            (Ending::Acknowledged, false) => "Already acknowledged",
+            (Ending::Answered, false) => "Already answered",
         }
     }
 
@@ -75,14 +89,14 @@ impl Ended {
             .at
             .map(|at| format!(" {}", clock.moment(at)))
             .unwrap_or_default();
-        if is_observer && !self.is_resolved {
+        if is_observer && self.ending != Ending::Resolved {
             return format!("You already marked this page as seen{when}");
         }
         let RecordLabels { at_start, inside } = record;
-        let done = if self.is_resolved {
-            "resolved"
-        } else {
-            "acknowledged"
+        let (at_start, inside, done) = match self.ending {
+            Ending::Acknowledged => (at_start, inside, "acknowledged"),
+            Ending::Resolved => (at_start, inside, "resolved"),
+            Ending::Answered => ("This page", "this page", "answered"),
         };
         match &self.by {
             By::You => format!("You already {done} {inside}{when}"),
@@ -119,7 +133,7 @@ async fn read_moves(state: &IncidentsDomainState, run: Option<&ExecutionLogRecor
 async fn ended_by(
     state: &IncidentsDomainState,
     person: &str,
-    is_resolved: bool,
+    ending: Ending,
     moved: Option<Moved>,
 ) -> Ended {
     let who = moved.and_then(|moved| moved.by_user_id);
@@ -142,10 +156,27 @@ async fn ended_by(
         },
     };
     Ended {
-        is_resolved,
+        ending,
         by,
         at: moved.map(|moved| moved.at),
     }
+}
+
+/// Who had made the record of `run` what it was `taken` as before `person` answered their page
+/// about it, and when. None for a record that is gone.
+pub(super) async fn read_taken_before(
+    state: &IncidentsDomainState,
+    person: &str,
+    run: &ExecutionLogRecord,
+    taken: &TakenBefore,
+) -> Option<Ended> {
+    let moves = read_moves(state, Some(run)).await;
+    let (ending, moved) = match taken {
+        TakenBefore::Acknowledged { .. } => (Ending::Acknowledged, moves.acknowledgement),
+        TakenBefore::Resolved => (Ending::Resolved, moves.resolution),
+        TakenBefore::Deleted => return None,
+    };
+    Some(ended_by(state, person, ending, moved).await)
 }
 
 /// How the page that `item` is a message of ended, whose record stands as `record` says. None
@@ -159,7 +190,8 @@ pub(super) async fn read_ending(
     let person = &item.user_id;
     if record.is_resolved {
         let resolution = read_moves(state, run).await.resolution;
-        return Ok(Some(ended_by(state, person, true, resolution).await));
+        let ended = ended_by(state, person, Ending::Resolved, resolution);
+        return Ok(Some(ended.await));
     }
     let is_test_page = run.is_some_and(|run| run.is_test_page);
     if is_test_page || item.is_observer || run.is_some_and(|run| run.is_observer_page) {
@@ -174,7 +206,7 @@ pub(super) async fn read_ending(
         } else {
             page.and_then(|page| page.seen_at).or(item.acknowledged_at)
         };
-        return Ok(answered_at.map(Ended::by_you));
+        return Ok(answered_at.map(|at| Ended::by_you(Ending::Acknowledged, at)));
     }
 
     let answer = run.and_then(|run| {
@@ -199,19 +231,40 @@ pub(super) async fn read_ending(
             }
         }
     }
-    if let Some(at) = item.acknowledged_at {
-        return Ok(Some(Ended::by_you(at)));
-    }
     let is_own = |answer: &Moved| {
         let who = answer.by_user_id.map(|who| who.to_string());
         who.is_some_and(|who| who.eq_ignore_ascii_case(person))
     };
-    let moved = match answer {
-        Some(answer) if is_own(&answer) => Some(answer),
-        _ if is_over_with_record => read_moves(state, run).await.acknowledgement.or(answer),
-        _ => answer,
+    // Whose the record is comes before that they answered their page: they may have done so after.
+    let acknowledgement = if is_over_with_record {
+        read_moves(state, run).await.acknowledgement
+    } else {
+        None
     };
-    Ok(Some(ended_by(state, person, false, moved).await))
+    let ending_told_by = |message: &str| {
+        if message.starts_with(PAGE_ANSWERED_MESSAGE_START) {
+            Ending::Answered
+        } else {
+            Ending::Acknowledged
+        }
+    };
+    if let Some(at) = item.acknowledged_at {
+        if acknowledgement.as_ref().is_none_or(is_own) {
+            let page = state
+                .oncall_store
+                .get_user_on_call_log(&item.user_on_call_log_id)
+                .await?;
+            let message = page.and_then(|page| page.status_message);
+            let ending = ending_told_by(message.as_deref().unwrap_or_default());
+            return Ok(Some(Ended::by_you(ending, at)));
+        }
+    }
+    let ending = match run.filter(|_| !is_over_with_record) {
+        Some(run) => ending_told_by(&run.status_message),
+        None => Ending::Acknowledged,
+    };
+    let moved = answer.filter(is_own).or(acknowledgement).or(answer);
+    Ok(Some(ended_by(state, person, ending, moved).await))
 }
 
 #[cfg(test)]
@@ -247,54 +300,62 @@ mod tests {
         let morning = Some(at(17, 5, 28));
         let cases = [
             (
-                false,
+                Ending::Acknowledged,
                 ana(),
                 morning,
                 "Already acknowledged: This incident was already acknowledged by Ana Lopez at 5:28 AM UTC.",
             ),
             (
-                false,
+                Ending::Acknowledged,
                 By::Unnamed,
                 morning,
                 "Already acknowledged: This incident was already acknowledged at 5:28 AM UTC.",
             ),
             (
-                false,
+                Ending::Acknowledged,
                 By::Unnamed,
                 None,
                 "Already acknowledged: This incident is already acknowledged.",
             ),
             (
-                false,
+                Ending::Acknowledged,
                 By::You,
                 morning,
                 "Already acknowledged: You already acknowledged this incident at 5:28 AM UTC.",
             ),
             (
-                true,
+                Ending::Resolved,
                 ana(),
                 Some(at(16, 18, 10)),
                 "Already resolved: This incident was already resolved by Ana Lopez on Oct 16, 2026, 6:10 PM UTC.",
             ),
             (
-                true,
+                Ending::Resolved,
                 By::Unnamed,
                 None,
                 "Already resolved: This incident is already resolved.",
             ),
             (
-                true,
+                Ending::Resolved,
                 By::You,
                 morning,
                 "Already resolved: You already resolved this incident at 5:28 AM UTC.",
             ),
+            (
+                Ending::Answered,
+                ana(),
+                morning,
+                "Already answered: This page was already answered by Ana Lopez at 5:28 AM UTC.",
+            ),
+            (
+                Ending::Answered,
+                By::You,
+                morning,
+                "Already answered: You already answered this page at 5:28 AM UTC.",
+            ),
         ];
-        for (is_resolved, by, at, expected) in cases {
-            let ended = Ended {
-                is_resolved,
-                by,
-                at,
-            };
+        for (ending, by, at, expected) in cases {
+            let ended = Ended { ending, by, at };
             let told = told(&ended, false, None);
             assert_eq!(told.replace('\u{a0}', " "), expected);
         }
@@ -303,13 +364,13 @@ mod tests {
     /// Whoever only watches acknowledges nothing, and is not told that they did.
     #[test]
     fn an_observer_is_told_that_they_have_seen_it() {
-        let seen = Ended::by_you(at(17, 5, 28));
+        let seen = Ended::by_you(Ending::Acknowledged, at(17, 5, 28));
         assert_eq!(
             told(&seen, true, None).replace('\u{a0}', " "),
             "Already marked as seen: You already marked this page as seen at 5:28 AM UTC."
         );
         let resolved = Ended {
-            is_resolved: true,
+            ending: Ending::Resolved,
             ..seen
         };
         assert_eq!(
@@ -322,7 +383,7 @@ mod tests {
     /// and a zone that nobody knows is told in UTC.
     #[test]
     fn a_time_is_told_on_the_readers_clock() {
-        let ended = Ended::by_you(at(17, 3, 28));
+        let ended = Ended::by_you(Ending::Acknowledged, at(17, 3, 28));
         for (timezone, expected) in [
             (
                 Some("America/New_York"),

@@ -858,6 +858,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
         PassOnRefusal::AlreadyPassedOn,
         PassOnRefusal::PageOver,
         PassOnRefusal::NotPaged,
+        PassOnRefusal::ObserverPage,
         PassOnRefusal::LevelNotAvailable,
     ] {
         assert!(!call_answer_not_escalated(&tr, r, Some("Alice"), "incident").is_empty());
