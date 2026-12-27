@@ -20,7 +20,8 @@ use crate::caller::RequestCaller;
 use crate::profile_trees::{answer_with_trees, CallTree, Root, Time, TimeInBoth};
 use crate::scope::{TelemetryReadScope, TelemetryServiceFilter};
 use crate::telemetry_api::{
-    authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
+    authorize_guarded_read, extract_opt_string_vec, json_to_i64, json_to_u64,
+    validate_attribute_key,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState};
 use axum::extract::State;
@@ -31,7 +32,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use futures::{StreamExt, TryStreamExt};
 use ou_db_ch::{
     append_attribute_filters, attribute_value, format_clickhouse_datetime, parse_datetime_value,
-    rows_with_attribute, ChParamType, ParamOptions, QuerySettings, Statement,
+    rows_with_attribute, ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement,
 };
 use ou_telemetry::profile_frames::ProfileFrame;
 use ou_telemetry::profile_functions::{
@@ -140,31 +141,79 @@ fn window_of<'a>(
     window
 }
 
+/// How long before a profile's start and after its end its samples may be stamped: a profiler gives
+/// each the time it was taken at, by a clock of its own.
+const SAMPLE_TIME_SLACK_MINUTES: i64 = 10;
+
+/// When the samples of the profile `id` were taken: from the first to the last time its rows name,
+/// since a profile may be sent twice, one id be given to several, and an end be before its start.
+///
+/// Samples are kept by the day, so by their profile alone every day that is kept is opened. A
+/// profile without a row of its own has no time, and its samples are looked for in all of them.
+pub(crate) async fn time_of_profile(
+    client: &ClickHouseClient,
+    project_id: &str,
+    services: &TelemetryServiceFilter,
+    id: &str,
+) -> Result<OptTimeWindow, AnalyticsApiError> {
+    let mut statement = Statement::from_sql(
+        "SELECT count() AS profiles, toUnixTimestamp64Milli(min(least(startTime, endTime))) AS first, \
+         toUnixTimestamp64Milli(max(greatest(startTime, endTime))) AS last FROM ",
+    );
+    statement.push_identifier(client.database());
+    statement.push_sql(".ProfileItemV3 WHERE projectId = ");
+    statement.push_param(ChParamType::String, project_id);
+    statement.push_sql(" AND profileId = ");
+    statement.push_text_param(id, ParamOptions::plain());
+    services.append_to_statement(&mut statement, "primaryEntityId");
+    let rows = client
+        .query_statement_json_values(&statement, &QuerySettings::interactive())
+        .await?;
+    let number = |key| json_to_i64(rows.first()?.get(key));
+    if number("profiles").unwrap_or(0) == 0 {
+        return Ok((None, None));
+    }
+    let slack = ChronoDuration::minutes(SAMPLE_TIME_SLACK_MINUTES);
+    let at = |key| number(key).and_then(DateTime::from_timestamp_millis);
+    Ok((
+        at("first").and_then(|first| first.checked_sub_signed(slack)),
+        at("last").and_then(|last| last.checked_add_signed(slack)),
+    ))
+}
+
 /// The samples a request about one window reads: those of the profile, the trace or the spans it
 /// names, in the time it names, or in the last hour when it names no profile and no trace.
-fn asked_window<'a>(
+async fn asked_window<'a>(
     st: &'a AnalyticsApiState,
     project_id: &'a str,
     scope: &TelemetryReadScope,
     body: &Map<String, Value>,
 ) -> Result<ProfileWindow<'a>, AnalyticsApiError> {
-    let named = ["profileId", "traceId"].map(|column| (column, opt_non_empty_str(body, column)));
+    let [profile, trace] = ["profileId", "traceId"].map(|key| opt_non_empty_str(body, key));
     let (mut start, mut end) = (
         opt_datetime(body, "startTime")?,
         opt_datetime(body, "endTime")?,
     );
-    if named.iter().all(|(_, id)| id.is_none()) {
+    if profile.is_none() && trace.is_none() {
         let last = end.unwrap_or_else(Utc::now);
         start = start.or(Some(last - ChronoDuration::hours(1)));
         end = Some(last);
     }
     let services = asked_services(scope, body);
     let mut window = window_of(st, project_id, &services, body, (start, end));
-    for (column, id) in named {
-        if let Some(id) = id {
-            window.samples.push_sql(&format!(" AND {column} = "));
-            window.samples.push_text_param(&id, ParamOptions::plain());
-        }
+    if let Some(profile) = profile {
+        let (first, last) = time_of_profile(&st.client, project_id, &services, &profile).await?;
+        window.taken_between(first, last);
+        window.samples.push_sql(" AND profileId = ");
+        window
+            .samples
+            .push_text_param(&profile, ParamOptions::plain());
+    }
+    if let Some(trace) = trace {
+        window.samples.push_sql(" AND traceId = ");
+        window
+            .samples
+            .push_text_param(&trace, ParamOptions::plain());
     }
     let span_ids = extract_opt_string_vec(body, "spanIds").unwrap_or_default();
     if !span_ids.is_empty() {
@@ -231,7 +280,8 @@ pub async fn profiles_flamegraph(
 
     assert_samples_are_named(&body)?;
     let mut tree = CallTree::<Time>::new();
-    let window = asked_window(&st, &project_id, &scope, &body)?
+    let window = asked_window(&st, &project_id, &scope, &body)
+        .await?
         .read(|stack| {
             tree.add_stack(stack.frames().rev(), |time, ends_here| {
                 time.add(stack.value, ends_here);
@@ -285,7 +335,7 @@ pub(crate) async fn function_list_of(
         .unwrap_or(100)
         .clamp(1, max_limit.max(1)) as usize;
 
-    let window = asked_window(st, project_id, scope, &body)?;
+    let window = asked_window(st, project_id, scope, &body).await?;
     let (functions, window) = ProfileFunctions::read(&window).await?;
     let functions = functions.first(limit, sort);
     Ok(Value::Object(functions_json(&functions, window)))
@@ -531,7 +581,8 @@ pub(crate) async fn function_focus_of(
     let mut callees = CallTree::<Time>::new();
     // Its file, its line and its type in the heaviest stack through it.
     let mut found: Option<(String, u32, String)> = None;
-    let (window, totals) = asked_window(st, project_id, scope, &body)?
+    let (window, totals) = asked_window(st, project_id, scope, &body)
+        .await?
         .read_function(&function, |stack| {
             // The call nearest the root: what the function called from there, itself again
             // included, is below it, and each stack is counted once.

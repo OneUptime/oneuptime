@@ -6,19 +6,16 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
-use http_body_util::BodyExt as _;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
-use ou_db_ch::{gzip_decompress_bounded, ClickHouseClient};
+use ou_db_ch::ClickHouseClient;
 use serde_json::{json, Value};
-use tower::ServiceExt as _;
 
 use crate::common::{
-    ndjson, owner_headers, telemetry_row, HeaderCallers, TEST_SERVICE_ID, TEST_TENANT_ID,
+    ndjson, read_answer, telemetry_row, HeaderCallers, TEST_SERVICE_ID, TEST_TENANT_ID,
 };
 
 type AnyError = Box<dyn std::error::Error>;
@@ -121,28 +118,6 @@ async fn write_profiles(
             .await?;
     }
     Ok(())
-}
-
-/// What `router` answers: an answer as text, a pprof file as what it holds.
-async fn ask(
-    router: &Router,
-    (method, path, body): (Method, &str, &Value),
-) -> Result<(StatusCode, String), AnyError> {
-    let mut request = Request::builder().method(method).uri(path);
-    for (key, value) in owner_headers() {
-        request = request.header(key, value);
-    }
-    let request = request
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))?;
-    let response = router.clone().oneshot(request).await?;
-    let status = response.status();
-    let bytes = response.into_body().collect().await?.to_bytes();
-    let bytes = match path.ends_with("/pprof") && status.is_success() {
-        true => gzip_decompress_bounded(&bytes, 1024 * 1024)?,
-        false => bytes.to_vec(),
-    };
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 #[tokio::test]
@@ -326,7 +301,7 @@ async fn every_read_answers_the_same_whether_samples_have_their_frames() -> Test
     for (method, path, body, named) in reads {
         let mut answers = Vec::new();
         for router in [&with_frames, &without] {
-            let (status, answer) = ask(router, (method.clone(), path, &body)).await?;
+            let (status, answer) = read_answer(router, (method.clone(), path, &body)).await?;
             assert_eq!(status, StatusCode::OK, "{path} {body}: {answer}");
             // The preview says which minutes it read: those until now.
             let answer = match serde_json::from_str::<Value>(&answer) {
@@ -378,7 +353,7 @@ async fn a_read_that_cannot_look_up_frames_is_an_error() -> TestResult {
         let router = router_of(&client);
         for read in reads.clone() {
             let what = format!("{read:?}");
-            let (status, answer) = ask(&router, read).await?;
+            let (status, answer) = read_answer(&router, read).await?;
             assert_eq!(status, expected, "{what}: {answer}");
         }
     }

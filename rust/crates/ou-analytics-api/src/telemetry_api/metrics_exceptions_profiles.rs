@@ -1,7 +1,9 @@
 //! Telemetry metrics, exceptions, and pprof profile export handlers.
 
 use super::*;
+use crate::profiles_api::time_of_profile;
 use ou_base_api::WithText;
+use ou_telemetry::profile_stacks::ProfileWindow;
 use ou_wire::order_as_written;
 
 // ============================================================================
@@ -903,17 +905,20 @@ pub(super) async fn profiles_get_pprof(
     };
 
     let sample_req = prepare_signal_request(&st, &h, json!({}), SIG_PROFILE_SAMPLE).await?;
+    let services = &sample_req.service_filter;
+    let (first, last) = time_of_profile(&st.client, &req.project_id, services, &profile_id).await?;
+    let mut window = ProfileWindow::new(&st.client, &req.project_id);
+    window.taken_between(first, last);
+    window.samples.push_sql(" AND profileId = ");
+    window
+        .samples
+        .push_text_param(&profile_id, ParamOptions::plain());
+    services.append_to_statement(&mut window.samples, "primaryEntityId");
     let mut sample_stmt =
         Statement::from_sql("SELECT projectId, stacktrace, stacktraceHash, value, labels FROM ");
     sample_stmt.push_identifier(st.client.database());
-    sample_stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
-    sample_stmt.push_param(ChParamType::String, req.project_id.clone());
-    sample_stmt.push_sql(" AND profileId = ");
-    sample_stmt.push_param(ChParamType::String, profile_id.clone());
-    sample_stmt.push_sql(" AND retentionDate >= now()");
-    sample_req
-        .service_filter
-        .append_to_statement(&mut sample_stmt, "primaryEntityId");
+    sample_stmt.push_sql(".ProfileSampleItemV3 WHERE ");
+    sample_stmt.append(&window.samples);
     sample_stmt.push_sql(" LIMIT 100000");
 
     let mut sample_rows = st
