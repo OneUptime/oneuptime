@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
+use ou_domain_platform::maintenance_calendar::sort_label_names;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 
@@ -1028,48 +1029,6 @@ fn list_names(names: &[String]) -> String {
     let shown = &cleaned[..MAINTENANCE_CALENDAR_MAX_LISTED_NAMES];
     let rest = cleaned.len() - shown.len();
     format!("{} and {rest} more", shown.join(", "))
-}
-
-/// Natural sort key matching `Common/Utils/NaturalOrder.ts`: numbered names first
-/// by numeric value, then alphabetically case-insensitively with embedded numbers
-/// compared numerically, tie-breaking by exact written string.
-fn natural_sort_key(raw: &str) -> String {
-    let written = clean_single_line(raw);
-    let lowered = written.to_lowercase();
-    let mut encoded = String::with_capacity(lowered.len() + 16);
-    let chars: Vec<char> = lowered.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            let digits: String = chars[start..i].iter().collect();
-            let stripped = digits.trim_start_matches('0');
-            let sig = if stripped.is_empty() { "0" } else { stripped };
-            let capped: String = sig.chars().take(99).collect();
-            encoded.push_str(&format!("{:02}{capped}", capped.len()));
-        } else if !ch.is_control() {
-            encoded.push(ch);
-            i += 1;
-        } else {
-            i += 1;
-        }
-    }
-    let tier = if encoded.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        '0'
-    } else {
-        '1'
-    };
-    format!("{tier}{encoded}\u{0001}{written}")
-}
-
-fn sort_label_names(names: &[String]) -> Vec<String> {
-    let mut cleaned = clean_unique_names(names);
-    cleaned.sort_by_key(|name| natural_sort_key(name));
-    cleaned
 }
 
 fn strip_html_markup(html: &str) -> String {

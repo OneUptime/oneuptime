@@ -2167,10 +2167,7 @@ async fn a4_t2_17_label_name_sort_key_computed_on_create_and_rename() -> TestRes
         k_renamed < k2,
         "Numbered label '1st Priority' ({k_renamed:?}) must sort before unnumbered 'Tier 2' ({k2:?})"
     );
-    assert_eq!(
-        k_renamed,
-        ou_model_hooks::label_deletes::label_natural_sort_key("1st Priority")
-    );
+    assert_eq!(k_renamed, "0011st priority\u{1}1st Priority");
 
     Ok(())
 }

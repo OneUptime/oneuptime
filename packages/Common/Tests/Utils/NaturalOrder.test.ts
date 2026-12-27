@@ -14,6 +14,8 @@ import { generatedTexts } from "../Helpers/GeneratedTexts";
 import { SeededRandom, seededRandom, shuffled } from "../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 import { FastestRun, fastestRun } from "../Helpers/FastestRun";
+import fs from "fs";
+import path from "path";
 
 /*
  * NATURAL ORDER (Utils/NaturalOrder), the order labels are listed in
@@ -457,6 +459,33 @@ describe("a total order, the same however the names arrive", () => {
       expect([name, NUMBERED_NAME.test(name)]).toEqual([name, false]);
     }
   });
+});
+
+const SHARED_WITH_THE_SERVER: { names: Array<{ name: string; key: string }> } =
+  JSON.parse(
+    fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../..",
+        "rust/crates/ou-db-pg/tests/fixtures/names_in_order.json",
+      ),
+      "utf8",
+    ),
+  );
+
+test("the server sorts names by the same keys", () => {
+  const names: Array<string> = SHARED_WITH_THE_SERVER.names.map(
+    ({ name }: { name: string }): string => {
+      return name;
+    },
+  );
+
+  expect(names.length).toBeGreaterThan(40);
+  expect(sortNaturally([...names].reverse())).toEqual(names);
+
+  for (const { name, key } of SHARED_WITH_THE_SERVER.names) {
+    expect([name, getNaturalSortKey(name)]).toEqual([name, key]);
+  }
 });
 
 describe("sorting helpers", () => {
