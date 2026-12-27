@@ -487,7 +487,7 @@ async fn a_server_that_cannot_be_opened_could_not_be_checked_which_is_no_failure
     assert_eq!(fact.reason.as_deref(), Some("ECONNREFUSED"));
     assert_eq!(fact.address, format!("127.0.0.1:{port}"));
 
-    // A name that does not resolve.
+    // A name that does not exist. A machine without a name server gets no answer about it.
     let nowhere = ServedCertificateTarget {
         hostname: "nowhere.invalid".to_string(),
         port: 443,
@@ -500,7 +500,11 @@ async fn a_server_that_cannot_be_opened_could_not_be_checked_which_is_no_failure
     )
     .await;
     assert_eq!(fact.state, ServedCertificateState::Unreachable);
-    assert_eq!(fact.reason.as_deref(), Some("ENOTFOUND"));
+    let reason = fact.reason.as_deref();
+    assert!(
+        matches!(reason, Some("ENOTFOUND" | "EAI_AGAIN")),
+        "{reason:?}"
+    );
 
     // A server that takes the connection and never answers is given up on.
     let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;

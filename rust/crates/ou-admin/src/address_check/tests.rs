@@ -577,6 +577,24 @@ async fn an_address_that_is_not_this_one_uptime_or_answers_nothing_is_not_checke
     Ok(())
 }
 
+/// #20879: a name that nobody finds any more between two steps was "Error".
+#[tokio::test]
+async fn a_name_that_is_found_no_more_is_told_as_the_first_step_tells_it() -> TestResult {
+    let target = target_of(false, "no-such-host.invalid").ok_or("no address")?;
+    let ask = Ask {
+        method: Method::GET,
+        path: "/".to_string(),
+        timeout: Duration::from_secs(20),
+        headers: Vec::new(),
+        body_bytes: None,
+    };
+    let error = send(&target, ask).await.error;
+    // A machine without a name server gets no answer about it.
+    let code = error.as_deref();
+    assert!(matches!(code, Some("ENOTFOUND" | "EAI_AGAIN")), "{error:?}");
+    Ok(())
+}
+
 /// A HOST of this server's own is never asked.
 #[tokio::test]
 async fn a_host_of_this_server_s_own_is_never_asked() {
