@@ -15,7 +15,7 @@ use super::NotificationRouterState;
 use crate::messaging_push::{
     is_expo_push_receipt_id, is_expo_push_token, is_push_address, scrub_expo_push_tokens,
     ExpoPushClient, EXPO_DEVICE_NOT_REGISTERED, EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
-    PUSH_TOKEN_MARKER,
+    PUSH_NOTIFICATION_CATEGORIES, PUSH_TOKEN_MARKER,
 };
 use crate::rules::is_js_truthy;
 use axum::body::Bytes;
@@ -89,10 +89,6 @@ const MAX_SOUND_NAME_LENGTH: usize = 100;
 
 /// The interruption levels Expo takes (`ALLOWED_INTERRUPTION_LEVELS`).
 const ALLOWED_INTERRUPTION_LEVELS: [&str; 4] = ["active", "critical", "passive", "time-sensitive"];
-
-/// The categories the On-Call app draws actions under (`PUSH_NOTIFICATION_CATEGORIES`).
-const PUSH_NOTIFICATION_CATEGORIES: [&str; 3] =
-    ["ON_CALL_PAGE", "ON_CALL_OBSERVER_PAGE", "ON_CALL_TEST_PAGE"];
 
 /// The most receipt ids one request asks for: Expo's own chunk size
 /// (`MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST`).
