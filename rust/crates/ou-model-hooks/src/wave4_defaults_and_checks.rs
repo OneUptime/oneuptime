@@ -75,11 +75,11 @@ pub(crate) use validations_and_guards::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 /// Maximum steps allowed on a `Monitor` or `MonitorTest` (`MAX_MONITOR_STEPS`).
 pub const MAX_MONITOR_STEPS: usize = 100;
 
-/// Maximum `MonitorTest` runs per project in [`MONITOR_TEST_WINDOW_IN_MINUTES`].
-pub const MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW: i64 = 30;
+/// How many monitor tests a project runs in [`MONITOR_TEST_WINDOW_IN_MINUTES`].
+const MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW: u64 = 30;
 
-/// Rolling window in minutes for `MonitorTest` rate limiting.
-pub const MONITOR_TEST_WINDOW_IN_MINUTES: i64 = 10;
+/// How long a project's runs of monitor tests are counted together, from the first one on.
+const MONITOR_TEST_WINDOW_IN_MINUTES: u64 = 10;
 
 /// Notification contact tables requiring a `verificationCode` on create.
 pub const VERIFICATION_CODE_TABLES: &[&str] = &[
@@ -243,7 +243,6 @@ pub fn register_wave4_hooks(
     registry.register_additional(
         "MonitorTest",
         Arc::new(MonitorTestHooks {
-            postgres: deps.postgres.clone(),
             cache: deps.cache.clone(),
         }),
     )?;

@@ -175,15 +175,19 @@ mod tests {
     use axum::Router;
     use http_body_util::BodyExt;
     use ou_base_api::InMemoryAuthResolver;
+    use ou_cache::CacheBackend;
     use ou_config::{AppConfig, EnvSource};
     use ou_db_pg::metadata::find_table;
-    use ou_db_pg::InteractionProps;
+    use ou_db_pg::{
+        extract_uuid, DbError, InteractionProps, UserPermission, UserTenantAccessPermission,
+    };
     use ou_monitor::evaluator::CoreStatusWriter;
     use ou_monitor::records::MonitorRecords;
     use ou_testkit::TestPgDatabase;
     use ou_workers::execution::JobDeadline;
     use ou_workers::queues::QueueName;
     use ou_workers::PgQueueBackend;
+    use ou_workflow::principal::{RunAsGrant, RunPrincipal};
     use std::sync::Arc;
     use std::time::Duration;
     use tower::ServiceExt;
@@ -201,6 +205,7 @@ mod tests {
         _db: TestPgDatabase,
         pool: PgPool,
         database: AppDatabase,
+        cache: Arc<dyn CacheBackend>,
         routes: Router,
         consumer: ProbeMonitorTestConsumer,
         project: Uuid,
@@ -257,6 +262,7 @@ mod tests {
             let mut world = Self {
                 _db: db,
                 database,
+                cache: stores.app_cache(),
                 routes,
                 consumer: ProbeMonitorTestConsumer {
                     pool: pool.clone(),
@@ -295,6 +301,11 @@ mod tests {
 
         /// Somebody presses "Test Monitor" on a monitor with two steps.
         async fn start_test(&self) -> TestResult<Uuid> {
+            Ok(self.start_test_as(&InteractionProps::root()).await?)
+        }
+
+        async fn start_test_as(&self, props: &InteractionProps) -> Result<Uuid, DbError> {
+            let table = find_table("MonitorTest").ok_or_else(no_table)?;
             let step = |id: &str, url: &str, criteria: &str, is_online: &str| {
                 json!({"_type": "MonitorStep", "value": {
                     "id": id,
@@ -319,18 +330,39 @@ mod tests {
                 "projectId": self.project, "probeId": self.probe,
                 "monitorType": "API", "monitorSteps": steps, "isInQueue": true,
             });
-            let table = find_table("MonitorTest").ok_or("no MonitorTest table")?;
             let created = self
                 .database
                 .service()
                 .create(
                     table,
                     test.as_object().cloned().unwrap_or_default(),
-                    &InteractionProps::root(),
+                    props,
                     Vec::new(),
                 )
                 .await?;
-            Ok(serde_json::from_value(created.record["_id"].clone())?)
+            extract_uuid(&created.record["_id"])
+        }
+
+        async fn change_test_as(
+            &self,
+            props: &InteractionProps,
+            test: Uuid,
+            data: Value,
+        ) -> Result<u64, DbError> {
+            let table = find_table("MonitorTest").ok_or_else(no_table)?;
+            let data = data.as_object().cloned().unwrap_or_default();
+            let service = self.database.service();
+            service
+                .update_one_by_id(table, test, data, None, props)
+                .await
+        }
+
+        /// The tests that the probe is handed when it asks.
+        async fn handed_out(&self) -> TestResult<Vec<Value>> {
+            let asked = json!({"probeId": self.probe, "probeKey": PROBE_KEY, "limit": 10});
+            let answer = self.post("/probe-ingest/monitor-test/list", asked).await?;
+            let tests = answer["data"].as_array().ok_or("no list")?;
+            Ok(tests.iter().map(|test| test["_id"].clone()).collect())
         }
 
         /// The probe sends its answer for one step, and the server queues it.
@@ -370,6 +402,10 @@ mod tests {
             .await?;
             Ok(results.unwrap_or_default())
         }
+    }
+
+    fn no_table() -> DbError {
+        DbError::Database("no MonitorTest table".to_string())
     }
 
     /// What a probe says of the step that answers: a session cookie, an access token and
@@ -465,6 +501,79 @@ mod tests {
                 cause.ends_with("was refused") && !cause.contains("abc.def.ghi"),
                 "{cause}"
             );
+        }
+        Ok(())
+    }
+
+    /// However it is run: a person's, an API key's and a workflow's runs each count.
+    #[tokio::test]
+    async fn a_monitor_test_that_is_run_again_counts_as_a_new_one() -> TestResult {
+        let Some(world) = World::new().await? else {
+            return Ok(());
+        };
+        let project = world.project.to_string();
+        let id = Uuid::new_v4().to_string();
+        let mut person = InteractionProps::for_user(id.as_str(), Some(project.as_str()));
+        let mut api_key = InteractionProps::for_api_key(project.as_str(), id, Some("CI"));
+        for somebody in [&mut person, &mut api_key] {
+            let member = UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectMember")],
+                ..UserTenantAccessPermission::default()
+            };
+            let access = &mut somebody.user_tenant_access_permission;
+            access.insert(project.clone(), member);
+        }
+        let workflow = RunPrincipal {
+            project_id: project.clone(),
+            workflow_id: Uuid::new_v4().to_string(),
+            ..RunPrincipal::default()
+        };
+        let workflow = workflow.props(&RunAsGrant::default());
+
+        let again = json!({"isInQueue": true, "monitorStepProbeResponse": null});
+        let too_many = DbError::TooManyRequests(
+            "This project has already run 30 monitor tests in the last 10 minutes. Wait a few minutes and try again."
+                .to_string(),
+        );
+        for props in [&person, &api_key, &workflow] {
+            let test = world.start_test_as(props).await?;
+            assert_eq!(world.handed_out().await?, [json!(test)]);
+            for _ in 0..29 {
+                world.change_test_as(props, test, again.clone()).await?;
+            }
+            assert_eq!(world.handed_out().await?, [json!(test)]);
+            // The one after the thirtieth is refused, made or run again, and nothing is run.
+            let refused = world.change_test_as(props, test, again.clone()).await;
+            assert_eq!(refused, Err(too_many.clone()));
+            assert_eq!(world.start_test_as(props).await, Err(too_many.clone()));
+            assert_eq!(world.handed_out().await?, Vec::<Value>::new());
+            // What runs nothing is no run.
+            let tested = json!({"testedAt": "2026-12-27T00:00:00.000Z"});
+            assert_eq!(world.change_test_as(props, test, tested).await?, 1);
+
+            // The ten minutes are over.
+            let runs = format!("monitor-test-runs-{project}");
+            assert_eq!(world.cache.get(&runs).await?.as_deref(), Some("30"));
+            world.cache.delete(&runs).await?;
+            world.change_test_as(props, test, again.clone()).await?;
+            assert_eq!(world.handed_out().await?, [json!(test)]);
+            assert_eq!(world.cache.get(&runs).await?.as_deref(), Some("1"));
+
+            // A change has as many steps as a new one may have, and no more.
+            let steps = |count: usize| {
+                json!({"monitorSteps": {"_type": "MonitorSteps", "value": {
+                    "monitorStepsInstanceArray": vec![json!({}); count],
+                }}})
+            };
+            assert_eq!(world.change_test_as(props, test, steps(100)).await?, 1);
+            assert_eq!(
+                world.change_test_as(props, test, steps(101)).await,
+                Err(DbError::BadData(
+                    "A monitor can have at most 100 steps, and this one has 101. Split the checks across more monitors."
+                        .to_string()
+                ))
+            );
+            world.cache.delete(&runs).await?;
         }
         Ok(())
     }
