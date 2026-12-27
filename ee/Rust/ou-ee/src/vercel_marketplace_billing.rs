@@ -718,7 +718,8 @@ impl VercelBilling<'_> {
         };
         let now = Utc::now();
         let sent = async {
-            self.send_due_invoices(&mut current, now).await?;
+            self.send_due_invoices(&mut current, now, INVOICE_DELAY_IN_HOURS)
+                .await?;
             self.send_running_totals(&current, now).await
         }
         .await;
@@ -748,16 +749,28 @@ impl VercelBilling<'_> {
     async fn finish_deletion_locked(
         &self,
         records: &PgService,
+        current: VercelInstallation,
+    ) -> Result<(), String> {
+        self.finish_deletion_locked_at(records, current, Utc::now())
+            .await
+    }
+
+    async fn finish_deletion_locked_at(
+        &self,
+        records: &PgService,
         mut current: VercelInstallation,
+        now: DateTime<Utc>,
     ) -> Result<(), String> {
         for purchase in self.list_purchases(&current.installation_id).await? {
             if purchase.status != Some(PurchaseStatus::Cancelled) || purchase.project_id.is_some() {
                 self.deprovision(records, &purchase).await?;
             }
         }
-        let now = Utc::now();
         let finalized = async {
-            self.send_due_invoices(&mut current, now).await?;
+            // Every resource has already had its final usage reported above, so completed
+            // calendar months do not need to wait for the hourly report lag and are always
+            // billed under `oneuptime-{id}-YYYY-MM` rather than folded into `-final`.
+            self.send_due_invoices(&mut current, now, 0).await?;
             self.send_final_invoice(&mut current, now).await?;
             let credentials = self.credentials(&current)?;
             self.api
@@ -791,17 +804,19 @@ impl VercelBilling<'_> {
         Ok(())
     }
 
-    /// The invoice of every whole month since the last one, once its last hour is reported
-    /// (`sendDueInvoices`).
+    /// The invoice of every whole month since the last one (`sendDueInvoices`). Hourly runs wait
+    /// `delay_hours` after month-end so the last hour is reported first; uninstall has already
+    /// reported final usage for every resource and passes `0`.
     async fn send_due_invoices(
         &self,
         installation: &mut VercelInstallation,
         now: DateTime<Utc>,
+        delay_hours: i64,
     ) -> Result<(), String> {
         loop {
             let period_start = installation.uninvoiced_start();
             let period_end = start_of_next_month(period_start);
-            if period_end + ChronoDuration::hours(INVOICE_DELAY_IN_HOURS) > now {
+            if period_end + ChronoDuration::hours(delay_hours) > now {
                 return Ok(());
             }
             let external_id = format!(
@@ -1426,8 +1441,15 @@ mod tests {
     use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
     use crate::marketplace::CloudMarketplaceKind;
     use crate::plan_change_notices::SubscriptionNotices;
+    use axum::body::Bytes;
+    use axum::http::{StatusCode, Uri};
+    use axum::Router;
     use ou_cache::redis_semaphore::Semaphore;
     use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
 
     fn plan(value: &str) -> SubscriptionPlan {
         SubscriptionPlan::from_env_value(value)
@@ -1907,6 +1929,209 @@ mod tests {
             .fetch_one(&pool)
             .await?;
         assert!(installation_of(&bad_row).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_within_two_hours_of_month_start_never_double_bills_prior_month(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let answers: Arc<Mutex<VecDeque<(u16, String)>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let seen_srv = Arc::clone(&seen);
+        let answers_srv = Arc::clone(&answers);
+        let app = Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let seen_srv = Arc::clone(&seen_srv);
+            let answers_srv = Arc::clone(&answers_srv);
+            async move {
+                let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                seen_srv.lock().push((uri.to_string(), parsed));
+                let (status, resp) = answers_srv
+                    .lock()
+                    .pop_front()
+                    .unwrap_or((200, "{}".to_string()));
+                (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), resp)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let inst_id = "icfg_month_edge";
+        let inst_uuid = Uuid::new_v4();
+        let token = ou_crypto::encrypt("vercel-token", "secret");
+        let created_at = at("2026-01-10T00:00:00Z");
+        let uninstall_at = at("2026-02-01T00:30:00Z");
+        let retry_at = at("2026-02-01T02:15:00Z");
+
+        sqlx::query(
+            r#"INSERT INTO "VercelMarketplaceInstallation" (
+                   "_id", "version", "installationId", "status", "accessToken",
+                   "deleteRequestedAt", "invoicedUntil", "createdAt"
+               ) VALUES ($1, 1, $2, 'DeletePending', $3, $4, NULL, $5)"#,
+        )
+        .bind(inst_uuid)
+        .bind(inst_id)
+        .bind(&token)
+        .bind(uninstall_at)
+        .bind(created_at)
+        .execute(&pool)
+        .await?;
+
+        let sub_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Edge', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("edge-{project_id}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "MarketplaceSubscription" (
+                   _id, version, marketplace, "externalSubscriptionId", "externalCustomerId",
+                   "externalPlanId", status, "projectId", "isUsageMetered", details
+               ) VALUES ($1, 1, 'Vercel', 'res_1', $2, 'growth', 'Cancelled', NULL, true, $3)"#,
+        )
+        .bind(sub_id)
+        .bind(inst_id)
+        .bind(json!({ "name": "Shop" }))
+        .execute(&pool)
+        .await?;
+
+        for (start, end, units, usd) in [
+            (
+                at("2026-01-20T10:00:00Z"),
+                at("2026-01-20T11:00:00Z"),
+                500_i32,
+                5.0,
+            ),
+            (
+                at("2026-02-01T00:00:00Z"),
+                at("2026-02-01T00:30:00Z"),
+                100_i32,
+                1.0,
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MarketplaceUsageReport" (
+                       _id, version, "marketplaceSubscriptionId", "projectId", marketplace,
+                       "periodStart", "periodEnd", quantity, breakdown, status, attempts,
+                       "reportedAt", "createdByActorType"
+                   ) VALUES ($1, 1, $2, $3, 'Vercel', $4, $5, $6, $7, 'Reported', 1, NOW(), 'System')"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(sub_id)
+            .bind(project_id)
+            .bind(start)
+            .bind(end)
+            .bind(units)
+            .bind(json!({ "units": units, "planId": "price_growth", "seatsInUSD": usd }))
+            .execute(&pool)
+            .await?;
+        }
+
+        let mut parts = Parts::new(pool.clone(), sold(), Semaphore::in_process());
+        parts.api = VercelMarketplaceApi::new(reqwest::Client::new()).with_base_url(&origin);
+        let billing = parts.billing();
+        let records = PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::without_key(),
+        );
+
+        // Regular hourly billing at 00:30Z still honours INVOICE_DELAY_IN_HOURS (2h) and waits.
+        let mut hourly = billing
+            .find_installation(inst_id)
+            .await?
+            .ok_or("installation")?;
+        billing
+            .send_due_invoices(&mut hourly, uninstall_at, INVOICE_DELAY_IN_HOURS)
+            .await?;
+        assert!(seen.lock().is_empty());
+        assert_eq!(hourly.invoiced_until, None);
+
+        // Uninstall attempt 1 at 2026-02-01T00:30Z: simulate transient 503 after Vercel sees the
+        // request so invoicedUntil is not saved yet.
+        answers.lock().push_back((503, "try again".to_string()));
+        let first = billing
+            .find_installation(inst_id)
+            .await?
+            .ok_or("installation")?;
+        assert!(billing
+            .finish_deletion_locked_at(&records, first, uninstall_at)
+            .await
+            .is_err());
+
+        let attempt_one: Vec<(String, Value)> = seen.lock().drain(..).collect();
+        assert_eq!(attempt_one.len(), 1);
+        assert_eq!(
+            attempt_one[0].0,
+            format!("/v1/installations/{inst_id}/billing/invoices")
+        );
+        assert_eq!(
+            attempt_one[0].1["externalId"],
+            json!(format!("oneuptime-{inst_id}-2026-01"))
+        );
+        assert!(attempt_one[0].1.get("final").is_none());
+        assert_eq!(
+            attempt_one[0].1["period"],
+            json!({
+                "start": "2026-01-10T00:00:00.000Z",
+                "end": "2026-02-01T00:00:00.000Z",
+            })
+        );
+        assert_eq!(attempt_one[0].1["items"][0]["total"], json!("5.00"));
+
+        // Retry at 2026-02-01T02:15Z (after the 2-hour delay): January is retried with the exact
+        // same externalId (409 duplicate deduplicated by Vercel), then only February goes on
+        // `-final`, and billing finalizes.
+        answers.lock().push_back((409, "{}".to_string()));
+        answers
+            .lock()
+            .push_back((200, json!({ "invoiceId": "inv_feb" }).to_string()));
+        answers.lock().push_back((200, "{}".to_string()));
+        let second = billing
+            .find_installation(inst_id)
+            .await?
+            .ok_or("installation")?;
+        assert_eq!(second.invoiced_until, None);
+        billing
+            .finish_deletion_locked_at(&records, second, retry_at)
+            .await?;
+
+        let attempt_two: Vec<(String, Value)> = seen.lock().drain(..).collect();
+        assert_eq!(attempt_two.len(), 3);
+        assert_eq!(
+            attempt_two[0].1["externalId"], attempt_one[0].1["externalId"],
+            "January retry must use the identical externalId"
+        );
+        assert_eq!(attempt_two[0].1["items"][0]["total"], json!("5.00"));
+        assert_eq!(
+            attempt_two[1].1["externalId"],
+            json!(format!("oneuptime-{inst_id}-final"))
+        );
+        assert_eq!(attempt_two[1].1["final"], json!(true));
+        assert_eq!(
+            attempt_two[1].1["period"],
+            json!({
+                "start": "2026-02-01T00:00:00.000Z",
+                "end": "2026-02-01T02:15:00.000Z",
+            })
+        );
+        assert_eq!(attempt_two[1].1["items"][0]["total"], json!("1.00"));
+        assert_eq!(
+            attempt_two[2].0,
+            format!("/v1/installations/{inst_id}/billing/finalize")
+        );
+
+        let done = billing
+            .find_installation(inst_id)
+            .await?
+            .ok_or("installation")?;
+        assert_eq!(done.status, INSTALLATION_DELETED);
+        assert_eq!(done.invoiced_until, Some(retry_at));
         Ok(())
     }
 }
