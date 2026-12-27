@@ -7,7 +7,9 @@ use ou_i18n::ServerTranslator;
 use ou_notifications::email_color::template_variables;
 use ou_notifications::email_preheader;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::subscriber_messages::{state_heading, SubscriberEmail};
+use ou_notifications::subscriber_messages::{
+    state_heading, subscriber_email_footer, SubscriberEmail,
+};
 use serde_json::{json, Map, Value};
 
 /// The subject of the email about `event`. `is_page_template`: as a page's own template that
@@ -81,6 +83,7 @@ fn values(
         &payload.told_state(translator).unwrap_or_default(),
         translator,
     );
+    let footer = subscriber_email_footer(page.footer_text.as_deref(), translator);
     for (name, value) in [
         ("statusPageName", page.name.as_str()),
         ("statusPageUrl", &page.url),
@@ -88,7 +91,7 @@ fn values(
         ("unsubscribeUrl", unsubscribe_url),
         ("logoUrl", &page.logo_url),
         ("isPublicStatusPage", is_public),
-        ("subscriberEmailNotificationFooterText", &page.footer_text),
+        ("subscriberEmailNotificationFooterText", &footer),
         ("preheader", &preheader(event, translator)),
         ("emailTitle", &title),
         ("resourcesAffected", &resources.html),

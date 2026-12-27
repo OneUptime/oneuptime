@@ -691,7 +691,7 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
 fn status_page_subscriber_report_template_renders_full_sections(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let page = LoadedStatusPage {
-        footer_text: "Thank you for subscribing.".to_string(),
+        footer_text: Some("Thank you for subscribing.".to_string()),
         allow_choose_resources: true,
         allow_choose_event_types: true,
         ..page_dated_in(&json!(["UTC"]))
@@ -711,8 +711,38 @@ fn status_page_subscriber_report_template_renders_full_sections(
         start_date: "Apr 1, 2026".to_string(),
         end_date: "Apr 8, 2026".to_string(),
     };
+    let english = ServerTranslator::for_reader(Some("en"));
     let vars = build_status_page_report_template_vars(StatusPageReportTemplateInput {
         page: &page,
+        translator: &english,
+        period: &period_texts,
+        report_timezone: "UTC",
+        average_uptime_percent: "99.92%",
+        total_downtime_in_hours_and_minutes: "0h 15m",
+        total_incidents: 2,
+        has_resources: true,
+        has_uptime: true,
+        report_resources: vec![row.clone()],
+        report_rows: vec![row.clone()],
+    });
+    let html = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
+    assert!(html.contains("Uptime Report: Acme Status"));
+    assert!(html.contains("99.92%"));
+    assert!(html.contains("0h 15m"));
+    assert!(html.contains("Payments API"));
+    assert!(html.contains("Per-resource breakdown"));
+    assert!(html.contains("Apr 1, 2026"));
+    assert!(html.contains("Thank you for subscribing."));
+
+    // Without custom footer text, the report uses the Dashboard default footer in the email's language.
+    let default_page = LoadedStatusPage {
+        footer_text: None,
+        ..page
+    };
+    let german = ServerTranslator::for_reader(Some("de"));
+    let de_vars = build_status_page_report_template_vars(StatusPageReportTemplateInput {
+        page: &default_page,
+        translator: &german,
         period: &period_texts,
         report_timezone: "UTC",
         average_uptime_percent: "99.92%",
@@ -723,13 +753,8 @@ fn status_page_subscriber_report_template_renders_full_sections(
         report_resources: vec![row.clone()],
         report_rows: vec![row],
     });
-    let html = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
-    assert!(html.contains("Uptime Report: Acme Status"));
-    assert!(html.contains("99.92%"));
-    assert!(html.contains("0h 15m"));
-    assert!(html.contains("Payments API"));
-    assert!(html.contains("Per-resource breakdown"));
-    assert!(html.contains("Apr 1, 2026"));
+    let de_html = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(de_vars))?;
+    assert!(de_html.contains("weil Sie diese Statusseite abonniert haben."));
     Ok(())
 }
 
@@ -3088,7 +3113,10 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     assert_eq!(loaded_pages.len(), 1);
     let address = on_ou_test.of_status_page(&pool, page_id).await?;
     assert_eq!(address, "https://status.acme.test");
-    assert_eq!(loaded_pages[0].footer_text, "Custom Footer Text");
+    assert_eq!(
+        loaded_pages[0].footer_text.as_deref(),
+        Some("Custom Footer Text")
+    );
     assert!(loaded_pages[0]
         .logo_url
         .ends_with(&format!("/status-page-api/logo/{page_id}")));

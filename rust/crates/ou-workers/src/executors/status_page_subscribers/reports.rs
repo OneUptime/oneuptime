@@ -33,6 +33,7 @@ use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::subscriber_messages::subscriber_email_footer;
 use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -1343,6 +1344,7 @@ impl ComputedStatusPageReport {
         let total_downtime = write_downtime(self.total_downtime_minutes, language);
         let mut vars = build_status_page_report_template_vars(StatusPageReportTemplateInput {
             page,
+            translator,
             period: &period_texts,
             report_timezone: &period.timezone,
             average_uptime_percent: &average_uptime,
@@ -1892,6 +1894,7 @@ fn compute_report_group_metrics(
 
 pub(super) struct StatusPageReportTemplateInput<'a> {
     pub(super) page: &'a LoadedStatusPage,
+    pub(super) translator: &'a ServerTranslator,
     pub(super) period: &'a StatusPageReportPeriodTexts,
     pub(super) report_timezone: &'a str,
     pub(super) average_uptime_percent: &'a str,
@@ -1908,6 +1911,7 @@ pub(super) fn build_status_page_report_template_vars(
 ) -> Map<String, Value> {
     let StatusPageReportTemplateInput {
         page,
+        translator,
         period,
         report_timezone,
         average_uptime_percent,
@@ -1939,7 +1943,10 @@ pub(super) fn build_status_page_report_template_vars(
     );
     vars.insert(
         "subscriberEmailNotificationFooterText".to_string(),
-        json!(page.footer_text),
+        json!(subscriber_email_footer(
+            page.footer_text.as_deref(),
+            translator
+        )),
     );
     vars.insert("reportPeriod".to_string(), json!(period.period_name));
     vars.insert(

@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "Dette er et testopkald fra {{product}}.",
   "This is a test call from {{product}}. Calls from this server work.": "Dette er et testopkald fra {{product}}. Opkald fra denne server virker.",
   "This is a test page. Nothing is wrong.": "Dette er et testkald. Der er ikke noget galt.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "Dette er en automatisk e-mail, som er sendt til dig, fordi du abonnerer på denne statusside.",
   "This is now the email address of your {{product}} account.": "Dette er nu e-mailadressen på din {{product}}-konto.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Dette link udløber om 24 timer. Hvis du ikke har tilmeldt dig, kan du ignorere denne e-mail, så bliver du ikke tilmeldt.",
   "This link works for {{count}} hours, and only once.": "Dette link virker i {{count}} timer og kun én gang.",

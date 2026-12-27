@@ -383,17 +383,21 @@ fn every_email_says_what_happened_and_what_is_new() -> TestResult {
 }
 
 /// A page's own footer is shown as it was typed, on the lines it has, and a link in it is one.
+/// Without a custom footer, the Dashboard default footer is used, translated into the email's
+/// language.
 #[test]
 fn every_email_ends_with_the_footer_that_was_typed() -> TestResult {
     let page = LoadedStatusPage {
-        footer_text: "Shop & Co. <Berlin>\n<a href=\"https://example.com/help\">Get help</a>"
-            .to_owned(),
+        footer_text: Some(
+            "Shop & Co. <Berlin>\n<a href=\"https://example.com/help\">Get help</a>".to_owned(),
+        ),
         ..page_dated_in(&json!(["UTC"]))
     };
     let shown =
         "Shop &amp; Co. &lt;Berlin&gt;<br/><a href=\"https://example.com/help\">Get help</a>";
     let affected = core_and_website();
     let english = ServerTranslator::for_reader(Some("en"));
+    let german = ServerTranslator::for_reader(Some("de"));
     for kind in KINDS {
         let payload = event(kind);
         let event = EventOnPage::new(kind, &payload, &page, &affected);
@@ -403,12 +407,46 @@ fn every_email_ends_with_the_footer_that_was_typed() -> TestResult {
         assert!(html.contains(shown), "{kind:?}: {html}");
     }
 
+    // Without custom footer text, the default matches Dashboard's DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT
+    // in English and translates into the subscriber's language.
+    let default_page = LoadedStatusPage {
+        footer_text: None,
+        default_language: "de".to_owned(),
+        ..page_dated_in(&json!(["UTC"]))
+    };
+    let expected_en =
+        "This is an automated email sent to you because you are subscribed to this Status Page.";
+    let expected_de = "Dies ist eine automatische E-Mail, die an Sie gesendet wurde, weil Sie diese Statusseite abonniert haben.";
+    let payload = event(Kind::IncidentCreated);
+    let default_event = EventOnPage::new(Kind::IncidentCreated, &payload, &default_page, &affected);
+    let en_mail = own_email(&default_event, UNSUBSCRIBE, &english);
+    let en_html = render_email_template(
+        en_mail.template_type.as_deref().ok_or("no template")?,
+        &Value::Object(en_mail.vars),
+    )?;
+    assert!(en_html.contains(expected_en), "{en_html}");
+    assert!(
+        !en_html.contains("You are receiving this email because you subscribed to status updates.")
+    );
+    let de_mail = own_email(&default_event, UNSUBSCRIBE, &german);
+    let de_html = render_email_template(
+        de_mail.template_type.as_deref().ok_or("no template")?,
+        &Value::Object(de_mail.vars),
+    )?;
+    assert!(de_html.contains(expected_de), "{de_html}");
+
     // The one event whose own template has a name for it.
     let kind = Kind::ScheduledMaintenanceCreated;
     let payload = event(kind);
     let values = EventOnPage::new(kind, &payload, &page, &affected).template_values("");
     let placeholder = "{{subscriberEmailNotificationFooterText}}";
     assert_eq!(values.in_email(placeholder, UNSUBSCRIBE), shown);
+    let default_values =
+        EventOnPage::new(kind, &payload, &default_page, &affected).template_values("");
+    assert_eq!(
+        default_values.in_email(placeholder, UNSUBSCRIBE),
+        expected_de
+    );
     Ok(())
 }
 

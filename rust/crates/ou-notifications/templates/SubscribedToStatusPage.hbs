@@ -11,6 +11,10 @@
 
 {{> UnsubscribeBlock this}}
 
+{{#if subscriberEmailNotificationFooterText}}
+{{> InfoBlock info=(textWithLinksHtml subscriberEmailNotificationFooterText) }}
+
+{{/if}}
 {{> VerticalSpace this}}
 
 {{> End this}}
