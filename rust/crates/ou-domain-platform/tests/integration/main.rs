@@ -163,6 +163,7 @@ mod subscriber_resources_pg;
 mod team_subscriber_limits_pg;
 mod teams_app_package;
 mod teams_connect;
+mod test_notifications_pg;
 mod threat_intel_feed_hooks;
 mod threat_intel_feed_polls;
 mod threat_intel_let_go;

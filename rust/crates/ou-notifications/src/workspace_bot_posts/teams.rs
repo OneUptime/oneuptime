@@ -246,6 +246,45 @@ impl WorkspaceBotPosts {
         Ok(teams)
     }
 
+    /// The channels of a team, as Microsoft Graph lists them now.
+    async fn channels_of_team(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+        team_id: &str,
+    ) -> Result<Vec<Channel>, NotPosted> {
+        let token = self.graph_token(project_id, auth).await?;
+        let url = self.graph_url(&format!("/teams/{}/channels", encode(team_id)));
+        let answer = self.graph_get(&url, &token).await.map_err(|err| {
+            NotPosted::refused(describe_teams_error(&err), of_microsoft_teams(&err, false))
+        })?;
+        let listed = answer.get("value").and_then(Value::as_array);
+        let channels = listed
+            .into_iter()
+            .flatten()
+            .map(|channel| teams_channel(channel, team_id));
+        Ok(channels
+            .filter(|channel| !channel.id.is_empty() && !channel.name.is_empty())
+            .collect())
+    }
+
+    /// The id and the name of each channel of a team that the bot can post in: Microsoft Teams
+    /// lets no bot post in a shared one (`getAllWorkspaceChannels`).
+    pub async fn teams_channels(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+        team_id: &str,
+    ) -> Result<Vec<(String, String)>, String> {
+        let channels = self.channels_of_team(project_id, auth, team_id).await;
+        let channels = channels.map_err(|not_read| not_read.reason)?;
+        Ok(channels
+            .into_iter()
+            .filter(|channel| channel.membership_type.as_deref() != Some("shared"))
+            .map(|channel| (channel.id, channel.name))
+            .collect())
+    }
+
     /// A channel of a team by its name (`getWorkspaceChannelByName`).
     pub(super) async fn find_teams_channel(
         &self,
@@ -254,29 +293,11 @@ impl WorkspaceBotPosts {
         team_id: &str,
         channel_name: &str,
     ) -> Result<Option<Channel>, NotPosted> {
-        let token = self.graph_token(project_id, auth).await?;
         let wanted = channel_name.to_lowercase();
-        let answer = self
-            .graph_get(
-                &self.graph_url(&format!("/teams/{}/channels", encode(team_id))),
-                &token,
-            )
-            .await
-            .map_err(|err| {
-                NotPosted::refused(describe_teams_error(&err), of_microsoft_teams(&err, false))
-            })?;
-        Ok(answer
-            .get("value")
-            .and_then(Value::as_array)
+        let channels = self.channels_of_team(project_id, auth, team_id).await?;
+        Ok(channels
             .into_iter()
-            .flatten()
-            .find(|channel| {
-                channel
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| !name.is_empty() && name.to_lowercase() == wanted)
-            })
-            .map(|channel| teams_channel(channel, team_id)))
+            .find(|channel| channel.name.to_lowercase() == wanted))
     }
 
     /// A channel of a team by its id (`getWorkspaceChannelFromChannelId`); one Graph does not

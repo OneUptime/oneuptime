@@ -205,9 +205,6 @@ pub(super) const TEST_SEND_CHECKS: &[Check] = &[
     Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
 ];
 
-/// `/mattermost/channels/test`.
-pub(super) static MATTERMOST_TEST_SEND: CallerGuard = CallerGuard::sent(TEST_SEND_CHECKS);
-
 /// What `PUT /slack/channel-cache` refuses a caller who may not manage the
 /// connection with.
 pub(super) const SLACK_CHANNEL_CACHE_REFUSED: &str =

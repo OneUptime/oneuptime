@@ -208,7 +208,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/slack/channels", get(slack_list_channels))
         .route("/slack/get-all-channels", get(slack_channel_cache))
         .route("/slack/channel-cache", put(slack_replace_channel_cache))
-        .route("/slack/channels/test", post(slack_test_channel))
+        .route("/slack/channels/test", test_of(Destination::SlackChannel))
         // -- MicrosoftTeamsAPI (admin consent, sign-in, teams, channels, chats, #14449 F1) --
         .route("/microsoft-teams/app-manifest-zip", get(teams_app_manifest))
         .route(
@@ -228,10 +228,16 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/microsoft-teams/teams", get(teams_list_teams))
         .route("/microsoft-teams/refresh-teams", post(teams_refresh_teams))
         .route("/microsoft-teams/channels", get(teams_list_channels))
-        .route("/microsoft-teams/channels/test", post(teams_test_channel))
+        .route(
+            "/microsoft-teams/channels/test",
+            test_of(Destination::TeamsChannel),
+        )
         .route("/microsoft-teams/chats", get(teams_list_chats))
         .route("/microsoft-teams/chats/refresh", post(teams_refresh_chats))
-        .route("/microsoft-teams/chats/test", post(teams_test_chat))
+        .route(
+            "/microsoft-teams/chats/test",
+            test_of(Destination::TeamsChat),
+        )
         // -- MatrixAPI (test, connect, sign-in, appservice, #14449 F1) --
         .route("/matrix/test", post(matrix_test_connection))
         .route("/matrix/connect", post(matrix_connect))
@@ -248,7 +254,10 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- MattermostAPI (live Postgres connect/teams/channels/interactive, #14449 F1 & #14450 F2) --
         .route("/mattermost/teams", post(mattermost_list_teams))
         .route("/mattermost/connect", post(mattermost_connect))
-        .route("/mattermost/channels/test", post(mattermost_test_channel))
+        .route(
+            "/mattermost/channels/test",
+            test_of(Destination::MattermostChannel),
+        )
         .route("/mattermost/sign-in-link", post(mattermost_sign_in_link))
         .route("/mattermost/interactive", post(mattermost_interactive))
         .route("/mattermost/dialog", post(mattermost_dialog))
