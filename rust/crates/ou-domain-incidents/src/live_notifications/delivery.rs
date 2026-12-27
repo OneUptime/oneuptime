@@ -453,18 +453,15 @@ impl LiveNotificationDispatcher {
         let vapid_subject = vapid_subject(&env);
         let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
         let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
+        // A browser shows a push in the place of the last one with the same tag: a page only in
+        // the place of an earlier one about the same record. No notice to an owner has its tag,
+        // nor what an observer is told, who is not asked to acknowledge.
         let push_tag = if page.is_test_page {
-            "oneuptime-test-page"
-        } else if page.incident_id.is_some() {
-            "incident-created"
-        } else if page.alert_id.is_some() {
-            "alert-created"
-        } else if page.incident_episode_id.is_some() {
-            "incident-episode-created"
-        } else if page.alert_episode_id.is_some() {
-            "alert-episode-created"
+            "oneuptime-test-page".to_string()
+        } else if content.is_observer_page {
+            format!("on-call-observer-page-{entity_id}")
         } else {
-            "oneuptime-notification"
+            format!("on-call-page-{entity_id}")
         };
         let msg = DevicePushMessage {
             device_token: &target.destination,
@@ -487,7 +484,7 @@ impl LiveNotificationDispatcher {
             },
             category_id: Some(category_id),
             data,
-            tag: Some(push_tag),
+            tag: Some(&push_tag),
             icon: None,
             badge: None,
             require_interaction: !page.is_test_page,

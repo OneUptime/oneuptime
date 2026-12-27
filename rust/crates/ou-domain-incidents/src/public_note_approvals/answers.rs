@@ -40,17 +40,9 @@ impl Answer<'_> {
         } else {
             format!("Your public note on {label}")
         };
-        let (decision, email_title, tag) = match self.rejected_because {
-            None => (
-                "Approved",
-                format!("Public note approved: {label}"),
-                "public-note-approval-approved",
-            ),
-            Some(_) => (
-                "Rejected",
-                format!("Public note rejected: {label}"),
-                "public-note-approval-rejected",
-            ),
+        let (decision, email_title) = match self.rejected_because {
+            None => ("Approved", format!("Public note approved: {label}")),
+            Some(_) => ("Rejected", format!("Public note rejected: {label}")),
         };
         let lead = match (self.rejected_because, note.is_edit) {
             (None, false) => {
@@ -93,7 +85,7 @@ impl Answer<'_> {
         .map(|(name, value)| (name.to_string(), Value::from(value)))
         .collect();
         OwnerPush::generic(&email_title, &push_body, Some(notes_url))
-            .with_tag(tag)
+            .with_tag(format!("public-note-approval-decided-{}", note.id))
             .carry_data_in(&mut vars);
         SendUserNotificationRequest {
             project_id: note.project_id,
@@ -175,6 +167,7 @@ impl PublicNoteAsks {
 mod tests {
     use super::super::asks::tests::{note, record};
     use super::*;
+    use ou_workers::owner_words::PUSH_TAG_VAR;
 
     const ANA: Uuid = Uuid::from_u128(8);
 
@@ -222,6 +215,17 @@ mod tests {
             answer(true, None).email_envelope.vars["leadSentence"],
             "Your edit of a public note on Incident INC-42 was approved by Bob. Status pages now show the edited note."
         );
+    }
+
+    /// In a browser, how it was decided in the end takes the place of what was said before, and
+    /// not that of another note's.
+    #[test]
+    fn what_became_of_a_note_is_shown_once_for_each_note() {
+        let tag = format!("public-note-approval-decided-{}", note(false).id);
+        for rejected_because in [None, Some("Say since when.")] {
+            let vars = answer(false, rejected_because).email_envelope.vars;
+            assert_eq!(vars[PUSH_TAG_VAR], tag);
+        }
     }
 
     #[test]

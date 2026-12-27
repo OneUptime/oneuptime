@@ -35,7 +35,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
-use ou_workers::owner_words::PUSH_REQUIRE_INTERACTION_VAR;
+use ou_workers::owner_words::{PUSH_REQUIRE_INTERACTION_VAR, PUSH_TAG_VAR};
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
@@ -843,6 +843,11 @@ fn handoff_request(
     if notice == HandoffNotice::Next && !shift.cover_link.is_empty() {
         set("getCoverLink", shift.cover_link.clone());
     }
+    // A schedule on several policies is told of once for each.
+    set(
+        PUSH_TAG_VAR,
+        format!("{event_type}-{schedule_id}-{}", policy.policy_id),
+    );
     // A browser keeps it on the screen until whoever is on call now has seen it.
     if notice == HandoffNotice::Started {
         vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
@@ -1157,12 +1162,11 @@ mod tests {
         assert!(group_handoff_policies(&[attachment((payments, "P"), &first, true)]).is_empty());
     }
 
-    /// What says that a shift began stays on the screen of a browser until it is closed.
-    #[test]
-    fn only_a_shift_that_begins_stays_on_the_screen() {
+    /// What the email's vars say of a notice about the policy `policy` and the schedule `schedule`.
+    fn vars_of(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> Map<String, Value> {
         let policy = HandoffPolicy {
             project_id: Uuid::nil(),
-            policy_id: Uuid::nil(),
+            policy_id: policy,
             policy_name: "Payments".to_string(),
             schedule_name: "Primary".to_string(),
             schedule_timezone: None,
@@ -1178,15 +1182,42 @@ mod tests {
             turn_ends_at: None,
             cover_link: String::new(),
         };
+        let request = handoff_request(notice, &policy, schedule, Uuid::nil(), &reader, &shift, "");
+        request.email_envelope.vars
+    }
+
+    /// What says that a shift began stays on the screen of a browser until it is closed.
+    #[test]
+    fn only_a_shift_that_begins_stays_on_the_screen() {
         let stays = |notice| {
-            let user = Uuid::nil();
-            let request = handoff_request(notice, &policy, user, user, &reader, &shift, "");
-            let vars = request.email_envelope.vars;
+            let vars = vars_of(notice, Uuid::nil(), Uuid::nil());
             vars.get(PUSH_REQUIRE_INTERACTION_VAR) == Some(&Value::Bool(true))
         };
         assert!(stays(HandoffNotice::Started));
         assert!(!stays(HandoffNotice::Ended));
         assert!(!stays(HandoffNotice::Next));
+    }
+
+    /// Each schedule's, and each policy's a schedule is on: a browser shows them all.
+    #[test]
+    fn news_of_a_shift_takes_no_place_of_another_schedules_or_policys() {
+        let mut tags = HashSet::new();
+        for notice in [
+            HandoffNotice::Started,
+            HandoffNotice::Ended,
+            HandoffNotice::Next,
+        ] {
+            for policy in [1, 2] {
+                for schedule in [3, 4] {
+                    let (policy, schedule) = (Uuid::from_u128(policy), Uuid::from_u128(schedule));
+                    let tag = vars_of(notice, policy, schedule).remove(PUSH_TAG_VAR);
+                    let tag = tag.map(|tag| tag.to_string()).unwrap_or_default();
+                    assert!(tag.contains(&schedule.to_string()), "{tag}");
+                    assert!(tag.contains(&policy.to_string()), "{tag}");
+                    assert!(tags.insert(tag));
+                }
+            }
+        }
     }
 
     #[test]

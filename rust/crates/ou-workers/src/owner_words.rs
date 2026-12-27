@@ -16,7 +16,9 @@ pub const PUSH_DATA_VAR: &str = "pushData";
 
 /// The email var that carries a browser push notification's replacement tag
 /// (`PushNotificationMessage.tag`): a browser puts it in the place of the last one with the same
-/// tag. A notice without a tag takes the place only of one of its own event type.
+/// tag. A tag that does not end with an id is given the record that the notice is about, or the
+/// page it opens, when it is sent; a notice of several records, or of one that neither its data
+/// nor its page names, ends its tag with the right id itself.
 pub const PUSH_TAG_VAR: &str = "pushTag";
 
 /// The email var that carries a browser push notification's icon URL
@@ -292,7 +294,7 @@ pub struct OwnerPush {
     pub body: String,
     /// The page a tap opens (`clickAction`); none for a push that opens none.
     pub url: Option<String>,
-    /// Browser notification replacement tag (`PushNotificationMessage.tag`).
+    /// Browser notification replacement tag ([`PUSH_TAG_VAR`]).
     pub tag: Option<String>,
     /// Whether the browser keeps the notification on screen until dismissed.
     pub require_interaction: bool,
@@ -319,7 +321,7 @@ impl OwnerPush {
         }
     }
 
-    /// Sets the browser notification replacement tag (`PushNotificationMessage.tag`).
+    /// Sets the browser notification replacement tag ([`PUSH_TAG_VAR`]).
     pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
         let tag = tag.into();
         if !tag.is_empty() {
