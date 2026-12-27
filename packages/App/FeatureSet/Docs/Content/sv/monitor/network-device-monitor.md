@@ -123,7 +123,7 @@ Lämna det hopfällt så pingas enheten bara: det hopfällda avsnittet säger de
 | --- | --- | --- |
 | SNMP-version | V1, V2c eller V3. | Ja, börjar på V2c |
 | SNMP Community String | v1- eller v2c-community string, till exempel `public`. | Nej: tomt betyder bara ping |
-| SNMP Port | UDP-porten som agenten lyssnar på. | Nej, 161 som standard |
+| SNMP Port | UDP-porten som agenten lyssnar på. Står den på 161 gäller porten i den inloggningsprofil som enheten använder. | Nej, 161 som standard |
 | SNMP Credential Profile | En sparad uppsättning autentiseringsuppgifter som används i stället för att skriva uppgifter här. | Nej |
 @tab SNMPv3
 | Fält | Beskrivning | Obligatoriskt |
@@ -237,6 +237,8 @@ flowchart TB
 
 Platssteget läser enhetens egen plats och inget längre: en enhet i en Unit tar inte en profil som är satt på Region ovanför den. En plats standardsond når däremot ned genom trädet, eftersom en sond kopieras till enheten en gång medan autentiseringsuppgifter läses om vid varje avsökning; [Nätverksplatser](/docs/monitor/network-sites#standardvärden-för-övervakning) har detaljerna.
 
+**SNMP Port** hör till enheten, inte till dess autentiseringsuppgifter, så den gäller vilka av dem enheten än walkas med. En enhet vars port står på 161 walkas på porten i den profil som dess autentiseringsuppgifter kommer från, och på 161 utan en profil. Dess sida **Inställningar** säger vilken port det är.
+
 ### Sidan SNMP-autentiseringsuppgifter
 
 **Nätverk → Inställningar → SNMP-autentiseringsuppgifter** innehåller projektets autentiseringsprofiler. En profil är en namngiven uppsättning — en v1- eller v2c-community string, eller en v3-användare med sin säkerhetsnivå, sina protokoll och nycklar — som hur många enheter och platser som helst pekar på. Inget kopieras till enheterna, så att byta en community string är en redigering här, och varje enhet som använder profilen tar det nya värdet vid sin nästa avsökning.
@@ -263,7 +265,7 @@ Sidan **Enheter** visar en banderoll när projektet har enheter med åsidosättn
 
 ### SNMPv3-kontexter
 
-En agent kan svara för flera enheter på en adress, var och en i sin egen SNMPv3-kontext: ett Brocade-chassi med Virtual Fabrics svarar för varje logisk switch i kontexten `VF:` och dess fabric-ID. Lägg till en enhet per logisk switch på den adressen, med SNMP v3, och ange för var och en dess **SNMP v3-kontext** på dess sida **Inställningar**; en enhet utan kontext frågas i agentens standardkontext. Kontexten hör till enheten, inte till dess inloggningsuppgifter, så den gäller med vilken inloggningsprofil enheten än använder.
+En agent kan svara för flera enheter på en adress, var och en i sin egen SNMPv3-kontext: ett Brocade-chassi med Virtual Fabrics svarar för varje logisk switch i kontexten `VF:` och dess fabric-ID. Lägg till en enhet per logisk switch på den adressen, med SNMP v3, och ange för var och en dess **SNMP v3-kontext** på dess sida **Inställningar**; en enhet utan kontext frågas i agentens standardkontext. Kontexten hör till enheten, inte till dess inloggningsuppgifter, så den gäller med vilken inloggningsprofil enheten än använder. Detsamma gäller dess **SNMP Port**, om den inte står på 161.
 
 En sond från före SNMPv3-kontexter skulle fråga standardkontexten i stället, så tills den är uppdaterad pingar den bara en sådan enhet. Varje SNMPv3-trap nämner också sin kontext och utlöses bara på den enhet som frågas i den kontexten; en trap i en kontext där ingen enhet frågas loggas som omatchad.
 

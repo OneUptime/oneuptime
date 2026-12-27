@@ -21,7 +21,7 @@ use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{
     build_snmp_monitor_config, build_snmp_v3_auth, hydrate_network_device_monitors,
-    SnmpCredentialCarrier,
+    SnmpCredentialCarrier, SnmpDevice,
 };
 use ou_monitor::network_device_stale::{
     classify_stale_poll, probe_backlog_in_minutes, run_stale_poll_sweep, spell_of,
@@ -853,9 +853,12 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     assert!(v3_carrier.has_usable_credentials());
     assert!(!format!("{v3_carrier:?}").contains("auth-secret"));
     assert!(build_snmp_v3_auth(&v3_carrier).is_some());
-    assert!(
-        build_snmp_monitor_config("10.0.0.1", &v3_carrier, Vec::new(), true, Some("vrf-a"))
-            .is_object()
+    let mut in_a_context = SnmpDevice::default();
+    in_a_context.snmp_v3_context_name = Some("vrf-a".to_string());
+    assert_eq!(
+        build_snmp_monitor_config(&in_a_context, &v3_carrier, Vec::new(), true)["snmpV3Auth"]
+            ["contextName"],
+        "vrf-a"
     );
 
     // --- probe_flow_syslog pure helpers ---

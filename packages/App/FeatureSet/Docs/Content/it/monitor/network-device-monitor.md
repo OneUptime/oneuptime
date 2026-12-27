@@ -123,7 +123,7 @@ Lascialo chiuso e il dispositivo riceve solo il ping: la sezione chiusa lo dice 
 | --- | --- | --- |
 | Versione SNMP | V1, V2c o V3. | Sì, parte da V2c |
 | SNMP Community String | La community string v1 o v2c, come `public`. | No: vuota significa solo ping |
-| SNMP Port | La porta UDP su cui è in ascolto l'agente. | No, 161 per impostazione predefinita |
+| SNMP Port | La porta UDP su cui è in ascolto l'agente. Se resta a 161, vale la porta del profilo di credenziali che il dispositivo usa. | No, 161 per impostazione predefinita |
 | SNMP Credential Profile | Un insieme di credenziali salvato da usare invece di digitare qui le credenziali. | No |
 @tab SNMPv3
 | Campo | Descrizione | Obbligatorio |
@@ -237,6 +237,8 @@ flowchart TB
 
 Il passaggio del sito legge il sito del dispositivo e nient'altro: un dispositivo in un'unità non prende un profilo impostato sulla regione sopra di essa. La sonda predefinita di un sito invece scende lungo l'albero, perché una sonda viene copiata una volta sul dispositivo mentre le credenziali vengono rilette a ogni polling; [Siti di rete](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio) contiene i dettagli.
 
+La **SNMP Port** è del dispositivo, non delle sue credenziali, quindi vale con qualunque di esse venga eseguito il walk. Un dispositivo la cui porta resta a 161 viene sottoposto a walk sulla porta del profilo da cui vengono le sue credenziali, e su 161 senza un profilo. La sua pagina **Impostazioni** dice quale porta è.
+
 ### La pagina Credenziali SNMP
 
 **Rete → Impostazioni → Credenziali SNMP** contiene i profili di credenziali del progetto. Un profilo è un insieme con un nome — una community string v1 o v2c, o un utente v3 con il suo livello di sicurezza, i suoi protocolli e le sue chiavi — a cui puntano quanti dispositivi e siti vuoi. Nulla viene copiato sui dispositivi, quindi ruotare una community string è una sola modifica qui, e ogni dispositivo che usa il profilo prende il nuovo valore al polling successivo.
@@ -263,7 +265,7 @@ La pagina **Dispositivi** mostra un banner quando il progetto contiene dispositi
 
 ### Contesti SNMPv3
 
-Un agente può rispondere per più dispositivi a uno stesso indirizzo, ciascuno nel proprio contesto SNMPv3: uno chassis Brocade con Virtual Fabrics risponde per ogni switch logico nel contesto `VF:` seguito dal suo ID di fabric. Aggiungi un dispositivo per switch logico a quell'indirizzo, con SNMP v3, e imposta per ciascuno il **Contesto SNMP v3** nella sua pagina **Impostazioni**; un dispositivo senza contesto viene interrogato nel contesto predefinito dell'agente. Il contesto è del dispositivo, non delle sue credenziali, quindi vale con qualunque profilo di credenziali usi il dispositivo.
+Un agente può rispondere per più dispositivi a uno stesso indirizzo, ciascuno nel proprio contesto SNMPv3: uno chassis Brocade con Virtual Fabrics risponde per ogni switch logico nel contesto `VF:` seguito dal suo ID di fabric. Aggiungi un dispositivo per switch logico a quell'indirizzo, con SNMP v3, e imposta per ciascuno il **Contesto SNMP v3** nella sua pagina **Impostazioni**; un dispositivo senza contesto viene interrogato nel contesto predefinito dell'agente. Il contesto è del dispositivo, non delle sue credenziali, quindi vale con qualunque profilo di credenziali usi il dispositivo. Lo stesso vale per la sua **SNMP Port**, a meno che non resti a 161.
 
 Una sonda precedente ai contesti SNMPv3 interrogherebbe al suo posto il contesto predefinito, quindi finché non viene aggiornata si limita a fare ping a un dispositivo simile. Anche ogni trap SNMPv3 nomina il suo contesto e scatta solo sul dispositivo interrogato in quel contesto; un trap in un contesto in cui non viene interrogato nessun dispositivo viene registrato come non associato.
 
