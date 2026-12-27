@@ -588,6 +588,7 @@ impl AskAiStore {
 
     /// Ends a run that lost the race to answer its conversation.
     pub async fn cancel_raced_run(&self, run_id: Uuid, error_message: &str) -> Result<(), DbError> {
+        let clipped: String = error_message.chars().take(500).collect();
         let sql = format!(
             r#"UPDATE "AIRun" SET "status" = 'Cancelled', "completedAt" = now(), "errorMessage" = $2, {}
                WHERE "_id" = $1"#,
@@ -595,7 +596,7 @@ impl AskAiStore {
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(run_id)
-            .bind(error_message)
+            .bind(clipped)
             .execute(&self.pool)
             .await
             .map_err(failed("AIRun"))?;
@@ -1017,6 +1018,7 @@ impl AskAiStore {
 
     /// Fails an answer still in flight.
     pub async fn fail_message(&self, id: Uuid, error_message: &str) -> Result<(), DbError> {
+        let clipped: String = error_message.chars().take(500).collect();
         let sql = format!(
             r#"UPDATE "AIConversationMessage" SET "status" = 'Error', "errorMessage" = $2, {}
                WHERE "_id" = $1 AND "status" IN ('InProgress', 'WaitingForApproval')
@@ -1025,7 +1027,7 @@ impl AskAiStore {
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(id)
-            .bind(error_message)
+            .bind(clipped)
             .execute(&self.pool)
             .await
             .map_err(failed("AIConversationMessage"))?;

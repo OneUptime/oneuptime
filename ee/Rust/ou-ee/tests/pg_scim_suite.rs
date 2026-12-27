@@ -2058,3 +2058,129 @@ async fn an_address_scim_changes_is_the_identity_providers_change() -> TestResul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn scim_log_clips_overlong_fields_for_project_and_status_page() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let (auth, users) = insert_connection(&pool, project).await?;
+    sqlx::query(r#"UPDATE "ProjectSCIM" SET "enablePushGroups" = true WHERE "projectId" = $1"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let [page, page_connection] = [Uuid::new_v4(), Uuid::new_v4()];
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'Long Log Status', 'long-log-status')"#,
+    )
+    .bind(page)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSCIM"
+           (_id, version, "projectId", "statusPageId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers")
+           VALUES ($1, 1, $2, $3, 'Okta', $4, true, true)"#,
+    )
+    .bind(page_connection)
+    .bind(project)
+    .bind(page)
+    .bind(ScimConnectionConfig::hash_secret("acme-okta-token"))
+    .execute(&pool)
+    .await?;
+
+    let store = scim_store(&pool, false)?;
+    let app = identity_app(store, make_license_provider(true)?);
+
+    let long_segment = "x".repeat(600);
+    let long_email = format!("{}@acme.test", "e".repeat(120));
+    let long_group = "g".repeat(150);
+    let groups = users.replace("/Users", "/Groups");
+    let page_users = format!("/status-page-scim/v2/{page_connection}/Users");
+
+    // Project SCIM: >500-char request path, >100-char email, and >100-char group name.
+    let _ = send(
+        &app,
+        "GET",
+        &format!("{users}/{long_segment}"),
+        &[auth],
+        None,
+    )
+    .await?;
+    let _ = send(
+        &app,
+        "POST",
+        &users,
+        &[auth],
+        Some(json!({ "userName": long_email })),
+    )
+    .await?;
+    let _ = send(
+        &app,
+        "POST",
+        &groups,
+        &[auth],
+        Some(json!({ "displayName": long_group })),
+    )
+    .await?;
+
+    // Status Page SCIM: >500-char request path and >100-char email.
+    let _ = send(
+        &app,
+        "GET",
+        &format!("{page_users}/{long_segment}"),
+        &[auth],
+        None,
+    )
+    .await?;
+    let _ = send(
+        &app,
+        "POST",
+        &page_users,
+        &[auth],
+        Some(json!({ "userName": long_email })),
+    )
+    .await?;
+
+    let proj_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "requestPath", "affectedUserEmail", "affectedGroupName"
+           FROM "ProjectSCIMLog" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        proj_rows.len(),
+        3,
+        "every project SCIM request must be logged: {proj_rows:?}"
+    );
+    assert!(proj_rows
+        .iter()
+        .any(|(path, _, _)| path.chars().count() == 500));
+    assert!(proj_rows
+        .iter()
+        .any(|(_, email, _)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
+    assert!(proj_rows
+        .iter()
+        .any(|(_, _, group)| group.as_deref().map(|s| s.chars().count()) == Some(100)));
+
+    let page_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "requestPath", "affectedUserEmail"
+           FROM "StatusPageSCIMLog" WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        page_rows.len(),
+        2,
+        "every status page SCIM request must be logged: {page_rows:?}"
+    );
+    assert!(page_rows
+        .iter()
+        .any(|(path, _)| path.chars().count() == 500));
+    assert!(page_rows
+        .iter()
+        .any(|(_, email)| email.as_deref().map(|s| s.chars().count()) == Some(100)));
+    Ok(())
+}

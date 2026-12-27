@@ -731,7 +731,11 @@ impl PgRunbookStore {
         let inputs_json = Value::Object(exec.inputs.clone());
         let trigger_details_json = exec.trigger_details.clone().map(Value::Object);
         let version_i32 = i32::try_from(exec.version).unwrap_or(i32::MAX);
-        let name_snap: String = exec.runbook_name_snapshot.chars().take(100).collect();
+        let name_snap = Self::clip_chars(&exec.runbook_name_snapshot, 100);
+        let failure_reason = exec
+            .status_message
+            .as_deref()
+            .map(|msg| Self::clip_chars(msg, 500));
 
         let res = sqlx::query(
             r#"
@@ -775,7 +779,7 @@ impl PgRunbookStore {
         .bind(exec.triggered_by_user_id)
         .bind(exec.started_at)
         .bind(exec.completed_at)
-        .bind(exec.status_message.as_deref())
+        .bind(failure_reason.as_deref())
         .bind(exec.incident_id)
         .bind(exec.alert_id)
         .bind(exec.scheduled_maintenance_id)
@@ -801,12 +805,20 @@ impl PgRunbookStore {
     /// Writes how far a run is, and answers the version it has now. Answers `None` and writes
     /// nothing when the run has ended or is gone, and when it was written since `read_at`, the
     /// version it was read at. What started the run and what it was given is never written again.
+    fn clip_chars(text: &str, max_chars: usize) -> String {
+        text.chars().take(max_chars).collect()
+    }
+
     pub async fn save_execution(
         &self,
         run: &RunbookExecution,
         read_at: Option<u64>,
     ) -> Result<Option<u64>, PgRunbookStoreError> {
         let read_at = read_at.map(|version| i64::try_from(version).unwrap_or(i64::MAX));
+        let failure_reason = run
+            .status_message
+            .as_deref()
+            .map(|msg| Self::clip_chars(msg, 500));
         let version: Option<i32> = sqlx::query_scalar(
             r#"
             UPDATE "RunbookExecution"
@@ -830,7 +842,7 @@ impl PgRunbookStore {
         .bind(serde_json::to_value(&run.step_executions)?)
         .bind(run.started_at)
         .bind(run.completed_at)
-        .bind(run.status_message.as_deref())
+        .bind(failure_reason.as_deref())
         .bind(run.stuck_after)
         .bind(read_at)
         .fetch_optional(&self.pool)

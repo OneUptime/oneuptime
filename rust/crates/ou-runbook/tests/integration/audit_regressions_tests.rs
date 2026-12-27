@@ -1960,3 +1960,76 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_runbook_execution_clips_overlong_failure_reason() -> TestResult {
+    let Some((_db, pool)) = try_fresh_pg().await? else {
+        return Ok(());
+    };
+    let project_id = seed_pg_project(&pool).await?;
+    let store = PgRunbookStore::new(pool.clone());
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let runbook_id = Uuid::new_v4();
+    let rb = Runbook {
+        id: runbook_id,
+        project_id,
+        name: "Overlong Failure Reason Test".to_string(),
+        is_enabled: true,
+        is_webhook_enabled: false,
+        webhook_secret_key: None,
+        steps: vec![serde_json::from_value(json!({
+            "id": "s1",
+            "type": "Manual",
+            "title": "Wait",
+            "order": 1,
+            "config": { "instructions": "Check" }
+        }))?],
+        next_scheduled_run_at: None,
+        schedule_interval_secs: None,
+    };
+    store.upsert_runbook(&rb).await?;
+    engine.upsert_runbook(rb);
+    let mut exec = engine
+        .start_execution(
+            StartRunbookRequest {
+                runbook_id,
+                project_id,
+                trigger_type: RunbookTriggerType::Manual,
+                trigger_details: None,
+                inputs_body: None,
+                raw_body_len: None,
+                incident_id: None,
+                alert_id: None,
+                scheduled_maintenance_id: None,
+                triggered_by_user_id: None,
+            },
+            Utc::now(),
+        )
+        .await?;
+
+    // 1. upsert_execution_if_active clips >500-char failureReason to varchar(500).
+    let long_a = "a".repeat(700);
+    exec.status_message = Some(long_a);
+    assert!(store.upsert_execution_if_active(&exec).await?);
+    let stored_a: Option<String> =
+        sqlx::query_scalar(r#"SELECT "failureReason" FROM "RunbookExecution" WHERE "_id" = $1"#)
+            .bind(exec.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored_a.as_deref().map(|s| s.chars().count()), Some(500));
+
+    // 2. save_execution also clips >500-char failureReason when transitioning to Failed.
+    let long_b = "b".repeat(700);
+    exec.status = RunbookExecutionStatus::Failed;
+    exec.status_message = Some(long_b);
+    assert!(store.save_execution(&exec, None).await?.is_some());
+    let (status, stored_b): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "failureReason" FROM "RunbookExecution" WHERE "_id" = $1"#,
+    )
+    .bind(exec.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(stored_b.as_deref(), Some("b".repeat(500).as_str()));
+    Ok(())
+}
