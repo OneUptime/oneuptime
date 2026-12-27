@@ -244,6 +244,11 @@ mod tests {
         assert_eq!(format_number_to_fixed(0.145, 2), "0.14");
         assert_eq!(format_number_to_fixed(f64::INFINITY, 2), "Infinity");
         assert_eq!(format_number_to_fixed(f64::NAN, 2), "NaN");
+        // Positive binary exponents exercise BigUint::shl_bits (word and bit shifts).
+        assert_eq!(format_number_to_fixed(1e18, 2), "1000000000000000000.00");
+        assert_eq!(format_number_to_fixed(1e20, 0), "100000000000000000000");
+        assert_eq!(format_number_precision(1e16, 20), "10000000000000000.000");
+        assert_eq!(format_number_precision(1e20, 21), "100000000000000000000");
     }
 
     #[test]

@@ -660,6 +660,14 @@ async fn built_ins_make_the_same_of_small_values() {
             "new URL('/p?q=1#h', 'https://example.com').searchParams.get('q')",
             "1",
         ),
+        (
+            "(() => { const u = new URL('https://example.com:8080/a?x=1#top'); u.protocol = 'http:'; u.username = 'alice'; u.password = 'pw'; u.hostname = 'api.example.org'; u.port = '9000'; u.pathname = '/v2/items'; u.search = '?k=v'; u.hash = '#end'; return u.href; })()",
+            "http://alice:pw@api.example.org:9000/v2/items?k=v#end",
+        ),
+        (
+            "(() => { const u = new URL('https://example.com:8080/a'); u.host = 'other.example:7000'; return u.href; })()",
+            "https://other.example:7000/a",
+        ),
     ] {
         let result = run(&format!("return {code};")).await;
         assert_eq!(result.return_value, json!(value), "{code}: {result:?}");
