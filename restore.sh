@@ -786,9 +786,9 @@ if [ "$ROLLBACK" = "true" ]; then
         echo "  - ClickHouse's Distributed tables and views are made again by that release, when it starts."
     fi
 elif [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
-    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate, which makes ClickHouse's Distributed tables and views again."
+    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with oneuptime migrate, which makes ClickHouse's Distributed tables and views again."
 elif [ "$RESTORE_IS_ONEUPTIME" = "true" ]; then
-    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with npm run migrate."
+    echo "  - It is brought up to OneUptime ${INSTALLED_VERSION:-as installed here}, with oneuptime migrate."
 fi
 if [ "$RESTORE_LIVE_EXISTS" = "true" ]; then
     echo "  - Only then does it take the place of $DATABASE_RESTORE_NAME, which is kept as $SET_ASIDE_DATABASE."
@@ -950,8 +950,10 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
     # job runs the same - once, in the app's image, on the restored database,
     # while the current one is still in its place: one that fails leaves it
     # there. A restore onto a newer release, or before APP_TAG is set back,
-    # brings the data up to the release that runs on it.
-    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app migrate ||
+    # brings the data up to the release that runs on it. Nothing runs beside
+    # it, so it needs no Valkey to share its locks through: a new server has
+    # none, though a config.env from before 18.8 names one.
+    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" -e VALKEY_HOST= -e REDIS_HOST= app migrate ||
         restore_fail "oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why."
 fi
 

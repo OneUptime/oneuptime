@@ -423,10 +423,10 @@ pub(super) fn print_plan_and_confirm(
             console.say("  - ClickHouse's Distributed tables and views are made again by that release, when it starts.");
         }
     } else if plan.oneuptime && plan.with_clickhouse {
-        console.say(&format!("  - It is brought up to OneUptime {}, with npm run migrate, which makes ClickHouse's Distributed tables and views again.", plan.as_installed));
+        console.say(&format!("  - It is brought up to OneUptime {}, with oneuptime migrate, which makes ClickHouse's Distributed tables and views again.", plan.as_installed));
     } else if plan.oneuptime {
         console.say(&format!(
-            "  - It is brought up to OneUptime {}, with npm run migrate.",
+            "  - It is brought up to OneUptime {}, with oneuptime migrate.",
             plan.as_installed
         ));
     }
@@ -834,6 +834,8 @@ pub(super) async fn migrate_switch_postgres_and_restart(
             ),
             console,
         );
+        // Nothing runs beside it, so it needs no Valkey to share its locks through: a new server
+        // has none, though a config.env from before 18.8 names one.
         let migrate = compose(
             &r.install.folder,
             &r.install.env,
@@ -843,6 +845,10 @@ pub(super) async fn migrate_switch_postgres_and_restart(
                 "-T",
                 "-e",
                 &format!("DATABASE_NAME={}", plan.restored),
+                "-e",
+                "VALKEY_HOST=",
+                "-e",
+                "REDIS_HOST=",
                 "app",
                 "migrate",
             ]),
