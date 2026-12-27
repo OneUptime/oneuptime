@@ -41,6 +41,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use ou_db_pg::record_privacy::{service_narrowing, ServiceRequest};
+
 /// The incidents' table: a postmortem document is an incident's postmortem note.
 pub const INCIDENT_TABLE: &str = "Incident";
 
@@ -220,12 +222,15 @@ impl PgRealtimeAuthProvider {
 
     /// Whether `reader` reads every record of `model_name` in their project: what the read
     /// they would make adds no condition beyond the project (`readsEveryRecordInProject`). A
-    /// table with hooks of its own may narrow a read anywhere, so it never does here: its
-    /// records are read one batch at a time instead.
+    /// table with hooks of its own or with record-privacy filters for `reader` may narrow a read
+    /// anywhere, so it never does here: its records are read one batch at a time instead.
     fn reads_whole_project(&self, reader: &RealtimeReader, model_name: &str) -> bool {
         let service = &self.sources.service;
         let Some(table) = find_table(model_name).filter(|table| {
-            table.tenant_column.is_some() && service.hooks().get(table.table_name).is_none()
+            table.tenant_column.is_some()
+                && service.hooks().get(table.table_name).is_none()
+                && service_narrowing(table.table_name, reader.props(), ServiceRequest::Find)
+                    .is_empty()
         }) else {
             return false;
         };

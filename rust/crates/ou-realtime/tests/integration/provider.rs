@@ -790,13 +790,27 @@ async fn a_member_joins_and_hears_what_they_read(world: &World) -> TestResult {
         .reader(&person, false, &project)
         .await?
         .ok_or("a member reads their project")?;
-    assert!(world.provider.reads_every_record(&reader, "Incident").await);
-    // Kept with the reader.
+    // A regular member does not read private incidents or their parts, so neither table uses the
+    // whole-project shortcut.
+    assert!(!world.provider.reads_every_record(&reader, "Incident").await);
     assert_eq!(
         reader.get_remembered_answer("reads-every-record:Incident"),
+        Some(false)
+    );
+    assert!(
+        !world
+            .provider
+            .reads_every_record(&reader, "IncidentInternalNote")
+            .await
+    );
+    // A table without hooks or per-record privacy filters still uses the whole-project shortcut
+    // and remembers the answer on the reader.
+    assert!(world.provider.reads_every_record(&reader, "Monitor").await);
+    assert_eq!(
+        reader.get_remembered_answer("reads-every-record:Monitor"),
         Some(true)
     );
-    assert!(world.provider.reads_every_record(&reader, "Incident").await);
+    assert!(world.provider.reads_every_record(&reader, "Monitor").await);
 
     let mine = world.incident(&project, &[]).await?;
     let theirs = world.incident(&other_project, &[]).await?;
@@ -1444,10 +1458,16 @@ async fn a_postmortem_is_edited_by_whoever_may_change_its_note(world: &World) ->
     // record of one project says nothing of another's, whoever reads.
     let elsewhere = world.project(|_| {}).await?;
     let foreign = world.incident(&elsewhere, &[]).await?;
+    let project_admin = world.person(false).await?;
+    world.member(
+        &project_admin,
+        &project,
+        vec![UserPermission::allow("ProjectAdmin")],
+    );
     let reader = world
-        .reader(&member, false, &project)
+        .reader(&project_admin, false, &project)
         .await?
-        .ok_or("a member reads their project")?;
+        .ok_or("a project admin reads their project")?;
     assert!(world.provider.reads_every_record(&reader, "Incident").await);
     let admin = world.person(true).await?;
     let admin_reader = world

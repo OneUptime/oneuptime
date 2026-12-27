@@ -1170,6 +1170,218 @@ async fn unchanged_updates_emit_nothing_while_real_and_db_computed_changes_emit_
     Ok(())
 }
 
+/// Deleting a private record asks open servers who could read it before the row disappears
+/// (`decide_before_delete` + `emit_realtime_delete`): owners and project admins hear the delete,
+/// while a project member who could not read the private record hears nothing. Deleting a public
+/// record reaches all of them.
+#[tokio::test]
+async fn a_deleted_record_is_told_only_to_who_could_read_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let cluster = Cluster::new();
+    let project = cluster.project();
+    let project_uuid = Uuid::parse_str(&project)?;
+    let (owner_id, owner_token) = cluster.person(&project, "ProjectMember").await?;
+    let (other_id, other_token) = cluster.person(&project, "ProjectMember").await?;
+    let (_, admin_token) = cluster.person(&project, "ProjectAdmin").await?;
+    let owner_uuid = Uuid::parse_str(&owner_id)?;
+    let other_uuid = Uuid::parse_str(&other_id)?;
+    let state_uuid = Uuid::new_v4();
+    let severity_uuid = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Delete Privacy PG', $2)"#,
+    )
+    .bind(project_uuid)
+    .bind(format!("delete-privacy-pg-{project_uuid}"))
+    .execute(&pool)
+    .await?;
+    let team_uuid = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Members', $3)"#,
+    )
+    .bind(team_uuid)
+    .bind(project_uuid)
+    .bind(format!("members-{team_uuid}"))
+    .execute(&pool)
+    .await?;
+    for (uid, slug) in [(owner_uuid, "owner"), (other_uuid, "other")] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1, 1, $2, $3)"#,
+        )
+        .bind(uid)
+        .bind(format!("{slug}-{uid}@example.com"))
+        .bind(format!("{slug}-{uid}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (1, $1, $2, $3, true)"#,
+        )
+        .bind(project_uuid)
+        .bind(team_uuid)
+        .bind(uid)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Investigating', 'investigating', '#ff0000', 1)"#,
+    )
+    .bind(state_uuid)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+    )
+    .bind(severity_uuid)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+
+    let executor: Arc<dyn PgExecutor> = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+    let bus = RealtimeBus::in_memory();
+    let service = Arc::new(PgService::new(
+        executor,
+        PgServiceConfig {
+            realtime_emitter: Some(Arc::new(RealtimeModelEventEmitter::new(&bus))),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let provider = Arc::new(PgRealtimeAuthProvider::new(RealtimeAuthSources {
+        signing_key: cluster.key.clone(),
+        identities: cluster.identities.clone(),
+        resolver: cluster.resolver.clone(),
+        service: service.clone(),
+    }));
+    let server = RealtimeServer::with_components(
+        provider,
+        bus,
+        Arc::new(RealtimeReaders::new()),
+        Arc::new(RealtimeSessions::new()),
+        cluster.store.clone(),
+    );
+    server.start_cluster_listeners().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let router = server.router();
+    let serving = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let _replica_guard = Replica {
+        server,
+        service: service.clone(),
+        port,
+        serving,
+    };
+
+    let mut ws_owner = page(port, &owner_token).await?;
+    let mut ws_other = page(port, &other_token).await?;
+    let mut ws_admin = page(port, &admin_token).await?;
+    let listen = json!({
+        "modelName": "Incident",
+        "modelType": "Postgres",
+        "eventType": "Delete",
+        "tenantId": project,
+    });
+    for (ack, ws) in [&mut ws_owner, &mut ws_other, &mut ws_admin]
+        .into_iter()
+        .enumerate()
+    {
+        let answer = ask(
+            ws,
+            (ack + 1) as u64,
+            client_events::LISTEN_TO_MODEL_EVENT,
+            listen.clone(),
+        )
+        .await?;
+        assert_eq!(answer, json!({ "outcome": "Joined" }));
+    }
+
+    let incident_table = find_table("Incident").ok_or("Incident")?;
+    let owner_table = find_table("IncidentOwnerUser").ok_or("IncidentOwnerUser")?;
+    let mut root = InteractionProps::root();
+    root.tenant_id = Some(project.clone());
+    let row_obj = |val: Value| -> Result<PgRow, Box<dyn std::error::Error>> {
+        Ok(val.as_object().cloned().ok_or("expected JSON object")?)
+    };
+
+    let private_inc = service
+        .create(
+            incident_table,
+            row_obj(json!({
+                "projectId": project,
+                "title": "Private incident",
+                "currentIncidentStateId": state_uuid.to_string(),
+                "incidentSeverityId": severity_uuid.to_string(),
+                "isPrivate": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let private_inc_id = Uuid::parse_str(private_inc["_id"].as_str().ok_or("private _id")?)?;
+    service
+        .create(
+            owner_table,
+            row_obj(json!({
+                "projectId": project,
+                "incidentId": private_inc_id.to_string(),
+                "userId": owner_id,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+
+    let public_inc = service
+        .create(
+            incident_table,
+            row_obj(json!({
+                "projectId": project,
+                "title": "Public incident",
+                "currentIncidentStateId": state_uuid.to_string(),
+                "incidentSeverityId": severity_uuid.to_string(),
+                "isPrivate": false,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let public_inc_id = Uuid::parse_str(public_inc["_id"].as_str().ok_or("public _id")?)?;
+
+    let delete_room = model_room_id(&project, "Incident", ModelEventType::Delete);
+
+    service
+        .delete_one_by_id(incident_table, private_inc_id, false, &root)
+        .await?;
+    assert_eq!(
+        heard_in(&mut ws_owner, &delete_room).await?,
+        json!({ "modelId": private_inc_id.to_string() })
+    );
+    assert_eq!(
+        heard_in(&mut ws_admin, &delete_room).await?,
+        json!({ "modelId": private_inc_id.to_string() })
+    );
+    heard_nothing_in(&mut ws_other, &delete_room).await?;
+
+    service
+        .delete_one_by_id(incident_table, public_inc_id, false, &root)
+        .await?;
+    for ws in [&mut ws_owner, &mut ws_admin, &mut ws_other] {
+        assert_eq!(
+            heard_in(ws, &delete_room).await?,
+            json!({ "modelId": public_inc_id.to_string() })
+        );
+    }
+
+    Ok(())
+}
+
 /// Resolves `AnalyticsTableName.<Member>` values from `AnalyticsTableName.ts`.
 fn analytics_table_names() -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

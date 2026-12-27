@@ -99,6 +99,14 @@ impl OnCallWorld {
         Ok(project)
     }
 
+    /// Takes `person` out of every team of another project.
+    async fn leaves(&self, person: Uuid, project: Uuid) -> TestResult {
+        let leave = format!(
+            r#"DELETE FROM "TeamMember" WHERE "userId" = '{person}' AND "projectId" = '{project}'"#
+        );
+        run_sql(&self.pool, leave).await
+    }
+
     /// An incident of another project, whose channel is `channel`.
     async fn incident_with_channel(&self, project: Uuid, channel: &Value) -> TestResult {
         let severity: Uuid =
@@ -156,6 +164,13 @@ impl Teams {
     fn newest(&self, place: Place) -> TestResult<Value> {
         Ok(self.microsoft.cards_in(place).pop().ok_or("no card")?)
     }
+}
+
+/// The menu of a Home in Slack that switches it to another project.
+fn project_menu(home: &Value) -> Option<&Value> {
+    let blocks = home["blocks"].as_array().into_iter().flatten();
+    let mut menus = blocks.filter_map(|block| block.get("accessory"));
+    menus.find(|menu| menu["placeholder"]["text"] == "Switch project")
 }
 
 /// What the form that declares an incident is sent with.
@@ -385,9 +400,8 @@ async fn a_home_in_slack_acts_in_the_project_it_shows() -> TestResult {
         shows.contains("Here's what is happening in Acme."),
         "{shows}"
     );
-    let blocks = home["blocks"].as_array().into_iter().flatten();
-    let mut menus = blocks.filter_map(|block| block.get("accessory"));
-    let mut switch = menus.next().ok_or("nothing switches the project")?.clone();
+    let menu = project_menu(&home).ok_or("nothing switches the project")?;
+    let mut switch = menu.clone();
     let form = chat.declares_from(&home).await?;
     assert_eq!(form.choices("incidentSeverity")?, ["Critical", "Low"]);
 
@@ -402,6 +416,31 @@ async fn a_home_in_slack_acts_in_the_project_it_shows() -> TestResult {
     );
     let form = chat.declares_from(&home).await?;
     assert_eq!(form.choices("incidentSeverity")?, ["Urgent"]);
+    Ok(())
+}
+
+/// A Home is not switched to a project that whoever presses has left since it was drawn. It says
+/// so, goes on showing theirs, and offers the other no more.
+#[tokio::test]
+async fn a_home_in_slack_is_not_switched_to_a_project_somebody_left() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let staging = chat.another_project("Staging", &[(ADA, "U0ADA")]).await?;
+    let home = chat.home_of("U0ADA").await?;
+    let menu = project_menu(&home).ok_or("nothing switches the project")?;
+    let mut switch = menu.clone();
+    switch["selected_option"] = switch["options"][0].clone();
+    chat.on_call.leaves(ADA, staging).await?;
+    chat.interacts(&press_on(&home, "U0ADA", &switch)).await?;
+    let drawn = chat.sent("views.publish", 2).await?;
+    let home = &drawn[1]["view"];
+    let shows = said(home);
+    for line in [
+        "⚠️ You can't switch to that project: you're no longer a member of it, or your Slack account isn't connected there.",
+        "Here's what is happening in Acme.",
+    ] {
+        assert!(shows.contains(line), "{shows}");
+    }
+    assert_eq!(project_menu(home), None);
     Ok(())
 }
 
@@ -543,6 +582,32 @@ async fn a_home_in_teams_is_switched_to_another_project() -> TestResult {
     teams.press(ADA, own, &home, ("Switch", picked)).await?;
     let home = teams.ask(ADA, own, "home").await?;
     shows(&home, "Sandbox", "Switch");
+    Ok(())
+}
+
+/// In Microsoft Teams too, a Home stays in the project it shows for whoever has left the other.
+#[tokio::test]
+async fn a_home_in_teams_is_not_switched_to_a_project_somebody_left() -> TestResult {
+    let teams = ou_testkit::or_skip!(Teams::new().await?);
+    let own = teams_world::OWN_CHAT;
+    let staging = teams.another_project("Staging", &[ADA]).await?;
+    let home = teams.ask(ADA, own, "home").await?;
+    teams.on_call.leaves(ADA, staging).await?;
+    let switch = "Switch to Staging";
+    teams.press(ADA, own, &home, (switch, json!({}))).await?;
+    let shown = teams.microsoft.cards_in(own);
+    let [home] = &shown[..] else {
+        return Err(format!("{shown:?}").into());
+    };
+    let says = teams_world::said(home);
+    for line in [
+        "⚠️ You can't switch to that project: you're no longer a member of it, or your Microsoft Teams account isn't connected there.",
+        "Here's what is happening in Acme.",
+    ] {
+        assert!(says.contains(line), "{says}");
+    }
+    let buttons = teams_world::buttons(home);
+    assert!(!buttons.contains(&switch), "{buttons:?}");
     Ok(())
 }
 
