@@ -40,10 +40,10 @@
  * files) and ../tsconfig.tests.featureset.json 6.91 GiB (86%, 14,414
  * files): the next to split.
  * When a part nears its heap, split it the same way, by directory, or by
- * name as packages/Common/Scripts/compile-tests.js does for a directory too
- * big for one part: add a tsconfig.tests.<name>.json, list it in PARTS, take
- * its files out of the part that had them, and give its directory a
- * tsconfig.json that extends it, for editors and ESLint.
+ * name when a directory is too big for one part: add a
+ * tsconfig.tests.<name>.json, list it in PARTS, take its files out of the
+ * part that had them, and give its directory a tsconfig.json that extends
+ * it, for editors and ESLint.
  *
  * Nothing goes unchecked:
  *   - every part extends tsconfig.tests.json and changes only which files it

@@ -1,16 +1,20 @@
 {
   /*
-   * The project every file in this directory belongs to: exactly
-   * ../../tsconfig.tests.types.json, the whole of Tests/Types (#11104), which
-   * `npm run compile-tests` checks in two parts by name
-   * (tsconfig.tests.types-a-m.json and -n-z.json, #13529). Its "include" is
-   * inherited and resolves against packages/Common, where it is written.
-   *
-   * It exists because TypeScript picks a file's project by the nearest
-   * tsconfig.json - editors, and ESLint's typed linting (projectService in
-   * eslint.config.js) - and each Common test part is linted as the program
-   * compile-tests checks (see ../tsconfig.json and
-   * ../Scripts/LintTestPrograms.test.ts).
+   * The program of the tests in this folder, for editors and ESLint's typed
+   * linting (projectService in eslint.config.js): TypeScript gives a file the
+   * nearest tsconfig.json that includes it. The rules are the whole program's.
+   * Without this file these tests would join ../tsconfig.json's program, and
+   * ESLint runs out of its heap on one that large
+   * (../Scripts/LintTestPrograms.test.ts). `npm run compile-tests` cuts the
+   * tests into parts of its own (../../Scripts/compile-tests.js).
    */
-  "extends": "../../tsconfig.tests.types.json"
+  "extends": "../../tsconfig.tests.json",
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    // Global types, which no test imports.
+    "../jest.setup.ts",
+    "../../Typings/**/*.d.ts",
+    "../../UI/index.d.ts"
+  ]
 }

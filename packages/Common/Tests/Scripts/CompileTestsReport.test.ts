@@ -119,7 +119,11 @@ function runParts(
     "const log = [];",
     "let passedThrough = '';",
     "runParts({",
-    `  parts: ${JSON.stringify(parts)},`,
+    `  parts: ${JSON.stringify(
+      parts.map((part: string) => {
+        return { name: part, holds: "2 files", project: part };
+      }),
+    )},`,
     `  tsc: ${JSON.stringify(options.tsc || stubTsc)},`,
     `  heapMb: ${HEAP_MB},`,
     `  args: ${JSON.stringify(options.args || [])},`,
@@ -166,7 +170,7 @@ describe("a part under 85% of its heap", () => {
     expect(run.stderr).toBe("");
     expect(run.memoryUsed).toEqual([500000000]);
     expect(run.log).toEqual([
-      "compile-tests: type-checking 500000K-exit0",
+      "compile-tests: type-checking 500000K-exit0: 2 files",
       "compile-tests: 500000K-exit0 type-checks; it used 0.47 GiB of its 0.98 GiB heap (48%)",
       "compile-tests: memory each part used, of its 0.98 GiB heap:",
       "  500000K-exit0   0.47 GiB  48%",
@@ -227,7 +231,7 @@ describe("a part under 85% of its heap", () => {
 
     expect(run.failed).toBe(false);
     expect(run.log).toEqual([
-      "compile-tests: type-checking silent",
+      "compile-tests: type-checking silent: 2 files",
       "compile-tests: silent type-checks; tsc did not say how much memory it used",
       "compile-tests: memory each part used, of its 0.98 GiB heap:",
       "  silent  not reported",
@@ -236,18 +240,18 @@ describe("a part under 85% of its heap", () => {
 });
 
 describe("a part over 85% of its heap", () => {
-  test("warns with a GitHub annotation in CI, naming the part and saying to split it", () => {
+  test("warns with a GitHub annotation in CI, naming the part and what to do", () => {
     const run: PartsRun = runParts(["500000K-exit0", "950000K-exit0"], {
       githubActions: true,
     });
 
     expect(run.failed).toBe(false);
     expect(run.log).toEqual([
-      "compile-tests: type-checking 500000K-exit0",
+      "compile-tests: type-checking 500000K-exit0: 2 files",
       "compile-tests: 500000K-exit0 type-checks; it used 0.47 GiB of its 0.98 GiB heap (48%)",
-      "compile-tests: type-checking 950000K-exit0",
+      "compile-tests: type-checking 950000K-exit0: 2 files",
       "compile-tests: 950000K-exit0 type-checks; it used 0.88 GiB of its 0.98 GiB heap (91%)",
-      "::warning title=950000K-exit0 is near its heap::950000K-exit0 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS, before it runs out.",
+      "::warning title=950000K-exit0 is near its heap::950000K-exit0 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js, before it runs out.",
       "compile-tests: memory each part used, of its 0.98 GiB heap:",
       "  500000K-exit0   0.47 GiB  48%",
       "  950000K-exit0   0.88 GiB  91%",
@@ -258,7 +262,7 @@ describe("a part over 85% of its heap", () => {
     const run: PartsRun = runParts(["950000K-exit0"]);
 
     expect(run.log).toContain(
-      "compile-tests: warning: 950000K-exit0 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS, before it runs out.",
+      "compile-tests: warning: 950000K-exit0 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js, before it runs out.",
     );
     expect(
       run.log.filter((line: string) => {
@@ -276,7 +280,7 @@ describe("a part over 85% of its heap", () => {
       "compile-tests: 950000K-exit2 does not type-check (exit code 2; tsc says why above); it used 0.88 GiB of its 0.98 GiB heap (91%)",
     );
     expect(run.log).toContain(
-      "::warning title=950000K-exit2 is near its heap::950000K-exit2 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS, before it runs out.",
+      "::warning title=950000K-exit2 is near its heap::950000K-exit2 used 0.88 GiB of its 0.98 GiB heap (91%, past 85%): lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js, before it runs out.",
     );
     expect(run.log).toContain("compile-tests: failed: 950000K-exit2");
   });
@@ -293,13 +297,13 @@ describe("a part killed by a signal", () => {
 
     expect(run.failed).toBe(true);
     expect(run.log).toEqual([
-      "compile-tests: type-checking 500000K-exit0",
+      "compile-tests: type-checking 500000K-exit0: 2 files",
       "compile-tests: 500000K-exit0 type-checks; it used 0.47 GiB of its 0.98 GiB heap (48%)",
-      "compile-tests: type-checking abort",
+      "compile-tests: type-checking abort: 2 files",
       "compile-tests: abort ran out of its 0.98 GiB heap (killed by SIGABRT) before it finished type-checking: that is not a type error in its tests",
-      "::error title=abort ran out of memory::abort ran out of its 0.98 GiB heap (killed by SIGABRT) before it finished type-checking, so its tests were not checked: split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS.",
+      "::error title=abort ran out of memory::abort ran out of its 0.98 GiB heap (killed by SIGABRT) before it finished type-checking, so its tests were not checked: lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js.",
       // The parts after it still run, so one run reports every error.
-      "compile-tests: type-checking 600000K-exit0",
+      "compile-tests: type-checking 600000K-exit0: 2 files",
       "compile-tests: 600000K-exit0 type-checks; it used 0.56 GiB of its 0.98 GiB heap (57%)",
       "compile-tests: memory each part used, of its 0.98 GiB heap:",
       "  500000K-exit0   0.47 GiB  48%",
@@ -317,7 +321,7 @@ describe("a part killed by a signal", () => {
       "compile-tests: kill was killed (SIGKILL), most likely because the machine ran out of memory, before it finished type-checking: that is not a type error in its tests",
     );
     expect(run.log).toContain(
-      "::error title=kill ran out of memory::kill was killed (SIGKILL), most likely because the machine ran out of memory, before it finished type-checking, so its tests were not checked: split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS.",
+      "::error title=kill ran out of memory::kill was killed (SIGKILL), most likely because the machine ran out of memory, before it finished type-checking, so its tests were not checked: lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js.",
     );
   });
 
@@ -325,7 +329,7 @@ describe("a part killed by a signal", () => {
     const run: PartsRun = runParts(["abort"]);
 
     expect(run.log).toContain(
-      "compile-tests: error: abort ran out of its 0.98 GiB heap (killed by SIGABRT) before it finished type-checking, so its tests were not checked: split it the way Scripts/compile-tests.js explains: a tsconfig.tests.<name>.json of its own for some of its tests, listed in PARTS.",
+      "compile-tests: error: abort ran out of its 0.98 GiB heap (killed by SIGABRT) before it finished type-checking, so its tests were not checked: lower FILES_PER_PART in packages/Common/Scripts/compile-tests.js.",
     );
   });
 });
@@ -377,25 +381,17 @@ describe("the real tsc", () => {
 });
 
 describe("the script's own settings", () => {
-  test("each part has an 8 GiB heap, warned about past 85%, and is a part of the whole program", () => {
+  test("each part has an 8 GiB heap, warned about past 85%", () => {
     const run: childProcess.SpawnSyncReturns<string> = childProcess.spawnSync(
       process.execPath,
       [
         "-e",
-        `const m = require(${JSON.stringify(SCRIPT)}); process.stdout.write(JSON.stringify({ heap: m.HEAP_MB, warnAt: m.WARN_AT, parts: m.PARTS }));`,
+        `const m = require(${JSON.stringify(SCRIPT)}); process.stdout.write(JSON.stringify({ heap: m.HEAP_MB, warnAt: m.WARN_AT }));`,
       ],
       { cwd: COMMON_ROOT, encoding: "utf8" },
     );
-    const settings: { heap: number; warnAt: number; parts: Array<string> } =
-      JSON.parse(run.stdout);
 
-    expect(settings.heap).toBe(8192);
-    expect(settings.warnAt).toBe(0.85);
-    expect(settings.parts.length).toBeGreaterThan(1);
-
-    for (const part of settings.parts) {
-      expect(fs.existsSync(path.join(COMMON_ROOT, part))).toBe(true);
-    }
+    expect(JSON.parse(run.stdout)).toEqual({ heap: 8192, warnAt: 0.85 });
   });
 
   test("the Compile workflow runs it, and nothing else type-checks Common's tests in its place", () => {
