@@ -1659,6 +1659,57 @@ async fn the_otlp_routes_run_the_pipelines_node_saved() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_saved_rename_changes_the_name_of_one_metric() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let project = db.project_id.as_str();
+    for (order, columns) in [
+        // As the form saves a new rule: on all data points, the name typed as it is sent.
+        &[
+            ("renameFromKey", json!("Memory.Used")),
+            ("renameToKey", json!("process.memory.usage")),
+            ("filters", json!([])),
+        ][..],
+        // Saved before a name was asked for: it says no metric at all.
+        &[("renameToKey", json!("everything")), ("filters", json!([]))][..],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let order = i32::try_from(order)?;
+        metric_rule(&db.pool, project, "RenameMetric", order, columns).await?;
+    }
+
+    let dir = tempfile::tempdir()?;
+    let (provider, _) = provider_on(&db.pool, &ManualClock::new());
+    let (app, wal) = routes(&db, provider, dir.path())?;
+    let sent = ["cpu.usage", "Memory.Used", "disk.io"].map(|name| {
+        json!({ "name": name, "gauge": { "dataPoints": [{ "timeUnixNano": "10", "asDouble": 1.0 }] } })
+    });
+    let metrics = json!({ "resourceMetrics": [{
+        "resource": { "attributes": [{ "key": "service.name", "value": string("api") }] },
+        "scopeMetrics": [{ "metrics": sent }],
+    }] });
+    assert_eq!(
+        post(&app, "/otlp/v1/metrics", metrics).await?,
+        StatusCode::OK
+    );
+
+    let mut stored = Vec::new();
+    for record in wal.wal().read_pending().await? {
+        if record.table == "MetricItemV3" {
+            for row in serde_json::Deserializer::from_slice(&record.payload).into_iter::<Value>() {
+                stored.push(row?["name"].as_str().unwrap_or_default().to_string());
+            }
+        }
+    }
+    stored.sort_unstable();
+    assert_eq!(stored, ["cpu.usage", "disk.io", "process.memory.usage"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_grok_pattern_that_cannot_run_is_said_once_for_each_processor() -> TestResult {
     let Some(db) = db().await? else {
         return Ok(());

@@ -70,8 +70,6 @@ Wählen Sie unter **Aggregieren nach**, wie die Werte jedes Punktes im Diagramm 
 > [!TIP]
 > Ein Zähler, der nur steigt, etwa `system.disk.io`, liest sich am besten als Rate. Schalten Sie **In Rate pro Sekunde umrechnen** ein, um zu zeigen, wie schnell er sich ändert, statt seiner laufenden Summe; der Explorer schlägt das vor, wenn er einen solchen Zähler erkennt.
 
-Ein Histogramm, etwa eine Anfragedauer, wird nach dem gelesen, was in jedem Schritt des Diagramms gemessen wurde, auch wenn Ihr Dienst laufende Summen sendet, wie es OpenTelemetry-SDKs und Prometheus ohne andere Einstellung tun. Durchschnitt, Anzahl und Perzentile eines Schritts sind die seiner eigenen Anfragen, und ein Schritt ohne Anfrage hat weder Durchschnitt noch Perzentil. **Count** mit **In Rate pro Sekunde umrechnen** zeigt die Anfragen pro Sekunde. Eine laufende Summe enthält den niedrigsten und den höchsten Wert eines Schritts nicht, daher lesen **Min** und **Max** sie aus den Buckets, die sich in ihm gefüllt haben, so genau, wie die Buckets sind.
-
 Jede Abfrage zeichnet ihr eigenes Diagramm. Um eine Abfrage in dasselbe Diagramm wie die vorherige zu zeichnen, schalten Sie in ihren **Anzeigeeinstellungen** **Mit vorheriger Abfrage überlagern** ein.
 
 Ein überlagertes Diagramm liest seine linke Werteachse in der Einheit seiner ersten Abfrage und rechnet eine Abfrage in einer anderen Einheit derselben Art darin um, etwa Megabyte in einem Diagramm in Gigabyte. Eine Abfrage in einer Einheit anderer Art, etwa Bytes in einem Diagramm in Prozent, wird an einer zweiten Werteachse auf der rechten Seite des Diagramms gezeichnet, in ihrer eigenen Einheit, und die Legende unter dem Diagramm sagt, an welcher Achse jede Reihe gezeichnet wird. Nur eine dritte Art von Einheit passt auf keine der beiden Achsen: Sie wird auf einer eigenen Skala ohne Achse gezeichnet, und Diagramm und Schalter sagen das beide. Lesen Sie ihre Werte in der Legende und im Tooltip ab.
@@ -193,7 +191,7 @@ Starten Sie den Collector neu. Jeder Dienst, dessen Traces durch ihn laufen, sen
 | --- | --- |
 | Filter (Zulassungsliste) | Behält nur die passenden Datenpunkte und verwirft den Rest. |
 | Verwerfen | Verwirft die passenden Datenpunkte. |
-| Metrik umbenennen | Benennt die Metrik um. |
+| Metrik umbenennen | Benennt die unter **Umbenennen von** eingetragene Metrik um und keine andere. Eine Regel ohne diesen Namen benennt um, worauf ihre Filter passen, und nichts, wenn sie keine hat. |
 | Attribut umbenennen | Benennt den Schlüssel eines Attributs auf passenden Datenpunkten um. |
 | Attribut hinzufügen | Fügt passenden Datenpunkten ein Attribut hinzu. |
 | Attribut entfernen | Entfernt ein Attribut, etwa eines mit zu vielen Werten, um nützlich zu sein. |

@@ -346,11 +346,18 @@ pub fn validate_log_pipeline_processor(
 /// Candidate fields for validating a `MetricPipelineRule`.
 #[derive(Debug, Clone)]
 pub struct MetricPipelineRuleValidationCandidate<'a> {
-    /// Rule type (`"Filter"`, `"Drop"`, `"RenameMetric"`, `"AddAttributes"`, `"RedactAttributes"`, `"RenameAttribute"`, `"DropAttributes"`, `"Sample"`).
+    /// What the rule does: `Filter`, `Drop`, `RenameMetric`, `RenameAttribute`, `AddAttribute`,
+    /// `RemoveAttribute`, `RedactAttribute` or `Sample`.
     pub rule_type: &'a str,
-    /// Optional target metric name for `RenameMetric`.
-    pub rename_to_metric_name: Option<&'a str>,
-    /// Optional sample percentage for `Sample`.
+    /// The metric's name or the attribute's key a rename takes.
+    pub rename_from: Option<&'a str>,
+    /// The name or key it gives.
+    pub rename_to: Option<&'a str>,
+    /// The attribute a rule adds, removes or redacts.
+    pub attribute_key: Option<&'a str>,
+    /// The rule's filters: a list, or one written as JSON text.
+    pub filters: Option<&'a Value>,
+    /// The share of data points a `Sample` rule keeps.
     pub sample_percentage: Option<f64>,
 }
 
@@ -361,16 +368,7 @@ pub struct MetricPipelineRuleValidationCandidate<'a> {
 pub fn validate_metric_pipeline_rule_filters(
     filters: Option<&Value>,
 ) -> Result<(), TelemetryValidationError> {
-    let read;
-    let filters = match filters {
-        Some(Value::String(text)) => {
-            read = serde_json::from_str::<Value>(text).ok();
-            read.as_ref()
-        }
-        sent => sent,
-    };
-    let filters = filters.and_then(Value::as_array).into_iter().flatten();
-    for (index, filter) in filters.enumerate() {
+    for (index, filter) in listed_filters(filters).iter().enumerate() {
         let number = index + 1;
         let value = filter.get("value").filter(|value| !value.is_null());
         let text = value.and_then(Value::as_str);
@@ -395,20 +393,48 @@ pub fn validate_metric_pipeline_rule_filters(
     Ok(())
 }
 
+/// The filters of a metric rule as a save sends them: a list, or one written as JSON text.
+fn listed_filters(filters: Option<&Value>) -> Vec<Value> {
+    match filters {
+        Some(Value::Array(filters)) => filters.clone(),
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// Refuses a rule that does not say what its type acts on, with what is missing. Ingest would
+/// leave every data point as it is while the list shows the rule as one that works, and a rename
+/// that names no metric would have all of them stored under one name.
+pub fn validate_metric_pipeline_rule_is_complete(
+    rule: &MetricPipelineRuleValidationCandidate<'_>,
+) -> Result<(), TelemetryValidationError> {
+    let is_empty = |text: Option<&str>| text.is_none_or(|text| js::trim(text).is_empty());
+    let has_name_filter = || {
+        listed_filters(rule.filters)
+            .iter()
+            .any(|filter| filter.get("checkOn").and_then(Value::as_str) == Some("Metric Name"))
+    };
+    let missing = match rule.rule_type {
+        "RenameMetric" if is_empty(rule.rename_from) && !has_name_filter() => "Enter the current name of the metric to rename under Rename From (renameFromKey), or add a filter on Metric Name. Without either, the rule does not say which metric to rename.",
+        "RenameAttribute" if is_empty(rule.rename_from) => "Enter the attribute to rename under Rename From (renameFromKey). Without it, the rule would change nothing.",
+        "RenameAttribute" if is_empty(rule.rename_to) => "Enter the attribute's new key under Rename To (renameToKey). Without it, the rule would change nothing.",
+        "AddAttribute" | "RemoveAttribute" | "RedactAttribute" if is_empty(rule.attribute_key) => "Enter the attribute to act on under Attribute Key (addAttributeKey). Without it, the rule would change nothing.",
+        "Sample" if rule.sample_percentage.is_none() => "Enter the percentage of data points to keep under Sample Percentage (samplePercentage). Without it, the rule would keep all of them.",
+        _ => return Ok(()),
+    };
+    Err(err(missing))
+}
+
 /// Validates a `MetricPipelineRule` before create or update: what it does, not what it matches
 /// ([`validate_metric_pipeline_rule_filters`]).
 pub fn validate_metric_pipeline_rule(
     candidate: &MetricPipelineRuleValidationCandidate<'_>,
 ) -> Result<(), TelemetryValidationError> {
-    let rt = candidate.rule_type.trim();
-    if rt.is_empty() {
+    if candidate.rule_type.trim().is_empty() {
         return Err(err("Metric pipeline rule type is required."));
     }
-    if rt.eq_ignore_ascii_case("RenameMetric") || rt.eq_ignore_ascii_case("rename_metric") {
-        let target = candidate
-            .rename_to_metric_name
-            .map(str::trim)
-            .unwrap_or_default();
+    if candidate.rule_type == "RenameMetric" {
+        let target = candidate.rename_to.map(js::trim).unwrap_or_default();
         if target.is_empty() {
             return Err(err(
                 "Rename metric rule requires a non-empty target metric name.",
@@ -496,6 +522,42 @@ pub fn validate_telemetry_retention_days(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A rule that renames `app.name`, and can be saved.
+    fn metric_rule() -> MetricPipelineRuleValidationCandidate<'static> {
+        MetricPipelineRuleValidationCandidate {
+            rule_type: "RenameMetric",
+            rename_from: Some("app.name"),
+            rename_to: Some("app.renamed"),
+            attribute_key: None,
+            filters: None,
+            sample_percentage: None,
+        }
+    }
+
+    #[test]
+    fn a_rename_says_which_metric_it_is_for() {
+        let is_told = |name: Option<&str>, filters: Option<&Value>| {
+            validate_metric_pipeline_rule_is_complete(&MetricPipelineRuleValidationCandidate {
+                rename_from: name,
+                filters,
+                ..metric_rule()
+            })
+            .is_ok()
+        };
+        let filter = |check_on: &str| json!([{ "checkOn": "Attribute" }, { "checkOn": check_on }]);
+        let (on_the_name, on_attributes) = (filter("Metric Name"), filter("Attribute"));
+        let as_text = json!(on_the_name.to_string());
+        assert!(is_told(Some("app.name"), None));
+        assert!(is_told(Some("app.name"), Some(&on_attributes)));
+        for unnamed in [None, Some(""), Some(" \t")] {
+            assert!(is_told(unnamed, Some(&on_the_name)));
+            assert!(is_told(unnamed, Some(&as_text)));
+            for filters in [None, Some(&on_attributes), Some(&json!([]))] {
+                assert!(!is_told(unnamed, filters));
+            }
+        }
+    }
 
     #[test]
     fn scrub_rule_validation_rejects_empty_invalid_and_match_all_regexes() {
@@ -711,8 +773,7 @@ mod tests {
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "  ",
-                rename_to_metric_name: None,
-                sample_percentage: None,
+                ..metric_rule()
             })
             .is_err()
         );
@@ -729,33 +790,30 @@ mod tests {
         assert!(validate_metric_pipeline_rule_filters(None).is_ok());
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
-                rule_type: "RenameMetric",
-                rename_to_metric_name: Some("  "),
-                sample_percentage: None,
+                rename_to: Some("  "),
+                ..metric_rule()
             })
             .is_err()
         );
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
-                rule_type: "rename_metric",
-                rename_to_metric_name: Some("oneuptime.kubernetes.cost.total"),
-                sample_percentage: None,
+                rename_to: Some("oneuptime.kubernetes.cost.total"),
+                ..metric_rule()
             })
             .is_err()
         );
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
                 rule_type: "Sample",
-                rename_to_metric_name: None,
                 sample_percentage: Some(-1.0),
+                ..metric_rule()
             })
             .is_err()
         );
         assert!(
             validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
-                rule_type: "RenameMetric",
-                rename_to_metric_name: Some("app.renamed"),
                 sample_percentage: Some(50.0),
+                ..metric_rule()
             })
             .is_ok()
         );
