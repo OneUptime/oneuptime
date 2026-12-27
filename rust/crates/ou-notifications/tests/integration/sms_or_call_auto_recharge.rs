@@ -46,7 +46,7 @@ use ou_notifications::project_notices::{RechargeFailedNotice, RECHARGE_FAILED_NO
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::{
-    AutoRechargeChange, SmsOrCallAutoRecharge, NO_PAYMENT_METHODS_MESSAGE,
+    add_sms_or_call_balance, AutoRechargeChange, SmsOrCallAutoRecharge, NO_PAYMENT_METHODS_MESSAGE,
     SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
 };
 use ou_notifications::voice_sms::TwilioClient;
@@ -1341,6 +1341,36 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     *world.payments.declines.lock() = Some("upstream 503".to_owned());
     let mp_err = ar.recharge_if_balance_is_low(world.project_id).await;
     assert!(mp_err.is_err());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_sms_or_call_balance_ignores_soft_deleted_project() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "smsOrCallCurrentBalanceInUSDCents", "deletedAt")
+           VALUES ($1, 1, 'SoftDeleted SMS', $2, 300, NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("soft-del-sms-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let mut conn = pool.acquire().await?;
+    let credited = add_sms_or_call_balance(&mut conn, project_id, 2_000).await?;
+    assert_eq!(credited, None);
+
+    let balance: i32 = sqlx::query_scalar(
+        r#"SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(balance, 300);
 
     Ok(())
 }

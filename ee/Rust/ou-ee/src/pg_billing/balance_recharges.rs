@@ -78,11 +78,11 @@ const CREDITED: &str = r#"SELECT r."amount_in_cents", coalesce(CASE r."balance"
        WHEN 'AI' THEN p."aiCurrentBalanceInUSDCents"
        ELSE p."smsOrCallCurrentBalanceInUSDCents" END, 0)::bigint
   FROM "ou_balance_recharges" r JOIN "Project" p ON p."_id" = r."project_id"
- WHERE r."id" = $1"#;
+ WHERE r."id" = $1 AND p."deletedAt" IS NULL"#;
 
 /// Whether a project has its invoices emailed, and to whom.
 const INVOICES_BY_EMAIL: &str = r#"SELECT coalesce("sendInvoicesByEmail", false), "financeAccountingEmail"
-  FROM "Project" WHERE "_id" = $1"#;
+  FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 const NOT_CREDITED: &str =
     r#"UPDATE "ou_balance_recharges" SET "credited_at" = NULL WHERE "id" = $1"#;
@@ -91,7 +91,7 @@ const NOT_CREDITED: &str =
 /// from what its paid invoice says; none of a project that is not here.
 const FROM_ITS_INVOICE: &str = r#"INSERT INTO "ou_balance_recharges"
        ("id", "project_id", "balance", "amount_in_cents", "customer_id", "busy_until", "settled_at")
-SELECT $1, "_id", $3, $4, $5, now(), now() FROM "Project" WHERE "_id" = $2
+SELECT $1, "_id", $3, $4, $5, now(), now() FROM "Project" WHERE "_id" = $2 AND "deletedAt" IS NULL
     ON CONFLICT DO NOTHING"#;
 
 /// An open recharge that is this server's to look up.

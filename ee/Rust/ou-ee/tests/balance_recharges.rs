@@ -1007,3 +1007,86 @@ async fn a_recharge_that_the_database_does_not_answer_for_is_not_called_failed()
     }
     Ok(())
 }
+
+/// Projects are soft-deleted (`"deletedAt" = now()`), never hard-deleted: a paid recharge for a
+/// soft-deleted project must not credit its AI or SMS/call balance, must return the deleted-project
+/// error, must leave `credited_at` unset for refund follow-up, and must never email an invoice.
+#[tokio::test]
+async fn a_payment_for_a_soft_deleted_project_is_not_credited_or_emailed() -> TestResult {
+    for balance in BALANCES {
+        // 1. Direct recharge after the project is soft-deleted returns PAID_FOR_A_DELETED_PROJECT.
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world = World::on(pool).await?;
+        sqlx::query(r#"UPDATE "Project" SET "deletedAt" = now() WHERE _id = $1"#)
+            .bind(world.project)
+            .execute(&world.pool)
+            .await?;
+        let answer = world.recharge(balance, 20.0).await;
+        assert!(
+            matches!(
+                &answer,
+                Err(BillingError::BadData(msg)) if msg.contains("this project was deleted meanwhile")
+            ),
+            "{balance:?}: {answer:?}"
+        );
+        assert_eq!(world.added_to(balance).await?, 0, "{balance:?}");
+        let is_credited: bool =
+            sqlx::query_scalar(r#"SELECT "credited_at" IS NOT NULL FROM "ou_balance_recharges""#)
+                .fetch_one(&world.pool)
+                .await?;
+        assert!(!is_credited, "{balance:?}");
+        assert!(world.emailed().await?.is_empty(), "{balance:?}");
+
+        // 2. Settlement job, invoice.paid webhook, and restored-DB FROM_ITS_INVOICE for a
+        //    project soft-deleted after payment never credit or email.
+        let (_db2, pool2) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world2 = World::on(pool2).await?;
+        world2.ends_after_the_payment(balance).await?;
+        sqlx::query(r#"UPDATE "Project" SET "deletedAt" = now() WHERE _id = $1"#)
+            .bind(world2.project)
+            .execute(&world2.pool)
+            .await?;
+        world2.ten_minutes_pass().await?;
+        assert!(world2
+            .job()
+            .await
+            .is_err_and(|error| error.contains("1 are not")));
+        assert_eq!(world2.job().await?, 0, "{balance:?}");
+        let invoice = world2.stripe.newest_invoice();
+        assert_eq!(world2.is_told_of(&invoice).await?, StatusCode::OK);
+        assert_eq!(world2.added_to(balance).await?, 0, "{balance:?}");
+        let is_credited2: bool =
+            sqlx::query_scalar(r#"SELECT "credited_at" IS NOT NULL FROM "ou_balance_recharges""#)
+                .fetch_one(&world2.pool)
+                .await?;
+        assert!(!is_credited2, "{balance:?}");
+        assert!(world2.emailed().await?.is_empty(), "{balance:?}");
+
+        // Restored database without the recharge row: FROM_ITS_INVOICE must not insert for a
+        // soft-deleted project.
+        sqlx::query(r#"DELETE FROM "ou_balance_recharges""#)
+            .execute(&world2.pool)
+            .await?;
+        assert_eq!(world2.is_told_of(&invoice).await?, StatusCode::OK);
+        let count: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_balance_recharges""#)
+            .fetch_one(&world2.pool)
+            .await?;
+        assert_eq!(count, 0, "{balance:?}");
+        assert_eq!(world2.added_to(balance).await?, 0, "{balance:?}");
+        assert!(world2.emailed().await?.is_empty(), "{balance:?}");
+
+        // 3. Marketplace recharge on a soft-deleted project refuses without billing or crediting.
+        let (_db3, pool3) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world3 = World::on(pool3).await?;
+        world3.is_billed_by_a_marketplace().await?;
+        sqlx::query(r#"UPDATE "Project" SET "deletedAt" = now() WHERE _id = $1"#)
+            .bind(world3.project)
+            .execute(&world3.pool)
+            .await?;
+        let mp_answer = world3.recharge_there(balance, 20.0).await;
+        assert!(says(&mp_answer, "nothing was charged"), "{mp_answer:?}");
+        assert_eq!(world3.billed_for(balance).await?, 0, "{balance:?}");
+        assert_eq!(world3.added_to(balance).await?, 0, "{balance:?}");
+    }
+    Ok(())
+}

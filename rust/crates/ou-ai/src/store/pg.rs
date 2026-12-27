@@ -64,7 +64,7 @@ const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomer
 const DEDUCT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = "aiCurrentBalanceInUSDCents" - $1, "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $2"#;
 
 /// `atomicAddToColumnsByIdWithoutHooks`, as `AIBillingService.chargeAndCredit` asks it.
-const CREDIT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $1, "failedAiBalanceChargeNotificationSentToOwners" = $2, "lowAiBalanceNotificationSentToOwners" = $3, "notEnabledAiNotificationSentToOwners" = $4, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $5 RETURNING "aiCurrentBalanceInUSDCents"::bigint"#;
+const CREDIT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $1, "failedAiBalanceChargeNotificationSentToOwners" = $2, "lowAiBalanceNotificationSentToOwners" = $3, "notEnabledAiNotificationSentToOwners" = $4, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $5 AND "deletedAt" IS NULL RETURNING "aiCurrentBalanceInUSDCents"::bigint"#;
 
 /// Adds `amount_in_usd_cents` to the project's AI credits on `connection`, whatever they are now,
 /// and lets the owners be told again when they run low; the credits afterwards, `None` without
