@@ -1,7 +1,7 @@
-//! Phase 3.3 (#13717): Secondary Telemetry Protocols, Syslog UDP/TCP Listener,
+//! Phase 3.3 (#13717): Secondary Telemetry Protocols: Fluentd, posted syslog lines, a
 //! Pure-Rust MQTT v3.1.1 Broker (TCP + WebSocket), Cloud Streams (AWS Firehose,
-//! GCP Pub/Sub, Azure Event Hubs, Vercel Log Drain), Pyroscope, Specialized
-//! Feeds, and Internal Telemetry-Writer Endpoints.
+//! GCP Pub/Sub, Vercel Log Drain), Pyroscope, Specialized Feeds, and Internal
+//! Telemetry-Writer Endpoints.
 
 mod cloud_streams;
 mod fluent_syslog;
@@ -14,7 +14,7 @@ mod tests;
 mod vercel;
 
 pub use cloud_streams::*;
-pub use fluent_syslog::*;
+use fluent_syslog::*;
 use fluentd::*;
 pub use mqtt::*;
 use pyroscope_feeds::*;
@@ -43,15 +43,14 @@ pub(super) use crate::host_collector;
 pub(super) use crate::kubernetes_cost::store_report;
 pub(super) use crate::otlp_bridge::{
     budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
-    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json, pinned_by_header, service_name_header, OverBudget,
+    ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, pinned_by_header, service_name_header,
+    OverBudget,
 };
 pub(super) use crate::secondary_decoders::{
     decode_pyroscope_profile, decompress_pyroscope_if_needed, requested_unix_nano,
-    service_of_profile, service_of_series, unpack_pyroscope_upload, wrap_scope_logs,
-    PyroscopeDecodeError, PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE,
-    MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
-    PYROSCOPE_TOO_LARGE_MESSAGE,
+    service_of_profile, service_of_series, unpack_pyroscope_upload, PyroscopeDecodeError,
+    PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+    MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES, PYROSCOPE_TOO_LARGE_MESSAGE,
 };
 pub(super) use crate::secondary_stores::{DedupNamespace, DeliveryClaim, DATA_PIPELINE_METRICS};
 pub(super) use crate::telemetry_writer::{
@@ -62,8 +61,8 @@ pub(super) use crate::wire::{
     hold_share, is_gzip_magic, json_error, json_refusal, json_refusal_with_retry_after,
     log_requests_too_large, map_wire_codec_error, parse_multipart_form, read_body_http,
     read_body_within, unexplained_refusal_response, unpack_in_room, verify_hmac_sha1_hex,
-    verify_hmac_sha256_hex, wait_for_room, write_ch_rows, write_own_rows_http, write_rows_http,
-    BodyReadRefusal, ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    verify_hmac_sha256_hex, wait_for_room, write_own_rows_http, write_rows_http, BodyReadRefusal,
+    ProtoReader, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -84,8 +83,7 @@ pub(super) use ou_db_ch::change_events::{
 };
 pub(super) use ou_db_ch::IngestBuffer;
 pub(super) use ou_monitor::probe_flow_syslog::{
-    map_syslog_severity, syslog_facility_label, syslog_message_to_log_item_v3_row,
-    syslog_severity_label, DEFAULT_SYSLOG_RETENTION_DAYS,
+    map_syslog_severity, syslog_facility_label, syslog_severity_label,
 };
 pub(super) use ou_monitor::probe_syslog_message::resolve_posted_log_time;
 pub(super) use ou_monitor::syslog_device_matcher::{
@@ -117,9 +115,8 @@ pub(super) use ou_telemetry::key_refusals::RefusedKey;
 pub(super) use ou_telemetry::metric_catalog::MetricTypeEntry;
 pub(super) use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
-    InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
-    OtlpMetric, OtlpMetricData, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
-    ScopeLogs, ScopeMetrics,
+    InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetricsRequest,
+    OtlpResource, ResourceLogs, ResourceMetrics, ScopeLogs,
 };
 pub(super) use ou_telemetry::otlp_http::OtlpIngestService;
 pub(super) use ou_telemetry::service_resolution::{
@@ -132,10 +129,8 @@ pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
 pub(super) use std::net::SocketAddr;
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
-pub(super) use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-};
-pub(super) use tokio::net::{TcpListener, UdpSocket};
+pub(super) use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+pub(super) use tokio::net::TcpListener;
 pub(super) use uuid::Uuid;
 use TelemetryIngestSurface as S;
 

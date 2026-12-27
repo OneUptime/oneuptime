@@ -1,8 +1,8 @@
 //! OneUptime Native Telemetry & Monitoring Ingest Protocols (`ou-ingest`):
 //! - **Phase 3.3 (#13717)**: Secondary Telemetry Protocols (`secondary`), Compatible
 //!   Observability Protocols (`compatible`), pure-Rust MQTT v3.1.1 broker (TCP + WS),
-//!   Syslog RFC 3164/5424 UDP/TCP listener, Cloud Streams (AWS Firehose, GCP Pub/Sub,
-//!   Azure Event Hubs, Vercel Log Drain), Pyroscope, and Specialized Feeds.
+//!   posted Syslog lines (RFC 3164/5424), Cloud Streams (AWS Firehose, GCP Pub/Sub,
+//!   Vercel Log Drain), Pyroscope, and Specialized Feeds.
 //! - **Phase 3.4 (#13718)**: Session Replay Ingest & `ou-blob` Large Chunk Offload
 //!   (`session_replay`), Source Map Upload & Pure-Rust VLQ JS Stack-Trace Symbolication
 //!   (`source_maps`).
