@@ -26,7 +26,7 @@ use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::queues::QueueName;
 use ou_workers::waiting_telemetry;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -99,7 +99,22 @@ impl PackedRows {
 /// Changes of records whose metrics are to be written, as their job holds them.
 #[derive(Debug, Deserialize)]
 struct Changes {
+    #[serde(deserialize_with = "known_changes")]
     changes: Vec<Work>,
+}
+
+/// Those that this version knows: one that another version left in words of its own holds up none
+/// of the others.
+fn known_changes<'de, D: Deserializer<'de>>(changes: D) -> Result<Vec<Work>, D::Error> {
+    let changes = Vec::<Value>::deserialize(changes)?;
+    let known = changes.iter().filter_map(|change| {
+        let known = Work::deserialize(change);
+        if let Err(error) = &known {
+            tracing::warn!(%error, "a change whose metrics another server left is not known here");
+        }
+        known.ok()
+    });
+    Ok(known.collect())
 }
 
 /// What this process writes to ClickHouse behind whoever made it, and finishes before it stops.

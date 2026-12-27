@@ -1,6 +1,6 @@
 use super::super::analytics_sink::{
-    INCIDENT_COUNT, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE, INCIDENT_TIME_TO_RCA,
-    INCIDENT_TTR,
+    INCIDENT_COUNT, INCIDENT_POSTMORTEM_TIME, INCIDENT_SEVERITY_CHANGE, INCIDENT_TIME_IN_STATE,
+    INCIDENT_TIME_TO_RCA, INCIDENT_TTR,
 };
 use super::*;
 use crate::written_behind::{register_executors, WrittenBehind};
@@ -363,15 +363,19 @@ impl Setup {
         Ok(())
     }
 
-    /// Gives `incident` its other severity.
-    async fn worsen(&self, incident: Uuid) -> TestResult {
+    async fn change(&self, incident: Uuid, change: Value) -> TestResult {
         let table = find_table("Incident").ok_or("the table is missing")?;
         let query = row(json!({ "_id": incident }));
-        let change = row(json!({ "incidentSeverityId": self.severities[1] }));
         self.service
-            .update_one_by(table, query, change, &InteractionProps::root())
+            .update_one_by(table, query, row(change), &InteractionProps::root())
             .await?;
         Ok(())
+    }
+
+    /// Gives `incident` its other severity.
+    async fn worsen(&self, incident: Uuid) -> TestResult {
+        let severity = json!({ "incidentSeverityId": self.severities[1] });
+        self.change(incident, severity).await
     }
 
     async fn delete(&self, incident: Uuid) -> TestResult {
@@ -498,6 +502,20 @@ async fn the_metrics_of_an_incident_follow_its_changes_and_go_with_it() -> TestR
     setup.worsen(incident).await?;
     setup.finished().await?;
     assert_eq!(setup.points(incident, INCIDENT_SEVERITY_CHANGE).await?, 1);
+
+    // The time to its postmortem is one point, which goes when the postmortem is taken back.
+    let posted_at = |minutes| Utc::now() + chrono::Duration::minutes(minutes);
+    for (posted, points) in [
+        (json!(posted_at(30)), 1),
+        (json!(posted_at(40)), 1),
+        (Value::Null, 0),
+    ] {
+        let posted = json!({ "postmortemPostedAt": posted });
+        setup.change(incident, posted.clone()).await?;
+        setup.finished().await?;
+        let written = setup.points(incident, INCIDENT_POSTMORTEM_TIME).await?;
+        assert_eq!(written, points, "{posted}");
+    }
 
     setup.delete(incident).await?;
     setup.finished().await?;
@@ -1166,7 +1184,7 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
     let (budget, reserve) = (Duration::from_millis(300), Duration::from_secs(10));
     stopping.finish(budget, reserve).await;
 
-    let jobs: Vec<Value> = sqlx::query_scalar(
+    let mut jobs: Vec<Value> = sqlx::query_scalar(
         r#"SELECT "payload" FROM ou_jobs WHERE "payload"->>'jobName' LIKE 'Telemetry:Write%' ORDER BY "id""#,
     )
     .fetch_all(&setup.pool)
@@ -1176,6 +1194,14 @@ async fn what_clickhouse_has_not_when_the_server_ends_is_written_by_another() ->
         3,
         "one for the metrics, one for the rows of each table: {jobs:?}"
     );
+    // A change in words that this version does not know holds up none of the others.
+    let mut lists = jobs
+        .iter_mut()
+        .filter_map(|job| job.pointer_mut("/data/changes")?.as_array_mut());
+    let left = lists.next().ok_or("no job holds changes")?;
+    let mut unknown = left[0].clone();
+    unknown["what"] = json!({ "Postponed": {} });
+    left.insert(0, unknown);
     // Monitors know that some of what they measured waits (#18654).
     let waiting = r#"SELECT count(*) FROM "ou_waiting_telemetry" WHERE "kind" = 'checks'"#;
     let waiting = async || {

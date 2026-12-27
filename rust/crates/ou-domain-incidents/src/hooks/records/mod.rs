@@ -61,8 +61,8 @@ use super::{
     columns, find_rows, id_of, in_the_background, invalidate_maintenance_suppression_projects,
     is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of,
     queue_follow_up_with_record, read, refuse, request_network_site_rollups_for_event, table,
-    FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone, IncidentsHookDeps,
-    MeasuredRecordKind, MeasurementAndAnalyticsSink, PostmortemExternalNoteChangeCallback,
+    FormFollowUpStateChangeRelay, IncidentsHookDeps, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink, PostmortemExternalNoteChangeCallback,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{

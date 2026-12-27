@@ -39,8 +39,8 @@ mod video_calls;
 
 pub use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
 pub use analytics::{
-    FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone,
-    MeasuredRecordKind, MeasurementAndAnalyticsSink, NoopMeasurementAndAnalyticsSink,
+    FormFollowUpStateChangeNotifier, FormFollowUpStateChangeRelay, MeasuredRecordKind,
+    MeasurementAndAnalyticsSink, NoopMeasurementAndAnalyticsSink,
 };
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use episode_roles::{

@@ -822,12 +822,7 @@ impl RecordHooks {
         let sev_keys = severity_keys_for(self.record);
         let sev_written = self.record == Record::Incident && is_present(data, &sev_keys);
         let anchor_written = is_analytics_update_written(self.record, data);
-        let postmortem_posted_at = if self.record == Record::Incident {
-            data.get("postmortemPostedAt").and_then(moment_of)
-        } else {
-            None
-        };
-        if !anchor_written && !sev_written && postmortem_posted_at.is_none() {
+        if !anchor_written && !sev_written {
             return;
         }
         let measured_kind = self.record.measured_kind();
@@ -866,15 +861,6 @@ impl RecordHooks {
                         }
                     }
                 }
-            }
-            if let Some(posted_at) = postmortem_posted_at {
-                self.analytics
-                    .record_incident_milestone_metric(
-                        proj_uuid,
-                        rec_id,
-                        IncidentAnalyticsMilestone::PostmortemPosted { posted_at },
-                    )
-                    .await;
             }
         }
         for (proj_uuid, rec_ids) in refresh_by_project {
