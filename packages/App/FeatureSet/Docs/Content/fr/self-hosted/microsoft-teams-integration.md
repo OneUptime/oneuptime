@@ -383,7 +383,7 @@ FROM "WorkspaceProjectAuthToken"
 WHERE "workspaceType" = 'MicrosoftTeams';
 ```
 
-S'ils diffèrent, l'utilisateur qui écrit au bot est connecté à un autre locataire Microsoft (souvent un compte invité / B2B dont le locataire d'origine n'est pas le vôtre). Faites-lui utiliser un compte du locataire connecté, ou mentionner le bot avec @ dans un canal de l'équipe connectée plutôt que dans une discussion en tête-à-tête.
+S'ils diffèrent, l'utilisateur qui écrit au bot est connecté à un autre locataire Microsoft (souvent un compte invité / B2B dont le locataire d'origine n'est pas le vôtre). Faites-lui utiliser un compte du locataire connecté, ou mentionner le bot avec @ dans un canal de l'équipe connectée plutôt que dans une discussion individuelle (1:1).
 
 ### "This Microsoft 365 organization is connected to more than one OneUptime project"
 

@@ -155,7 +155,7 @@ service:
 
 ## راه‌اندازی GitHub Copilot
 
-GitHub اپن‌تلمتری را فقط برای بخش‌های عاملی Copilot مستند کرده است:
+GitHub OpenTelemetry را فقط برای بخش‌های عاملی Copilot مستند کرده است:
 
 | بخش | ارسال OpenTelemetry |
 | --- | --- |

@@ -375,7 +375,7 @@ OneUptime 在与 Web 应用相同的主机上、通过 TLS 在端口 443 提供 
 
 自托管安装在自己提供 HTTPS 时，在端口 443 上通过 TLS 接受 OTLP/gRPC，在端口 4317（OpenTelemetry 的默认端口）上则不使用 TLS：把 `OTEL_EXPORTER_OTLP_ENDPOINT` 设为 `http://your-oneuptime-host:4317`，其中的 `http://` 会关闭 TLS；或者在 collector 的 `otlp` 导出器中设置 `tls.insecure: true`。在端口 443 上，明文 HTTP（h2c）连接会被拒绝。在 Docker Compose 上，`ONEUPTIME_OTLP_GRPC_PORT` 会发布端口 4317（参见[通过 gRPC 发送 OTLP](/docs/installation/docker-compose#通过-grpc-发送-otlp)），在 Kubernetes 上则由 Helm chart 的 `nginx.ports.otlpGrpc` 发布。
 
-密钥的两项设置只对 OTLP/HTTP 生效：**每分钟请求数上限** 和 **固定的服务名称**。通过 gRPC 发送的数据保留发送时的 `service.name`，也不计入限额。
+密钥的一项设置只对 OTLP/HTTP 生效：**固定的服务名称**。通过 gRPC 发送的数据保留发送时的 `service.name`。
 
 ### 响应
 
@@ -409,7 +409,7 @@ OneUptime 重启或升级期间，会以 `503` 和 `Retry-After: 5` 响应导出
 | **固定的服务名称** | 设置后，会替换通过 OTLP/HTTP 用此密钥发送的所有数据的 `service.name`。 |
 | **已启用** | 关闭后会立即停止接受用此密钥发送的数据，而无需删除密钥。 |
 | **过期时间** | 超过此日期后密钥会被拒绝。留空表示永不过期。 |
-| **每分钟请求数上限** | 使用此密钥的所有客户端合计，每分钟可被接受的 OTLP/HTTP 请求数上限。留空时，服务器密钥不限，浏览器密钥为 6,000。 |
+| **每分钟请求数上限** | 使用此密钥的所有客户端合计，每分钟可被接受的 OTLP 请求数上限。留空时，服务器密钥不限，浏览器密钥为 6,000。 |
 | **上次使用时间** | 最近一次用此密钥接受数据的时间。可用来找出可以安全轮换或删除的密钥。 |
 
 密钥页面上的 **重置密钥** 会替换密钥值。所有仍在使用旧密钥发送的应用和 Collector 都会被拒绝，直到你更新它们。关于浏览器密钥、如何安全轮换密钥以及每种拒绝的含义，请参阅 [摄取密钥](/docs/telemetry/ingestion-keys)。

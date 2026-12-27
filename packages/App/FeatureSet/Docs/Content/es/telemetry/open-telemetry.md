@@ -375,7 +375,7 @@ OneUptime sirve OTLP/gRPC en el mismo host que la aplicación web, en el puerto 
 
 Una instalación autoalojada acepta OTLP/gRPC con TLS en el puerto 443 cuando sirve HTTPS ella misma, y sin TLS en el puerto 4317, el predeterminado de OpenTelemetry: define `OTEL_EXPORTER_OTLP_ENDPOINT` como `http://your-oneuptime-host:4317`, cuyo `http://` desactiva TLS, o en el exportador `otlp` de un collector define `tls.insecure: true`. En el puerto 443 se rechaza una conexión HTTP sin cifrar (h2c). En Docker Compose, `ONEUPTIME_OTLP_GRPC_PORT` publica el puerto 4317 (consulta [Enviar OTLP sobre gRPC](/docs/installation/docker-compose#enviar-otlp-sobre-grpc)), y en Kubernetes, el `nginx.ports.otlpGrpc` del chart de Helm.
 
-Dos ajustes de una clave solo se aplican a OTLP/HTTP: su **Límite de solicitudes por minuto** y su **Nombre de servicio fijado**. Los datos enviados por gRPC conservan el `service.name` con el que se enviaron y no cuentan para el límite.
+Un ajuste de una clave solo se aplica a OTLP/HTTP: su **Nombre de servicio fijado**. Los datos enviados por gRPC conservan el `service.name` con el que se enviaron.
 
 ### Respuestas
 
@@ -409,7 +409,7 @@ La página de cada clave, en **Ajustes del proyecto → Telemetría y APM → Cl
 | **Nombre de servicio fijado** | Si se define, sustituye `service.name` en todo lo que se envía con esta clave por OTLP/HTTP. |
 | **Habilitado** | Desactívalo para dejar de aceptar al instante los datos enviados con la clave, sin eliminarla. |
 | **Caduca el** | A partir de esta fecha la clave se rechaza. Vacío significa que nunca caduca. |
-| **Límite de solicitudes por minuto** | El máximo de solicitudes OTLP/HTTP por minuto que se aceptan con la clave, sumando todos los clientes que la usan. Vacío significa sin límite en una clave de servidor, y 6000 en una clave de navegador. |
+| **Límite de solicitudes por minuto** | El máximo de solicitudes OTLP por minuto que se aceptan con la clave, sumando todos los clientes que la usan. Vacío significa sin límite en una clave de servidor, y 6000 en una clave de navegador. |
 | **Usado por última vez el** | Cuándo se aceptaron datos por última vez con la clave. Úsalo para encontrar claves que puedes rotar o eliminar sin riesgo. |
 
 **Restablecer clave secreta** en la página de la clave sustituye el secreto. Toda aplicación y todo collector que envíe con el anterior será rechazado hasta que lo actualices. Para las claves de navegador, cómo rotar una clave de forma segura y qué significa cada rechazo, consulta [Claves de ingesta](/docs/telemetry/ingestion-keys).

@@ -3,7 +3,7 @@
 Une fois par jour, un OneUptime auto-hébergé demande à GitHub si une version plus récente est sortie, et si un avis de sécurité publié par OneUptime concerne la version que vous exécutez. Lorsqu'un avis la concerne, vos administrateurs principaux sont invités à mettre à niveau. Cette page indique ce qu'envoie la vérification, ce que vous voyez et comment la désactiver.
 
 :::cards
-- [Ce qu'envoie la vérification](#ce-quenvoie-la-vérification): Three public questions, and nothing about your installation.
+- [Ce qu'envoie la vérification](#ce-quenvoie-la-vérification): Trois questions publiques, et rien sur votre installation.
 - [Ce que vous voyez](#ce-que-vous-voyez): Le pied de page, l'Admin Dashboard et un e-mail par avis.
 - [Désactiver la vérification](#désactiver-la-vérification): Pour un réseau sans accès à Internet, ou pour utiliser un miroir.
 :::

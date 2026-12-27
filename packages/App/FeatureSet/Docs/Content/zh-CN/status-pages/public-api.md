@@ -70,7 +70,7 @@ flowchart TB
 
 **页面返回哪些事件。** 事件端点返回页面上监视器的事件，去掉限定到其他状态页的事件；如果页面只显示限定到它自己的事件，还会去掉所有没有限定到此页面的事件（参见[每个受众一个状态页](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些页面，永远不会出现在响应中。
 
-**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
+**页面如何排列其事件。** 概览以及事件和片段列表用 `incidentListMode` 说明页面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在两者都不显示的页面的概览上为 `None`。当页面同时显示事件和片段，并且 **在片段上显示相关事件** 打开时，`episodes` 和 `activeEpisodes` 中的每个片段都带有 `incidents`：页面显示的该片段的事件，最新的在前，每个都带有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此时按 ID 读取的事件会带有 `partOfEpisodes`：它所属的每个片段，带有 `_id` 和 `title`。按片段分组时（**按片段分组显示事件** 打开），页面把片段绘制为一张卡片，并且不再为它的事件单独绘制事件卡片，没有任何这类事件的片段不会出现在列表中；`incidents` 和 `activeIncidents` 仍然包含页面显示的每个事件，所以忽略片段的读取方不会漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含页面自己的监视器。当 **在片段上显示相关事件** 关闭时，会省略 `incidents`（片段上不会返回单个事件的标题）；在 **按片段分组显示事件** 打开时，每个片段会改为携带 `incidentIds`，使读取方仍能将这些事件折叠到片段卡片中。
 
 ## 读取概览
 

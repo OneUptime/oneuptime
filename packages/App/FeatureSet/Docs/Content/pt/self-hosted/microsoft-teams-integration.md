@@ -210,7 +210,7 @@ Os três valores `MICROSOFT_TEAMS_APP_*` são obrigatórios:
 
 Se o seu locatário do Microsoft 365 estiver em uma das nuvens do governo dos EUA da Microsoft, defina `MICROSOFT_TEAMS_CLOUD` (Helm `microsoftTeamsApp.cloud`) com essa nuvem. O bot, os logins do Microsoft Teams e o [app de reuniões do Teams](/docs/workspace-connections/video-calls#conectar-com-um-clique-em-um-servidor-auto-hospedado) passam então a usar os hosts dela:
 
-| `MICROSOFT_TEAMS_CLOUD` | Nuvem | Login | Microsoft Graph |
+| `MICROSOFT_TEAMS_CLOUD` | Nuvem do Microsoft 365 | Login | Microsoft Graph |
 | --- | --- | --- | --- |
 | Não definida | Comercial | `login.microsoftonline.com` | `graph.microsoft.com` |
 | `gcc` | GCC | `login.microsoftonline.com` | `graph.microsoft.com` |

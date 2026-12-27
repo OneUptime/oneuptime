@@ -375,7 +375,7 @@ OneUptime tilbyr OTLP/gRPC på samme vert som webappen, på port 443 over TLS. S
 
 En selvhostet installasjon tar imot OTLP/gRPC over TLS på port 443 når den serverer HTTPS selv, og uten TLS på port 4317, standarden i OpenTelemetry: Sett `OTEL_EXPORTER_OTLP_ENDPOINT` til `http://your-oneuptime-host:4317`, der `http://` slår av TLS, eller sett `tls.insecure: true` i `otlp`-eksportøren til en collector. På port 443 avvises en ukryptert HTTP-tilkobling (h2c). På Docker Compose publiserer `ONEUPTIME_OTLP_GRPC_PORT` port 4317 (se [Send OTLP over gRPC](/docs/installation/docker-compose#send-otlp-over-grpc)), og på Kubernetes gjør Helm-chartets `nginx.ports.otlpGrpc` det.
 
-To av innstillingene til en nøkkel gjelder bare OTLP/HTTP: **Grense for forespørsler per minutt** og **Festet tjenestenavn**. Data sendt over gRPC beholder `service.name` de ble sendt med, og telles ikke mot grensen.
+Én av innstillingene til en nøkkel gjelder bare OTLP/HTTP: **Festet tjenestenavn**. Data sendt over gRPC beholder `service.name` de ble sendt med.
 
 ### Svar
 
@@ -409,7 +409,7 @@ Siden til hver nøkkel, under **Prosjektinnstillinger → Telemetri og APM → I
 | **Festet tjenestenavn** | Når den er satt, erstatter den `service.name` på alt som sendes med denne nøkkelen over OTLP/HTTP. |
 | **Aktivert** | Slå den av for straks å slutte å godta data sendt med nøkkelen, uten å slette den. |
 | **Utløper** | Etter denne datoen avvises nøkkelen. Tom betyr at den aldri utløper. |
-| **Grense for forespørsler per minutt** | Det høyeste antallet OTLP/HTTP-forespørsler per minutt som godtas med nøkkelen, på tvers av alle klienter som bruker den. Tom betyr ingen grense på en servernøkkel og 6 000 på en nettlesernøkkel. |
+| **Grense for forespørsler per minutt** | Det høyeste antallet OTLP-forespørsler per minutt som godtas med nøkkelen, på tvers av alle klienter som bruker den. Tom betyr ingen grense på en servernøkkel og 6 000 på en nettlesernøkkel. |
 | **Sist brukt den** | Når data sist ble godtatt med nøkkelen. Bruk den til å finne nøkler som trygt kan roteres eller slettes. |
 
 **Tilbakestill hemmelig nøkkel** på nøkkelens side erstatter hemmeligheten. Alle applikasjoner og collectorer som sender med den gamle, avvises til du oppdaterer dem. Om nettlesernøkler, trygg utskifting av en nøkkel og hva hver avvisning betyr, se [Inntaksnøkler](/docs/telemetry/ingestion-keys).

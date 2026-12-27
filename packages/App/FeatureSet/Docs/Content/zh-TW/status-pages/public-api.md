@@ -70,7 +70,7 @@ flowchart TB
 
 **頁面回傳哪些事件。** 事件端點會回傳頁面上監測器的事件，扣除限定到其他狀態頁的事件；如果頁面只顯示限定到它自己的事件，還會扣除所有沒有限定到此頁面的事件（請參閱[每個受眾一個狀態頁](/docs/status-pages/one-status-page-per-audience)）。事件限定到哪些頁面，永遠不會出現在回應中。
 
-**頁面如何排列其事件。** 概覽以及事件和片段清單用 `incidentListMode` 說明頁面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在兩者都不顯示的頁面的概覽上為 `None`。當頁面同時顯示事件與片段時，`episodes` 和 `activeEpisodes` 中的每個片段都帶有 `incidents`：頁面顯示的該片段的事件，最新的在前，每個都帶有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此時以 ID 讀取的事件會帶有 `partOfEpisodes`：它所屬的每個片段，帶有 `_id` 和 `title`。依片段分組時（**依片段分組顯示事件** 開啟），頁面把片段繪製為一張卡片，並且不再為它的事件單獨繪製事件卡片，沒有任何這類事件的片段不會出現在清單中；`incidents` 和 `activeIncidents` 仍然包含頁面顯示的每個事件，所以忽略片段的讀取方不會漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含頁面自己的監測器。當 **在片段上顯示相關事件** 關閉時，會省略 `incidents`（片段上不會回傳單個事件的標題）；在 **依片段分組顯示事件** 開啟時，每個片段會改為攜帶 `incidentIds`，讓讀取方仍能將這些事件摺疊到片段卡片中。
+**頁面如何排列其事件。** 概覽以及事件和片段清單用 `incidentListMode` 說明頁面的模式：`GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`，或者在兩者都不顯示的頁面的概覽上為 `None`。當頁面同時顯示事件與片段，並且 **在片段上顯示相關事件** 開啟時，`episodes` 和 `activeEpisodes` 中的每個片段都帶有 `incidents`：頁面顯示的該片段的事件，最新的在前，每個都帶有 `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState` 和 `monitors`。此時以 ID 讀取的事件會帶有 `partOfEpisodes`：它所屬的每個片段，帶有 `_id` 和 `title`。依片段分組時（**依片段分組顯示事件** 開啟），頁面把片段繪製為一張卡片，並且不再為它的事件單獨繪製事件卡片，沒有任何這類事件的片段不會出現在清單中；`incidents` 和 `activeIncidents` 仍然包含頁面顯示的每個事件，所以忽略片段的讀取方不會漏掉任何事件。凡是事件或片段列出其 `monitors` 的地方，都只包含頁面自己的監測器。當 **在片段上顯示相關事件** 關閉時，會省略 `incidents`（片段上不會回傳單個事件的標題）；在 **依片段分組顯示事件** 開啟時，每個片段會改為攜帶 `incidentIds`，讓讀取方仍能將這些事件摺疊到片段卡片中。
 
 ## 讀取概覽
 

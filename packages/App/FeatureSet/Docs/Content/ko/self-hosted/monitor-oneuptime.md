@@ -526,7 +526,7 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 | `probe.scheduling.running` | 게이지 | `1` | `lane` | 이 `app` 서버에서 지금 실행 중인 프로브의 작업 요청 |
 | `probe.scheduling.slot_wait` | 히스토그램 | `ms` | `lane` | 각 프로브 요청이 슬롯을 기다린 시간 |
 | `probe.scheduling.refused.count` | 카운터 | `1` | `lane`, `reason` | 바쁘다는 응답을 받은 프로브 요청, `reason`별: `queue-full` 또는 `waited-too-long` |
-| `probe.scheduling.reconnect.count` | 카운터 | `1` | `lane` | 슬롯을 기다리던 프로브 요청에 다시 연결하라고 보낸 응답 |
+| `probe.scheduling.reconnect.count` | 카운터 | `1` | `lane` | 이 `app` 서버에서 슬롯을 기다리는 요청이 있어, 다음 요청이 여유가 있는 서버에 닿도록 프로브에 다시 연결하라고 보낸 응답, `lane`별 |
 | `probe.dispatch.lag` | 히스토그램 | `ms` | — | 각 모니터가 예정 시각보다 얼마나 늦게 프로브에 넘겨졌는지. 한 간격 이상 늦으면 검사 하나를 건너뛴 것 |
 | `probe.monitor_test.wait` | 히스토그램 | `ms` | — | 각 모니터 테스트 실행이 프로브를 기다린 시간 |
 

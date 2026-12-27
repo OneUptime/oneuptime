@@ -526,7 +526,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 | `probe.scheduling.running` | ゲージ | `1` | `lane` | この `app` サーバーで現在実行中の、プローブからの作業の要求 |
 | `probe.scheduling.slot_wait` | ヒストグラム | `ms` | `lane` | プローブからの各要求がスロットを待った時間 |
 | `probe.scheduling.refused.count` | カウンター | `1` | `lane`, `reason` | ビジーと応答したプローブからの要求。`reason` は `queue-full` または `waited-too-long` |
-| `probe.scheduling.reconnect.count` | カウンター | `1` | `lane` | スロットを待っている要求に対し、プローブに再接続を求めた応答 |
+| `probe.scheduling.reconnect.count` | カウンター | `1` | `lane` | この `app` サーバーでスロットを待っているリクエストがあったため、次のリクエストが空きのあるサーバーに届くようプローブに再接続を求めた応答。`lane` 別 |
 | `probe.dispatch.lag` | ヒストグラム | `ms` | — | 各モニターが、予定の時刻からどれだけ遅れてプローブに渡されたか。間隔一回分以上の遅れは、チェックが一回飛ばされたことを意味します |
 | `probe.monitor_test.wait` | ヒストグラム | `ms` | — | 「モニターをテスト」の各実行がプローブを待った時間 |
 

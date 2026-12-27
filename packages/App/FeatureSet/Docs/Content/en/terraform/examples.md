@@ -487,7 +487,7 @@ output "domain_txt_record" {
 }
 ```
 
-At your DNS provider, add a TXT record with this text to the domain. Then set `is_verified = true`, add the status page's domain, and apply again:
+At your DNS provider, add a TXT record with this text to the domain. Then set `is_verified = true`, add the status page's domain, and run `terraform apply` again:
 
 ```hcl
 resource "oneuptime_domain" "company" {

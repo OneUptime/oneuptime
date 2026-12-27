@@ -82,7 +82,7 @@ I membri del team aprono **Impostazioni utente → Metodi di notifica → WhatsA
 
 ### Scegliere eventi e regole di reperibilità
 
-La verifica aggiunge subito le regole di reperibilità predefinite. I reperibili scelgono gli aggiornamenti in **Impostazioni utente → Impostazioni di notifica** e personalizzano la catena in **Impostazioni utente → Come contattarmi**.
+La verifica aggiunge subito le regole di reperibilità predefinite. I reperibili scelgono quali aggiornamenti arrivano su WhatsApp in **Impostazioni utente → Impostazioni di notifica** e personalizzano la catena in **Impostazioni utente → Come contattarmi**.
 :::
 
 ## Webhook di stato di consegna (facoltativo)
