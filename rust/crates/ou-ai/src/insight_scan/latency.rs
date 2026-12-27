@@ -5,11 +5,12 @@
 //! Stage one is each service's p99 over the two windows, from the span table's per-service
 //! aggregate projection: it runs every scan, so it reads aggregated minutes, not a day of
 //! spans. p99 on purpose: it is the only percentile the projection keeps. A read that may be
-//! partial is not used: a p99 over part of an hour is wrong, not smaller. Only for a service
-//! that regressed, the slowest operation with real traffic, its slowest span's trace and that
-//! trace's span-tree findings and code locations are read - and kept on the insight, since
-//! spans expire. Of a trace that goes through more services, the spans of those that everybody
-//! who reads the insight may read are read, beside its own. Deterministic: no LLM.
+//! partial is not used: a p99 over part of an hour is wrong, not smaller. Nor is one over fewer
+//! than a hundred spans, or one that a handful of slow requests made. Only for a service that
+//! regressed, the slowest operation with real traffic, its slowest span's trace and that trace's
+//! span-tree findings and code locations are read - and kept on the insight, since spans expire.
+//! Of a trace that goes through more services, the spans of those that everybody who reads the
+//! insight may read are read, beside its own. Deterministic: no LLM.
 
 use std::collections::{HashMap, HashSet};
 
@@ -44,8 +45,11 @@ pub const LATENCY_MIN_RECENT_P99_MS: f64 = 1000.0;
 pub const LATENCY_MIN_REGRESSION_MULTIPLIER: f64 = 2.0;
 /// Four times or more is a step change: High (`LATENCY_HIGH_SEVERITY_MULTIPLIER`).
 pub const LATENCY_HIGH_SEVERITY_MULTIPLIER: f64 = 4.0;
-/// The baseline's fewest samples (`LATENCY_MIN_PRIOR_SAMPLE_COUNT`).
-pub const LATENCY_MIN_PRIOR_SAMPLE_COUNT: f64 = 100.0;
+/// The fewest spans of a window that have a p99.
+pub const LATENCY_MIN_SAMPLE_COUNT: f64 = 100.0;
+/// The fewest requests of the last hour that took as long as a regression says: of a hundred
+/// spans, one slow request alone makes the p99.
+pub const LATENCY_MIN_SLOW_REQUEST_COUNT: f64 = 10.0;
 /// The busiest services read in each window (`LATENCY_SERVICE_LIMIT`).
 pub const LATENCY_SERVICE_LIMIT: u32 = 25;
 /// The spans of the representative trace read at most (`LATENCY_MAX_TRACE_SPANS`).
@@ -66,12 +70,12 @@ pub struct LatencyRegressionDecision {
     pub severity: &'static str,
 }
 
-/// `evaluateRegression`: the recent p99 is a second or more, the baseline has enough samples,
-/// and the recent p99 is twice the baseline's or more.
+/// `evaluateRegression`: the recent p99 is a second or more, the window with fewer samples has
+/// enough of them, and the recent p99 is twice the baseline's or more.
 pub fn evaluate_latency_regression(
     recent_p99_ms: f64,
     prior_p99_ms: f64,
-    prior_sample_count: f64,
+    fewest_samples: f64,
     sensitivity_multiplier: f64,
 ) -> LatencyRegressionDecision {
     let sensitivity = if sensitivity_multiplier.is_finite() && sensitivity_multiplier > 1.0 {
@@ -86,7 +90,7 @@ pub fn evaluate_latency_regression(
     };
     LatencyRegressionDecision {
         is_regression: recent_p99_ms >= LATENCY_MIN_RECENT_P99_MS
-            && prior_sample_count >= LATENCY_MIN_PRIOR_SAMPLE_COUNT
+            && fewest_samples >= LATENCY_MIN_SAMPLE_COUNT
             && prior_p99_ms > 0.0
             && multiplier >= LATENCY_MIN_REGRESSION_MULTIPLIER * sensitivity,
         multiplier,
@@ -135,12 +139,21 @@ pub fn join_service_windows(
         .collect()
 }
 
-/// `pickSlowestOperation`: the slowest operation with real traffic - ties to the busier, then
-/// by name - none when nothing clears the floor.
-pub fn pick_slowest_operation(items: &[OperationRow]) -> Option<String> {
+/// How long a request takes that is as slow as a regression from `prior_p99_ms` says.
+fn slow_from_ms(prior_p99_ms: f64) -> f64 {
+    LATENCY_MIN_RECENT_P99_MS.max(prior_p99_ms * LATENCY_MIN_REGRESSION_MULTIPLIER)
+}
+
+/// `pickSlowestOperation`: the slowest operation with real traffic whose p99 is `slow_from_ms` or
+/// more - ties to the busier, then by name - none when nothing clears the floor.
+pub fn pick_slowest_operation(items: &[OperationRow], slow_from_ms: f64) -> Option<String> {
     let mut credible: Vec<&OperationRow> = items
         .iter()
-        .filter(|item| !item.name.is_empty() && item.count >= LATENCY_MIN_OPERATION_SAMPLE_COUNT)
+        .filter(|item| {
+            !item.name.is_empty()
+                && item.count >= LATENCY_MIN_OPERATION_SAMPLE_COUNT
+                && item.p99_ms >= slow_from_ms
+        })
         .collect();
     credible.sort_by(|a, b| {
         b.p99_ms
@@ -350,10 +363,22 @@ impl InsightDetector for TraceLatencyRegressionDetector {
             let decision = evaluate_latency_regression(
                 windows.recent_p99_ms,
                 windows.prior_p99_ms,
-                windows.prior_sample_count,
+                windows.recent_sample_count.min(windows.prior_sample_count),
                 ctx.sensitivity_multiplier,
             );
             if !decision.is_regression {
+                continue;
+            }
+            let slow_from_ms = slow_from_ms(windows.prior_p99_ms);
+            let slow_requests = reads
+                .slow_request_count(
+                    ctx.project_id,
+                    &windows.primary_entity_id,
+                    recent_window,
+                    slow_from_ms,
+                )
+                .await?;
+            if slow_requests < LATENCY_MIN_SLOW_REQUEST_COUNT {
                 continue;
             }
             let operations = reads
@@ -365,7 +390,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
                     LATENCY_TOP_OPERATION_CANDIDATES,
                 )
                 .await?;
-            let operation_name = pick_slowest_operation(&operations);
+            let operation_name = pick_slowest_operation(&operations, slow_from_ms);
             let mut drill = LatencyDrill {
                 operation_name,
                 ..LatencyDrill::default()
@@ -414,6 +439,7 @@ mod tests {
             id: Uuid::parse_str(CHECKOUT).ok()?,
             kind: kind.to_string(),
             name: "checkout".to_string(),
+            known_since: chrono::DateTime::UNIX_EPOCH,
         })
     }
 
@@ -444,7 +470,8 @@ mod tests {
         let medium = evaluate_latency_regression(3000.0, 1000.0, 200.0, 1.0);
         assert!(medium.is_regression);
         assert_eq!(medium.severity, "Medium");
-        // Under a second, too few baseline samples, short of twice, no baseline.
+        assert!(evaluate_latency_regression(2000.0, 1000.0, 100.0, 1.0).is_regression);
+        // Under a second, too few samples, short of twice, no baseline.
         for (recent, prior, samples) in [
             (900.0, 100.0, 200.0),
             (2000.0, 1000.0, 99.0),
@@ -499,27 +526,47 @@ mod tests {
     #[test]
     fn the_slowest_operation_is_one_with_real_traffic() {
         assert_eq!(
-            pick_slowest_operation(&[
-                // One freak request: its p99 is itself.
-                operation("GET /once", 1.0, 9000.0),
-                operation("POST /pay", 60.0, 2400.0),
-                operation("GET /orders", 60.0, 2400.0),
-                operation("GET /cart", 80.0, 1200.0),
-                operation("", 100.0, 9999.0),
-            ]),
+            pick_slowest_operation(
+                &[
+                    // One freak request: its p99 is itself.
+                    operation("GET /once", 1.0, 9000.0),
+                    operation("POST /pay", 60.0, 2400.0),
+                    operation("GET /orders", 60.0, 2400.0),
+                    operation("GET /cart", 80.0, 1200.0),
+                    operation("", 100.0, 9999.0),
+                ],
+                1000.0
+            ),
             Some("GET /orders".to_string())
         );
         assert_eq!(
-            pick_slowest_operation(&[
-                operation("POST /pay", 40.0, 2400.0),
-                operation("GET /orders", 60.0, 2400.0),
-            ]),
+            pick_slowest_operation(
+                &[
+                    operation("POST /pay", 40.0, 2400.0),
+                    operation("GET /orders", 60.0, 2400.0),
+                ],
+                2400.0
+            ),
             Some("GET /orders".to_string())
         );
+        // The slow ones are called too rarely to name one, and a quick one is not to blame.
         assert_eq!(
-            pick_slowest_operation(&[operation("GET /once", 19.0, 9000.0)]),
+            pick_slowest_operation(
+                &[
+                    operation("GET /once", 19.0, 9000.0),
+                    operation("GET /health", 200.0, 999.0),
+                ],
+                1000.0
+            ),
             None
         );
+    }
+
+    #[test]
+    fn a_slow_request_takes_a_second_and_twice_what_was_usual() {
+        assert_eq!(slow_from_ms(0.0), 1000.0);
+        assert_eq!(slow_from_ms(400.0), 1000.0);
+        assert_eq!(slow_from_ms(700.0), 1400.0);
     }
 
     #[test]

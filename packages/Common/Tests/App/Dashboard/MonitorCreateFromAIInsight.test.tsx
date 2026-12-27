@@ -99,6 +99,12 @@ let metricShapeRows: Array<unknown> = [];
 let monitorStatusRows: Array<unknown> = [];
 let incidentSeverityRows: Array<unknown> = [];
 let alertSeverityRows: Array<unknown> = [];
+let inventoryItems: () => Promise<Array<unknown>> = (): Promise<
+  Array<unknown>
+> => {
+  return Promise.resolve([]);
+};
+let inventoryRequests: Array<JSONObject> = [];
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -123,14 +129,20 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 
         return Promise.resolve(null);
       },
-      getList: (request: { modelType: unknown }): Promise<unknown> => {
+      getList: async (request: {
+        modelType: unknown;
+        query?: JSONObject | undefined;
+      }): Promise<unknown> => {
         if (listFailure) {
           return Promise.reject(listFailure);
         }
 
         let rows: Array<unknown> = [];
 
-        if (request.modelType === MonitorStatus) {
+        if (request.modelType === InventoryItem) {
+          inventoryRequests.push(request.query || {});
+          rows = await inventoryItems();
+        } else if (request.modelType === MonitorStatus) {
           rows = monitorStatusRows;
         } else if (request.modelType === IncidentSeverity) {
           rows = incidentSeverityRows;
@@ -182,6 +194,7 @@ import Metric, {
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
 import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
+import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -204,6 +217,10 @@ import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 // The server's global config, answered here rather than over the network.
 beforeEach((): void => {
   standInForGlobalConfig();
+  inventoryRequests = [];
+  inventoryItems = (): Promise<Array<unknown>> => {
+    return Promise.resolve([]);
+  };
 });
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -231,6 +248,7 @@ function insight(data: {
   severity?: AIInsightSeverity | undefined;
   serviceName?: string | undefined;
   telemetryServiceId?: string | undefined;
+  resourceId?: string | undefined;
   metricName?: string | undefined;
   evidence?: AIInsightEvidence | undefined;
 }): AIInsight {
@@ -242,6 +260,9 @@ function insight(data: {
   }
   if (data.telemetryServiceId) {
     row.telemetryServiceId = new ObjectID(data.telemetryServiceId);
+  }
+  if (data.resourceId) {
+    row.resourceId = new ObjectID(data.resourceId);
   }
   if (data.metricName) {
     row.metricName = data.metricName;
@@ -263,9 +284,17 @@ const ERROR_LOG_SPIKE: AIInsight = insight({
       baselineHourlyAverage: 50,
       spikeMultiplier: 18,
       windowMinutes: 60,
-      topServices: [{ serviceName: "checkout", count: 700 }],
     },
   },
+});
+
+// The same of a host, which is no service: its id says which one it is.
+const ERROR_LOG_SPIKE_OF_A_HOST: AIInsight = insight({
+  insightType: AIInsightType.ErrorLogSpike,
+  severity: AIInsightSeverity.High,
+  serviceName: "web-01",
+  resourceId: ENTITY_ID,
+  evidence: ERROR_LOG_SPIKE.evidence,
 });
 
 const EXCEPTION_SPIKE: AIInsight = insight({
@@ -476,6 +505,7 @@ describe("the monitor create page opened from an AI insight", () => {
         "evidence",
         "insightType",
         "metricName",
+        "resourceId",
         "serviceName",
         "severity",
         "telemetryServiceId",
@@ -501,8 +531,10 @@ describe("the monitor create page opened from an AI insight", () => {
         return id.toString();
       }),
     ).toEqual([SERVICE_ID]);
-    // max(100, 3 * 50) = 150, under checkout's 700.
+    // max(100, 3 * 50).
     expect(unhealthyOf(form).data!.filters[0]!.value).toBe(150);
+    // A service is watched by its id: nothing to ask Inventory.
+    expect(inventoryRequests).toEqual([]);
     expect(
       MonitorSteps.fromJSON(
         form.initialValues["monitorSteps"] as JSONObject,
@@ -511,6 +543,57 @@ describe("the monitor create page opened from an AI insight", () => {
     // No metric read for anything but a drift.
     expect(analyticsRequests).toHaveLength(0);
   });
+
+  test("a host's error-log spike opens on a Logs monitor for that host", async () => {
+    const host: InventoryItem = new InventoryItem();
+    host.entityKey = "host:web-01";
+    inventoryItems = (): Promise<Array<unknown>> => {
+      return Promise.resolve([host]);
+    };
+    insightRow = (): Promise<unknown> => {
+      return Promise.resolve(ERROR_LOG_SPIKE_OF_A_HOST);
+    };
+    linkTo({ aiInsightId: INSIGHT_ID });
+
+    const form: CapturedFormProps = await openForm();
+
+    expect(inventoryRequests).toHaveLength(1);
+    expect(String(inventoryRequests[0]!["resourceId"])).toBe(ENTITY_ID);
+    expect(form.initialValues["name"]).toBe("Error-log spike in web-01");
+    expect(stepOf(form).data!.logMonitor!.entityKeys).toEqual(["host:web-01"]);
+    expect(stepOf(form).data!.logMonitor!.telemetryServiceIds).toEqual([]);
+  });
+
+  test.each([
+    [
+      "does not know the host",
+      (): Promise<Array<unknown>> => {
+        return Promise.resolve([]);
+      },
+    ],
+    [
+      "cannot be read",
+      (): Promise<Array<unknown>> => {
+        return Promise.reject(new Error("Not allowed"));
+      },
+    ],
+  ])(
+    "a host's error-log spike is watched project-wide when Inventory %s",
+    async (_name: string, answer: () => Promise<Array<unknown>>) => {
+      inventoryItems = answer;
+      insightRow = (): Promise<unknown> => {
+        return Promise.resolve(ERROR_LOG_SPIKE_OF_A_HOST);
+      };
+      linkTo({ aiInsightId: INSIGHT_ID });
+
+      const form: CapturedFormProps = await openForm();
+
+      expect(form.initialValues["name"]).toBe(
+        "Error-log spike across the project",
+      );
+      expect(stepOf(form).data!.logMonitor!.entityKeys).toEqual([]);
+    },
+  );
 
   test("the incident takes the project's own severity, ranked by its order", async () => {
     insightRow = (): Promise<unknown> => {

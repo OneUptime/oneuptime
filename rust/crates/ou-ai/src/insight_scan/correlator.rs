@@ -487,21 +487,6 @@ fn extract_raw_service_name(item: &CorrelatableInsightInput) -> &str {
         return name;
     }
     let ev = item.evidence.as_ref();
-    if let Some(name) = ev
-        .and_then(Value::as_object)
-        .and_then(|e| e.get("logSpike"))
-        .and_then(Value::as_object)
-        .and_then(|s| s.get("topServices"))
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_object)
-        .and_then(|first| first.get("serviceName"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return name;
-    }
     for path in [
         &["llmBadAnswer", "serviceName"][..],
         &["llmToolLoop", "serviceName"][..],
@@ -1469,9 +1454,6 @@ mod tests {
         let deploy = mk_input("fp-deploy", DEPLOY_REGRESSION, Some("svc-a"), checkout, now);
         let mut of_another = mk_input("fp-log", ERROR_LOG_SPIKE, None, checkout, now);
         of_another.about = vec!["cluster-a".to_string()];
-        of_another.evidence = Some(serde_json::json!({
-            "logSpike": { "topServices": [{ "serviceName": "checkout", "count": 300 }] }
-        }));
         let options = CorrelatorOptions {
             now: Some(now),
             ..Default::default()

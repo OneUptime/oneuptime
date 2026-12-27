@@ -173,8 +173,8 @@ Hvert 15. minut gennemgår OneUptime dine undtagelser for nye, for dem, der plud
 
 | Fund | Hvornår OneUptime opretter det | Pull requesten |
 | --- | --- | --- |
-| **Ny undtagelse** | En undtagelse, der første gang blev set inden for de seneste 24 timer, og som allerede er sket 3 eller flere gange. | Retter undtagelsen eller håndterer den bedre. |
-| **Stigning i undtagelser** | En undtagelse, der er sket 10 eller flere gange i den seneste time, med 5 eller flere gange sin timerate i de 24 timer før. | Retter undtagelsen eller håndterer den bedre. |
+| **Ny undtagelse** | En undtagelse, der første gang blev set inden for de seneste 48 timer, som er sket 3 eller flere gange og stadig sker. I en tjenestes første 24 timer, hvor ingen endnu kan sige, hvilke af dens fejl der er nye, kræver det 50 eller flere. | Retter undtagelsen eller håndterer den bedre. |
+| **Stigning i undtagelser** | En undtagelse, der første gang blev set for mere end 48 timer siden, og som er sket 10 eller flere gange i den seneste time, med 5 eller flere gange sin timerate i de 24 timer før. | Retter undtagelsen eller håndterer den bedre. |
 | **Manglende stack trace** | De undtagelser, en tjeneste registrerede det seneste døgn, har intet stack trace og er tilsammen sket 20 eller flere gange. | Får tjenesten til at registrere et stack trace med hver undtagelse. |
 
 En ny eller stigende undtagelses pull request er undtagelsens egen AI-opgave, den som dens side **Ret med AI** starter, og den venter på, at OneUptime AI undersøger fundet. Finder den koden skyldig (`code-fault`), retter pull requesten den, som **Ret koden** gør. Finder den en forventet fejl (`user-error` eller `expected-denial`), håndterer pull requesten fejlen bedre, som **Håndtér fejlen bedre** gør. Enhver anden konklusion åbner ingen pull request af sig selv. Med **Arkiver forventede undtagelser** slået til arkiveres en forventet afvisning i stedet og får ingen pull request.

@@ -1003,6 +1003,25 @@ fn push_minute_window(statement: &mut Statement, project_id: Uuid, window: Trace
         .push_sql(")");
 }
 
+/// A service's spans in the window.
+fn push_service_spans(
+    statement: &mut Statement,
+    project_id: Uuid,
+    service_id: &str,
+    window: TraceInsightWindow,
+) {
+    statement
+        .push_sql(" FROM SpanItemV3 WHERE projectId = ")
+        .push_param(ChParamType::String, project_id.to_string())
+        .push_sql(" AND primaryEntityId = ")
+        .push_param(ChParamType::String, service_id)
+        .push_sql(" AND startTime >= ")
+        .push_param(ChParamType::DateTime64, clickhouse_time(window.start))
+        .push_sql(" AND startTime <= ")
+        .push_param(ChParamType::DateTime64, clickhouse_time(window.end))
+        .push_sql(" AND retentionDate >= now()");
+}
+
 /// An operation's spans in the window, as `SpanService.findBy` reads them.
 fn push_operation_spans(
     statement: &mut Statement,
@@ -1011,18 +1030,10 @@ fn push_operation_spans(
     operation: &str,
     window: TraceInsightWindow,
 ) {
+    push_service_spans(statement, project_id, service_id, window);
     statement
-        .push_sql(" FROM SpanItemV3 WHERE projectId = ")
-        .push_param(ChParamType::String, project_id.to_string())
-        .push_sql(" AND primaryEntityId = ")
-        .push_param(ChParamType::String, service_id)
         .push_sql(" AND name = ")
-        .push_text_param(operation, ParamOptions::plain())
-        .push_sql(" AND startTime >= ")
-        .push_param(ChParamType::DateTime64, clickhouse_time(window.start))
-        .push_sql(" AND startTime <= ")
-        .push_param(ChParamType::DateTime64, clickhouse_time(window.end))
-        .push_sql(" AND retentionDate >= now()");
+        .push_text_param(operation, ParamOptions::plain());
 }
 
 impl ClickHouseTraceReads<'_> {
@@ -1085,6 +1096,29 @@ impl ClickHouseTraceReads<'_> {
                 .collect(),
             is_partial,
         })
+    }
+
+    /// How many requests, by their traces, a service spent `at_least_ms` or longer on in one of its
+    /// spans.
+    pub(crate) async fn slow_request_count(
+        &self,
+        project_id: Uuid,
+        service_id: &str,
+        window: TraceInsightWindow,
+        at_least_ms: f64,
+    ) -> Result<f64, String> {
+        let mut statement = Statement::new();
+        statement.push_sql("SELECT uniq(traceId) AS cnt");
+        push_service_spans(&mut statement, project_id, service_id, window);
+        statement.push_sql(" AND durationUnixNano >= ").push_param(
+            ChParamType::Int128,
+            format!("{:.0}", at_least_ms * 1_000_000.0),
+        );
+        let rows = self
+            .rows(&statement, &QuerySettings::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(rows.first().map_or(0.0, |row| number(row, "cnt")))
     }
 
     async fn rows(

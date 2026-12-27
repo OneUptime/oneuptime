@@ -57,19 +57,17 @@ fn correlator_helpers_cover_truncation_service_extraction_merge_and_episode_disa
     assert_eq!(truncate_text("hello", 1), "h");
     assert_eq!(truncate_text("hello world", 6), "hello…");
 
-    let log_spike_item = CorrelatableInsightInput {
-        fingerprint: "fp-log".to_string(),
-        insight_type: "LogSpike".to_string(),
-        title: "Spike".to_string(),
+    let llm_item = CorrelatableInsightInput {
+        fingerprint: "fp-llm".to_string(),
+        insight_type: "LlmCostRegression".to_string(),
+        title: "Cost".to_string(),
         severity: "High".to_string(),
         source: CorrelatorSource::Candidate,
         insight_id: None,
         telemetry_service_id: None,
         about: Vec::new(),
         service_name: None,
-        evidence: Some(json!({
-            "logSpike": { "topServices": [{ "serviceName": "payments-api" }] }
-        })),
+        evidence: Some(json!({ "llmCostRegression": { "serviceName": "chat-svc" } })),
         impact_priority_score: None,
         commit_sha: None,
         release_version: None,
@@ -78,12 +76,6 @@ fn correlator_helpers_cover_truncation_service_extraction_merge_and_episode_disa
         last_seen_at: None,
         has_fix_dispatched: false,
         fix_ai_run_id: None,
-    };
-    assert_eq!(extract_raw_service_name(&log_spike_item), "payments-api");
-
-    let llm_item = CorrelatableInsightInput {
-        evidence: Some(json!({ "llmCostRegression": { "serviceName": "chat-svc" } })),
-        ..log_spike_item
     };
     assert_eq!(extract_raw_service_name(&llm_item), "chat-svc");
 

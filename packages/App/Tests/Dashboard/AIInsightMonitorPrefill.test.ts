@@ -58,10 +58,8 @@ import type {
  *    monitor that never fires while looking configured — the worst outcome,
  *    because the team believes it is covered.
  *
- * The detector parity, the sanitizer round trip and the server evaluator are
- * pinned from the Common suite (AIInsightMonitorPrefillContracts.test.ts),
- * which can import server modules; this suite pins everything else in plain
- * Node.
+ * And the figures it alerts by are the ones the server's detectors find an
+ * insight with.
  */
 
 type PrefillModule =
@@ -170,11 +168,6 @@ function errorLogSpike(
         baselineHourlyAverage: 40,
         spikeMultiplier: 32.5,
         windowMinutes: 60,
-        topServices: [
-          { serviceName: "checkout", count: 900 },
-          { serviceName: "payments", count: 300 },
-          { serviceName: "search", count: 100 },
-        ],
         ...logSpike,
       },
     },
@@ -296,11 +289,12 @@ function build(
   insight: AIInsightMonitorInput,
   seedOverrides: Partial<AIInsightMonitorSeedIds> = {},
   metricShape?: AIInsightMetricShape | null,
+  entityKey?: string | null,
 ): JSONObject {
   const prefill: JSONObject | null = Prefill.buildAIInsightMonitorPrefill({
     insight: insight,
     seeds: seeds(seedOverrides),
-    context: { metricShape: metricShape },
+    context: { metricShape: metricShape, entityKey: entityKey },
   });
 
   expect(prefill).not.toBeNull();
@@ -1417,7 +1411,7 @@ describe("ErrorLogSpike → Logs monitor", () => {
     expect(unhealthy.filterType).toBe(FilterType.GreaterThanOrEqualTo);
     expect(unhealthy.value).toBe(120);
     expect(String(prefill["description"])).toContain(
-      "3 times the project's hourly baseline",
+      "3 times the usual number of these lines in an hour",
     );
 
     // A quiet baseline: the floor wins.
@@ -1428,165 +1422,84 @@ describe("ErrorLogSpike → Logs monitor", () => {
     ).toBe(100);
   });
 
-  test("a service that logged less than the project's bar gets its own spike as the bar", () => {
-    /*
-     * Baseline 400/hour: the project's bar is 1200, but checkout logged 900
-     * during the spike. A checkout-scoped monitor at 1200 would not have
-     * fired on the very spike it was made from.
-     */
+  test("the threshold at both ends of what the detector asks", () => {
+    // Baseline an hour, and the threshold it gives.
+    const cases: Array<[number, number]> = [
+      [0, 100],
+      [33.3, 100],
+      [33.4, 101],
+      [400, 1200],
+    ];
+
+    for (const [baselineHourlyAverage, threshold] of cases) {
+      expect(
+        Prefill.getErrorLogSpikeThreshold({
+          ...errorLogSpike().evidence!.logSpike!,
+          baselineHourlyAverage: baselineHourlyAverage,
+        }),
+      ).toBe(threshold);
+    }
+  });
+
+  test("a spike of a host or a cluster is watched there, by its Inventory key", () => {
     const prefill: JSONObject = build(
-      errorLogSpike({}, { baselineHourlyAverage: 400 }),
+      errorLogSpike({ serviceName: "web-01", telemetryServiceId: undefined }),
+      {},
+      null,
+      "host:web-01",
     );
+    const logMonitor: MonitorStepLogMonitor = stepOf(prefill).data!.logMonitor!;
 
-    expect(onlyFilter(unhealthyOf(prefill)).value).toBe(900);
-    expect(String(prefill["description"])).toContain(
-      "900 is what checkout logged during the spike",
-    );
-    expect(String(prefill["description"])).toContain("1200");
-  });
-
-  test("a service count is floored, so a repeat of the spike still fires", () => {
-    expect(
-      onlyFilter(
-        unhealthyOf(
-          build(
-            errorLogSpike(
-              {},
-              {
-                baselineHourlyAverage: 400,
-                topServices: [{ serviceName: "checkout", count: 412.7 }],
-              },
-            ),
-          ),
-        ),
-      ).value,
-    ).toBe(412);
-  });
-
-  test("never below the detector's floor, and says so instead of claiming the service's count", () => {
-    const prefill: JSONObject = build(
-      errorLogSpike(
-        {},
-        {
-          baselineHourlyAverage: 400,
-          topServices: [{ serviceName: "checkout", count: 40 }],
-        },
-      ),
-    );
-
-    expect(onlyFilter(unhealthyOf(prefill)).value).toBe(100);
-    expect(String(prefill["description"])).not.toContain(
-      "is what checkout logged",
-    );
-    expect(String(prefill["description"])).toContain(
-      "the fewest Error or Fatal lines in an hour",
-    );
-  });
-
-  test("getErrorLogSpikeThreshold names the rule that set the number", () => {
-    const evidence: NonNullable<AIInsightEvidence["logSpike"]> =
-      errorLogSpike().evidence!.logSpike!;
-
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: evidence,
-        serviceName: "checkout",
-        isServiceScoped: true,
-      }),
-    ).toEqual({
-      threshold: 120,
-      projectBar: 120,
-      basis: Prefill.ErrorLogSpikeThresholdBasis.ProjectBar,
-    });
-
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: { ...evidence, baselineHourlyAverage: 400 },
-        serviceName: "payments",
-        isServiceScoped: true,
-      }),
-    ).toEqual({
-      threshold: 300,
-      projectBar: 1200,
-      basis: Prefill.ErrorLogSpikeThresholdBasis.ServiceSpike,
-    });
-
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: { ...evidence, baselineHourlyAverage: 400 },
-        serviceName: "search",
-        isServiceScoped: true,
-      }),
-    ).toEqual({
-      threshold: 100,
-      projectBar: 1200,
-      basis: Prefill.ErrorLogSpikeThresholdBasis.ServiceSpike,
-    });
-
-    // The floor IS the project's bar: no separate reason to give.
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: {
-          ...evidence,
-          baselineHourlyAverage: 10,
-          topServices: [{ serviceName: "checkout", count: 50 }],
-        },
-        serviceName: "checkout",
-        isServiceScoped: true,
-      }),
-    ).toEqual({
-      threshold: 100,
-      projectBar: 100,
-      basis: Prefill.ErrorLogSpikeThresholdBasis.ProjectBar,
-    });
-
-    // A cluster called like the service is another entry (issue #20532).
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: {
-          ...evidence,
-          baselineHourlyAverage: 400,
-          topServices: [
-            {
-              serviceName: "checkout",
-              count: 1000,
-              resourceType: "ProxmoxCluster",
-            },
-            { serviceName: "checkout", count: 700 },
-          ],
-        },
-        serviceName: "checkout",
-        isServiceScoped: true,
-      }).threshold,
-    ).toBe(700);
-
-    // A service missing from the attribution list keeps the project's bar.
-    expect(
-      Prefill.getErrorLogSpikeThreshold({
-        evidence: { ...evidence, baselineHourlyAverage: 400 },
-        serviceName: "inventory",
-        isServiceScoped: true,
-      }).threshold,
-    ).toBe(1200);
-  });
-
-  test("a spike attributed to no Service is watched project-wide, the detector's own scope", () => {
-    /*
-     * A spike attributed to a host or a cluster stores its raw entity id as
-     * the "service name" and no service id: a filter on either would match
-     * nothing.
-     */
-    const prefill: JSONObject = build(
-      errorLogSpike({
-        serviceName: "0b7e1c38-0d5f-4a8e-9f2a-2f6f0f1b9d11",
-        telemetryServiceId: undefined,
-      }),
-    );
-
-    expect(prefill["name"]).toBe("Error-log spike across the project");
-    expect(stepOf(prefill).data!.logMonitor!.telemetryServiceIds).toEqual([]);
-    // The project-wide bar, never capped by a service count.
+    expect(prefill["name"]).toBe("Error-log spike in web-01");
+    expect(logMonitor.entityKeys).toEqual(["host:web-01"]);
+    expect(logMonitor.telemetryServiceIds).toEqual([]);
     expect(onlyFilter(unhealthyOf(prefill)).value).toBe(120);
+    expect(
+      MonitorSteps.getValidationError(stepsOf(prefill), MonitorType.Logs),
+    ).toBeNull();
+  });
+
+  test("a service is watched by its id, whatever Inventory calls it", () => {
+    const logMonitor: MonitorStepLogMonitor = stepOf(
+      build(errorLogSpike(), {}, null, "service:checkout"),
+    ).data!.logMonitor!;
+
+    expect(idsOf(logMonitor.telemetryServiceIds)).toEqual([SERVICE_ID]);
+    expect(logMonitor.entityKeys).toEqual([]);
+  });
+
+  test("a spike in logs that name no resource, or of one that is gone, is watched project-wide", () => {
+    const cases: Array<{
+      serviceName: string | undefined;
+      entityKey: string | null | undefined;
+    }> = [
+      // Logs that name no service: nothing to name, and nothing to filter on.
+      { serviceName: undefined, entityKey: null },
+      { serviceName: undefined, entityKey: "host:web-01" },
+      // A host that Inventory does not know, or could not be asked about.
+      { serviceName: "web-01", entityKey: null },
+      { serviceName: "web-01", entityKey: undefined },
+      { serviceName: "web-01", entityKey: "  " },
+    ];
+
+    for (const { serviceName, entityKey } of cases) {
+      const prefill: JSONObject = build(
+        errorLogSpike({
+          serviceName: serviceName,
+          telemetryServiceId: undefined,
+        }),
+        {},
+        null,
+        entityKey,
+      );
+      const logMonitor: MonitorStepLogMonitor =
+        stepOf(prefill).data!.logMonitor!;
+
+      expect(prefill["name"]).toBe("Error-log spike across the project");
+      expect(logMonitor.telemetryServiceIds).toEqual([]);
+      expect(logMonitor.entityKeys).toEqual([]);
+      expect(onlyFilter(unhealthyOf(prefill)).value).toBe(120);
+    }
   });
 
   test("malformed evidence degrades to the floor rather than a broken monitor", () => {
@@ -1595,8 +1508,8 @@ describe("ErrorLogSpike → Logs monitor", () => {
       {},
       { logSpike: null },
       { logSpike: "nope" },
-      { logSpike: { baselineHourlyAverage: "40", topServices: "x" } },
-      { logSpike: { baselineHourlyAverage: NaN, topServices: [null, 7] } },
+      { logSpike: { baselineHourlyAverage: "40" } },
+      { logSpike: { baselineHourlyAverage: NaN } },
     ]) {
       const prefill: JSONObject = build(
         errorLogSpike({ evidence: evidence as unknown as AIInsightEvidence }),
@@ -2047,5 +1960,51 @@ describe("names", () => {
     expect(name.startsWith("Exception spike: org.example.")).toBe(true);
     // The incident title follows the clamped name, not the long one.
     expect(unhealthyOf(prefill).data?.incidents[0]?.title).toBe(name);
+  });
+});
+
+describe("the figures of the server's detectors", () => {
+  const SERVER_FIGURE: RegExp = /^pub const (\w+): \w+ = ([\d.]+);$/gm;
+
+  function figuresOf(detector: string): Array<[string, number]> {
+    const source: string = fs.readFileSync(
+      nodePath.join(
+        __dirname,
+        "../../../../rust/crates/ou-ai/src/insight_scan",
+        detector,
+      ),
+      "utf8",
+    );
+
+    return Array.from(
+      source.matchAll(SERVER_FIGURE),
+      (figure: RegExpMatchArray): [string, number] => {
+        return [figure[1] as string, Number(figure[2])];
+      },
+    );
+  }
+
+  test("a monitor alerts by the figures its insight was found with", () => {
+    const figures: Map<string, number> = new Map([
+      ...figuresOf("error_logs.rs"),
+      ...figuresOf("exceptions.rs"),
+      ...figuresOf("metric_drift.rs"),
+    ]);
+
+    expect([
+      figures.get("ERROR_LOG_SPIKE_MIN_RECENT_COUNT"),
+      figures.get("ERROR_LOG_SPIKE_MIN_MULTIPLIER"),
+      figures.get("EXCEPTION_SPIKE_MIN_RECENT_COUNT"),
+      figures.get("EXCEPTION_SPIKE_MIN_MULTIPLIER"),
+      figures.get("NEW_EXCEPTION_MIN_OCCURRENCE_COUNT"),
+      figures.get("METRIC_DRIFT_MIN_RELATIVE_CHANGE"),
+    ]).toEqual([
+      Prefill.ERROR_LOG_SPIKE_MIN_COUNT,
+      Prefill.ERROR_LOG_SPIKE_MULTIPLIER,
+      Prefill.EXCEPTION_SPIKE_MIN_COUNT,
+      Prefill.EXCEPTION_SPIKE_MULTIPLIER,
+      Prefill.NEW_EXCEPTION_MIN_COUNT,
+      Prefill.METRIC_DRIFT_RELATIVE_CHANGE,
+    ]);
   });
 });
