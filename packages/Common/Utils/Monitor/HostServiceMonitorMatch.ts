@@ -127,25 +127,64 @@ function readListedValues(
  * text, `?` one character, a backslash takes the next one as it is, and case
  * makes no difference.
  */
+type GlobToken =
+  | { kind: "star" }
+  | { kind: "any" }
+  | { kind: "lit"; ch: string };
+
 function globTakesIn(glob: string, name: string): boolean {
-  const pattern: string = glob.replace(
-    /\\[\s\S]|[\s\S]/g,
-    (part: string): string => {
-      if (part === "*") {
-        return "[\\s\\S]*";
+  const tokens: Array<GlobToken> = [];
+
+  for (let i: number = 0; i < glob.length; i++) {
+    const ch: string = glob[i]!;
+
+    if (ch === "\\" && i + 1 < glob.length) {
+      i++;
+      tokens.push({ kind: "lit", ch: glob[i]!.toLowerCase() });
+    } else if (ch === "*") {
+      if (tokens[tokens.length - 1]?.kind !== "star") {
+        tokens.push({ kind: "star" });
       }
+    } else if (ch === "?") {
+      tokens.push({ kind: "any" });
+    } else {
+      tokens.push({ kind: "lit", ch: ch.toLowerCase() });
+    }
+  }
 
-      if (part === "?") {
-        return "[\\s\\S]";
-      }
+  const text: string = name.toLowerCase();
+  let gi: number = 0;
+  let ni: number = 0;
+  let starIdx: number = -1;
+  let matchIdx: number = 0;
 
-      const literal: number = part.charCodeAt(part.length - 1);
+  while (ni < text.length) {
+    const token: GlobToken | undefined = tokens[gi];
 
-      return `\\u${literal.toString(16).padStart(4, "0")}`;
-    },
-  );
+    if (
+      token &&
+      (token.kind === "any" || (token.kind === "lit" && token.ch === text[ni]))
+    ) {
+      gi++;
+      ni++;
+    } else if (token && token.kind === "star") {
+      starIdx = gi;
+      matchIdx = ni;
+      gi++;
+    } else if (starIdx !== -1) {
+      gi = starIdx + 1;
+      matchIdx++;
+      ni = matchIdx;
+    } else {
+      return false;
+    }
+  }
 
-  return new RegExp(`^${pattern}$`, "i").test(name);
+  while (gi < tokens.length && tokens[gi]?.kind === "star") {
+    gi++;
+  }
+
+  return gi === tokens.length;
 }
 
 function matchFilter(data: {

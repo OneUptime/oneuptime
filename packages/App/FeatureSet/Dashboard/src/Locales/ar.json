@@ -243,7 +243,7 @@
   "+{{count}} more...": "+{{count}} غيرها...",
   "+{{count}} more..._one": "+{{count}} غيرها...",
   "+{{count}} more_one": "+{{count}} أخرى",
-  "+{{count}} related": "+{{count}} ذات صلة",
+  "+{{count}} related": "+{{count}} من العناصر ذات الصلة",
   "+{{count}} related_one": "+{{count}} ذات صلة",
   "+{{points}}": "+{{points}}",
   "+{{total}} more": "+{{total}} أخرى",
