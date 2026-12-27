@@ -95,6 +95,7 @@ mod page_keys_pg;
 mod page_links_pg;
 mod page_voice_pg;
 mod page_words_pg;
+mod paged_in_teams_pg;
 mod pages_cut_short_pg;
 mod pages_in_a_browser_pg;
 mod pages_side_by_side_pg;

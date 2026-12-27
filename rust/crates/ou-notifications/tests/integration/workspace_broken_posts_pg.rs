@@ -37,6 +37,8 @@ use uuid::Uuid;
 pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
+/// The organization the server's app is registered in, which is not the project's.
+const APP_TENANT: &str = "99999999-2222-4333-8444-555555555555";
 pub(crate) const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const MM_TEAM: &str = "mmteamaaaaaaaaaaaaaaaaaaaa";
 const DASHBOARD: &str = "https://ou.test/dashboard";
@@ -308,7 +310,7 @@ impl World {
                 match name {
                     "MICROSOFT_TEAMS_APP_CLIENT_ID" => "app-id",
                     "MICROSOFT_TEAMS_APP_CLIENT_SECRET" => "app-secret",
-                    _ => TENANT,
+                    _ => APP_TENANT,
                 }
                 .to_string(),
             )
@@ -809,6 +811,16 @@ async fn microsoft_teams_marks_the_connection_an_admin_turned_off_and_the_channe
     let posted = post_in(&["Ops"], ops).await;
     assert_eq!(posted.threads.len(), 1, "{posted:?}");
     assert_eq!(world.connection(connection).await?, WORKING);
+
+    // The bot posts with the token it is given where the server's app is.
+    let asked = world.workspaces.lock().asked.clone();
+    let of_the_bot = "https://api.botframework.com/.default";
+    let sign_ins: Vec<&String> = asked.iter().filter(|a| a.contains(of_the_bot)).collect();
+    let there = format!("POST /{APP_TENANT}/oauth2/v2.0/token ");
+    assert!(
+        !sign_ins.is_empty() && sign_ins.iter().all(|asked| asked.starts_with(&there)),
+        "{sign_ins:?}"
+    );
     Ok(())
 }
 

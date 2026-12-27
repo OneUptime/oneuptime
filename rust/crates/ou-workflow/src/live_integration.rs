@@ -39,6 +39,7 @@ use ou_notifications::voice_sms::{
     CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
 };
 use ou_notifications::webhook_target::{RefusedTarget, MATTERMOST_SERVER_ADDRESS};
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
@@ -296,12 +297,8 @@ pub struct LiveIntegrationBackend {
     slack_client: Option<Arc<SlackClient>>,
     /// Optional Microsoft Teams Bot Framework client for connected-workspace channel messages.
     teams_client: Option<Arc<MicrosoftTeamsClient>>,
-    /// Optional explicit Microsoft Teams App Client ID (falls back to `MICROSOFT_TEAMS_APP_CLIENT_ID`).
-    teams_app_client_id: Option<String>,
-    /// Optional explicit Microsoft Teams App Client Secret (falls back to `MICROSOFT_TEAMS_APP_CLIENT_SECRET`).
-    teams_app_client_secret: Option<String>,
-    /// Optional explicit Microsoft Teams App Tenant ID (falls back to `MICROSOFT_TEAMS_APP_TENANT_ID`).
-    teams_app_tenant_id: Option<String>,
+    /// The Microsoft Teams app this server is configured with.
+    teams_app: TeamsAppCredentials,
     /// Optional PostgreSQL pool (used to read `InstanceTokenSigningKey` when `ENCRYPTION_SECRET` is unset/placeholder).
     pg_pool: Option<PgPool>,
     /// Optional explicit `ENCRYPTION_SECRET` used when deriving approval card signing keys.
@@ -409,9 +406,7 @@ impl LiveIntegrationBackend {
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com/api", true))),
             teams_client: Some(Arc::new(teams_client)),
-            teams_app_client_id: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"),
-            teams_app_client_secret: env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
-            teams_app_tenant_id: env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"),
+            teams_app: TeamsAppCredentials::from_settings(|name| env.get_non_empty(name)),
             pg_pool: None,
             encryption_secret: env.encryption_secret(),
             token_signing_key: None,
@@ -541,22 +536,10 @@ impl LiveIntegrationBackend {
         self
     }
 
-    /// Configures Microsoft Teams App client credentials used to acquire Bot Framework access tokens
-    /// (`https://api.botframework.com/.default`, `A4-T6-06`).
+    /// The Microsoft Teams app whose bot posts.
     #[must_use]
-    pub fn with_teams_app_credentials(
-        mut self,
-        client_id: impl Into<String>,
-        client_secret: impl Into<String>,
-        tenant_id: Option<String>,
-    ) -> Self {
-        let cid = client_id.into();
-        let csec = client_secret.into();
-        self.teams_app_client_id = (!cid.trim().is_empty()).then_some(cid);
-        self.teams_app_client_secret = (!csec.trim().is_empty()).then_some(csec);
-        self.teams_app_tenant_id = tenant_id
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
+    pub fn with_teams_app(mut self, app: TeamsAppCredentials) -> Self {
+        self.teams_app = app;
         self
     }
 
@@ -1068,53 +1051,6 @@ impl LiveIntegrationBackend {
             .map_err(WorkflowError::ServiceUnavailable)
     }
 
-    async fn resolve_teams_bot_token(
-        &self,
-        teams_client: &MicrosoftTeamsClient,
-        auth: &WorkspaceAuthRecord,
-    ) -> Result<String, WorkflowError> {
-        let env = EnvSource::from_process_env().unwrap_or_default();
-        let client_id = self
-            .teams_app_client_id
-            .clone()
-            .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID"));
-        let client_secret = self
-            .teams_app_client_secret
-            .clone()
-            .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET"));
-        if let (Some(cid), Some(csec)) = (client_id, client_secret) {
-            let tenant_id = self
-                .teams_app_tenant_id
-                .clone()
-                .or_else(|| env.get_non_empty("MICROSOFT_TEAMS_APP_TENANT_ID"))
-                .or_else(|| {
-                    auth.misc_data
-                        .as_ref()
-                        .and_then(|m| m.get("tenantId"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| "botframework.com".to_owned());
-            return teams_client
-                .get_bot_access_token(&tenant_id, &cid, &csec)
-                .await
-                .map_err(|err| {
-                    WorkflowError::ServiceUnavailable(format!(
-                        "Microsoft Teams Bot Framework token acquisition failed: {err}"
-                    ))
-                });
-        }
-        // Only permit a stored test token when Microsoft host enforcement is disabled (local mock tests).
-        if !teams_client.enforce_microsoft_hosts && !auth.auth_token.trim().is_empty() {
-            return Ok(auth.auth_token.clone());
-        }
-        Err(WorkflowError::ServiceUnavailable(
-            "Microsoft Teams App credentials are not configured.".to_owned(),
-        ))
-    }
-
     async fn resolve_connected_teams_target(
         &self,
         project_id: &str,
@@ -1177,7 +1113,14 @@ impl LiveIntegrationBackend {
                 "Microsoft Teams client is not configured".to_owned(),
             ));
         };
-        let bot_token = self.resolve_teams_bot_token(teams_client, &auth).await?;
+        let bot_token = teams_client
+            .get_bot_access_token(&self.teams_app)
+            .await
+            .map_err(|err| {
+                WorkflowError::ServiceUnavailable(format!(
+                    "Microsoft Teams Bot Framework token acquisition failed: {err}"
+                ))
+            })?;
         Ok((teams_client, conversation_id, service_url, bot_token))
     }
 

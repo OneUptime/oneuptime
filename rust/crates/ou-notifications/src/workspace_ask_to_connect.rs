@@ -42,6 +42,7 @@ use crate::slack::{slack_sections, SlackClient};
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsServiceUrl, TeamsCardButton, TeamsError};
 use crate::workspace_messaging::{DecryptedWorkspaceAuth, LiveWorkspaceMessaging};
 use crate::workspace_user_groups::organization;
+use crate::workspace_user_groups::teams::TeamsAppCredentials;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_runtime::job_places::WaitsOutside;
@@ -371,8 +372,8 @@ pub struct WorkspaceAskToConnect {
     dashboard_url: Option<String>,
     /// The product's name, as people read it (`ProductBrandingText`).
     product_name: String,
-    /// `MICROSOFT_TEAMS_APP_CLIENT_ID`: the bot whose direct messages are sent.
-    teams_app_client_id: Option<String>,
+    /// The Microsoft Teams app whose bot asks.
+    teams_app: TeamsAppCredentials,
     /// The waits, shortened by tests.
     pause: Duration,
     slack_busy_wait: Duration,
@@ -431,9 +432,7 @@ impl WorkspaceAskToConnect {
                 .unwrap_or_default(),
             dashboard_url: None,
             product_name: "OneUptime".to_string(),
-            teams_app_client_id: std::env::var("MICROSOFT_TEAMS_APP_CLIENT_ID")
-                .ok()
-                .filter(|id| !id.trim().is_empty()),
+            teams_app: TeamsAppCredentials::of_process(),
             pause: PAUSE_BETWEEN_MESSAGES,
             slack_busy_wait: SLACK_BUSY_WAIT,
         }
@@ -463,9 +462,9 @@ impl WorkspaceAskToConnect {
         self
     }
 
-    /// The Microsoft Teams app's client id, the bot's.
-    pub fn with_teams_app_client_id(mut self, client_id: Option<String>) -> Self {
-        self.teams_app_client_id = client_id.filter(|id| !id.trim().is_empty());
+    /// The Microsoft Teams app this server is configured with.
+    pub fn with_teams_app(mut self, app: TeamsAppCredentials) -> Self {
+        self.teams_app = app;
         self
     }
 
@@ -974,7 +973,7 @@ impl WorkspaceAskToConnect {
             {
                 continue;
             }
-            let roster = match self.team_roster(auth, team).await {
+            let roster = match self.team_roster(team).await {
                 Ok(roster) => roster,
                 Err(err) => {
                     tracing::error!(error = %err, "Could not read a team's roster to find the project's members in Microsoft Teams.");
@@ -997,22 +996,15 @@ impl WorkspaceAskToConnect {
         found
     }
 
-    /// The bot's token for the project's Microsoft Teams.
-    async fn teams_bot_token(&self, auth: &DecryptedWorkspaceAuth) -> Result<String, String> {
-        LiveWorkspaceMessaging::new(self.pool.clone(), Arc::clone(&self.service), "")
-            .with_teams_client(self.teams.clone())
-            .teams_bot_token(auth)
-            .await
-            .ok_or_else(|| "The Microsoft Teams bot could not sign in.".to_string())
+    /// The token the bot asks with.
+    async fn teams_bot_token(&self) -> Result<String, String> {
+        let token = self.teams.get_bot_access_token(&self.teams_app);
+        token.outside().await.map_err(|err| err.to_string())
     }
 
     /// The members of an installed team (`getTeamRoster`): the Bot Framework's
     /// paged members of its team thread, 500 at a time.
-    async fn team_roster(
-        &self,
-        auth: &DecryptedWorkspaceAuth,
-        team: &Value,
-    ) -> Result<Vec<TeamsRosterMember>, String> {
+    async fn team_roster(&self, team: &Value) -> Result<Vec<TeamsRosterMember>, String> {
         let Some(thread_id) = team
             .get("teamsThreadId")
             .and_then(Value::as_str)
@@ -1020,12 +1012,9 @@ impl WorkspaceAskToConnect {
         else {
             return Ok(Vec::new());
         };
-        if self.teams_app_client_id.is_none() {
-            return Ok(Vec::new());
-        }
         let service_url =
             self.trusted_service_url(team.get("serviceUrl").and_then(Value::as_str))?;
-        let bot_token = self.teams_bot_token(auth).await?;
+        let bot_token = self.teams_bot_token().await?;
         let mut members = Vec::new();
         let mut continuation: Option<String> = None;
         loop {
@@ -1172,14 +1161,11 @@ impl WorkspaceAskToConnect {
         aad_object_id: &str,
         message: &AskMessage,
     ) -> Result<(), String> {
-        let Some(app_id) = self.teams_app_client_id.clone() else {
-            return Err("Microsoft Teams App Client ID not configured".to_string());
-        };
         let tenant_id = auth.workspace_project_id.trim();
         if tenant_id.is_empty() {
             return Err("Tenant ID not found in Microsoft Teams integration".to_string());
         }
-        let bot_token = self.teams_bot_token(auth).await?;
+        let bot_token = self.teams_bot_token().await?;
         let chats: Vec<&Value> = auth
             .misc_data
             .get("availableChats")
@@ -1232,8 +1218,8 @@ impl WorkspaceAskToConnect {
                     .teams
                     .create_personal_conversation(
                         Some(&service_url),
+                        &self.teams_app,
                         &bot_token,
-                        &format!("28:{app_id}"),
                         aad_object_id,
                         tenant_id,
                     )
@@ -1445,6 +1431,7 @@ struct TeamsRosterMember {
 #[cfg(test)]
 mod ask_to_connect_unit_tests {
     use super::*;
+    use crate::teams::fake_microsoft::FakeMicrosoft;
     use axum::extract::{Path, Query};
     use axum::http::StatusCode;
     use axum::routing::{any, get, post};
@@ -1601,7 +1588,7 @@ mod ask_to_connect_unit_tests {
         .with_slack_client(SlackClient::new(format!("{base}/slack"), false))
         .with_teams_client(teams)
         .with_product_name("AcmeUptime")
-        .with_teams_app_client_id(Some("t-cid".to_owned()))
+        .with_teams_app(FakeMicrosoft::app())
         .with_waits(Duration::from_millis(1), Duration::from_millis(1));
         assert!(format!("{ask:?}").contains("WorkspaceAskToConnect"));
 
@@ -1752,12 +1739,23 @@ mod ask_to_connect_unit_tests {
         }))
         .execute(&pool)
         .await?;
-        let (_, handle3) = ask
+        let (_, asking) = ask
             .start(project_id, AskWorkspace::MicrosoftTeams, user_id)
             .await?;
-        if let Some(h) = handle3 {
-            let _ = h.await;
-        }
+        asking.ok_or("nobody was asked in Teams")?.await?;
+        let key = run_key(project_id, AskWorkspace::MicrosoftTeams);
+        let of_teams = cache.get(&cache_key(RUN_NAMESPACE, &key)).await?;
+        let of_teams: Value = serde_json::from_str(&of_teams.ok_or("no run in Teams")?)?;
+        assert_eq!(
+            of_teams["askedCount"],
+            json!(1),
+            "Alice is found: {of_teams}"
+        );
+        assert_eq!(
+            of_teams["notFoundCount"],
+            json!(SLACK_LOOKUP_ONE_BY_ONE_MAX)
+        );
+        assert_eq!(of_teams["failedCount"], json!(0));
 
         srv.abort();
         Ok(())

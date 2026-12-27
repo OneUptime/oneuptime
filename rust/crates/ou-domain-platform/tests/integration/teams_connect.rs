@@ -42,6 +42,8 @@ const APP_ID: &str = "0e5480fd-a9c5-4ad3-9c0b-9f6045318daf";
 const APP_SECRET: &str = "teams-app-secret";
 const TENANT: &str = "6f1c3a8e-2b4d-4c9a-8e7f-1a2b3c4d5e6f";
 const OTHER_TENANT: &str = "11111111-2222-3333-4444-555555555555";
+/// The organization the server's app is registered in.
+const APP_TENANT: &str = "99999999-2222-3333-4444-555555555555";
 
 /// What the fake Microsoft was told and says.
 #[derive(Default)]
@@ -318,6 +320,7 @@ fn platform_in_cloud(pool: &PgPool, base: &str, cloud: &str) -> (Arc<PlatformDom
     let env = EnvSource::from_pairs([
         ("MICROSOFT_TEAMS_APP_CLIENT_ID", APP_ID),
         ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", APP_SECRET),
+        ("MICROSOFT_TEAMS_APP_TENANT_ID", APP_TENANT),
         ("MICROSOFT_TEAMS_CLOUD", cloud),
     ]);
     let config = PlatformConfig::default();
@@ -1095,7 +1098,7 @@ async fn teams_admin_consent_paginates_all_teams_and_connect_request_flow_works(
     let [(bot_token, conversation, activity)] = said.as_slice() else {
         return Err(format!("the bot answers once: {said:?}").into());
     };
-    assert_eq!(bot_token, "Bearer app-token-botframework.com");
+    assert_eq!(bot_token, &format!("Bearer app-token-{APP_TENANT}"));
     assert_eq!(conversation, "19:room@thread.tacv2");
     assert_eq!(
         activity["summary"],

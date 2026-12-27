@@ -586,37 +586,6 @@ impl LiveWorkspaceMessaging {
         }
         auth.auth_token.clone()
     }
-
-    /// The bot's token for a project's Microsoft Teams: one from Entra ID with
-    /// the app's credentials, else the connection's own.
-    pub async fn teams_bot_token(&self, auth: &DecryptedWorkspaceAuth) -> Option<String> {
-        let setting = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        };
-        let tenant_id = setting("MICROSOFT_TEAMS_APP_TENANT_ID")
-            .or_else(|| {
-                (!auth.workspace_project_id.trim().is_empty())
-                    .then(|| auth.workspace_project_id.clone())
-            })
-            .unwrap_or_else(|| "botframework.com".to_owned());
-        if let (Some(client_id), Some(client_secret)) = (
-            setting("MICROSOFT_TEAMS_APP_CLIENT_ID"),
-            setting("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
-        ) {
-            if let Ok(token) = self
-                .records
-                .posts
-                .teams_client()
-                .get_bot_access_token(&tenant_id, &client_id, &client_secret)
-                .await
-            {
-                return Some(token);
-            }
-        }
-        (!auth.auth_token.trim().is_empty()).then(|| auth.auth_token.clone())
-    }
 }
 
 fn row_str(row: &PgRow, key: &str) -> Option<String> {
@@ -1368,7 +1337,7 @@ mod workspace_messaging_unit_tests {
             ]
         );
 
-        // Graph & Bot token acquisition helpers + invite_teams trait method
+        // Graph token acquisition helper + invite_teams trait method
         let teams_auth = DecryptedWorkspaceAuth {
             workspace_type: WorkspaceType::MicrosoftTeams,
             workspace_project_id: "tenant-1".to_owned(),
@@ -1376,10 +1345,6 @@ mod workspace_messaging_unit_tests {
             misc_data: json!({ "tenantId": "tenant-1" }),
         };
         assert_eq!(live.teams_graph_token(&teams_auth).await, "fallback-tok");
-        assert_eq!(
-            live.teams_bot_token(&teams_auth).await.as_deref(),
-            Some("fallback-tok")
-        );
         WorkspaceMessaging::invite_teams(
             &live,
             &WorkspaceRecord::new(

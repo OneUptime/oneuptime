@@ -8,15 +8,16 @@
 //! is an ask of a workspace the project is not connected to.
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::{Json, Router};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_SIGN_IN};
+use ou_notifications::teams::signed_bot::BOT_APP_ID;
 use ou_notifications::workspace_ask_to_connect::{
     run_key, AskError, AskWorkspace, WorkspaceAskToConnect, ALREADY_ASKING_MESSAGE,
     ASKED_NAMESPACE, LOCK_NAMESPACE, RUN_NAMESPACE,
@@ -98,49 +99,6 @@ async fn slack_method(
         )
             .into_response(),
     }
-}
-
-/// The fake Bot Framework: a team's roster, conversations and activities.
-struct FakeBotFramework {
-    calls: Calls,
-    roster: Vec<Value>,
-}
-
-async fn roster(
-    State(fake): State<Arc<FakeBotFramework>>,
-    Path(thread): Path<String>,
-    Query(query): Query<HashMap<String, String>>,
-) -> axum::response::Response {
-    fake.calls.0.lock().push((
-        format!("pagedmembers:{thread}"),
-        json!({ "pageSize": query.get("pageSize") }),
-    ));
-    Json(json!({ "members": fake.roster })).into_response()
-}
-
-async fn conversations(
-    State(fake): State<Arc<FakeBotFramework>>,
-    body: Bytes,
-) -> axum::response::Response {
-    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    fake.calls
-        .0
-        .lock()
-        .push(("createConversation".to_string(), parsed));
-    Json(json!({ "id": "a:personal-chat-1" })).into_response()
-}
-
-async fn activities(
-    State(fake): State<Arc<FakeBotFramework>>,
-    Path(conversation): Path<String>,
-    body: Bytes,
-) -> axum::response::Response {
-    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    fake.calls
-        .0
-        .lock()
-        .push((format!("activities:{conversation}"), parsed));
-    Json(json!({ "id": "activity-1" })).into_response()
 }
 
 async fn serve(app: Router) -> Result<String, Box<dyn std::error::Error>> {
@@ -453,24 +411,13 @@ async fn microsoft_teams_members_are_found_in_installed_teams_and_messaged_by_th
     let admin = member(&pool, &project, "Ada Admin", "ada@example.com").await?;
     member(&pool, &project, "Bea Found", "Bea@Example.com").await?;
 
-    let fake = Arc::new(FakeBotFramework {
-        calls: Calls::default(),
-        roster: vec![
-            json!({ "id": "29:bea", "aadObjectId": "aad-bea", "email": "", "userPrincipalName": "bea@example.com", "name": "Bea" }),
-            json!({ "id": "29:nobody", "email": "nobody@example.com" }),
-        ],
-    });
-    let base = serve(
-        Router::new()
-            .route("/v3/conversations/{thread}/pagedmembers", get(roster))
-            .route("/v3/conversations", post(conversations))
-            .route(
-                "/v3/conversations/{conversation}/activities",
-                post(activities),
-            )
-            .with_state(Arc::clone(&fake)),
-    )
-    .await?;
+    let microsoft = FakeMicrosoft::start().await?;
+    let roster = "/v3/conversations/19:team@thread.tacv2/pagedmembers";
+    let members = json!([
+        { "id": "29:bea", "aadObjectId": "aad-bea", "email": "", "userPrincipalName": "bea@example.com", "name": "Bea" },
+        { "id": "29:nobody", "email": "nobody@example.com" },
+    ]);
+    microsoft.answers(roster, json!({ "members": members }));
     connect(
         &service,
         &project,
@@ -482,7 +429,7 @@ async fn microsoft_teams_members_are_found_in_installed_teams_and_messaged_by_th
                     "id": "group-1",
                     "graphTeamId": "group-1",
                     "teamsThreadId": "19:team@thread.tacv2",
-                    "serviceUrl": base,
+                    "serviceUrl": microsoft.address(),
                 }
             }
         }),
@@ -490,11 +437,8 @@ async fn microsoft_teams_members_are_found_in_installed_teams_and_messaged_by_th
     .await?;
     let (cache, atomic, local) = caches();
     let asker = WorkspaceAskToConnect::new(pool.clone(), Arc::clone(&service), cache, atomic)
-        .with_teams_client(MicrosoftTeamsClient::new(
-            MicrosoftTeamsCloud::Commercial,
-            false,
-        ))
-        .with_teams_app_client_id(Some("app-client-id".to_string()))
+        .with_teams_client(microsoft.client())
+        .with_teams_app(FakeMicrosoft::app())
         .with_dashboard_url(Some("https://oneuptime.example.com/dashboard".to_string()))
         .with_waits(Duration::ZERO, Duration::ZERO);
 
@@ -510,13 +454,21 @@ async fn microsoft_teams_members_are_found_in_installed_teams_and_messaged_by_th
         json!(1),
         "the admin is not in the roster"
     );
-    assert_eq!(fake.calls.of("pagedmembers:19:team@thread.tacv2").len(), 1);
-    let created = fake.calls.of("createConversation");
+    // The bot signs in where the server's app is, and the chat is one of the project's
+    // organization.
+    let signed_in = microsoft.sign_ins();
+    assert!(
+        !signed_in.is_empty() && signed_in.iter().all(|asked| asked == BOT_SIGN_IN),
+        "{signed_in:?}"
+    );
+    assert_eq!(microsoft.reads(), [roster]);
+    let created = microsoft.chats_opened();
     assert_eq!(created.len(), 1);
-    assert_eq!(created[0]["bot"]["id"], json!("28:app-client-id"));
+    let bot = format!("28:{BOT_APP_ID}");
+    assert_eq!(created[0]["bot"]["id"], json!(bot));
     assert_eq!(created[0]["members"][0]["id"], json!("aad-bea"));
     assert_eq!(created[0]["channelData"]["tenant"]["id"], json!("tenant-1"));
-    let posted = fake.calls.of("activities:a:personal-chat-1");
+    let posted = microsoft.posted_in("a:chat-with-aad-bea");
     assert_eq!(posted.len(), 1);
     let card = posted[0].to_string();
     assert!(card.contains("Action.OpenUrl"), "{card}");

@@ -72,6 +72,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::router_support::{router, send, serve, until, FakeProvider, Reply, TestResult};
+use crate::teams_client::app_of;
 
 const SLACK_SECRET: &str = "batch3-slack-signing-secret";
 const SLACK_TEAM: &str = "T0BATCH3";
@@ -2698,8 +2699,8 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     let conv_id = teams
         .create_personal_conversation(
             Some(&base_url),
+            &app_of(TEAMS_TENANT),
             "bot-tok",
-            "28:bot",
             "29:user",
             TEAMS_TENANT,
         )
@@ -2734,8 +2735,8 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     assert!(teams
         .create_personal_conversation(
             Some(&base_url),
+            &app_of(TEAMS_TENANT),
             "bot-tok",
-            "28:bot",
             "29:user",
             TEAMS_TENANT
         )
@@ -2745,8 +2746,8 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     assert!(teams
         .create_personal_conversation(
             Some(&base_url),
+            &app_of(TEAMS_TENANT),
             "bot-tok",
-            "28:bot",
             "29:user",
             TEAMS_TENANT
         )

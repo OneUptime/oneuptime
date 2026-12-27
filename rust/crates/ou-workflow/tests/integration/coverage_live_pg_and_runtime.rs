@@ -35,7 +35,7 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use ou_notifications::voice_sms::CallAndSmsGatewayClient;
 use ou_sandbox::{DnsLookup, SandboxError};
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
@@ -291,16 +291,15 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
         .await
         .is_err());
 
+    let microsoft = FakeMicrosoft::start().await?;
     let gw_backend = LiveIntegrationBackend::new()
         .with_gateway_client(Arc::new(CallAndSmsGatewayClient::new(
             format!("{mock_url}/gw"),
             "gw-secret",
         )))
         .with_slack_client(Arc::new(SlackClient::new(&mock_url, false)))
-        .with_teams_client(Arc::new(MicrosoftTeamsClient::new(
-            MicrosoftTeamsCloud::Commercial,
-            false,
-        )))
+        .with_teams_client(Arc::new(microsoft.client()))
+        .with_teams_app(FakeMicrosoft::app())
         .with_telegram_client(Arc::new(TelegramClient::new(&mock_url)))
         .with_ssrf_policy(allow_loopback())
         .with_dns_lookup(Arc::new(LoopbackDns))

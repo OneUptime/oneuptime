@@ -246,15 +246,12 @@ pub(in super::super) async fn teams_list_channels(
             return db_error_response("Failed reading Microsoft Teams tenant connection.", &err);
         }
     };
-    let (Some(tid), Some(cid), Some(csec)) = (
-        tenant_id,
-        state.teams_connect.client_id.clone(),
-        state.teams_connect.client_secret.clone(),
-    ) else {
+    let (Some(tid), Some((cid, csec))) = (tenant_id, state.teams_connect.credentials.client())
+    else {
         return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
     };
     let client = state.teams_connect.client();
-    let token = match client.get_graph_access_token(&tid, &cid, &csec).await {
+    let token = match client.get_graph_access_token(&tid, cid, csec).await {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     };
@@ -472,17 +469,14 @@ pub(in super::super) async fn teams_refresh_chats(
     let mut renamed: HashMap<String, (String, Option<String>)> = HashMap::new();
 
     if !tenant_id.trim().is_empty() && !group_chat_ids.is_empty() {
-        let (Some(cid), Some(csec)) = (
-            state.teams_connect.client_id.clone(),
-            state.teams_connect.client_secret.clone(),
-        ) else {
+        let Some((cid, csec)) = state.teams_connect.credentials.client() else {
             return json_error_response(
                 StatusCode::BAD_REQUEST,
                 "Microsoft Teams app credentials are not configured.",
             );
         };
         let client = state.teams_connect.client();
-        let graph_token = match client.get_graph_access_token(&tenant_id, &cid, &csec).await {
+        let graph_token = match client.get_graph_access_token(&tenant_id, cid, csec).await {
             Ok(tok) => tok,
             Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
         };
@@ -640,8 +634,8 @@ pub(in super::super) async fn teams_test_chat(
     let Some(pool) = state.store.pg_pool() else {
         return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
     };
-    let row: Option<(String, Value)> = match sqlx::query_as(
-        r#"SELECT "workspaceProjectId", COALESCE("miscData", '{}'::jsonb)
+    let misc: Option<Value> = match sqlx::query_scalar(
+        r#"SELECT COALESCE("miscData", '{}'::jsonb)
            FROM "WorkspaceProjectAuthToken"
            WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams' AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT 1"#,
@@ -658,11 +652,7 @@ pub(in super::super) async fn teams_test_chat(
             );
         }
     };
-    let (Some((tenant_id, misc)), Some(cid), Some(csec)) = (
-        row,
-        state.teams_connect.client_id.clone(),
-        state.teams_connect.client_secret.clone(),
-    ) else {
+    let Some(misc) = misc else {
         return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
     };
     let chats = available_chats_map(Some(&misc));
@@ -684,7 +674,10 @@ pub(in super::super) async fn teams_test_chat(
                 .filter(|s| !s.is_empty())
         });
     let client = state.teams_connect.client();
-    let bot_token = match client.get_bot_access_token(&tenant_id, &cid, &csec).await {
+    let bot_token = match client
+        .get_bot_access_token(&state.teams_connect.credentials)
+        .await
+    {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     };
@@ -755,15 +748,13 @@ pub(in super::super) async fn teams_test_channel(
             return db_error_response("Failed reading Microsoft Teams connection for test.", &err);
         }
     };
-    let (Some((tenant_id, misc)), Some(cid), Some(csec)) = (
-        row,
-        state.teams_connect.client_id.clone(),
-        state.teams_connect.client_secret.clone(),
-    ) else {
+    let (Some((tenant_id, misc)), Some((cid, csec))) =
+        (row, state.teams_connect.credentials.client())
+    else {
         return json_error_response(StatusCode::BAD_REQUEST, "Microsoft Teams is not connected.");
     };
     let client = state.teams_connect.client();
-    let graph_token = match client.get_graph_access_token(&tenant_id, &cid, &csec).await {
+    let graph_token = match client.get_graph_access_token(&tenant_id, cid, csec).await {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     };
@@ -805,7 +796,10 @@ pub(in super::super) async fn teams_test_channel(
         );
     }
 
-    let bot_token = match client.get_bot_access_token(&tenant_id, &cid, &csec).await {
+    let bot_token = match client
+        .get_bot_access_token(&state.teams_connect.credentials)
+        .await
+    {
         Ok(t) => t,
         Err(err) => return json_error_response(StatusCode::BAD_REQUEST, err.to_string()),
     };

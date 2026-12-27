@@ -13,6 +13,7 @@ use ou_notifications::teams::{
     build_adaptive_card_v15, build_incoming_webhook_message_card, MicrosoftTeamsClient,
     MicrosoftTeamsCloud, TeamsActivityResult, TeamsCardButton, TeamsError,
 };
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -197,6 +198,15 @@ fn token_error(result: Result<String, TeamsError>) -> Result<String, Box<dyn std
     }
 }
 
+/// A server's app, registered in the organization `tenant`.
+pub(crate) fn app_of(tenant: &str) -> TeamsAppCredentials {
+    TeamsAppCredentials {
+        client_id: Some("app-1".to_owned()),
+        client_secret: Some("s3cret".to_owned()),
+        tenant_id: Some(tenant.to_owned()),
+    }
+}
+
 /// Why nobody was signed in for now: Microsoft was busy or gave no token.
 fn unanswered(result: Result<String, TeamsError>) -> Result<String, Box<dyn std::error::Error>> {
     match result {
@@ -221,15 +231,11 @@ async fn bot_token_is_requested_with_client_credentials_and_reused() -> TestResu
     let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
 
     assert_eq!(
-        client
-            .get_bot_access_token("tenant-1", "app-1", "s3cret")
-            .await?,
+        client.get_bot_access_token(&app_of("tenant-1")).await?,
         "bot-tok"
     );
     assert_eq!(
-        client
-            .get_bot_access_token("tenant-1", "app-1", "s3cret")
-            .await?,
+        client.get_bot_access_token(&app_of("tenant-1")).await?,
         "bot-tok"
     );
     let sent = fake.seen(path);
@@ -249,6 +255,50 @@ async fn bot_token_is_requested_with_client_credentials_and_reused() -> TestResu
     Ok(())
 }
 
+/// An app that names no organization of its own signs its bot in at the Bot Framework's. Without
+/// an app Microsoft is not asked.
+#[tokio::test]
+async fn the_bot_signs_in_where_its_app_is_registered() -> TestResult {
+    let (fake, base) = FakeTeams::start().await?;
+    for (tenant, path) in [
+        (Some(" tenant-1 "), "/tenant-1/oauth2/v2.0/token"),
+        (Some("  "), "/botframework.com/oauth2/v2.0/token"),
+        (None, "/botframework.com/oauth2/v2.0/token"),
+    ] {
+        fake.reply_json(path, StatusCode::OK, json!({ "access_token": "bot-tok" }));
+        let app = TeamsAppCredentials {
+            tenant_id: tenant.map(str::to_owned),
+            ..app_of("")
+        };
+        let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
+        assert_eq!(client.get_bot_access_token(&app).await?, "bot-tok");
+    }
+    assert_eq!(fake.seen("/tenant-1/oauth2/v2.0/token").len(), 1);
+    assert_eq!(fake.request_count(), 3);
+
+    let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
+    for app in [
+        TeamsAppCredentials {
+            client_id: None,
+            ..app_of("tenant-1")
+        },
+        TeamsAppCredentials {
+            client_secret: Some(" ".to_owned()),
+            ..app_of("tenant-1")
+        },
+    ] {
+        let Err(error) = client.get_bot_access_token(&app).await else {
+            return Err("a token without an app".into());
+        };
+        assert_eq!(
+            error.to_string(),
+            "This server's Microsoft Teams app is not set up. Set MICROSOFT_TEAMS_APP_CLIENT_ID and MICROSOFT_TEAMS_APP_CLIENT_SECRET."
+        );
+    }
+    assert_eq!(fake.request_count(), 3);
+    Ok(())
+}
+
 #[tokio::test]
 async fn graph_token_is_requested_for_the_clouds_graph_and_kept_apart() -> TestResult {
     let (fake, base) = FakeTeams::start().await?;
@@ -264,9 +314,7 @@ async fn graph_token_is_requested_for_the_clouds_graph_and_kept_apart() -> TestR
         "graph-tok"
     );
     assert_eq!(
-        client
-            .get_bot_access_token("tenant-1", "app-1", "s")
-            .await?,
+        client.get_bot_access_token(&app_of("tenant-1")).await?,
         "bot-tok"
     );
     // Without expires_in a token is kept for an hour.
@@ -314,15 +362,11 @@ async fn token_expiring_within_five_minutes_is_requested_again() -> TestResult {
     let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
 
     assert_eq!(
-        client
-            .get_bot_access_token("tenant-1", "app-1", "s")
-            .await?,
+        client.get_bot_access_token(&app_of("tenant-1")).await?,
         "old"
     );
     assert_eq!(
-        client
-            .get_bot_access_token("tenant-1", "app-1", "s")
-            .await?,
+        client.get_bot_access_token(&app_of("tenant-1")).await?,
         "new"
     );
     assert_eq!(fake.seen(path).len(), 2);
@@ -339,7 +383,7 @@ async fn tenant_is_one_escaped_path_segment() -> TestResult {
 
     assert_eq!(
         client
-            .get_bot_access_token("contoso/../x?y#z", "app-1", "s")
+            .get_bot_access_token(&app_of("contoso/../x?y#z"))
             .await?,
         "tok"
     );
@@ -372,10 +416,10 @@ async fn refused_token_request_reports_its_status_and_reason() -> TestResult {
         "HTTP 401: AADSTS7000215: Invalid client secret.",
         "HTTP 400: unauthorized_client",
     ] {
-        let reason = token_error(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+        let reason = token_error(client.get_bot_access_token(&app_of("tenant-1")).await)?;
         assert_eq!(reason, expected);
     }
-    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+    let reason = unanswered(client.get_bot_access_token(&app_of("tenant-1")).await)?;
     assert_eq!(reason, "HTTP 502: token request rejected");
     Ok(())
 }
@@ -389,10 +433,10 @@ async fn token_answer_without_a_usable_token_is_refused() -> TestResult {
     fake.reply_json(path, StatusCode::OK, json!({ "access_token": "" }));
     let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
 
-    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+    let reason = unanswered(client.get_bot_access_token(&app_of("tenant-1")).await)?;
     assert!(reason.starts_with("invalid token JSON"), "{reason}");
     for _ in 0..2 {
-        let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
+        let reason = unanswered(client.get_bot_access_token(&app_of("tenant-1")).await)?;
         assert_eq!(reason, "missing access_token");
     }
     Ok(())
@@ -401,7 +445,7 @@ async fn token_answer_without_a_usable_token_is_refused() -> TestResult {
 #[tokio::test]
 async fn a_sign_in_that_is_not_reached_is_not_refused() -> TestResult {
     let client = client_for(&closed_base().await?, MicrosoftTeamsCloud::Commercial);
-    let result = client.get_bot_access_token("tenant-1", "app-1", "s").await;
+    let result = client.get_bot_access_token(&app_of("tenant-1")).await;
     let Err(TeamsError::SignInNotReached(why)) = result else {
         return Err(format!("expected nobody to answer, got {result:?}").into());
     };

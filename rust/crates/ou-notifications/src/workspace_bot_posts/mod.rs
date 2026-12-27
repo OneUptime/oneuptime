@@ -1155,11 +1155,7 @@ impl WorkspaceBotPosts {
             service,
             slack: SlackClient::default(),
             teams: MicrosoftTeamsClient::of_setting(teams_cloud.as_deref()),
-            teams_app: TeamsAppCredentials::from_settings(|name| {
-                std::env::var(name)
-                    .ok()
-                    .filter(|value| !value.trim().is_empty())
-            }),
+            teams_app: TeamsAppCredentials::of_process(),
             http: trusting_process_roots(Client::builder())
                 .redirect(redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
@@ -1277,10 +1273,7 @@ impl WorkspaceBotPosts {
 
     /// Whether this server is configured with a Microsoft Teams app.
     pub fn has_teams_app(&self) -> bool {
-        self.teams_app
-            .client_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
+        self.teams_app.client().is_some()
     }
 
     /// Whether a master admin blocked the project (`BlockedProjectNotifications.isBlocked`);
@@ -2280,7 +2273,7 @@ mod workspace_bot_posts_unit_tests {
         };
         assert!(posts_no_app
             .assert_can_post_in_teams(&teams_good_misc)
-            .is_err_and(|e| e.contains("Client ID")));
+            .is_err_and(|e| e.contains("Microsoft Teams app is not set up")));
 
         // Seed Teams token & post without team_id (channel_names & channel_ids) and unconnected chat_id!
         sqlx::query(

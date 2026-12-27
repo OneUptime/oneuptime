@@ -2893,7 +2893,10 @@ async fn live_user_notification_service_all_channels_settings_and_records(
     env.set("GLOBAL_TWILIO_ACCOUNT_SID", "AC_SVC");
     env.set("GLOBAL_TWILIO_AUTH_TOKEN", "tok_svc");
     env.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550001111");
-    let teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    env.set("MICROSOFT_TEAMS_APP_CLIENT_ID", "teams-client-id");
+    env.set("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "teams-client-secret");
+    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams_client.sign_in_origin_override = Some(format!("http://{addr}"));
     let dispatcher =
         ChannelDispatcher::new(pool.clone(), Some(mail_svc), &env, false, "https://ou.test")
             .with_twilio_base_url(format!("http://{addr}"))

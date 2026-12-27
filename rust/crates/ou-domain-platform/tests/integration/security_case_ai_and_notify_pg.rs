@@ -58,6 +58,7 @@ use ou_notifications::owed_emails::send_queued_emails;
 use ou_notifications::playbook_approval::{read_value, ApprovalSigningKey, APPROVE, REJECT};
 use ou_notifications::push_support::generate_vapid_key_pair;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
@@ -1547,7 +1548,6 @@ async fn ai_response_actions_approve_and_decline_cover_take_case_step_done_rule_
 #[derive(Default)]
 struct MockDeliverySink {
     slack_posts: Mutex<Vec<Value>>,
-    teams_posts: Mutex<Vec<Value>>,
     web_push_ciphertexts: Mutex<Vec<Vec<u8>>>,
 }
 
@@ -1560,15 +1560,6 @@ async fn start_mock_delivery_server() -> TestResult<(String, Arc<MockDeliverySin
                 |AxumState(sink): AxumState<Arc<MockDeliverySink>>, Json(body): Json<Value>| async move {
                     sink.slack_posts.lock().push(body);
                     Json(json!({ "ok": true, "channel": "D_APPROVER_1", "ts": "1734500000.000100" }))
-                },
-            ),
-        )
-        .route(
-            "/teams/v3/conversations/{conv_id}/activities",
-            post(
-                |AxumState(sink): AxumState<Arc<MockDeliverySink>>, Json(body): Json<Value>| async move {
-                    sink.teams_posts.lock().push(body);
-                    Json(json!({ "id": "teams-activity-1" }))
                 },
             ),
         )
@@ -1594,6 +1585,7 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
 ) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (mock_base, sink) = start_mock_delivery_server().await?;
+    let microsoft = FakeMicrosoft::start().await?;
     let vapid = generate_vapid_key_pair()?;
 
     let mailbox = Arc::new(Mailbox::default());
@@ -1609,7 +1601,7 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
         },
     ));
     let slack_client = SlackClient::new(format!("{mock_base}/slack"), false);
-    let teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    let teams_client = microsoft.client();
     let live_ws = Arc::new(
         LiveWorkspaceMessaging::new(
             pool.clone(),
@@ -1623,13 +1615,15 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
     let service = build_hooked_service(&pool)?;
     let mail = build_mail_service(Arc::clone(&service), Arc::clone(&mailbox));
 
-    let env = EnvSource::from_pairs([
+    let mut settings = vec![
         ("ENCRYPTION_SECRET", SECRET),
         ("HOST", "oneuptime.example.com"),
         ("HTTP_PROTOCOL", "https"),
         ("VAPID_PUBLIC_KEY", vapid.public_key.as_str()),
         ("VAPID_PRIVATE_KEY", vapid.private_key.as_str()),
-    ]);
+    ];
+    settings.extend(FakeMicrosoft::settings());
+    let env = EnvSource::from_pairs(settings);
     let deps = build_deps(
         &pool,
         Arc::clone(&service),
@@ -1934,7 +1928,7 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
     .bind(Uuid::new_v4())
     .bind(Uuid::new_v4())
     .bind(project_id)
-    .bind(json!({ "serviceUrl": format!("{mock_base}/teams") }))
+    .bind(json!({ "serviceUrl": microsoft.address() }))
     .execute(&pool)
     .await?;
 
@@ -2045,7 +2039,8 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
     assert_eq!(round.security_case_id, approval_case);
 
     // Verify Microsoft Teams DM carried signed Approve & Reject Adaptive Card actions!
-    let teams_posts = sink.teams_posts.lock().clone();
+    let chat = "a:chat-with-teams-conv-berlin";
+    let teams_posts = microsoft.posted_in(chat);
     assert_eq!(teams_posts.len(), 1);
     let card_actions = teams_posts[0]["attachments"][0]["content"]["actions"]
         .as_array()
@@ -2073,8 +2068,8 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
             (
                 "MicrosoftTeams".to_owned(),
                 "Chat".to_owned(),
-                "teams-conv-berlin".to_owned(),
-                "teams-activity-1".to_owned()
+                chat.to_owned(),
+                "activity-2".to_owned()
             ),
             (
                 "Slack".to_owned(),
@@ -2219,7 +2214,8 @@ async fn send_notification_covers_step_regressed_ai_hold_ended_approval_evidence
 /// What the chats were sent: the path and the body.
 type Sent = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// Slack, the Bot Framework and its sign-in. Slack keeps a message to `U_ADA` in `D_ADA`.
+/// Slack, the Bot Framework and its sign-in. Slack keeps a message to `U_ADA` in `D_ADA`, and the
+/// bot's chat with somebody in Microsoft Teams is called as they are.
 async fn start_chats() -> TestResult<(String, Sent)> {
     let sent = Sent::default();
     let record = Arc::clone(&sent);
@@ -2228,12 +2224,13 @@ async fn start_chats() -> TestResult<(String, Sent)> {
         async move {
             let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
             let channel = body["channel"].as_str().unwrap_or_default();
+            let member = body["members"][0]["id"].as_str();
             let answer = json!({
                 "ok": true,
                 "channel": channel.replacen("U_", "D_", 1),
                 "ts": "1734500000.000100",
                 "channels": [{ "id": "C_SECOPS", "name": "secops" }],
-                "id": "activity-1",
+                "id": member.unwrap_or("activity-1"),
                 "access_token": "bot",
                 "expires_in": 3600
             });
@@ -2376,6 +2373,8 @@ async fn each_approver_is_asked_in_their_own_language_and_their_copy_stays_in_it
             ("ENCRYPTION_SECRET", SECRET),
             ("HOST", "oneuptime.example.com"),
             ("HTTP_PROTOCOL", "https"),
+            ("MICROSOFT_TEAMS_APP_CLIENT_ID", "bot-1"),
+            ("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "bot-secret"),
         ]),
     );
     let notifications = UserNotificationService::new(

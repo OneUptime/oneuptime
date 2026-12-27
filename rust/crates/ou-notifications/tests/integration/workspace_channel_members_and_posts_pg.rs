@@ -1286,7 +1286,7 @@ async fn workspace_posted_messages_delete_and_teams_team_lookup_and_rule_test_pg
     assert_eq!(no_app.not_deleted.len(), 1);
     assert!(no_app.not_deleted[0]
         .reason
-        .contains("Client ID not configured"));
+        .contains("Microsoft Teams app is not set up"));
 
     // Disconnected project returns "no longer connected".
     let disc_proj = Uuid::new_v4();

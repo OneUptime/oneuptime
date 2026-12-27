@@ -131,8 +131,17 @@ impl TeamsAppCredentials {
         }
     }
 
+    /// The credentials the process is configured with.
+    pub(crate) fn of_process() -> Self {
+        Self::from_settings(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+    }
+
     /// Its client id and secret, when the server names both.
-    pub(crate) fn client(&self) -> Option<(&str, &str)> {
+    pub fn client(&self) -> Option<(&str, &str)> {
         let id = self
             .client_id
             .as_deref()
@@ -652,15 +661,9 @@ impl MicrosoftTeamsTags {
         connection: &TeamsConnection,
         team_id: &str,
     ) -> Result<Option<Vec<RosterMember>>, RosterRefusal> {
-        let Some(client_id) = self
-            .app
-            .client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        else {
+        if self.app.client().is_none() {
             return Ok(None);
-        };
+        }
         let Some(team) = installed_teams(&connection.misc_data)
             .into_iter()
             .find(|team| team.graph_team_id == team_id)
@@ -673,17 +676,9 @@ impl MicrosoftTeamsTags {
             .teams
             .service_url_of(Some(team.service_url.as_str()).filter(|url| !url.is_empty()))
             .map_err(|_| no_answer)?;
-        let client_secret = self
-            .app
-            .client_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|secret| !secret.is_empty())
-            .ok_or(no_answer)?;
-        let bot_tenant = self.app.bot_tenant();
         let bot_token = self
             .teams
-            .get_bot_access_token(bot_tenant, client_id, client_secret)
+            .get_bot_access_token(&self.app)
             .await
             .map_err(|err| {
                 tracing::debug!(error = %err, "No Bot Framework token to read a team's roster.");

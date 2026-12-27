@@ -3,6 +3,7 @@
 //! go out, and what the conversation shows.
 
 use ou_db_pg::InteractionProps;
+use ou_notifications::teams::fake_microsoft::BOT_SIGN_IN;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -92,6 +93,12 @@ async fn a_page_from_the_card_opens_an_alert_and_starts_its_policy() -> TestResu
     assert!(
         !format!("{shown:?}").to_lowercase().contains("test page"),
         "{shown:?}"
+    );
+    // The bot signs in where the server's app is registered, not where the project is.
+    let signed_in = teams.entra.sign_ins();
+    assert!(
+        signed_in.contains(&BOT_SIGN_IN.to_string()),
+        "{signed_in:?}"
     );
     Ok(())
 }

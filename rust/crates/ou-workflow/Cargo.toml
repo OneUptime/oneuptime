@@ -66,6 +66,7 @@ http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 ou-workflow = { path = ".", features = ["testing"] }
 rcgen.workspace = true

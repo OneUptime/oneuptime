@@ -4,17 +4,16 @@
 
 use async_trait::async_trait;
 use axum::extract::{Path, State as AxumState};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json as AxumJson, Router};
 use chrono::{Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
 use ou_cache::ValkeyCacheBackend;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_SIGN_IN};
 use ou_notifications::workspace_bot_posts::verify_mattermost_action_press;
-use ou_notifications::{
-    EmailError, EmailMessage, MailTransport, MicrosoftTeamsClient, MicrosoftTeamsCloud, SlackClient,
-};
+use ou_notifications::{EmailError, EmailMessage, MailTransport, SlackClient};
 use ou_workflow::{
     verify_unified_approval_action_payload, ApprovalDecision, ApprovalMessage, ApprovalRecord,
     ApprovalStatus, ApprovalStore, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
@@ -572,23 +571,25 @@ async fn chats(asked: &AskedOfChats) -> Result<String, std::io::Error> {
 
 /// What sends the messages to the chats at `base_url`, with their buttons signed under
 /// `signing_key`.
-fn live_in_chats(base_url: &str, signing_key: &str) -> LiveIntegrationBackend {
+async fn live_in_chats(
+    base_url: &str,
+    signing_key: &str,
+) -> Result<LiveIntegrationBackend, std::io::Error> {
     let permissive_ssrf = SsrfPolicy {
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_owned())],
         ..SsrfPolicy::default()
     };
-    LiveIntegrationBackend::new()
+    let microsoft = FakeMicrosoft::start().await?;
+    Ok(LiveIntegrationBackend::new()
         .with_slack_client(Arc::new(SlackClient::new(format!("{base_url}/api"), false)))
-        .with_teams_client(Arc::new(MicrosoftTeamsClient::new(
-            MicrosoftTeamsCloud::Commercial,
-            false,
-        )))
+        .with_teams_client(Arc::new(microsoft.client()))
+        .with_teams_app(FakeMicrosoft::app())
         .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth {
             base_url: base_url.to_owned(),
         }))
         .with_dashboard_url("https://oneuptime.example")
         .with_token_signing_key(signing_key)
-        .with_ssrf_policy(permissive_ssrf)
+        .with_ssrf_policy(permissive_ssrf))
 }
 
 // #19373: each chat is asked at once, and has the run's time to itself.
@@ -602,7 +603,8 @@ async fn a_chat_that_does_not_answer_keeps_nobody_else_from_being_asked(
     tokio::spawn(async move {
         let _ = axum::serve(listener, silent).await;
     });
-    let live = live_in_chats(&base_url, "a-signing-key").with_slack_client(Arc::new(slack));
+    let live = live_in_chats(&base_url, "a-signing-key").await?;
+    let live = live.with_slack_client(Arc::new(slack));
 
     let store = Arc::new(InMemoryWorkflowStore::default());
     let queue = Arc::new(InMemoryWorkflowQueue::default());
@@ -644,6 +646,7 @@ async fn request_approval_notify_delivers_slack_teams_mattermost_and_email(
     let mail = Arc::new(RecordingMailTransport::default());
     let signing_key = "test-workflow-approval-signing-key";
     let live = live_in_chats(&base_url, signing_key)
+        .await?
         .with_mail_transport(Arc::clone(&mail) as Arc<dyn MailTransport>);
 
     let store = Arc::new(InMemoryWorkflowStore::default());
@@ -866,7 +869,7 @@ async fn the_messages_say_what_became_of_a_request() -> Result<(), Box<dyn std::
     let store = Arc::new(InMemoryWorkflowStore::default());
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let mut engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
-    engine.integration_backend = Arc::new(live_in_chats(&base_url, "signing-key"));
+    engine.integration_backend = Arc::new(live_in_chats(&base_url, "signing-key").await?);
     let mut workflow = approval_workflow(true);
     workflow.graph.nodes[1].arguments.insert(
         "notify-channels".to_owned(),
@@ -1026,100 +1029,28 @@ impl WorkspaceAuthLoader for TeamsEmptyGraphTokenAuth {
     }
 }
 
-/// Regression test for `A4-T6-06`: connected Microsoft Teams workflow steps must authenticate
-/// with a Bot Framework OAuth2 token (`https://api.botframework.com/.default`), NOT the Graph
-/// `authToken`, and must succeed even when the Teams connection's Graph `authToken` is empty.
+/// Regression test for `A4-T6-06`: a step that writes to a connected Microsoft Teams channel does
+/// so with the token the Bot Framework gives the server's app, not with the connection's Graph
+/// token, which can be empty.
 #[tokio::test]
 async fn teams_connected_workflow_step_acquires_bot_framework_token_with_empty_graph_token(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    #[derive(Default)]
-    struct Captured {
-        oauth_bodies: Vec<String>,
-        bot_auth_headers: Vec<String>,
-    }
-    let captured = Arc::new(Mutex::new(Captured::default()));
-    let router = Router::new()
-        .route(
-            "/{tenant}/oauth2/v2.0/token",
-            post(
-                |AxumState(state): AxumState<Arc<Mutex<Captured>>>, body: String| async move {
-                    state.lock().oauth_bodies.push(body);
-                    AxumJson(json!({
-                        "token_type": "Bearer",
-                        "expires_in": 3600,
-                        "access_token": "bot-framework-bearer-token-xyz"
-                    }))
-                },
-            ),
-        )
-        .route(
-            "/v3/conversations/{conv_id}/activities",
-            post(
-                |AxumState(state): AxumState<Arc<Mutex<Captured>>>,
-                 headers: HeaderMap,
-                 AxumJson(_body): AxumJson<Value>| async move {
-                    let auth = headers
-                        .get(axum::http::header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_owned();
-                    state.lock().bot_auth_headers.push(auth);
-                    AxumJson(json!({ "id": "act-bot-1" }))
-                },
-            ),
-        )
-        .with_state(Arc::clone(&captured));
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let base_url = format!("http://{}", listener.local_addr()?);
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-
-    let mut teams_client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-    teams_client.sign_in_origin_override = Some(base_url.clone());
-
+    let microsoft = FakeMicrosoft::start().await?;
     let live = LiveIntegrationBackend::new()
-        .with_teams_client(Arc::new(teams_client))
-        .with_teams_app_credentials(
-            "teams-app-id",
-            "teams-app-secret",
-            Some("bot-tenant-99".to_owned()),
-        )
+        .with_teams_client(Arc::new(microsoft.client()))
+        .with_teams_app(FakeMicrosoft::app())
         .with_workspace_auth_loader(Arc::new(TeamsEmptyGraphTokenAuth {
-            service_url: base_url.clone(),
+            service_url: microsoft.address().to_owned(),
         }));
-
-    let mut args = serde_json::Map::new();
-    args.insert(
-        "channel-id".to_owned(),
-        json!("19:ops-channel@thread.tacv2"),
-    );
-    args.insert("text".to_owned(), json!("Deploy finished cleanly."));
-
-    let result = live
-        .execute_integration("microsoft-teams-send-message-to-channel", PROJECT, &args)
-        .await?;
-    server_handle.abort();
+    let args = json!({ "channel-id": TEAMS_CONVERSATION, "text": "Deploy finished cleanly." });
+    let args = args.as_object().cloned().unwrap_or_default();
+    let step = "microsoft-teams-send-message-to-channel";
+    let result = live.execute_integration(step, PROJECT, &args).await?;
 
     assert_eq!(result["delivered"], json!(true));
-    assert_eq!(result["activityId"], json!("act-bot-1"));
-
-    let guard = captured.lock();
-    assert_eq!(
-        guard.oauth_bodies.len(),
-        1,
-        "must exchange Bot Framework token via Entra ID"
-    );
-    assert!(
-        guard.oauth_bodies[0].contains("scope=https%3A%2F%2Fapi.botframework.com%2F.default"),
-        "OAuth token exchange must request Bot Framework scope, got: {}",
-        guard.oauth_bodies[0]
-    );
-    assert_eq!(
-        guard.bot_auth_headers,
-        vec!["Bearer bot-framework-bearer-token-xyz".to_owned()],
-        "Bot Connector request must use acquired Bot Framework bearer token"
-    );
+    assert_eq!(result["activityId"], json!("activity-1"));
+    assert_eq!(microsoft.posted_in(TEAMS_CONVERSATION).len(), 1);
+    // The bot signs in where the server's app is, not where the project is.
+    assert_eq!(microsoft.sign_ins(), [BOT_SIGN_IN]);
     Ok(())
 }
