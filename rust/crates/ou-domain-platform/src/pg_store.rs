@@ -37,8 +37,9 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::milestones::{ProjectMilestones, ProjectMilestonesRelay};
-use ou_db_pg::{AccessChangeRelay, PlanType, ReadCondition};
+use ou_db_pg::{AccessChangeRelay, DbError, PlanType, PostgresErrorTranslator, ReadCondition};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_wire::ExceptionCode;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -226,9 +227,44 @@ impl PgPlatformStore {
     }
 }
 
-/// A database failure as the store reports it: the request cannot be
-/// answered now, which is not the same as "not there".
+/// The column a write left empty that the table requires (`not_null_violation`).
+fn required_column(err: &sqlx::Error) -> Option<String> {
+    let err = err.as_database_error()?;
+    if err.code().as_deref() != Some("23502") {
+        return None;
+    }
+    err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .column()
+        .map(str::to_string)
+}
+
+/// Maps a translated [`DbError`] from [`PostgresErrorTranslator`] into a [`PlatformError`],
+/// returning `None` when the error remained an untranslated database failure.
+fn translated_db_error(err: DbError) -> Option<PlatformError> {
+    match err {
+        DbError::BadData(msg)
+        | DbError::NameTaken { message: msg, .. }
+        | DbError::ValueTaken { message: msg, .. } => Some(PlatformError::BadData(msg)),
+        DbError::QueryTimeout(message) => Some(PlatformError::Refused {
+            code: ExceptionCode::QueryTimeoutException,
+            message,
+        }),
+        _ => None,
+    }
+}
+
+/// A database failure as the store reports it: translates PostgreSQL constraint, invalid-input,
+/// length, and query-timeout SQLSTATEs into actionable errors; anything else reports that the
+/// database could not be reached right now.
 pub fn failed(err: sqlx::Error) -> PlatformError {
+    if let Some(column) = required_column(&err) {
+        return PlatformError::BadData(format!(
+            "{column} is required. Fill in {column}, then try again."
+        ));
+    }
+    if let Some(mapped) = translated_db_error(PostgresErrorTranslator::translate_sqlx(&err, None)) {
+        return mapped;
+    }
     tracing::warn!(error = %err, "The platform store could not read or write its database.");
     PlatformError::ServiceUnavailable {
         message: STORE_UNAVAILABLE_MESSAGE.to_string(),
@@ -1591,6 +1627,110 @@ mod tests {
         assert_eq!(form.branding_logo, None);
         assert!(form.branding_favicon.is_some());
         assert!(store.get_form("not-a-uuid").await?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_translates_db_errors_and_keeps_transport_outages_503() {
+        assert!(matches!(
+            translated_db_error(DbError::BadData("missing ref".into())),
+            Some(PlatformError::BadData(ref m)) if m == "missing ref"
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::NameTaken {
+                message: "already exists".into(),
+                key_columns: vec!["name".into()],
+                constraint: None,
+                taken_by: None,
+            }),
+            Some(PlatformError::BadData(ref m)) if m == "already exists"
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::ValueTaken {
+                message: "duplicate value".into(),
+                key_columns: vec!["projectId".into()],
+                constraint: None,
+                field: Some("projectId".into()),
+                taken_by: None,
+            }),
+            Some(PlatformError::BadData(ref m)) if m == "duplicate value"
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::QueryTimeout("Database query timed out.".into())),
+            Some(PlatformError::Refused {
+                code: ExceptionCode::QueryTimeoutException,
+                ref message,
+            }) if message == "Database query timed out."
+        ));
+        assert!(translated_db_error(DbError::Database("connection reset".into())).is_none());
+        assert!(matches!(
+            failed(sqlx::Error::PoolTimedOut),
+            PlatformError::ServiceUnavailable { ref message, .. } if message == STORE_UNAVAILABLE_MESSAGE
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_translates_postgres_constraint_and_timeout_sqlstates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        // 23503: inserting a calendar feed for a nonexistent Project returns 400 BadData, not 503.
+        let missing_project = Uuid::new_v4();
+        let fk_err = sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceCalendarFeed"
+                 ("_id", "projectId", "tokenHash", "token", "tokenHint", "isEnabled", "rotatedAt", "fetchCount", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'hash', 'enc', 'hint', true, now(), 0, 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(missing_project)
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected foreign key violation")?;
+        let mapped_fk = failed(fk_err);
+        assert!(
+            matches!(&mapped_fk, PlatformError::BadData(m) if m.contains("Project")),
+            "expected 400 naming Project, got {mapped_fk:?}"
+        );
+
+        // 23502: missing required column returns 400 BadData naming the column, not 503.
+        let nn_err = sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, NULL, 'nn-slug', 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected not-null violation")?;
+        let mapped_nn = failed(nn_err);
+        assert!(
+            matches!(&mapped_nn, PlatformError::BadData(m) if m.contains("name is required")),
+            "expected 400 for not-null column, got {mapped_nn:?}"
+        );
+
+        // 57014: statement timeout returns 504 QueryTimeout, not 503.
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '10ms'")
+            .execute(&mut *tx)
+            .await?;
+        let timeout_err = sqlx::query("SELECT pg_sleep(0.2)")
+            .execute(&mut *tx)
+            .await
+            .err()
+            .ok_or("expected statement timeout")?;
+        let mapped_timeout = failed(timeout_err);
+        assert!(
+            matches!(
+                &mapped_timeout,
+                PlatformError::Refused {
+                    code: ExceptionCode::QueryTimeoutException,
+                    ..
+                }
+            ),
+            "expected 504 QueryTimeout, got {mapped_timeout:?}"
+        );
         Ok(())
     }
 }

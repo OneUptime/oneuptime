@@ -5,7 +5,11 @@ use crate::member_set_up::verified_address_on;
 use ou_db_pg::check_text_length;
 use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
 use ou_db_pg::typed_values::stored_url;
+use ou_db_pg::{DbError, PostgresErrorTranslator};
+use serde_json::Map;
 use sqlx::PgConnection;
+
+const REFUSAL_CODE_FIELD: &str = "refusalCode";
 
 /// The ID `text` names, if it is one: a row's `_id` is a UUID, so no row has another.
 pub(super) fn id_of(text: &str) -> Option<Uuid> {
@@ -165,7 +169,48 @@ pub(super) fn unusable_saml_signing_key() -> AuthError {
     AuthError::ServiceUnavailable(UNUSABLE_SAML_SIGNING_KEY_MESSAGE.to_string())
 }
 
+/// The column a write left empty that the table requires (`not_null_violation`).
+fn required_column(err: &sqlx::Error) -> Option<String> {
+    let err = err.as_database_error()?;
+    if err.code().as_deref() != Some("23502") {
+        return None;
+    }
+    err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .column()
+        .map(str::to_string)
+}
+
+/// Maps a translated [`DbError`] from [`PostgresErrorTranslator`] into an [`AuthError`],
+/// returning `None` when the error remained an untranslated database failure.
+fn translated_db_error(err: DbError) -> Option<AuthError> {
+    match err {
+        DbError::BadData(msg) => Some(AuthError::BadData(msg)),
+        DbError::NameTaken { message, .. } => Some(AuthError::Refused {
+            message,
+            details: Map::from_iter([(REFUSAL_CODE_FIELD.to_string(), Value::from("name_taken"))]),
+        }),
+        DbError::ValueTaken { message, field, .. } => {
+            let mut details =
+                Map::from_iter([(REFUSAL_CODE_FIELD.to_string(), Value::from("value_taken"))]);
+            if let Some(field) = field {
+                details.insert("field".to_string(), Value::from(field));
+            }
+            Some(AuthError::Refused { message, details })
+        }
+        DbError::QueryTimeout(msg) => Some(AuthError::QueryTimeout(msg)),
+        _ => None,
+    }
+}
+
 pub(super) fn failed(err: sqlx::Error) -> AuthError {
+    if let Some(column) = required_column(&err) {
+        return AuthError::BadData(format!(
+            "{column} is required. Fill in {column}, then try again."
+        ));
+    }
+    if let Some(mapped) = translated_db_error(PostgresErrorTranslator::translate_sqlx(&err, None)) {
+        return mapped;
+    }
     tracing::warn!(error = %err, "The identity store could not read or write its database.");
     AuthError::ServiceUnavailable(IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string())
 }
@@ -1127,5 +1172,91 @@ impl PgIdentityStore {
             resend_from_email: opt("resendFromEmail")?,
             server_sending_health: row.try_get("serverSendingHealth").map_err(failed)?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_translates_db_errors_and_keeps_pool_timeouts_503() {
+        assert!(matches!(
+            translated_db_error(DbError::BadData("bad ref".into())),
+            Some(AuthError::BadData(ref m)) if m == "bad ref"
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::NameTaken {
+                message: "name taken".into(),
+                key_columns: vec!["name".into()],
+                constraint: None,
+                taken_by: None,
+            }),
+            Some(AuthError::Refused { ref message, ref details })
+                if message == "name taken" && details.get(REFUSAL_CODE_FIELD) == Some(&Value::from("name_taken"))
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::ValueTaken {
+                message: "email taken".into(),
+                key_columns: vec!["email".into()],
+                constraint: None,
+                field: Some("email".into()),
+                taken_by: None,
+            }),
+            Some(AuthError::Refused { ref message, ref details })
+                if message == "email taken"
+                    && details.get(REFUSAL_CODE_FIELD) == Some(&Value::from("value_taken"))
+                    && details.get("field") == Some(&Value::from("email"))
+        ));
+        assert!(matches!(
+            translated_db_error(DbError::QueryTimeout("Database query timed out.".into())),
+            Some(AuthError::QueryTimeout(_))
+        ));
+        assert!(translated_db_error(DbError::Database("reset".into())).is_none());
+        assert!(matches!(
+            failed(sqlx::Error::PoolTimedOut),
+            AuthError::ServiceUnavailable(ref m) if m == IDENTITY_STORE_UNAVAILABLE_MESSAGE
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_translates_postgres_not_null_invalid_uuid_and_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let bad_uuid = sqlx::query("SELECT $1::uuid")
+            .bind("not-a-uuid")
+            .execute(&pool)
+            .await
+            .err()
+            .ok_or("expected 22P02")?;
+        assert!(matches!(failed(bad_uuid), AuthError::BadData(_)));
+
+        let nn_err = sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, NULL, 'auth-nn', 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected 23502")?;
+        assert!(matches!(
+            failed(nn_err),
+            AuthError::BadData(ref m) if m.contains("name is required")
+        ));
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '10ms'")
+            .execute(&mut *tx)
+            .await?;
+        let timeout_err = sqlx::query("SELECT pg_sleep(0.2)")
+            .execute(&mut *tx)
+            .await
+            .err()
+            .ok_or("expected 57014")?;
+        assert!(matches!(failed(timeout_err), AuthError::QueryTimeout(_)));
+        Ok(())
     }
 }

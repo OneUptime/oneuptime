@@ -34,7 +34,10 @@ use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{find_table, AccessChangeAnnouncer, AuditEmitter, DbError, PgService, RehashOnUse};
+use ou_db_pg::{
+    find_table, AccessChangeAnnouncer, AuditEmitter, DbError, PgService, PostgresErrorTranslator,
+    RehashOnUse,
+};
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
@@ -280,8 +283,13 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
 
 /// A write through the server's records that failed, as the caller hears of it.
 fn not_written(error: DbError) -> DomainError {
-    tracing::warn!(%error, "ou-domain-core could not write a record");
-    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+    match error {
+        DbError::Database(_) => {
+            tracing::warn!(%error, "ou-domain-core could not write a record");
+            DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+        }
+        translated => DomainError::from(translated),
+    }
 }
 
 /// The UUID `text` names; `None` when it names none, as no row's ID can be.
@@ -305,7 +313,20 @@ fn required_ids(ids: &[String]) -> Result<Vec<Uuid>, DomainError> {
     ids.iter().map(|id| required_id(id)).collect()
 }
 
-/// A statement that failed, as the caller hears of it.
+/// The column a write left empty that the table requires (`not_null_violation`).
+fn required_column(err: &sqlx::Error) -> Option<String> {
+    let err = err.as_database_error()?;
+    if err.code().as_deref() != Some("23502") {
+        return None;
+    }
+    err.try_downcast_ref::<sqlx::postgres::PgDatabaseError>()?
+        .column()
+        .map(str::to_string)
+}
+
+/// A statement that failed, as the caller hears of it: translates PostgreSQL constraint,
+/// invalid-input, length, and query-timeout SQLSTATEs into actionable errors; anything else
+/// reports that the database could not be reached right now.
 fn failed(err: sqlx::Error) -> DomainError {
     if err
         .as_database_error()
@@ -314,8 +335,18 @@ fn failed(err: sqlx::Error) -> DomainError {
     {
         return DomainError::BadData(REFERS_TO_NOTHING_MESSAGE.to_string());
     }
-    tracing::warn!(error = %err, "ou-domain-core could not read or write its database.");
-    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+    if let Some(column) = required_column(&err) {
+        return DomainError::BadData(format!(
+            "{column} is required. Fill in {column}, then try again."
+        ));
+    }
+    match PostgresErrorTranslator::translate_sqlx(&err, None) {
+        DbError::Database(_) => {
+            tracing::warn!(error = %err, "ou-domain-core could not read or write its database.");
+            DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+        }
+        translated => DomainError::from(translated),
+    }
 }
 
 /// `ms` (milliseconds since the epoch) as a timestamp column holds it.
@@ -394,5 +425,66 @@ mod tests {
         assert_eq!(optional_id(Some("")).ok(), Some(None));
         assert!(optional_id(Some("nope")).is_err());
         assert!(required_ids(&["nope".to_string()]).is_err());
+    }
+
+    #[test]
+    fn not_written_and_failed_preserve_refusals_and_keep_outages_503() {
+        assert!(matches!(
+            not_written(DbError::BadData("invalid".into())),
+            DomainError::BadData(ref m) if m == "invalid"
+        ));
+        assert!(matches!(
+            not_written(DbError::QueryTimeout("Database query timed out.".into())),
+            DomainError::QueryTimeout(_)
+        ));
+        assert!(matches!(
+            not_written(DbError::Database("boom".into())),
+            DomainError::ServiceUnavailable(ref m) if m == STORE_UNAVAILABLE_MESSAGE
+        ));
+        assert!(matches!(
+            failed(sqlx::Error::PoolTimedOut),
+            DomainError::ServiceUnavailable(ref m) if m == STORE_UNAVAILABLE_MESSAGE
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_translates_not_null_unique_invalid_uuid_and_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let bad_uuid = sqlx::query("SELECT $1::uuid")
+            .bind("not-a-uuid")
+            .execute(&pool)
+            .await
+            .err()
+            .ok_or("expected 22P02")?;
+        assert!(matches!(failed(bad_uuid), DomainError::BadData(_)));
+
+        let nn_err = sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, NULL, 'core-nn', 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected 23502")?;
+        assert!(matches!(
+            failed(nn_err),
+            DomainError::BadData(ref m) if m.contains("name is required")
+        ));
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '10ms'")
+            .execute(&mut *tx)
+            .await?;
+        let timeout_err = sqlx::query("SELECT pg_sleep(0.2)")
+            .execute(&mut *tx)
+            .await
+            .err()
+            .ok_or("expected 57014")?;
+        assert!(matches!(failed(timeout_err), DomainError::QueryTimeout(_)));
+        Ok(())
     }
 }

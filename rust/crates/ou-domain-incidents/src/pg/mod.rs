@@ -23,6 +23,7 @@ pub(crate) use oncall::{
 pub use twilio::{PgTwilioAccounts, ServerTwilioEnvironment};
 
 use crate::state::DomainError;
+use ou_db_pg::{DbError, PostgresErrorTranslator};
 use ou_wire::read_stored_row;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -46,23 +47,28 @@ const SYSTEM_ACTOR: &str = "System";
 /// Who a row a person's request writes is created by (`RecordActorType.User`).
 const USER_ACTOR: &str = "User";
 
-/// The database could not be read or written: the request is told to try again. A write
-/// that leaves out a column Node requires is told so, as Node's required-field check tells
-/// it (`DatabaseService.getRequiredFieldMessage`, with the column for its title).
+/// The database could not be read or written: translates PostgreSQL constraint, invalid-input,
+/// length, and query-timeout SQLSTATEs into actionable errors; anything else tells the request
+/// to try again.
 fn failed(err: sqlx::Error) -> DomainError {
+    pg_failed("incidents store", err)
+}
+
+/// Logs a PostgreSQL failure tagged with `context` and returns the standard service-unavailable
+/// domain error, after translating constraint, invalid-input, length, and timeout SQLSTATEs.
+pub(crate) fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {
     if let Some(column) = required_column(&err) {
         return DomainError::BadData(format!(
             "{column} is required. Fill in {column}, then try again."
         ));
     }
-    pg_failed("incidents store", err)
-}
-
-/// Logs a PostgreSQL failure tagged with `context` and returns the standard service-unavailable
-/// domain error.
-pub(crate) fn pg_failed(context: &str, err: sqlx::Error) -> DomainError {
-    tracing::error!(context, error = %err, "incidents PostgreSQL error");
-    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+    match PostgresErrorTranslator::translate_sqlx(&err, None) {
+        DbError::Database(_) => {
+            tracing::error!(context, error = %err, "incidents PostgreSQL error");
+            DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+        }
+        translated => DomainError::from(translated),
+    }
 }
 
 /// Returns a [`sqlx::Error`] mapper closure tagging the error log with `context`.
@@ -229,6 +235,77 @@ mod tests {
             Some("plain")
         );
         assert_eq!(decrypted(None, secret, None), None);
+        Ok(())
+    }
+
+    #[test]
+    fn pg_failed_keeps_pool_timeouts_503() {
+        assert_eq!(
+            pg_failed("incidents store", sqlx::Error::PoolTimedOut),
+            DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn pg_failed_translates_fk_not_null_invalid_uuid_and_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let bad_uuid = sqlx::query("SELECT $1::uuid")
+            .bind("not-a-uuid")
+            .execute(&pool)
+            .await
+            .err()
+            .ok_or("expected 22P02")?;
+        assert!(matches!(
+            pg_failed("incidents store", bad_uuid),
+            DomainError::BadData(_)
+        ));
+
+        let nn_err = sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, NULL, 'inc-nn', 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected 23502")?;
+        assert!(matches!(
+            failed(nn_err),
+            DomainError::BadData(ref m) if m.contains("name is required")
+        ));
+
+        let fk_err = sqlx::query(
+            r#"INSERT INTO "IncidentState"
+                 ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, 'Investigating', 'inc-fk-slug', '#ef4444', 1, 1, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .err()
+        .ok_or("expected 23503")?;
+        assert!(matches!(
+            pg_failed("incidents store", fk_err),
+            DomainError::BadData(ref m) if m.contains("Project")
+        ));
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '10ms'")
+            .execute(&mut *tx)
+            .await?;
+        let timeout_err = sqlx::query("SELECT pg_sleep(0.2)")
+            .execute(&mut *tx)
+            .await
+            .err()
+            .ok_or("expected 57014")?;
+        assert!(matches!(
+            pg_failed("incidents store", timeout_err),
+            DomainError::QueryTimeout(_)
+        ));
         Ok(())
     }
 }

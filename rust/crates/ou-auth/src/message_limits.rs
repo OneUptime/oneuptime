@@ -218,6 +218,7 @@ pub fn write_refusal(error: AuthError) -> DbError {
         },
         AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
         AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
+        AuthError::QueryTimeout(message) => DbError::QueryTimeout(message),
         AuthError::Internal(message) => DbError::Database(message),
         other => DbError::BadData(other.to_string()),
     }

@@ -10,11 +10,13 @@ use ou_db_ch::{
 };
 use ou_db_pg::{
     bind_sqlx_params, column_expr_sql, compile_branches_where, find_table, quote_ident,
-    quote_table_ident, DbError, ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
+    quote_table_ident, DbError, ParamBinder, PgRow, PostgresErrorTranslator, ScopedQueryBranch,
+    SqlParam,
 };
 use ou_db_pg::{FindBy, InteractionProps, PgService};
 use ou_model_hooks::state_order;
 use ou_schema_ir::{find_ch_table, PgTableDescriptor};
+use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -46,8 +48,17 @@ pub(super) fn read_error(err: DbError) -> PlatformError {
 }
 
 pub(super) fn sqlx_error(err: sqlx::Error) -> PlatformError {
-    tracing::warn!(error = %err, "A public dashboard list could not be read.");
-    database_unavailable()
+    match PostgresErrorTranslator::translate_sqlx(&err, None) {
+        DbError::BadData(message) => PlatformError::BadData(message),
+        DbError::QueryTimeout(message) => PlatformError::Refused {
+            code: ExceptionCode::QueryTimeoutException,
+            message,
+        },
+        _ => {
+            tracing::warn!(error = %err, "A public dashboard list could not be read.");
+            database_unavailable()
+        }
+    }
 }
 
 pub(super) fn pg_table(name: &str) -> Result<&'static PgTableDescriptor, PlatformError> {
@@ -440,4 +451,53 @@ pub async fn read_telemetry_list(
         rows.extend(step_rows.into_iter().take(wanted));
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlx_error_keeps_pool_timeouts_503() {
+        assert!(matches!(
+            sqlx_error(sqlx::Error::PoolTimedOut),
+            PlatformError::ServiceUnavailable { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn sqlx_error_translates_invalid_uuid_and_query_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let bad_uuid_err = sqlx::query("SELECT $1::uuid")
+            .bind("not-a-uuid")
+            .execute(&pool)
+            .await
+            .err()
+            .ok_or("expected 22P02 error")?;
+        assert!(matches!(
+            sqlx_error(bad_uuid_err),
+            PlatformError::BadData(_)
+        ));
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '10ms'")
+            .execute(&mut *tx)
+            .await?;
+        let timeout_err = sqlx::query("SELECT pg_sleep(0.2)")
+            .execute(&mut *tx)
+            .await
+            .err()
+            .ok_or("expected 57014 error")?;
+        assert!(matches!(
+            sqlx_error(timeout_err),
+            PlatformError::Refused {
+                code: ExceptionCode::QueryTimeoutException,
+                ..
+            }
+        ));
+        Ok(())
+    }
 }
