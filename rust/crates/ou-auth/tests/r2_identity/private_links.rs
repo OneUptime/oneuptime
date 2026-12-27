@@ -22,7 +22,7 @@ use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::private_user_invitations::IdentityPrivateUserInvitations;
 use ou_auth::router::{
     IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceDetails,
-    PrivateResourceKind, PrivateUserRecord,
+    PrivateResourceKind, PrivateUserLink, PrivateUserRecord,
 };
 use ou_auth::saml::SamlServiceProvider;
 use ou_auth::{AuthConfig, HttpProtocol};
@@ -1793,7 +1793,134 @@ async fn one_reset_link_sets_one_password() -> TestResult {
     Ok(())
 }
 
+/// `#20891`: an invited private user, and one who has only ever used sign-in links
+/// and asks for a password with "Forgot password", set a first password and are
+/// not emailed "Password Changed."; once they have a password, a later reset is.
+async fn a_first_private_password_does_not_email_password_changed() -> TestResult {
+    let app = App::new()?;
+    let changed = |mails: &[ExtendedAccountMail]| {
+        mails
+            .iter()
+            .filter(|mail| {
+                matches!(
+                    mail.kind,
+                    ExtendedAccountMailKind::StatusPagePasswordChanged
+                        | ExtendedAccountMailKind::PrivateUserPasswordChanged
+                )
+            })
+            .count()
+    };
+    for (kind, resource_id, public_url) in PAGES {
+        let base = changed(&app.extended_outbox().await?);
+        // A reader the team added: no password yet, and the invitation's reset link.
+        seed(&app, kind, resource_id, public_url, false).await?;
+        let invited = kept(&app, kind, resource_id).await?;
+        app.store
+            .upsert_private_user(PrivateUserRecord {
+                password_hash: String::new(),
+                password_salt: None,
+                ..invited.clone()
+            })
+            .await?;
+        let invitation_token = Uuid::new_v4().to_string();
+        let invitation_hash = hash_link_token(&invitation_token, SECRET);
+        let live = Utc::now() + Duration::days(1);
+        app.store
+            .keep_private_user_link(
+                kind,
+                &invited.id,
+                PrivateUserLink::ResetPassword,
+                &invitation_hash,
+                live,
+            )
+            .await?
+            .ok_or("invited user gone")?;
+        assert_eq!(changed(&app.extended_outbox().await?), base, "{kind:?}");
+        let answer = reset(&app, kind, resource_id, &invitation_token).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})), "{kind:?}");
+        assert_eq!(changed(&app.extended_outbox().await?), base, "{kind:?}");
+        let first = format!("{}-new", password());
+        assert!(signs_in(&app, kind, resource_id, &first).await?, "{kind:?}");
+
+        // A reader who never set a password asks for one with "Forgot password".
+        let grace = "grace@example.com";
+        app.store
+            .upsert_private_user(PrivateUserRecord {
+                id: Uuid::new_v4().to_string(),
+                email: grace.to_string(),
+                password_hash: String::new(),
+                password_salt: None,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+                ..invited.clone()
+            })
+            .await?;
+        let ask = body(kind, resource_id, json!({ "email": grace }));
+        let (status, _, body_answer) = app
+            .post(&route(kind, "forgot-password", resource_id), ask)
+            .await?;
+        assert_eq!(
+            (status, body_answer),
+            (StatusCode::OK, json!({})),
+            "{kind:?}"
+        );
+        let mails = app.extended_outbox().await?;
+        let mail = mails.last().ok_or("no reset email")?;
+        let link = mail.link.clone().ok_or("no reset link")?;
+        let grace_token = match link.split_once("resetPasswordToken=") {
+            Some((_, token)) => token.to_string(),
+            None => link.rsplit('/').next().unwrap_or_default().to_string(),
+        };
+        let new_password = format!("{}-new", password());
+        let given = json!({ "resetPasswordToken": grace_token, "password": new_password });
+        let (status, _, answer) = app
+            .post(
+                &route(kind, "reset-password", resource_id),
+                body(kind, resource_id, given),
+            )
+            .await?;
+        assert_eq!((status, answer), (StatusCode::OK, json!({})), "{kind:?}");
+        assert_eq!(changed(&app.extended_outbox().await?), base, "{kind:?}");
+        assert!(
+            signs_in(&app, kind, resource_id, &new_password).await?,
+            "{kind:?}"
+        );
+        let gave = json!({ "email": grace, "password": new_password });
+        let (status, _, _) = app
+            .post(
+                &route(kind, "login", resource_id),
+                body(kind, resource_id, gave),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{kind:?}");
+
+        // Now that they have a password, a reset still emails "Password Changed.".
+        let (token, _) = ask_for_reset(&app, kind, resource_id).await?;
+        let answer = reset(&app, kind, resource_id, &token).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})), "{kind:?}");
+        let mails = app.extended_outbox().await?;
+        assert_eq!(changed(&mails), base + 1, "{kind:?}");
+        let sent = mails
+            .iter()
+            .rev()
+            .find(|mail| {
+                matches!(
+                    mail.kind,
+                    ExtendedAccountMailKind::StatusPagePasswordChanged
+                        | ExtendedAccountMailKind::PrivateUserPasswordChanged
+                )
+            })
+            .ok_or("missing Password Changed mail")?;
+        assert_eq!(sent.to, ADA, "{kind:?}");
+        assert_eq!(sent.subject, "Password Changed.", "{kind:?}");
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_reset_that_cannot_end_the_sessions_changes_nothing,
     one_reset_link_sets_one_password,
+    a_first_private_password_does_not_email_password_changed,
 );

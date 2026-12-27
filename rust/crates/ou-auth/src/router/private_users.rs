@@ -876,7 +876,7 @@ pub(super) async fn email_private_password_link(
 /// link works: enforces `NewPasswordRule`, stores the password with both
 /// links cleared and all sessions ended, or nothing of it, ends any
 /// status-page invitation email window, and emails `"Password Changed."`
-/// (#13939).
+/// only when a password was replaced (#13939, #20891).
 pub(super) async fn private_reset_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -911,6 +911,7 @@ pub(super) async fn private_reset_password_common(
     if let Some(error) = password_validation_error(password) {
         return Err(AuthError::BadData(error.to_string()));
     }
+    let had_password = !user.password_hash.is_empty();
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     let user = state
@@ -922,29 +923,33 @@ pub(super) async fn private_reset_password_common(
         InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
             .await;
     }
-    let ext_kind = match kind {
-        PrivateResourceKind::StatusPage => ExtendedAccountMailKind::StatusPagePasswordChanged,
-        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
-            ExtendedAccountMailKind::PrivateUserPasswordChanged
-        }
-    };
-    state
-        .mailer
-        .send_extended(ExtendedAccountMail {
-            kind: ext_kind,
-            to: user.email,
-            subject: "Password Changed.".to_string(),
-            link: None,
-            home_url: Some(resource.public_url.clone()),
-            resource_name: Some(resource.name.clone()),
-            project_id: Some(resource.project_id.clone()),
-            origin: Some(asked_from(&meta.origin)),
-            status_page_delivery: status_page_delivery(&details),
-            sso_projects: Vec::new(),
-            has_more_sso_projects: false,
-            language: None,
-        })
-        .await;
+    // Tell the owner only when an existing password was replaced, never when
+    // an invited reader or one without a password sets their first (#20891).
+    if had_password {
+        let ext_kind = match kind {
+            PrivateResourceKind::StatusPage => ExtendedAccountMailKind::StatusPagePasswordChanged,
+            PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
+                ExtendedAccountMailKind::PrivateUserPasswordChanged
+            }
+        };
+        state
+            .mailer
+            .send_extended(ExtendedAccountMail {
+                kind: ext_kind,
+                to: user.email,
+                subject: "Password Changed.".to_string(),
+                link: None,
+                home_url: Some(resource.public_url.clone()),
+                resource_name: Some(resource.name.clone()),
+                project_id: Some(resource.project_id.clone()),
+                origin: Some(asked_from(&meta.origin)),
+                status_page_delivery: status_page_delivery(&details),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
+                language: None,
+            })
+            .await;
+    }
     Ok(empty_success())
 }
 
