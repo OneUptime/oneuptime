@@ -7,6 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::hashed_address::scrub_hash_token_of_ip;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_domain_platform::security_automatic_response::repeat_offenders::read_record;
 use ou_domain_platform::security_automatic_response::signed_in::{
     no_addresses_message, only_named_message, SignedInCheck, SignedInManyCheck, SignedInReader,
     SignedInSource, SignedInUser,
@@ -486,5 +487,135 @@ async fn the_step_of_a_block_knows_whether_requests_say_where_they_came_from() -
         let seen: Vec<&str> = reading.top_addresses.iter().map(String::as_str).collect();
         assert_eq!(seen, address.into_iter().collect::<Vec<_>>(), "{recorded}");
     }
+    Ok(())
+}
+
+/// Named-key scrub rules on client-address attributes block silent automatic blocking: a redacting
+/// rule yields `CannotTell` naming the rule, and a hashing rule checks ClickHouse for authentication
+/// successes whose address was stripped (`has_hidden_sign_ins`). Also exercises network-overlap and
+/// ASN lookups in `repeat_offenders::read_record`.
+#[tokio::test]
+async fn named_keys_scrub_rules_hidden_sign_ins_and_repeat_offender_network_and_asn_reads(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let app = App::new(&pool, &ch);
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Scrub Project', $2)"#,
+    )
+    .bind(app.project)
+    .bind(format!("scrub-{}", app.project.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. NamedKeys scrub rule redacting `client.address` -> CannotTell naming the rule.
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "LogScrubRule" (
+               "_id", "version", "projectId", "name", "patternType", "scrubAction",
+               "fieldsToScrub", "attributeKeys", "isEnabled", "sortOrder"
+           ) VALUES (
+               $1, 1, $2, 'Hide Client Addr', 'namedKeys', 'redact',
+               'attributes', '["client.address"]'::jsonb, TRUE, 1
+           )"#,
+    )
+    .bind(rule_id)
+    .bind(app.project)
+    .execute(&pool)
+    .await?;
+
+    let redacted = app.check("198.51.100.44").await;
+    match &redacted {
+        SignedInCheck::CannotTell(reason) => {
+            assert!(reason.contains("Hide Client Addr"), "reason={reason}");
+        }
+        other => {
+            return Err(format!("expected CannotTell for namedKeys redact, got {other:?}").into())
+        }
+    }
+
+    // 2. Switch rule to `hash` and insert an authentication success with `principalIp = ''`
+    //    -> `has_hidden_sign_ins` flags hidden sign-ins instead of returning `None`.
+    sqlx::query(r#"UPDATE "LogScrubRule" SET "scrubAction" = 'hash' WHERE "_id" = $1"#)
+        .bind(rule_id)
+        .execute(&pool)
+        .await?;
+    let at = app.now - Duration::hours(2);
+    let auth_event = json!({
+        "_id": Uuid::now_v7(),
+        "projectId": app.project,
+        "primaryEntityId": app.project,
+        "time": format_clickhouse_datetime64(at),
+        "classUid": 3002,
+        "statusName": "Success",
+        "principalUser": "alice@example.com",
+        "principalIp": "",
+        "createdAt": format_clickhouse_datetime(at),
+        "retentionDate": format_clickhouse_datetime(at + Duration::days(60)),
+    });
+    ch.insert_json_each_row_bytes("SecurityEventItemV1", auth_event.to_string().as_bytes())
+        .await?;
+
+    let hidden = app.check("198.51.100.44").await;
+    match &hidden {
+        SignedInCheck::CannotTell(reason) => {
+            assert!(
+                reason.contains("sign-in") || reason.contains("198.51.100.44"),
+                "reason={reason}"
+            );
+        }
+        other => {
+            return Err(format!("expected CannotTell for hidden sign-ins, got {other:?}").into())
+        }
+    }
+
+    // 3. `repeat_offenders::read_record`: network CIDR lookup matches single-IP blocks inside it,
+    //    and single-IP lookup counts ASN blocks when `asns` are supplied.
+    for (indicator_type, value) in [("IpAddress", "198.51.100.45"), ("Asn", "AS64512")] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlock" (
+                   "_id", "version", "projectId", "indicatorType", "value", "action", "state",
+                   "reach", "source", "createdAt", "updatedAt"
+               ) VALUES (
+                   $1, 1, $2, $3, $4, 'Block', 'Active', 'Edge', 'Person', NOW(), NOW()
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(app.project)
+        .bind(indicator_type)
+        .bind(value)
+        .execute(&pool)
+        .await?;
+    }
+
+    let net_record = read_record(&pool, app.project, "198.51.100.0/24", app.now, &[])
+        .await
+        .map_err(|e| format!("net read_record: {e}"))?;
+    assert!(
+        net_record.blocks.iter().any(|b| b.value == "198.51.100.45"),
+        "expected IP inside /24: {:?}",
+        net_record.blocks
+    );
+
+    let asn_record = read_record(
+        &pool,
+        app.project,
+        "198.51.100.77",
+        app.now,
+        &["AS64512".to_string(), "AS64512".to_string()],
+    )
+    .await
+    .map_err(|e| format!("asn read_record: {e}"))?;
+    assert!(
+        asn_record.blocks.iter().any(|b| b.value == "AS64512"),
+        "expected ASN block in single-IP record: {:?}",
+        asn_record.blocks
+    );
+    assert!(
+        read_record(&pool, app.project, "not-an-address", app.now, &[])
+            .await
+            .is_err()
+    );
     Ok(())
 }

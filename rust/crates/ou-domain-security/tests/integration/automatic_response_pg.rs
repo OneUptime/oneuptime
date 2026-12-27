@@ -22,8 +22,9 @@ use ou_db_pg::{
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_automatic_response::decide::{DecideJob, DECIDE_JOB};
 use ou_domain_platform::security_automatic_response::recorder::{
-    record_blocks_taking_hold, HoldSweep,
+    record_block_step, record_blocks_taking_hold, BlockStepRecord, HoldSweep,
 };
+use ou_domain_platform::security_automatic_response::trial::finish_due_trials;
 use ou_domain_platform::security_case_ingest::{record_detections, SecurityDetectionSignal};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::testing::refused_writes::{refuse_inserts, PASSES};
@@ -1866,5 +1867,88 @@ async fn a_trial_run_is_finished_once_its_email_is_on_its_way() -> TestResult {
         mail[0].1,
         "Your Password Guessing policy finished its trial run"
     );
+    Ok(())
+}
+
+/// While Security Events is switched off, `finish_due_trials` pauses running trials by one sweep
+/// instead of finishing them; and `record_block_step` falls back to matching by policy + value
+/// when the action row has no `securityPlaybookRunId`, marking the action `Failed` on refusal.
+#[tokio::test]
+async fn trials_pause_while_security_events_is_off_and_recorder_marks_failed_steps_by_policy(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+
+    // 1. Running trial with Security Events off -> `pause_running_trials` advances `trialEndsAt`
+    //    by one sweep (60s) and finishes 0 trials.
+    let policy = w.policy("PasswordGuessing", "TrialRun").await?;
+    let initial_end = Utc::now() - ChronoDuration::minutes(2);
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponsePolicy"
+           SET "trialStartedAt" = $2 - INTERVAL '7 days', "trialEndsAt" = $2
+           WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .bind(initial_end)
+    .execute(&w.pool)
+    .await?;
+
+    let off_deps = w.deps.clone().with_env(EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+        ("SERVER_PRODUCTS", "monitors"),
+    ]));
+    let finished = finish_due_trials(&off_deps, Utc::now())
+        .await
+        .map_err(|e| format!("finish_due_trials off: {e}"))?;
+    assert_eq!(finished, 0);
+
+    let (moved_end, finished_at): (Option<chrono::DateTime<Utc>>, Option<chrono::DateTime<Utc>>) =
+        sqlx::query_as(
+            r#"SELECT "trialEndsAt", "trialFinishedAt" FROM "SecurityAutomaticResponsePolicy"
+           WHERE "_id" = $1"#,
+        )
+        .bind(policy)
+        .fetch_one(&w.pool)
+        .await?;
+    assert_eq!(finished_at, None);
+    let moved_end = moved_end.ok_or("trialEndsAt missing")?;
+    assert!(
+        (moved_end - initial_end).num_seconds() >= 59,
+        "expected trialEndsAt to move by 60s: initial={initial_end}, moved={moved_end}"
+    );
+    assert!(w.mail().await?.is_empty());
+
+    // 2. `record_block_step`: action with NULL run ID is found via `find_action_of_step`'s policy
+    //    fallback and marked `Failed` when `block_id` is None with a failure message.
+    let action_id = w
+        .action(policy, ATTACKER, ("Blocked", false, 1), (None, None))
+        .await?;
+    let wrote = record_block_step(
+        &w.deps,
+        &BlockStepRecord {
+            project_id: w.project,
+            run_id: Uuid::new_v4(),
+            policy_id: policy,
+            security_case_id: w.case,
+            value: ATTACKER,
+            block_id: None,
+            block_created_at: None,
+            failure: Some("Cloudflare rejected block"),
+        },
+        Utc::now(),
+    )
+    .await;
+    assert!(!wrote);
+
+    let (outcome, detail): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT "outcome", "detail" FROM "SecurityAutomaticResponseAction" WHERE "_id" = $1"#,
+    )
+    .bind(action_id)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(outcome, "Failed");
+    assert_eq!(detail.as_deref(), Some("Cloudflare rejected block"));
     Ok(())
 }
