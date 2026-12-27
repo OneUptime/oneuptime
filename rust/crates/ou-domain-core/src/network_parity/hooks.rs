@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// - `NetworkSiteHooks` (materializedPath, depth, cycle/self-parent/cross-project/type validation, subtree move)
 /// - `NetworkDeviceHooks` (MAC normalization, site default probe, OID limits, monitor-backed guard, policy sync/cleanup)
 /// - `NetworkAlertPolicyHooks` (template, scope and caller checks, a job that syncs a saved policy, cleanup on delete)
-/// - `NetworkDiscoveryScanHooks` (reset `status = 'Pending'` on target change).
+/// - `NetworkDiscoveryScanHooks` (target, probe, credentials and schedule checks, a changed sweep queued again)
 ///
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::network_parity::register_network_hooks(registry)?;`
@@ -39,7 +39,7 @@ pub fn register_network_hooks_with_plans(
     )?;
     registry.register_additional(
         "NetworkDeviceDiscoveryScan",
-        Arc::new(NetworkDiscoveryScanHooks::default()),
+        Arc::new(NetworkDiscoveryScanHooks),
     )?;
     Ok(())
 }
@@ -143,6 +143,15 @@ const POLL_CONFIG_COLUMNS: [&str; 20] = [
 
 /// What turning on the polling of a device that takes its status from a monitor is told.
 const MONITOR_BACKED_IS_NOT_POLLED_MESSAGE: &str = "This device is monitor-backed, so there is nothing to poll: the status of its bound monitor is its status. Switch its monitoring method to Probe first.";
+
+/// What a save is refused with that has a device polled at no interval.
+const POLLING_INTERVAL_ERROR: &str = "Polling Interval must be at least 1 minute.";
+
+/// Whether `minutes`, a device's polling interval, is none that it could be polled at. Without one
+/// it is polled every five minutes.
+fn is_no_interval(minutes: Option<&Value>) -> bool {
+    number(minutes).is_some_and(|minutes| minutes < 1.0)
+}
 
 /// What the probe found last says nothing of a device that its monitor speaks for from now on
 /// (`pollResidueReset`).
@@ -400,6 +409,9 @@ impl ModelHooks for NetworkDeviceHooks {
         settle_addresses(&mut create_by.data)?;
         read_own_tables(&mut create_by.data)?;
         read_own_oids(&mut create_by.data, &[])?;
+        if is_no_interval(create_by.data.get("pollingIntervalInMinutes")) {
+            return Err(DbError::BadData(POLLING_INTERVAL_ERROR.to_string()));
+        }
         settle_name(&mut create_by.data);
         record_discovered_name(&mut create_by.data)?;
         let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
@@ -485,9 +497,11 @@ impl ModelHooks for NetworkDeviceHooks {
 
         let moves = writes(&update_by, &["siteId"]);
         let links = json_uuid_field(&update_by.data, "oidTemplateId").is_some();
+        let sends_no_interval = is_no_interval(update_by.data.get("pollingIntervalInMinutes"));
         let is_compared = moves
             || turns_polling_on
             || links
+            || sends_no_interval
             || writes(&update_by, &["snmpOids"])
             || writes(&update_by, &SITE_RULE_COLUMNS)
             || writes(&update_by, &ALERT_POLICY_COLUMNS)
@@ -502,6 +516,7 @@ impl ModelHooks for NetworkDeviceHooks {
             "monitoringMethod",
             "probeId",
             "oidTemplateId",
+            "pollingIntervalInMinutes",
         ];
         let select = columns
             .iter()
@@ -514,6 +529,11 @@ impl ModelHooks for NetworkDeviceHooks {
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
         read_own_oids(&mut update_by.data, &rows)?;
+        // A device that was saved with none goes on, and the rest of it can be changed.
+        let has_an_interval = |row: &PgRow| !is_no_interval(row.get("pollingIntervalInMinutes"));
+        if sends_no_interval && rows.iter().any(has_an_interval) {
+            return Err(DbError::BadData(POLLING_INTERVAL_ERROR.to_string()));
+        }
         let identity = |value: Option<&Value>| {
             let text = value.and_then(Value::as_str).unwrap_or_default();
             text.trim().to_lowercase()

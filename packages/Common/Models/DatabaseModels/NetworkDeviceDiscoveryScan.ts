@@ -1377,7 +1377,7 @@ export default class NetworkDeviceDiscoveryScan extends BaseModel {
     type: TableColumnType.Number,
     title: "Rescan Interval (Minutes)",
     description:
-      "How often a recurring scan re-runs, in minutes. Ignored unless Is Recurring is on.",
+      "How often a recurring scan re-runs, in minutes: at least 15. Ignored unless Is Recurring is on.",
     example: "1440",
   })
   public rescanIntervalInMinutes?: number = undefined;
