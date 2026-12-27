@@ -5,6 +5,7 @@
 mod calendar_feeds;
 mod common;
 mod external_calendars;
+mod holidays;
 mod incident_templates;
 mod incidents;
 mod oncall;

@@ -125,7 +125,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "AlertMeasurement",
     "ScheduledMaintenanceMeasurement",
     "ScheduledMaintenanceCalendarFeed",
-    "Holiday",
     "UserEmail",
     "UserSMS",
     "UserCall",
@@ -211,7 +210,6 @@ pub fn register_wave4_hooks(
         "ScheduledMaintenanceCalendarFeed",
         Arc::new(ScheduledMaintenanceCalendarFeedHooks),
     )?;
-    registry.register_additional("Holiday", Arc::new(HolidayHooks))?;
     for &table in VERIFICATION_CODE_TABLES {
         registry.register_additional(table, Arc::new(VerificationCodeDefaultHooks))?;
     }
@@ -646,53 +644,6 @@ impl ModelHooks for ComponentKeyGuardHooks {
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         assert_updated_component_key(&update_by.data, self.component)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct HolidayHooks;
-
-#[async_trait]
-impl ModelHooks for HolidayHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let starts_on = extract_str(create_by.data.get("startsOn")).unwrap_or_default();
-        if is_missing_str(create_by.data.get("endsOn")) && !starts_on.trim().is_empty() {
-            create_by.data.insert(
-                "endsOn".to_string(),
-                Value::String(starts_on.trim().to_string()),
-            );
-        }
-        let ends_on = extract_str(create_by.data.get("endsOn")).unwrap_or_default();
-        if !starts_on.trim().is_empty()
-            && !ends_on.trim().is_empty()
-            && ends_on.trim() < starts_on.trim()
-        {
-            return Err(DbError::BadData(
-                "Holiday end date cannot be before its start date.".to_string(),
-            ));
-        }
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        let starts_on = extract_str(update_by.data.get("startsOn"));
-        let ends_on = extract_str(update_by.data.get("endsOn"));
-        if let (Some(s), Some(e)) = (starts_on, ends_on) {
-            if !s.trim().is_empty() && !e.trim().is_empty() && e.trim() < s.trim() {
-                return Err(DbError::BadData(
-                    "Holiday end date cannot be before its start date.".to_string(),
-                ));
-            }
-        }
         Ok(OnUpdate::new(update_by))
     }
 }
