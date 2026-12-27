@@ -107,6 +107,7 @@ impl EpisodeTables {
     }
 }
 
+#[derive(Clone)]
 struct AutoResolveEpisodeRow {
     ep_id: Uuid,
     project_id: Uuid,
@@ -184,6 +185,13 @@ impl AutoResolveEpisodeRow {
             0
         };
         i64::from(delay.max(cooldown))
+    }
+
+    fn with_flapping(&self, is_flapping: bool) -> Self {
+        Self {
+            is_flapping,
+            ..self.clone()
+        }
     }
 
     /// Whether nobody has to look at it any more, with its records in the states `members`:
@@ -389,23 +397,64 @@ async fn take_resolution_locks(
     RuleLocks::take(group.into_iter().chain([episode])).await
 }
 
-/// Re-checks under the locks of [`take_resolution_locks`] that the episode is still unresolved
-/// and every non-deleted member is in a resolved state.
-async fn recheck_all_members_resolved_under_lock(
-    deps: &ExecutorDeps,
+/// Fresh episode fields read under [`take_resolution_locks`] while it is still open.
+struct LockedEpisodeSnapshot {
+    all_resolved_at: Option<DateTime<Utc>>,
+    is_flapping: bool,
+}
+
+/// Re-reads under [`take_resolution_locks`] whether the episode is still open, along with its
+/// current `all*ResolvedAt` timestamp and flapping flag so stamping, clearing, and resolving all
+/// decide from locked state (#13294, #21153).
+async fn read_open_episode_under_lock(
+    pool: &PgPool,
     tables: &EpisodeTables,
     ep_id: Uuid,
     states: &[StateDefinition],
-) -> Result<bool, String> {
-    let open = open_episode_state(&deps.pool, tables, ep_id, states).await?;
-    if open.is_none() {
-        return Ok(false);
-    }
-    let members = member_states(&deps.pool, tables, ep_id).await?;
-    Ok(!members.is_empty()
-        && members
-            .iter()
-            .all(|state| is_resolved_among(states, &state.to_string())))
+) -> Result<Option<LockedEpisodeSnapshot>, String> {
+    let flapping = if tables.is_incident {
+        "FALSE"
+    } else {
+        r#"COALESCE("isFlapping", FALSE)"#
+    };
+    type FreshRow = (
+        Option<Uuid>,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        bool,
+    );
+    let row: Option<FreshRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{ep_state_col}", "resolvedAt", "{all_resolved_col}", {flapping}
+           FROM "{ep_table}"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        ep_state_col = tables.ep_state_col,
+        all_resolved_col = tables.all_resolved_col,
+        ep_table = tables.ep_table,
+    )))
+    .bind(ep_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row
+        .filter(|(state, resolved_at, _, _)| {
+            resolved_at.is_none()
+                && state.is_none_or(|state| !is_resolved_among(states, &state.to_string()))
+        })
+        .map(
+            |(_, _, all_resolved_at, is_flapping)| LockedEpisodeSnapshot {
+                all_resolved_at,
+                is_flapping,
+            },
+        ))
+}
+
+enum LockedAutoResolveOutcome {
+    Resolved,
+    Done,
+    CheckAcknowledge {
+        members: Vec<Uuid>,
+        is_flapping: bool,
+    },
 }
 
 async fn auto_resolve_single_episode(
@@ -424,60 +473,48 @@ async fn auto_resolve_single_episode(
         return Ok(false);
     }
 
+    // Fast path without taking resolution locks when the pre-lock check needs no all*ResolvedAt
+    // write and no resolution transition.
     let members = member_states(&deps.pool, tables, row.ep_id).await?;
     if members.is_empty() {
-        if row.all_resolved_at.is_some() {
-            tables.write_all_resolved_at(deps, row.ep_id, None).await?;
+        if row.all_resolved_at.is_none() {
+            return Ok(false);
         }
-        return Ok(false);
+    } else {
+        let any_unresolved = members
+            .iter()
+            .any(|sid| !is_resolved_among(&states, &sid.to_string()));
+        if any_unresolved {
+            if row.all_resolved_at.is_none() {
+                return acknowledge_with_its_records(
+                    &deps.pool,
+                    &deps.service,
+                    tables,
+                    row,
+                    &states,
+                    &members,
+                )
+                .await;
+            }
+        } else if row
+            .all_resolved_at
+            .is_some_and(|ts| now < ts + ChronoDuration::minutes(row.resolve_delay_minutes()))
+        {
+            return acknowledge_with_its_records(
+                &deps.pool,
+                &deps.service,
+                tables,
+                row,
+                &states,
+                &members,
+            )
+            .await;
+        }
     }
 
-    let any_unresolved = members
-        .iter()
-        .any(|sid| !is_resolved_among(&states, &sid.to_string()));
-
-    if any_unresolved {
-        if row.all_resolved_at.is_some() {
-            tables.write_all_resolved_at(deps, row.ep_id, None).await?;
-        }
-        return acknowledge_with_its_records(
-            &deps.pool,
-            &deps.service,
-            tables,
-            row,
-            &states,
-            &members,
-        )
-        .await;
-    }
-
-    // All members are resolved (including custom states placed after Resolved).
-    let resolved_since = match row.all_resolved_at {
-        Some(ts) => ts,
-        None => {
-            (tables.write_all_resolved_at(deps, row.ep_id, Some(now))).await?;
-            now
-        }
-    };
-
-    if now < resolved_since + ChronoDuration::minutes(row.resolve_delay_minutes()) {
-        return acknowledge_with_its_records(
-            &deps.pool,
-            &deps.service,
-            tables,
-            row,
-            &states,
-            &members,
-        )
-        .await;
-    }
-
-    let Some(resolved_state) = states.iter().find(|s| s.is_resolved_state) else {
-        return Ok(false);
-    };
-
-    // Held across both the member re-check and the PgService timeline write, so a member joining
-    // at the same time is not left in a resolved episode.
+    // Held across the fresh state + member re-read, any all*ResolvedAt stamp/clear, and the
+    // PgService timeline write, so a member joining concurrently never collides with a stale
+    // timestamp or gets resolved with the episode (#13294, #21153).
     let locks = take_resolution_locks(
         tables.ep_table,
         row.project_id,
@@ -487,28 +524,93 @@ async fn auto_resolve_single_episode(
     )
     .await;
 
-    if !recheck_all_members_resolved_under_lock(deps, tables, row.ep_id, &states).await? {
-        locks.release().await;
-        return Ok(false);
-    }
+    let outcome: Result<LockedAutoResolveOutcome, String> = async {
+        let Some(fresh) =
+            read_open_episode_under_lock(&deps.pool, tables, row.ep_id, &states).await?
+        else {
+            return Ok(LockedAutoResolveOutcome::Done);
+        };
+        let members = member_states(&deps.pool, tables, row.ep_id).await?;
+        if members.is_empty() {
+            if fresh.all_resolved_at.is_some() {
+                tables.write_all_resolved_at(deps, row.ep_id, None).await?;
+            }
+            return Ok(LockedAutoResolveOutcome::Done);
+        }
+        let any_unresolved = members
+            .iter()
+            .any(|sid| !is_resolved_among(&states, &sid.to_string()));
+        if any_unresolved {
+            if fresh.all_resolved_at.is_some() {
+                tables.write_all_resolved_at(deps, row.ep_id, None).await?;
+            }
+            return Ok(LockedAutoResolveOutcome::CheckAcknowledge {
+                members,
+                is_flapping: fresh.is_flapping,
+            });
+        }
 
-    let write_res = create_episode_timeline_via_service(
-        &deps.service,
-        EpisodeTimelineWrite {
-            is_incident: tables.is_incident,
-            tl_table_name: tables.tl_table,
-            ep_col: tables.ep_col,
-            tl_state_col: tables.tl_state_col,
-            project_id: row.project_id,
-            episode_id: row.ep_id,
-            target_state_id: &resolved_state.id,
-            root_cause: tables.all_resolved,
-        },
-    )
+        // All members are resolved (including custom states placed after Resolved).
+        let resolved_since = match fresh.all_resolved_at {
+            Some(ts) => ts,
+            None => {
+                tables
+                    .write_all_resolved_at(deps, row.ep_id, Some(now))
+                    .await?;
+                now
+            }
+        };
+
+        let updated = row.with_flapping(fresh.is_flapping);
+        if now < resolved_since + ChronoDuration::minutes(updated.resolve_delay_minutes()) {
+            return Ok(LockedAutoResolveOutcome::CheckAcknowledge {
+                members,
+                is_flapping: fresh.is_flapping,
+            });
+        }
+
+        let Some(resolved_state) = states.iter().find(|s| s.is_resolved_state) else {
+            return Ok(LockedAutoResolveOutcome::Done);
+        };
+
+        create_episode_timeline_via_service(
+            &deps.service,
+            EpisodeTimelineWrite {
+                is_incident: tables.is_incident,
+                tl_table_name: tables.tl_table,
+                ep_col: tables.ep_col,
+                tl_state_col: tables.tl_state_col,
+                project_id: row.project_id,
+                episode_id: row.ep_id,
+                target_state_id: &resolved_state.id,
+                root_cause: tables.all_resolved,
+            },
+        )
+        .await?;
+        Ok(LockedAutoResolveOutcome::Resolved)
+    }
     .await;
     locks.release().await;
-    write_res?;
-    Ok(true)
+
+    match outcome? {
+        LockedAutoResolveOutcome::Resolved => Ok(true),
+        LockedAutoResolveOutcome::Done => Ok(false),
+        LockedAutoResolveOutcome::CheckAcknowledge {
+            members,
+            is_flapping,
+        } => {
+            let updated = row.with_flapping(is_flapping);
+            acknowledge_with_its_records(
+                &deps.pool,
+                &deps.service,
+                tables,
+                &updated,
+                &states,
+                &members,
+            )
+            .await
+        }
+    }
 }
 
 pub async fn auto_resolve_episodes(
@@ -712,46 +814,49 @@ pub async fn resolve_inactive_episodes(
                 .await;
 
                 type FreshInactiveRow = (Option<Uuid>, Option<DateTime<Utc>>, DateTime<Utc>);
-                let fresh: Option<FreshInactiveRow> =
-                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                        r#"SELECT "{ep_state_col}", "resolvedAt", COALESCE("{last_added_col}", "createdAt")
-                           FROM "{ep_table}"
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                    )))
-                    .bind(ep_id)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let still_inactive = match fresh {
-                    Some((st, res_at, last_act)) => {
-                        res_at.is_none()
-                            && st.is_none_or(|s| !is_resolved_among(&states, &s.to_string()))
-                            && last_act + ChronoDuration::minutes(i64::from(timeout_mins)) <= now
+                let locked_res: Result<bool, String> = async {
+                    let fresh: Option<FreshInactiveRow> =
+                        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                            r#"SELECT "{ep_state_col}", "resolvedAt", COALESCE("{last_added_col}", "createdAt")
+                               FROM "{ep_table}"
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+                        )))
+                        .bind(ep_id)
+                        .fetch_optional(&deps.pool)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let still_inactive = match fresh {
+                        Some((st, res_at, last_act)) => {
+                            res_at.is_none()
+                                && st.is_none_or(|s| !is_resolved_among(&states, &s.to_string()))
+                                && last_act + ChronoDuration::minutes(i64::from(timeout_mins))
+                                    <= now
+                        }
+                        None => false,
+                    };
+                    if !still_inactive {
+                        return Ok(false);
                     }
-                    None => false,
-                };
-                if !still_inactive {
-                    locks.release().await;
-                    return Ok(false);
-                }
 
-                let write_res = create_episode_timeline_via_service(
-                    &deps.service,
-                    EpisodeTimelineWrite {
-                        is_incident,
-                        tl_table_name: tl_table,
-                        ep_col,
-                        tl_state_col,
-                        project_id,
-                        episode_id: ep_id,
-                        target_state_id: &resolved_state.id,
-                        root_cause: no_new_record,
-                    },
-                )
+                    create_episode_timeline_via_service(
+                        &deps.service,
+                        EpisodeTimelineWrite {
+                            is_incident,
+                            tl_table_name: tl_table,
+                            ep_col,
+                            tl_state_col,
+                            project_id,
+                            episode_id: ep_id,
+                            target_state_id: &resolved_state.id,
+                            root_cause: no_new_record,
+                        },
+                    )
+                    .await?;
+                    Ok(true)
+                }
                 .await;
                 locks.release().await;
-                write_res?;
-                Ok(true)
+                locked_res
             }
             .await;
 
@@ -826,4 +931,309 @@ async fn create_episode_timeline_via_service(
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::{register_model_hooks, IncidentsHookDeps};
+    use ou_cache::LocalCacheBackend;
+    use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    const TEST_SECRET: &str = "episode-auto-resolve-lock-test-secret";
+
+    fn build_service(pool: &PgPool) -> TestResult<PgService> {
+        let mut hooks = PgHookRegistry::new();
+        let base_deps = ModelHookDeps::default().with_postgres(pool.clone());
+        register_base_model_hooks(&mut hooks, &base_deps)?;
+        let inc_deps = IncidentsHookDeps::new(false)
+            .with_postgres(pool.clone())
+            .with_encryption_secret(TEST_SECRET);
+        register_model_hooks(&mut hooks, &inc_deps)?;
+        Ok(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: TEST_SECRET.to_string(),
+                ..PgServiceConfig::default()
+            },
+        ))
+    }
+
+    async fn seed_alert_episode_fixture(
+        pool: &PgPool,
+        resolve_delay_minutes: i32,
+        all_resolved_at: Option<DateTime<Utc>>,
+    ) -> TestResult<(Uuid, Uuid, Uuid, Uuid, Uuid)> {
+        let project_id = Uuid::new_v4();
+        let created_state = Uuid::new_v4();
+        let resolved_state = Uuid::new_v4();
+        let sev_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        let ep_id = Uuid::new_v4();
+        let alert1_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'LockCo', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("lockco-{}", project_id.simple()))
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState")
+               VALUES ($1, 1, $3, 'Triggered', '#ff0000', 1, true, false),
+                      ($2, 1, $3, 'Resolved', '#00ff00', 3, false, true)"#,
+        )
+        .bind(created_state)
+        .bind(resolved_state)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Critical', 'critical', '#ff0000', 1)"#,
+        )
+        .bind(sev_id)
+        .bind(project_id)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled", "enableResolveDelay", "resolveDelayMinutes")
+               VALUES ($1, 1, $2, 'DelayRule', 1, true, $3, $4)"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .bind(resolve_delay_minutes > 0)
+        .bind(resolve_delay_minutes)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisode" ("_id", "version", "projectId", "title", "episodeNumber", "currentAlertStateId", "alertSeverityId", "alertGroupingRuleId", "groupingKey", "allAlertsResolvedAt", "alertCount", "isFlapping", "isManuallyCreated", "isOnCallPolicyExecuted", "isOwnerNotifiedOfEpisodeCreation", "reopenCount")
+               VALUES ($1, 1, $2, 'Ep', 1, $3, $4, $5, 'key-1', $6, 1, FALSE, FALSE, FALSE, FALSE, 0)"#,
+        )
+        .bind(ep_id)
+        .bind(project_id)
+        .bind(created_state)
+        .bind(sev_id)
+        .bind(rule_id)
+        .bind(all_resolved_at)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertNumber", "currentAlertStateId", "alertSeverityId")
+               VALUES ($1, 1, $2, 'Alert 1', 1, $3, $4)"#,
+        )
+        .bind(alert1_id)
+        .bind(project_id)
+        .bind(resolved_state)
+        .bind(sev_id)
+        .execute(pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisodeMember" ("_id", "version", "projectId", "alertEpisodeId", "alertId", "addedBy", "isFirstMembership", "isOwnerNotifiedOfAlertAdded")
+               VALUES ($1, 1, $2, $3, $4, 'rule', true, false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ep_id)
+        .bind(alert1_id)
+        .execute(pool)
+        .await?;
+
+        Ok((project_id, ep_id, created_state, resolved_state, sev_id))
+    }
+
+    async fn add_open_alert_member(
+        pool: &PgPool,
+        project_id: Uuid,
+        ep_id: Uuid,
+        created_state: Uuid,
+        sev_id: Uuid,
+        number: i32,
+    ) -> TestResult {
+        let alert_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertNumber", "currentAlertStateId", "alertSeverityId")
+               VALUES ($1, 1, $2, 'Alert active', $3, $4, $5)"#,
+        )
+        .bind(alert_id)
+        .bind(project_id)
+        .bind(number)
+        .bind(created_state)
+        .bind(sev_id)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisodeMember" ("_id", "version", "projectId", "alertEpisodeId", "alertId", "addedBy", "isFirstMembership", "isOwnerNotifiedOfAlertAdded")
+               VALUES ($1, 1, $2, $3, $4, 'rule', false, false)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ep_id)
+        .bind(alert_id)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Regression test for #21153 (#13294): every `all*ResolvedAt` stamp and every resolution
+    /// transition in `auto_resolve_episodes` must wait for the episode's membership lock and
+    /// re-read both members and `all*ResolvedAt` under it.
+    #[tokio::test]
+    async fn auto_resolve_stamps_and_resolves_only_under_episode_membership_lock() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let service = Arc::new(build_service(&pool)?);
+        let deps = Arc::new(ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(LocalCacheBackend::new(1_000)),
+        ));
+
+        // 1. Delayed auto-resolve: while another worker holds the episode membership lock,
+        //    auto-resolve must not stamp allAlertsResolvedAt before acquiring the lock, and once
+        //    an active member joins under the lock, allAlertsResolvedAt must remain NULL.
+        let (p1, ep1, created1, resolved1, sev1) =
+            seed_alert_episode_fixture(&pool, 10, None).await?;
+        let held = RuleLocks::take([episode_membership_lock("AlertEpisode", ep1)]).await;
+        let d1 = Arc::clone(&deps);
+        let job1 = tokio::spawn(async move {
+            auto_resolve_episodes(
+                &d1,
+                &JobDeadline::with_timeout(Duration::from_secs(30)),
+                false,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let stamped_while_locked: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "allAlertsResolvedAt" FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(ep1)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            stamped_while_locked.is_none(),
+            "auto-resolve must not stamp allAlertsResolvedAt before holding episode_membership_lock"
+        );
+        add_open_alert_member(&pool, p1, ep1, created1, sev1, 2).await?;
+        held.release().await;
+        assert_eq!(job1.await??, 0);
+
+        let (state1, resolved_at1, all_res1): (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                r#"SELECT "currentAlertStateId", "resolvedAt", "allAlertsResolvedAt"
+               FROM "AlertEpisode" WHERE "_id" = $1"#,
+            )
+            .bind(ep1)
+            .fetch_one(&pool)
+            .await?;
+        assert_ne!(state1, resolved1);
+        assert!(resolved_at1.is_none());
+        assert!(
+            all_res1.is_none(),
+            "allAlertsResolvedAt must stay NULL when an active alert joined under the lock"
+        );
+
+        // 2. Zero-delay auto-resolve: an active alert joining while the lock is held must prevent
+        //    both resolution and any stale allAlertsResolvedAt stamp.
+        let (p2, ep2, created2, resolved2, sev2) =
+            seed_alert_episode_fixture(&pool, 0, None).await?;
+        let held2 = RuleLocks::take([episode_membership_lock("AlertEpisode", ep2)]).await;
+        let d2 = Arc::clone(&deps);
+        let job2 = tokio::spawn(async move {
+            auto_resolve_episodes(
+                &d2,
+                &JobDeadline::with_timeout(Duration::from_secs(30)),
+                false,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let stamped2: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "allAlertsResolvedAt" FROM "AlertEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(ep2)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            stamped2.is_none(),
+            "zero-delay auto-resolve must not stamp allAlertsResolvedAt outside the lock"
+        );
+        add_open_alert_member(&pool, p2, ep2, created2, sev2, 2).await?;
+        held2.release().await;
+        assert_eq!(job2.await??, 0);
+
+        let (state2, resolved_at2, all_res2): (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                r#"SELECT "currentAlertStateId", "resolvedAt", "allAlertsResolvedAt"
+               FROM "AlertEpisode" WHERE "_id" = $1"#,
+            )
+            .bind(ep2)
+            .fetch_one(&pool)
+            .await?;
+        assert_ne!(state2, resolved2);
+        assert!(resolved_at2.is_none());
+        assert!(
+            all_res2.is_none(),
+            "zero-delay abort must not leave a stale allAlertsResolvedAt stamped on an open episode"
+        );
+
+        // 3. Stale pre-lock allAlertsResolvedAt cleared under the lock: even if all members are
+        //    resolved again when the lock is released, re-reading NULL allAlertsResolvedAt under
+        //    the lock must start a fresh resolve-delay window instead of resolving immediately.
+        let stale_stamp = Utc::now() - ChronoDuration::minutes(30);
+        let (_p3, ep3, _created3, resolved3, _sev3) =
+            seed_alert_episode_fixture(&pool, 10, Some(stale_stamp)).await?;
+        let held3 = RuleLocks::take([episode_membership_lock("AlertEpisode", ep3)]).await;
+        let before_job3 = Utc::now();
+        let d3 = Arc::clone(&deps);
+        let job3 = tokio::spawn(async move {
+            auto_resolve_episodes(
+                &d3,
+                &JobDeadline::with_timeout(Duration::from_secs(30)),
+                false,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        sqlx::query(r#"UPDATE "AlertEpisode" SET "allAlertsResolvedAt" = NULL WHERE "_id" = $1"#)
+            .bind(ep3)
+            .execute(&pool)
+            .await?;
+        held3.release().await;
+        assert_eq!(job3.await??, 0);
+
+        let (state3, resolved_at3, all_res3): (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>) =
+            sqlx::query_as(
+                r#"SELECT "currentAlertStateId", "resolvedAt", "allAlertsResolvedAt"
+               FROM "AlertEpisode" WHERE "_id" = $1"#,
+            )
+            .bind(ep3)
+            .fetch_one(&pool)
+            .await?;
+        assert_ne!(
+            state3, resolved3,
+            "episode whose allAlertsResolvedAt was cleared before the lock must not resolve immediately"
+        );
+        assert!(resolved_at3.is_none());
+        assert!(
+            all_res3.is_some_and(|ts| ts >= before_job3 - ChronoDuration::seconds(2)),
+            "fresh allAlertsResolvedAt should be stamped under the lock, got {all_res3:?}"
+        );
+
+        pool.close().await;
+        Ok(())
+    }
 }
