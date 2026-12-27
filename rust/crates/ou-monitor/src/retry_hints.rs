@@ -299,6 +299,8 @@ fn is_healthy(criteria: &[&Map<String, Value>], default_status_id: &str, status_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::criteria::types::monitor_type;
+    use crate::criteria::{filter_type, judge_request_filter, NotJudged};
     use serde_json::json;
 
     fn step(instances: Value) -> Map<String, Value> {
@@ -496,6 +498,82 @@ mod tests {
         assert_eq!(status("Less Than", 499, 500), Judgement::NotMet);
         assert_eq!(status("Greater Than Or Equal To", 500, 500), Judgement::Met);
         assert_eq!(status("Less Than Or Equal To", 499, 500), Judgement::NotMet);
+    }
+
+    /// Where a condition is said to be met or not by a status alone, the criteria judge an answer
+    /// with that status the same way: no status that opens an incident is taken as healthy.
+    #[test]
+    fn a_condition_is_read_as_the_criteria_judge_it() -> Result<(), NotJudged> {
+        let numbers = [
+            json!(404),
+            json!("404"),
+            json!(" 404 Not Found"),
+            json!(404.5),
+        ];
+        let others = [
+            json!("4xx"),
+            json!("0x194"),
+            json!("1e3"),
+            json!("-1"),
+            json!("404.5"),
+            json!("none"),
+            json!(""),
+            json!([404]),
+            Value::Null,
+        ];
+        let numeric = [
+            filter_type::EQUAL_TO,
+            filter_type::NOT_EQUAL_TO,
+            filter_type::GREATER_THAN,
+            filter_type::GREATER_THAN_OR_EQUAL_TO,
+            filter_type::LESS_THAN,
+            filter_type::LESS_THAN_OR_EQUAL_TO,
+        ];
+        let types = numeric.into_iter().chain([
+            filter_type::TRUE,
+            filter_type::FALSE,
+            filter_type::CONTAINS,
+            filter_type::NOT_CONTAINS,
+            "Is Empty",
+            "",
+        ]);
+        for filter_type in types {
+            for (check_on, value) in [
+                (check_on::IS_ONLINE, &Value::Null),
+                (check_on::IS_REQUEST_TIMEOUT, &Value::Null),
+            ]
+            .into_iter()
+            .chain(
+                numbers
+                    .iter()
+                    .map(|value| (check_on::RESPONSE_STATUS_CODE, value)),
+            )
+            .chain(
+                others
+                    .iter()
+                    .map(|value| (check_on::RESPONSE_STATUS_CODE, value)),
+            ) {
+                let filter =
+                    json!({ "checkOn": check_on, "filterType": filter_type, "value": value });
+                let condition = filter.as_object().cloned().unwrap_or_default();
+                for code in LOWEST_SUCCESS_STATUS_CODE..=HIGHEST_ERROR_STATUS_CODE {
+                    let answer = json!({ "isOnline": true, "isTimeout": false,
+                        "responseCode": code });
+                    let is_met =
+                        judge_request_filter(monitor_type::API, &answer, &condition)?.is_some();
+                    let read = judge_filter(&filter, code);
+                    let agrees = match read {
+                        Judgement::Met => is_met,
+                        Judgement::NotMet => !is_met,
+                        Judgement::NotKnown => {
+                            !(numeric.contains(&filter_type) && numbers.contains(value))
+                        }
+                    };
+                    assert!(agrees, "{read:?} of {code} by {filter}");
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
