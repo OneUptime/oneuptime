@@ -90,19 +90,16 @@ impl MonitorTestHooks {
             let key = format!("monitor-test-runs-{}", project.to_ascii_lowercase());
             let window = Duration::from_secs(60 * MONITOR_TEST_WINDOW_IN_MINUTES);
             let limit = MAX_MONITOR_TESTS_PER_PROJECT_IN_WINDOW;
-            for _ in 0..*runs {
-                match cache.increment_if_below(&key, limit, window).await {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        return Err(DbError::TooManyRequests(format!(
-                            "This project has already run {limit} monitor tests in the last {MONITOR_TEST_WINDOW_IN_MINUTES} minutes. Wait a few minutes and try again."
-                        )));
-                    }
-                    // Without the cache, people go on testing their monitors.
-                    Err(error) => {
-                        tracing::warn!(project_id = %project, %error, "a monitor test could not be counted; it runs all the same");
-                        break;
-                    }
+            match cache.increment_if_below(&key, *runs, limit, window).await {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(DbError::TooManyRequests(format!(
+                        "This project has already run {limit} monitor tests in the last {MONITOR_TEST_WINDOW_IN_MINUTES} minutes. Wait a few minutes and try again."
+                    )));
+                }
+                // Without the cache, people go on testing their monitors.
+                Err(error) => {
+                    tracing::warn!(project_id = %project, %error, "a monitor test could not be counted; it runs all the same");
                 }
             }
         }
@@ -776,7 +773,7 @@ impl UserEmailChangeHooks {
             format!("email-change-address-{address}"),
         ] {
             let counted = cache
-                .increment_if_below(&key, EMAIL_CHANGES_PER_HOUR, Duration::from_secs(60 * 60))
+                .increment_if_below(&key, 1, EMAIL_CHANGES_PER_HOUR, Duration::from_secs(60 * 60))
                 .await
                 .map_err(|err| {
                     tracing::warn!(error = %err, "a change of address could not be counted, so it is refused");

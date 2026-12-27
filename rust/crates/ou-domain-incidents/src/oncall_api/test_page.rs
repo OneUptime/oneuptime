@@ -52,123 +52,70 @@ struct TestPageLimitKey<'a> {
     too_soon_message: &'a str,
 }
 
-async fn release_claimed_test_page_windows(
-    atomic: &dyn ou_cache::AtomicCacheBackend,
-    claimed: &[(String, String)],
-) {
-    for (cache_key, token) in claimed {
-        if let Err(err) = atomic.delete_if_value(cache_key, token).await {
-            tracing::error!(
-                key = %cache_key,
-                error = %err,
-                "Failed releasing on-call test page rate-limit window"
-            );
-        }
-    }
-}
-
-/// Atomically claims per-person / per-policy windows and the per-project hourly cap
-/// (`OnCallTestPageService.claimLimitsOfEach`, `#16604`). Fails closed with `429`
-/// (`ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE`) when the shared cache is absent or errors,
-/// and hands back every claimed window if a later window or the hourly cap refuses.
+/// Claims the window of each of `keys` and as many of the test pages that the project may send this
+/// hour, all of them or none (Node's `OnCallTestPageService.claimLimitsOfEach`, #16604). Where the
+/// shared cache cannot be asked, no test page goes out.
 async fn claim_test_page_limits(
     state: &IncidentsDomainState,
     project_id: &str,
     keys: &[TestPageLimitKey<'_>],
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    let Some(atomic) = state.atomic_cache_backend() else {
-        return Err(DomainError::TooManyRequests(
-            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
-        ));
+    let refusal = |why: &str| DomainError::TooManyRequests(why.to_string());
+    let cache = (state.atomic_cache_backend())
+        .ok_or_else(|| refusal(ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE))?;
+    let mut windows: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    let refused = match claim_each(cache.as_ref(), project_id, keys, now, &mut windows).await {
+        Ok(None) => return Ok(()),
+        Ok(Some(why)) => why,
+        Err(error) => {
+            tracing::error!(project_id, %error, "Could not read how often test pages are sent");
+            ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE
+        }
     };
+    for (window, token) in &windows {
+        if let Err(error) = cache.delete_if_value(window, token).await {
+            tracing::error!(window, %error, "Could not hand back the window of a test page");
+        }
+    }
+    Err(refusal(refused))
+}
 
-    let pid = project_id.to_lowercase();
-    let mut claimed: Vec<(String, String)> = Vec::with_capacity(keys.len());
-    let mut seen_keys: HashSet<String> = HashSet::with_capacity(keys.len());
-
+/// Claims what [`claim_test_page_limits`] does, and notes in `windows` each window that it asks for
+/// and the token that it holds it by. The words that refuse the test pages, if they may not go out.
+async fn claim_each<'a>(
+    cache: &dyn ou_cache::AtomicCacheBackend,
+    project_id: &str,
+    keys: &[TestPageLimitKey<'a>],
+    now: DateTime<Utc>,
+    windows: &mut Vec<(String, String)>,
+) -> Result<Option<&'a str>, ou_cache::CacheError> {
+    let project = project_id.to_lowercase();
     for key in keys {
-        let cache_key = format!("{}-{pid}:{}", key.namespace, key.id.to_lowercase());
-        if !seen_keys.insert(cache_key.clone()) {
+        let window = format!("{}-{project}:{}", key.namespace, key.id.to_lowercase());
+        if windows.iter().any(|(claimed, _)| *claimed == window) {
             continue;
         }
         let token = Uuid::new_v4().to_string();
-        let acquired = match atomic
-            .set_if_absent(
-                &cache_key,
-                token.clone(),
-                StdDuration::from_secs(key.interval_secs),
-            )
-            .await
-        {
-            Ok(acquired) => acquired,
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    key = %cache_key,
-                    error = %err,
-                    "Could not read how often test pages are sent"
-                );
-                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
-                return Err(DomainError::TooManyRequests(
-                    ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
-                ));
-            }
-        };
-        if !acquired {
-            release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
-            return Err(DomainError::TooManyRequests(
-                key.too_soon_message.to_string(),
-            ));
+        windows.push((window.clone(), token.clone()));
+        let interval = StdDuration::from_secs(key.interval_secs);
+        if !cache.set_if_absent(&window, token, interval).await? {
+            return Ok(Some(key.too_soon_message));
         }
-        claimed.push((cache_key, token));
     }
-
-    if claimed.is_empty() {
-        return Ok(());
+    if windows.is_empty() {
+        return Ok(None);
     }
-
-    if claimed.len() as u64 > PROJECT_LIMIT_PER_HOUR {
-        release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
-        return Err(DomainError::TooManyRequests(
-            ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE.to_string(),
-        ));
-    }
-
     let hour = now.timestamp().div_euclid(PROJECT_LIMIT_WINDOW_SECS as i64);
-    let project_key = format!("{PROJECT_LIMIT_NAMESPACE}-{pid}:{hour}");
-    for _ in 0..claimed.len() {
-        match atomic
-            .increment_if_below(
-                &project_key,
-                PROJECT_LIMIT_PER_HOUR,
-                StdDuration::from_secs(PROJECT_LIMIT_WINDOW_SECS),
-            )
-            .await
-        {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
-                return Err(DomainError::TooManyRequests(
-                    ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE.to_string(),
-                ));
-            }
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    key = %project_key,
-                    error = %err,
-                    "Could not count the test pages of project"
-                );
-                release_claimed_test_page_windows(atomic.as_ref(), &claimed).await;
-                return Err(DomainError::TooManyRequests(
-                    ON_CALL_TEST_PAGE_LIMIT_UNREADABLE_MESSAGE.to_string(),
-                ));
-            }
-        }
-    }
-
-    Ok(())
+    let counted = cache
+        .increment_if_below(
+            &format!("{PROJECT_LIMIT_NAMESPACE}-{project}:{hour}"),
+            windows.len() as u64,
+            PROJECT_LIMIT_PER_HOUR,
+            StdDuration::from_secs(PROJECT_LIMIT_WINDOW_SECS),
+        )
+        .await?;
+    Ok((counted.is_none()).then_some(ON_CALL_TEST_PAGE_PROJECT_LIMIT_MESSAGE))
 }
 
 /// Ensures `target_uid` is an accepted member of `project_id`

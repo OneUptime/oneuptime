@@ -471,7 +471,7 @@ async fn take_live_read(deps: &LiveReadDeps, cloud_account_id: Uuid, now_ms: i64
     if let Some(cache) = deps.cache.as_ref() {
         let key = format!("{RATE_LIMIT_NAMESPACE}-{cloud_account_id}:{window}");
         match cache
-            .increment_if_below(&key, CLOUD_LIVE_READS_PER_MINUTE, Duration::from_secs(120))
+            .increment_if_below(&key, 1, CLOUD_LIVE_READS_PER_MINUTE, Duration::from_secs(120))
             .await
         {
             Ok(count) => return count.is_some(),

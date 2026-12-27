@@ -213,6 +213,7 @@ impl AtomicCacheBackend for FailingLockCache {
         &self,
         _: &str,
         _: u64,
+        _: u64,
         _: Duration,
     ) -> Result<Option<u64>, CacheError> {
         Err(CacheError::Backend("offline".to_string()))

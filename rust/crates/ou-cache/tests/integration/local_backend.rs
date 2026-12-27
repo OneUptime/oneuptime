@@ -376,22 +376,46 @@ async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> T
     let cache = LocalCacheBackend::new(100);
     let ttl = Duration::from_millis(150);
 
-    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(1));
+    assert_eq!(
+        cache.increment_if_below("budget", 1, 2, ttl).await?,
+        Some(1)
+    );
     tokio::time::sleep(Duration::from_millis(70)).await;
-    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(2));
+    assert_eq!(
+        cache.increment_if_below("budget", 1, 2, ttl).await?,
+        Some(2)
+    );
     // At the limit: refused, and the count stays where it was.
-    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, None);
+    assert_eq!(cache.increment_if_below("budget", 1, 2, ttl).await?, None);
     assert_eq!(cache.get("budget").await?.as_deref(), Some("2"));
     // A higher limit, on the same counter, still counts on from it.
-    assert_eq!(cache.increment_if_below("budget", 3, ttl).await?, Some(3));
+    assert_eq!(
+        cache.increment_if_below("budget", 1, 3, ttl).await?,
+        Some(3)
+    );
 
     // The window started with the first increment: past it, the count starts again.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(cache.get("budget").await?, None);
-    assert_eq!(cache.increment_if_below("budget", 2, ttl).await?, Some(1));
+    assert_eq!(
+        cache.increment_if_below("budget", 1, 2, ttl).await?,
+        Some(1)
+    );
+
+    // Several at once are added together or not at all, and start the window as one does.
+    let several = Duration::from_millis(400);
+    assert_eq!(
+        cache.increment_if_below("drill", 3, 5, several).await?,
+        Some(3)
+    );
+    assert_eq!(cache.increment_if_below("drill", 3, 5, ttl).await?, None);
+    assert_eq!(cache.increment_if_below("drill", 2, 5, ttl).await?, Some(5));
+    assert_eq!(cache.increment_if_below("drill", 1, 5, ttl).await?, None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(cache.get("drill").await?.as_deref(), Some("5"));
 
     // A limit of none refuses the first call too, and makes no key.
-    assert_eq!(cache.increment_if_below("none", 0, ttl).await?, None);
+    assert_eq!(cache.increment_if_below("none", 1, 0, ttl).await?, None);
     assert_eq!(cache.get("none").await?, None);
 
     // A value that is no count is refused and left as it is.
@@ -399,7 +423,7 @@ async fn increment_if_below_stops_at_its_limit_and_a_refusal_adds_nothing() -> T
         .set("not-a-count", "hello".to_string(), Duration::from_secs(10))
         .await?;
     assert!(cache
-        .increment_if_below("not-a-count", 5, ttl)
+        .increment_if_below("not-a-count", 1, 5, ttl)
         .await
         .is_err());
     assert_eq!(cache.get("not-a-count").await?.as_deref(), Some("hello"));
@@ -413,7 +437,7 @@ async fn concurrent_increment_if_below_never_passes_its_limit() -> TestResult {
     let tasks: Vec<_> = (0..16)
         .map(|_| {
             let cache = Arc::clone(&cache);
-            tokio::spawn(async move { cache.increment_if_below("shared", 5, ttl).await })
+            tokio::spawn(async move { cache.increment_if_below("shared", 1, 5, ttl).await })
         })
         .collect();
     let mut taken = Vec::new();

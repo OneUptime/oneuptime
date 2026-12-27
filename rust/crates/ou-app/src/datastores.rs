@@ -205,12 +205,13 @@ impl AtomicCacheBackend for AppCache {
     async fn increment_if_below(
         &self,
         key: &str,
+        by: u64,
         limit: u64,
         ttl: Duration,
     ) -> Result<Option<u64>, CacheError> {
         match self {
-            Self::Valkey(v) => v.increment_if_below(key, limit, ttl).await,
-            Self::Local(l) => l.increment_if_below(key, limit, ttl).await,
+            Self::Valkey(v) => v.increment_if_below(key, by, limit, ttl).await,
+            Self::Local(l) => l.increment_if_below(key, by, limit, ttl).await,
         }
     }
 

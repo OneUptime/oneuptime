@@ -536,7 +536,7 @@ async fn app_cache_passes_every_count_and_every_event_on() -> TestResult {
         assert_eq!(cache.increment_if_exists(&limited).await?, None);
         for counted in [Some(1), Some(2), None] {
             assert_eq!(
-                cache.increment_if_below(&limited, 2, minute).await?,
+                cache.increment_if_below(&limited, 1, 2, minute).await?,
                 counted
             );
         }
