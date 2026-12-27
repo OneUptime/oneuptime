@@ -1,6 +1,4 @@
-import { refusedValue } from "../../Utils/RefusedValue";
 import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
-import { TwilioConfigUse } from "./TwilioConfigUse";
 
 /*
  * EVERY SMS AND VOICE CALL PROVIDER ONEUPTIME SUPPORTS.
@@ -12,8 +10,8 @@ import { TwilioConfigUse } from "./TwilioConfigUse";
  * match) across cloud CPaaS providers, hyperscalers, and air-gapped on-prem
  * transports (SMPP, SNPP, templated HTTP appliances, and SIP Voice Gateway).
  *
- * Kept pure (no Node or browser APIs) so the server, Notification engine,
- * Admin Dashboard, Project Dashboard, and tests share one source of truth.
+ * The server knows by itself what each can do (rust/crates/ou-domain-core/
+ * src/cloud_parity/call_sms_providers.rs) and refuses what it cannot.
  */
 export enum CallAndSmsProviderType {
   Twilio = "Twilio",
@@ -39,26 +37,8 @@ export interface CallAndSmsProviderCapabilities {
   readonly category: CallAndSmsProviderCategory;
   readonly supportsSms: boolean;
   readonly supportsCall: boolean;
-  readonly supportsInteractiveDtmf: boolean;
-  readonly supportsAnsweringMachineDetection: boolean;
   readonly supportsIncomingCall: boolean;
-  readonly supportsDeliveryCallbacks: boolean;
-  readonly isAirGapped: boolean;
-  readonly allowedUses: ReadonlyArray<TwilioConfigUse>;
-  readonly defaultUse: TwilioConfigUse;
 }
-
-const CALLS_AND_SMS_USES: ReadonlyArray<TwilioConfigUse> = [
-  TwilioConfigUse.CallsAndSms,
-  TwilioConfigUse.SmsOnly,
-  TwilioConfigUse.CallsOnly,
-];
-
-const SMS_ONLY_USES: ReadonlyArray<TwilioConfigUse> = [TwilioConfigUse.SmsOnly];
-
-const CALLS_ONLY_USES: ReadonlyArray<TwilioConfigUse> = [
-  TwilioConfigUse.CallsOnly,
-];
 
 export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
   Record<CallAndSmsProviderType, CallAndSmsProviderCapabilities>
@@ -69,13 +49,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: true,
     supportsIncomingCall: true,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.AwsEndUserMessaging]: {
     type: CallAndSmsProviderType.AwsEndUserMessaging,
@@ -83,13 +57,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.AmazonSns]: {
     type: CallAndSmsProviderType.AmazonSns,
@@ -97,13 +65,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: false,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: false,
-    isAirGapped: false,
-    allowedUses: SMS_ONLY_USES,
-    defaultUse: TwilioConfigUse.SmsOnly,
   },
   [CallAndSmsProviderType.Telnyx]: {
     type: CallAndSmsProviderType.Telnyx,
@@ -111,13 +73,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: true,
     supportsIncomingCall: true,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.Vonage]: {
     type: CallAndSmsProviderType.Vonage,
@@ -125,13 +81,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: true,
     supportsIncomingCall: true,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.Plivo]: {
     type: CallAndSmsProviderType.Plivo,
@@ -139,13 +89,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: true,
     supportsIncomingCall: true,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.AzureCommunicationServices]: {
     type: CallAndSmsProviderType.AzureCommunicationServices,
@@ -153,13 +97,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.Sinch]: {
     type: CallAndSmsProviderType.Sinch,
@@ -167,13 +105,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "cloud",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: false,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.Gateway]: {
     type: CallAndSmsProviderType.Gateway,
@@ -181,13 +113,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "self-hosted",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: true,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.CallsAndSms,
   },
   [CallAndSmsProviderType.HttpTemplate]: {
     type: CallAndSmsProviderType.HttpTemplate,
@@ -195,13 +121,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "self-hosted",
     supportsSms: true,
     supportsCall: true,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: false,
-    isAirGapped: true,
-    allowedUses: CALLS_AND_SMS_USES,
-    defaultUse: TwilioConfigUse.SmsOnly,
   },
   [CallAndSmsProviderType.Smpp]: {
     type: CallAndSmsProviderType.Smpp,
@@ -209,13 +129,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "self-hosted",
     supportsSms: true,
     supportsCall: false,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: true,
-    allowedUses: SMS_ONLY_USES,
-    defaultUse: TwilioConfigUse.SmsOnly,
   },
   [CallAndSmsProviderType.Snpp]: {
     type: CallAndSmsProviderType.Snpp,
@@ -223,13 +137,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "self-hosted",
     supportsSms: true,
     supportsCall: false,
-    supportsInteractiveDtmf: false,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: false,
-    supportsDeliveryCallbacks: false,
-    isAirGapped: true,
-    allowedUses: SMS_ONLY_USES,
-    defaultUse: TwilioConfigUse.SmsOnly,
   },
   [CallAndSmsProviderType.SipVoiceGateway]: {
     type: CallAndSmsProviderType.SipVoiceGateway,
@@ -237,13 +145,7 @@ export const CALL_AND_SMS_PROVIDER_CATALOG: Readonly<
     category: "self-hosted",
     supportsSms: false,
     supportsCall: true,
-    supportsInteractiveDtmf: true,
-    supportsAnsweringMachineDetection: false,
     supportsIncomingCall: true,
-    supportsDeliveryCallbacks: true,
-    isAirGapped: true,
-    allowedUses: CALLS_ONLY_USES,
-    defaultUse: TwilioConfigUse.CallsOnly,
   },
 };
 
@@ -280,11 +182,6 @@ export const CALL_CAPABLE_PROVIDER_TYPES: ReadonlyArray<CallAndSmsProviderType> 
 export const INCOMING_CALL_CAPABLE_PROVIDER_TYPES: ReadonlyArray<CallAndSmsProviderType> =
   CALL_AND_SMS_PROVIDER_TYPES.filter((type: CallAndSmsProviderType) => {
     return CALL_AND_SMS_PROVIDER_CATALOG[type].supportsIncomingCall;
-  });
-
-export const AIR_GAPPED_PROVIDER_TYPES: ReadonlyArray<CallAndSmsProviderType> =
-  CALL_AND_SMS_PROVIDER_TYPES.filter((type: CallAndSmsProviderType) => {
-    return CALL_AND_SMS_PROVIDER_CATALOG[type].isAirGapped;
   });
 
 export default class CallAndSmsProviderTypes {
@@ -337,10 +234,6 @@ export default class CallAndSmsProviderTypes {
     return CALL_AND_SMS_PROVIDER_CATALOG[type].supportsCall;
   }
 
-  public static supportsIncomingCall(type: CallAndSmsProviderType): boolean {
-    return CALL_AND_SMS_PROVIDER_CATALOG[type].supportsIncomingCall;
-  }
-
   public static supportsKind(
     type: CallAndSmsProviderType,
     kind: TwilioMessageKind,
@@ -348,91 +241,5 @@ export default class CallAndSmsProviderTypes {
     return kind === TwilioMessageKind.SMS
       ? CallAndSmsProviderTypes.supportsSms(type)
       : CallAndSmsProviderTypes.supportsCall(type);
-  }
-
-  public static getAllowedUses(
-    type: CallAndSmsProviderType,
-  ): ReadonlyArray<TwilioConfigUse> {
-    return CALL_AND_SMS_PROVIDER_CATALOG[type].allowedUses;
-  }
-
-  public static getDefaultUse(type: CallAndSmsProviderType): TwilioConfigUse {
-    return CALL_AND_SMS_PROVIDER_CATALOG[type].defaultUse;
-  }
-
-  public static isUseAllowedForProvider(
-    type: CallAndSmsProviderType,
-    use: TwilioConfigUse,
-  ): boolean {
-    return CALL_AND_SMS_PROVIDER_CATALOG[type].allowedUses.includes(use);
-  }
-
-  public static getUseIncompatibleError(
-    type: CallAndSmsProviderType,
-    use: TwilioConfigUse,
-  ): string | null {
-    if (CallAndSmsProviderTypes.isUseAllowedForProvider(type, use)) {
-      return null;
-    }
-
-    const capabilities: CallAndSmsProviderCapabilities =
-      CALL_AND_SMS_PROVIDER_CATALOG[type];
-
-    if (!capabilities.supportsCall) {
-      return `${capabilities.label} supports SMS only and cannot be configured for "${use}".`;
-    }
-
-    if (!capabilities.supportsSms) {
-      return `${capabilities.label} supports voice calls only and cannot be configured for "${use}".`;
-    }
-
-    return `${capabilities.label} cannot be configured for "${use}".`;
-  }
-
-  public static getProviderTypeError(
-    value: unknown,
-    options?: {
-      fieldTitle?: string | undefined;
-      channel?: TwilioMessageKind | undefined;
-    },
-  ): string | null {
-    if (value === undefined || value === null) {
-      return null;
-    }
-
-    const title: string = options?.fieldTitle || "Provider Type";
-    const allowed: ReadonlyArray<CallAndSmsProviderType> =
-      options?.channel === TwilioMessageKind.SMS
-        ? SMS_CAPABLE_PROVIDER_TYPES
-        : options?.channel === TwilioMessageKind.Call
-          ? CALL_CAPABLE_PROVIDER_TYPES
-          : CALL_AND_SMS_PROVIDER_TYPES;
-
-    if (
-      typeof value === "string" &&
-      (allowed as ReadonlyArray<string>).includes(value)
-    ) {
-      return null;
-    }
-
-    const choices: string = allowed
-      .map((item: CallAndSmsProviderType) => {
-        return `"${item}"`;
-      })
-      .join(", ");
-
-    if (
-      typeof value === "string" &&
-      CallAndSmsProviderTypes.isProviderType(value) &&
-      options?.channel
-    ) {
-      const channelWord: string =
-        options.channel === TwilioMessageKind.SMS ? "SMS" : "voice calls";
-      return `${title}: "${value}" does not support ${channelWord}. Choose one of: ${choices}.`;
-    }
-
-    return typeof value === "string"
-      ? `${title} must be one of ${choices}, not "${refusedValue(value)}".`
-      : `${title} must be one of ${choices}.`;
   }
 }

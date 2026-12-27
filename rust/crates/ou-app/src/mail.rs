@@ -2,7 +2,6 @@
 //! over `PgEmailStore` and `ProviderMailTransports`), and the [`AccountMailer`]
 //! that delivers account emails for `ou-auth` and `ou-domain-core`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ou_auth::account_mail::AccountMailer;
@@ -11,27 +10,10 @@ use ou_config::{AppConfig, EnvSource};
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
 use ou_db_pg::PgService;
 use ou_notifications::email_service::MailService;
-use ou_notifications::email_settings::{
-    read_server_email_environment, ServerEmailEnvironmentReading,
-    SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
 use ou_notifications::server_mail::ServerMail;
 use ou_notifications::NotificationAccountMailer;
 
 use crate::database::AppDatabase;
-
-/// Reads Node's `GLOBAL_EMAIL_*` variables from `env`.
-pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReading {
-    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-        .iter()
-        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-        .collect();
-    let reading = read_server_email_environment(&values);
-    if let Some(problem) = reading.problem() {
-        tracing::warn!("{problem}");
-    }
-    reading
-}
 
 /// Builds Node's `MailService` over PostgreSQL (`PgEmailStore`) and the live
 /// mail transports (`ProviderMailTransports`), caching SMTP/Graph OAuth tokens
@@ -73,8 +55,6 @@ pub fn mail_service_from_parts_with_features(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    // Says in the log what is wrong with the `GLOBAL_EMAIL_` variables.
-    server_email_environment(env);
     mail
 }
 

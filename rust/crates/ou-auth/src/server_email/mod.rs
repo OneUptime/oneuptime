@@ -7,7 +7,7 @@ mod environment;
 pub use environment::{
     either_of, is_aws_region, is_mailgun_domain, is_valid_email, listed,
     read_server_email_environment, server_email_environment, server_email_environment_answer,
-    ServerEmailEnvironmentReading, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+    ServerEmailEnvironmentReading,
 };
 
 use std::fmt;

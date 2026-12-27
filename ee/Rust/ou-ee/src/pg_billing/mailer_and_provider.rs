@@ -28,16 +28,13 @@ use ou_notifications::email_address::to_email;
 use ou_notifications::email_service::{
     EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
 };
-use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use ou_notifications::email_settings::server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::smtp_egress::EgressPolicy;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -148,11 +145,7 @@ impl NotificationBillingMailer {
             cache_backend,
             EgressPolicy::new(block_private),
         ));
-        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
-            .collect();
-        let env_reading = read_server_email_environment(&values);
+        let env_reading = server_email_environment(env);
         let render_settings = EmailRenderSettings {
             branding: None,
             is_billing_enabled: billing_enabled,

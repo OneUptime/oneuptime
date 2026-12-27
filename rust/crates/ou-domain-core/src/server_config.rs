@@ -7,14 +7,11 @@ use crate::state::CoreDomainConfig;
 use ou_auth::HttpProtocol;
 use ou_config::{js, ConfigWarning, EnvSource};
 use ou_model_hooks::global_config::CALL_VOICE_VALUES;
-use ou_notifications::email_settings::{
-    server_email_environment_answer, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use ou_notifications::email_settings::{server_email_environment, server_email_environment_answer};
 use ou_notifications::telephony_config::{
-    provider_environment_answer, server_twilio_environment_answer,
+    provider_environment_answer, server_twilio_environment_answer, telephony_environment_warnings,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fmt;
 
 /// Node's `parseIntEnvVar`, which `ou_config` keeps for every reader.
@@ -275,12 +272,43 @@ fn read_let_projects_choose_call_voice(
     }
 }
 
+/// What is wrong with the settings of the server's call voice, each beside its variable.
+fn call_voice_warnings(env: &EnvSource, is_billing_enabled: bool) -> Vec<(&'static str, String)> {
+    let voice = read_call_voice(env).problem;
+    let choose = read_let_projects_choose_call_voice(env, is_billing_enabled).problem;
+    [
+        (CALL_VOICE_SETTING, voice),
+        (LET_PROJECTS_CHOOSE_CALL_VOICE_SETTING, choose),
+    ]
+    .into_iter()
+    .filter_map(|(variable, problem)| Some((variable, problem?)))
+    .collect()
+}
+
 /// What is wrong with the settings of the server's call voice, by the variable's name. Calls
 /// still go out, so the setup checklist says each beside SMS and calls, whatever they stand at.
 pub fn call_voice_problems(env: &EnvSource, is_billing_enabled: bool) -> Vec<String> {
-    let voice = read_call_voice(env).problem;
-    let choose = read_let_projects_choose_call_voice(env, is_billing_enabled).problem;
-    voice.into_iter().chain(choose).collect()
+    call_voice_warnings(env, is_billing_enabled)
+        .into_iter()
+        .map(|(_, problem)| problem)
+        .collect()
+}
+
+/// What the app's log says as it starts of the variables that the server's email, SMS and calls
+/// are set with, each beside the variable it is about: what is wrong with them, and which nothing
+/// reads. The Admin Dashboard says the same where these are set.
+pub fn sending_warnings(env: &EnvSource, is_billing_enabled: bool) -> Vec<ConfigWarning> {
+    server_email_environment(env)
+        .warnings()
+        .into_iter()
+        .map(|said| ("GLOBAL_EMAIL_SERVER_TYPE", said))
+        .chain(telephony_environment_warnings(env))
+        .chain(call_voice_warnings(env, is_billing_enabled))
+        .map(|(variable, message)| ConfigWarning {
+            key: variable.to_owned(),
+            message,
+        })
+        .collect()
 }
 
 /// What the Admin Dashboard is told of the environment variables the server sends with, in place
@@ -297,10 +325,6 @@ pub struct SendingEnvironment {
 impl SendingEnvironment {
     /// What is told of the variables of `env`.
     pub fn from_env(env: &EnvSource, is_billing_enabled: bool) -> Self {
-        let email: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|name| Some((name.to_string(), env.get(name)?.to_string())))
-            .collect();
         let mut twilio = server_twilio_environment_answer(env);
         let voice = read_call_voice(env);
         let choose = read_let_projects_choose_call_voice(env, is_billing_enabled);
@@ -320,7 +344,7 @@ impl SendingEnvironment {
             twilio[key] = value;
         }
         Self {
-            email: server_email_environment_answer(&email),
+            email: server_email_environment_answer(env),
             twilio,
         }
     }

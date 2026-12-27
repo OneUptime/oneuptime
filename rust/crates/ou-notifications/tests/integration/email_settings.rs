@@ -1,8 +1,6 @@
-//! The server's email settings and a project's posted mail server, read as Node's
-//! notification service reads them (`fixtures/node_email_settings/readings.json`, from
-//! ts-node runs of `ServerEmailEnvironment.read`, `Notification/Config`'s getters - with
-//! the `GLOBAL_EMAIL_` variables, or with `GlobalConfigService` answering with a saved
-//! row - and `MailService.isSMTPConfigValid` and `getEmailServer`).
+//! The server's email settings, from the `GLOBAL_EMAIL_` variables or from the saved row, and
+//! a project's posted mail server, read as OneUptime has always read them: what it answered in
+//! each case stands in `fixtures/node_email_settings/readings.json`.
 //!
 //! Each case is a base and what it changes of it; each answer is kept once, in `answers`,
 //! and named by its place there.

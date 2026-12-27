@@ -20,7 +20,7 @@ import CallAndSmsProviderTypes, {
 } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import CallAndSmsProviderResolver from "Common/Types/CallAndSMS/CallAndSmsProviderResolver";
 import { ProviderFromEnvironment } from "Common/Types/CallAndSMS/ServerTwilioEnvironment";
-import { extractProviderBucket } from "Common/Types/CallAndSMS/ProviderSecretMerge";
+import getProviderBucket from "Common/Types/CallAndSMS/ProviderBucket";
 import { validateProviderConfiguration } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
@@ -222,7 +222,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
     channel: Channel,
     provider: CallAndSmsProviderType,
   ): JSONObject => {
-    return extractProviderBucket(config?.[channel.configColumn], provider);
+    return getProviderBucket(config?.[channel.configColumn], provider);
   };
 
   const editProvider: (

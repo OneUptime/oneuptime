@@ -763,6 +763,75 @@
    }
   },
   {
+   "name": "Microsoft Graph alone",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "custom-smtp",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SMTP_TRANSPORT": "Microsoft Graph",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID": "client-1",
+    "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET": "the-client-secret",
+    "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL": "https://login.example.com/token",
+    "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE": "https://graph.example.com/.default"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Custom SMTP",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "custom-smtp",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_TRANSPORT",
+      "value": "Microsoft Graph",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID",
+      "value": "client-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL",
+      "value": "https://login.example.com/token",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SMTP_OAUTH_SCOPE",
+      "value": "https://graph.example.com/.default",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": []
+   }
+  },
+  {
    "name": "SendGrid, and a mail server beside it",
    "environment": {
     "GLOBAL_EMAIL_SERVER_TYPE": "SendGrid",
@@ -806,6 +875,47 @@
      "GLOBAL_EMAIL_SMTP_HOST",
      "GLOBAL_EMAIL_SMTP_PORT"
     ]
+   }
+  },
+  {
+   "name": "SendGrid alone",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "SendGrid",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_FROM_NAME": "Example Alerts",
+    "GLOBAL_EMAIL_SENDGRID_API_KEY": "the-api-key"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Sendgrid",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "SendGrid",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_SENDGRID_API_KEY",
+      "value": null,
+      "isSecret": true,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": "Example Alerts",
+      "isSecret": false,
+      "isSet": true
+     }
+    ],
+    "problems": [],
+    "ignored": []
    }
   },
   {
@@ -1020,6 +1130,53 @@
     "ignored": [
      "GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID"
     ]
+   }
+  },
+  {
+   "name": "Amazon SES with the server's role alone",
+   "environment": {
+    "GLOBAL_EMAIL_SERVER_TYPE": "AMAZON_SES",
+    "GLOBAL_EMAIL_FROM_EMAIL": "alerts@example.com",
+    "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE": "server-iam-role",
+    "GLOBAL_EMAIL_AMAZON_SES_REGION": "us-east-1"
+   },
+   "answer": {
+    "isSetByEnvironment": true,
+    "serverType": "Amazon SES",
+    "fields": [
+     {
+      "variable": "GLOBAL_EMAIL_SERVER_TYPE",
+      "value": "AMAZON_SES",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE",
+      "value": "server-iam-role",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_AMAZON_SES_REGION",
+      "value": "us-east-1",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_EMAIL",
+      "value": "alerts@example.com",
+      "isSecret": false,
+      "isSet": true
+     },
+     {
+      "variable": "GLOBAL_EMAIL_FROM_NAME",
+      "value": null,
+      "isSecret": false,
+      "isSet": false
+     }
+    ],
+    "problems": [],
+    "ignored": []
    }
   },
   {

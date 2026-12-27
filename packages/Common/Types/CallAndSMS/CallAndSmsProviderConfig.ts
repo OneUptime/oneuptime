@@ -2,12 +2,9 @@ import { JSONObject } from "../JSON";
 import { isAwsRegion } from "../Cloud/AwsRegionCode";
 import { isAwsRoleArn } from "../Cloud/AwsRoleArn";
 import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
-import { CallAndSmsGateway } from "./CallAndSmsProvider";
 import CallAndSmsProviderTypes, {
   CallAndSmsProviderType,
 } from "./CallAndSmsProviderType";
-import TwilioConfig from "./TwilioConfig";
-import { TwilioConfigUse } from "./TwilioConfigUse";
 
 /*
  * TYPED CONFIG & SECRET SHAPES + PURE VALIDATION FOR EVERY SMS & CALL PROVIDER.
@@ -25,8 +22,6 @@ export type AwsMessagingAuthType =
   | "Access Key"
   | "Server IAM Role"
   | "IAM Role";
-
-export type HttpTemplatePresetKind = "smseagle" | "teltonika" | "custom";
 
 export type HttpTemplateMethod = "POST" | "GET" | "PUT";
 
@@ -49,218 +44,6 @@ export type HttpTemplateTokenContentType =
 export type SmppBindMode = "transceiver" | "transmitter";
 
 export type SinchRegion = "us" | "eu" | "au" | "br" | "ca";
-
-export interface GatewayProviderConfig {
-  url: string;
-}
-
-export interface GatewayProviderSecrets {
-  secret?: string | undefined;
-}
-
-export interface HttpTemplateProviderConfig {
-  preset?: HttpTemplatePresetKind | undefined;
-  url: string;
-  callUrl?: string | undefined;
-  method?: HttpTemplateMethod | undefined;
-  contentType?: HttpTemplateContentType | undefined;
-  authType?: HttpTemplateAuthType | undefined;
-  authHeaderName?: string | undefined;
-  authUsername?: string | undefined;
-  customHeaders?: Record<string, string> | undefined;
-  bodyTemplate?: string | undefined;
-  callBodyTemplate?: string | undefined;
-  fromNumber?: string | undefined;
-  responseIdJsonPath?: string | undefined;
-  successBodyPattern?: string | undefined;
-  timeoutMs?: number | undefined;
-  rejectUnauthorized?: boolean | undefined;
-  tokenAuthMode?: HttpTemplateTokenAuthMode | undefined;
-  tokenUrl?: string | undefined;
-  tokenMethod?: HttpTemplateMethod | undefined;
-  tokenContentType?: HttpTemplateTokenContentType | undefined;
-  tokenBodyTemplate?: string | undefined;
-  oauth2Scope?: string | undefined;
-  oauth2ClientId?: string | undefined;
-  tokenResponseJsonPath?: string | undefined;
-  tokenExpiresInJsonPath?: string | undefined;
-  tokenHeaderName?: string | undefined;
-  tokenHeaderPrefix?: string | undefined;
-}
-
-export interface HttpTemplateProviderSecrets {
-  authToken?: string | undefined;
-  authPassword?: string | undefined;
-  oauth2ClientSecret?: string | undefined;
-  customCaPem?: string | undefined;
-}
-
-export interface SmppProviderConfig {
-  host: string;
-  port?: number | undefined;
-  useTls?: boolean | undefined;
-  systemId: string;
-  systemType?: string | undefined;
-  sourceAddr?: string | undefined;
-  sourceAddrTon?: number | undefined;
-  sourceAddrNpi?: number | undefined;
-  destAddrTon?: number | undefined;
-  destAddrNpi?: number | undefined;
-  bindMode?: SmppBindMode | undefined;
-  enquireLinkIntervalMs?: number | undefined;
-  rejectUnauthorized?: boolean | undefined;
-}
-
-export interface SmppProviderSecrets {
-  password: string;
-  customCaPem?: string | undefined;
-}
-
-export interface SnppProviderConfig {
-  host: string;
-  port?: number | undefined;
-  useTls?: boolean | undefined;
-  loginId?: string | undefined;
-  useMultiLineData?: boolean | undefined;
-  timeoutMs?: number | undefined;
-  rejectUnauthorized?: boolean | undefined;
-}
-
-export interface SnppProviderSecrets {
-  password?: string | undefined;
-  customCaPem?: string | undefined;
-}
-
-export interface AwsEndUserMessagingProviderConfig {
-  region: string;
-  authenticationType?: AwsMessagingAuthType | undefined;
-  accessKeyId?: string | undefined;
-  roleArn?: string | undefined;
-  originationIdentity?: string | undefined;
-  voiceOriginationIdentity?: string | undefined;
-  configurationSetName?: string | undefined;
-  messageType?: "TRANSACTIONAL" | "PROMOTIONAL" | undefined;
-  maxPrice?: string | undefined;
-  maxPricePerMinute?: string | undefined;
-  voiceId?: string | undefined;
-}
-
-export interface AwsEndUserMessagingProviderSecrets {
-  secretAccessKey?: string | undefined;
-  webhookVerifyToken?: string | undefined;
-}
-
-export interface AmazonSnsProviderConfig {
-  region: string;
-  authenticationType?: AwsMessagingAuthType | undefined;
-  accessKeyId?: string | undefined;
-  roleArn?: string | undefined;
-  senderId?: string | undefined;
-  smsType?: "Transactional" | "Promotional" | undefined;
-  maxPrice?: string | undefined;
-}
-
-export interface AmazonSnsProviderSecrets {
-  secretAccessKey?: string | undefined;
-}
-
-export interface TelnyxProviderConfig {
-  fromNumber?: string | undefined;
-  smsPhoneNumbers?: string | undefined;
-  messagingProfileId?: string | undefined;
-  texmlApplicationId?: string | undefined;
-  connectionId?: string | undefined;
-  callVoice?: string | undefined;
-}
-
-export interface TelnyxProviderSecrets {
-  apiKey: string;
-  publicKey?: string | undefined;
-}
-
-export interface VonageProviderConfig {
-  apiKey?: string | undefined;
-  applicationId?: string | undefined;
-  fromNumber?: string | undefined;
-  smsFrom?: string | undefined;
-  callVoice?: string | undefined;
-}
-
-export interface VonageProviderSecrets {
-  apiSecret?: string | undefined;
-  privateKey?: string | undefined;
-  // The same key, as the dashboards' form names it.
-  privateKeyPem?: string | undefined;
-  signatureSecret?: string | undefined;
-}
-
-export interface PlivoProviderConfig {
-  authId: string;
-  fromNumber?: string | undefined;
-  smsPhoneNumbers?: string | undefined;
-  appId?: string | undefined;
-  callVoice?: string | undefined;
-}
-
-export interface PlivoProviderSecrets {
-  authToken: string;
-}
-
-export interface AzureAcsProviderConfig {
-  endpoint: string;
-  fromNumber: string;
-  smsPhoneNumbers?: string | undefined;
-  cognitiveServicesEndpoint?: string | undefined;
-  callVoice?: string | undefined;
-}
-
-export interface AzureAcsProviderSecrets {
-  accessKey: string;
-  webhookSecret?: string | undefined;
-}
-
-export interface SinchProviderConfig {
-  region?: SinchRegion | undefined;
-  servicePlanId?: string | undefined;
-  applicationKey?: string | undefined;
-  fromNumber?: string | undefined;
-  smsFrom?: string | undefined;
-  callVoice?: string | undefined;
-}
-
-export interface SinchProviderSecrets {
-  apiToken?: string | undefined;
-  applicationSecret?: string | undefined;
-}
-
-export interface SipVoiceGatewayProviderConfig {
-  gatewayUrl: string;
-  fromNumber?: string | undefined;
-  inboundPhoneNumbers?: string | undefined;
-  sipPbxHost?: string | undefined;
-  sipPbxPort?: number | undefined;
-  sipTransport?: "udp" | "tcp" | "tls" | undefined;
-  sipUsername?: string | undefined;
-  sipDomain?: string | undefined;
-  voiceLanguage?: string | undefined;
-  timeoutMs?: number | undefined;
-}
-
-export interface SipVoiceGatewayProviderSecrets {
-  gatewaySecret?: string | undefined;
-  sipPassword?: string | undefined;
-}
-
-export interface ResolvedCallAndSmsProviderConfig {
-  providerType: CallAndSmsProviderType;
-  configId?: string | undefined;
-  use?: TwilioConfigUse | undefined;
-  twilioConfig?: TwilioConfig | undefined;
-  gateway?: CallAndSmsGateway | undefined;
-  providerConfig?: JSONObject | undefined;
-  providerSecrets?: JSONObject | undefined;
-  callVoice?: string | undefined;
-}
 
 const readStr: (obj: JSONObject | undefined, key: string) => string = (
   obj: JSONObject | undefined,
@@ -447,7 +230,7 @@ export function validateProviderConfiguration(data: {
 
   switch (data.providerType) {
     case CallAndSmsProviderType.Twilio:
-      // Validated by existing TwilioConfigWrite / TwilioPhoneNumbers rules.
+      // Twilio's own fields say what is wrong with them.
       return null;
 
     case CallAndSmsProviderType.Gateway: {
@@ -863,59 +646,4 @@ export function validateProviderConfiguration(data: {
     default:
       return `Unsupported provider type: ${String(data.providerType)}.`;
   }
-}
-
-/*
- * Returns every user-supplied URL inside a provider config that OneUptime will
- * send outbound HTTP requests to, so callers can run SSRFProtection checks.
- */
-export function extractProviderOutboundUrls(
-  providerType: CallAndSmsProviderType,
-  config: JSONObject | undefined,
-): Array<string> {
-  if (!config) {
-    return [];
-  }
-
-  const urls: Array<string> = [];
-
-  const pushIfPresent: (key: string) => void = (key: string): void => {
-    const val: string = readStr(config, key);
-
-    if (val) {
-      urls.push(val);
-    }
-  };
-
-  switch (providerType) {
-    case CallAndSmsProviderType.Gateway:
-      pushIfPresent("url");
-      break;
-    case CallAndSmsProviderType.HttpTemplate:
-      pushIfPresent("url");
-      pushIfPresent("callUrl");
-      pushIfPresent("tokenUrl");
-      break;
-    case CallAndSmsProviderType.SipVoiceGateway:
-      pushIfPresent("gatewayUrl");
-      break;
-    case CallAndSmsProviderType.AzureCommunicationServices:
-      pushIfPresent("endpoint");
-      pushIfPresent("cognitiveServicesEndpoint");
-      break;
-    case CallAndSmsProviderType.Smpp:
-    case CallAndSmsProviderType.Snpp: {
-      const host: string = readStr(config, "host");
-      if (host) {
-        const formattedHost: string =
-          host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-        urls.push(`https://${formattedHost}`);
-      }
-      break;
-    }
-    default:
-      break;
-  }
-
-  return urls;
 }

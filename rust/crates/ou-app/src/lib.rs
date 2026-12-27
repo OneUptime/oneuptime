@@ -93,6 +93,7 @@ use axum::Router;
 use ou_admin::process_registry;
 use ou_config::{AppConfig, DatastoreConfig, EnvSource};
 use ou_db_ch::ReleaseTables;
+use ou_domain_core::server_config::sending_warnings;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::webhook_allowlist_warning;
@@ -270,7 +271,9 @@ pub struct AppServer {
 /// routes' own settings, with the private servers webhooks may reach, and with
 /// the cloud Microsoft Teams is in, is said here too, once, though each part of
 /// the server that needs them reads them ([`core_domain::setting_warnings`],
-/// [`webhook_allowlist_warning`], [`cloud_setting_warning`]).
+/// [`webhook_allowlist_warning`], [`cloud_setting_warning`]); and what is wrong
+/// with the variables its email, SMS and calls are set with
+/// ([`sending_warnings`]).
 pub fn apply_process_settings(env: &EnvSource) {
     let mut warnings = Vec::new();
     let default = ou_notifications::email::DEFAULT_MAX_IN_FLIGHT_PER_CONFIG;
@@ -289,6 +292,7 @@ pub fn apply_process_settings(env: &EnvSource) {
     warnings.extend(core_domain::setting_warnings(env));
     warnings.extend(webhook_allowlist_warning(env));
     warnings.extend(cloud_setting_warning(env));
+    warnings.extend(sending_warnings(env, billing_enabled(env)));
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }

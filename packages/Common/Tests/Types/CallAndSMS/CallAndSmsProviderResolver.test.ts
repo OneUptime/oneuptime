@@ -1,14 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
-import CallAndSmsConfigJSON from "../../../Types/CallAndSMS/CallAndSmsConfigJSON";
 import { CallAndSmsProvider } from "../../../Types/CallAndSMS/CallAndSmsProvider";
-import { ResolvedCallAndSmsProviderConfig } from "../../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import CallAndSmsProviderResolver, {
   GlobalCallAndSmsProviderColumns,
 } from "../../../Types/CallAndSMS/CallAndSmsProviderResolver";
 import { CallAndSmsProviderType } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
-import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
-import { JSONObject } from "../../../Types/JSON";
-import Phone from "../../../Types/Phone";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
 describe("CallAndSmsProviderResolver (mix-and-match & legacy fallback)", () => {
@@ -20,6 +15,7 @@ describe("CallAndSmsProviderResolver (mix-and-match & legacy fallback)", () => {
         [CallAndSmsProvider.Twilio, CallAndSmsProviderType.Twilio],
         [CallAndSmsProvider.Gateway, CallAndSmsProviderType.Gateway],
         [undefined, CallAndSmsProviderType.Twilio],
+        [null, CallAndSmsProviderType.Twilio],
       ]) {
         expect(
           CallAndSmsProviderResolver.resolveGlobalProvider(
@@ -80,44 +76,5 @@ describe("CallAndSmsProviderResolver (mix-and-match & legacy fallback)", () => {
     expect(CallAndSmsProviderResolver.getProviderOfItsOwn(null, SMS)).toBe(
       null,
     );
-  });
-
-  test("CallAndSmsConfigJSON round-trips Twilio and non-Twilio resolved configs", () => {
-    const twilioResolved: ResolvedCallAndSmsProviderConfig = {
-      providerType: CallAndSmsProviderType.Twilio,
-      configId: "cfg-1",
-      use: TwilioConfigUse.CallsAndSms,
-      twilioConfig: {
-        accountSid: "AC123",
-        authToken: "tok123",
-        primaryPhoneNumber: new Phone("+15551234567"),
-        secondaryPhoneNumbers: [new Phone("+15557654321")],
-      },
-      callVoice: "Polly.Joanna-Neural",
-    };
-
-    const json: JSONObject | undefined =
-      CallAndSmsConfigJSON.toJSON(twilioResolved);
-    const decoded: ResolvedCallAndSmsProviderConfig | undefined =
-      CallAndSmsConfigJSON.fromJSON(json);
-
-    expect(decoded?.providerType).toBe(CallAndSmsProviderType.Twilio);
-    expect(decoded?.configId).toBe("cfg-1");
-    expect(decoded?.twilioConfig?.accountSid).toBe("AC123");
-    expect(decoded?.twilioConfig?.primaryPhoneNumber?.toString()).toBe(
-      "+15551234567",
-    );
-
-    const smppResolved: ResolvedCallAndSmsProviderConfig = {
-      providerType: CallAndSmsProviderType.Smpp,
-      configId: "cfg-2",
-      use: TwilioConfigUse.SmsOnly,
-      providerConfig: { host: "smsc.local", port: 2775, systemId: "ou" },
-      providerSecrets: { password: "secret" },
-    };
-
-    const decodedSmpp: ResolvedCallAndSmsProviderConfig | undefined =
-      CallAndSmsConfigJSON.fromJSON(CallAndSmsConfigJSON.toJSON(smppResolved));
-    expect(decodedSmpp).toEqual(smppResolved);
   });
 });

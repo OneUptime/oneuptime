@@ -55,9 +55,7 @@ use ou_model_hooks::resource_defaults::read_rotation_of_new_layer;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
-use ou_notifications::email_settings::{
-    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
-};
+use ou_notifications::email_settings::server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::smtp_egress::EgressPolicy;
@@ -67,7 +65,7 @@ use ou_workers::user_notifications::{ChannelDispatcher, VerifiedMethod};
 use rand::Rng as _;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::{error, warn};
 use url::Url;

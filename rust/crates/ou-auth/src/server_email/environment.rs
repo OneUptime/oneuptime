@@ -1,5 +1,5 @@
-//! The `GLOBAL_EMAIL_` environment variables, read as Node reads them
-//! (`Common/Types/Email/ServerEmailEnvironment.ts`).
+//! The `GLOBAL_EMAIL_` environment variables: the settings they describe, what is wrong with them,
+//! and what the Admin Dashboard is told of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +16,7 @@ use super::{
 
 /// The environment variables the server's email settings can be set with
 /// (`ServerEmailEnvironmentVariable`), in Node's order.
-pub const SERVER_EMAIL_ENVIRONMENT_VARIABLES: [&str; 25] = [
+const SERVER_EMAIL_ENVIRONMENT_VARIABLES: [&str; 25] = [
     "GLOBAL_EMAIL_SERVER_TYPE",
     "GLOBAL_EMAIL_FROM_EMAIL",
     "GLOBAL_EMAIL_FROM_NAME",
@@ -102,7 +102,7 @@ const AMAZON_SES_AUTHENTICATION_TYPE_VALUES: Choices = &[
 ];
 const MAILGUN_REGION_VALUES: Choices = &[("US", "us"), ("EU", "eu")];
 
-/// What the `GLOBAL_EMAIL_` variables say (`ServerEmailEnvironmentReading`).
+/// What the `GLOBAL_EMAIL_` variables say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerEmailEnvironmentReading {
     /// Whether `GLOBAL_EMAIL_SERVER_TYPE` is set: the variables are then the settings.
@@ -118,7 +118,7 @@ pub struct ServerEmailEnvironmentReading {
 }
 
 impl ServerEmailEnvironmentReading {
-    /// Whether an email can be sent with them (`ServerEmailEnvironment.isUsable`).
+    /// Whether an email can be sent with them.
     pub fn is_usable(&self) -> bool {
         self.is_set
             && self.server_type.is_some()
@@ -126,7 +126,7 @@ impl ServerEmailEnvironmentReading {
             && self.problems.is_empty()
     }
 
-    /// What is wrong with them, as the server's log says it
+    /// What is wrong with them, as a send and the server's status say it
     /// (`getServerEmailEnvironmentProblem`): `None` while they are not set, or usable.
     pub fn problem(&self) -> Option<String> {
         if !self.is_set || self.is_usable() {
@@ -136,6 +136,29 @@ impl ServerEmailEnvironmentReading {
             "{SERVER_EMAIL_ENVIRONMENT_PROBLEM} {}",
             self.problems.join(" ")
         ))
+    }
+
+    /// What the server's log says of them as it starts: what is wrong with them, and which of them
+    /// change nothing.
+    pub fn warnings(&self) -> Vec<String> {
+        let wrong = if self.is_set {
+            self.problem()
+        } else {
+            non_empty(self.problems.join(" "))
+        };
+        let (are, them, they_change) = match self.ignored.len() {
+            1 => ("is", "it", "it changes"),
+            _ => ("are", "them", "they change"),
+        };
+        let unread = (!self.ignored.is_empty()).then(|| {
+            format!(
+                "{} {are} set, but the email settings the GLOBAL_EMAIL_ variables describe do not \
+                 read {them}, so {they_change} nothing. Remove {them}, or check {SERVER_TYPE} and \
+                 the variables that pick how email is sent.",
+                listed(&self.ignored)
+            )
+        });
+        wrong.into_iter().chain(unread).collect()
     }
 }
 
@@ -168,8 +191,8 @@ fn joined(names: &[&str], last_word: &str) -> String {
     }
 }
 
-/// The value `written` picks of `values`, `default` when it is empty, and `None` when
-/// it names none of them (`ServerEmailEnvironment.readChoice`, compared by letters).
+/// The value `written` picks of `values`, compared as [`comparable`] writes them, `default`
+/// when it is empty, and `None` when it names none of them.
 fn read_choice(
     written: &str,
     values: Choices,
@@ -458,15 +481,15 @@ fn variables_shown(reading: &ServerEmailEnvironmentReading) -> Vec<&'static str>
     shown
 }
 
-/// What the Admin Dashboard is told of the variables in `environment`, in place of the saved
-/// settings (`ServerEmailEnvironment.toAnswer`): the ones the settings are read from, with what
-/// they hold - of a password or a key, only whether it is set - and what is wrong with them.
-pub fn server_email_environment_answer(environment: &BTreeMap<String, String>) -> Value {
-    let reading = read_server_email_environment(environment);
+/// What the Admin Dashboard is told of the variables that `env` has, in place of the saved
+/// settings (`ServerEmailEnvironmentAnswer`): the ones the settings are read from, with what they
+/// hold - of a password or a key, only whether it is set - and what is wrong with them.
+pub fn server_email_environment_answer(env: &EnvSource) -> Value {
+    let reading = server_email_environment(env);
     let fields: Vec<Value> = variables_shown(&reading)
         .into_iter()
         .map(|variable| {
-            let text = written(environment, variable);
+            let text = trim(env.get(variable).unwrap_or_default());
             let is_secret = SECRET_VARIABLES.contains(&variable);
             json!({
                 "variable": variable,
@@ -502,8 +525,7 @@ pub fn server_email_environment(env: &EnvSource) -> ServerEmailEnvironmentReadin
 }
 
 /// The settings the `GLOBAL_EMAIL_` variables in `environment` describe, and what is
-/// wrong with them (`ServerEmailEnvironment.read`): a variable is set when it holds
-/// more than white space.
+/// wrong with them: a variable is set when it holds more than white space.
 pub fn read_server_email_environment(
     environment: &BTreeMap<String, String>,
 ) -> ServerEmailEnvironmentReading {

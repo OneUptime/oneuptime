@@ -3,7 +3,7 @@ import { UseServerTwilioEnvironmentResult } from "./ServerTwilioEnvironmentCard"
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
-import CallAndSmsProviders, {
+import {
   CALL_AND_SMS_GATEWAY_URL_TITLE,
   CALL_AND_SMS_PROVIDER_TITLE,
   CallAndSmsProvider,
@@ -105,14 +105,14 @@ const advancedSection: FormFieldCollapsibleSection<GlobalConfig> =
 const isGatewayChosen: (values: FormValues<GlobalConfig>) => boolean = (
   values: FormValues<GlobalConfig>,
 ): boolean => {
-  return CallAndSmsProviders.isGateway(values.callAndSmsProvider);
+  return values.callAndSmsProvider === CallAndSmsProvider.Gateway;
 };
 
 // Whether a saved config sends through the installation's own gateway.
 const sendsThroughGateway: (item: GlobalConfig) => boolean = (
   item: GlobalConfig,
 ): boolean => {
-  return CallAndSmsProviders.isGateway(item.callAndSmsProvider);
+  return item.callAndSmsProvider === CallAndSmsProvider.Gateway;
 };
 
 export interface ComponentProps {

@@ -86,6 +86,58 @@ fn an_entry_of_the_private_server_list_that_cannot_be_read_is_named_once_in_the_
 }
 
 #[test]
+fn what_is_wrong_with_the_variables_of_email_sms_and_calls_is_said_once_in_the_log() {
+    let log = CapturedLog::default();
+    let _listening = log.listen();
+    let secret = ["not", "for", "the", "log"].join("-");
+    let env = EnvSource::from_pairs([
+        ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
+        ("GLOBAL_EMAIL_SENDGRID_API_KEY", secret.as_str()),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "nobody"),
+        ("GLOBAL_EMAIL_FROM_NAME", "Alerts"),
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "AC1"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", secret.as_str()),
+        ("GLOBAL_TWILIO_CALL_VOICE", "Polly.Joanna"),
+        ("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE", "true"),
+        ("GLOBAL_CALL_PROVIDER", "Pigeon"),
+        ("BILLING_ENABLED", "true"),
+    ]);
+    ou_app::apply_process_settings(&env);
+    let said = log.lines();
+    for (variable, begins) in [
+        (
+            "GLOBAL_EMAIL_SERVER_TYPE",
+            "The email settings set by environment variables cannot send: GLOBAL_EMAIL_FROM_EMAIL",
+        ),
+        (
+            "GLOBAL_TWILIO_ACCOUNT_SID",
+            "The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_PRIMARY",
+        ),
+        (
+            "GLOBAL_TWILIO_CALL_VOICE",
+            "GLOBAL_TWILIO_CALL_VOICE: \"Polly.Joanna\" is not a voice",
+        ),
+        (
+            "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE",
+            "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills",
+        ),
+        (
+            "GLOBAL_CALL_PROVIDER",
+            "GLOBAL_CALL_PROVIDER is set to an unknown provider",
+        ),
+    ] {
+        let begins = format!("WARN {begins}");
+        let of_it: Vec<&String> = said
+            .iter()
+            .filter(|line| line.starts_with(&begins))
+            .collect();
+        assert_eq!(of_it.len(), 1, "{variable}: {said:?}");
+        assert!(of_it[0].contains(&format!("key={variable}")), "{of_it:?}");
+    }
+    assert!(!said.iter().any(|line| line.contains(&secret)), "{said:?}");
+}
+
+#[test]
 fn a_microsoft_cloud_that_is_not_one_is_said_once_in_the_log_and_in_oneuptime_health() {
     let log = CapturedLog::default();
     let _listening = log.listen();

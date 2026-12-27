@@ -8,13 +8,8 @@ import ProjectSendingHealthUtil, {
 } from "../../../Types/ProjectSending/ProjectSendingHealth";
 import ProjectTwilioFailureUtil from "../../../Types/ProjectSending/ProjectTwilioFailure";
 import TwilioSendFailure from "../../../Types/CallAndSMS/TwilioSendFailure";
-import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
-import TwilioConfigJSON from "../../../Types/CallAndSMS/TwilioConfigJSON";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import { JSONObject } from "../../../Types/JSON";
-import JSONFunctions from "../../../Types/JSONFunctions";
-import ObjectID from "../../../Types/ObjectID";
-import Phone from "../../../Types/Phone";
 import {
   SERVER_SENDING_HEALTH_REWRITE_INTERVAL_MS,
   SERVER_SENDING_THROTTLE_SUSTAINED_MS,
@@ -503,52 +498,5 @@ describe("whose problem a refusal Twilio gave is (#12941's rules)", () => {
       isAccountWide: false,
       errorCode: undefined,
     });
-  });
-});
-
-describe("a project's Twilio config on its way to the Notification service", () => {
-  const CONFIG_ID: string = "12937000-0000-4000-8000-000000000001";
-
-  const config: TwilioConfig = {
-    accountSid: "AC00000000000000000000000000000001",
-    authToken: "auth-token",
-    primaryPhoneNumber: new Phone("+14155550100"),
-    secondaryPhoneNumbers: [],
-    projectCallSmsConfigId: new ObjectID(CONFIG_ID),
-  };
-
-  const overTheWire: (json: JSONObject) => unknown = (
-    json: JSONObject,
-  ): unknown => {
-    return JSONFunctions.deserialize(
-      JSON.parse(JSON.stringify({ customTwilioConfig: json })) as JSONObject,
-    )["customTwilioConfig"];
-  };
-
-  test("carries which config it is, so how its sends go is written on it", () => {
-    const json: JSONObject = TwilioConfigJSON.toJSON(config);
-
-    expect(json["projectCallSmsConfigId"]).toBe(CONFIG_ID);
-    expect(
-      TwilioConfigJSON.fromJSON(
-        overTheWire(json),
-      )?.projectCallSmsConfigId?.toString(),
-    ).toBe(CONFIG_ID);
-  });
-
-  test("the server's own account carries none, and an id that is not one is none - never a refused config", () => {
-    expect(
-      TwilioConfigJSON.toJSON({ ...config, projectCallSmsConfigId: undefined }),
-    ).not.toHaveProperty("projectCallSmsConfigId");
-
-    const read: TwilioConfig | undefined = TwilioConfigJSON.fromJSON(
-      overTheWire({
-        ...TwilioConfigJSON.toJSON(config),
-        projectCallSmsConfigId: "not-an-id",
-      }),
-    );
-
-    expect(read?.accountSid).toBe(config.accountSid);
-    expect(read?.projectCallSmsConfigId).toBeUndefined();
   });
 });

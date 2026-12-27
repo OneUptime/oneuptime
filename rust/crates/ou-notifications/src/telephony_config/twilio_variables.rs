@@ -11,12 +11,15 @@ use crate::email_settings::listed;
 use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::voice_sms::{ProviderOwner, TwilioAccount};
 
-const ACCOUNT_SID: &str = "GLOBAL_TWILIO_ACCOUNT_SID";
+pub(super) const ACCOUNT_SID: &str = "GLOBAL_TWILIO_ACCOUNT_SID";
 const AUTH_TOKEN: &str = "GLOBAL_TWILIO_AUTH_TOKEN";
 const USED_FOR: &str = "GLOBAL_TWILIO_USED_FOR";
 const PRIMARY_PHONE_NUMBER: &str = "GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER";
 const SECONDARY_PHONE_NUMBERS: &str = "GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS";
 const SMS_PHONE_NUMBERS: &str = "GLOBAL_TWILIO_SMS_PHONE_NUMBERS";
+
+/// What comes before what is wrong with the variables.
+pub(super) const CANNOT_SEND: &str = "The Twilio account set by environment variables cannot send:";
 
 /// What the variables say, once `GLOBAL_TWILIO_ACCOUNT_SID` is set.
 struct Variables {
@@ -131,6 +134,16 @@ pub(super) fn read(env: &EnvSource) -> Option<Result<TwilioAccount, String>> {
         }),
         _ => Err(read.problems.join(" ")),
     })
+}
+
+/// What the server's log says of the variables as it starts: what is wrong with them, or that
+/// nothing reads them.
+pub(super) fn warning(env: &EnvSource) -> Option<String> {
+    match read(env) {
+        Some(Ok(_)) => None,
+        Some(Err(problems)) => Some(format!("{CANNOT_SEND} {problems}")),
+        None => set_but_unread(env),
+    }
 }
 
 /// What the Admin Dashboard is told of the variables, in place of the saved account

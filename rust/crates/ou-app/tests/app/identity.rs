@@ -137,24 +137,6 @@ fn a_process_knows_the_setup_token_from_its_environment_by_a_usable_token_or_its
     );
 }
 
-#[test]
-fn server_email_environment_reads_global_email_variables() {
-    let env = EnvSource::from_pairs([
-        ("GLOBAL_EMAIL_SERVER_TYPE", "sendgrid"),
-        ("GLOBAL_EMAIL_FROM_EMAIL", "noreply@example.com"),
-        ("GLOBAL_EMAIL_FROM_NAME", "OneUptime"),
-        ("GLOBAL_EMAIL_SENDGRID_API_KEY", concat!("SG.test-", "key")),
-    ]);
-    let reading = ou_app::mail::server_email_environment(&env);
-    assert!(reading.is_set);
-    assert!(reading.is_usable(), "{reading:?}");
-
-    let invalid = EnvSource::from_pairs([("GLOBAL_EMAIL_SERVER_TYPE", "unknown-provider")]);
-    let bad = ou_app::mail::server_email_environment(&invalid);
-    assert!(bad.is_set);
-    assert!(bad.problem().is_some());
-}
-
 #[derive(Debug)]
 struct FakeLicensing {
     outcome: fn() -> Result<(), DbError>,

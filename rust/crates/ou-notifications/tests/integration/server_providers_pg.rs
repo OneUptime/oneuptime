@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_config::EnvSource;
+use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_notifications::telephony_config::ServerTelephonyConfig;
@@ -37,11 +37,12 @@ async fn read_both_ways(
     pool: &PgPool,
     environment: &[(&str, &str)],
 ) -> Result<[ServerTelephonyConfig; 2], Box<dyn std::error::Error>> {
-    let service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
     let environment = EnvSource::from_pairs(environment.iter().copied());
+    let config = PgServiceConfig {
+        encryption_secret: environment.encryption_secret_or_default(),
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config);
     Ok([
         ServerTelephonyConfig::read_through(&service, &environment).await?,
         ServerTelephonyConfig::read(pool, &environment).await?,
@@ -177,17 +178,27 @@ async fn a_gateway_set_up_for_both_before_is_still_used() -> TestResult {
     };
     let nothing = (None, Value::Null, Value::Null);
     let chosen_again = (Some("Gateway"), json!({}), Value::Null);
+    let spaced = format!(" {OLD_GATEWAY} ");
+    let encrypted = |secret: &str| ou_crypto::encrypt(secret, DEFAULT_ENCRYPTION_SECRET);
     for channel in [nothing, chosen_again] {
-        let mut saved = columns(channel.clone(), channel);
-        saved["callAndSmsProvider"] = json!("Gateway");
-        saved["callAndSmsGatewayUrl"] = json!(OLD_GATEWAY);
-        saved["callAndSmsGatewaySecret"] = json!("the secret of the gateway");
-        save_server_telephony(&pool, &saved).await?;
-        for settings in read_both_ways(&pool, &[]).await? {
-            for is_call in [false, true] {
-                let gateway = settings.gateway_config(is_call).ok_or("no gateway")?;
-                assert_eq!(gateway.0, OLD_GATEWAY);
-                assert_eq!(gateway.1, "the secret of the gateway");
+        // Without the spaces around them, whether the secret is stored encrypted or not.
+        for (address, stored, secret) in [
+            (OLD_GATEWAY, encrypted("secret-1"), "secret-1"),
+            (OLD_GATEWAY, "secret-1".to_owned(), "secret-1"),
+            (spaced.as_str(), encrypted(" secret 1 "), "secret 1"),
+            (spaced.as_str(), " secret 1 ".to_owned(), "secret 1"),
+            (OLD_GATEWAY, String::new(), ""),
+        ] {
+            let mut saved = columns(channel.clone(), channel.clone());
+            saved["callAndSmsProvider"] = json!("Gateway");
+            saved["callAndSmsGatewayUrl"] = json!(address);
+            saved["callAndSmsGatewaySecret"] = json!(stored);
+            save_server_telephony(&pool, &saved).await?;
+            for settings in read_both_ways(&pool, &[]).await? {
+                for is_call in [false, true] {
+                    let gateway = settings.gateway_config(is_call).ok_or("no gateway")?;
+                    assert_eq!(gateway, (OLD_GATEWAY.to_owned(), secret.to_owned()));
+                }
             }
         }
     }
@@ -436,6 +447,26 @@ async fn each_channel_goes_through_what_was_chosen_for_it() -> TestResult {
             environment: &[],
             sms: "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
             calls: "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+        },
+        Installation {
+            name: "a gateway for both without its address",
+            saved: with(json!({
+                "callAndSmsProvider": "Gateway",
+                "callAndSmsGatewayUrl": "  ", "callAndSmsGatewaySecret": "secret-1",
+            })),
+            environment: &[],
+            sms: "No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
+            calls: "No Twilio account or call gateway is set up under Settings > Call and SMS.",
+        },
+        Installation {
+            name: "names that are no provider's",
+            saved: with(json!({
+                "smsProvider": "Pigeon", "callProvider": "Pigeon", "callAndSmsProvider": "Pigeon",
+                "callAndSmsGatewayUrl": OLD_GATEWAY, "callAndSmsGatewaySecret": "secret-1",
+            })),
+            environment: &[],
+            sms: ACCOUNT,
+            calls: ACCOUNT,
         },
         Installation {
             name: "a provider whose key is missing",

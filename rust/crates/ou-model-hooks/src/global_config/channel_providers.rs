@@ -1,8 +1,7 @@
 //! The server's SMS provider and its call provider. The settings and the secrets of each provider
 //! are kept beside those of the others, under its name, so that an admin can switch between two
 //! of them. A form sends the settings of one provider, and of its secrets those that were typed:
-//! they are added to what is saved (Node `prepareIndependentSmsAndCallProviders`,
-//! `ProviderSecretMerge.ts`).
+//! they are added to what is saved.
 
 use super::validation::generate_gateway_secret;
 use super::PROVIDER_TYPES;
@@ -167,7 +166,7 @@ fn provider_of(column: Option<&Value>) -> Option<&'static str> {
     providers.find(|provider| *provider == name)
 }
 
-/// An object as a column holds it: as it is, or as JSON text (`parseProviderSecretsJSON`).
+/// An object as a column holds it: as it is, or as JSON text.
 fn object_of(column: Option<&Value>) -> Object {
     match column {
         Some(Value::Object(object)) => object.clone(),

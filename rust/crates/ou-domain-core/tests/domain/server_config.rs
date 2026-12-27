@@ -4,8 +4,8 @@
 use ou_auth::HttpProtocol;
 use ou_config::EnvSource;
 use ou_domain_core::server_config::{
-    cname_record_target_of, cname_target_of_host, parse_int_env_var, SendingEnvironment,
-    SHIPPED_CNAME_RECORD_PLACEHOLDER, UNKNOWN_VERSION,
+    cname_record_target_of, cname_target_of_host, parse_int_env_var, sending_warnings,
+    SendingEnvironment, SHIPPED_CNAME_RECORD_PLACEHOLDER, UNKNOWN_VERSION,
 };
 use ou_domain_core::{CoreDomainConfig, ServerSettings};
 use serde_json::{json, Value};
@@ -426,6 +426,155 @@ fn what_the_environment_sends_with_is_told_without_its_secrets(
         }
     }
     Ok(())
+}
+
+/// Of each of these environments the app's log says what the Admin Dashboard says is wrong, each
+/// thing once, and of one that nothing is wrong with nothing.
+#[test]
+fn the_log_says_what_the_admin_dashboard_says_is_wrong_with_the_environment(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../fixtures/sending_environment.json"))?;
+    let mut faulty = 0;
+    for channel in ["email", "twilio"] {
+        for case in fixture[channel].as_array().ok_or("no cases")? {
+            let environment = case["environment"].as_object().ok_or("no environment")?;
+            let pairs = environment
+                .iter()
+                .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)));
+            let is_billing_enabled = case["isBillingEnabled"] == json!(true);
+            let log: Vec<String> =
+                sending_warnings(&EnvSource::from_pairs(pairs), is_billing_enabled)
+                    .into_iter()
+                    .map(|warning| warning.message)
+                    .collect();
+            let log = log.join("\n");
+            let answer = &case["answer"];
+            let lists = [&answer["problems"], &answer["ignored"]];
+            let single = [
+                &answer["callVoiceProblem"],
+                &answer["letProjectsChooseCallVoiceProblem"],
+                &answer["smsProvider"]["problem"],
+                &answer["callProvider"]["problem"],
+            ];
+            let shown: Vec<&str> = lists
+                .into_iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .chain(single)
+                .filter_map(Value::as_str)
+                .collect();
+            for sentence in &shown {
+                assert_eq!(log.matches(sentence).count(), 1, "{sentence}: {log}");
+            }
+            assert_eq!(log.is_empty(), shown.is_empty(), "{log}");
+            assert!(!log.contains("the-"), "a secret is not said: {log}");
+            faulty += usize::from(!shown.is_empty());
+        }
+    }
+    assert!(faulty >= 8, "the fixture has environments with a fault");
+    Ok(())
+}
+
+/// Each rule by itself, and which variable the log names it beside.
+#[test]
+fn the_log_names_the_variable_that_something_is_wrong_with() {
+    const RESEND: [(&str, &str); 4] = [
+        ("GLOBAL_EMAIL_SERVER_TYPE", "resend"),
+        ("GLOBAL_EMAIL_RESEND_API_KEY", "a-key"),
+        ("GLOBAL_EMAIL_FROM_EMAIL", "alerts@example.com"),
+        ("GLOBAL_EMAIL_FROM_NAME", "Alerts"),
+    ];
+    const TWILIO: [(&str, &str); 3] = [
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "AC1"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", "a-token"),
+        ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+14155550100"),
+    ];
+    let said = |pairs: &[(&str, &str)], is_billing_enabled: bool| -> Vec<(String, String)> {
+        sending_warnings(&env_of(pairs), is_billing_enabled)
+            .into_iter()
+            .map(|warning| (warning.key, warning.message))
+            .collect()
+    };
+    let choose = "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE";
+    for usable in [
+        Vec::new(),
+        RESEND.to_vec(),
+        TWILIO.to_vec(),
+        vec![("GLOBAL_SMS_PROVIDER", "Twilio"), (choose, "true")],
+        [&RESEND[..], &TWILIO[..], &[(choose, "false")]].concat(),
+    ] {
+        assert!(said(&usable, false).is_empty(), "{usable:?}");
+    }
+
+    let mail = "GLOBAL_EMAIL_SERVER_TYPE";
+    let account = "GLOBAL_TWILIO_ACCOUNT_SID";
+    let resend_and = |more: &[(&'static str, &'static str)]| [&RESEND[..], more].concat();
+    for (pairs, is_billing_enabled, expected) in [
+        (
+            vec![("GLOBAL_EMAIL_SMTP_HOST", "mail.example.com")],
+            false,
+            vec![(mail, "GLOBAL_EMAIL_SMTP_HOST is set, but GLOBAL_EMAIL_SERVER_TYPE is not, so nothing reads it: the email settings saved in the Admin Dashboard are used. Set GLOBAL_EMAIL_SERVER_TYPE too, or remove it.")],
+        ),
+        (
+            resend_and(&[("GLOBAL_EMAIL_SMTP_HOST", "mail.example.com")]),
+            false,
+            vec![(mail, "GLOBAL_EMAIL_SMTP_HOST is set, but the email settings the GLOBAL_EMAIL_ variables describe do not read it, so it changes nothing. Remove it, or check GLOBAL_EMAIL_SERVER_TYPE and the variables that pick how email is sent.")],
+        ),
+        (
+            [
+                &RESEND[..1],
+                &RESEND[2..],
+                &[
+                    ("GLOBAL_EMAIL_SMTP_HOST", "mail.example.com"),
+                    ("GLOBAL_EMAIL_SMTP_PORT", "587"),
+                ],
+            ]
+            .concat(),
+            false,
+            vec![
+                (mail, "The email settings set by environment variables cannot send: GLOBAL_EMAIL_RESEND_API_KEY is not set: Resend sends nothing without it."),
+                (mail, "GLOBAL_EMAIL_SMTP_HOST and GLOBAL_EMAIL_SMTP_PORT are set, but the email settings the GLOBAL_EMAIL_ variables describe do not read them, so they change nothing. Remove them, or check GLOBAL_EMAIL_SERVER_TYPE and the variables that pick how email is sent."),
+            ],
+        ),
+        (
+            TWILIO[..1].to_vec(),
+            false,
+            vec![(account, "The Twilio account set by environment variables cannot send: GLOBAL_TWILIO_AUTH_TOKEN is not set: Twilio refuses the account without its auth token. GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER is not set: calls go out from it.")],
+        ),
+        (
+            TWILIO[1..2].to_vec(),
+            false,
+            vec![(account, "GLOBAL_TWILIO_AUTH_TOKEN is set, but GLOBAL_TWILIO_ACCOUNT_SID is not, so nothing reads it: the Twilio account saved in the Admin Dashboard is used. Set GLOBAL_TWILIO_ACCOUNT_SID too, or remove it.")],
+        ),
+        (
+            vec![("GLOBAL_SMS_PROVIDER", "Pigeon"), ("GLOBAL_CALL_PROVIDER", "SMPP")],
+            false,
+            vec![
+                ("GLOBAL_SMS_PROVIDER", "GLOBAL_SMS_PROVIDER is set to an unknown provider \"Pigeon\"."),
+                ("GLOBAL_CALL_PROVIDER", "GLOBAL_CALL_PROVIDER is set to SMPP, which does not support Call."),
+            ],
+        ),
+        (
+            vec![(choose, "yes")],
+            false,
+            vec![(choose, "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE: \"yes\" is neither true nor false, so projects speak with the server's voice until it is fixed. Set it to true or false, or leave it empty to set Let projects choose their call voice in the Admin Dashboard.")],
+        ),
+        (
+            vec![(choose, "true")],
+            true,
+            vec![(choose, "GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE is set, but this server bills its projects for calls, as OneUptime Cloud does: projects never choose the voice of their calls through its Twilio account, so the variable is ignored. Remove it.")],
+        ),
+    ] {
+        let expected: Vec<(String, String)> = expected
+            .into_iter()
+            .map(|(variable, sentence)| (variable.to_owned(), sentence.to_owned()))
+            .collect();
+        assert_eq!(said(&pairs, is_billing_enabled), expected);
+    }
+    let voice = said(&[("GLOBAL_TWILIO_CALL_VOICE", "Polly.Joanna")], false);
+    assert_eq!(voice.len(), 1, "{voice:?}");
+    assert_eq!(voice[0].0, "GLOBAL_TWILIO_CALL_VOICE");
 }
 
 /// Which of the VAPID keys the environment sets (Node's

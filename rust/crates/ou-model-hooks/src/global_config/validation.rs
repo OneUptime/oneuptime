@@ -166,9 +166,8 @@ pub(super) fn is_phone_number(entry: &str) -> bool {
     (8..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The server's SMS numbers, refused when they are typed rather than when an alert goes out
-/// (`TwilioPhoneNumbers.assertListIsValid` with "Twilio SMS Phone Numbers"): each entry between
-/// commas, semicolons or lines is a phone number.
+/// The server's SMS numbers, refused when they are typed rather than when an alert goes out: each
+/// entry between commas, semicolons or lines is a phone number.
 pub(super) fn validate_twilio_sms_numbers(data: &PgRow) -> Result<(), DbError> {
     const TITLE: &str = "Twilio SMS Phone Numbers";
     let Some(raw) = data.get("twilioSmsPhoneNumbers").filter(|v| !v.is_null()) else {
@@ -204,9 +203,8 @@ pub(super) fn js_text_of(value: &Value) -> String {
     }
 }
 
-/// A column of the account's use and numbers as a change of it is compared
-/// (`TwilioConfigWrite.getComparableValue`): the use it stands for, the entries of a list of
-/// numbers, a number as written.
+/// A column of the account's use and numbers as a change of it is compared: the use it stands for,
+/// the entries of a list of numbers, a number as written.
 pub(super) fn twilio_comparable(column: &str, value: Option<&Value>) -> String {
     let value = value.unwrap_or(&Value::Null);
     match column {
@@ -236,8 +234,8 @@ fn sms_number_entries(text: &str) -> Vec<&str> {
 }
 
 /// What an update of the account's use or numbers leaves it without, when it changes any of
-/// them (`TwilioConfigWrite.getUpdateError`): a number to make calls from unless it is used for
-/// SMS only, SMS numbers when it is. An update that changes none of them is let through.
+/// them: a number to make calls from unless it is used for SMS only, SMS numbers when it is. An
+/// update that changes none of them is let through.
 pub(super) fn twilio_update_error(stored: &PgRow, written: &PgRow) -> Option<String> {
     let changes = TWILIO_USE_AND_NUMBER_COLUMNS.iter().any(|column| {
         written.contains_key(*column)
@@ -252,8 +250,7 @@ pub(super) fn twilio_update_error(stored: &PgRow, written: &PgRow) -> Option<Str
     twilio_missing_number_error(&as_written)
 }
 
-/// The number an account needs for what it is used for and does not have
-/// (`TwilioConfigWrite.getMissingNumberError`).
+/// The number an account needs for what it is used for and does not have.
 pub(super) fn twilio_missing_number_error(config: &PgRow) -> Option<String> {
     let use_ = twilio_use_of(config.get("twilioUsedFor").unwrap_or(&Value::Null));
     if use_ == "SMS only" {
@@ -397,8 +394,7 @@ pub(super) fn validate_twilio_and_provider_settings(
         ));
     }
 
-    // What the server sends through: Twilio or its own gateway, as written
-    // (`CallAndSmsProviders.getProviderError`); none is Twilio.
+    // What the server sends through: Twilio or its own gateway, as written; none is Twilio.
     match data.get("callAndSmsProvider") {
         Some(Value::Null) => {
             data.insert(
@@ -942,7 +938,7 @@ pub(super) async fn validate_config_write(
     let touches_gateway = data.contains_key("callAndSmsProvider")
         || data.contains_key("callAndSmsGatewayUrl")
         || data.contains_key("callAndSmsGatewaySecret");
-    // A write of the account's use or its numbers (`TwilioConfigWrite.getWrittenKeys`).
+    // A write of the account's use or its numbers.
     let touches_twilio_numbers = touches_any(data, &TWILIO_USE_AND_NUMBER_COLUMNS);
 
     let needs_existing =

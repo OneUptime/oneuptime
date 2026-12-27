@@ -2149,15 +2149,17 @@ describe("the server's email (#12847)", () => {
   );
 
   test("the settings it writes are the ones the server reads", () => {
-    const server = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "packages/Common/Types/Email/ServerEmailEnvironment.ts",
-      ),
-      "utf8",
-    );
+    const readServerFile = (name) => {
+      return fs.readFileSync(
+        path.join(REPO_ROOT, "rust/crates/ou-auth/src/server_email", name),
+        "utf8",
+      );
+    };
+    const variables = readServerFile("environment.rs");
 
-    expect(server).toContain('[EmailServerType.CustomSMTP]: "custom-smtp",');
+    expect(readServerFile("mod.rs")).toContain(
+      'Self::CustomSmtp => "custom-smtp",',
+    );
     for (const key of [
       "GLOBAL_EMAIL_SERVER_TYPE",
       "GLOBAL_EMAIL_FROM_EMAIL",
@@ -2167,7 +2169,7 @@ describe("the server's email (#12847)", () => {
       "GLOBAL_EMAIL_SMTP_USERNAME",
       "GLOBAL_EMAIL_SMTP_PASSWORD",
     ]) {
-      expect({ key, isRead: server.includes(`= "${key}",`) }).toEqual({
+      expect({ key, isRead: variables.includes(`"${key}",`) }).toEqual({
         key,
         isRead: true,
       });
