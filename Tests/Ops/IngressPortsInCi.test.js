@@ -66,6 +66,7 @@ const KNOWN_STACK_JOBS = [
   "release.yml: test-e2e-release-saas",
   "release.yml: test-e2e-release-self-hosted",
   "release.yml: test-previous-release-on-new-schema",
+  "release.yml: test-update-from-previous-release",
   "terraform-provider-e2e.yml: terraform-e2e-tests",
   "test-release.yaml: test-e2e-test-enterprise",
   "test-release.yaml: test-e2e-test-saas",

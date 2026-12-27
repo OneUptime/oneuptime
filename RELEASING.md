@@ -32,7 +32,9 @@ section says how to title a change.
 - The run builds and pushes every image (Docker Hub and GHCR), runs the release
   E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
   release before on the database this release migrated
-  (`test-previous-release-on-new-schema`, see "When the release run fails"), checks that
+  (`test-previous-release-on-new-schema`, see "When the release run fails"),
+  updates the release before to this one with the commands people type
+  (`test-update-from-previous-release`, see there too), checks that
   the docs' screenshots still show the pages they picture (`docs-screens`, the
   Docs Screenshots workflow), publishes the npm packages and the Terraform
   provider, then:
@@ -409,6 +411,23 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
     as in step 5.
   - "has none of the smoke specs": `SMOKE_SPECS` in `release.yml` names none
     the release before has. Name some it has.
+- `test-update-from-previous-release` failed, and `push-release-tags` waits for
+  it. It installs the release before on the runner, as the Docker Compose guide
+  says, and makes in it what people have there. Then it releases this commit on
+  the runner alone, and runs `npm run upgrade` while it opens the public status
+  page twice a second. The step that failed says what it is about:
+  - "Release the release before", "Install it" or "Make in it what people have":
+    the release before, its images or the runner, not this release. Re-run the
+    job. When it fails there again, `Scripts/Release/UpdateCheck.js` asks the
+    release before for something it does not have.
+  - "Update, while somebody opens the status page": the upgrade stopped, with
+    the reason, or the page was away for longer than the seconds allowed. The
+    log says from when to when, and what was answered. The ingress is replaced
+    in about two seconds: once in a while a busy runner takes longer, so re-run
+    the job, and take a second failure for this release's.
+  - "Look for what people had": each line `WRONG:` names something an update to
+    this release takes from everybody. That is a failure in the code: fix it in
+    the release branch, as in step 5.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release

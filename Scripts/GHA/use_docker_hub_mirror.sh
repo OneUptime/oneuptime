@@ -26,6 +26,10 @@
 # the mirror cannot be set, the job pulls from Docker Hub as it always has,
 # with a warning saying so.
 #
+# Scripts/GHA/release_here.sh names a registry of the runner's own as
+# DOCKER_HUB_MIRROR. That one has no TLS, which Docker has to be told of before
+# anything can be pushed there: its host joins insecure-registries too.
+#
 # Overridable for Scripts/GHA/Tests/use_docker_hub_mirror_test.sh:
 #   DOCKER_DAEMON_JSON   the daemon's config file (/etc/docker/daemon.json)
 #   DOCKER_HUB_MIRROR    the mirror (https://mirror.gcr.io)
@@ -79,6 +83,10 @@ mirrors = config.get("registry-mirrors") or []
 if not isinstance(mirrors, list):
     raise SystemExit("registry-mirrors is not a list")
 config["registry-mirrors"] = [mirror] + [m for m in mirrors if m != mirror]
+if mirror.startswith("http://"):
+    host = mirror[len("http://"):].rstrip("/")
+    insecure = config.get("insecure-registries") or []
+    config["insecure-registries"] = [host] + [r for r in insecure if r != host]
 json.dump(config, sys.stdout, indent=2)
 sys.stdout.write("\n")
 PYTHON
