@@ -3,6 +3,22 @@
 use super::*;
 use ou_db_pg::check_text_length;
 
+/// Which of the projects an update writes were served before it (`ProjectUpdateCarryForward`,
+/// `#12697`), so [`ProjectHooks::on_update_success`] makes the probe work of each newly served
+/// project due immediately.
+struct ProjectsServedBefore(HashSet<Uuid>);
+
+/// Reads a subscription status column written by an update: absent -> `None`, explicit `null` ->
+/// `Some(None)` (served), string -> `Some(Some(status))`.
+fn optional_status_write<'a>(data: &'a Map<String, Value>, key: &str) -> Option<Option<&'a str>> {
+    match data.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.as_str())),
+        Some(_) => None,
+    }
+}
+
 /// `Project`'s hooks (Node's `ProjectService`).
 #[derive(Clone, Default)]
 pub struct ProjectHooks {
@@ -90,6 +106,39 @@ impl ProjectHooks {
     pub fn with_operator_slack(mut self, operator_slack: OperatorSlackWebhooks) -> Self {
         self.operator_slack = operator_slack;
         self
+    }
+
+    /// Snapshots which matching projects were already served before an update that may serve a
+    /// project again (`ProjectService.readProjectsServedBefore`, #12697, #21224).
+    async fn read_projects_served_before(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<Option<HashSet<Uuid>>, DbError> {
+        let is_blocked = update_by.data.get("isBlocked").and_then(Value::as_bool);
+        let flat_status =
+            optional_status_write(&update_by.data, "paymentProviderSubscriptionStatus");
+        let metered_status =
+            optional_status_write(&update_by.data, "paymentProviderMeteredSubscriptionStatus");
+        if !crate::projects_served_again::may_serve_again(is_blocked, flat_status, metered_status) {
+            return Ok(None);
+        }
+        let Some(pool) = self.pool.as_ref().or(ctx.service.primary_pool()) else {
+            return Ok(None);
+        };
+        let select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
+            .into_iter()
+            .collect();
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        let ids: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|row| row.get("_id").and_then(relation_id::read))
+            .filter_map(|id| Uuid::parse_str(&id).ok())
+            .collect();
+        Ok(crate::projects_served_again::read_served_before(pool, &ids, true).await)
     }
 
     /// Attaches a `PermissionRefreshRelay` so new project creators immediately see
@@ -558,7 +607,16 @@ impl ModelHooks for ProjectHooks {
             ));
         }
 
-        Ok(OnUpdate::new(update_by))
+        let served_before = self
+            .read_projects_served_before(ctx, &mut update_by)
+            .await?;
+        Ok(match served_before {
+            Some(served) => OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(ProjectsServedBefore(served)),
+            ),
+            None => OnUpdate::new(update_by),
+        })
     }
 
     /// Keeps who lets OneUptime AI contain on its own, then recharges a low balance as Auto
@@ -653,6 +711,21 @@ impl ModelHooks for ProjectHooks {
                         .await;
                 }
             }
+        }
+
+        // Served again - unblocked, or its subscriptions active again: make set-aside probe work
+        // due now and wake each probe (`ProjectsServedAgain.resume`, #12697, #21224).
+        if let (Some(ProjectsServedBefore(served_before)), Some(pool)) = (
+            on_update.carry_forward.take::<ProjectsServedBefore>(),
+            self.pool.as_ref().or(ctx.service.primary_pool()),
+        ) {
+            crate::projects_served_again::resume(
+                pool,
+                self.cache.as_deref(),
+                updated_ids,
+                Some(&served_before),
+            )
+            .await;
         }
         Ok(())
     }
