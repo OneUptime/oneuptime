@@ -21,6 +21,7 @@ pub const EXPLICIT_REDIRECTS: &[(&str, &str)] = &[
     // Product short paths
     ("/status-page", "/product/status-page"),
     ("/logs-management", "/product/logs-management"),
+    ("/product/logs", "/product/logs-management"),
     ("/workflows", "/product/workflows"),
     ("/runbooks", "/product/runbooks"),
     ("/on-call", "/product/on-call"),
@@ -139,10 +140,11 @@ mod tests {
     #[test]
     fn explicit_and_legacy_redirects_preserve_query_and_case_insensitivity(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(EXPLICIT_REDIRECTS.len(), 29);
+        assert_eq!(EXPLICIT_REDIRECTS.len(), 30);
         assert_eq!(LEGACY_REDIRECTS.len(), 23);
         assert!(is_explicit_redirect_path("/demo"));
         assert!(is_explicit_redirect_path("/DEMO/"));
+        assert!(is_explicit_redirect_path("/product/logs"));
         assert!(!is_explicit_redirect_path("/pricing"));
 
         assert_eq!(
