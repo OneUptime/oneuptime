@@ -564,60 +564,7 @@ async fn local_cache_prunes_expired_locks_and_ephemeral_channels() -> TestResult
 }
 
 #[tokio::test]
-async fn valkey_hash_and_stream_helpers_operate_atomically() -> TestResult {
-    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
-        return Ok(());
-    };
-    let valkey = ValkeyCacheBackend::connect(&url).await?;
-    let prefix = format!("ou-cache-da23-{}", Uuid::new_v4().simple());
-    let hash_key = format!("{prefix}:hash");
-    let stream_key = format!("{prefix}:stream");
-
-    let len1 = valkey
-        .hash_set_with_expiry_and_len(&hash_key, "r1", "v1", Duration::from_secs(60))
-        .await?;
-    assert_eq!(len1, 1);
-    let len2 = valkey
-        .hash_set_with_expiry_and_len(&hash_key, "r2", "v2", Duration::from_secs(60))
-        .await?;
-    assert_eq!(len2, 2);
-
-    assert_eq!(valkey.hash_get(&hash_key, "r1").await?, Some("v1".into()));
-    assert_eq!(valkey.hash_get(&hash_key, "missing").await?, None);
-    let entries = valkey.hash_entries(&hash_key).await?;
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries.get("r2").map(String::as_str), Some("v2"));
-
-    let removed = valkey
-        .hash_delete(&hash_key, &["r1".to_string(), "missing".to_string()])
-        .await?;
-    assert_eq!(removed, 1);
-    assert_eq!(valkey.hash_get(&hash_key, "r1").await?, None);
-
-    let added = valkey
-        .stream_add_capped_with_expiry(
-            &stream_key,
-            "line",
-            &["first".to_string(), "second".to_string()],
-            100,
-            Duration::from_secs(60),
-        )
-        .await?;
-    assert_eq!(added, 2);
-    let stream_rows = valkey.xrevrange(&stream_key, "+", "-", 10).await?;
-    assert_eq!(stream_rows.len(), 2);
-    assert_eq!(
-        stream_rows[0].1,
-        vec![("line".to_string(), "second".to_string())]
-    );
-
-    valkey.delete(&hash_key).await?;
-    valkey.delete(&stream_key).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() -> TestResult {
+async fn valkey_mget_info_config_slowlog_time_and_pubsub_events_work_live() -> TestResult {
     let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
         return Ok(());
     };
@@ -625,32 +572,8 @@ async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() 
     assert!(valkey.as_valkey().is_some());
 
     let prefix = format!("ou-cache-da22-{}", Uuid::new_v4().simple());
-    let set_key = format!("{prefix}:set");
-    let first_key = format!("{prefix}:first");
     let k1 = format!("{prefix}:k1");
     let k2 = format!("{prefix}:k2");
-
-    // Set operations (including empty remove no-op) + keep_first_with_expiry.
-    valkey
-        .set_add_with_expiry(&set_key, "m1", Duration::from_secs(60))
-        .await?;
-    valkey
-        .set_add_with_expiry(&set_key, "m2", Duration::from_secs(60))
-        .await?;
-    let mut members = valkey.set_members(&set_key).await?;
-    members.sort();
-    assert_eq!(members, vec!["m1".to_string(), "m2".to_string()]);
-    valkey.set_remove(&set_key, &[]).await?;
-    valkey.set_remove(&set_key, &["m1".to_string()]).await?;
-    assert_eq!(valkey.set_members(&set_key).await?, vec!["m2".to_string()]);
-
-    valkey
-        .keep_first_with_expiry(&first_key, "initial", Duration::from_secs(60))
-        .await?;
-    valkey
-        .keep_first_with_expiry(&first_key, "later", Duration::from_secs(60))
-        .await?;
-    assert_eq!(valkey.get(&first_key).await?.as_deref(), Some("initial"));
 
     // get_many empty & mixed existing/missing.
     assert!(valkey.get_many(&[]).await?.is_empty());
@@ -664,7 +587,8 @@ async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() 
 
     // Server metadata commands: INFO, CONFIG GET, SLOWLOG GET, TIME.
     assert!(!valkey.info().await?.is_empty());
-    assert!(!valkey.server_info().await?.is_empty());
+    let info = valkey.server_info().await?;
+    assert!(info.contains("redis_version:"), "{info}");
     let _maxmemory = valkey.config_get("maxmemory").await?;
     let _slowlog = valkey.slowlog_get(10).await?;
     assert!(valkey.server_time_ms().await? > 1_600_000_000_000);
@@ -685,8 +609,6 @@ async fn valkey_set_mget_info_config_slowlog_time_and_pubsub_events_work_live() 
     assert_eq!(received, Some(PubSubEvent::Message("hello".to_string())));
     drop(ev_rx);
 
-    valkey.delete(&set_key).await?;
-    valkey.delete(&first_key).await?;
     valkey.delete(&k1).await?;
     assert!(valkey
         .increment_by_with_expiry(

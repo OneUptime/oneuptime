@@ -11,7 +11,7 @@ use axum::Router;
 use chrono::Utc;
 use ou_admin::fleet_processes::{process_seen_now, FLEET_PROCESSES_KEY};
 use ou_app::features::Composition;
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, CacheStructures};
 use ou_workflow::{ApprovalDecision, ApprovalStore, ValkeyApprovalStorage};
 use serde_json::{json, Value};
 use sqlx::PgPool;

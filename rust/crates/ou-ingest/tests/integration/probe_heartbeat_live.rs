@@ -46,8 +46,7 @@ fn test_secret() -> String {
     concat!("probe-hb-", "test-", "secret-key-01").to_string()
 }
 
-pub(super) async fn connect_valkey(
-) -> Result<Option<ValkeyCacheBackend>, Box<dyn Error + Send + Sync>> {
+async fn connect_valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn Error + Send + Sync>> {
     let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
         return Ok(None);
     };
@@ -165,7 +164,6 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
         pool.clone(),
         key_secrets.clone(),
         valkey_backend.clone(),
-        Some(valkey_client.clone()),
         pending_hints.clone(),
     );
 
@@ -583,7 +581,7 @@ async fn handoff_14055_wires_monitor_secrets_step_gate_auth_cache_and_scheduling
             ..PgServiceConfig::default()
         },
     );
-    let cache = Arc::new(ou_cache::LocalCacheBackend::new(1024));
+    let cache: Arc<dyn ServerCache> = Arc::new(ou_cache::LocalCacheBackend::new(1024));
     let store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None)
         .with_cache(Arc::clone(&cache));
     assert!(store.auth_cache().is_some());
@@ -821,13 +819,8 @@ async fn issue_15823_empty_poll_never_clears_work_marked_pending_during_poll() -
     let work_store = PgProbeWorkStore::new(pool.clone(), secrets.clone());
     let hints = ProbePendingWorkHints::new(Some(cache.clone()));
 
-    let heartbeat_stores = ProbeHeartbeatStores::production(
-        pool.clone(),
-        secrets,
-        cache.clone(),
-        Some(valkey_client.clone()),
-        Some(hints.clone()),
-    );
+    let heartbeat_stores =
+        ProbeHeartbeatStores::production(pool.clone(), secrets, cache.clone(), Some(hints.clone()));
     let (base_state, _, _) = ProbeIngestState::in_memory();
     let state = base_state
         .with_probe_store(store)

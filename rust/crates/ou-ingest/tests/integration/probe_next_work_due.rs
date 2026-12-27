@@ -95,7 +95,6 @@ impl Site {
             pool.clone(),
             KeySecrets::new(test_secret(), None),
             Arc::clone(&cache),
-            None,
             Some(ProbePendingWorkHints::new(Some(Arc::clone(&cache)))),
         );
         let switch = TelemetryIngestionSwitch::new(keeps_no_telemetry);

@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::Utc;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::status_health::InstallationHealthLevel;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use serde_json::json;
 use uuid::Uuid;

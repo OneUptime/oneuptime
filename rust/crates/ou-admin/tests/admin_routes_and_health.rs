@@ -33,7 +33,7 @@ use ou_admin::server_setup_backups::changed_command_notice;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::enterprise_features::{EnterpriseFeatures, COMMUNITY_EDITION_MESSAGE};

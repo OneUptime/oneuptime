@@ -13,7 +13,7 @@ use ou_admin::fleet_logs::FleetLogSender;
 use ou_admin::fleet_processes::machine_hostname;
 use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_base_api::{AuthResolver, InMemoryAuthResolver};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_runtime::fleet_logs::{this_process, FleetLogs, Line, Sender, MOST_LINES, MOST_WAITING};
 use ou_runtime::log_level::{apply_raised_log_level, RaiseApplied, RaisedLogLevel};
 use ou_runtime::{LogOutput, LogStream};

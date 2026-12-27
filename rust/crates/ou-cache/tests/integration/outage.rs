@@ -4,8 +4,8 @@
 use fred::prelude::{ClientLike, KeysInterface, LuaInterface};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, PubSubBackend, PubSubEvent,
-    ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
+    AtomicCacheBackend, CacheBackend, CacheError, CacheStructures, DistributedLock, PubSubBackend,
+    PubSubEvent, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use std::future::Future;
 use std::time::{Duration, Instant};

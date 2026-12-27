@@ -11,7 +11,7 @@ use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::support_bundle_probes::{global_probes_behind_section, probe_fleet_diagnostics};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -49,9 +49,9 @@ async fn the_global_probes_behind_are_said_with_their_own_settings() -> TestResu
     sqlx::query(
         r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug",
                                 "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
-           VALUES ($1, NOW(), NOW(), 1, 'k1', 'EU-West', 'eu-west', '1.0.0', TRUE, 'connected', NOW()),
-                  ($2, NOW(), NOW(), 1, 'k2', 'Chart probe', 'chart-probe', '1.0.0', TRUE, 'connected', NOW()),
-                  ($3, NOW(), NOW(), 1, 'k3', 'On time', 'on-time', '1.0.0', TRUE, 'connected', NOW()),
+           VALUES ($1, NOW() - INTERVAL '3 minutes', NOW(), 1, 'k1', 'EU-West', 'eu-west', '1.0.0', TRUE, 'connected', NOW()),
+                  ($2, NOW() - INTERVAL '2 minutes', NOW(), 1, 'k2', 'Chart probe', 'chart-probe', '1.0.0', TRUE, 'connected', NOW()),
+                  ($3, NOW() - INTERVAL '1 minute', NOW(), 1, 'k3', 'On time', 'on-time', '1.0.0', TRUE, 'connected', NOW()),
                   ($4, NOW(), NOW(), 1, 'k4', 'Gone', 'gone', '1.0.0', TRUE, 'disconnected', NOW())"#,
     )
     .bind(compose)

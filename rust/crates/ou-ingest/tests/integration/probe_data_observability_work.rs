@@ -71,8 +71,7 @@ async fn a_probe_that_can_collect_is_handed_its_databases_and_told_when_the_next
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
     let hints = ProbePendingWorkHints::new(Some(Arc::clone(&cache)));
     let secrets = KeySecrets::new(test_secret(), None);
-    let heartbeats =
-        ProbeHeartbeatStores::production(pool.clone(), secrets, cache, None, Some(hints));
+    let heartbeats = ProbeHeartbeatStores::production(pool.clone(), secrets, cache, Some(hints));
     let router = probe_ingest::router(
         state
             .with_heartbeat_stores(heartbeats)

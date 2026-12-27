@@ -37,7 +37,9 @@ use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{
+    CacheBackend, CacheStructures, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_ch::testing::{fresh_clickhouse, TestingError};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};

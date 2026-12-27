@@ -3,7 +3,7 @@
 //! the probes busy for most of their work, minutes on end, is told, and since when.
 
 use chrono::{DateTime, Utc};
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, LocalCacheBackend, ValkeyCacheBackend};
 use ou_domain_core::probe_valkey::{read_probe_work_status, read_scheduling_views};
 use ou_monitor::probe_extras::{
     ProbeSchedulingLaneState, ProbeSchedulingMetrics, PROBE_SCHEDULING_METRICS_KEY,

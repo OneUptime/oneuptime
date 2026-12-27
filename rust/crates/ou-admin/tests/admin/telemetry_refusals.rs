@@ -17,7 +17,7 @@ use ou_admin::telemetry_refusals::{
     TELEMETRY_REFUSED_ALL, TELEMETRY_REFUSED_BUFFER, TELEMETRY_REFUSED_BUFFER_PROJECT,
 };
 use ou_admin::HealthSettings;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use sqlx::PgPool;
