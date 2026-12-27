@@ -42,8 +42,9 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
 use ou_domain_security::executors::SecurityResponseExecutor;
-use ou_domain_security::playbook::address_blocks::NOT_ENFORCED_ANYWHERE_ERROR;
+use ou_domain_security::playbook::address_blocks::{lift_one, NOT_ENFORCED_ANYWHERE_ERROR};
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
+use ou_domain_security::playbook::result::TargetState;
 use ou_domain_security::playbook::run_hooks::{
     start_one_step_run, EngineOneStepRunStarter, OneStepRunRequest,
 };
@@ -2415,6 +2416,109 @@ async fn lift_address_block_step_lifts_exact_block_handles_missing_and_leaves_ra
         range_state, "Active",
         "covering CIDR range must not be lifted"
     );
+
+    // Subcase D (#21241): Expired-but-still-Active Edge row alongside in-force Everywhere row
+    // must still lift the live Everywhere block instead of returning AlreadyDone.
+    let expired_edge_id = Uuid::new_v4();
+    let live_everywhere_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" (
+               "_id", "version", "projectId", "indicatorType", "value", "action", "state",
+               "source", "reach", "expiresAt", "createdAt", "updatedAt"
+           ) VALUES
+               ($1, 1, $3, 'IpAddress', '198.51.100.88', 'Block', 'Active', 'Person', 'Edge', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours'),
+               ($2, 1, $3, 'IpAddress', '198.51.100.88', 'Block', 'Active', 'Person', 'Everywhere', NOW() + INTERVAL '1 day', NOW(), NOW())"#,
+    )
+    .bind(expired_edge_id)
+    .bind(live_everywhere_id)
+    .bind(w.project)
+    .execute(&pool)
+    .await?;
+    let case_mixed_reach = w
+        .create_case_grouped(
+            w.project,
+            "Expired edge + active everywhere",
+            Some("entity:198.51.100.88"),
+            json!([ip_entity("198.51.100.88")]),
+        )
+        .await?;
+    w.drain_jobs("").await?;
+    let run_mixed = w.start_playbook_as_ana(case_mixed_reach, pb).await?;
+    assert_eq!(w.run_queued_playbooks().await?, 1);
+    let (status, _, results, err) = w.run_row(run_mixed).await?;
+    assert_eq!(status, "Succeeded", "err={err:?} res={results}");
+    assert_eq!(results[0]["targets"][0]["state"], "Done");
+    assert_eq!(results[0]["targets"][0]["detail"], "lifted");
+    let (edge_state, everywhere_state): (String, String) = sqlx::query_as(
+        r#"SELECT
+               (SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1),
+               (SELECT "state" FROM "SecurityBlock" WHERE "_id" = $2)"#,
+    )
+    .bind(expired_edge_id)
+    .bind(live_everywhere_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(edge_state, "Active", "already-expired row left untouched");
+    assert_eq!(
+        everywhere_state, "Lifted",
+        "in-force Everywhere block must be lifted even when an expired Edge row exists"
+    );
+
+    // Subcase E (#21241): Both Edge and Everywhere active blocks for the same IP are both lifted.
+    let active_edge_id = Uuid::new_v4();
+    let active_everywhere_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityBlock" (
+               "_id", "version", "projectId", "indicatorType", "value", "action", "state",
+               "source", "reach", "expiresAt", "createdAt", "updatedAt"
+           ) VALUES
+               ($1, 1, $3, 'IpAddress', '198.51.100.89', 'Block', 'Active', 'Person', 'Edge', NOW() + INTERVAL '1 day', NOW(), NOW()),
+               ($2, 1, $3, 'IpAddress', '198.51.100.89', 'Block', 'Active', 'Person', 'Everywhere', NOW() + INTERVAL '1 day', NOW(), NOW())"#,
+    )
+    .bind(active_edge_id)
+    .bind(active_everywhere_id)
+    .bind(w.project)
+    .execute(&pool)
+    .await?;
+    let case_both_reaches = w
+        .create_case_grouped(
+            w.project,
+            "Active edge + active everywhere",
+            Some("entity:198.51.100.89"),
+            json!([ip_entity("198.51.100.89")]),
+        )
+        .await?;
+    w.drain_jobs("").await?;
+    let run_both = w.start_playbook_as_ana(case_both_reaches, pb).await?;
+    assert_eq!(w.run_queued_playbooks().await?, 1);
+    let (status, _, results, err) = w.run_row(run_both).await?;
+    assert_eq!(status, "Succeeded", "err={err:?} res={results}");
+    assert_eq!(results[0]["targets"][0]["state"], "Done");
+    assert_eq!(results[0]["targets"][0]["detail"], "lifted");
+    let (both_edge, both_everywhere): (String, String) = sqlx::query_as(
+        r#"SELECT
+               (SELECT "state" FROM "SecurityBlock" WHERE "_id" = $1),
+               (SELECT "state" FROM "SecurityBlock" WHERE "_id" = $2)"#,
+    )
+    .bind(active_edge_id)
+    .bind(active_everywhere_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(both_edge, "Lifted");
+    assert_eq!(both_everywhere, "Lifted");
+
+    // Subcase F: Non-address target -> NotFound ("not an address the blocklist holds")
+    let not_addr = lift_one(
+        &w.deps,
+        w.project,
+        "not-an-ip-address",
+        &InteractionProps::root(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(not_addr.state, TargetState::NotFound);
+    assert_eq!(not_addr.detail, "not an address the blocklist holds");
     Ok(())
 }
 
