@@ -13,8 +13,10 @@
 //! Its work is every channel that is on, pages everyone and has not been added yet
 //! (`addedToEveryonesRulesAt` empty), so a run stopped part way is taken up by the next, and a
 //! channel done is never swept again: somebody who removed it from their rules afterwards keeps
-//! it removed. Every write is guarded by what already exists - a rule for that person, channel,
-//! type and severity is never written twice.
+//! it removed, also when it is turned off and on again. Whoever joins later gets it as they join,
+//! or here, once it is on again, when it was off as they joined (`ou_joined_while_channel_off`).
+//! Every write is guarded by what already exists - a rule for that person, channel, type and
+//! severity is never written twice.
 
 use chrono::{DateTime, Utc};
 use ou_notifications::user_notification_rule_defaults::{
@@ -37,15 +39,27 @@ pub const MEMBERS_PER_PAGE: i64 = 10_000;
 pub struct CustomChannelRulesRun {
     /// The channels added to everybody's rules, and marked done.
     pub finished: u64,
-    /// The channels that failed: logged, and left to the next run.
+    /// The people who joined a project while a channel was off, and have it now.
+    pub joined: u64,
+    /// What failed of both: logged, and left to the next run.
     pub failed: u64,
     /// The first of their errors.
     pub first_error: Option<String>,
 }
 
+impl CustomChannelRulesRun {
+    fn failed_to_add(&mut self, channel: &str, whose: &str, error: &sqlx::Error) {
+        let message = format!("Could not add the custom channel {channel} to {whose} on-call rules. The next run tries again: {error}");
+        tracing::error!("{message}");
+        self.failed += 1;
+        self.first_error.get_or_insert(message);
+    }
+}
+
 /// Adds every channel still to do to everybody's rules, and marks each one done (Node's
-/// `AddCustomChannelToEveryonesRules.run`). One channel that fails is logged and left to the
-/// next run; the others carry on.
+/// `AddCustomChannelToEveryonesRules.run`); then the channels that are on again to the rules of
+/// those who joined while they were off. What fails is logged and left to the next run; the rest
+/// carries on.
 pub async fn add_custom_channels_to_everyones_rules(
     pool: &PgPool,
     now: DateTime<Utc>,
@@ -88,15 +102,66 @@ pub async fn add_custom_channels_to_everyones_rules_paged(
         .await;
         match added {
             Ok(()) => run.finished += 1,
-            Err(err) => {
-                let message = format!("Could not add the custom channel {channel_id} ({name}) to everyone's on-call rules. The next run tries again: {err}");
-                tracing::error!("{message}");
-                run.failed += 1;
-                run.first_error.get_or_insert(message);
+            Err(error) => {
+                run.failed_to_add(&format!("{channel_id} ({name})"), "everyone's", &error);
             }
         }
     }
+    add_channels_to_rules_of_who_waited(pool, &mut run).await?;
     Ok(run)
+}
+
+/// Gives the channels that are on to those who joined a project while they were off, unless they
+/// have left it since. They get each once, as on joining.
+async fn add_channels_to_rules_of_who_waited(
+    pool: &PgPool,
+    run: &mut CustomChannelRulesRun,
+) -> Result<(), sqlx::Error> {
+    let waiting: Vec<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
+        r#"SELECT waiting."channel_id", waiting."project_id", waiting."user_id",
+                  EXISTS (
+                      SELECT 1 FROM "TeamMember" AS member
+                      WHERE member."projectId" = waiting."project_id"
+                        AND member."userId" = waiting."user_id"
+                        AND member."hasAcceptedInvitation" = true
+                        AND member."deletedAt" IS NULL
+                  )
+           FROM "ou_joined_while_channel_off" AS waiting
+           JOIN "CustomNotificationChannel" AS channel ON channel._id = waiting."channel_id"
+           WHERE channel."isEnabled" = true
+             AND channel."pageEveryoneByDefault" = true
+             AND channel."deletedAt" IS NULL"#,
+    )
+    .fetch_all(pool)
+    .await?;
+    for (channel_id, project_id, user_id, is_member) in waiting {
+        let added = async {
+            if is_member {
+                add_default_custom_channel_rules(pool, project_id, user_id, channel_id).await?;
+            }
+            sqlx::query(
+                r#"DELETE FROM "ou_joined_while_channel_off"
+                   WHERE "channel_id" = $1 AND "project_id" = $2 AND "user_id" = $3"#,
+            )
+            .bind(channel_id)
+            .bind(project_id)
+            .bind(user_id)
+            .execute(pool)
+            .await
+        }
+        .await;
+        match added {
+            Ok(_) => run.joined += u64::from(is_member),
+            Err(error) => {
+                run.failed_to_add(
+                    &channel_id.to_string(),
+                    &format!("user {user_id}'s"),
+                    &error,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Adds one channel to the default rules of every accepted member of every project (Node's
