@@ -9,7 +9,8 @@
 //! the answer names ([`Health::goes_on_without`]). While the start applies migrations or waits for
 //! them, it names those ([`not_ready_answer`]). `/status/database`, `/status/global-cache`
 //! and `/status/analytics-database` (and their `/api/` twins) ask the
-//! datastore itself, as Node's do.
+//! datastore itself, each at most once in [`CHECK_KEPT_FOR`] however many want to know,
+//! as Node's do.
 //!
 //! These addresses are open to anybody, so they say which datastore is away, and
 //! `/status/ready` which kind of failure it is. What the datastore's client said,
@@ -32,7 +33,8 @@ use ou_runtime::{GoesOnWithoutFn, HealthCheckFn};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, PgPool};
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex};
+use tokio::time::Instant;
 
 use crate::boot::Boot;
 use crate::datastore_wait::DatastoreFailure;
@@ -44,6 +46,9 @@ pub use starting::not_ready_answer;
 
 /// How long one datastore check may take.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long what a datastore's check found is the answer, before the datastore is asked again.
+const CHECK_KEPT_FOR: Duration = Duration::from_secs(5);
 
 /// How long a connection beside the pool may take to say why the pool gets none.
 const OWN_CONNECTION_TIMEOUT: Duration = Duration::from_millis(2_500);
@@ -59,6 +64,7 @@ pub struct Health {
     clickhouse: ClickHouseClient,
     cache: Option<Arc<ValkeyCacheBackend>>,
     board: Arc<Board>,
+    kept: Arc<KeptChecks>,
 }
 
 /// What the last checks found.
@@ -68,6 +74,40 @@ struct Board {
     postgres: watch::Sender<Option<&'static str>>,
     /// Whether ClickHouse did not answer.
     is_clickhouse_away: AtomicBool,
+}
+
+/// What the checks behind `/status/database` and its like last found.
+#[derive(Debug, Default)]
+struct KeptChecks {
+    database: KeptCheck,
+    global_cache: KeptCheck,
+    analytics_database: KeptCheck,
+}
+
+/// When one datastore's check last ended, and whether the datastore answered. Held while a check
+/// runs, so whoever asks meanwhile gets what that one finds.
+#[derive(Debug, Default)]
+struct KeptCheck(Mutex<Option<(Instant, bool)>>);
+
+impl KeptCheck {
+    /// Whether the datastore answers: what the last check found, or `check` now when that is
+    /// [`CHECK_KEPT_FOR`] ago. The log says why it does not, after `refusal`.
+    async fn answers(
+        &self,
+        refusal: &str,
+        check: impl std::future::Future<Output = Result<(), String>>,
+    ) -> bool {
+        let mut last = self.0.lock().await;
+        if let Some((_, answered)) = last.filter(|(at, _)| at.elapsed() < CHECK_KEPT_FOR) {
+            return answered;
+        }
+        let found = check.await;
+        if let Err(detail) = &found {
+            tracing::error!(%detail, "{refusal}");
+        }
+        *last = Some((Instant::now(), found.is_ok()));
+        found.is_ok()
+    }
 }
 
 impl Health {
@@ -83,6 +123,7 @@ impl Health {
                 postgres: watch::Sender::new(Some("not checked yet")),
                 is_clickhouse_away: AtomicBool::new(false),
             }),
+            kept: Arc::default(),
         }
     }
 
@@ -254,9 +295,11 @@ pub async fn check_clickhouse(client: &ClickHouseClient) -> Result<(), String> {
 async fn database_status(axum::extract::State(health): axum::extract::State<Health>) -> Response {
     answer(
         Dependency::Database,
-        check_postgres_with_tls(&health.postgres, &health.postgres_tls).await,
+        &health.kept.database,
+        check_postgres_with_tls(&health.postgres, &health.postgres_tls),
         "Database is not connected",
     )
+    .await
 }
 
 async fn global_cache_status(
@@ -264,9 +307,11 @@ async fn global_cache_status(
 ) -> Response {
     answer(
         Dependency::GlobalCache,
-        check_cache(health.cache.as_deref()).await,
+        &health.kept.global_cache,
+        check_cache(health.cache.as_deref()),
         "Global cache is not connected",
     )
+    .await
 }
 
 async fn analytics_database_status(
@@ -274,33 +319,90 @@ async fn analytics_database_status(
 ) -> Response {
     answer(
         Dependency::AnalyticsDatabase,
-        check_clickhouse(&health.clickhouse).await,
+        &health.kept.analytics_database,
+        check_clickhouse(&health.clickhouse),
         "Analytics database is not connected",
     )
+    .await
 }
 
 /// `{"status": "ok"}`, or Node's error answer naming the datastore (the
 /// detail goes to the log: the route is open to anyone), each counted in
 /// `status.dependency.check.count` by `dependency` and outcome.
-fn answer(dependency: Dependency, result: Result<(), String>, refusal: &str) -> Response {
-    record_dependency_check(dependency, result.is_ok());
-    match result {
-        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
-        Err(detail) => {
-            tracing::error!(%detail, "{refusal}");
-            let error = build_error_response(
-                ExceptionCode::ServerException,
-                refusal,
-                ErrorField::Message,
-                None,
-                None,
-                None,
-            );
-            (
-                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                Json(Value::Object(error.body)),
-            )
-                .into_response()
+async fn answer(
+    dependency: Dependency,
+    kept: &KeptCheck,
+    check: impl std::future::Future<Output = Result<(), String>>,
+    refusal: &str,
+) -> Response {
+    let answered = kept.answers(refusal, check).await;
+    record_dependency_check(dependency, answered);
+    if answered {
+        return (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response();
+    }
+    let error = build_error_response(
+        ExceptionCode::ServerException,
+        refusal,
+        ErrorField::Message,
+        None,
+        None,
+        None,
+    );
+    (
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        Json(Value::Object(error.body)),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const REFUSAL: &str = "Database is not connected";
+
+    #[tokio::test(start_paused = true)]
+    async fn a_datastore_is_asked_at_most_once_in_five_seconds() {
+        let (kept, asked) = (KeptCheck::default(), AtomicUsize::new(0));
+        let ask = |found: Result<(), &str>| {
+            let found = found.map_err(str::to_string);
+            let check = async {
+                asked.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                found
+            };
+            kept.answers(REFUSAL, check)
+        };
+        // Whoever asks while the check runs gets what it finds.
+        let at_once = futures::future::join_all((0..20).map(|_| ask(Ok(())))).await;
+        assert_eq!(at_once, [true; 20]);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+        // What a check found, good or bad, holds for five seconds from its end.
+        let almost = CHECK_KEPT_FOR - Duration::from_millis(1);
+        for (now, before, checks) in [
+            (Err("connection refused"), true, 2),
+            (Ok(()), false, 3),
+            (Ok(()), true, 4),
+        ] {
+            tokio::time::advance(almost).await;
+            assert_eq!(ask(now).await, before);
+            assert_eq!(asked.load(Ordering::Relaxed), checks - 1);
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert_eq!(ask(now).await, now.is_ok());
+            assert_eq!(asked.load(Ordering::Relaxed), checks);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_whose_caller_hangs_up_is_asked_again_for_the_next() {
+        let kept = KeptCheck::default();
+        let given_up = tokio::time::timeout(
+            Duration::from_secs(1),
+            kept.answers(REFUSAL, std::future::pending()),
+        );
+        assert!(given_up.await.is_err());
+        assert!(kept.answers(REFUSAL, async { Ok(()) }).await);
     }
 }
