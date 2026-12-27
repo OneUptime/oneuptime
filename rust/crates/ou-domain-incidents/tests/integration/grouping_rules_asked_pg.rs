@@ -6,7 +6,7 @@ use crate::grouping_rule_episodes_pg::{on_a_deep_stack, seed, service};
 use crate::rule_patterns_pg::{a_project, add_record, row};
 use crate::who_is_told_pg::{monitor_steps, object_id, state_of};
 use chrono::Utc;
-use ou_db_pg::metadata::find_table;
+use ou_db_pg::metadata::{find_relation, find_table};
 use ou_db_pg::PgService;
 use ou_domain_incidents::state::{IncidentsDomainState, ManualClock};
 use ou_domain_incidents::who_is_told::context::ServerSettings;
@@ -171,7 +171,7 @@ async fn rules_at_one_number() -> TestResult {
 
 /// The API reference and the Terraform documentation are made from these.
 #[test]
-fn the_json_settings_that_no_rule_goes_by_say_so() -> TestResult {
+fn the_settings_that_no_rule_goes_by_say_so() -> TestResult {
     for (_, _, table) in KINDS {
         let rules = find_table(table).ok_or("no such table")?;
         for (column, instead) in [
@@ -179,12 +179,20 @@ fn the_json_settings_that_no_rule_goes_by_say_so() -> TestResult {
             ("groupByFields", ["groupByMonitor", "groupBySeverity"]),
         ] {
             let column = rules.find_column(column).ok_or("no such column")?;
-            let says = column.description.unwrap_or_default();
-            assert!(says.contains("OneUptime does not read it"), "{says}");
-            for name in instead {
-                assert!(says.contains(name), "{says}");
-            }
+            assert_says_it_is_not_read(column.description, &instead);
         }
     }
+
+    let rules = find_table("IncidentGroupingRule").ok_or("no such table")?;
+    let roles = find_relation(rules, "episodeMemberRoles").ok_or("no such relation")?;
+    assert_says_it_is_not_read(roles.description, &["episodeMemberRoleAssignments"]);
     Ok(())
+}
+
+fn assert_says_it_is_not_read(description: Option<&str>, instead: &[&str]) {
+    let says = description.unwrap_or_default();
+    assert!(says.contains("OneUptime does not read it"), "{says}");
+    for name in instead {
+        assert!(says.contains(name), "{says}");
+    }
 }

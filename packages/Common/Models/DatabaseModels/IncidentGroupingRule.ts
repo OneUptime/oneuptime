@@ -1513,7 +1513,7 @@ export default class IncidentGroupingRule extends RuleBaseModel {
     modelType: IncidentRole,
     title: "Episode Member Roles",
     description:
-      "Incident roles to display in the episode members form. Select the roles that can be assigned to episode members.",
+      "Kept for API compatibility: OneUptime does not read it, so it gives nobody a role. To give people a role in the episodes this rule opens, use episodeMemberRoleAssignments.",
   })
   public episodeMemberRoles?: Array<IncidentRole> = undefined;
 
