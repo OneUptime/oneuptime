@@ -86,6 +86,30 @@ A hotfix, for a fix that cannot wait for the rest of `main`, is cut from
 `release` instead (`git checkout -b release-14.0.106 origin/release`) and has
 only that fix. The other steps are the same.
 
+A release cut from `main` has to have what the hotfixes before it fixed. List
+their commits, from the last release that was cut from `main` (14.0.100 here):
+
+```bash
+git fetch origin release
+git log --no-merges --oneline 14.0.100..origin/release
+```
+
+Go through them one by one, and see in `main`'s code, not by a title, that it has
+what each fixed: what it lacks, this release takes from the servers again. (A
+squashed hotfix is one line; its pull request lists its commits.) Bring what is
+missing into `main` first, and cut the branch after that. Only then tell git, on
+the branch, that it has them:
+
+```bash
+git merge -s ours -m "Record the hotfixes since 14.0.100, which main has" origin/release
+```
+
+`-s ours` keeps the branch's files as they are and takes nothing from `release`,
+so it settles conflicts and brings no fix. Without it the pull request of step 3
+conflicts wherever `main` and a hotfix that step 7 did not merge changed the same
+lines: in 209 files for 18.8.0, as `main` had none of 18.7.1 to 18.7.6. git
+answers "Already up to date" when there is nothing to record.
+
 ### 2. Bump the version
 
 ```bash
@@ -241,7 +265,8 @@ either way (`--merge` too).
 The push to `release` starts the release run. Its first job, `read-version`,
 fetches the commit as such a server would (`Scripts/Release/CheckReleaseHistory.sh`)
 and refuses it, before anything is published, when more is behind it than what
-is new. When it refuses a merge commit, put `release` back to the commit it was
+is new. (For a new minor or major version it also lists the hotfixes of step 1
+in its log.) When it refuses a merge commit, put `release` back to the commit it was
 at and the branch back on GitHub, and squash it in a pull request of its own,
 whose tree is the one that passed the checks:
 
