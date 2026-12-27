@@ -12,12 +12,20 @@ import React, {
   ReactElement,
   useState,
 } from "react";
+import useAsyncEffect from "use-async-effect";
 import { RouteUtil } from "../../../Utils/RouteMap";
 import {
   getSubscriberNotificationEventTypeOptions,
   getSubscriberNotificationEventTypeText,
 } from "../../../Components/StatusPage/SubscriberNotificationEventTypeOptions";
+import {
+  getUnusedTemplateReason,
+  WEBHOOK_TEMPLATES_NOT_USED,
+} from "../../../Components/StatusPage/SubscriberTemplateConfiguration";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
@@ -50,6 +58,32 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
    */
   const [customFields, setCustomFields] =
     useState<IncidentCustomFieldTemplateVariablesState>({ status: "loading" });
+
+  /*
+   * Whether the project has Webhook templates, or null until it is known. No
+   * webhook uses them, so none can be made here; the tab is there for the
+   * ones that were, to be edited or deleted. A count that fails shows it too:
+   * nothing that was saved is out of reach.
+   */
+  const [hasWebhookTemplates, setHasWebhookTemplates] = useState<
+    boolean | null
+  >(null);
+
+  useAsyncEffect(async () => {
+    try {
+      const count: number =
+        await ModelAPI.count<StatusPageSubscriberNotificationTemplate>({
+          modelType: StatusPageSubscriberNotificationTemplate,
+          query: {
+            projectId: ProjectUtil.getCurrentProjectId()!,
+            notificationMethod: StatusPageSubscriberNotificationMethod.Webhook,
+          },
+        });
+      setHasWebhookTemplates(count > 0);
+    } catch {
+      setHasWebhookTemplates(true);
+    }
+  }, []);
 
   // The variables a template for the event picked in the form can use.
   const templateVariablesFor: (
@@ -84,9 +118,8 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
       [StatusPageSubscriberNotificationMethod.MicrosoftTeams]: translationKey(
         "Create custom Microsoft Teams notification templates for status page subscribers. Use Markdown for formatting.",
       ),
-      [StatusPageSubscriberNotificationMethod.Webhook]: translationKey(
-        "Create custom Webhook payload templates for status page subscribers. Use JSON format.",
-      ),
+      [StatusPageSubscriberNotificationMethod.Webhook]:
+        WEBHOOK_TEMPLATES_NOT_USED,
     };
 
     const templateBodyFieldType: FormFieldSchemaType =
@@ -113,7 +146,9 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
         isDeleteable={true}
         viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
         isEditable={false}
-        isCreateable={true}
+        isCreateable={
+          notificationMethod !== StatusPageSubscriberNotificationMethod.Webhook
+        }
         createEditModalWidth={ModalWidth.Large}
         isViewable={true}
         cardProps={{
@@ -181,7 +216,16 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
             description:
               "Select the type of event this template will be used for. The default template for this event will be loaded as a starting point.",
             fieldType: FormFieldSchemaType.Dropdown,
-            dropdownOptions: getSubscriberNotificationEventTypeOptions(),
+            // Only the events whose template this channel uses.
+            dropdownOptions: getSubscriberNotificationEventTypeOptions().filter(
+              (option: DropdownOption): boolean => {
+                return !getUnusedTemplateReason({
+                  notificationMethod: notificationMethod,
+                  eventType:
+                    option.value as StatusPageSubscriberNotificationEventType,
+                });
+              },
+            ),
             required: true,
             placeholder: "Select Event Type",
             onChange: (
@@ -268,10 +312,7 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
                 : notificationMethod ===
                     StatusPageSubscriberNotificationMethod.SMS
                   ? SubscriberTemplateVariablesCopy.smsBodyDescription
-                  : notificationMethod ===
-                      StatusPageSubscriberNotificationMethod.Webhook
-                    ? SubscriberTemplateVariablesCopy.webhookBodyDescription
-                    : SubscriberTemplateVariablesCopy.markdownBodyDescription,
+                  : SubscriberTemplateVariablesCopy.markdownBodyDescription,
             fieldType: templateBodyFieldType,
             required: true,
             /*
@@ -426,6 +467,10 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
     );
   };
 
+  if (hasWebhookTemplates === null) {
+    return <PageSkeleton shape="table" />;
+  }
+
   return (
     <Fragment>
       <Tabs
@@ -455,12 +500,16 @@ const SubscriberNotificationTemplates: FunctionComponent<PageComponentProps> = (
               StatusPageSubscriberNotificationMethod.MicrosoftTeams,
             ),
           },
-          {
-            name: "Webhook",
-            children: getTemplateTable(
-              StatusPageSubscriberNotificationMethod.Webhook,
-            ),
-          },
+          ...(hasWebhookTemplates
+            ? [
+                {
+                  name: "Webhook",
+                  children: getTemplateTable(
+                    StatusPageSubscriberNotificationMethod.Webhook,
+                  ),
+                },
+              ]
+            : []),
         ]}
         onTabChange={() => {}}
       />

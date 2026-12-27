@@ -417,7 +417,7 @@ Su OneUptime Cloud, i modelli di notifica per gli iscritti sono una funzione del
 | **SMS** | una **Configurazione Twilio** |
 | **Slack** e **Microsoft Teams** | nient'altro |
 
-Senza di esse la pagina invia la sua email o il suo SMS predefinito. Quando un modello Email o SMS collegato non può essere usato per questo motivo, la scheda **Modelli di notifica** lo dice con **I modelli personalizzati richiedono configurazione**. Le configurazioni SMTP personalizzate e Twilio richiedono il piano **Growth** o superiore. Gli iscritti webhook ricevono sempre il payload JSON standard.
+Senza di esse la pagina invia la sua email o il suo SMS predefinito. Quando un modello Email o SMS collegato non può essere usato per questo motivo, la scheda **Modelli di notifica** lo dice con **I modelli personalizzati richiedono configurazione**. Le configurazioni SMTP personalizzate e Twilio richiedono il piano **Growth** o superiore. Gli iscritti webhook ricevono sempre il payload JSON standard. Per **Conferma della sottoscrizione**, **Sottoscrizione completata** e **Report per gli iscritti** viene usato solo un modello **E-mail**.
 
 Nulla di tutto questo serve per mettere i campi personalizzati degli incidenti nei messaggi. I campi contrassegnati con **Includi nelle notifiche agli iscritti** sono nei messaggi predefiniti email, Slack, Microsoft Teams e webhook su ogni piano che ha i campi personalizzati (vedete [Campi personalizzati degli incidenti nelle notifiche](#campi-personalizzati-degli-incidenti-nelle-notifiche)). Un modello personalizzato serve per posizionarli voi stessi, ovunque nel vostro layout.
 

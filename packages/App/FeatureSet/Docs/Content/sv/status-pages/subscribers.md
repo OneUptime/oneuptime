@@ -417,7 +417,7 @@ På OneUptime Cloud är aviseringsmallar för prenumeranter en funktion i abonne
 | **SMS** | en **Twilio-konfiguration** |
 | **Slack** och **Microsoft Teams** | inget mer |
 
-Utan dem skickar sidan sitt standardmeddelande via e-post eller SMS. När en kopplad mall för e-post eller SMS inte kan användas av den anledningen säger fliken **Aviseringsmallar** det med **Anpassade mallar kräver konfiguration**. Anpassade SMTP- och Twilio-konfigurationer kräver abonnemanget **Growth** eller högre. Webhook-prenumeranter får alltid standard-JSON-payloaden.
+Utan dem skickar sidan sitt standardmeddelande via e-post eller SMS. När en kopplad mall för e-post eller SMS inte kan användas av den anledningen säger fliken **Aviseringsmallar** det med **Anpassade mallar kräver konfiguration**. Anpassade SMTP- och Twilio-konfigurationer kräver abonnemanget **Growth** eller högre. Webhook-prenumeranter får alltid standard-JSON-payloaden. För **Bekräftelse av prenumeration**, **Prenumeration startad** och **Rapport till prenumeranter** används bara en mall för **E-post**.
 
 Inget av detta behövs för att få med anpassade incidentfält i meddelanden. Fält som är markerade med **Ta med i aviseringar till prenumeranter** finns med i standardmeddelandena via e-post, Slack, Microsoft Teams och webhook på alla abonnemang som har anpassade fält (se [Anpassade incidentfält i aviseringar](#anpassade-incidentfält-i-aviseringar)). En anpassad mall är till för att placera dem själv, var som helst i din egen layout.
 

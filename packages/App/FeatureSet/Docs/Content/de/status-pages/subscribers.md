@@ -417,7 +417,7 @@ In OneUptime Cloud sind Vorlagen für Abonnentenbenachrichtigungen eine Funktion
 | **SMS** | eine **Twilio-Konfiguration** |
 | **Slack** und **Microsoft Teams** | nichts weiter |
 
-Ohne sie sendet die Seite ihre Standard-E-Mail oder -SMS. Lässt sich eine verknüpfte E-Mail- oder SMS-Vorlage aus diesem Grund nicht verwenden, sagt der Reiter **Benachrichtigungsvorlagen** das mit **Benutzerdefinierte Vorlagen erfordern Konfiguration**. Eigene SMTP- und Twilio-Konfigurationen brauchen den Tarif **Growth** oder höher. Webhook-Abonnenten bekommen immer die Standard-JSON-Nutzlast.
+Ohne sie sendet die Seite ihre Standard-E-Mail oder -SMS. Lässt sich eine verknüpfte E-Mail- oder SMS-Vorlage aus diesem Grund nicht verwenden, sagt der Reiter **Benachrichtigungsvorlagen** das mit **Benutzerdefinierte Vorlagen erfordern Konfiguration**. Eigene SMTP- und Twilio-Konfigurationen brauchen den Tarif **Growth** oder höher. Webhook-Abonnenten bekommen immer die Standard-JSON-Nutzlast. Für **Abonnementbestätigung**, **Abonnement abgeschlossen** und **Bericht für Abonnenten** wird nur eine Vorlage für **E-Mail** verwendet.
 
 Nichts davon ist nötig, um benutzerdefinierte Vorfallfelder in Nachrichten zu bringen. Felder, die mit **In Abonnentenbenachrichtigungen aufnehmen** markiert sind, stehen in jedem Tarif mit benutzerdefinierten Feldern in den Standardnachrichten per E-Mail, Slack, Microsoft Teams und Webhook (siehe [Benutzerdefinierte Vorfallfelder in Benachrichtigungen](#benutzerdefinierte-vorfallfelder-in-benachrichtigungen)). Eine eigene Vorlage dient dazu, sie selbst zu platzieren, irgendwo in Ihrem eigenen Layout.
 

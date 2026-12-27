@@ -417,7 +417,7 @@ Sur OneUptime Cloud, les modèles de notification aux abonnés sont une fonction
 | **SMS** | une **Configuration Twilio** |
 | **Slack** et **Microsoft Teams** | rien de plus |
 
-Sans eux, la page envoie son e-mail ou son SMS par défaut. Quand un modèle E-mail ou SMS lié ne peut pas être utilisé pour cette raison, l'onglet **Modèles de notification** le signale avec **Les modèles personnalisés nécessitent une configuration**. Les configurations SMTP et Twilio personnalisées nécessitent la formule **Growth** ou supérieure. Les abonnés webhook reçoivent toujours la charge utile JSON standard.
+Sans eux, la page envoie son e-mail ou son SMS par défaut. Quand un modèle E-mail ou SMS lié ne peut pas être utilisé pour cette raison, l'onglet **Modèles de notification** le signale avec **Les modèles personnalisés nécessitent une configuration**. Les configurations SMTP et Twilio personnalisées nécessitent la formule **Growth** ou supérieure. Les abonnés webhook reçoivent toujours la charge utile JSON standard. Pour **Confirmation d'abonnement**, **Abonnement effectué** et **Rapport aux abonnés**, seul un modèle **E-mail** est utilisé.
 
 Rien de tout cela n'est nécessaire pour mettre des champs personnalisés d'incident dans les messages. Les champs marqués **Inclure dans les notifications aux abonnés** figurent dans les messages par défaut par e-mail, Slack, Microsoft Teams et webhook avec toutes les formules qui ont des champs personnalisés (voir [Champs personnalisés d'incident dans les notifications](#champs-personnalisés-dincident-dans-les-notifications)). Un modèle personnalisé sert à les placer vous-même, n'importe où dans votre propre mise en page.
 

@@ -77,7 +77,7 @@ import StatusPageSubscriberNotificationMethod from "../../Types/StatusPage/Statu
   pluralName: "Subscriber Notification Templates",
   icon: IconProp.Email,
   tableDescription:
-    "Manage custom notification templates for status page subscribers. These templates can be used to customize the notifications sent to subscribers via Email, SMS, Slack, Microsoft Teams, and Webhooks.",
+    "Manage custom notification templates for status page subscribers. These templates can be used to customize the notifications sent to subscribers via Email, SMS, Slack and Microsoft Teams. A Webhook template is kept and not used: webhook subscribers always get the standard JSON payload.",
 })
 /*
  * Serves the lookup of a name the project requires to be one of its kind
@@ -255,7 +255,7 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     allowedValues: Object.values(StatusPageSubscriberNotificationEventType),
     title: "Event Type",
     description:
-      "The type of event this template is for (e.g., Incident Created, Announcement Created)",
+      "The type of event this template is for (e.g., Subscriber Incident Created, Subscriber Announcement Created). For Subscriber Subscription Confirmation, Subscriber Subscribed and Subscriber Report only an Email template is used: one for SMS, Slack or Microsoft Teams is kept and not used.",
     canReadOnRelationQuery: true,
   })
   public eventType?: StatusPageSubscriberNotificationEventType = undefined;
@@ -294,7 +294,7 @@ export default class StatusPageSubscriberNotificationTemplate extends BaseModel 
     allowedValues: Object.values(StatusPageSubscriberNotificationMethod),
     title: "Notification Method",
     description:
-      "The notification method this template is for (Email, SMS, Slack, Microsoft Teams, Webhook)",
+      "The notification method this template is for (Email, SMS, Slack, Microsoft Teams, Webhook). A Webhook template is kept and not used: webhook subscribers always get the standard JSON payload.",
     canReadOnRelationQuery: true,
   })
   public notificationMethod?: StatusPageSubscriberNotificationMethod =
