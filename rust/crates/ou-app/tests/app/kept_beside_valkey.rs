@@ -9,7 +9,7 @@ use ou_admin::fleet_processes::{process_seen_now, FLEET_PROCESSES_KEY};
 use ou_app::features::Composition;
 use ou_app::kept_keys::KEPT_IN_POSTGRES;
 use ou_app::left_in_valkey::Approvals;
-use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheStructures, ValkeyCacheBackend};
 use ou_domain_incidents::policy_runs::in_flight::{cache_key, LEVELS_IN_FLIGHT_NAMESPACE};
 use ou_mcp::AGENT_WEBHOOK_STORE_NAMESPACE;
 use ou_telemetry::openstack_log_defaults::remembered_key;
@@ -198,6 +198,13 @@ fn what_an_older_release_kept_in_valkey_alone_is_moved_when_none_of_its_servers_
         cache.set(&other_page, "new".to_string(), A_WHILE).await?;
         let seen = valkey.get(&other_page).await?;
         assert_eq!(seen.as_deref(), Some("new"), "the older server knows it");
+        // A recording that either of them erased comes back on neither.
+        write_erasure_tombstones(&*cache, &project, &["erased here".to_string()]).await?;
+        let erased = HashSet::from(["erased", "erased here"].map(str::to_string));
+        assert_eq!(read_erased_session_ids(&valkey, &project).await?, erased);
+        assert_eq!(read_erased_session_ids(&*cache, &project).await?, erased);
+        let sessions = erased_sessions_key(&project);
+        assert!(cache.set_contains(&sessions, "erased").await?);
 
         // It stops, and the first to find that moves all. The other knows it at once.
         valkey
@@ -228,7 +235,6 @@ fn what_an_older_release_kept_in_valkey_alone_is_moved_when_none_of_its_servers_
 
         // What an older release would do wrong without, should it come back, is there for it too.
         assert!(valkey.get(&filters).await?.is_some());
-        let erased = HashSet::from(["erased".to_string()]);
         assert_eq!(read_erased_session_ids(&valkey, &project).await?, erased);
 
         // Nothing that was used up since comes back with the next start, and what a release that

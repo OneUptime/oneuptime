@@ -26,7 +26,7 @@ use crate::migrations_18x::ClickHouseMigrationContext;
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
 use ou_db_ch::{ClickHouseBaseline, ClusterTarget};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -418,7 +418,7 @@ async fn seed_17x_devices_monitors_oncall(
     .bind(web_mon)
     .bind(json!({
         "_type": "MonitorSteps",
-        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": { "monitorDestination": { "_type": "URL", "value": { "protocol": "https://", "hostname": "web.internal.local", "route": "/health" } } } }] }
+        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": { "monitorDestination": { "_type": "URL", "value": "https://web.internal.local/health" } } }] }
     }))
     .bind(mdm_mon)
     .bind(json!({
@@ -784,26 +784,43 @@ async fn migrations_17x_edge_cases_and_refusal_paths() -> TestResult {
     assert_eq!(read_url_host("1bad://host"), "");
     assert_eq!(read_url_host("https://host:8443/path?x=1#f"), "host");
     assert_eq!(read_url_host("https://[::1/bad"), "[::1");
-    assert_eq!(get_monitor_checked_host("Manual", &json!({})), "");
-    assert_eq!(
-        get_monitor_checked_host(
+    // What a monitor's steps check: a host all of them share, as each kind of address is stored.
+    let checked_by = |monitor_type: &str, checked: &[Value]| {
+        let steps: Vec<Value> = checked
+            .iter()
+            .map(|what| json!({ "_type": "MonitorStep", "value": { "monitorDestination": what } }))
+            .collect();
+        let steps =
+            json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": steps } });
+        get_monitor_checked_host(monitor_type, &steps)
+    };
+    let stored = |kind: &str, value: &str| json!({ "_type": kind, "value": value });
+    let (ip, name) = (stored("IP", "10.0.0.1"), stored("Hostname", "a.local:22"));
+    let url = stored("URL", "https://a.local/x");
+    for (monitor_type, checked, host) in [
+        ("Ping", vec![ip.clone()], "10.0.0.1"),
+        ("Port", vec![name.clone()], "a.local"),
+        (
             "Ping",
-            &json!({"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[
-                {"_type":"MonitorStep","value":{"monitorDestination":{"_type":"Hostname","value":{"hostname":"a.local"}}}},
-                {"_type":"MonitorStep","value":{"monitorDestination":{"_type":"IP","value":{"ip":"10.0.0.1"}}}}
-            ]}})
+            vec![stored("Hostname", " A.local "), name.clone()],
+            "A.local",
         ),
-        ""
-    );
-    assert_eq!(
-        get_monitor_checked_host(
-            "Website",
-            &json!({"_type":"MonitorSteps","value":{"monitorStepsInstanceArray":[
-                {"_type":"MonitorStep","value":{"monitorDestination":"https://a.local/x"}}
-            ]}})
+        ("Ping", vec![name.clone(), ip], ""),
+        (
+            "Ping",
+            vec![stored("Hostname", "{{monitorSecrets.host}}")],
+            "",
         ),
-        "a.local"
-    );
+        ("Ping", vec![json!("10.0.0.1")], "10.0.0.1"),
+        ("Website", vec![url.clone()], "a.local"),
+        ("Website", vec![json!("https://a.local/x")], "a.local"),
+        ("Website", vec![name], ""),
+        ("Website", vec![Value::Null], ""),
+        ("Manual", vec![url], ""),
+    ] {
+        assert_eq!(checked_by(monitor_type, &checked), host, "{checked:?}");
+    }
+    assert_eq!(get_monitor_checked_host("Ping", &json!({})), "");
 
     let p1 = Uuid::new_v4();
     let d1 = Uuid::new_v4();

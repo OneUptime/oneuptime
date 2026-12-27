@@ -1349,13 +1349,31 @@ mod tests {
         );
     }
 
+    /// Every escape, both halves of a character past U+FFFF, and a half without the other, which
+    /// a text here cannot hold.
     #[test]
-    fn surrogate_pairs_are_one_character() {
-        assert_eq!(parse(r#""😀""#), Some(JsValue::String("😀".to_owned())));
-        assert_eq!(
-            parse(r#""\ud83dx""#),
-            Some(JsValue::String("\u{fffd}x".to_owned()))
-        );
+    fn the_escapes_of_a_text_are_read() {
+        for (written, read) in [
+            (r#""😀""#, Some("😀")),
+            (r#""\"\\\/\b\f\n\r\t""#, Some("\"\\/\u{8}\u{c}\n\r\t")),
+            (r#""\u00e9\u0000""#, Some("é\0")),
+            (r#""\ud83d\uDE00!""#, Some("😀!")),
+            (r#""\ud83d""#, Some("\u{fffd}")),
+            (r#""\ud83dx""#, Some("\u{fffd}x")),
+            (r#""\ud83d\n""#, Some("\u{fffd}\n")),
+            (r#""\ud83d\u0041""#, Some("\u{fffd}A")),
+            (r#""\ud83d\ud83d\ude00""#, Some("\u{fffd}😀")),
+            (r#""\ude00\ud83d""#, Some("\u{fffd}\u{fffd}")),
+            // No JSON.
+            (r#""\x41""#, None),
+            (r#""\u41""#, None),
+            (r#""\u+041""#, None),
+            (r#""\ud83d\u12""#, None),
+            (r#""\"#, None),
+            (r#""a"#, None),
+        ] {
+            assert_eq!(parse(written), read.map(JsValue::from), "{written}");
+        }
     }
 
     /// #17019: what `JSON.stringify` writes of a text cut in the middle of an emoji, and a number

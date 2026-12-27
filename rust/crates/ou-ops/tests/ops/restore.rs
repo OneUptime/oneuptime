@@ -408,21 +408,43 @@ async fn a_native_backup_that_is_not_there_is_seen_before_oneuptime_stops() -> T
         assert_eq!(world.ran("pg_dump"), 0, "{destination}");
     }
 
-    // One that is there, a folder or an archive, is restored.
-    let world = World::with(&[
-        (
-            "RESTORE DATABASE",
-            ok("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\tRESTORING\n"),
-        ),
-        ("system.backups", ok("RESTORED\t\n")),
-    ]);
+    // One that is there, a folder or an archive, is restored. When ClickHouse cannot, it says why
+    // and nothing is changed.
     let archive = native(folder.path(), "File('clickhouse-1.zip')");
-    let restored = restore_with(&archive, &world, &[YES], "").await;
-    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
-    assert_eq!(
-        world.ran(&looked_for("/var/lib/clickhouse/backups/clickhouse-1.zip")),
-        1
-    );
+    for (end, code, told) in [
+        (
+            "RESTORED\t\n",
+            0,
+            vec!["Restored File('clickhouse-1.zip') into oneuptime_restore_20261212120000"],
+        ),
+        (
+            "RESTORE_FAILED\tThe archive is damaged, Stack trace: 0. main\n",
+            1,
+            vec![
+                "The archive is damaged (RESTORE_FAILED)\n",
+                "ClickHouse did not restore the native backup File('clickhouse-1.zip'): its error is above.",
+                "The new ClickHouse database oneuptime_restore_20261212120000 was dropped. ClickHouse's oneuptime was not changed.",
+            ],
+        ),
+    ] {
+        let world = World::with(&[
+            (
+                "RESTORE DATABASE",
+                ok("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\tRESTORING\n"),
+            ),
+            ("system.backups", ok(end)),
+        ]);
+        let restored = restore_with(&archive, &world, &[YES], "").await;
+        let said = format!("{}{}", restored.said, restored.warned);
+        assert_eq!(restored.code, code, "{said}");
+        for line in told {
+            assert!(said.contains(line), "missing {line:?} in {said}");
+        }
+        assert_eq!(
+            world.ran(&looked_for("/var/lib/clickhouse/backups/clickhouse-1.zip")),
+            1
+        );
+    }
 
     // At a URL there is no container to look in: ClickHouse itself says what it finds.
     let clickhouse = Router::new().route(

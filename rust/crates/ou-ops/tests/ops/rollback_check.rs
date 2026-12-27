@@ -408,7 +408,7 @@ impl Install {
         world
     }
 
-    async fn go_back(&self, world: &World, args: RollbackArgs) -> (i32, String) {
+    async fn go_back(&self, world: &dyn Runner, args: RollbackArgs) -> (i32, String) {
         let mut terminal = Terminal::default();
         let args = RollbackArgs {
             folder: self.path().to_path_buf(),
@@ -715,7 +715,38 @@ async fn it_says_how_to_start_on_the_backup_when_a_later_step_fails() -> TestRes
         assert!(said.contains(steps), "{steps}: {said}");
         assert_eq!(world.ran("compose up --remove-orphans"), 0);
     }
+
+    // A checkout that takes the settings with it.
+    let install = Install::with("")?;
+    install.write(&format!("Backups/{backup}"), "PGDMP")?;
+    let world = CheckoutThatRemoves {
+        file: install.path().join("config.env"),
+        world: Install::world("17.2.0", "", &[]),
+    };
+    let (code, said) = install.go_back(&world, on(backup)).await;
+    assert_eq!(code, 1, "{said}");
+    for line in [
+        "Could not read config.env: ",
+        "To start 17.2.0 on it: set APP_TAG=17.2.0 in config.env, then sh Scripts/Install/WithConfig.sh docker compose up",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert_eq!(world.world.ran("compose up --remove-orphans"), 0);
     Ok(())
+}
+
+struct CheckoutThatRemoves {
+    file: PathBuf,
+    world: World,
+}
+
+impl Runner for CheckoutThatRemoves {
+    fn run(&self, command: &Command) -> Finished {
+        if command.shown().contains("git checkout") {
+            let _ = fs::remove_file(&self.file);
+        }
+        self.world.run(command)
+    }
 }
 
 /// The end of a rollback and of an update: a OneUptime that does not answer is

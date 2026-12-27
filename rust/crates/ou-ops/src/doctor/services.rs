@@ -1034,6 +1034,8 @@ pub struct ServicesSnapshot {
     pub compose_services: Option<Vec<String>>,
     /// Service names when both `config --services` and `ps` succeeded.
     pub service_names: Vec<String>,
+    /// Those that do not merely wait for another one.
+    pub checked_services: Vec<String>,
     /// Parsed container JSON objects from `docker compose ps --all --format json`.
     pub containers: Vec<Value>,
     /// Services whose container state is `running`.
@@ -1042,7 +1044,7 @@ pub struct ServicesSnapshot {
     pub healthy_services: Vec<String>,
     /// `(failing_service, waiting_dependents)` pairs.
     pub waiting: Vec<(String, Vec<String>)>,
-    /// Cached `log_details_of` per service read during the check.
+    /// The last lines ([`log_details_of`]) of each checked service that is not running well.
     pub logs_read: HashMap<String, Vec<String>>,
     /// Service findings produced by [`service_findings`] + [`with_waiting_services`].
     pub findings: Vec<Finding>,
@@ -1059,22 +1061,8 @@ pub fn services_snapshot(
         |args: &[&str]| -> Command { compose(folder, env, &words(args)).timeout(COMMAND_TIMEOUT) };
     let services = runner.run(&in_compose(&["config", "--services"]));
     let listed_containers = runner.run(&in_compose(&["ps", "--all", "--format", "json"]));
-    let mut snapshot = ServicesSnapshot::default();
-    if services.succeeded() {
-        snapshot.services_output.clone_from(&services.stdout);
-        let parsed: Vec<String> = services
-            .stdout
-            .split('\n')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .collect();
-        if !parsed.is_empty() {
-            snapshot.compose_services = Some(parsed);
-        }
-    }
-    if !services.succeeded() || !listed_containers.succeeded() {
-        return snapshot;
+    if !services.succeeded() {
+        return ServicesSnapshot::default();
     }
     let names: Vec<String> = services
         .stdout
@@ -1083,6 +1071,14 @@ pub fn services_snapshot(
         .filter(|name| !name.is_empty())
         .map(str::to_string)
         .collect();
+    let mut snapshot = ServicesSnapshot {
+        services_output: services.stdout,
+        compose_services: (!names.is_empty()).then(|| names.clone()),
+        ..ServicesSnapshot::default()
+    };
+    if names.is_empty() || !listed_containers.succeeded() {
+        return snapshot;
+    }
     // A container that stopped or restarts says whether the kernel killed it only when inspected.
     let containers: Vec<Value> = containers_of(&listed_containers.stdout)
         .into_iter()
@@ -1170,6 +1166,7 @@ pub fn services_snapshot(
         )
     };
     snapshot.service_names = names;
+    snapshot.checked_services = checked;
     snapshot.containers = containers;
     snapshot.running_services = running_services;
     snapshot.healthy_services = healthy_services;

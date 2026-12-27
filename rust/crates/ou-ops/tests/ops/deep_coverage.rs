@@ -50,9 +50,7 @@ use ou_ops::memory_budget::{
     shared_buffers_mb_of, BudgetMode, LowRamAnswer,
 };
 use ou_ops::offsite;
-use ou_ops::preflight_checks::{
-    docker_boot_findings, own_certificate_findings, trusted_ca_file_findings,
-};
+use ou_ops::preflight_checks::{own_certificate_findings, trusted_ca_file_findings};
 use ou_ops::release_migrations::ReleaseMigrations;
 use ou_ops::restore::RestoreArgs;
 use ou_ops::rollback::{self, RollbackArgs};
@@ -3053,7 +3051,7 @@ async fn push_ops_past_95_percent() {
     );
     assert!(!doc_apply_err.findings.is_empty());
 
-    // 5d. preflight_checks proxy/port/disk/boot/CA/DNS edge cases
+    // 5d. preflight_checks proxy/port/disk/CA/DNS edge cases
     let _ = ou_ops::preflight_checks::proxy_host_of("http://proxy.internal:8080");
     let _ = ou_ops::preflight_checks::proxy_host_of("http://proxy.internal");
     let _ = ou_ops::preflight_checks::proxy_host_of("https://proxy.internal");
@@ -3072,23 +3070,7 @@ async fn push_ops_past_95_percent() {
         folder,
         fixed_now(),
     );
-    let boot_err_runner = QueueRunner::new(|_| fin_err(1, "stdout msg", "stderr msg"));
-    let boot_host = ou_ops::preflight_checks::HostInfo {
-        platform: "linux".to_string(),
-        hostname: "host".to_string(),
-        systemd: true,
-    };
-    let boot_daemon = ou_ops::preflight_checks::DaemonInfo {
-        name: "linux-host".to_string(),
-        rootless: false,
-    };
-    let _ = docker_boot_findings(&boot_err_runner, &boot_daemon, &boot_host, true);
-    let boot_not_run = QueueRunner::new(|_| Finished::not_run("ENOENT"));
-    let _ = docker_boot_findings(&boot_not_run, &boot_daemon, &boot_host, false);
-    let boot_stdout_only = QueueRunner::new(|_| fin_err(1, "only stdout line\n", ""));
-    let _ = docker_boot_findings(&boot_stdout_only, &boot_daemon, &boot_host, true);
-    let boot_empty = QueueRunner::new(|_| fin_err(1, "", ""));
-    let _ = docker_boot_findings(&boot_empty, &boot_daemon, &boot_host, true);
+    let docker_that_fails = QueueRunner::new(|_| fin_err(1, "stdout msg", "stderr msg"));
     let mut proxy_env = HashMap::new();
     proxy_env.insert(
         "HTTP_PROXY".to_string(),
@@ -3098,12 +3080,12 @@ async fn push_ops_past_95_percent() {
     let _ = ou_ops::preflight_checks::outbound_proxy_findings(
         &proxy_env,
         &Settings::parse("HTTP_PROXY=http://localhost:8080\n"),
-        Some(&boot_err_runner),
+        Some(&docker_that_fails),
     );
     let _ = ou_ops::preflight_checks::daemon_proxy_findings(
         &proxy_env,
         &Settings::parse("HTTP_PROXY=http://proxy.corp:8080\n"),
-        Some(&boot_err_runner),
+        Some(&docker_that_fails),
         "npm start",
     );
 

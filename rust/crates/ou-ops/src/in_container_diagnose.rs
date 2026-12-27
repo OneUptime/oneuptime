@@ -805,68 +805,50 @@ async fn inspect_tls_cert(hostname: &str, port: u16) -> Result<CapturedCert, Str
     })
 }
 
+/// Says to `out` whether `hostname` resolves inside the cluster.
 async fn check_external_dns(hostname: &str, port: u16, out: &mut dyn Write) -> bool {
-    let resolved = tokio::time::timeout(
+    let answer = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::lookup_host((hostname, port)),
     )
     .await;
-    match resolved {
-        Ok(Ok(addrs)) => {
-            let mut ips: Vec<String> = Vec::new();
-            for addr in addrs {
-                let ip = addr.ip().to_string();
+    let mut ips: Vec<String> = Vec::new();
+    let mut why_not = "the name does not resolve";
+    match answer {
+        Ok(Ok(addresses)) => {
+            for address in addresses {
+                let ip = address.ip().to_string();
                 if !ips.contains(&ip) {
                     ips.push(ip);
                 }
             }
-            if ips.is_empty() {
-                say_ext(
-                    out,
-                    "warn",
-                    "Address",
-                    &format!("From inside the cluster, {hostname} does not resolve (the name does not resolve), so it was not opened from here."),
-                    &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
-                    "host-does-not-resolve",
-                );
-                return false;
-            }
-            say_ext(
-                out,
-                "ok",
-                "Address",
-                &format!(
-                    "{hostname} resolves to {} inside the cluster.",
-                    list_up_to_three(&ips)
-                ),
-                "",
-                "host-resolves",
-            );
-            true
         }
-        Ok(Err(_)) => {
-            say_ext(
-                out,
-                "warn",
-                "Address",
-                &format!("From inside the cluster, {hostname} does not resolve (the name does not resolve), so it was not opened from here."),
-                &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
-                "host-does-not-resolve",
-            );
-            false
-        }
-        Err(_) => {
-            say_ext(
-                out,
-                "warn",
-                "Address",
-                &format!("From inside the cluster, {hostname} does not resolve (no answer in time), so it was not opened from here."),
-                &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
-                "host-does-not-resolve",
-            );
-            false
-        }
+        Ok(Err(_)) => {}
+        Err(_) => why_not = "no answer in time",
     }
+    if ips.is_empty() {
+        say_ext(
+            out,
+            "warn",
+            "Address",
+            &format!("From inside the cluster, {hostname} does not resolve ({why_not}), so it was not opened from here."),
+            &format!("If it resolves elsewhere, nothing is wrong. If not, create a DNS record for {hostname} that points at the external address of the load balancer or ingress people reach OneUptime through."),
+            "host-does-not-resolve",
+        );
+        return false;
+    }
+    say_ext(
+        out,
+        "ok",
+        "Address",
+        &format!(
+            "{hostname} resolves to {} inside the cluster.",
+            list_up_to_three(&ips)
+        ),
+        "",
+        "host-resolves",
+    );
+    true
 }
 
 async fn check_external_https_cert(hostname: &str, port: u16, base: &str, out: &mut dyn Write) {
@@ -1023,23 +1005,13 @@ async fn check_external_reachability(
     let client = client
         .user_agent(own_name())
         .timeout(Duration::from_secs(10));
-    let client = match client.build() {
-        Ok(c) => c,
-        Err(err) => {
-            say_ext(
-                out,
-                "warn",
-                "Address",
-                &format!("From inside the cluster, {base} could not be opened ({err})."),
-                &format!("If people can open it from elsewhere, nothing is wrong: some clusters cannot reach their own load balancer. If they cannot, point {hostname} at the external address of the load balancer or ingress people reach OneUptime through."),
-                "address-unreachable-from-cluster",
-            );
-            return;
-        }
+    let url = format!("{base}/status-page-api/custom-domain-readiness/{proof}");
+    let answer = match client.build() {
+        Ok(client) => client.get(&url).send().await,
+        Err(refusal) => Err(refusal),
     };
 
-    let url = format!("{base}/status-page-api/custom-domain-readiness/{proof}");
-    match client.get(&url).send().await {
+    match answer {
         Err(err) => {
             let reason = if err.is_timeout() {
                 "ETIMEDOUT".to_string()

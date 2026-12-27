@@ -69,7 +69,7 @@ use self::server::{
     products_findings, server_findings, server_findings_with_words, skipped_of,
     without_findings_said, ServerWords,
 };
-use self::services::{services_snapshot, COMMAND_TIMEOUT};
+use self::services::{services_snapshot, ServicesSnapshot, COMMAND_TIMEOUT};
 use crate::compose::{compose, words};
 use crate::console::{Console, NOTE, OK, STOP, WARN};
 use crate::files::{
@@ -544,12 +544,7 @@ fn validate_doctor_options(args: &DoctorArgs) -> Result<ValidatedDoctorOptions, 
 #[derive(Default)]
 struct DockerCheckState {
     docker_works: bool,
-    compose_services: Option<Vec<String>>,
-    service_names: Vec<String>,
-    running_services: Vec<String>,
-    healthy_services: Vec<String>,
-    containers_seen: Vec<Value>,
-    waiting_seen: Vec<(String, Vec<String>)>,
+    services: ServicesSnapshot,
     disk_is_low: bool,
 }
 
@@ -580,77 +575,37 @@ fn collect_docker_and_disk_findings(
         ));
     }
     if state.docker_works {
-        let mut snapshot = services_snapshot(context.runner, &args.folder, env);
-        state.compose_services = snapshot.compose_services.clone();
-        findings.extend(snapshot.findings);
+        let mut services = services_snapshot(context.runner, &args.folder, env);
+        findings.append(&mut services.findings);
 
-        if !snapshot.service_names.is_empty() {
-            state.service_names = snapshot.service_names.clone();
-            state.running_services = snapshot.running_services.clone();
-            state.healthy_services = snapshot.healthy_services.clone();
-            state.containers_seen = snapshot.containers.clone();
-            state.waiting_seen = snapshot.waiting.clone();
-
-            let waiting_names: Vec<&str> = state
-                .waiting_seen
-                .iter()
-                .flat_map(|(_, others)| others.iter().map(String::as_str))
-                .collect();
-            let checked_services: Vec<String> = state
-                .service_names
-                .iter()
-                .filter(|s| !waiting_names.contains(&s.as_str()))
-                .cloned()
-                .collect();
-
+        if !services.service_names.is_empty() {
             findings.extend(container_run_findings(
                 context.runner,
                 &args.folder,
                 env,
-                &checked_services,
-                &state.containers_seen,
+                &services.checked_services,
+                &services.containers,
                 context.now,
             ));
 
             findings.extend(scale_tier_running_findings(
                 env,
-                &snapshot.services_output,
-                &state.containers_seen,
+                &services.services_output,
+                &services.containers,
                 Some(context.runner),
                 &args.folder,
             ));
 
-            let mut logs_once = |service: &str| -> Vec<String> {
-                if let Some(cached) = snapshot.logs_read.get(service) {
-                    return cached.clone();
-                }
-                let read = context.runner.run(
-                    &compose(
-                        &args.folder,
-                        env,
-                        &words(&["logs", "--no-color", "--tail", "200", service]),
-                    )
-                    .timeout(COMMAND_TIMEOUT),
-                );
-                let lines = if read.succeeded() {
-                    services::log_details_of(&services::log_lines_of(&read.stdout, 200))
-                } else {
-                    Vec::new()
-                };
-                snapshot
-                    .logs_read
-                    .insert(service.to_string(), lines.clone());
-                lines
-            };
             findings.extend(encryption_secret_mismatch_findings(
-                &checked_services,
-                &state.containers_seen,
-                &mut logs_once,
+                &services.checked_services,
+                &services.containers,
+                &mut |service| services.logs_read.get(service).cloned().unwrap_or_default(),
                 &settings.trimmed("ENCRYPTION_SECRET_FILE"),
             ));
 
-            findings.extend(probe_url_findings(raw, &state.containers_seen));
+            findings.extend(probe_url_findings(raw, &services.containers));
         }
+        state.services = services;
     }
     if let Some((_, ref root_dir)) = daemon.as_ref().filter(|_| state.docker_works) {
         let root = root_dir.as_str();
@@ -668,8 +623,12 @@ fn collect_docker_and_disk_findings(
             Some(disk) => root_disk_findings_of(disk.free_bytes, disk.total_bytes, root),
             None => Vec::new(),
         };
-        let volume_disks =
-            volume_disks_of(context.runner, &args.folder, env, &state.running_services);
+        let volume_disks = volume_disks_of(
+            context.runner,
+            &args.folder,
+            env,
+            &state.services.running_services,
+        );
         let vol_findings = volume_disk_findings(
             root_df.as_ref(),
             root,
@@ -770,7 +729,12 @@ async fn collect_ingress_and_server_findings(
             }
         }
     } else if docker.docker_works && !is_ready {
-        let inside = if docker.running_services.iter().any(|s| s == APP_SERVICE) {
+        let inside = if docker
+            .services
+            .running_services
+            .iter()
+            .any(|s| s == APP_SERVICE)
+        {
             ask_the_app(context.runner, &args.folder, env)
         } else {
             None
@@ -834,8 +798,8 @@ async fn collect_ingress_and_server_findings(
                     &args.folder,
                     env,
                     settings,
-                    &docker.service_names,
-                    &docker.healthy_services,
+                    &docker.services.service_names,
+                    &docker.services.healthy_services,
                 ));
             }
         }
@@ -1048,9 +1012,9 @@ async fn report_and_render_doctor_outcome(
                 runner: context.runner,
                 raw_config: inputs.raw,
                 now: context.now,
-                service_names: &inputs.docker.service_names,
-                containers: &inputs.docker.containers_seen,
-                waiting: &inputs.docker.waiting_seen,
+                service_names: &inputs.docker.services.service_names,
+                containers: &inputs.docker.services.containers,
+                waiting: &inputs.docker.services.waiting,
                 config_changes: inputs.config_changes,
                 disk_is_low: inputs.docker.disk_is_low,
             };
@@ -1075,8 +1039,8 @@ async fn report_and_render_doctor_outcome(
                 runner: context.runner,
                 env: inputs.env,
                 docker_works: inputs.docker.docker_works,
-                service_names: &inputs.docker.service_names,
-                running_services: &inputs.docker.running_services,
+                service_names: &inputs.docker.services.service_names,
+                running_services: &inputs.docker.services.running_services,
                 server_answer: inputs.answer_json,
                 said,
                 now: context.now,
@@ -1191,7 +1155,7 @@ async fn check(
     // 4. LOG_LEVEL notes using active Compose services.
     findings.extend(log_level_findings_for(
         &settings,
-        docker.compose_services.as_deref(),
+        docker.services.compose_services.as_deref(),
         Some(&env_map),
     ));
 
