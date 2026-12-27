@@ -604,7 +604,8 @@ pub(super) fn format_epoch_ms_iso(ms: i64) -> String {
 /// Cleans a `llmUserMessagePreview` column value into a display title.
 ///
 /// The column holds the question as plain text, or the start of the JSON of
-/// `gen_ai.input.messages` when that could not be read as the call came in.
+/// `gen_ai.input.messages` when that could not be read as the call came in. Where it holds what
+/// the app put before the question, and no question, there is no title.
 pub fn normalize_preview_title(raw: &str) -> String {
     let trimmed = raw.trim();
     let messages = messages_in_json(trimmed);
@@ -618,7 +619,12 @@ pub fn normalize_preview_title(raw: &str) -> String {
         })
         .map(|message| first_line_title(&message_text(message), LLM_TRANSCRIPT_TITLE_LENGTH))
         .unwrap_or_default();
-    if title.is_empty() {
+    let has_app_context = is_app_context(trimmed)
+        || messages
+            .iter()
+            .flat_map(|message| &message.parts)
+            .any(|part| part.part_type == LlmMessagePartType::AppContext);
+    if title.is_empty() && !has_app_context {
         trimmed.to_string()
     } else {
         title
@@ -1436,5 +1442,11 @@ mod tests {
         }
         let blank = r#"{"role":"user","content":"   "}"#;
         assert_eq!(normalize_preview_title(blank), blank);
+        // What an older row, or one whose question was cut off, has of a session of Gemini CLI.
+        let context = "<session_context> This is the Gemini CLI. We are setting up the context for our chat. Today's";
+        let list = format!(r#"[{{"role":"user","parts":[{{"text":"{context}"#);
+        for no_question in [context, list.as_str()] {
+            assert_eq!(normalize_preview_title(no_question), "");
+        }
     }
 }

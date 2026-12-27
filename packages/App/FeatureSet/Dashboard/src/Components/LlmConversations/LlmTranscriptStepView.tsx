@@ -182,6 +182,34 @@ const CutOffNote: FunctionComponent<{ step: LlmTranscriptStep }> = (props: {
 };
 
 /*
+ * What the app told the AI beside the person's words, such as the files of
+ * the folder: closed, as it is not what they said.
+ */
+const AppContext: FunctionComponent<{ step: LlmTranscriptStep }> = (props: {
+  step: LlmTranscriptStep;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (!props.step.context) {
+    return <></>;
+  }
+
+  return (
+    <details
+      className="mt-2 text-xs text-gray-500"
+      data-testid="llm-step-context"
+    >
+      <summary className="cursor-pointer select-none font-medium text-gray-600">
+        {translator.translateText("Context the app added")}
+      </summary>
+      <div className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-white px-3 py-2 text-gray-700 ring-1 ring-inset ring-gray-200">
+        {truncateLlmText(props.step.context, 20_000)}
+      </div>
+    </details>
+  );
+};
+
+/*
  * Thinking, a file or a tool the AI asked for is an answer without a text,
  * and not an empty one.
  */
@@ -674,6 +702,7 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
                 <></>
               )}
               <MediaList media={step.media} />
+              <AppContext step={step} />
             </div>
           </div>
         </div>

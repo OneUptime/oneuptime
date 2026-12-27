@@ -707,7 +707,8 @@ pub(super) fn fingerprint_message(msg: &LlmMessage) -> String {
             LlmMessagePartType::Other => {
                 pieces.push(format!("o:{}", normalize_for_fingerprint(&part.text)));
             }
-            LlmMessagePartType::Reasoning => {}
+            // The next call can have another date in it: that is no new message.
+            LlmMessagePartType::Reasoning | LlmMessagePartType::AppContext => {}
         }
     }
     format!("{}|{}", msg.role, pieces.join("¦"))
@@ -848,6 +849,8 @@ pub(super) struct TranscriptBuilder {
     pub(super) cut_off_histories: HashSet<String>,
     pub(super) instructions_seen: HashSet<String>,
     pub(super) instructions: String,
+    /// What an app told the AI before a question of which nothing arrived.
+    pub(super) context: String,
     pub(super) step_counter: HashMap<String, usize>,
 }
 
@@ -880,6 +883,7 @@ impl TranscriptBuilder {
             at_ms: data.at_ms,
             call: data.call,
             text: data.text,
+            context: String::new(),
             reasoning: data.reasoning,
             media: data.media,
             tool_call_id: data.tool_call_id,
@@ -1076,6 +1080,7 @@ impl TranscriptBuilder {
                 return;
             }
             "user" => {
+                let context = join_part_text(&parts, LlmMessagePartType::AppContext);
                 if !text.is_empty() || !media.is_empty() {
                     self.push_step(NewStep {
                         step_type: LlmTranscriptStepType::UserMessage,
@@ -1089,6 +1094,11 @@ impl TranscriptBuilder {
                         tool_arguments: String::new(),
                         from_history: false,
                     });
+                    if let Some(step) = self.steps.last_mut() {
+                        step.context = context;
+                    }
+                } else if self.context.is_empty() {
+                    self.context = context;
                 }
             }
             "tool" => {
@@ -1578,9 +1588,15 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
         issue_counts.insert(issue.as_str().to_string(), json!(count));
     }
 
+    let instructions = [builder.instructions, builder.context]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
     LlmTranscript {
         steps,
-        instructions: builder.instructions,
+        instructions,
         title,
         start_ms,
         end_ms,

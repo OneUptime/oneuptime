@@ -10991,6 +10991,7 @@
   "Contention": "경합",
   "Contention, VM by VM": "VM별 리소스 경합",
   "Context": "컨텍스트",
+  "Context the app added": "앱이 추가한 컨텍스트",
   "Contingency plan": "비상 계획",
   "Continue": "계속",
   "Continue in {{tab}}": "{{tab}}에서 계속",

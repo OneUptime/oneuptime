@@ -5,6 +5,7 @@
 //! `Common/Types/Telemetry/{LlmCallKind,LlmAnswerIssue,LlmConventions}.ts`).
 
 mod answer_issues;
+mod app_context;
 mod attributes;
 mod call_kind;
 mod claude_model;
@@ -16,6 +17,7 @@ mod providers;
 
 pub use answer_issues::LlmAnswerIssue;
 pub(crate) use answer_issues::{issues_of_row, with_final_status, IssuesOfRow};
+pub use app_context::is_app_context;
 pub use attributes::scalar_to_string;
 pub use call_kind::LlmCallKind;
 pub use claude_model::{claude_model_version, ClaudeModelVersion};
@@ -60,6 +62,9 @@ pub enum LlmMessagePartType {
     /// Provider refusal content.
     #[serde(rename = "refusal")]
     Refusal,
+    /// What the app itself told the AI in a message of the person who uses it.
+    #[serde(rename = "app_context")]
+    AppContext,
     /// Unrecognized structured part rendered as JSON.
     #[serde(rename = "other")]
     Other,
@@ -163,10 +168,18 @@ impl LlmMessage {
         }
     }
 
-    /// The message, a `role`'s unless it says whose it is.
+    /// The message, a `role`'s unless it says whose it is. In a person's, what their app told the
+    /// AI is known as that.
     fn or_role(mut self, role: &str) -> Self {
         if self.role.is_empty() {
             self.role = role.to_string();
+        }
+        if self.role == "user" {
+            for part in &mut self.parts {
+                if part.part_type == LlmMessagePartType::Text && is_app_context(&part.text) {
+                    part.part_type = LlmMessagePartType::AppContext;
+                }
+            }
         }
         self
     }
