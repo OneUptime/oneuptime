@@ -90,7 +90,7 @@ As propostas de proprietários guardam o mesmo que Explicar com IA: as linhas da
 **Segurança de dados → Configurações → OneUptime AI** mostra tudo isso para o seu projeto:
 
 - **O que o OneUptime AI vê**: cada recurso, o que ele envia e nunca envia, o que o inicia, o modelo em que roda e o que fica guardado dele. O modelo é nomeado para quem pode ler os provedores de LLM do projeto.
-- **Mostrar um exemplo**: a entrada exata que **Explicar com IA** enviaria para o seu problema aberto mais arriscado, do jeito que enviaria, com o que **Corrigir com IA** pediria. O contexto de IA do seu projeto, que vem primeiro, é mostrado pelo tamanho dele. Ele mostra só um problema que você pode ler.
+- **Mostrar um exemplo**: a entrada exata que a análise do OneUptime AI enviaria para o seu problema aberto mais arriscado, no idioma do seu projeto, do jeito que enviaria, com o que **Corrigir com IA** pediria. O contexto de IA do seu projeto, que vem primeiro, é mostrado pelo tamanho dele. Ele mostra só um problema que você pode ler.
 
 **Configurações do projeto → IA → Provedores LLM** leva até ela, para quem escolhe o modelo.
 
@@ -98,7 +98,7 @@ As propostas de proprietários guardam o mesmo que Explicar com IA: as linhas da
 
 Cada recurso de IA da Segurança de dados roda no modelo que o seu projeto escolheu:
 
-- **Explicar com IA**, as sugestões de campos e os vereditos sobre descobertas rodam no provedor que uma regra de IA escolhe para o trabalho; senão, no provedor de LLM padrão do seu projeto; senão, no próprio do servidor.
+- A análise, as sugestões de campos e os vereditos sobre descobertas rodam no provedor que uma regra de IA escolhe para o trabalho; senão, no provedor de LLM padrão do seu projeto; senão, no próprio do servidor.
 - Os tipos de dados encontrados nos seus repositórios, **Descrever** e **Regras a partir de uma frase** rodam no provedor de LLM padrão do seu projeto, senão no do próprio servidor.
 - O agente de código de **Corrigir com IA** roda no provedor que uma regra de IA escolhe; senão, em um dos provedores do seu projeto; senão, no próprio do servidor. O agente de código que corrige os vazamentos de telemetria de um serviço também.
 - **Pergunte à IA** roda no provedor escolhido no chat; senão, no padrão do seu projeto.
@@ -127,7 +127,7 @@ No seu projeto, **Vereditos confirmados** em **Configurações do projeto → IA
 ## Próximos passos
 
 :::cards
-- [Integrações da Segurança de dados](/docs/data-security/integrations): O que Explicar com IA e Corrigir com IA fazem em um problema.
+- [Integrações da Segurança de dados](/docs/data-security/integrations): O que a análise do OneUptime AI e Corrigir com IA fazem em um problema.
 - [Provedores de LLM](/docs/ai/llm-provider): Adicione o seu próprio modelo, inclusive um auto-hospedado.
 - [Tipos de dados sensíveis](/docs/data-security/data-types): Como são sugeridos os campos que nenhum detector conseguiu classificar, e como as descobertas são julgadas.
 - [Verificações e problemas da Segurança de dados](/docs/data-security/checks-and-issues): O que cada problema significa, e como corrigi-lo.

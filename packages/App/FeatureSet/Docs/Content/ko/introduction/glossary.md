@@ -312,7 +312,7 @@ OneUptime의 SIEM입니다. 로그, 보안 도구, 그 밖에 여러분이 보�
 
 애플리케이션이 CPU 시간과 메모리를 함수별로 어떻게 쓰는지 보여 주며, OneUptime의 Pyroscope 호환 API로 보내는 프로파일러가 전송합니다.
 
-다른 이름: **성능 프로파일**, **연속 프로파일링**. [프로파일](/docs/telemetry/profiles)을 참고하세요.
+다른 이름: **성능 프로파일**, **프로파일러**, **연속 프로파일링**. [프로파일](/docs/telemetry/profiles)을 참고하세요.
 
 ### AI / LLM
 

@@ -10,7 +10,7 @@ Avstamning viser hvilke tabeller hver tabell er bygget fra, og hvilke pipelines 
 | **dbt** | Hva hver modell er bygget fra, hver bygging som en kjøring, og resultatet av hver test |
 | **Fivetran og Airbyte** | Hver synkronisering som en kjøring av koblingen, og råtabellene den laster |
 | **Jobber i sporene dine** | En Kubernetes CronJob eller en planlagt funksjon, kjøringene dens, og tabellene databasekallene dens leste og skrev |
-| **Visninger** | En visning er bygget fra tabellene den er definert på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, materialiserte visninger i ClickHouse, Databricks, MongoDB) |
+| **Visninger** | En visning er bygget fra tabellene den er definert på (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, visninger og materialiserte visninger i ClickHouse, Databricks, MongoDB) |
 | **Spørringshistorikk** | En spørring som leste én tabell og skrev til en annen (tilgangshistorikken i Snowflake, jobbene i BigQuery, spørringsloggen i Redshift, spørringsloggen i ClickHouse, avstamningstabellen i Databricks) |
 
 Fanen **Opphav** for en tabell viser tabellene den er bygget fra, pipelinene som skriver til den med siste kjøring, og tabellene som er bygget fra den. Hver forbindelse viser hvor den ble sett.
@@ -38,7 +38,7 @@ Hver pil er noe OneUptime har registrert, aldri et gjett. Kortene står fra vens
 
 Søk etter en tabell, tjeneste, pipeline eller dashbord for å beholde det som samsvarer, og alt oppstrøms og nedstrøms for det. Velg et kort for å utheve hele opphavet, se hva det kommer fra og hva det går til, og åpne siden; **Vis bare opphavet** lar bare det stå igjen på kartet. Bryterne ved siden av søket lar tjenester, pipelines eller dashbord stå av. **Liste** viser hver pil som en linje, og er det en telefon åpner med.
 
-Ett kart tegner opptil 400 kort, de sist sette flytene først; når prosjektet ditt har flere, sier kartet fra om det. Det samme kartet leveres av `POST /api/data-observability/lineage/map`, til alle som kan lese dataressurser, og API-nøklene deres. Et kart med flere sier hvor mange tabeller det har utelatt, hver telt én gang, og kan begynne et annet sted: velg en database for å kartlegge flytene til tabellene i den, dashbordene som er bygget på dem, og kortene de forbinder, eller skriv et navn og velg **Søk i hele prosjektet** for å kartlegge flytene til alle tabeller, pipelines, tjenester, dashbord, datasett og datakilder med det i navnet, uansett hvor gamle de er. **Vis hele kartet** går tilbake. Send `{ "dataStoreId": "<database ID>" }` eller `{ "search": "orders" }` for å la API-ets kart begynne et annet sted.
+Ett kart tegner opptil 400 kort, de sist sette flytene først; når prosjektet ditt har flere, sier kartet fra om det. Det samme kartet leveres av `POST /api/data-observability/lineage/map`, til alle som kan lese dataressurser, og API-nøklene deres. Et kart med flere sier hvor mange tabeller det har utelatt, hver telt én gang, og kan begynne et annet sted: velg en database for å kartlegge flytene til tabellene i den, velg et BI-verktøy for å kartlegge dashbordene og kildene i det, eller skriv et navn og velg **Søk i hele prosjektet** for å kartlegge flytene til alle tabeller, pipelines, tjenester, dashbord, datasett og datakilder med det i navnet, uansett hvor gamle de er. **Vis hele kartet** går tilbake. Send `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }` eller `{ "search": "orders" }` for å la API-ets kart begynne et annet sted.
 
 ## OpenLineage
 

@@ -90,7 +90,7 @@ Die Eigentümervorschläge bewahren dasselbe auf wie Mit KI erklären: Die Zeile
 **Datensicherheit → Einstellungen → OneUptime AI** zeigt all das für Ihr Projekt:
 
 - **Was OneUptime AI sieht**: jede Funktion, was sie sendet und nie sendet, was sie startet, das Modell, auf dem sie läuft, und was von ihr aufbewahrt wird. Das Modell wird jedem genannt, der die LLM-Anbieter des Projekts lesen darf.
-- **Beispiel anzeigen**: die genaue Eingabe, die **Mit KI erklären** für Ihr riskantestes offenes Problem senden würde, so wie es sie senden würde, mit dem, was **Mit KI beheben** fragen würde. Der KI-Kontext Ihres Projekts, der zuerst kommt, wird mit seiner Länge gezeigt. Es zeigt nur ein Problem, das Sie lesen dürfen.
+- **Beispiel anzeigen**: die genaue Eingabe, die die Analyse von OneUptime AI für Ihr riskantestes offenes Problem senden würde, in der Sprache Ihres Projekts und so, wie sie sie senden würde, mit dem, was **Mit KI beheben** fragen würde. Der KI-Kontext Ihres Projekts, der zuerst kommt, wird mit seiner Länge gezeigt. Es zeigt nur ein Problem, das Sie lesen dürfen.
 
 **Projekteinstellungen → KI → LLM-Anbieter** verlinkt darauf, für alle, die das Modell wählen.
 
@@ -98,7 +98,7 @@ Die Eigentümervorschläge bewahren dasselbe auf wie Mit KI erklären: Die Zeile
 
 Jede KI-Funktion der Datensicherheit läuft auf dem Modell, das Ihr Projekt gewählt hat:
 
-- **Mit KI erklären**, die Feldvorschläge und die Einschätzungen zu Funden laufen auf dem Anbieter, den eine KI-Regel für die Arbeit wählt, sonst auf dem Standard-LLM-Anbieter Ihres Projekts, sonst auf dem eigenen des Servers.
+- Die Analyse, die Feldvorschläge und die Einschätzungen zu Funden laufen auf dem Anbieter, den eine KI-Regel für die Arbeit wählt, sonst auf dem Standard-LLM-Anbieter Ihres Projekts, sonst auf dem eigenen des Servers.
 - Die in Ihren Datenspeichern gefundenen Datentypen, **Beschreiben** und **Regeln aus einem Satz** laufen auf dem Standard-LLM-Anbieter Ihres Projekts, sonst auf dem eigenen des Servers.
 - Der Code-Agent von **Mit KI beheben** läuft auf dem Anbieter, den eine KI-Regel wählt, sonst auf einem der eigenen Anbieter Ihres Projekts, sonst auf dem eigenen des Servers. Ebenso der Coding-Agent, der die Telemetrielecks eines Dienstes behebt.
 - **KI fragen** läuft auf dem im Chat gewählten Anbieter, sonst auf dem Standard Ihres Projekts.
@@ -127,7 +127,7 @@ In Ihrem Projekt zählt **Übereinstimmende Einschätzungen** unter **Projektein
 ## Nächste Schritte
 
 :::cards
-- [Integrationen der Datensicherheit](/docs/data-security/integrations): Was Mit KI erklären und Mit KI beheben an einem Problem tun.
+- [Integrationen der Datensicherheit](/docs/data-security/integrations): Was die Analyse von OneUptime AI und Mit KI beheben an einem Problem tun.
 - [LLM-Anbieter](/docs/ai/llm-provider): Fügen Sie Ihr eigenes Modell hinzu, auch ein selbst gehostetes.
 - [Sensible Datentypen](/docs/data-security/data-types): Wie die Felder, die kein Detektor zuordnen konnte, vorgeschlagen werden, und wie Funde beurteilt werden.
 - [Prüfungen und Probleme der Datensicherheit](/docs/data-security/checks-and-issues): Was jedes Problem bedeutet und wie Sie es beheben.

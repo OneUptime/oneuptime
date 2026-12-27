@@ -312,7 +312,7 @@ Se [Spårutforskare](/docs/telemetry/traces-explorer#spår-och-spans).
 
 Hur din applikation använder CPU-tid och minne, funktion för funktion, skickat av en profilerare som skickar till OneUptimes Pyroscope-kompatibla API.
 
-Kallas även: **Prestandaprofiler**, **Kontinuerlig profilering**. Se [Profiler](/docs/telemetry/profiles).
+Kallas även: **Prestandaprofiler**, **Profilerare**, **Kontinuerlig profilering**. Se [Profiler](/docs/telemetry/profiles).
 
 ### AI / LLM
 

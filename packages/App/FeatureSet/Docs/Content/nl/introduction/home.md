@@ -202,7 +202,7 @@ Druk overal in het dashboard op `?` om alle sneltoetsen te zien, of open **Hulp*
 
 ### Naar een product gaan
 
-Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de letter binnen anderhalve seconde na `g`.
+Druk op `g` en dan op een letter om direct naar een product te gaan. Druk de letter binnen 1,5 seconde na `g`.
 
 | Toetsen | Gaat naar |
 | --- | --- |

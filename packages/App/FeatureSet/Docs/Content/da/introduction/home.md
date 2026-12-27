@@ -202,7 +202,7 @@ Tryk på `?` hvor som helst i dashboardet for at se alle genveje, eller åbn **H
 
 ### Gå til et produkt
 
-Tryk på `g` og derefter et bogstav for at gå direkte til et produkt. Tryk bogstavet inden for halvanden sekund efter `g`.
+Tryk på `g` og derefter et bogstav for at gå direkte til et produkt. Tryk bogstavet inden for 1,5 sekund efter `g`.
 
 | Taster | Går til |
 | --- | --- |

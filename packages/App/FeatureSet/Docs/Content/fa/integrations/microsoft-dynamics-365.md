@@ -77,12 +77,12 @@ Dataverse چیزی شبیه برچسب‌های Jira ندارد، پس یک پر
 
 | قالب | کاری که می‌کند | آنچه می‌پرسد |
 | --- | --- | --- |
-| **از OneUptime به Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an incident is declared | برای هر حادثه تازه یک پرونده باز می‌کند، با اولویتی که از شدت آن انتخاب شده و شناسه حادثه در ستون پیوند. حادثه‌هایی که از Dynamics 365 اعلام شده‌اند، و حادثه‌های خصوصی، نادیده گرفته می‌شوند. | پنج تنظیم Dynamics 365، مشتری پرونده‌های تازه، و نشانی OneUptime |
 | Resolve the Dynamics 365 case when the incident is resolved | وقتی حادثه رفع شد، پرونده وصل‌شده را به صورت **Problem Solved** می‌بندد، و مانند رفع دستی یک Case Resolution ثبت می‌کند. هرگز پرونده‌ای را دوباره باز نمی‌کند. | پنج تنظیم Dynamics 365 |
 | Copy incident private notes to the Dynamics 365 case | هر یادداشت خصوصی تازه را به صورت یک یادداشت به پرونده وصل‌شده اضافه می‌کند. | پنج تنظیم Dynamics 365 |
 | Copy incident public notes to the Dynamics 365 case | هر یادداشت عمومی تازه را به صورت یک یادداشت به پرونده وصل‌شده اضافه می‌کند، تا کارشناسان بتوانند آنچه صفحه وضعیت می‌گوید را به مشتریان بگویند. | پنج تنظیم Dynamics 365 |
-| **از Dynamics 365 به OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Declare an incident when a Dynamics 365 case is created | برای هر پرونده تازه یک حادثه اعلام می‌کند که از صفحه‌های وضعیت شما دور نگه داشته می‌شود، با شدتی که از اولویت پرونده انتخاب شده، سپس شناسه حادثه را در ستون پیوند پرونده می‌نویسد. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای پرونده‌های تازه |
 | Resolve the incident when its Dynamics 365 case is resolved | وقتی پرونده وصل‌شده رفع شد، حادثه را رفع می‌کند. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای تغییرات وضعیت پرونده |
 | Add Dynamics 365 case notes to the incident as private notes | هر یادداشتی را که یک کارشناس به یک پرونده وصل‌شده اضافه می‌کند، به صورت یادداشت خصوصی روی حادثه کپی می‌کند. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای یادداشت‌های تازه |
@@ -93,11 +93,11 @@ Dataverse چیزی شبیه برچسب‌های Jira ندارد، پس یک پر
 
 | قالب | کاری که می‌کند | آنچه می‌پرسد |
 | --- | --- | --- |
-| **از OneUptime به Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an alert is created | برای هر هشدار تازه یک پرونده باز می‌کند، از جمله هر هشداری که یک مانیتور برمی‌انگیزد. هشدارهایی که از Dynamics 365 ساخته شده‌اند، و هشدارهای خصوصی، نادیده گرفته می‌شوند. | پنج تنظیم Dynamics 365، مشتری پرونده‌های تازه، و نشانی OneUptime |
 | Resolve the Dynamics 365 case when the alert is resolved | وقتی هشدار رفع شد، پرونده وصل‌شده را به صورت **Problem Solved** می‌بندد. | پنج تنظیم Dynamics 365 |
 | Copy alert private notes to the Dynamics 365 case | هر یادداشت خصوصی تازه را به صورت یک یادداشت به پرونده وصل‌شده اضافه می‌کند. | پنج تنظیم Dynamics 365 |
-| **از Dynamics 365 به OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Create an alert when a Dynamics 365 case is created | برای هر پرونده تازه یک هشدار می‌سازد، با شدتی که از اولویت پرونده انتخاب شده، سپس شناسه هشدار را در ستون پیوند پرونده می‌نویسد. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای پرونده‌های تازه |
 | Resolve the alert when its Dynamics 365 case is resolved | وقتی پرونده وصل‌شده رفع شد، هشدار را رفع می‌کند. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای تغییرات وضعیت پرونده |
 | Add Dynamics 365 case notes to the alert as private notes | هر یادداشتی را که یک کارشناس به یک پرونده وصل‌شده اضافه می‌کند، به صورت یادداشت خصوصی روی هشدار کپی می‌کند. | پنج تنظیم Dynamics 365، و یک جریان یا وب‌هوک برای یادداشت‌های تازه |

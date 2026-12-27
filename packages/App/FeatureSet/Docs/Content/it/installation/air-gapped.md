@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Le connessioni che restano sono quelle in [Cosa si collega ancora all'esterno](#cosa-si-collega-ancora-allesterno). Anche le loro impostazioni sono in `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` per l'accesso MCP, e `CLAMAV_HOST` per un tuo daemon ClamAV.
+Le connessioni che restano sono quelle in [Cosa si collega ancora all'esterno](#cosa-si-collega-ancora-allesterno). Anche le loro impostazioni sono in `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` per l'accesso MCP, e `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` o `CLAMAV_HOST` per ClamAV.
 
 ### Aggiornare da un bundle
 
