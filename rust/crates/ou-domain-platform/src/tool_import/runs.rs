@@ -1965,6 +1965,34 @@ mod tests {
                 .status,
             "Failed"
         );
+
+        // `fail_unqueued` marks an unqueued run Failed, wipes apiKey/progress, and returns BadData.
+        let unqueued_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ToolImportRun"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                    "apiKey", "progress", "createdByUserId", "createdByActorType")
+               VALUES ($1, $3, $3, 1, $2, 'PagerDuty', 'Reading', 'enc-key', '{"step":"read"}'::jsonb, $4, 'System')"#,
+        )
+        .bind(unqueued_id)
+        .bind(project_id)
+        .bind(now)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+        let err = fail_unqueued(&pool, &unqueued_id.to_string(), now).await;
+        assert!(matches!(err, DbError::BadData(ref msg) if msg == NOT_QUEUED_MESSAGE));
+        let row: (String, Option<String>, Option<String>, Option<Value>) = sqlx::query_as(
+            r#"SELECT "status", "error", "apiKey", "progress"
+               FROM "ToolImportRun" WHERE "_id" = $1"#,
+        )
+        .bind(unqueued_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(row.0, "Failed");
+        assert_eq!(row.1.as_deref(), Some(NOT_QUEUED_MESSAGE));
+        assert_eq!(row.2, None);
+        assert_eq!(row.3, None);
         Ok(())
     }
 }

@@ -3083,4 +3083,33 @@ mod tests {
         assert_eq!(team.notes, vec![refusal]);
         assert!(!team.is_selectable && !team.is_selected_by_default);
     }
+
+    #[test]
+    fn items_past_per_kind_or_total_import_cap_report_over_limit() {
+        // Exceed Kind::IncidentSeverity's per-kind limit (`max_items()`) -> OverLimit note.
+        let mut snap = ToolImportSnapshot::empty(
+            ToolImportSource::PagerDuty,
+            "2026-01-01T00:00:00.000Z".into(),
+        );
+        let sev_limit = Kind::IncidentSeverity.max_items();
+        snap.incident_severities = (0..=sev_limit)
+            .map(|i| ImportedIncidentSeverity {
+                source_id: format!("sev-{i}"),
+                name: format!("Severity {i}"),
+                description: None,
+                order: (i + 1) as i64,
+                notes: Vec::new(),
+            })
+            .collect();
+        let plan = build_plan(&snap, &ProjectState::default(), &Access::default());
+        let overflow = found(&plan, Kind::IncidentSeverity, &format!("sev-{sev_limit}"));
+        assert_eq!(overflow.action, ToolImportAction::Skip);
+        assert_eq!(
+            overflow.reason,
+            Some(note_with(
+                NoteCode::OverLimit,
+                [("limit", NoteValue::from(sev_limit))]
+            ))
+        );
+    }
 }

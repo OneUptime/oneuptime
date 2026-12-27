@@ -1946,3 +1946,119 @@ impl CloudArmorPolicyBlocklist {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_domain_core::cloud_savings::aws::AwsKeys;
+    use uuid::Uuid;
+
+    #[test]
+    fn explain_failure_classifies_quota_auth_missing_operation_and_read_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let clouds = Arc::new(Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "k".to_string(),
+                secret_access_key: "s".to_string(),
+                session_token: None,
+            },
+        )?);
+        let settings = ConnectionSettings::from_row(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "gcp",
+            Some(&json!({ "wafBlocklist": "rule" })),
+            &ou_crypto::encrypt(r#"{"serviceAccountJson":"{}"}"#, "test-secret"),
+            "test-secret",
+            None,
+        )
+        .map_err(|e| e.message)?;
+        let policy = CloudArmorPolicyRef {
+            id: "projects/acme/global/securityPolicies/edge".to_string(),
+            project: "acme".to_string(),
+            region: None,
+            name: "edge".to_string(),
+        };
+        let blocklist = CloudArmorPolicyBlocklist::new(
+            clouds,
+            settings,
+            policy,
+            "Edge Armor".to_string(),
+            "1a2b3c4d".to_string(),
+            ClientAddress::SourceIp,
+            None,
+        );
+
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status(
+                        "Quota exceeded for security policy rules",
+                        403,
+                        String::new()
+                    )),
+                    true
+                )
+                .template,
+            cloud_waf_reasons::QUOTA_USED_UP
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status("forbidden", 403, String::new())),
+                    true
+                )
+                .template,
+            cloud_waf_reasons::MAY_NOT_WRITE
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status("forbidden", 403, String::new())),
+                    false
+                )
+                .template,
+            cloud_waf_reasons::MAY_NOT_READ
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status("not found", 404, String::new())),
+                    false
+                )
+                .template,
+            cloud_waf_reasons::POLICY_NOT_FOUND
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Operation {
+                        message: "operation failed".to_string()
+                    },
+                    false
+                )
+                .template,
+            cloud_waf_reasons::REFUSED
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status("upstream 500", 500, String::new())),
+                    true
+                )
+                .template,
+            cloud_waf_reasons::REFUSED
+        );
+        assert_eq!(
+            blocklist
+                .explain_failure(
+                    &ApiError::Cloud(CloudError::from_status("upstream 500", 500, String::new())),
+                    false
+                )
+                .template,
+            cloud_waf_reasons::COULD_NOT_READ
+        );
+        Ok(())
+    }
+}

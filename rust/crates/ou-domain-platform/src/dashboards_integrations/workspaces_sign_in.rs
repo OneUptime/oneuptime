@@ -1016,4 +1016,12 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn extract_matrix_localpart_strips_sigil_and_server_suffix() {
+        assert_eq!(extract_matrix_localpart("@alice:matrix.org"), "alice");
+        assert_eq!(extract_matrix_localpart("@bob"), "bob");
+        assert_eq!(extract_matrix_localpart("carol:example.test"), "carol");
+        assert_eq!(extract_matrix_localpart("dave"), "dave");
+    }
 }
