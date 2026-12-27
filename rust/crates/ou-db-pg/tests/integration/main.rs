@@ -18,6 +18,7 @@ mod deleted_resource_limits;
 mod empty_values;
 mod encrypted_columns;
 mod explicit_nulls;
+mod file_bytes;
 mod file_references;
 mod follow_up_turns;
 mod gathering_jobs;
