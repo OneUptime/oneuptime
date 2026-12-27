@@ -5714,8 +5714,8 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
             "startTimeUnixNano": series_start_ns,
             "value": val,
             "retentionDate": retention,
-            "attributes": { "model": "claude-sonnet-4" },
-            "attributeKeys": ["model"]
+            "attributes": { "model": "claude-sonnet-4", "gen_ai.system": "anthropic" },
+            "attributeKeys": ["model", "gen_ai.system"]
         }));
     }
     // Claude Code cacheRead + output tokens (Delta)
@@ -5735,8 +5735,8 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
         "timeUnixNano": t_pt_ns,
         "value": 600.0,
         "retentionDate": retention,
-        "attributes": { "type": "cacheRead", "model": "claude-sonnet-4" },
-        "attributeKeys": ["type", "model"]
+        "attributes": { "type": "cacheRead", "model": "claude-sonnet-4", "gen_ai.system": "anthropic" },
+        "attributeKeys": ["type", "model", "gen_ai.system"]
     }));
     // Codex micro-USD cost = 500_000 -> $0.50!
     metric_rows.push(json!({
@@ -5751,8 +5751,8 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
         "timeUnixNano": t_pt_ns,
         "value": 500_000.0,
         "retentionDate": retention,
-        "attributes": { "model": "gpt-5" },
-        "attributeKeys": ["model"]
+        "attributes": { "model": "gpt-5", "gen_ai.provider.name": "openai" },
+        "attributeKeys": ["model", "gen_ai.provider.name"]
     }));
     // Copilot metric under `copilot_chat.` prefix (for setup-check!)
     metric_rows.push(json!({
@@ -5888,6 +5888,57 @@ async fn r3_t6_04_llm_cumulative_increase_wrapper_dedup_merge_and_full_setup_che
         "expected 3.00 cumulative + 0.50 codex microUSD = 3.50: {body_mu}"
     );
     assert_eq!(mu["totals"]["inputTokens"], json!(600));
+
+    // Filter metric-usage by llmSystem matching gen_ai.system and gen_ai.provider.name.
+    let (st_mu_anth, body_mu_anth) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/metric-usage",
+        &hdrs,
+        Some(json!({
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "dimension": "model",
+            "llmSystem": "anthropic",
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_mu_anth,
+        StatusCode::OK,
+        "llm/metric-usage anthropic: {body_mu_anth}"
+    );
+    let mu_anth: Value = serde_json::from_str(&body_mu_anth)?;
+    assert!(
+        (mu_anth["totals"]["costUsd"].as_f64().unwrap_or(0.0) - 3.00).abs() < 1e-6,
+        "expected only anthropic 3.00: {body_mu_anth}"
+    );
+    assert_eq!(mu_anth["totals"]["inputTokens"], json!(600));
+
+    let (st_mu_oai, body_mu_oai) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/llm/metric-usage",
+        &hdrs,
+        Some(json!({
+            "startTime": start_iso,
+            "endTime": end_iso,
+            "dimension": "model",
+            "llmSystem": "openai",
+        })),
+    )
+    .await?;
+    assert_eq!(
+        st_mu_oai,
+        StatusCode::OK,
+        "llm/metric-usage openai: {body_mu_oai}"
+    );
+    let mu_oai: Value = serde_json::from_str(&body_mu_oai)?;
+    assert!(
+        (mu_oai["totals"]["costUsd"].as_f64().unwrap_or(0.0) - 0.50).abs() < 1e-6,
+        "expected only openai codex 0.50: {body_mu_oai}"
+    );
+    assert_eq!(mu_oai["totals"]["inputTokens"], json!(0));
 
     // 2. /telemetry/llm/usage: merges svc_app deduplicated spans ($0.20, 1000 in, 200 out) + svc_claude ($3.00, 600 in) + svc_codex ($0.50)!
     let (st_u, body_u) = send_json(

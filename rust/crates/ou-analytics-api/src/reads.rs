@@ -274,3 +274,15 @@ pub async fn function_focus(
     let focus = function_focus_of(state, &project_id, &scope, body, READABLE_FRAMES).await?;
     serde_json::from_str(&focus).map_err(|error| AnalyticsApiError::Internal(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_error_converts_into_count_as_read_error() {
+        let ch_err = ou_db_ch::ClickHouseError::Io(std::io::Error::other("io failure"));
+        let converted = CountAsError::from(ch_err);
+        assert!(matches!(converted, CountAsError::Read(_)));
+    }
+}

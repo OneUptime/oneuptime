@@ -691,3 +691,50 @@ pub(super) fn run_log_unwrap(
     }
     Some((parsed.unwrap_or(0.0), labels))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_logql_bytes_handles_all_si_and_iec_units_and_rejects_bad_input() {
+        let cases = [
+            ("512", 512.0),
+            ("512B", 512.0),
+            ("4 kb", 4e3),
+            ("2k", 2e3),
+            ("1.5KiB", 1536.0),
+            ("2ki", 2048.0),
+            ("20MB", 20e6),
+            ("3m", 3e6),
+            ("2MiB", 2.0 * 1024.0_f64.powi(2)),
+            ("1mi", 1024.0_f64.powi(2)),
+            ("5GB", 5e9),
+            ("1g", 1e9),
+            ("2GiB", 2.0 * 1024.0_f64.powi(3)),
+            ("1gi", 1024.0_f64.powi(3)),
+            ("1TB", 1e12),
+            ("2t", 2e12),
+            ("1TiB", 1024.0_f64.powi(4)),
+            ("1ti", 1024.0_f64.powi(4)),
+            ("1PB", 1e15),
+            ("1p", 1e15),
+            ("1PiB", 1024.0_f64.powi(5)),
+            ("1pi", 1024.0_f64.powi(5)),
+            ("1EB", 1e18),
+            ("1e", 1e18),
+            ("1EiB", 1024.0_f64.powi(6)),
+            ("1ei", 1024.0_f64.powi(6)),
+        ];
+        for (raw, expected) in cases {
+            let got = parse_logql_bytes(raw);
+            assert!(
+                got.is_some_and(|v| (v - expected).abs() <= expected.abs() * 1e-12 + 1e-9),
+                "{raw}: got {got:?}, expected {expected}"
+            );
+        }
+        for bad in ["", "   ", ".", "MB", "10ZB", "-5MB"] {
+            assert_eq!(parse_logql_bytes(bad), None, "expected None for {bad:?}");
+        }
+    }
+}

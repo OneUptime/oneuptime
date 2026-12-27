@@ -1650,4 +1650,44 @@ mod tests {
             .unwrap_or_default();
         assert!(append_signal_filters(&mut met_stmt, SIG_METRIC, &met_body, None).is_ok());
     }
+
+    #[test]
+    fn bind_serialized_value_expands_wildcard_and_respects_pattern_cap() {
+        let ctx = HashedAddressContext::new("proj-1", "primary-secret", Some("previous-secret"));
+
+        // Single Wildcard string containing a public IP expands to raw + hashed forms.
+        let single = json!({ "_type": "Wildcard", "value": "203.0.113.7*" });
+        let bound_single = ctx.bind_serialized_value(&single);
+        assert_eq!(bound_single["_type"], "Wildcard");
+        let single_vals = bound_single["value"].as_array();
+        assert!(
+            single_vals.is_some_and(|arr| arr.len() >= 2 && arr[0] == json!("203.0.113.7*")),
+            "{bound_single}"
+        );
+
+        // Array NotWildcard expands each string with hashed forms.
+        let multi = json!({
+            "_type": "NotWildcard",
+            "value": ["*203.0.113.8*", "no-ip-here*"]
+        });
+        let bound_multi = ctx.bind_serialized_value(&multi);
+        assert_eq!(bound_multi["_type"], "NotWildcard");
+        assert!(
+            bound_multi["value"]
+                .as_array()
+                .is_some_and(|arr| arr.len() > 2),
+            "{bound_multi}"
+        );
+
+        // Non-string/non-array value is returned unchanged.
+        let non_str = json!({ "_type": "Wildcard", "value": 42 });
+        assert_eq!(ctx.bind_serialized_value(&non_str), non_str);
+
+        // Exceeding MAX_WILDCARD_PATTERNS leaves the original filter unchanged.
+        let many: Vec<Value> = (0..MAX_WILDCARD_PATTERNS)
+            .map(|i| Value::String(format!("203.0.113.{}*", (i % 200) + 1)))
+            .collect();
+        let over_cap = json!({ "_type": "Wildcard", "value": many });
+        assert_eq!(ctx.bind_serialized_value(&over_cap), over_cap);
+    }
 }

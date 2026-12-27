@@ -1485,4 +1485,91 @@ mod tests {
         let types: Vec<Value> = ids.iter().map(|id| json!(id)).collect();
         assert_eq!(expand_spelling_list(&types), None);
     }
+
+    #[test]
+    fn shared_resource_type_narrows_by_changed_fields_and_intersects_columns() {
+        let pid = "00000000-0000-0000-0000-000000000001";
+        let shared = "Subscriber Notification Template";
+        let tables = model_tables_of_resource_type(Some(shared));
+        assert!(
+            tables.len() >= 2,
+            "expected shared resourceType {shared:?} to map to >= 2 tables"
+        );
+
+        let mut owner = ReaderReads::new(owner_props(pid), None);
+        for table in &tables {
+            owner.ensure_table_read(table);
+        }
+
+        // Field unique to StatusPageSubscriberNotificationTemplate narrows to that single table.
+        let template_only: Map<String, Value> = json!({
+            "resourceType": shared,
+            "changes": [{ "field": "emailSubject" }],
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let read_template = owner.get_entry_read(&template_only);
+        assert!(read_template.is_record_shown);
+        assert_eq!(
+            read_template.table.map(|t| t.table.table_name),
+            Some("StatusPageSubscriberNotificationTemplate")
+        );
+
+        // Field unique to StatusPageSubscriberNotificationTemplateStatusPage narrows to that table.
+        let link_only: Map<String, Value> = json!({
+            "resourceType": shared,
+            "changes": [{ "field": "statusPageId" }],
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let read_link = owner.get_entry_read(&link_only);
+        assert!(read_link.is_record_shown);
+        assert_eq!(
+            read_link.table.map(|t| t.table.table_name),
+            Some("StatusPageSubscriberNotificationTemplateStatusPage")
+        );
+
+        // Ambiguous entry (no changes) keeps both tables and intersects shown_columns.
+        let ambiguous: Map<String, Value> = json!({
+            "resourceType": shared,
+            "changes": [],
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let read_ambiguous = owner.get_entry_read(&ambiguous);
+        assert!(read_ambiguous.is_record_shown);
+        assert!(read_ambiguous.table.is_none());
+        assert!(read_ambiguous.shown_columns.contains("projectId"));
+        assert!(!read_ambiguous.shown_columns.contains("emailSubject"));
+        assert!(!read_ambiguous.shown_columns.contains("statusPageId"));
+
+        // Unknown field (holding is empty) falls back to all tables and intersects shown_columns.
+        let unknown_field: Map<String, Value> = json!({
+            "resourceType": shared,
+            "changes": [{ "field": "nonExistentColumn" }],
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let read_unknown = owner.get_entry_read(&unknown_field);
+        assert!(read_unknown.is_record_shown);
+        assert!(read_unknown.table.is_none());
+        assert!(read_unknown.shown_columns.contains("projectId"));
+
+        // Reader with permission on only one of the sharing tables: disambiguated entry is shown,
+        // ambiguous entry is withheld (fail-closed).
+        let mut partial = ReaderReads::new(
+            member_props(pid, &["ReadStatusPageSubscriberNotificationTemplate"]),
+            None,
+        );
+        for table in &tables {
+            partial.ensure_table_read(table);
+        }
+        assert!(partial.get_entry_read(&template_only).is_record_shown);
+        assert!(!partial.get_entry_read(&link_only).is_record_shown);
+        assert!(!partial.get_entry_read(&ambiguous).is_record_shown);
+    }
 }

@@ -575,6 +575,71 @@ mod tests {
         sorted.reverse();
         assert_eq!(values_at(by_label, &series, query_ms, at(2))?, sorted);
 
+        // When series share the named sort label, compare_label_maps breaks ties by full label set
+        // (differing key, differing value, and differing map length).
+        let tied_raw = vec![
+            RawSeries {
+                labels: BTreeMap::from([
+                    ("__name__".to_string(), "m".to_string()),
+                    ("env".to_string(), "prod".to_string()),
+                    ("z".to_string(), "1".to_string()),
+                ]),
+                samples: vec![SamplePoint {
+                    ts_ms: at(0),
+                    value: 1.0,
+                }],
+                stale_timestamps_ms: Vec::new(),
+            },
+            RawSeries {
+                labels: BTreeMap::from([
+                    ("__name__".to_string(), "m".to_string()),
+                    ("env".to_string(), "prod".to_string()),
+                    ("a".to_string(), "2".to_string()),
+                ]),
+                samples: vec![SamplePoint {
+                    ts_ms: at(0),
+                    value: 2.0,
+                }],
+                stale_timestamps_ms: Vec::new(),
+            },
+            RawSeries {
+                labels: BTreeMap::from([
+                    ("__name__".to_string(), "m".to_string()),
+                    ("env".to_string(), "prod".to_string()),
+                    ("a".to_string(), "1".to_string()),
+                    ("extra".to_string(), "x".to_string()),
+                ]),
+                samples: vec![SamplePoint {
+                    ts_ms: at(0),
+                    value: 3.0,
+                }],
+                stale_timestamps_ms: Vec::new(),
+            },
+            RawSeries {
+                labels: BTreeMap::from([
+                    ("__name__".to_string(), "m".to_string()),
+                    ("env".to_string(), "prod".to_string()),
+                    ("a".to_string(), "1".to_string()),
+                ]),
+                samples: vec![SamplePoint {
+                    ts_ms: at(0),
+                    value: 4.0,
+                }],
+                stale_timestamps_ms: Vec::new(),
+            },
+        ];
+        let tied = SeriesBySelector::named([("m".to_string(), tied_raw)].into());
+        let asc: Vec<f64> = values_at(r#"sort_by_label(m, "env")"#, &tied, query_ms, at(0))?
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(asc, vec![4.0, 3.0, 2.0, 1.0]);
+        let desc: Vec<f64> = values_at(r#"sort_by_label_desc(m, "env")"#, &tied, query_ms, at(0))?
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(desc, vec![1.0, 2.0, 3.0, 4.0]);
+
         for (query, expected) in [
             ("pi()", std::f64::consts::PI),
             ("time()", at(0) as f64 / 1000.0),
