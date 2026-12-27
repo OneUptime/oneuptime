@@ -8,14 +8,15 @@
  *     and diagnose.sh (InstallationHealth);
  *   - Health > Capacity, and the email the Workers' EvaluateInstanceCapacity
  *     job sends the master admins (InstanceCapacity);
- *   - the Master Admin Alerts, by push and SMS (ServerAlerts).
+ *   - the outage notifications to master admins (Rust's
+ *     server_alert_subjects, by the lines of ou_admin's instance_capacity).
  *
  * Each kept numbers of its own. Valkey was near its limit at 70% on
  * Capacity, worth a look at 80% on the card, and an alert at 90%, while
  * ingest refuses telemetry at 85%; a queue was behind on the card at 1000
  * jobs, on Capacity once its oldest job had waited. So the card could say
- * all was well while an email said Valkey was near its limit. Now each reads
- * its lines here, and Tests/Types/InstanceHealth/HealthThresholds.test.ts
+ * all was well while an email said Valkey was near its limit. Now the first
+ * two read their lines here, and Tests/Types/InstanceHealth/HealthThresholds.test.ts
  * fails when one of them keeps a number of its own.
  *
  * Each has three lines:
@@ -26,7 +27,7 @@
  *     value that hovers at the line is told of once (hysteresis). The card,
  *     which keeps no state, says nothing below the near line;
  *   - fix: where things break. Something to fix on the card, critical in
- *     Capacity's email, and a Master Admin Alert, which says it is over once
+ *     Capacity's email, and an outage notification, which says it is over once
  *     the value is back below the near line.
  *
  * Pure, with no Node or browser APIs.
@@ -182,27 +183,5 @@ export function isValkeyMemoryAtFixLine(data: {
   return (
     data.usedBytes >= (data.maxBytes * VALKEY_MEMORY_FIX_PERCENT) / 100 ||
     isValkeyRefusingTelemetry(data)
-  );
-}
-
-/*
- * The same, of a share of maxmemory already worked out, as a Master Admin
- * Alert reads it from INFO (ServerAlerts).
- */
-export function isValkeyMemoryShareAtFixLine(data: {
-  percent: number | null | undefined;
-  telemetryRefusePercent?: number | null | undefined;
-}): boolean {
-  if (!isFiniteNumber(data.percent)) {
-    return false;
-  }
-
-  const refusePercent: number = isFiniteNumber(data.telemetryRefusePercent)
-    ? data.telemetryRefusePercent
-    : 0;
-
-  return (
-    data.percent >= VALKEY_MEMORY_FIX_PERCENT ||
-    (refusePercent > 0 && data.percent >= refusePercent)
   );
 }

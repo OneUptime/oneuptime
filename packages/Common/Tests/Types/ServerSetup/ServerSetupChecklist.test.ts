@@ -40,9 +40,7 @@ import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../../../Types/ServerSending/ServerSetUpProblem";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
-import ServerAlertReachUtil, {
-  ServerAlertReach,
-} from "../../../Types/ServerSending/ServerAlertReach";
+import { ServerAlertReach } from "../../../Types/ServerSending/ServerAlertReach";
 import {
   BackupScriptClickhouseOutcome,
   BackupScriptOffsiteOutcome,
@@ -53,6 +51,7 @@ import {
 import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "../../../Types/ServerSetup/ServerSetupKubernetesBackups";
 import { GlobalRunnerHeartbeats } from "../../../Types/Runner/GlobalRunnerHeartbeats";
 import { seededRandom, SeededRandom } from "../../Helpers/SeededRandom";
+import serverAlertReach from "../../Helpers/ServerAlertReach";
 
 /*
  * WHAT A NEW SERVER NEEDS, AS PURE RULES (#6824).
@@ -147,35 +146,6 @@ function workspaceApps(
   ];
 }
 
-/*
- * Whom outage notifications reach (#12787): push to a master admin's
- * device, an SMS to the number given, or - on a new server - nobody.
- */
-function outageReach(
-  by: "push" | "sms" | "nobody",
-  overrides: { isFallbackOn?: boolean } = {},
-): ServerAlertReach {
-  return ServerAlertReachUtil.getReach({
-    settings: {
-      smsNumber: by === "sms" ? "+15550100" : null,
-      isPushOn: by !== "sms",
-      adminNotificationEmail: null,
-      isMasterAdminsFallbackOn: overrides.isFallbackOn ?? true,
-    },
-    answer: {
-      channels: [
-        channel(ServerSendingChannel.Email, ServerSendingState.Working),
-        channel(ServerSendingChannel.SMS, ServerSendingState.Working),
-        channel(ServerSendingChannel.Push, ServerSendingState.Working),
-      ],
-      globalProbes: null,
-    },
-    masterAdmins: 1,
-    masterAdminsWithDevices: by === "push" ? 1 : 0,
-    devices: by === "push" ? 2 : 0,
-  });
-}
-
 // A server that has just started: nothing set up, nothing chosen.
 function freshFacts(
   overrides: Partial<ServerSetupFacts> = {},
@@ -194,7 +164,7 @@ function freshFacts(
     lastBackup: null,
     hasScheduledBackups: false,
     // No master admin has signed in to the app, and no number is texted.
-    outageNotifications: outageReach("nobody"),
+    outageNotifications: serverAlertReach(),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -219,7 +189,7 @@ function finishedFacts(): ServerSetupFacts {
       lastFailure: null,
     },
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
-    outageNotifications: outageReach("push"),
+    outageNotifications: serverAlertReach({ devices: 2 }),
     isBrowserPushSetUp: true,
     workspaceApps: workspaceApps(
       WorkspaceAppState.Working,
@@ -272,7 +242,6 @@ const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
         id: "runner-1",
         name: "Global Runner",
         lastAlive: NOW.toISOString(),
-        markedOfflineAt: null,
       },
     ],
     silentBefore: daysBeforeNow(0.01),
@@ -283,7 +252,6 @@ const GLOBAL_RUNNERS_SEEN: Array<GlobalRunnerHeartbeats | null> = [
         id: "runner-1",
         name: "Global Runner",
         lastAlive: daysBeforeNow(1),
-        markedOfflineAt: daysBeforeNow(0.9),
       },
     ],
     silentBefore: daysBeforeNow(0.01),
@@ -451,9 +419,9 @@ describe("the catalogue", () => {
         // Whom outage notifications reach (#12787), or not read.
         outageNotifications: [
           null,
-          outageReach("push"),
-          outageReach("sms"),
-          outageReach("nobody"),
+          serverAlertReach({ devices: 2 }),
+          serverAlertReach({ hasNumber: true, isPushOn: false }),
+          serverAlertReach(),
         ][random(4)],
         masterAdminsWithoutTwoFactor: [["admin@example.com"], [], null][
           random(3)
@@ -692,10 +660,19 @@ describe("outage notifications", () => {
 
   test("done while push reaches a master admin's device, or a number is texted", () => {
     expect(
-      status(freshFacts({ outageNotifications: outageReach("push") })),
+      status(
+        freshFacts({ outageNotifications: serverAlertReach({ devices: 2 }) }),
+      ),
     ).toBe(ServerSetupStatus.Done);
     expect(
-      status(freshFacts({ outageNotifications: outageReach("sms") })),
+      status(
+        freshFacts({
+          outageNotifications: serverAlertReach({
+            hasNumber: true,
+            isPushOn: false,
+          }),
+        }),
+      ),
     ).toBe(ServerSetupStatus.Done);
   });
 
@@ -714,9 +691,7 @@ describe("outage notifications", () => {
   });
 
   test("the master admins' own email does not count: it stops with the server's", () => {
-    const reach: ServerAlertReach = outageReach("nobody", {
-      isFallbackOn: true,
-    });
+    const reach: ServerAlertReach = serverAlertReach();
 
     expect(reach.masterAdminsEmail.reaches).toBe(true);
     expect(status(freshFacts({ outageNotifications: reach }))).toBe(
@@ -3344,60 +3319,6 @@ describe("a row whose messages went out and were not delivered", () => {
 
     expect(done!.checks[0]!.status).toBe(ServerSetupStatus.Done);
     expect(done!.checks[0]!.isUndelivered).toBeUndefined();
-  });
-});
-
-/*
- * #12788: outage notifications read the Backups step alone, from the facts
- * it reads, so the step and the notification never disagree.
- */
-describe("the Backups step alone", () => {
-  test("is the step the whole checklist answers, whatever the backups", () => {
-    const cases: Array<ServerSetupFacts> = [
-      freshFacts(),
-      freshFacts({
-        lastScriptBackup: {
-          at: daysBeforeNow(1),
-          succeeded: false,
-          sizeInBytes: null,
-          refused: BackupScriptRefusal.NoRoom,
-        },
-      }),
-      freshFacts({
-        lastScriptBackup: {
-          at: daysBeforeNow(SERVER_SETUP_BACKUP_STALE_AFTER_DAYS + 1),
-          succeeded: true,
-          sizeInBytes: 2048,
-        },
-        installKind: ServerInstallKind.DockerCompose,
-      }),
-      freshFacts({
-        lastScriptBackup: {
-          at: daysBeforeNow(2),
-          succeeded: false,
-          sizeInBytes: null,
-        },
-        choices: chose(
-          ServerSetupCheckId.Backups,
-          ServerSetupChoiceKind.Confirmed,
-        ),
-      }),
-      freshFacts({
-        hasScheduledBackups: true,
-        lastBackup: {
-          succeeded: false,
-          finishedAt: EARLIER,
-          error: "pg_dump: connection refused",
-        },
-      }),
-      finishedFacts(),
-    ];
-
-    for (const facts of cases) {
-      expect(ServerSetupChecklistUtil.getBackupsCheck(facts, NOW)).toEqual(
-        check(facts, ServerSetupCheckId.Backups),
-      );
-    }
   });
 });
 

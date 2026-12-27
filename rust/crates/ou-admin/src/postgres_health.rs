@@ -49,6 +49,9 @@ use crate::datastore_ping::OWN_CONNECTION_DEADLINE;
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, length_of_time, FindingBuilder, HealthFinding,
 };
+use crate::instance_capacity::{
+    POSTGRES_CONNECTIONS_CRITICAL_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+};
 use crate::status_health::InstallationHealthLevel;
 use crate::text::scrub_message;
 
@@ -71,9 +74,6 @@ pub const POSTGRES_HEALTH_FINDINGS: [&str; 8] = [
 /// (`PostgresStartupParamsStripped`).
 pub const POSTGRES_STARTUP_PARAMS_STRIPPED: &str = "postgres-startup-params-stripped";
 
-/// `POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT` and `POSTGRES_CONNECTIONS_FIX_PERCENT`.
-const CONNECTIONS_WARN_PERCENT: f64 = 80.0;
-const CONNECTIONS_FIX_PERCENT: f64 = 90.0;
 /// `POSTGRES_XID_WRAPAROUND_LIMIT`, and the shares of it worth a look and to fix.
 const WRAPAROUND_LIMIT: f64 = 2_000_000_000.0;
 const WRAPAROUND_WARN_PERCENT: f64 = 50.0;
@@ -1029,19 +1029,23 @@ fn connections_finding(
     let id = "postgres-connections";
     let built = if settings.is_behind_pgbouncer {
         // PgBouncer's pools hold the count where they are meant to.
-        if percent < CONNECTIONS_FIX_PERCENT {
+        if percent < POSTGRES_CONNECTIONS_CRITICAL_PERCENT {
             return None;
         }
         finding(id, InstallationHealthLevel::Fix, install_kind)
             .fix(&catalogue.install_words("postgresConnectionsBehindPgBouncer", install_kind))
             .admin_path(catalogue.admin_path("postgres"))
     } else {
-        if percent < CONNECTIONS_WARN_PERCENT {
+        if percent < POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT {
             return None;
         }
         // Where its limits, trend and setting are, on every edition.
-        finding(id, level(percent >= CONNECTIONS_FIX_PERCENT), install_kind)
-            .admin_path(catalogue.admin_path("capacity"))
+        finding(
+            id,
+            level(percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT),
+            install_kind,
+        )
+        .admin_path(catalogue.admin_path("capacity"))
     };
     Some(
         built

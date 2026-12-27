@@ -20,7 +20,6 @@ import InstallationHealthUtil, {
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import {
-  InstallationHealthHistoryPeriod,
   InstallationHealthOpenPeriod,
   InstallationHealthPeriodChanges,
   InstallationHealthPeriodSeen,
@@ -28,18 +27,6 @@ import {
   getInstallationHealthFindingKind,
   planInstallationHealthPeriodChanges,
 } from "../../../Types/InstallationHealth/InstallationHealthHistory";
-import FindingAlertsUtil, {
-  FindingAlertChange,
-  FindingAlertItem,
-  FindingAlertPlan,
-  FindingAlertState,
-} from "../../../Types/ServerSending/FindingAlerts";
-import { ServerAlertChannel } from "../../../Types/ServerSending/ServerAlerts";
-import {
-  ServerChannelStatus,
-  ServerSendingChannel,
-  ServerSendingState,
-} from "../../../Types/ServerSending/ServerSendingStatus";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -796,165 +783,81 @@ describe("the answer", () => {
   });
 });
 
-describe("master admins are told of a finding to fix once", () => {
-  function channels(): Array<ServerChannelStatus> {
-    return [ServerSendingChannel.Email, ServerSendingChannel.Push].map(
-      (channel: ServerSendingChannel): ServerChannelStatus => {
-        return {
-          channel: channel,
-          state: ServerSendingState.Working,
-        } as ServerChannelStatus;
-      },
-    );
+/*
+ * Two reports, 15 minutes apart, of the same container restarting - now
+ * about another container too - are one finding in the Workers' record, so
+ * master admins are told of it once (finding_alerts in Rust tells what the
+ * record opens).
+ */
+test("the next report that finds it still is about the same finding, not a new one", () => {
+  const first: HostChecksState = HostChecksUtil.withReport(
+    {},
+    reportOf(post({ findings: [RESTARTING] })),
+  );
+  const nextAt: Date = minutesAfter(RECEIVED, 15);
+  const second: HostChecksState = HostChecksUtil.withReport(
+    first,
+    reportOf(
+      post({
+        findings: [
+          reportFinding({
+            id: "container-restarting",
+            component: "worker",
+            title: "worker restarted 4 times in the last hour.",
+          }),
+          RESTARTING,
+        ],
+      }),
+      nextAt,
+    ),
+  );
+
+  function changesAt(
+    state: HostChecksState,
+    now: Date,
+    openPeriods: Array<InstallationHealthOpenPeriod>,
+  ): InstallationHealthPeriodChanges {
+    return planInstallationHealthPeriodChanges({
+      openPeriods: openPeriods,
+      answer: InstallationHealthUtil.getAnswer({
+        facts: facts({ hostChecks: HostChecksUtil.getFacts(state, now) }),
+        addressProof: null,
+        checkedAt: now.toISOString(),
+      }),
+      checkedAt: now,
+    });
   }
 
-  /*
-   * The Workers' record, a check every 5 minutes, and what FindingAlerts
-   * tells after each: two reports, 15 minutes apart, of the same container
-   * restarting - now about another container too - are one finding, told
-   * of once.
-   */
-  test("when it opens, and not again at the next report that finds it still", () => {
-    const first: HostChecksState = HostChecksUtil.withReport(
-      {},
-      reportOf(post({ findings: [RESTARTING] })),
-    );
-    const second: HostChecksState = HostChecksUtil.withReport(
-      first,
-      reportOf(
-        post({
-          findings: [
-            reportFinding({
-              id: "container-restarting",
-              component: "worker",
-              title: "worker restarted 4 times in the last hour.",
-            }),
-            RESTARTING,
-          ],
-        }),
-        minutesAfter(RECEIVED, 15),
-      ),
-    );
+  const opened: Array<InstallationHealthPeriodToOpen> = changesAt(
+    first,
+    RECEIVED,
+    [],
+  ).toOpen;
 
-    let open: Array<InstallationHealthOpenPeriod> = [];
-    let state: FindingAlertState = {};
-    const told: Array<FindingAlertChange> = [];
+  expect(
+    opened.map((period: InstallationHealthPeriodToOpen): string => {
+      return period.findingKey;
+    }),
+  ).toEqual(["host-check-container-restarting"]);
 
-    for (let minute: number = 0; minute <= 30; minute += 5) {
-      const now: Date = minutesAfter(RECEIVED, minute);
-      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
-        {
-          facts: facts({
-            hostChecks: HostChecksUtil.getFacts(
-              minute < 15 ? first : second,
-              now,
-            ),
-          }),
-          addressProof: null,
-          checkedAt: now.toISOString(),
-        },
-      );
-      const changes: InstallationHealthPeriodChanges =
-        planInstallationHealthPeriodChanges({
-          openPeriods: open,
-          answer: answer,
-          checkedAt: now,
-        });
+  const next: InstallationHealthPeriodChanges = changesAt(second, nextAt, [
+    {
+      id: "period",
+      findingKey: opened[0]!.findingKey,
+      level: opened[0]!.finding.level,
+      checkCount: 1,
+      clearCheckCount: 0,
+      clearedAt: null,
+      openedAt: RECEIVED,
+      lastFinding: opened[0]!.finding,
+    },
+  ]);
 
-      expect(changes.notSeen).toEqual([]);
-
-      const wereOpen: Array<InstallationHealthOpenPeriod> = open;
-
-      open = [
-        ...changes.toOpen.map(
-          (
-            opened: InstallationHealthPeriodToOpen,
-          ): InstallationHealthOpenPeriod => {
-            return {
-              id: opened.findingKey,
-              findingKey: opened.findingKey,
-              level: opened.finding.level,
-              checkCount: 1,
-              clearCheckCount: 0,
-              clearedAt: null,
-              openedAt: now,
-              lastFinding: opened.finding,
-            };
-          },
-        ),
-        ...changes.seen.map(
-          (
-            seen: InstallationHealthPeriodSeen,
-          ): InstallationHealthOpenPeriod => {
-            const before: InstallationHealthOpenPeriod = wereOpen.find(
-              (period: InstallationHealthOpenPeriod): boolean => {
-                return period.findingKey === seen.findingKey;
-              },
-            )!;
-
-            return {
-              ...before,
-              level: seen.level,
-              checkCount: seen.checkCount,
-              lastFinding: seen.finding,
-            };
-          },
-        ),
-      ];
-
-      const periods: Array<InstallationHealthHistoryPeriod> = open.map(
-        (
-          period: InstallationHealthOpenPeriod,
-        ): InstallationHealthHistoryPeriod => {
-          return {
-            findingKey: period.findingKey,
-            kind: getInstallationHealthFindingKind(period.findingKey),
-            level: period.level,
-            lastLevel: period.lastFinding!.level,
-            openedAt: period.openedAt.toISOString(),
-            lastSeenAt: now.toISOString(),
-            clearedAt: null,
-            closedAt: null,
-            checkCount: period.checkCount,
-            finding: period.lastFinding!,
-            worstFinding: period.lastFinding!,
-          };
-        },
-      );
-      const plan: FindingAlertPlan = FindingAlertsUtil.plan({
-        periods: periods,
-        state: state,
-        answer: {
-          channels: channels(),
-          globalProbes: { total: 0, reporting: 0 },
-        },
-        settings: {
-          smsNumber: null,
-          isPushOn: true,
-          adminNotificationEmail: "ops@example.test",
-          isMasterAdminsFallbackOn: true,
-        },
-        now: now,
-      });
-
-      state = plan.state;
-
-      for (const message of plan.messages) {
-        told.push(message.change);
-        expect(
-          message.items.map((item: FindingAlertItem): string => {
-            return item.findingKey;
-          }),
-        ).toEqual(["host-check-container-restarting"]);
-        state = FindingAlertsUtil.afterSending({
-          state: state,
-          message: message,
-          sentThrough: [ServerAlertChannel.Email],
-          now: now,
-        });
-      }
-    }
-
-    expect(told).toEqual([FindingAlertChange.Opened]);
-  });
+  expect(next.toOpen).toEqual([]);
+  expect(next.notSeen).toEqual([]);
+  expect(
+    next.seen.map((period: InstallationHealthPeriodSeen): string => {
+      return period.findingKey;
+    }),
+  ).toEqual(["host-check-container-restarting"]);
 });

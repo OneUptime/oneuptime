@@ -16,8 +16,12 @@ use ou_admin::custom_channels::{read_custom_channels_that_are_on, CustomChannelF
 use ou_admin::global_probes_disconnected::{
     read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
 };
-use ou_admin::instance_capacity::ClickhouseDiskReading;
-use ou_admin::instance_capacity_read::read_clickhouse_disks;
+use ou_admin::instance_capacity::{
+    clickhouse_disk_critical_percent, clickhouse_disk_near_limit_percent, ClickhouseDiskReading,
+    ClickhouseDiskSettings, CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT,
+    POSTGRES_CONNECTIONS_CRITICAL_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+};
+use ou_admin::instance_capacity_read::{read_clickhouse_disk_settings, read_clickhouse_disks};
 use ou_admin::own_work::{read_global_runners, GlobalRunner};
 use ou_admin::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use ou_admin::probe_work_refusals::{read_work_refusals, ProbeWorkRefusals};
@@ -342,9 +346,8 @@ pub fn stopped_notice(
     }
 }
 
-/// Of a thing told of one by one, what to do now (`ServerAlertsUtil.getNotice`):
-/// the global probes that stopped, while they were read; none for every
-/// other subject.
+/// Of a thing told of one by one, what to do now: the global probes that
+/// stopped, while they were read; none for every other subject.
 pub(super) fn notice_of(
     subject: ServerAlertSubject,
     told: &SubjectState,
@@ -655,9 +658,8 @@ pub fn evaluate_background_work(
     })
 }
 
-/// PostgreSQL's connections judged (`evaluatePostgresConnections`):
-/// failing at 90% of the connections that can be used, working again only
-/// below 80%, nothing to say in between.
+/// PostgreSQL's connections judged: failing at 90% of the connections that can
+/// be used, working again only below 80%, nothing to say in between.
 pub fn evaluate_postgres_connections(
     active_connections: i64,
     max_connections: i64,
@@ -667,7 +669,7 @@ pub fn evaluate_postgres_connections(
     }
     #[allow(clippy::cast_precision_loss)]
     let share = (active_connections as f64 / max_connections as f64) * 100.0;
-    let is_failing = share >= POSTGRES_CONNECTIONS_FIX_PERCENT;
+    let is_failing = share >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
     if !is_failing && share >= POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT {
         return None;
     }
@@ -681,17 +683,14 @@ pub fn evaluate_postgres_connections(
     })
 }
 
-/// ClickHouse's fullest disk judged (`evaluateClickhouseDisk`): failing
-/// once it is critical on Health > Capacity, working again five points
-/// below that, nothing to say in between.
+/// ClickHouse's fullest disk judged: failing once it is critical on Health >
+/// Capacity, working again five points below that, nothing to say in between.
 pub fn evaluate_clickhouse_disk(
     disks: &[ClickhouseDiskReading],
-    near_limit_percent: Option<f64>,
+    settings: Option<ClickhouseDiskSettings>,
 ) -> Option<ClickhouseDiskSignal> {
-    let near_limit = near_limit_percent
-        .filter(|percent| percent.is_finite() && (1.0..=100.0).contains(percent))
-        .unwrap_or(CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT);
-    let critical_percent = CLICKHOUSE_DISK_CRITICAL_PERCENT.max(near_limit);
+    let near_limit = clickhouse_disk_near_limit_percent(settings);
+    let critical_percent = clickhouse_disk_critical_percent(near_limit);
     let fullest = disks
         .iter()
         .filter(|disk| {
@@ -803,34 +802,15 @@ pub(super) async fn read_postgres_connections(pool: &PgPool) -> Option<PostgresC
     evaluate_postgres_connections(backends?, usable)
 }
 
-/// What master admins chose for the notification about ClickHouse's disk
-/// (`readClickhouseDiskSettings`): whether it is on, and from which share the
-/// disk is near its limit.
-pub(super) async fn read_clickhouse_disk_settings(pool: &PgPool) -> (bool, Option<f64>) {
-    let settings: Option<(Option<bool>, Option<i32>)> = sqlx::query_as(
-        r#"SELECT "clickhouseCapacityNotificationEnabled",
-                  "clickhouseCapacityNotificationThresholdPercent"
-           FROM "GlobalConfig"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(GLOBAL_CONFIG_ID)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let (is_on, near_limit) = settings.unwrap_or((None, None));
-    (is_on != Some(false), near_limit.map(f64::from))
-}
-
-/// ClickHouse's writable local disks, judged from `near_limit_percent`
-/// (`readClickhouseDisks`).
+/// ClickHouse's writable local disks, judged by what master admins chose for
+/// them (`readClickhouseDisks`).
 pub(super) async fn read_clickhouse_disk(
     clickhouse: Option<&ClickHouseClient>,
     cluster: &str,
-    near_limit_percent: Option<f64>,
+    settings: ClickhouseDiskSettings,
 ) -> Option<ClickhouseDiskSignal> {
     let disks = read_clickhouse_disks(clickhouse?, cluster).await?;
-    let signal = evaluate_clickhouse_disk(&disks.readings, near_limit_percent)?;
+    let signal = evaluate_clickhouse_disk(&disks.readings, Some(settings))?;
     // That all have room is not known until every replica answered.
     (signal.is_failing || !disks.is_partial).then_some(signal)
 }
@@ -1001,10 +981,10 @@ pub async fn read_subject_signals(
     if valkey.is_none() {
         absent.push(ServerAlertSubject::ValkeyPressure);
     }
-    let (is_disk_watched, near_limit_percent) = read_clickhouse_disk_settings(pool).await;
-    let clickhouse_disk = if is_disk_watched {
+    let disk_settings = read_clickhouse_disk_settings(pool).await;
+    let clickhouse_disk = if disk_settings.is_notification_on {
         let cluster = ClickHouseSettings::cluster_of(env);
-        read_clickhouse_disk(clickhouse, &cluster, near_limit_percent).await
+        read_clickhouse_disk(clickhouse, &cluster, disk_settings).await
     } else {
         absent.push(ServerAlertSubject::ClickhouseDisk);
         None
