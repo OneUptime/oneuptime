@@ -12,18 +12,22 @@
  *
  * This holds:
  *   - how the script reads a suite (its config file, a URL's port, what a
- *     config holds while it runs, its minutes' key) and picks the next suite
- *     to start (one sharing nothing with those running; one it could not read
- *     only when nothing runs);
+ *     config holds while it runs) and picks the next suite to start (the
+ *     first listed that shares nothing with those running; one it could not
+ *     read only when nothing runs);
+ *   - when a group is near its step's limit (past 80% of it), and what the
+ *     warning says;
  *   - the script itself, run against stub suites (a fake `playwright` that
  *     records when each suite ran): two run at once, two sharing a port never
  *     do, a suite whose config cannot be read runs alone, every suite runs
- *     when one fails, an unknown name fails before anything runs, and each
- *     suite's lines reach the log, its own log file and the step summary;
+ *     when one fails, an unknown name fails before anything runs, a slow
+ *     group is warned about and a fast one is not, and each suite's lines
+ *     reach the log, its own log file and the step summary;
  *   - every suite App Test's groups run has a config the script reads (none
  *     is run alone for want of it), with a port;
- *   - App Test runs each group through it, two at a time, after installing
- *     Common (whose esbuild reads the configs), and uploads its logs.
+ *   - App Test runs each group through it, two at a time, with the step's own
+ *     limit, after installing Common (whose esbuild reads the configs), and
+ *     uploads its logs.
  */
 
 const fs = require("fs");
@@ -35,12 +39,11 @@ const yaml = require("js-yaml");
 const {
   EXCLUSIVE,
   configFileOf,
-  minutesKeyOf,
+  nearLimit,
   nextToStart,
   portOf,
   resourcesBySuite,
   resourcesOf,
-  slowestFirst,
 } = require("../../packages/E2E/Scripts/RunUiSuites");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -117,50 +120,10 @@ describe("how the script reads a suite", () => {
     );
     expect(resourcesOf({}, directory)).toEqual([]);
   });
-
-  test("its minutes' key: the suite, or the part its <NAME>_SHARD names", () => {
-    expect(minutesKeyOf("test-event-overview-ui", {})).toBe(
-      "test-event-overview-ui",
-    );
-    expect(
-      minutesKeyOf("test-event-overview-ui", { EVENT_OVERVIEW_SHARD: "1/2" }),
-    ).toBe("test-event-overview-ui 1/2");
-    expect(
-      minutesKeyOf("test-openstack-pages-ui", { OPENSTACK_PAGES_SHARD: "" }),
-    ).toBe("test-openstack-pages-ui");
-    expect(minutesKeyOf("test-alerts", { ALERTS_SHARD: "1/2" })).toBe(
-      "test-alerts",
-    );
-  });
 });
 
 describe("the order suites start in", () => {
-  test("slowest first, one with no minutes first of all, ties as listed", () => {
-    expect(
-      slowestFirst(
-        ["test-a-ui", "test-b-ui", "test-c-ui", "test-d-ui", "test-e-ui"],
-        {
-          "test-a-ui": 1,
-          "test-b-ui": 5,
-          "test-c-ui": 2,
-          "test-d-ui 2/2": 9,
-          "test-e-ui": 2,
-        },
-        { D_SHARD: "2/2" },
-      ),
-    ).toEqual([
-      "test-d-ui",
-      "test-b-ui",
-      "test-c-ui",
-      "test-e-ui",
-      "test-a-ui",
-    ]);
-    expect(
-      slowestFirst(["test-a-ui", "test-new-ui"], { "test-a-ui": 3 }, {}),
-    ).toEqual(["test-new-ui", "test-a-ui"]);
-  });
-
-  test("the next to start shares nothing with those running", () => {
+  test("the next to start is the first listed that shares nothing with those running", () => {
     const resources = new Map([
       ["a", ["port:1", "output:a"]],
       ["b", ["port:2", "output:b"]],
@@ -191,6 +154,44 @@ describe("the order suites start in", () => {
     // A suite nothing is known of runs alone.
     expect(nextToStart(["unknown"], ["a"], resources)).toBeNull();
     expect(nextToStart(["a"], ["unknown"], resources)).toBeNull();
+  });
+});
+
+describe("a group near its step's limit", () => {
+  const results = [
+    { suite: "test-a-ui", minutes: 2.04 },
+    { suite: "test-b-ui", minutes: 14.6 },
+    { suite: "test-c-ui", minutes: 0.4 },
+    { suite: "test-d-ui", minutes: 9.25 },
+  ];
+
+  test.each([
+    ["a fast group", 12, 35, false],
+    ["at 80% exactly", 28, 35, false],
+    ["just past 80%", 28.01, 35, true],
+    ["at its limit", 35, 35, true],
+    ["a limit that is not a whole number", 0.5, 0.6, true],
+    ["no limit given: a run by hand", 90, NaN, false],
+  ])("%s: %d of %d minutes", (_name, minutes, limit, warned) => {
+    expect(nearLimit(minutes, limit, results) !== null).toBe(warned);
+  });
+
+  test("is told with its minutes, its three slowest suites and what to do", () => {
+    expect(nearLimit(29.96, 35, results)).toBe(
+      "This group took 30.0 of the 35 minutes its step may take. Its slowest suites: test-b-ui 14.6, test-d-ui 9.3, test-a-ui 2.0. Move one to a group with more room (each group's summary says what it took), or add a group, in .github/workflows/test.app.yaml.",
+    );
+    // The caller's list keeps its order.
+    expect(
+      results.map((result) => {
+        return result.suite;
+      }),
+    ).toEqual(["test-a-ui", "test-b-ui", "test-c-ui", "test-d-ui"]);
+  });
+
+  test("names what there is when it has fewer than three suites", () => {
+    expect(nearLimit(30, 35, results.slice(0, 1))).toContain(
+      "Its slowest suites: test-a-ui 2.0. Move",
+    );
   });
 });
 
@@ -265,7 +266,6 @@ function run(directory, suites, more = {}) {
       SUITES: suites,
       UI_SUITE_LANES: "2",
       UI_SUITE_ESBUILD: ESBUILD,
-      UI_SUITE_MINUTES: path.join(directory, "minutes.json"),
       UI_SUITE_LOG_DIR: logs,
       GITHUB_STEP_SUMMARY: summary,
       ...more,
@@ -328,13 +328,6 @@ export default { webServer: { command: "node c.js", port: PORT }, outputDir: "ou
       path.join(directory, "c-port.ts"),
       "export const PORT: number = 4901;\n",
     );
-    fs.writeFileSync(
-      path.join(directory, "minutes.json"),
-      JSON.stringify({
-        minutes: { "test-a-ui": 3, "test-b-ui": 2, "test-c-ui": 1 },
-      }),
-    );
-
     const result = run(directory, "test-a-ui test-b-ui test-c-ui");
     const spans = timeline(directory);
 
@@ -364,6 +357,60 @@ export default { webServer: { command: "node c.js", port: PORT }, outputDir: "ou
     expect(log).toContain("running a\n");
     expect(log).toContain("a warning from a\n");
     expect(log).not.toContain("[test-a-ui]");
+  });
+
+  test("starts them in the order they are listed, whatever each takes", () => {
+    const directory = e2e({
+      a: { ms: 100, config: serverConfig("a", 4961) },
+      b: { ms: 300, config: serverConfig("b", 4962) },
+      c: { ms: 200, config: serverConfig("c", 4963) },
+    });
+
+    const result = run(directory, "test-c-ui test-a-ui test-b-ui", {
+      UI_SUITE_LANES: "1",
+    });
+    const spans = timeline(directory);
+
+    expect(result.status).toBe(0);
+    expect(
+      Object.keys(spans).sort((left, right) => {
+        return spans[left][0] - spans[right][0];
+      }),
+    ).toEqual(["c", "a", "b"]);
+  });
+
+  test("warns of a group that took more than 80% of its limit, and passes it", () => {
+    const directory = e2e({
+      quick: { ms: 100, config: serverConfig("quick", 4971) },
+      slow: { ms: 1500, config: serverConfig("slow", 4972) },
+    });
+
+    // 1.2 seconds, in minutes.
+    const result = run(directory, "test-quick-ui test-slow-ui", {
+      UI_SUITE_LIMIT_MINUTES: "0.02",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).toMatch(
+      /^::warning title=UI group near its limit::This group took \d+\.\d of the 0\.02 minutes its step may take\. Its slowest suites: test-slow-ui \d+\.\d, test-quick-ui \d+\.\d\. /m,
+    );
+    expect(result.summary).toMatch(
+      /\n\nThis group took \d+\.\d of the 0\.02 minutes its step may take\.\n$/,
+    );
+  });
+
+  test("says what a fast group took, without a warning", () => {
+    const directory = e2e({ a: { ms: 100, config: serverConfig("a", 4981) } });
+
+    const result = run(directory, "test-a-ui", {
+      UI_SUITE_LIMIT_MINUTES: "35",
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.output).not.toContain("::warning");
+    expect(result.summary).toMatch(
+      /\n\nThis group took 0\.\d of the 35 minutes its step may take\.\n$/,
+    );
   });
 
   test("runs one at a time with UI_SUITE_LANES=1, as before", () => {
@@ -410,9 +457,15 @@ export default { webServer: { command: "node c.js", port: PORT }, outputDir: "ou
       c: { ms: 200, config: serverConfig("c", 4933) },
     });
 
-    const result = run(directory, "test-bad-ui test-b-ui test-c-ui");
+    // Past its limit too: a group that failed is warned about as well.
+    const result = run(directory, "test-bad-ui test-b-ui test-c-ui", {
+      UI_SUITE_LIMIT_MINUTES: "0.01",
+    });
 
     expect(result.status).toBe(1);
+    expect(result.output).toContain(
+      "::warning title=UI group near its limit::This group took",
+    );
     expect(Object.keys(timeline(directory)).sort()).toEqual(["b", "bad", "c"]);
     // npm's own exit code for a script that failed, whatever the script's.
     expect(result.output).toMatch(/✗ test-bad-ui failed \(exit [1-9]\d*\)/);
@@ -518,14 +571,19 @@ describe(`${APP_TEST}: the Dashboard Offline UI groups`, () => {
   });
   const runStep = steps[runIndex];
 
-  test("run each group's suites through the script, two at a time", () => {
+  test("run each group's suites through the script, two at a time, told the step's own limit", () => {
     expect(runStep).toBeDefined();
     expect(runStep["working-directory"]).toBe("packages/E2E");
     expect(runStep.run.trim()).toBe("node Scripts/RunUiSuites.js");
     expect(runStep.env).toEqual({
       SUITES: "${{ matrix.suites }}",
       UI_SUITE_LANES: "2",
+      UI_SUITE_LIMIT_MINUTES: String(runStep["timeout-minutes"]),
     });
+    // And the job's own limit leaves room for its setup beside the step's.
+    expect(offlineJob["timeout-minutes"]).toBeGreaterThan(
+      runStep["timeout-minutes"],
+    );
   });
 
   test("after installing Common, whose esbuild reads the configs", () => {

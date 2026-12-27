@@ -2477,32 +2477,6 @@ apt is told to keep its downloads; on a miss, what apt kept copied out and saved
 under the restore's key; on a hit, the browsers alone, without `--with-deps`;
 the suite last, either way; and a job limit that holds every step's.
 
-### `DashboardOfflineUiBudget.test.js`
-
-Every Dashboard Offline UI group fits its run step with room for a slow runner.
-The run step runs a group's suites two at a time (`RunUiSuites.test.js`): the
-slowest first, each lane starting the next suite as soon as it is free, never
-beside one that shares its port, fixture server or output directory. A runner
-has taken 1.45 times the minutes of another, suite for suite, and the run step
-stops at 35 minutes, so a group is planned at 22 minutes on a runner of median
-speed. `DashboardOfflineUiMinutes.json` holds each suite's minutes beside
-another suite - each part's, `<suite> <i>/<n>`, for a suite run in parts -
-measured from App Test's runs as its `about` says (a suite takes about 1.26
-times its minutes alone beside another). The suite holds every suite a group
-runs to having its minutes there (and nothing there that no group runs); every
-group's suites, started as the script starts them (its own `slowestFirst` and
-`nextToStart`, with what each config holds read by its `resourcesBySuite`), to
-ending within 22, naming a group past it with its minutes, its suites and the
-groups with the most room; and the run step's limit to 22 x 1.45. A suite that
-ends a group alone runs faster than its minutes there, so a group ends a little
-before its planned minutes, never after. A new suite's minutes come from a
-local run (CI=1, its bundle built, nothing else running), times 1.26, until App
-Test's runs measure it. Planned by hand from each group's comment, the groups
-had drifted: on 2026-11-02's six finished App Test runs group 14's suites took
-30.5 minutes at median speed (32.3 on its slowest run). Until 2026-11-17 the
-suite held a group's sum of one-at-a-time minutes to 22, over 22 groups; held
-to what two lanes take, the same suites fit in twelve.
-
 ### `RunUiSuites.test.js`
 
 `packages/E2E/Scripts/RunUiSuites.js` runs a Dashboard Offline UI group's
@@ -2511,17 +2485,22 @@ half of the runner's four CPUs busy and left the rest of a group's runner idle
 for twenty minutes. Two suites never run at once when they share a port, a
 fixture server or an output directory, each read from the suite's Playwright
 config (bundled with esbuild, as Playwright reads it); a config it cannot read
-runs alone. The slowest suites start first, by `DashboardOfflineUiMinutes.json`.
-The suite holds how the script reads a config, a URL's port, a suite's minutes'
-key and which suite starts next; runs the script against stub suites (a fake
-`playwright` that records when each ran) to hold that two run at once, two
-sharing a port never do, an unreadable config runs alone, every suite runs when
-one fails, an unknown name fails before anything runs, and each suite's lines
-reach the log (after its name), its own log file and the step summary; reads
-every suite App Test's groups run, none of which may run alone for want of a
-readable config; and holds App Test to running each group through the script,
-two at a time, after installing Common (whose esbuild reads the configs), with
-`output/playwright/ui-suite-logs` uploaded.
+runs alone. The suites start in the order the group lists them, its slowest
+first. The run step stops at 35 minutes, and one runner has taken 1.45 times the
+minutes of another, so a group that took more than 80% of the limit gets a
+warning on the run's page with its three slowest suites: move one to a group
+with more room (each group's summary says what it took), or add a group.
+The suite holds how the script reads a config and a URL's port, which suite
+starts next, and when a group is warned about; runs the script against stub
+suites (a fake `playwright` that records when each ran) to hold that two run at
+once, two sharing a port never do, an unreadable config runs alone, every suite
+runs when one fails, an unknown name fails before anything runs, a slow group is
+warned about and a fast one is not, and each suite's lines reach the log (after
+its name), its own log file and the step summary; reads every suite App Test's
+groups run, none of which may run alone for want of a readable config; and holds
+App Test to running each group through the script, two at a time, told the
+step's own limit, after installing Common (whose esbuild reads the configs),
+with `output/playwright/ui-suite-logs` uploaded.
 
 ### `DashboardOfflineUiShards.test.js`
 
