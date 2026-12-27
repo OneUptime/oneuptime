@@ -1,19 +1,10 @@
 import { translationKey } from "../Translator";
-import FindingAlertsUtil, {
-  FINDING_ALERTS_STATE_KEY,
-  FindingAlertFindingState,
-  FindingAlertState,
-} from "./FindingAlerts";
 import ServerAlertReachUtil, { ServerAlertReach } from "./ServerAlertReach";
-import ServerAlertsUtil, {
+import {
   ServerAlertChannel,
   ServerAlertCondition,
-  ServerAlertSettings,
-  ServerAlertState,
   ServerAlertSubject,
-  ServerAlertSubjectState,
 } from "./ServerAlerts";
-import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
 
 /*
  * WHAT THE OUTAGE NOTIFICATIONS CARD READS, AND ITS SEND TEST (#12787).
@@ -30,10 +21,9 @@ import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
  * Master admins only. Read strictly: what an older or a broken answer
  * leaves out reaches nobody and took nothing.
  *
- * It answers too what each outage notification tells, when it last told
- * it, and where a message about it goes now (#12788, getTold): the card
- * lists every subject, so what master admins are told, and whom, is said
- * in one place.
+ * It answers too what each outage notification last told, when, and where a
+ * message about it goes now (#12788): the card lists every subject, so what
+ * master admins are told, and whom, is said in one place.
  */
 
 export const SERVER_ALERTS_ROUTE: string = "/global-config/server-alerts";
@@ -74,13 +64,13 @@ export interface ServerAlertTestAnswer {
 }
 
 /*
- * Why a way did not take it, in the server's own words: the card shows
- * these in the reader's language, and a provider's words as they came.
+ * Why a way did not take it, in the server's own words
+ * (rust/crates/ou-workers/tests/fixtures/outage_notifications.json): the card
+ * shows these in the reader's language, and a provider's words as they came.
  */
 export const SERVER_ALERT_NOT_SENT_REASONS: {
   noReason: string;
   noMasterAdminDevice: string;
-  pushTurnedOff: string;
   noOwnEmail: string;
   notANumber: string;
   notAnEmail: string;
@@ -88,9 +78,6 @@ export const SERVER_ALERT_NOT_SENT_REASONS: {
   noReason: translationKey("No reason was given."),
   noMasterAdminDevice: translationKey(
     "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.",
-  ),
-  pushTurnedOff: translationKey(
-    "Push notifications are turned off on this server.",
   ),
   noOwnEmail: translationKey("Your account has no email address."),
   notANumber: translationKey("The number to text is not a phone number."),
@@ -134,64 +121,6 @@ export default class ServerAlertsAnswerUtil {
       reach: ServerAlertReachUtil.parse(json["reach"]),
       told: ServerAlertsAnswerUtil.parseTold(json["told"]),
     };
-  }
-
-  /*
-   * What each subject last told (see ServerAlertToldRow), from what the job
-   * keeps (GlobalConfig.serverAlertState), and where a message about it
-   * goes now (ServerAlertsUtil.getChannels). OneUptime Health's findings
-   * are told finding by finding: theirs is the last told of any. Every
-   * subject, in the enum's order.
-   */
-  public static getTold(data: {
-    serverAlertState: unknown;
-    answer: ServerSendingStatusAnswer;
-    settings: ServerAlertSettings;
-  }): Array<ServerAlertToldRow> {
-    const state: ServerAlertState = ServerAlertsUtil.readState(
-      data.serverAlertState,
-    );
-    const findings: FindingAlertState = FindingAlertsUtil.readState(
-      data.serverAlertState &&
-        typeof data.serverAlertState === "object" &&
-        !Array.isArray(data.serverAlertState)
-        ? (data.serverAlertState as Record<string, unknown>)[
-            FINDING_ALERTS_STATE_KEY
-          ]
-        : null,
-    );
-
-    let lastFinding: FindingAlertFindingState | null = null;
-
-    for (const finding of Object.values(findings)) {
-      if (
-        finding.toldAt &&
-        (!lastFinding?.toldAt ||
-          Date.parse(finding.toldAt) > Date.parse(lastFinding.toldAt))
-      ) {
-        lastFinding = finding;
-      }
-    }
-
-    return Object.values(ServerAlertSubject).map(
-      (subject: ServerAlertSubject): ServerAlertToldRow => {
-        const last: ServerAlertSubjectState | FindingAlertFindingState | null =
-          subject === ServerAlertSubject.HealthFindings
-            ? lastFinding
-            : state[subject] || null;
-
-        return {
-          subject: subject,
-          told: last?.toldAt ? last.told : null,
-          toldAt: last?.toldAt || null,
-          channels: ServerAlertsUtil.getChannels(
-            subject,
-            data.answer,
-            data.settings,
-          ),
-        };
-      },
-    );
   }
 
   // Read strictly: a row it cannot read is left out; no list at all is null.

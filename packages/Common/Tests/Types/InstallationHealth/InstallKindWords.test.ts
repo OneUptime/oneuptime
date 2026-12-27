@@ -1581,7 +1581,6 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
                 id: BUNDLED_GLOBAL_RUNNER_ID,
                 name: "Global Runner",
                 lastAlive: "2026-12-04T11:50:00.000Z",
-                markedOfflineAt: null,
               },
             ],
             silentBefore: "2026-12-04T11:55:00.000Z",

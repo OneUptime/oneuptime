@@ -1388,10 +1388,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a call's outcome, stored as its status message",
   "packages/Common/Types/OnCallDutyPolicy/OnCallTestPage.ts":
     "a test page's status message, stored with its run and read back by its English",
-  "packages/Common/Types/ServerSending/BackupAlerts.ts":
-    "an outage notification's title and body (#12788), sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
-  "packages/Common/Types/InstanceHealth/ValkeyCounters.ts":
-    "the reason a Master Admin Alert gives for Valkey's evicted keys (#12769), in the body sent to master admins by push, SMS and email and drawn on no page: a no-break space would make each SMS of it Unicode",
   "packages/Common/Types/Retention/ResolvedRecordRetention.ts":
     "the API's refusal of how long a resolved record is kept",
   "packages/Common/Types/Telemetry/TelemetryUsage.ts":

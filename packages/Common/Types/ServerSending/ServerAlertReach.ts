@@ -1,61 +1,14 @@
-import ServerSendingStatusUtil, {
-  ServerChannelStatus,
-  ServerSendingChannel,
-  ServerSendingStatusAnswer,
-} from "./ServerSendingStatus";
-
 /*
- * WHOM AN OUTAGE NOTIFICATION REACHES (#12787).
+ * WHOM AN OUTAGE NOTIFICATION REACHES (#12787), as the server answers it
+ * (rust/crates/ou-workers/src/executors/server_alert_card.rs, reach).
  *
- * Outage Notifications (ServerAlerts) are for when nobody looks, above all
- * when the server's own email stops working. On a stock self-hosted server
- * push is on, but it reaches only the devices master admins signed in to
- * the OneUptime app on, and a new server has none; no number is texted; the
- * Admin Notification Email is empty. The feature looked set up and reached
- * nobody, and nothing said so.
- *
- * So this works out who each way reaches now, from what master admins
- * chose, where the server's channels stand and how many devices push
- * reaches. The Outage Notifications card says it ("Push reaches 2 devices
- * of master admins."), and the server setup checklist's Outage
- * notifications step and OneUptime Health say when nobody is reached.
- *
- * While the server's email works, the master admins' own email carries
- * what nothing they chose can (ServerAlertChannel.MasterAdmins). What
- * matters is who is told when the server's email stops working: push and
- * SMS only.
- *
- * Pure.
+ * Outage Notifications are for when nobody looks, above all when the
+ * server's own email stops working. On a new self-hosted server push is on,
+ * but no master admin has a device it reaches, no number is texted and the
+ * Admin Notification Email is empty: it looks set up and reaches nobody. So
+ * the Outage Notifications card says whom each way reaches, and the server
+ * setup checklist and OneUptime Health say when nobody is told.
  */
-
-/*
- * Where master admins chose the notifications go, as ServerAlerts'
- * getServerAlertSettings answers it.
- */
-export interface ServerAlertReachSettings {
-  smsNumber: string | null;
-  isPushOn: boolean;
-  adminNotificationEmail: string | null;
-  isMasterAdminsFallbackOn?: boolean | undefined;
-  /*
-   * The alert destinations (#12789): those elsewhere are told when the
-   * server's email stops; a project on this server is not.
-   */
-  destinations?: { elsewhere: number; onThisServer: number } | undefined;
-}
-
-// What the reach is worked out from.
-export interface ServerAlertReachFacts {
-  settings: ServerAlertReachSettings;
-  // Where the server's own channels stand (ServerSendingStatus).
-  answer: ServerSendingStatusAnswer;
-  // The master admins who can be told: neither disabled nor blocked.
-  masterAdmins: number;
-  // Of them, those with a device push reaches.
-  masterAdminsWithDevices: number;
-  // Their devices push reaches, each once.
-  devices: number;
-}
 
 // One way a notification goes.
 export interface ServerAlertReachWay {
@@ -114,64 +67,6 @@ const readWay: (value: unknown) => ServerAlertReachWay = (
 };
 
 export default class ServerAlertReachUtil {
-  public static getReach(facts: ServerAlertReachFacts): ServerAlertReach {
-    const canSend: (channel: ServerSendingChannel) => boolean = (
-      channel: ServerSendingChannel,
-    ): boolean => {
-      const status: ServerChannelStatus | null =
-        ServerSendingStatusUtil.getChannel(facts.answer, channel);
-
-      return Boolean(status && ServerSendingStatusUtil.canSendNow(status));
-    };
-
-    const devices: number = toCount(facts.devices);
-    const masterAdmins: number = toCount(facts.masterAdmins);
-    const isPushOn: boolean = facts.settings.isPushOn;
-    const canPush: boolean = canSend(ServerSendingChannel.Push);
-    const hasNumber: boolean = Boolean(facts.settings.smsNumber);
-    const canSms: boolean = canSend(ServerSendingChannel.SMS);
-    const canEmail: boolean = canSend(ServerSendingChannel.Email);
-    const hasAdminNotificationEmail: boolean = Boolean(
-      facts.settings.adminNotificationEmail,
-    );
-    const isFallbackOn: boolean =
-      facts.settings.isMasterAdminsFallbackOn === true;
-
-    const push: ServerAlertPushReach = {
-      isOn: isPushOn,
-      canSend: canPush,
-      reaches: isPushOn && canPush && devices > 0,
-      devices: devices,
-      masterAdminsWithDevices: toCount(facts.masterAdminsWithDevices),
-      masterAdmins: masterAdmins,
-    };
-    const sms: ServerAlertReachWay = {
-      isOn: hasNumber,
-      canSend: canSms,
-      reaches: hasNumber && canSms,
-    };
-
-    return {
-      push: push,
-      sms: sms,
-      adminNotificationEmail: {
-        isOn: hasAdminNotificationEmail,
-        canSend: canEmail,
-        reaches: hasAdminNotificationEmail && canEmail,
-      },
-      masterAdminsEmail: {
-        isOn: isFallbackOn,
-        canSend: canEmail,
-        reaches: isFallbackOn && canEmail && masterAdmins > 0,
-        masterAdmins: masterAdmins,
-      },
-      reachesWhenEmailFails:
-        push.reaches ||
-        sms.reaches ||
-        toCount(facts.settings.destinations?.elsewhere) > 0,
-    };
-  }
-
   // Read strictly, as the Admin Dashboard gets it: anything unread reaches nobody.
   public static parse(value: unknown): ServerAlertReach | null {
     if (!value || typeof value !== "object" || Array.isArray(value)) {

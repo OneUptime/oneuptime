@@ -95,9 +95,7 @@ import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
 import Phone from "../../../Types/Phone";
-import ServerAlertReachUtil, {
-  ServerAlertReach,
-} from "../../../Types/ServerSending/ServerAlertReach";
+import { ServerAlertReach } from "../../../Types/ServerSending/ServerAlertReach";
 import {
   SERVER_ALERTS_ROUTE,
   SERVER_ALERTS_TEST_ROUTE,
@@ -109,14 +107,10 @@ import {
   ServerAlertCondition,
   ServerAlertSubject,
 } from "../../../Types/ServerSending/ServerAlerts";
-import {
-  ServerChannelStatus,
-  ServerSendingChannel,
-  ServerSendingState,
-} from "../../../Types/ServerSending/ServerSendingStatus";
 import API from "../../../UI/Utils/API/API";
 import { writeReaderMoment } from "../../../UI/Utils/ReaderMoments";
 import UserUtil from "../../../UI/Utils/User";
+import serverAlertReach from "../../Helpers/ServerAlertReach";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -152,36 +146,6 @@ let told: Array<ServerAlertToldRow> | null = null;
 // What POST /global-config/server-alerts/test answers.
 let testResults: Array<ServerAlertTestResult> = [];
 let fetched: Array<{ method: string; url: string }> = [];
-
-function reachOf(data: {
-  devices: number;
-  smsNumber?: string;
-}): ServerAlertReach {
-  return ServerAlertReachUtil.getReach({
-    settings: {
-      smsNumber: data.smsNumber || null,
-      isPushOn: true,
-      adminNotificationEmail: null,
-      isMasterAdminsFallbackOn: true,
-    },
-    answer: {
-      channels: [
-        ServerSendingChannel.Email,
-        ServerSendingChannel.SMS,
-        ServerSendingChannel.Push,
-      ].map((channel: ServerSendingChannel): ServerChannelStatus => {
-        return {
-          channel: channel,
-          state: ServerSendingState.Working,
-        } as ServerChannelStatus;
-      }),
-      globalProbes: null,
-    },
-    masterAdmins: 1,
-    masterAdminsWithDevices: data.devices > 0 ? 1 : 0,
-    devices: data.devices,
-  });
-}
 
 async function settle(): Promise<void> {
   for (let index: number = 0; index < 20; index++) {
@@ -360,7 +324,7 @@ describe("the card", () => {
  */
 describe("whom it reaches", () => {
   test("how many devices push reaches, in the count's own form", async () => {
-    reach = reachOf({ devices: 2 });
+    reach = serverAlertReach({ devices: 2 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -374,7 +338,7 @@ describe("whom it reaches", () => {
     ).toBe(true);
 
     cleanup();
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -383,7 +347,7 @@ describe("whom it reaches", () => {
   });
 
   test("a new server: push reaches no device, and nobody would be told that email stopped", async () => {
-    reach = reachOf({ devices: 0 });
+    reach = serverAlertReach({ devices: 0 });
     await renderIn();
 
     expect(screen.getByTestId(SERVER_ALERTS_REACH_TEST_ID)).toHaveTextContent(
@@ -395,7 +359,7 @@ describe("whom it reaches", () => {
   });
 
   test("a number to text reaches someone: no warning", async () => {
-    reach = reachOf({ devices: 0, smsNumber: "+15550100" });
+    reach = serverAlertReach({ hasNumber: true });
     await renderIn();
 
     expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
@@ -418,7 +382,7 @@ describe("what master admins are told", () => {
   const OVER_AT: string = "2026-12-03T18:30:00.000Z";
 
   test("each subject, when it last told and of what, and where it goes", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     told = [
       {
         subject: ServerAlertSubject.Email,
@@ -481,7 +445,7 @@ describe("what master admins are told", () => {
   });
 
   test("what was told, unread, still names every subject, without when", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
@@ -500,7 +464,7 @@ describe("what master admins are told", () => {
    * without one fails here.
    */
   test("every subject the job can send has a sentence of its own on the card", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     await renderIn();
 
     const list: HTMLElement = screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID);
@@ -548,7 +512,7 @@ describe("Send Test", () => {
   }
 
   test("says what each way did and what its provider said, in a dialog with one button", async () => {
-    reach = reachOf({ devices: 1 });
+    reach = serverAlertReach({ devices: 1 });
     testResults = [
       { channel: ServerAlertChannel.Push, took: true, said: null },
       {

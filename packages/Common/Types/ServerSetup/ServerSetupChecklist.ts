@@ -1748,36 +1748,6 @@ export default class ServerSetupChecklistUtil {
     };
   }
 
-  /*
-   * The Backups step alone, from the facts it reads, as the whole
-   * checklist answers it: for outage notifications (BackupAlerts, #12788),
-   * which read only those, so the step and the notification never disagree
-   * on them. The schedule that made the backups is one of them (#12900):
-   * left out, a scheduled backup that succeeded was done however old it
-   * was, and a schedule that stopped was told to nobody (#13089). The whole
-   * checklist reads one more, which BackupAlerts' words do not say: what
-   * restoring them proved (#12907). A restore not proven is said by the
-   * step and OneUptime Health alone.
-   */
-  public static getBackupsCheck(
-    facts: Pick<
-      ServerSetupFacts,
-      | "lastBackup"
-      | "lastScriptBackup"
-      | "hasScheduledBackups"
-      | "backupSchedule"
-      | "installKind"
-      | "choices"
-    >,
-    now: Date,
-  ): ServerSetupCheckResult {
-    // evaluateBackups, and the result it builds, read no other fact.
-    return ServerSetupChecklistUtil.evaluateBackups(
-      facts as ServerSetupFacts,
-      now,
-    );
-  }
-
   private static evaluateUpdateChecks(
     facts: ServerSetupFacts,
   ): ServerSetupCheckResult {

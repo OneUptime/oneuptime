@@ -6,7 +6,6 @@ import {
   INSTANCE_CHANGE_RETENTION_IN_DAYS,
   InstanceChange,
   InstanceChangeKind,
-  isKnownAppVersion,
   parseInstanceChange,
   parseInstanceChanges,
 } from "../../../Types/InstallationHealth/InstanceChanges";
@@ -79,15 +78,6 @@ describe("what is kept, and for how long", () => {
     expect(getInstanceChangeNames(names)).toEqual(
       names.slice(0, INSTANCE_CHANGE_MAX_NAMES),
     );
-  });
-
-  test("a version a build named, never an empty or an unknown one", () => {
-    expect(isKnownAppVersion("18.2.0")).toBe(true);
-    expect(isKnownAppVersion("unknown")).toBe(false);
-    expect(isKnownAppVersion(" Unknown ")).toBe(false);
-    expect(isKnownAppVersion("")).toBe(false);
-    expect(isKnownAppVersion(null)).toBe(false);
-    expect(isKnownAppVersion(undefined)).toBe(false);
   });
 });
 

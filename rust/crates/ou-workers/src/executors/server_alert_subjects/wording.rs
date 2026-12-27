@@ -30,9 +30,9 @@ use sqlx::PgPool;
 // The words
 // ============================================================================
 
-/// A message's title and words (`ServerAlertsUtil.getText`), short enough
-/// for an SMS; never a provider's answer that can name a recipient, but
-/// Twilio's error code with what it means.
+/// A message's title and words, short enough for an SMS; never a provider's
+/// answer that can name a recipient, but Twilio's error code with what it
+/// means.
 pub fn text(
     message: &SubjectMessage,
     server: &str,
@@ -164,8 +164,8 @@ pub fn text(
     (format!("{still}: {title}"), format!("{still}: {body}"))
 }
 
-/// The server's own SMS, calls, push, WhatsApp and Telegram
-/// (`ServerChannelAlerts.getText`), from where the channel stands (`status`).
+/// The server's own SMS, calls, push, WhatsApp and Telegram, from where the
+/// channel stands (`status`).
 pub(super) fn channel_text(
     subject: ServerAlertSubject,
     is_failing: bool,
@@ -239,10 +239,9 @@ pub(super) fn channel_text(
     )
 }
 
-/// The custom channels (`CustomChannelAlerts.getText`): the failing ones by
-/// name and why in OneUptime's words ("HTTP 503"), the first two and how
-/// many more - never a URL, as the message also goes to a number and an
-/// address that are nobody's in particular.
+/// The custom channels: the failing ones by name and why in OneUptime's words
+/// ("HTTP 503"), the first two and how many more - never a URL, as the message
+/// also goes to a number and an address that are nobody's in particular.
 pub(super) fn custom_channels_text(
     is_failing: bool,
     server: &str,
@@ -300,10 +299,10 @@ pub(super) fn custom_channels_text(
 /// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
 pub(super) const CUSTOM_CHANNELS_NAMED: usize = 2;
 
-/// Failing, working, or nothing to say (`WorkspaceAppAlerts.isFailing`).
-/// An app not set up, not checked yet, set up in part, or failing without
-/// ever having worked with these settings is OneUptime Health's finding and
-/// Server Setup's line, said to whoever sets it up: not an outage.
+/// Failing, working, or nothing to say. An app not set up, not checked yet, set
+/// up in part, or failing without ever having worked with these settings is
+/// OneUptime Health's finding and Server Setup's line, said to whoever sets it
+/// up: not an outage.
 pub(super) fn workspace_app_is_failing(status: &WorkspaceAppStatus) -> Option<bool> {
     match status.state {
         WorkspaceAppState::Working => Some(false),
@@ -314,10 +313,9 @@ pub(super) fn workspace_app_is_failing(status: &WorkspaceAppStatus) -> Option<bo
     }
 }
 
-/// What a message says has gone wrong with an app, short enough for an SMS
-/// (`WorkspaceAppAlerts`' `PROBLEM_WORDS`): never a provider's answer or a
-/// setting's value, as the message also goes to a number and an address
-/// that are nobody's in particular.
+/// What a message says has gone wrong with an app, short enough for an SMS:
+/// never a provider's answer or a setting's value, as the message also goes to
+/// a number and an address that are nobody's in particular.
 pub(super) fn workspace_app_problem_words(problem: WorkspaceAppProblem) -> Option<&'static str> {
     match problem {
         WorkspaceAppProblem::SettingMissing => None,
@@ -341,8 +339,8 @@ pub(super) fn workspace_app_problem_words(problem: WorkspaceAppProblem) -> Optio
     }
 }
 
-/// The server's own Slack or Microsoft Teams app (`WorkspaceAppAlerts.getText`):
-/// the app and what OneUptime Health found, a title and a sentence.
+/// The server's own Slack or Microsoft Teams app: the app and what OneUptime
+/// Health found, a title and a sentence.
 pub(super) fn workspace_app_text(
     app: WorkspaceApp,
     is_failing: bool,
@@ -385,12 +383,11 @@ pub struct BackupsSignal {
     pub schedule_stop: Option<BackupScheduleStop>,
 }
 
-/// What the Backups step says, as the Outage Notifications tell it
-/// (`BackupAlerts.evaluate`): failing, or out of date; working, made or on a
-/// master admin's word; not set up while there is none; nothing to say of a
-/// failed backup the server made itself, which the Enterprise Edition's own
-/// `BackupNotifications` emails. What restoring them proved is said by the
-/// step and OneUptime Health alone (`getBackupsCheck`).
+/// What the Backups step says, as the Outage Notifications tell it: failing, or
+/// out of date; working, made or on a master admin's word; not set up while
+/// there is none; nothing to say of a failed backup the server made itself,
+/// which the Enterprise Edition's own `BackupNotifications` emails. What
+/// restoring them proved is said by the step and OneUptime Health alone.
 pub fn backups_signal(facts: &BackupFacts, now: DateTime<Utc>) -> Option<BackupsSignal> {
     let check = evaluate_backups(facts, now);
     let signal = BackupsSignal {
@@ -487,12 +484,11 @@ pub(super) fn is_reminded_daily(subject: ServerAlertSubject, signals: &SubjectSi
             != Some(BackupScheduleStop::TurnedOff)
 }
 
-/// Where a backups message says to look (`BackupAlerts`' `SEE_WHY`).
+/// Where a backups message says to look.
 pub(super) const BACKUPS_SEE_WHY: &str = "See Server Setup in the Admin Dashboard.";
 
-/// The server's backups (`BackupAlerts.getText`): failing, in the step's own
-/// sentence; stopped - on a schedule, and why - for how long, never since
-/// what time; or working again.
+/// The server's backups: failing, in the step's own sentence; stopped - on a
+/// schedule, and why - for how long, never since what time; or working again.
 pub(super) fn backups_text(
     is_failing: bool,
     server: &str,
@@ -708,9 +704,8 @@ pub(super) fn global_runners_text(
     (which, body)
 }
 
-/// Twilio's error code in a failure, with what it means
-/// (`ServerChannelAlerts.getTwilioCodeWords`): `Twilio error (\d{4,6})\b`,
-/// a code of five or six digits.
+/// Twilio's error code in a failure, with what it means: a code of five or six
+/// digits, matched as `Twilio error (\d{4,6})\b`.
 pub fn twilio_code_words(last_failure: Option<&str>) -> Option<String> {
     let text = last_failure?;
     let start = text.find("Twilio error ")? + "Twilio error ".len();

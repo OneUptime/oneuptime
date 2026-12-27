@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, length_of_time, FindingBuilder, HealthFinding,
 };
+use crate::instance_capacity::{VALKEY_MEMORY_FIX_PERCENT, VALKEY_MEMORY_NEAR_LIMIT_PERCENT};
 use crate::receiving_history::ReceivingHistory;
 use crate::status_health::InstallationHealthLevel;
 
@@ -48,9 +49,6 @@ pub const VALKEY_HEALTH_FINDINGS: [&str; 6] = [
 /// (`DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT` of the processes that take it in).
 pub const DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT: u64 = 85;
 
-/// `VALKEY_MEMORY_NEAR_LIMIT_PERCENT` and `VALKEY_MEMORY_FIX_PERCENT`.
-const MEMORY_WARN_PERCENT: f64 = 70.0;
-const MEMORY_FIX_PERCENT: f64 = 85.0;
 /// `VALKEY_REJECTED_CONNECTIONS_FIX_COUNT`.
 const REJECTED_CONNECTIONS_FIX_COUNT: u64 = 100;
 /// How far back "lately" reaches (`VALKEY_COUNTER_WINDOW_SECONDS`), the
@@ -325,11 +323,11 @@ pub fn valkey_pressure(
     let percent = (max > 0).then_some(used as f64 / max as f64 * 100.0);
     if let Some(percent) = percent {
         let is_refusing = telemetry_refused_from > 0 && percent >= telemetry_refused_from as f64;
-        if is_refusing || percent >= MEMORY_FIX_PERCENT {
+        if is_refusing || percent >= VALKEY_MEMORY_FIX_PERCENT {
             return failing(format!("memory is at {}% of its limit", percent.round()));
         }
     }
-    let is_near_limit = percent.is_some_and(|percent| percent >= MEMORY_WARN_PERCENT);
+    let is_near_limit = percent.is_some_and(|percent| percent >= VALKEY_MEMORY_NEAR_LIMIT_PERCENT);
     let evicted = recent(
         info.evicted_keys,
         window.map(|window| (window.evicted_keys, window.seconds)),
@@ -466,8 +464,8 @@ fn memory_finding(
     }
     let percent = used as f64 / max as f64 * 100.0;
     let is_refusing = telemetry_refused_from > 0 && percent >= telemetry_refused_from as f64;
-    let is_fix = is_refusing || percent >= MEMORY_FIX_PERCENT;
-    if !is_fix && percent < MEMORY_WARN_PERCENT {
+    let is_fix = is_refusing || percent >= VALKEY_MEMORY_FIX_PERCENT;
+    if !is_fix && percent < VALKEY_MEMORY_NEAR_LIMIT_PERCENT {
         return None;
     }
     let mut built = of_memory(is_fix)

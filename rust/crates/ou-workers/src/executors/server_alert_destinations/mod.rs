@@ -1,11 +1,8 @@
 //! The alert destinations master admins add under Outage Notifications
-//! (#12789, #14399; Node's `ServerAlertDestinations`,
-//! `ServerAlertDestinationEvents`, `ServerAlertDestinationPost`,
-//! `ServerAlertOneUptimeProject`, `ServerAlertDestinationSender` and the
-//! Workers' `TellDestinations`): a signed webhook, a Slack or Microsoft
-//! Teams channel, PagerDuty, Opsgenie, a project on another OneUptime, or a
-//! project on this server - each told what the master admins are told, as
-//! events it can open an incident from and resolve it by.
+//! (#12789, #14399): a signed webhook, a Slack or Microsoft Teams channel,
+//! PagerDuty, Opsgenie, a project on another OneUptime, or a project on this
+//! server - each told what the master admins are told, as events it can open an
+//! incident from and resolve it by.
 //!
 //! What a destination that opens incidents (PagerDuty, Opsgenie, a
 //! OneUptime project) has open is kept under `GlobalConfig."serverAlertState"`'s
@@ -239,7 +236,7 @@ pub(super) fn is_time(text: &str) -> bool {
     DateTime::parse_from_rfc3339(text).is_ok()
 }
 
-/// A destination from what was given (`ServerAlertDestinationsUtil.fromInput`).
+/// A destination from what was given.
 pub(super) fn from_input(json: &Map<String, Value>, id: String) -> Option<ServerAlertDestination> {
     let kind = DestinationKind::read(json.get("kind").and_then(Value::as_str)?)?;
     let mut destination = ServerAlertDestination {
@@ -283,7 +280,7 @@ pub(super) fn from_input(json: &Map<String, Value>, id: String) -> Option<Server
     Some(destination)
 }
 
-/// One kept destination (`ServerAlertDestinationsUtil.readOne`).
+/// One kept destination.
 pub(super) fn read_one(value: &Value) -> Option<ServerAlertDestination> {
     let json = value.as_object()?;
     let id = as_text(json.get("id"));
@@ -300,9 +297,9 @@ pub(super) fn read_one(value: &Value) -> Option<ServerAlertDestination> {
     Some(destination)
 }
 
-/// The destinations kept (`ServerAlertDestinationsUtil.read`): each read
-/// alone, so one that cannot be read is left out and the rest are not;
-/// each id once; at most [`MAX_SERVER_ALERT_DESTINATIONS`].
+/// The destinations kept: each read alone, so one that cannot be read is left
+/// out and the rest are not; each id once; at most
+/// [`MAX_SERVER_ALERT_DESTINATIONS`].
 pub fn read_destinations(value: Option<&Value>) -> Vec<ServerAlertDestination> {
     let parsed;
     let list = match value {
@@ -420,8 +417,7 @@ pub type DestinationOpens = BTreeMap<String, DestinationOpen>;
 /// What every destination has open, by its id (`ServerAlertDestinationState`).
 pub type DestinationState = BTreeMap<String, DestinationOpens>;
 
-/// What the destinations kept have open (`ServerAlertDestinationsUtil.readState`):
-/// of a destination removed, nothing.
+/// What the destinations kept have open: of a destination removed, nothing.
 pub fn read_destination_state(
     value: Option<&Value>,
     destinations: &[ServerAlertDestination],

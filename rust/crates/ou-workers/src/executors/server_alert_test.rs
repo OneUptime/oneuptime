@@ -63,7 +63,7 @@ impl ServerAlertTestResult {
         }
     }
 
-    /// As the Admin Dashboard reads it (`ServerAlertsAnswerUtil.parseTestAnswer`).
+    /// As the Admin Dashboard reads it.
     pub fn to_json(&self) -> Value {
         json!({
             "channel": self.channel.name(),

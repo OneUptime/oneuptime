@@ -295,7 +295,6 @@ function healthyFacts(
           id: "runner-1",
           name: "Global Runner",
           lastAlive: EARLIER,
-          markedOfflineAt: null,
         },
       ],
       silentBefore: "2026-11-10T09:26:00.000Z",

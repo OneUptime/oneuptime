@@ -217,7 +217,6 @@ describe("the global Runners", () => {
         id: "bbbbbbbb-0000-4000-8000-0000000000bb",
         name: "Runner",
         lastAlive: "2026-12-05T11:59:00.000Z",
-        markedOfflineAt: null,
       },
       {
         id: "eeeeeeee-0000-4000-8000-0000000000ee",

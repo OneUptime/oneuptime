@@ -225,7 +225,7 @@ const asText: (value: unknown) => string = (value: unknown): string => {
 
 /*
  * What the server is sent of the form: each kind's fields under the names
- * it reads (ServerAlertDestinationsUtil.fromInput). The form keeps a field
+ * it reads (destination_from_input in Rust). The form keeps a field
  * of each kind apart, so a value typed for one kind never goes with another.
  */
 export const toServerAlertDestinationInput: (

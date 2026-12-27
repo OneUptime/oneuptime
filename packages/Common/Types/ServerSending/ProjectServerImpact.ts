@@ -61,7 +61,7 @@ export const NO_SERVER_IMPACT: Readonly<ProjectServerImpactAnswer> = {
 /*
  * How often a page that shows one asks again, so it goes within ten
  * seconds of the server's answer changing: the server reads its answer
- * again at most this often too (ProjectServerImpactReader).
+ * again at most this often too (server_impact.rs in Rust).
  */
 export const SERVER_IMPACT_READ_AGAIN_SHOWN_MS: number = 5 * 1000;
 
