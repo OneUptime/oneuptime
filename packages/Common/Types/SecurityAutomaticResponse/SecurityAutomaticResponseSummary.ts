@@ -1,4 +1,5 @@
 import { SecurityAutomaticResponseOutcome } from "./SecurityAutomaticResponseOutcome";
+import { SECURITY_AUTOMATIC_RESPONSE_LIMIT_WINDOW_IN_MS } from "./SecurityAutomaticResponsePolicy";
 
 /*
  * WHAT A POLICY'S PAGE SAYS OF IT (#10350): its trial run's summary, and
@@ -14,6 +15,7 @@ export interface SecurityAutomaticResponseSummaryRow {
   value?: string | null | undefined;
   outcome?: SecurityAutomaticResponseOutcome | string | null | undefined;
   doubtSeenAt?: Date | string | null | undefined;
+  createdAt?: Date | string | null | undefined;
   appliedAt?: Date | string | null | undefined;
   timeToBlockInSeconds?: number | null | undefined;
 }
@@ -32,8 +34,10 @@ export interface SecurityAutomaticResponseTrialSummary {
   sparedCannotTell: number;
   // ...its requests came through a proxy nothing vouches for (#11389): the client may have written it.
   sparedUnvouchedProxy: number;
-  // The times it would have stopped at the hourly limit, and paged.
+  // The times (hours) it would have stopped at the hourly limit, and paged.
   wouldHaveStopped: number;
+  // The addresses it would have left alone past the hourly limit.
+  wouldHaveStoppedAddresses: number;
 }
 
 function distinctValues(
@@ -49,6 +53,56 @@ function distinctValues(
   }
 
   return values.size;
+}
+
+function countStoppedHours(
+  rows: ReadonlyArray<SecurityAutomaticResponseSummaryRow>,
+): number {
+  const times: Array<number> = [];
+  let anyStopped: boolean = false;
+
+  for (const row of rows) {
+    if (row.outcome !== SecurityAutomaticResponseOutcome.StoppedAtLimit) {
+      continue;
+    }
+
+    anyStopped = true;
+
+    if (row.createdAt) {
+      const time: number = new Date(row.createdAt).getTime();
+
+      if (Number.isFinite(time)) {
+        times.push(time);
+      }
+    }
+  }
+
+  if (!anyStopped) {
+    return 0;
+  }
+
+  if (times.length === 0) {
+    return 1;
+  }
+
+  times.sort((a: number, b: number): number => {
+    return a - b;
+  });
+
+  let hours: number = 0;
+  let lastPage: number | null = null;
+
+  for (const time of times) {
+    if (
+      lastPage === null ||
+      time - lastPage >= SECURITY_AUTOMATIC_RESPONSE_LIMIT_WINDOW_IN_MS
+    ) {
+      hours += 1;
+      lastPage = time;
+    }
+  }
+
+  return hours;
 }
 
 // A trial run's actions, as its summary counts them: each address once.
@@ -100,11 +154,13 @@ export function summarizeSecurityAutomaticResponseTrial(
         );
       },
     ),
-    wouldHaveStopped: rows.filter(
+    wouldHaveStopped: countStoppedHours(rows),
+    wouldHaveStoppedAddresses: distinctValues(
+      rows,
       (row: SecurityAutomaticResponseSummaryRow): boolean => {
         return row.outcome === SecurityAutomaticResponseOutcome.StoppedAtLimit;
       },
-    ).length,
+    ),
   };
 }
 

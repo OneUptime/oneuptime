@@ -146,6 +146,7 @@ const finishedTrial: Partial<SecurityAutomaticResponseOverviewPolicy> = {
     sparedCannotTell: 0,
     sparedUnvouchedProxy: 0,
     wouldHaveStopped: 0,
+    wouldHaveStoppedAddresses: 0,
   },
 };
 
@@ -303,6 +304,7 @@ describe("what it would have done, and did", () => {
             sparedCannotTell: 1,
             sparedUnvouchedProxy: 2,
             wouldHaveStopped: 1,
+            wouldHaveStoppedAddresses: 300,
           },
         }),
         translator: english,
@@ -315,6 +317,25 @@ describe("what it would have done, and did", () => {
       "It could not tell whether signed-in users had used 1 address, so it left it for a person.",
       "It left 2 addresses for a person: they came through a private address you haven't listed as a proxy, which may have passed on what the client wrote.",
       "It would have reached the hourly limit of automatic blocks once, and paged your security owners.",
+      "It would have left 300 addresses alone past the hourly limit.",
+    ]);
+
+    expect(
+      writeTrialSummary({
+        policy: policy({
+          ...finishedTrial,
+          trialSummary: {
+            ...finishedTrial.trialSummary!,
+            wouldActOn: 50,
+            wouldHaveStopped: 2,
+            wouldHaveStoppedAddresses: 600,
+          },
+        }),
+        translator: english,
+      }).slice(2),
+    ).toEqual([
+      "It would have reached the hourly limit of automatic blocks 2 times, and paged your security owners.",
+      "It would have left 600 addresses alone past the hourly limit.",
     ]);
 
     expect(
@@ -331,6 +352,44 @@ describe("what it would have done, and did", () => {
     ).toEqual([
       "None had signed-in users.",
       "It left 4 of your own addresses alone.",
+    ]);
+  });
+
+  test("says none had signed-in users only when that is known of all of them", () => {
+    expect(
+      writeTrialSummary({
+        policy: policy({
+          ...finishedTrial,
+          trialSummary: {
+            ...finishedTrial.trialSummary!,
+            wouldActOn: 10,
+            sparedCannotTell: 1,
+          },
+        }),
+        translator: english,
+      }),
+    ).toEqual([
+      "In 7 days this would have challenged 10 addresses.",
+      "None were yours.",
+      "It could not tell whether signed-in users had used 1 address, so it left it for a person.",
+    ]);
+
+    expect(
+      writeTrialSummary({
+        policy: policy({
+          ...finishedTrial,
+          trialSummary: {
+            ...finishedTrial.trialSummary!,
+            wouldActOn: 10,
+            wouldHaveLifted: 1,
+          },
+        }),
+        translator: english,
+      }),
+    ).toEqual([
+      "In 7 days this would have challenged 10 addresses.",
+      "None were yours.",
+      "A signed-in user was seen later from 1 of them, so it would have lifted that block.",
     ]);
   });
 

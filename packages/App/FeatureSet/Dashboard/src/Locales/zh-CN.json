@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "渠道 {{channel}} 已在此服务器上关闭，因此其步骤不会被发送。请在 Admin Dashboard 的 {{customChannels}} 中将其开启。",
   "The report did not reach any subscriber: {{problem}}.": "报告未送达任何订阅者：{{problem}}。",
   "1 subscriber did not receive the report: {{problem}}.": "1 位订阅者未收到报告：{{problem}}。",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} 位订阅者未收到报告：{{problem}}。"
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} 位订阅者未收到报告：{{problem}}。",
+  "It would have left {{count}} addresses alone past the hourly limit.": "超过每小时上限后，它将不对 {{count}} 个地址采取措施。",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "超过每小时上限后，它将不对 {{count}} 个地址采取措施。"
 }

@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Канал {{channel}} отключён на этом сервере, поэтому его шаги не отправляются. Включите его в Admin Dashboard, в разделе {{customChannels}}.",
   "The report did not reach any subscriber: {{problem}}.": "Отчёт не дошёл ни до одного подписчика: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "1 подписчик не получил отчёт: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} подписчиков не получили отчёт: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} подписчиков не получили отчёт: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "После часового лимита она оставила бы без изменений адресов: {{count}}.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "После часового лимита она оставила бы без изменений {{count}} адрес."
 }

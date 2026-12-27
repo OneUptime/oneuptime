@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Het kanaal {{channel}} staat uit op deze server, dus de stappen ervan worden niet verstuurd. Zet het aan in het Admin Dashboard, onder {{customChannels}}.",
   "The report did not reach any subscriber: {{problem}}.": "Het rapport heeft geen enkele abonnee bereikt: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "1 abonnee heeft het rapport niet ontvangen: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnees hebben het rapport niet ontvangen: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnees hebben het rapport niet ontvangen: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "Het zou {{count}} adressen ongemoeid hebben gelaten na de uurlimiet.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Het zou {{count}} adres ongemoeid hebben gelaten na de uurlimiet."
 }

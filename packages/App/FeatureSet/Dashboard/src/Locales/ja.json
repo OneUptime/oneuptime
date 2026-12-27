@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "チャネル「{{channel}}」はこのサーバーでオフになっているため、そのステップは送信されません。Admin Dashboard の {{customChannels}} でオンにしてください。",
   "The report did not reach any subscriber: {{problem}}.": "レポートはどの購読者にも届きませんでした: {{problem}}。",
   "1 subscriber did not receive the report: {{problem}}.": "1人の購読者にレポートが届きませんでした: {{problem}}。",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}}人の購読者にレポートが届きませんでした: {{problem}}。"
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}}人の購読者にレポートが届きませんでした: {{problem}}。",
+  "It would have left {{count}} addresses alone past the hourly limit.": "1時間あたりの上限を超えた{{count}}件のアドレスはそのままにしていました。",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "1時間あたりの上限を超えた{{count}}件のアドレスはそのままにしていました。"
 }

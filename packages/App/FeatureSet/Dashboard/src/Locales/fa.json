@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. آن را در Admin Dashboard، در بخش {{customChannels}} روشن کنید.",
   "The report did not reach any subscriber: {{problem}}.": "گزارش به هیچ مشترکی نرسید: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "۱ مشترک گزارش را دریافت نکرد: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} مشترک گزارش را دریافت نکردند: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} مشترک گزارش را دریافت نکردند: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "پس از سقف ساعتی {{count}} نشانی را بدون اقدام رها می‌کرد.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "پس از سقف ساعتی {{count}} نشانی را بدون اقدام رها می‌کرد."
 }

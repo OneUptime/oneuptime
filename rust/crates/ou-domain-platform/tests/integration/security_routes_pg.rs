@@ -2118,6 +2118,30 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     .await?;
     seed_action(
         &pool,
+        (project_id, guessing),
+        ("203.0.113.10", "StoppedAtLimit", true),
+        240,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("203.0.113.11", "StoppedAtLimit", true),
+        235,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
+        (project_id, guessing),
+        ("203.0.113.12", "StoppedAtLimit", true),
+        120,
+        None,
+    )
+    .await?;
+    seed_action(
+        &pool,
         (project_id, own),
         ("198.51.100.9", "Blocked", false),
         10,
@@ -2174,6 +2198,11 @@ id: acf2a37e-301a-46de-87c7-d4343f3a8445
     assert_eq!(guessing_json["trialDaysLeft"], 5);
     assert_eq!(guessing_json["trialSummary"]["wouldActOn"], 1);
     assert_eq!(guessing_json["trialSummary"]["sparedSignedIn"], 1);
+    assert_eq!(guessing_json["trialSummary"]["wouldHaveStopped"], 2);
+    assert_eq!(
+        guessing_json["trialSummary"]["wouldHaveStoppedAddresses"],
+        3
+    );
     assert_eq!(
         guessing_json["matchConditions"]["mitreTechniques"],
         json!(["T1110"])

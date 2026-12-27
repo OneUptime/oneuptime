@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "चैनल {{channel}} इस सर्वर पर बंद है, इसलिए इसके चरण नहीं भेजे जाते। इसे Admin Dashboard में {{customChannels}} के अंतर्गत चालू करें।",
   "The report did not reach any subscriber: {{problem}}.": "रिपोर्ट किसी भी सब्सक्राइबर तक नहीं पहुँची: {{problem}}।",
   "1 subscriber did not receive the report: {{problem}}.": "1 सब्सक्राइबर को रिपोर्ट नहीं मिली: {{problem}}।",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} सब्सक्राइबरों को रिपोर्ट नहीं मिली: {{problem}}।"
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} सब्सक्राइबरों को रिपोर्ट नहीं मिली: {{problem}}।",
+  "It would have left {{count}} addresses alone past the hourly limit.": "प्रति घंटे की सीमा के बाद यह {{count}} पतों पर कोई कार्रवाई नहीं करती।",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "प्रति घंटे की सीमा के बाद यह {{count}} पते पर कोई कार्रवाई नहीं करती।"
 }
