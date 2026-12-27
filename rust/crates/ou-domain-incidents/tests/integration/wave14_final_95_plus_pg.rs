@@ -74,8 +74,9 @@ use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, Ex
 use ou_domain_incidents::policy_runs::in_flight::{keep_move_on_in_flight, MoveOnInFlight};
 use ou_domain_incidents::policy_runs::page_again::{page_again_after_ack_timeout, PageAgainDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
-use ou_domain_incidents::policy_runs::schedule_handoff::{
-    tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
+use ou_domain_incidents::policy_runs::schedule_handoff::HandoffDeps;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    refresh_one_schedule_roster, RosterRefresh,
 };
 use ou_domain_incidents::policy_runs::severity_rule_backfill::{
     backfill_severity, queue_backfill, run_backfill_notification_rules_for_new_severities,
@@ -3727,29 +3728,31 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
         user_groups: None,
     };
     assert!(format!("{handoff_deps:?}").contains("HandoffDeps"));
-    let prev_roster = StoredRoster {
-        current_user_id: Some(s.user1),
-        handoff_at: Some(now),
-        start_at: Some(now - ChronoDuration::hours(8)),
-        ..StoredRoster::default()
-    };
-    let next_roster = StoredRoster {
-        current_user_id: Some(s.user2),
-        handoff_at: Some(now + ChronoDuration::hours(8)),
-        start_at: Some(now),
-        ..StoredRoster::default()
-    };
-    let spoke = tell_schedule_handoff(
-        &handoff_deps,
-        sched_id,
-        &prev_roster,
-        &next_roster,
-        &HandoffTurn::default(),
-        now,
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "currentUserIdOnRoster" = $2, "rosterStartAt" = $3, "rosterHandoffAt" = $4
+           WHERE "_id" = $1"#,
     )
+    .bind(sched_id)
+    .bind(s.user1)
+    .bind(now - ChronoDuration::hours(8))
+    .bind(now + ChronoDuration::hours(1))
+    .execute(&pool)
     .await?;
+    let refreshed = refresh_one_schedule_roster(&handoff_deps, sched_id, now).await?;
     on_their_way::finish().await;
-    assert_eq!(spoke.len(), 1);
+    assert_eq!(refreshed, RosterRefresh::Changed);
+    // Nobody takes turns in it, so user1 is not on call any more, and the next run writes the time
+    // that could not be written now.
+    let left: (Option<Uuid>, bool) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", "rosterHandoffAt" <= $2
+           FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(sched_id)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left, (None, true));
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_timelog ON "OnCallDutyPolicyTimeLog""#)
         .execute(&pool)
         .await?;

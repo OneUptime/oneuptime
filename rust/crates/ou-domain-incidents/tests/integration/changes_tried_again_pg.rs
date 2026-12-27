@@ -52,7 +52,7 @@ fn dan_covers(policy: Option<Uuid>) -> Value {
 }
 
 /// What is told as `begun` is on call for `policy` in place of `ended`.
-fn in_place_of(policy: &str, begun: &str, ended: &str) -> Vec<(String, String)> {
+pub(crate) fn in_place_of(policy: &str, begun: &str, ended: &str) -> Vec<(String, String)> {
     let mut both = vec![
         told(begun, &format!("You are now on-call for {policy}")),
         told(ended, &format!("You are no longer on-call for {policy}")),
@@ -173,12 +173,10 @@ async fn whatever_else_changes_who_is_on_call_is_worked_out_with_the_next_run() 
     hand_over(&w, Utc::now()).await?;
     assert_eq!(on_call_in(&w, nights).await?.as_deref(), Some("Bob"));
 
-    // Payments alone pages it from now on, so its own override counts.
+    // Payments alone pages it from now on, so the schedule has Dan too, as Payments had before: that
+    // is no news for the people of Payments (#20889).
     change_without(&w, PAGED, archive(&w, old, true)).await?;
-    assert_eq!(
-        next_run(&w, nights).await?,
-        in_place_of("Payments", "dan", "bob")
-    );
+    assert_eq!(next_run(&w, nights).await?, NOBODY);
     assert_eq!(on_call_in(&w, nights).await?.as_deref(), Some("Dan"));
 
     // Search pages it as well, and Bob is not away for Search.

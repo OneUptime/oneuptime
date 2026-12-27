@@ -189,7 +189,7 @@ Les applications de calendrier ne délivrent pas les alarmes des flux abonnés �
 3. Choisissez comment les rappels vous parviennent sous **Avant le début de ma permanence d'astreinte** dans **Paramètres utilisateur** > **Paramètres de notification** (onglet Astreinte). L'e-mail et le push sont activés par défaut.
 :::
 
-Chaque rappel est envoyé une fois par permanence. Le message nomme le planning, les politiques via lesquelles il alerte et l'heure de début dans votre fuseau horaire.
+Chaque rappel est envoyé une fois par permanence. Le message nomme le planning, les politiques qui vous alertent pendant cette permanence et l'heure de début dans votre fuseau horaire. Quand quelqu'un ne vous remplace que sur une politique, le rappel de cette politique lui est envoyé, et vous recevez celui des autres.
 
 - Une permanence qui tombe dans l'un de vos délais à cause d'un remplacement tardif — quelqu'un vous confie une permanence 20 minutes avant son début — reçoit immédiatement un seul rappel de rattrapage.
 - Si une permanence pour laquelle vous avez été rappelé est confiée à quelqu'un d'autre, vous recevez **Ma prochaine permanence d'astreinte est réattribuée**, un type d'événement distinct pour pouvoir le désactiver séparément.

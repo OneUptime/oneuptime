@@ -189,7 +189,7 @@ Kalenderapps leverer ikke alarmer fra abonnerede feeds — Google smider dem væ
 3. Vælg, hvordan påmindelser når dig, under **Før min vagt starter** på **Brugerindstillinger** > **Notifikationsindstillinger** (fanen Vagt). E-mail og push er slået til som standard.
 :::
 
-Hver påmindelse sendes én gang pr. vagt. Beskeden nævner vagtplanen, de politikker, den tilkalder igennem, og starttidspunktet i din tidszone.
+Hver påmindelse sendes én gang pr. vagt. Beskeden nævner vagtplanen, de politikker, der tilkalder dig på vagten, og starttidspunktet i din tidszone. Når nogen kun dækker for dig på én politik, bliver de påmindet om den politik og du om de andre.
 
 - En vagt, der på grund af en sen override lander inden for et af dine påmindelsestidspunkter — nogen giver dig en vagt 20 minutter før, den starter — får straks én indhentningspåmindelse.
 - Gives en vagt, du er blevet påmindet om, til en anden, får du **Min kommende vagt bliver tildelt en anden**, en særskilt hændelsestype, så den kan gøres lydløs for sig.

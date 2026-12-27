@@ -17,8 +17,7 @@ pub(crate) struct ResolvedShifts {
     /// The roster's: with the overrides of the policy that pages the schedule when it is the only
     /// one, else with the global ones only.
     pub(crate) roster: Vec<TimelineShift>,
-    /// Of each of several policies with overrides of its own, in the order they were given: the
-    /// shifts during which it pages somebody else than the roster has on call.
+    /// Those of each of several policies with overrides of its own, in the order they were given.
     pub(crate) by_policy: Vec<PolicyShifts>,
     /// The people the layers, the shifts and the overrides that took part name, in lower case.
     pub(crate) user_ids: HashSet<String>,
@@ -28,11 +27,14 @@ pub(crate) struct ResolvedShifts {
     pub(crate) truncated: bool,
 }
 
-/// The shifts during which one policy pages somebody else than the roster has on call.
+/// The shifts as one policy pages them.
 pub(crate) struct PolicyShifts {
     /// The policy.
     pub(crate) policy_id: String,
-    /// Each shift, with who the roster has on call instead ([`differing_shifts`]).
+    /// Every one.
+    pub(crate) all: Vec<TimelineShift>,
+    /// Those during which it pages somebody else than the roster has on call, each with who that is
+    /// ([`differing_shifts`]).
     pub(crate) shifts: Vec<(TimelineShift, String)>,
 }
 
@@ -85,14 +87,13 @@ pub(crate) fn resolve_shifts(
     let mut participating: Vec<StoredUserOverride> = roster_rows.into_iter().cloned().collect();
     let resolution = resolve(&roster_overrides, only_policy);
     let mut truncated = resolution.truncated;
-    let has_events = !resolution.events.is_empty();
     let segments = overlapping(resolution.events, window_start, window_end);
     let mut user_ids = schedule_users.clone();
     note_people(&mut user_ids, &segments, &roster_overrides);
     let mut roster = group_events_into_timeline_shifts(&segments);
 
     let mut by_policy = Vec::new();
-    if policy_ids.len() >= 2 && has_events {
+    if policy_ids.len() >= 2 {
         for policy in policy_ids {
             let own_rows: Vec<&StoredUserOverride> = in_context(Some(policy))
                 .into_iter()
@@ -109,9 +110,11 @@ pub(crate) fn resolve_shifts(
             truncated = truncated || resolution.truncated;
             let segments = overlapping(resolution.events, window_start, window_end);
             note_people(&mut user_ids, &segments, &own);
+            let all = group_events_into_timeline_shifts(&segments);
             by_policy.push(PolicyShifts {
                 policy_id: policy.clone(),
-                shifts: differing_shifts(&roster, group_events_into_timeline_shifts(&segments)),
+                shifts: differing_shifts(&roster, all.clone()),
+                all,
             });
         }
     }
@@ -120,7 +123,8 @@ pub(crate) fn resolve_shifts(
         name_override_policy(shift, &participating, None);
     }
     for policy in &mut by_policy {
-        for (shift, _) in &mut policy.shifts {
+        let differing = policy.shifts.iter_mut().map(|(shift, _)| shift);
+        for shift in differing.chain(&mut policy.all) {
             name_override_policy(shift, &participating, Some(&policy.policy_id));
         }
     }
@@ -282,4 +286,58 @@ fn name_override_policy(
                 .and_then(|record| scope_of(record))
         })
         .map(str::to_string);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule_math::{LayerConfig, RestrictionTimes, RotationInterval, RotationUnit};
+    use chrono::Duration;
+
+    /// Ana takes every turn, and is away for the year. On Payments alone Ben covers for her.
+    #[test]
+    fn a_policy_has_its_cover_on_call_in_a_schedule_that_has_nobody() {
+        let day = |day: i64| DateTime::UNIX_EPOCH + Duration::days(day);
+        let layer = LayerInput {
+            layer_id: "layer".to_string(),
+            priority: 1,
+            users: vec!["ana".to_string()],
+            config: LayerConfig {
+                start_date_time_of_layer: day(100),
+                hand_off_time: day(100),
+                rotation: RotationInterval::new(RotationUnit::Day, 1),
+                restriction_times: RestrictionTimes::default(),
+                timezone: Some("UTC".to_string()),
+            },
+            holidays: Vec::new(),
+        };
+        let away = |policy: Option<&str>, cover: Option<&str>| StoredUserOverride {
+            id: policy.unwrap_or("project").to_string(),
+            project_id: "project".to_string(),
+            record: UserOverrideRecord {
+                override_user_id: "ana".to_string(),
+                route_alerts_to_user_id: cover.map(str::to_string),
+                on_call_duty_policy_id: policy.map(str::to_string),
+                starts_at: day(0),
+                ends_at: day(365),
+            },
+        };
+        let overrides = [away(None, None), away(Some("payments"), Some("ben"))];
+        let policies = ["payments", "search"].map(str::to_string);
+        let resolved = resolve_shifts(&[layer], &overrides, &policies, day(120), day(122));
+        assert!(resolved.roster.is_empty());
+        let on_call = resolved.by_policy.iter().map(|of_policy| {
+            let people = of_policy.all.iter().map(|shift| shift.user_id.as_str());
+            let mut people: Vec<&str> = people.collect();
+            people.dedup();
+            (of_policy.policy_id.as_str(), people)
+        });
+        let on_call: Vec<(&str, Vec<&str>)> = on_call.collect();
+        assert_eq!(on_call, [("payments", vec!["ben"])]);
+        // The calendars and the schedule show all of these beside the schedule's own.
+        let shown = resolved.by_policy.iter().flat_map(|of| &of.shifts);
+        let shown: Vec<&TimelineShift> = shown.map(|(shift, _)| shift).collect();
+        let all = resolved.by_policy.iter().flat_map(|of| &of.all);
+        assert_eq!(shown, all.collect::<Vec<_>>());
+    }
 }

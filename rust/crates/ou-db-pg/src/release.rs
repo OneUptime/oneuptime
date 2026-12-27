@@ -358,6 +358,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_358_660_000, name: "KeepWhatProbesSetThemselves"),
         migration!(timestamp: 1_809_358_690_000, name: "NoteSuggestionsOfAiInsights"),
         migration!(timestamp: 1_809_358_720_000, name: "KeepSinceWhenFindingsNeedFixing"),
+        migration!(timestamp: 1_809_358_750_000, name: "KeepWhoIsOnCallForEachPolicy"),
     ]
 }
 

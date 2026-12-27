@@ -1383,16 +1383,20 @@ fn with_links(emails: Vec<EmailMessage>) -> (Vec<(String, String)>, Vec<String>)
     (sent, links)
 }
 
-/// #17313: a schedule that is put on a policy, or taken off one, tells whoever that puts on call
-/// at once. Every link of these messages is a page of the Dashboard.
+/// #17313: a schedule that is put on a policy tells whoever that puts on call at once, and so does
+/// an override taken away. Every link of these messages is a page of the Dashboard. #20889: each
+/// policy speaks for whom it pages, so the one that Cy covers on names Cy, before and after the
+/// other pages the schedule too.
 #[tokio::test]
-async fn the_links_told_of_a_schedule_put_on_a_policy_or_taken_off_it_open() -> TestResult {
+async fn the_links_told_of_a_schedule_put_on_a_policy_or_an_override_taken_away_open() -> TestResult
+{
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps(&pool, &mailbox);
     let seeded = seed(&pool, &deps).await?;
     mailbox.take().await;
     // Nobody has heard of its layers yet, and on Payments alone Cy covers for Ana.
+    let covering = Uuid::new_v4();
     exec(&pool, r#"UPDATE "OnCallDutyPolicySchedule" SET "currentUserIdOnRoster" = NULL, "nextUserIdOnRoster" = NULL, "rosterTurnKey" = NULL WHERE "_id" = $1"#, &[seeded.schedule]).await?;
     exec(
         &pool,
@@ -1402,7 +1406,7 @@ async fn the_links_told_of_a_schedule_put_on_a_policy_or_taken_off_it_open() -> 
            SELECT $1, "projectId", $2, $3, "_id", NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 day',
                1, NOW(), NOW()
            FROM "OnCallDutyPolicy""#,
-        &[Uuid::new_v4(), seeded.ana, seeded.cy],
+        &[covering, seeded.ana, seeded.cy],
     )
     .await?;
     let (policy, rule, project) = (Uuid::new_v4(), Uuid::new_v4(), seeded.project);
@@ -1426,9 +1430,9 @@ async fn the_links_told_of_a_schedule_put_on_a_policy_or_taken_off_it_open() -> 
         sent,
         [
             about("ana", "You are now on-call for Billing"),
-            about("ana", "You are now on-call for Payments"),
             about("bob", "You are next on-call for Billing"),
             about("bob", "You are next on-call for Payments"),
+            about("cy", "You are now on-call for Payments"),
         ]
     );
     for page in ["policies/", "user-overrides?coverStartsAt="] {
@@ -1442,14 +1446,22 @@ async fn the_links_told_of_a_schedule_put_on_a_policy_or_taken_off_it_open() -> 
     elsewhere.retain(|link| !link.starts_with(&on_the_dashboard));
     assert!(elsewhere.is_empty(), "{elsewhere:?}");
 
+    // Off Billing again, Payments pages the same people as before.
     let table = find_table(attached).ok_or("the table")?;
     service.delete_one_by_id(table, row, false, &key).await?;
+    assert_eq!(on_call(&pool, seeded.schedule).await?, Some(seeded.cy));
+    assert!(told(&mailbox, 0).await.is_empty());
+
+    let table = find_table("OnCallDutyPolicyUserOverride").ok_or("the table")?;
+    service
+        .delete_one_by_id(table, covering, false, &key)
+        .await?;
     let (sent, links) = with_links(emails(&mailbox, 2).await);
     assert_eq!(
         sent,
         [
-            about("ana", "You are no longer on-call for Payments"),
-            about("cy", "You are now on-call for Payments"),
+            about("ana", "You are now on-call for Payments"),
+            about("cy", "You are no longer on-call for Payments"),
         ]
     );
     let policy_page = format!("{on_the_dashboard}policies/");

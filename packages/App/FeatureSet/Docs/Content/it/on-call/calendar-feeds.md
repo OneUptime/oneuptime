@@ -189,7 +189,7 @@ Le app di calendario non consegnano gli allarmi dei feed sottoscritti (Google li
 3. Scegli come ti raggiungono i promemoria in **Prima dell'inizio del mio turno di reperibilità** in **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità). Email e push sono attivi per impostazione predefinita.
 :::
 
-Ogni promemoria viene inviato una volta per turno. Il messaggio nomina la pianificazione, le policy tramite cui avvisa e l'ora di inizio nel tuo fuso orario.
+Ogni promemoria viene inviato una volta per turno. Il messaggio nomina la pianificazione, le policy che ti avvisano in quel turno e l'ora di inizio nel tuo fuso orario. Quando qualcuno ti sostituisce su una sola policy, il promemoria di quella policy va a quella persona e quello delle altre a te.
 
 - Un turno che rientra in uno dei tuoi anticipi per una sostituzione tardiva (qualcuno ti passa un turno 20 minuti prima che inizi) riceve subito un unico promemoria di recupero.
 - Se un turno di cui hai ricevuto un promemoria passa a qualcun altro, ricevi **Il mio prossimo turno di reperibilità viene riassegnato**, un tipo di evento separato che si può silenziare da solo.

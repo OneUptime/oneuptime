@@ -652,11 +652,13 @@ async fn who_is_on_call_is_worked_out_again_once_nothing_puts_the_leaver_on_call
     unchecked(&mut conn, true).await?;
     let mut schedules = Vec::new();
     // One they are in a layer of; one that names them only for somebody they cover; one that is
-    // none of theirs.
-    for on_roster in [leaver.id, leaver.id, ada.id] {
+    // none of theirs; one in which they cover on one of the policies that page it.
+    for on_roster in [leaver.id, leaver.id, ada.id, ada.id] {
         let given = json!({ "projectId": project, "currentUserIdOnRoster": on_roster });
         schedules.push(put(&mut conn, "OnCallDutyPolicySchedule", given).await?);
     }
+    let for_a_policy = json!({ "schedule_id": schedules[3], "next_user_id": leaver.id });
+    put(&mut conn, "ou_policy_rosters", for_a_policy).await?;
     let layer = Uuid::new_v4();
     // Ada and Bo share a number: whoever was added first, the layer has them in the order of these.
     for (id, order, person) in [(3, 2, &ada), (2, 1, &leaver), (1, 2, &bo)] {
@@ -711,14 +713,21 @@ async fn who_is_on_call_is_worked_out_again_once_nothing_puts_the_leaver_on_call
 
     let mut asked = world.rosters.asked.lock().clone();
     asked.sort_by_key(|asked| schedules.iter().position(|id| *id == asked.schedule));
-    let as_it_was = |schedule: Uuid| Asked {
+    let as_it_was = |schedule: usize, on_roster: Uuid| Asked {
         project,
-        schedule,
+        schedule: schedules[schedule],
         people: vec![leaver.id],
         places_left: 0,
-        on_roster: Some(leaver.id),
+        on_roster: Some(on_roster),
     };
-    assert_eq!(asked, [as_it_was(schedules[0]), as_it_was(schedules[1])]);
+    assert_eq!(
+        asked,
+        [
+            as_it_was(0, leaver.id),
+            as_it_was(1, leaver.id),
+            as_it_was(3, ada.id)
+        ]
+    );
     // What was worked out is not also left for the job that does it.
     let due: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "OnCallDutyPolicySchedule" WHERE "rosterRefreshDueAt" IS NOT NULL"#,

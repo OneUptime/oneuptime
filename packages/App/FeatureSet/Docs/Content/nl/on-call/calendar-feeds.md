@@ -189,7 +189,7 @@ Agenda-apps bezorgen geen alarmen uit geabonneerde feeds — Google laat ze vall
 3. Kies hoe herinneringen je bereiken onder **Voordat mijn oproepdienst begint** op **Gebruikersinstellingen** > **Meldingsinstellingen** (tabblad Bereikbaarheid). E-mail en push staan standaard aan.
 :::
 
-Elke herinnering wordt één keer per dienst verstuurd. Het bericht noemt het rooster, het beleid waarmee het oproept en de begintijd in jouw tijdzone.
+Elke herinnering wordt één keer per dienst verstuurd. Het bericht noemt het rooster, de beleiden die jou in die dienst oproepen en de begintijd in jouw tijdzone. Wanneer iemand je maar voor één beleid vervangt, wordt die persoon aan dat beleid herinnerd en jij aan de andere.
 
 - Een dienst die door een late override binnen een van je herinneringstijden valt — iemand geeft je een dienst 20 minuten voordat die begint — krijgt meteen één inhaalherinnering.
 - Wordt een dienst waarvoor je een herinnering kreeg aan iemand anders gegeven, dan krijg je **Mijn komende oproepdienst wordt opnieuw toegewezen**, een apart soort gebeurtenis, zodat die apart kan worden gedempt.

@@ -1,6 +1,7 @@
 use super::already_paged::Responder;
 use super::*;
 use crate::policy_runs::policy_notices::{RowAdded, RowsBeingRemoved, RuleRow};
+use crate::policy_runs::policy_rosters::Rosters;
 use crate::policy_runs::schedule_handoff::ServerUrl;
 use crate::policy_runs::shift_reminders::renew_calendar_feeds;
 use ou_model_hooks::schedules_due::{leave_due, BY_ID, OFF_ON_CALENDARS};
@@ -1233,8 +1234,8 @@ impl EscalationRuleTargetHooks {
         Some(RuleTarget::of(self.kind, row)?.row(id, rule))
     }
 
-    /// Refreshes the attached/detached schedule's persisted roster (re-resolving policy-scoped
-    /// overrides via `single_attached_policy_id`) and bumps `shiftConfigVersion` (`A4-T2-08`).
+    /// Refreshes who is on call in the attached/detached schedule, for itself and for each policy
+    /// that pages it, and bumps `shiftConfigVersion` (`A4-T2-08`).
     pub(super) async fn refresh_schedule_on_attachment_change(
         &self,
         pool: &PgPool,
@@ -1373,16 +1374,8 @@ impl EscalationRuleTargetHooks {
                 false
             }
             RuleTargetKind::Schedule => {
-                let active_user: Option<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(target_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten();
+                let rosters = Rosters::read(pool, target_id).await.ok().flatten();
+                let active_user = rosters.and_then(|rosters| rosters.of(policy_id).current_user_id);
                 let Some(uid) = active_user else {
                     return true;
                 };

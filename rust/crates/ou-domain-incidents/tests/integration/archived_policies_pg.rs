@@ -92,7 +92,7 @@ pub(crate) async fn hand_over(
 }
 
 /// Whose on-call time runs, for which policy and through what.
-async fn on_call_time(w: &OnCallWorld) -> TestResult<Vec<String>> {
+pub(crate) async fn on_call_time(w: &OnCallWorld) -> TestResult<Vec<String>> {
     Ok(sqlx::query_scalar(
         r#"SELECT policy."name" || ': ' || split_part(person."name", ' ', 1) || ' '
                   || COALESCE('in ' || team."name", 'on ' || schedule."name", 'by name') AS "time"

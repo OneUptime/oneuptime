@@ -756,12 +756,15 @@ impl Leaver<'_> {
         }
     }
 
-    /// The schedules whose stored roster has them on call now or next.
+    /// The schedules whose stored roster has them on call now or next, or that of a policy.
     async fn rosters_naming_them(&self) -> Vec<Uuid> {
         let found: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                 AND ("currentUserIdOnRoster" = $2 OR "nextUserIdOnRoster" = $2)"#,
+            r#"SELECT schedule."_id" FROM "OnCallDutyPolicySchedule" schedule
+               WHERE schedule."projectId" = $1 AND schedule."deletedAt" IS NULL
+                 AND (schedule."currentUserIdOnRoster" = $2 OR schedule."nextUserIdOnRoster" = $2
+                      OR EXISTS (SELECT 1 FROM "ou_policy_rosters" own
+                                 WHERE own."schedule_id" = schedule."_id"
+                                   AND (own."current_user_id" = $2 OR own."next_user_id" = $2)))"#,
         )
         .bind(self.project_id)
         .bind(self.user_id)

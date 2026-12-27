@@ -20,6 +20,9 @@
 //! - A sweep with a failure, or stopped by its deadline, holds the watermark where it was, so
 //!   the next sweep covers the same window again: what was sent comes back "already sent".
 //! - A schedule no policy pages from reminds nobody: it pages nobody.
+//! - Each reminder names the policies that page its reader ([`shifts_to_remind_of`]). A policy with
+//!   overrides of its own pages whom those put on call: whoever is away on all of them hears
+//!   nothing, and whoever covers on one of them hears of that one.
 //!
 //! [`propagate_shift_config_change`] is what a change of who is on call tells besides the
 //! roster (`propagateShiftConfigChange`): the schedules' shift version moves on, and
@@ -29,10 +32,10 @@
 //! theirs, naming who covers it.
 
 use crate::node_dates::clock_is_twelve_hour;
-use crate::policy_runs::schedule_handoff::cover_shift_link;
+use crate::policy_runs::schedule_handoff::{cover_shift_link, join_names};
 use crate::policy_runs::shift_materializer::{
     candidate_schedule_ids_for_users, materialize_for_schedules, people_in_project, Materialized,
-    MaterializedShift, ShiftPerson, ShiftPolicy,
+    MaterializedSchedule, MaterializedShift, ShiftPerson, ShiftPolicy,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -50,7 +53,8 @@ use ou_workers::user_notifications::{
 };
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The notification setting a reminder is sent under
@@ -1017,9 +1021,11 @@ async fn sweep_project(
     let mut ledger = Ledger::new(
         load_ledger_rows(deps.pool, plan.project_id, Some(&user_ids), None, now).await?,
     );
+    let shifts = shifts_to_remind_of(&materialized);
     let mut sweep = ShiftSweepContext {
         project_id: plan.project_id,
-        materialized: &materialized,
+        shifts: &shifts,
+        people: &materialized.people,
         now,
         lookback_from,
         ledger: &mut ledger,
@@ -1037,7 +1043,8 @@ async fn sweep_project(
 
 struct ShiftSweepContext<'a> {
     project_id: Uuid,
-    materialized: &'a Materialized,
+    shifts: &'a [MaterializedShift],
+    people: &'a HashMap<String, ShiftPerson>,
     now: DateTime<Utc>,
     lookback_from: DateTime<Utc>,
     ledger: &'a mut Ledger,
@@ -1050,7 +1057,8 @@ async fn sweep_user(
     ctx: &mut ShiftSweepContext<'_>,
 ) -> Result<(), DomainError> {
     let user_key = user.user_id.to_string();
-    for shift in ctx.materialized.shifts_of(&user_key) {
+    let shifts = ctx.shifts;
+    for shift in shifts.iter().filter(|shift| shift.user_id == user_key) {
         for lead in &user.leads {
             if !is_due(shift.start, *lead, ctx.now, ctx.lookback_from) {
                 continue;
@@ -1082,14 +1090,14 @@ async fn send_regular_reminder(
 ) -> Result<(), DomainError> {
     let ShiftSweepContext {
         project_id,
-        materialized,
+        people,
         now,
         ledger,
         stats,
         ..
     } = ctx;
     let project_id = *project_id;
-    let materialized = *materialized;
+    let people = *people;
     let now = *now;
     let shift_starts_at = truncate_to_minute(shift.start);
     // A catch-up claimed at or after this lead's moment (less the tolerance) already was
@@ -1144,7 +1152,7 @@ async fn send_regular_reminder(
         return Ok(());
     }
     let reader = Reader::of(
-        materialized.people.get(&user_id.to_string()),
+        people.get(&user_id.to_string()),
         shift.schedule_timezone.as_deref(),
     );
     let message = shift_message(shift, Some(lead), now, &reader, deps.public_base_url);
@@ -1180,15 +1188,15 @@ pub(crate) fn reassigned_message(
     project_id: Uuid,
     schedule_id: Uuid,
     shift_starts_at: DateTime<Utc>,
-    covered_by: Option<&str>,
+    covered_by: &str,
     reader: &Reader,
     public_base_url: &str,
 ) -> ShiftReminderMessage {
     let when = reader.instant(shift_starts_at);
-    let covered_by = covered_by.filter(|name| !name.is_empty());
-    let outcome = match covered_by {
-        Some(name) => format!("is now covered by {name}"),
-        None => "is no longer assigned to you".to_string(),
+    let outcome = if covered_by.is_empty() {
+        "is no longer assigned to you".to_string()
+    } else {
+        format!("is now covered by {covered_by}")
     };
     let sentence = format!("Your on-call shift on {schedule_name} at {when} {outcome}.");
     ShiftReminderMessage {
@@ -1203,7 +1211,7 @@ pub(crate) fn reassigned_message(
             ("scheduleName", schedule_name.to_string()),
             ("startsAt", when),
             ("timezone", reader.timezone.clone()),
-            ("coveredBy", covered_by.unwrap_or_default().to_string()),
+            ("coveredBy", covered_by.to_string()),
             ("description", sentence),
             (
                 "scheduleViewLink",
@@ -1244,6 +1252,52 @@ pub struct ChangePassStats {
     pub errors: u64,
     /// Why the pass ended early, when it did.
     pub skipped_reason: Option<&'static str>,
+}
+
+/// The shifts that people are reminded of, by start: one for each person, schedule and minute, with
+/// the policies that page them from then on. A policy with overrides of its own pages whom those put
+/// on call, every other one whom the roster has. On a schedule that no policy pages, they are the
+/// roster's.
+fn shifts_to_remind_of(materialized: &Materialized) -> Vec<MaterializedShift> {
+    let on_roster = materialized
+        .shifts
+        .iter()
+        .filter(|shift| shift.policy_variant_of.is_none())
+        .filter_map(|shift| {
+            let mut policies = shift.policies.clone();
+            policies.retain(|policy| {
+                let key = (shift.schedule_id, policy.policy_id);
+                !materialized.by_policy.contains_key(&key)
+            });
+            // Each of them pages whom its own overrides say.
+            if policies.is_empty() && !shift.policies.is_empty() {
+                return None;
+            }
+            Some(MaterializedShift {
+                policies,
+                ..shift.clone()
+            })
+        });
+    let of_policies = materialized.by_policy.values().flatten().cloned();
+    let mut shifts: BTreeMap<(DateTime<Utc>, Uuid, String), MaterializedShift> = BTreeMap::new();
+    for shift in on_roster.chain(of_policies) {
+        let start = truncate_to_minute(shift.start);
+        match shifts.entry((start, shift.schedule_id, shift.user_id.clone())) {
+            Entry::Vacant(entry) => {
+                entry.insert(shift);
+            }
+            Entry::Occupied(mut entry) => {
+                let theirs = entry.get_mut();
+                theirs.end = theirs.end.max(shift.end);
+                theirs.policies.extend(shift.policies);
+                // They have the turn themselves for one of the policies: it can be covered.
+                if shift.override_of.is_none() {
+                    theirs.override_of = None;
+                }
+            }
+        }
+    }
+    shifts.into_values().collect()
 }
 
 fn dedupe(ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
@@ -1380,17 +1434,19 @@ async fn change_pass(
     }
 
     stats.users = u64::try_from(user_ids.len()).unwrap_or(u64::MAX);
+    let shifts = shifts_to_remind_of(&materialized);
     for user_id in &user_ids {
         let user_key = user_id.to_string();
-        let held: Vec<&MaterializedShift> = materialized
-            .shifts_of(&user_key)
-            .filter(|shift| shift.start > now)
+        let held: Vec<&MaterializedShift> = shifts
+            .iter()
+            .filter(|shift| shift.user_id == user_key && shift.start > now)
             .collect();
         let outcome = async {
             let mut pass = ShiftChangeContext {
                 project_id,
                 held: &held,
-                materialized: &materialized,
+                shifts: &shifts,
+                schedules: &materialized.schedules,
                 people: &people,
                 now,
                 ledger: &mut ledger,
@@ -1415,8 +1471,11 @@ async fn change_pass(
 
 struct ShiftChangeContext<'a> {
     project_id: Uuid,
+    /// Those of the person's that are still to come.
     held: &'a [&'a MaterializedShift],
-    materialized: &'a Materialized,
+    /// Everybody's.
+    shifts: &'a [MaterializedShift],
+    schedules: &'a [MaterializedSchedule],
     people: &'a HashMap<String, ShiftPerson>,
     now: DateTime<Utc>,
     ledger: &'a mut Ledger,
@@ -1538,15 +1597,15 @@ async fn send_reassigned_notices(
     let ShiftChangeContext {
         project_id,
         held,
-        materialized,
+        shifts,
+        schedules,
         people,
         now,
         ledger,
         stats,
     } = ctx;
     let project_id = *project_id;
-    let held = *held;
-    let materialized = *materialized;
+    let (held, shifts, schedules) = (*held, *shifts, *schedules);
     let people = *people;
     let now = *now;
     // One notice for each shift, however many leads it was reminded at.
@@ -1566,8 +1625,7 @@ async fn send_reassigned_notices(
             continue;
         }
         // Not worked out this pass, or not reliably: nothing can be said of it.
-        let Some(schedule) = materialized
-            .schedules
+        let Some(schedule) = schedules
             .iter()
             .find(|schedule| schedule.schedule_id == row.schedule_id && !schedule.truncated)
         else {
@@ -1609,11 +1667,12 @@ async fn send_reassigned_notices(
             }
             Claim::AlreadySent | Claim::InFlight => continue,
         };
-        let replacement = materialized.shifts.iter().find(|shift| {
-            row.is_of(shift)
-                && !shift.user_id.eq_ignore_ascii_case(&user_id.to_string())
-                && shift.policy_variant_of.is_none()
-        });
+        // One for all policies, or somebody else on each.
+        let covers: Vec<String> = shifts
+            .iter()
+            .filter(|shift| row.is_of(shift) && shift.user_id != user_id.to_string())
+            .map(|shift| shift.user_name.clone())
+            .collect();
         let reader = Reader::of(
             people.get(&user_id.to_string()),
             schedule.schedule_timezone.as_deref(),
@@ -1623,7 +1682,7 @@ async fn send_reassigned_notices(
             schedule.project_id,
             schedule.schedule_id,
             row.shift_starts_at,
-            replacement.map(|shift| shift.user_name.as_str()),
+            &join_names(&covers),
             &reader,
             deps.public_base_url,
         );

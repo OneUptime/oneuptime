@@ -6,20 +6,20 @@
 use crate::escalation::schedule_layer_inputs;
 use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::on_call_time::keep_time_of_schedule;
+use crate::policy_runs::policy_rosters::{Rosters, StoredRoster};
 use crate::policy_runs::schedule_handoff::{
-    single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, ServerUrl,
-    StoredRoster,
+    read_handoff_policies, tell_schedule_handoff, HandoffDeps, HandoffTurn, PolicyHandoff,
+    ServerUrl,
 };
 use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
 use crate::public_note_approvals::PublicNoteAsks;
 use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, off_hours_until, roster_turn_key, ScheduleResolution,
-    UserOverrideRecord,
+    ScheduleRosterSnapshot, UserOverrideRecord,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_db_pg::announce_update;
 use ou_model_hooks::schedules_due::{leave_due, BY_ID, OF_PEOPLE};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
@@ -27,7 +27,7 @@ use ou_notifications::workspace_user_groups::{
 };
 use ou_runtime::job_failures::one_failed;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -53,93 +53,17 @@ pub enum RosterRefresh {
     Changed,
 }
 
-/// The roster `schedule_id` stores, or `None` when the schedule is gone.
-pub(super) async fn read_stored_roster(
-    pool: &PgPool,
-    schedule_id: Uuid,
-) -> Result<Option<StoredRoster>, DomainError> {
-    let row = sqlx::query(
-        r#"SELECT "currentUserIdOnRoster", "rosterHandoffAt", "nextUserIdOnRoster",
-                  "rosterNextHandoffAt", "rosterStartAt", "rosterNextStartAt",
-                  "rosterTurnKey", "rosterOffHoursUntil"
-           FROM "OnCallDutyPolicySchedule"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(schedule_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(StoredRoster {
-        current_user_id: row.try_get("currentUserIdOnRoster").map_err(db_err)?,
-        handoff_at: row.try_get("rosterHandoffAt").map_err(db_err)?,
-        next_user_id: row.try_get("nextUserIdOnRoster").map_err(db_err)?,
-        next_handoff_at: row.try_get("rosterNextHandoffAt").map_err(db_err)?,
-        start_at: row.try_get("rosterStartAt").map_err(db_err)?,
-        next_start_at: row.try_get("rosterNextStartAt").map_err(db_err)?,
-        turn_key: row.try_get("rosterTurnKey").map_err(db_err)?,
-        off_hours_until: row.try_get("rosterOffHoursUntil").map_err(db_err)?,
-    }))
-}
-
-/// Stores `roster` on `schedule_id` in place of `previous`, as Node's refresh writes it: none
-/// of the schedule's hooks run, and the workflows that wait for its updates start. A layer
-/// change waiting on `rosterRefreshDueAt` is left waiting: `TellLayerChanges` tells it.
-async fn store_roster(
-    pool: &PgPool,
-    schedule_id: Uuid,
-    previous: &StoredRoster,
-    roster: &StoredRoster,
-) -> Result<(), DomainError> {
-    sqlx::query(
-        r#"UPDATE "OnCallDutyPolicySchedule"
-           SET "currentUserIdOnRoster" = $2,
-               "rosterHandoffAt" = $3,
-               "nextUserIdOnRoster" = $4,
-               "rosterNextHandoffAt" = $5,
-               "rosterStartAt" = $6,
-               "rosterNextStartAt" = $7,
-               "rosterTurnKey" = $8,
-               "rosterOffHoursUntil" = $9,
-               "version" = "version" + 1,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(schedule_id)
-    .bind(roster.current_user_id)
-    .bind(roster.handoff_at)
-    .bind(roster.next_user_id)
-    .bind(roster.next_handoff_at)
-    .bind(roster.start_at)
-    .bind(roster.next_start_at)
-    .bind(
-        roster
-            .turn_key
-            .as_deref()
-            .map(|key| key.chars().take(500).collect::<String>()),
-    )
-    .bind(roster.off_hours_until)
-    .execute(pool)
-    .await
-    .map_err(db_err)?;
-    let changed = previous.columns_unlike(roster);
-    announce_update("OnCallDutyPolicySchedule", &[schedule_id], &changed).await;
-    Ok(())
-}
-
 /// Works out who is on call in `schedule_id` now and next, and when, and tells the people of
 /// a change before it stores it (Node's
 /// `OnCallDutyPolicyScheduleService.refreshCurrentUserIdAndHandoffTimeInSchedule`):
 ///
-/// - a schedule that exactly one policy in service pages is worked out with that policy's
-///   own overrides too, as its pages are;
-/// - the turn of active hours the roster is in is kept between the turn's windows, so a
-///   person is told once for a turn, not at each of its windows;
-/// - the same roster is nobody's news, and is not written again;
+/// - it is worked out for the schedule and for each policy that pages it, with that policy's own
+///   overrides, as its pages are ([`work_out`]);
+/// - the turn of active hours a roster is in is kept between the turn's windows, so a person is
+///   told once for a turn, not at each of its windows;
+/// - the same rosters are nobody's news, and are not written again;
 /// - a changed one tells its people through their notification settings, once for each
-///   policy that pages the schedule ([`tell_schedule_handoff`]); only then is it stored, so
+///   policy that it is another one for ([`tell_schedule_handoff`]); only then is it stored, so
 ///   a failed send is sent again on the next run rather than never;
 /// - their on-call time is kept ([`keep_time_of_schedule`]). When that fails, the roster is
 ///   stored with its hand-off due: the next run finds the time to keep, and nobody to tell.
@@ -182,40 +106,87 @@ pub async fn refresh_one_schedule_roster(
     refreshed
 }
 
-async fn refresh_locked_schedule_roster(
-    deps: &HandoffDeps<'_>,
+/// Who is on call in one schedule, as it was kept and as it is now.
+struct WorkedOut {
+    previous: Rosters,
+    new: Rosters,
+    /// What that is to each policy that pages whoever is on call.
+    handoffs: Vec<PolicyHandoff>,
+}
+
+/// Works out who is on call in `schedule_id` at `now`, and who is next; none when the schedule is
+/// gone. A schedule that exactly one policy in service pages follows that policy's own overrides
+/// too, as its pages do. With several, it follows the overrides of the whole project alone, and each
+/// policy that has overrides of its own is worked out by itself.
+async fn work_out(
+    pool: &PgPool,
+    oncall_store: &dyn OnCallStore,
     schedule_id: Uuid,
     now: DateTime<Utc>,
-) -> Result<RosterRefresh, DomainError> {
-    let Some(schedule) = deps
-        .oncall_store
-        .get_schedule(&schedule_id.to_string())
-        .await?
-    else {
-        return Ok(RosterRefresh::Missing);
+) -> Result<Option<WorkedOut>, DomainError> {
+    let Some(schedule) = oncall_store.get_schedule(&schedule_id.to_string()).await? else {
+        return Ok(None);
     };
-    let Some(previous) = read_stored_roster(deps.pool, schedule_id).await? else {
-        return Ok(RosterRefresh::Missing);
+    let Some(previous) = Rosters::read(pool, schedule_id).await.map_err(db_err)? else {
+        return Ok(None);
     };
-    let policy_id = single_attached_policy_id(deps.pool, schedule_id)
-        .await?
-        .map(|id| id.to_string());
-    let layers = schedule_layer_inputs(deps.oncall_store, &schedule).await?;
-    let overrides: Vec<UserOverrideRecord> = deps
-        .oncall_store
+    let policies = read_handoff_policies(pool, schedule_id)
+        .await
+        .map_err(db_err)?;
+    let layers = schedule_layer_inputs(oncall_store, &schedule).await?;
+    let overrides: Vec<UserOverrideRecord> = oncall_store
         .list_overrides(&schedule.project_id)
         .await?
         .into_iter()
-        .map(|o| o.record)
+        .map(|entry| entry.record)
         .collect();
-    let snapshot = ScheduleResolution::roster_snapshot(
-        &layers,
-        &overrides,
-        policy_id.as_deref(),
-        schedule.covers_only_active_hours,
-        now,
-    );
+    let snapshot = |policy: Option<&str>| {
+        ScheduleResolution::roster_snapshot(
+            &layers,
+            &overrides,
+            policy,
+            schedule.covers_only_active_hours,
+            now,
+        )
+    };
+    let only = match policies.as_slice() {
+        [only] => Some(only.policy_id.to_string()),
+        _ => None,
+    };
+    let in_schedule = snapshot(only.as_deref());
+    let mut handoffs = Vec::with_capacity(policies.len());
+    for policy in policies {
+        let id = policy.policy_id.to_string();
+        let has_own = overrides.iter().any(|entry| {
+            entry.on_call_duty_policy_id.is_some() && entry.applies_to_policy(Some(&id))
+        });
+        let own = (has_own && only.is_none()).then(|| snapshot(Some(&id)));
+        let previous = previous.of(policy.policy_id).clone();
+        let (new, turn) = roster_after(&previous, own.as_ref().unwrap_or(&in_schedule));
+        handoffs.push(PolicyHandoff {
+            policy,
+            previous,
+            new,
+            turn,
+        });
+    }
+    let (of_schedule, _) = roster_after(previous.of_schedule(), &in_schedule);
+    let of_policies = handoffs
+        .iter()
+        .map(|handoff| (handoff.policy.policy_id, handoff.new.clone()));
+    let new = Rosters::new(of_schedule, of_policies);
+    Ok(Some(WorkedOut {
+        previous,
+        new,
+        handoffs,
+    }))
+}
 
+/// The roster that `snapshot` is after `previous`, and the turn of active hours it moved in.
+fn roster_after(
+    previous: &StoredRoster,
+    snapshot: &ScheduleRosterSnapshot,
+) -> (StoredRoster, HandoffTurn) {
     let previous_user = previous.current_user_id.map(|id| id.to_string());
     let current_turn = snapshot.roster_turn_key.as_deref();
     let next_turn = snapshot.next_turn_key.as_deref();
@@ -234,42 +205,59 @@ async fn refresh_locked_schedule_roster(
         current_turn_ends_at: snapshot.current_turn_ends_at,
         next_turn_ends_at: snapshot.next_turn_ends_at,
     };
-    let mut new = StoredRoster {
-        current_user_id: snapshot
-            .current_user_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok()),
+    let person = |id: &Option<String>| id.as_deref().and_then(|id| Uuid::parse_str(id).ok());
+    let roster = StoredRoster {
+        current_user_id: person(&snapshot.current_user_id),
         handoff_at: snapshot.roster_handoff_at,
-        next_user_id: snapshot
-            .next_user_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok()),
+        next_user_id: person(&snapshot.next_user_id),
         next_handoff_at: snapshot.roster_next_handoff_at,
         start_at: snapshot.roster_start_at,
         next_start_at: snapshot.roster_next_start_at,
         turn_key: roster_turn_key(previous.turn_key.as_deref(), current_turn, next_turn),
         off_hours_until: snapshot.roster_off_hours_until,
     };
+    (roster, turn)
+}
+
+async fn refresh_locked_schedule_roster(
+    deps: &HandoffDeps<'_>,
+    schedule_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<RosterRefresh, DomainError> {
+    let worked_out = work_out(deps.pool, deps.oncall_store, schedule_id, now).await?;
+    let Some(WorkedOut {
+        previous,
+        mut new,
+        handoffs,
+    }) = worked_out
+    else {
+        return Ok(RosterRefresh::Missing);
+    };
     if previous.is_same(&new) {
         return Ok(RosterRefresh::Unchanged);
     }
-    tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
-    if let Err(error) =
-        keep_time_of_schedule(deps.pool, schedule_id, new.current_user_id, now).await
-    {
+    tell_schedule_handoff(deps, schedule_id, &handoffs, now).await?;
+    let on_call: Vec<(Uuid, Uuid)> = handoffs
+        .iter()
+        .filter_map(|handoff| Some((handoff.policy.policy_id, handoff.new.current_user_id?)))
+        .collect();
+    if let Err(error) = keep_time_of_schedule(deps.pool, schedule_id, &on_call, now).await {
         tracing::error!(%schedule_id, %error, "Could not keep the on-call time of a schedule's people; it is tried again on the next run");
-        new.handoff_at = Some(now);
+        new.leave_due(now);
     }
-    store_roster(deps.pool, schedule_id, &previous, &new).await?;
-    if previous.current_user_id != new.current_user_id {
+    new.store(deps.pool, schedule_id, &previous)
+        .await
+        .map_err(db_err)?;
+    let on_call_before = previous.of_schedule().current_user_id;
+    if on_call_before != new.of_schedule().current_user_id {
         groups_follow_the_roster(deps, schedule_id).await;
     }
     Ok(RosterRefresh::Changed)
 }
 
-/// Refreshes the persisted roster columns of `schedule_id` using its current single-attached
-/// policy context (so policy-scoped overrides apply immediately after attaching or detaching a
-/// schedule on an escalation rule) and bumps `shiftConfigVersion` (`A4-T2-08`).
+/// Stores who is on call in `schedule_id` now, for the schedule and for each policy that pages it
+/// ([`work_out`]), keeps their on-call time ([`keep_time_of_schedule`]), tells nobody, and bumps
+/// `shiftConfigVersion` (`A4-T2-08`).
 ///
 /// Used as a standalone fallback when no [`ScheduleChangeTeller`] is wired; when a teller is
 /// wired, [`ScheduleChangeTeller::tell`] runs the full hand-off + reminder propagation path.
@@ -279,48 +267,27 @@ pub(crate) async fn refresh_schedule_roster_and_bump_shift_config(
     schedule_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    if let Some(schedule) = oncall_store.get_schedule(&schedule_id.to_string()).await? {
-        if let Some(previous) = read_stored_roster(pool, schedule_id).await? {
-            let policy_id = single_attached_policy_id(pool, schedule_id)
-                .await?
-                .map(|id| id.to_string());
-            let layers = schedule_layer_inputs(oncall_store, &schedule).await?;
-            let overrides: Vec<UserOverrideRecord> = oncall_store
-                .list_overrides(&schedule.project_id)
-                .await?
-                .into_iter()
-                .map(|o| o.record)
+    let worked_out = work_out(pool, oncall_store, schedule_id, now).await?;
+    if let Some(WorkedOut {
+        previous,
+        mut new,
+        handoffs,
+    }) = worked_out
+    {
+        if !previous.is_same(&new) {
+            let on_call: Vec<(Uuid, Uuid)> = handoffs
+                .iter()
+                .filter_map(|handoff| {
+                    Some((handoff.policy.policy_id, handoff.new.current_user_id?))
+                })
                 .collect();
-            let snapshot = ScheduleResolution::roster_snapshot(
-                &layers,
-                &overrides,
-                policy_id.as_deref(),
-                schedule.covers_only_active_hours,
-                now,
-            );
-            let new = StoredRoster {
-                current_user_id: snapshot
-                    .current_user_id
-                    .as_deref()
-                    .and_then(|id| Uuid::parse_str(id).ok()),
-                handoff_at: snapshot.roster_handoff_at,
-                next_user_id: snapshot
-                    .next_user_id
-                    .as_deref()
-                    .and_then(|id| Uuid::parse_str(id).ok()),
-                next_handoff_at: snapshot.roster_next_handoff_at,
-                start_at: snapshot.roster_start_at,
-                next_start_at: snapshot.roster_next_start_at,
-                turn_key: roster_turn_key(
-                    previous.turn_key.as_deref(),
-                    snapshot.roster_turn_key.as_deref(),
-                    snapshot.next_turn_key.as_deref(),
-                ),
-                off_hours_until: snapshot.roster_off_hours_until,
-            };
-            if !previous.is_same(&new) {
-                store_roster(pool, schedule_id, &previous, &new).await?;
+            if let Err(error) = keep_time_of_schedule(pool, schedule_id, &on_call, now).await {
+                tracing::error!(%schedule_id, %error, "Could not keep the on-call time of a schedule's people; it is tried again on the next run");
+                new.leave_due(now);
             }
+            new.store(pool, schedule_id, &previous)
+                .await
+                .map_err(db_err)?;
         }
     }
     sqlx::query(
@@ -373,6 +340,15 @@ const DUE_NEXT_START: &str = r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
      AND ($2::uuid IS NULL OR "_id" > $2)
    ORDER BY "_id" ASC LIMIT $3"#;
 
+/// Schedules of which a policy has a roster of its own ([`Rosters`]) whose hand-off is due, or whose
+/// next shift with nobody on call: an override of that policy begins or ends then.
+const DUE_FOR_A_POLICY: &str = r#"SELECT DISTINCT own."schedule_id" FROM "ou_policy_rosters" own
+   JOIN "OnCallDutyPolicySchedule" schedule
+     ON schedule."_id" = own."schedule_id" AND schedule."deletedAt" IS NULL
+   WHERE COALESCE(own."handoff_at", own."next_start_at") <= $1
+     AND ($2::uuid IS NULL OR own."schedule_id" > $2)
+   ORDER BY own."schedule_id" ASC LIMIT $3"#;
+
 /// Schedules with no roster at all - except one whose layer change waits on
 /// `rosterRefreshDueAt`, which `TellLayerChanges` tells (Node's third predicate).
 const NO_ROSTER: &str = r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
@@ -417,10 +393,11 @@ async fn refresh_after_on_call_hours(
 }
 
 /// Runs `OnCallDutySchedule:RefreshHandoffTime` (Node's job of that name): every schedule
-/// whose hand-off is due, whose next shift is due with nobody on call, that has no roster yet, or
-/// whose on-call hours begin or end with nobody on call, read in bounded batches by id so a large
-/// install neither reads them all at once nor misses those past a limit, each refreshed once a run
-/// ([`refresh_one_schedule_roster`]). Returns how many it looked at.
+/// whose hand-off is due, whose next shift is due with nobody on call, for itself or for one of its
+/// policies, that has no roster yet, or whose on-call hours begin or end with nobody on call, read
+/// in bounded batches by id so a large install neither reads them all at once nor misses those past
+/// a limit, each refreshed once a run ([`refresh_one_schedule_roster`]). Returns how many it looked
+/// at.
 pub async fn run_refresh_handoff_time(
     deps: &HandoffDeps<'_>,
     now: DateTime<Utc>,
@@ -431,6 +408,7 @@ pub async fn run_refresh_handoff_time(
     for predicate in [
         DUE_HANDOFF,
         DUE_NEXT_START,
+        DUE_FOR_A_POLICY,
         NO_ROSTER,
         NOBODY_IN_ON_CALL_HOURS,
     ] {

@@ -189,7 +189,7 @@ Las aplicaciones de calendario no entregan las alarmas de los feeds suscritos �
 3. Elige cómo te llegan los recordatorios en **Antes de que empiece mi turno de guardia**, en **Ajustes de usuario** > **Ajustes de notificaciones** (pestaña Guardia). El correo y el push están activados por defecto.
 :::
 
-Cada recordatorio se envía una vez por turno. El mensaje nombra la programación, las políticas a través de las que avisa y la hora de inicio en tu zona horaria.
+Cada recordatorio se envía una vez por turno. El mensaje nombra la programación, las políticas que te avisan en ese turno y la hora de inicio en tu zona horaria. Cuando alguien te cubre solo en una política, a esa persona se le recuerda esa política y a ti las demás.
 
 - Un turno que cae dentro de una de tus antelaciones por una sustitución tardía —alguien te pasa un turno 20 minutos antes de que empiece— recibe un único recordatorio de recuperación de inmediato.
 - Si un turno del que se te recordó pasa a otra persona, recibes **Mi próximo turno de guardia se reasigna**, un tipo de evento aparte para que puedas silenciarlo por separado.
