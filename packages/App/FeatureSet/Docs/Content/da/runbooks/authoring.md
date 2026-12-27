@@ -29,7 +29,7 @@ Klik på **Opret Runbook**, angiv et **Navn** og eventuelt en **Beskrivelse** af
 
 ### Tilføj trin
 
-Under **Kom i gang med din runbook** vælger du typen af det første trin; under det sidste trin tilbyder **Tilføj endnu et trin** de samme syv typer. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**. Når runbooket har et trin, tilføjer **Tilføj trin** øverst på kortet et Manual-trin.
+Under **Kom i gang med din runbook** vælger du typen af det første trin. Når runbooket har et trin, åbner **Tilføj trin** under det sidste trin de samme syv typer, hver med, hvad den gør: vælg en for at tilføje den til sidst. Hvert trin åbner med sin **Titel** og det, dets type kræver; resten, f.eks. dets **Beskrivelse** og timeouts, er foldet sammen under **Flere felter**.
 
 ### Sæt trinnene i rækkefølge
 

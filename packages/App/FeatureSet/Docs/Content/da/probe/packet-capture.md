@@ -148,7 +148,7 @@ Udfyld **Vært eller netværk**, **Port** og **Protokol** for at afgrænse opsam
 
 ### Tjek grænserne
 
-**Flere felter** indeholder **Varighed**, **Pakkegrænse** og **Grænse for filstørrelse (MB)**. Dets resumé fortæller, hvornår opsamlingen stopper: `Stopper efter 1 minut, 100.000 pakker eller 10 MB, alt efter hvad der kommer først.`
+**Flere felter** indeholder **Varighed**, **Pakkegrænse** og **Grænse for filstørrelse (MB)**. Dets resumé fortæller, hvornår opsamlingen stopper: »Stopper efter 1 minut, 100.000 pakker eller 10 MB, alt efter hvad der kommer først.«
 
 ### Klik på Start opsamling
 

@@ -10,8 +10,8 @@ Cada função e cada permissão tem uma linha com estas colunas:
 
 - **Função** ou **Permissão**: o nome que o painel mostra.
 - **Chave da permissão**: o valor a usar com a [API](/docs/api-reference/api-reference), a [CLI](/docs/cli/index) e o [provedor Terraform](/docs/terraform/index).
-- **Escopo** (somente funções): `Todos, Próprios ou Rótulos` significa que você escolhe até onde a função vai ao concedê-la. `Apenas em todo o projeto` significa que a função sempre vale para o projeto inteiro.
-- **Restringir por rótulos** (somente permissões): `Sim` significa que uma concessão dessa permissão pode ser limitada aos recursos que têm determinados rótulos.
+- **Escopo** (somente funções): “Todos, Próprios ou Rótulos” significa que você escolhe até onde a função vai ao concedê-la. “Apenas em todo o projeto” significa que a função sempre vale para o projeto inteiro.
+- **Restringir por rótulos** (somente permissões): “Sim” significa que uma concessão dessa permissão pode ser limitada aos recursos que têm determinados rótulos.
 - **Descrição**: o que a função ou a permissão permite.
 
 > [!TIP]

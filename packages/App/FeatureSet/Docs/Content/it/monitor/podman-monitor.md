@@ -157,7 +157,7 @@ L'agente usa il receiver OpenTelemetry `docker_stats` puntato sul socket compati
 | `container.restarts.increase` | Riavvii dal campione precedente del container da parte dell'agente, inviati con ogni campione. La loro somma su una finestra sono i riavvii in quella finestra, quindi avvisate su questo e non sul totale progressivo. |
 | `container.pids.count` | Task nel container. Il controller pids del cgroup conta i thread oltre ai processi. |
 
-`container.cpu.throttling_data.throttled_periods` non è nell'elenco; interrogatela da **Avanzato**.
+`container.cpu.throttling_data.throttled_periods` non è nell'elenco **Podman Metric**; interrogatela da **Avanzato**.
 
 ## Criteri di monitoraggio
 

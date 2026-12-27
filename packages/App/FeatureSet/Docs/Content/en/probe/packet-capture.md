@@ -148,7 +148,7 @@ Fill in **Host or network**, **Port** and **Protocol** to narrow the capture dow
 
 ### Check the limits
 
-**More fields** holds **Duration**, **Packet limit** and **File size limit (MB)**. Its summary says when the capture stops: `Stops after 1 minute, 100,000 packets or 10 MB, whichever comes first.`
+**More fields** holds **Duration**, **Packet limit** and **File size limit (MB)**. Its summary says when the capture stops: "Stops after 1 minute, 100,000 packets or 10 MB, whichever comes first."
 
 ### Click Start Capture
 

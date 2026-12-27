@@ -423,7 +423,7 @@ L'autorisation de chaque équipe atteint les règles qui appartiennent à cette 
 Quand l'accès n'est pas celui que vous attendez :
 
 :::details Quelqu'un ne peut pas voir ou modifier ce qu'il devrait
-Vérifiez qu'il a accepté l'invitation : un membre d'équipe en attente n'a aucune autorisation. Ouvrez ensuite chacune de ses équipes : un blocage sans étiquette sur n'importe quelle équipe retire la capacité, et une portée Possédées ou par étiquettes n'atteint que les ressources possédées ou étiquetées. Un bouton verrouillé nomme l'autorisation qu'il demande, ou le blocage qui le refuse. Sur un incident, une alerte ou un épisode privé, seules comptent les autorisations des équipes qui en sont propriétaires et celles des personnes désignées comme ses propriétaires : voir [Incidents, alertes et épisodes privés](/docs/permissions/index#incidents-alertes-et-épisodes-privés).
+Vérifiez qu'il a accepté l'invitation : un membre d'équipe en attente n'a aucune autorisation. Ouvrez ensuite chacune de ses équipes : un blocage sans étiquette sur n'importe quelle équipe retire la capacité, et une portée **Possédées** ou par étiquettes n'atteint que les ressources possédées ou étiquetées. Un bouton verrouillé nomme l'autorisation qu'il demande, ou le blocage qui le refuse. Sur un incident, une alerte ou un épisode privé, seules comptent les autorisations des équipes qui en sont propriétaires et celles des personnes désignées comme ses propriétaires : voir [Incidents, alertes et épisodes privés](/docs/permissions/index#incidents-alertes-et-épisodes-privés).
 :::
 
 :::details Quelqu'un peut faire plus que prévu

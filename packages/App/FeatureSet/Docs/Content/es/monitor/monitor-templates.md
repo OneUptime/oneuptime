@@ -213,7 +213,7 @@ Omita el array o póngalo en `[]` para sincronizar todos los ajustes de paso adm
 | Registros, Eventos de seguridad, Trazas, IA / LLM, Métricas, Excepciones, Perfiles | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (toda la configuración del monitor) |
 | Estado de la sonda | `probeStatusMonitor.probeIds` |
 
-Los monitores de infraestructura (Kubernetes, Contenedor de Docker, Host, Contenedor de Podman, Proxmox, Docker Swarm, Ceph, Cabina de almacenamiento, Dispositivo IoT) ofrecen su selector de recursos, filtros (todos salvo Host), consultas de métricas y ventana de tiempo de consulta. Sus nombres aparecen en **Ajustes de sincronización de la plantilla** en una plantilla de ese tipo.
+Los monitores de infraestructura (Kubernetes, Contenedor de Docker, Host, Contenedor de Podman, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Cabina de almacenamiento, Dispositivo IoT) ofrecen su selector de recursos, filtros (todos salvo Host), consultas de métricas y ventana de tiempo de consulta. Sus nombres aparecen en **Ajustes de sincronización de la plantilla** en una plantilla de ese tipo.
 :::
 
 ## Solución de problemas

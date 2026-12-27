@@ -161,7 +161,7 @@ flowchart TB
 | `container.restarts.increase` | 自代理程式上一次對該容器取樣以來的重新啟動次數，隨每個樣本傳送。它在一個視窗內的總和就是該視窗內的重新啟動次數，因此請用它而不是生命週期計數器來發出警示。 |
 | `container.pids.count` | 容器中的工作數。cgroup 的 pids 控制器同時計算處理程序和執行緒。 |
 
-`container.cpu.throttling_data.throttled_periods` 不在清單中；請從 **進階** 查詢它。
+`container.cpu.throttling_data.throttled_periods` 不在 **Docker 指標** 清單中；請從 **進階** 查詢它。
 
 ## 監控條件
 

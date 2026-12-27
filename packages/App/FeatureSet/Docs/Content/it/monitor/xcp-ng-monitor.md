@@ -4,7 +4,7 @@ Un monitor XCP-ng sorveglia un pool XCP-ng – i suoi host, le VM, i repository 
 
 :::cards
 - [Creare il monitor](#creare-un-monitor-xcp-ng): Sei passaggi nella dashboard.
-- [Modelli](#modelli-di-avviso-pronti): Dieci avvisi pronti, un incidente per host, VM o repository di storage.
+- [Modelli](#modelli-di-avviso-pronti): Dodici avvisi pronti, un incidente per host, VM o repository di storage.
 - [Identità delle risorse](#identità-delle-risorse): Come puntare a un solo host, VM o repository di storage.
 - [Metriche](#metriche-raccolte): Ogni serie su cui il monitor può generare avvisi.
 :::

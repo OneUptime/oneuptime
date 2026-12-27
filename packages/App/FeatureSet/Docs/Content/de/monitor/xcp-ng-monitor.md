@@ -4,7 +4,7 @@ Ein XCP-ng-Monitor überwacht einen XCP-ng-Pool – seine Hosts, VMs, Speicher-R
 
 :::cards
 - [Den Monitor erstellen](#einen-xcp-ng-monitor-erstellen): Sechs Schritte im Dashboard.
-- [Vorlagen](#fertige-warnungsvorlagen): Zehn fertige Warnungen, ein Vorfall pro Host, VM oder Speicher-Repository.
+- [Vorlagen](#fertige-warnungsvorlagen): Zwölf fertige Warnungen, ein Vorfall pro Host, VM oder Speicher-Repository.
 - [Ressourcenidentität](#ressourcenidentität): Wie Sie einen Host, eine VM oder ein Speicher-Repository gezielt ansprechen.
 - [Metriken](#erfasste-metriken): Jede Serie, auf die der Monitor warnen kann.
 :::

@@ -701,7 +701,7 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 探测器也可能因为 OneUptime 没有把工作分派给它而滞后：OneUptime 的 App 副本对大多数探测器的工作请求都回复繁忙，所有探测器会同时滞后。此时探测器页面会说明这一点以及从何时开始，而不是告诉你要在探测器上更改什么。探测器上无需做任何更改，一旦 OneUptime 重新分派工作，它就会赶上进度。在自托管 OneUptime 上，管理员仪表板中的 OneUptime 健康状况会列出这些 App 副本的名称，并说明该怎么做，首先是重启它们。主管理员会通过 [故障通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知) 收到通知，这些副本也会各自在日志中写入一行 `Probe alarm:`。
 
-探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 10 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
+探测器一次最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器（默认 500 个），一有空位就会请求更多。它在每分钟的同一时刻请求监视器；当处理到期的监视器拖到下一分钟时，它此后会在每分钟中更早的时刻请求，因此它的监视器仍会每分钟检查一次。当到期的监视器多于它能检查的数量时，例如很多检查一直运行到超时，它就会滞后。要让它赶上来：
 
 - 更新探测器。较旧的探测器每分钟只请求一次监视器，因此每分钟最多检查 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` 个监视器。
 - 让它一次检查更多监视器：调高 `PROBE_MONITORING_WORKERS`，然后重启探测器。对于自托管 OneUptime 运行的探测器，在 Docker Compose 中是 `config.env` 里的 `GLOBAL_PROBE_1_MONITORING_WORKERS`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_MONITORING_WORKERS`），在 Helm chart 中是值里该探测器的 `monitoringWorkers`。

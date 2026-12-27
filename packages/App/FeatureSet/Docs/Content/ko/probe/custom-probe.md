@@ -701,7 +701,7 @@ OneUptime 서버 쪽에서도 느리게 응답한 프로브 요청이나, 응답
 
 OneUptime이 프로브에 작업을 넘기지 않아 프로브가 지연될 수도 있습니다. OneUptime의 App 레플리카가 프로브의 작업 요청 대부분에 사용 중이라고 응답하면 모든 프로브가 한꺼번에 지연됩니다. 이때 프로브 페이지에는 프로브에서 바꿀 것 대신 그 사실과 언제부터인지가 표시됩니다. 프로브에서 바꿀 것은 없으며, OneUptime이 다시 작업을 나눠 주면 곧 따라잡습니다. 자체 호스팅 OneUptime에서는 관리자 대시보드의 OneUptime 상태가 그 App 레플리카들의 이름을 보여 주고, 먼저 다시 시작하는 것부터 무엇을 해야 하는지 알려 줍니다. 마스터 관리자는 [중단 알림](/docs/emails/email-providers#이메일이나-프로브가-멈추면-알림-받기)으로 알림을 받으며, 그 레플리카들은 각각 로그에 `Probe alarm:` 줄을 남깁니다.
 
-프로브는 한 번에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개(기본값으로 10개)의 모니터를 확인하고, 자리가 나는 대로 더 요청합니다. 프로브는 매분 같은 시점에 모니터를 요청하며, 차례가 된 것을 처리하는 데 다음 1분까지 걸리면 그때부터 1분 중 더 이른 시점에 요청하므로 모니터는 계속 매분 확인됩니다. 확인할 수 있는 것보다 많은 모니터의 확인 시각이 되면, 예를 들어 많은 확인이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
+프로브는 한 번에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개(기본값으로 500개)의 모니터를 확인하고, 자리가 나는 대로 더 요청합니다. 프로브는 매분 같은 시점에 모니터를 요청하며, 차례가 된 것을 처리하는 데 다음 1분까지 걸리면 그때부터 1분 중 더 이른 시점에 요청하므로 모니터는 계속 매분 확인됩니다. 확인할 수 있는 것보다 많은 모니터의 확인 시각이 되면, 예를 들어 많은 확인이 시간 초과까지 걸리면 지연됩니다. 따라잡게 하려면:
 
 - 프로브를 업데이트하세요. 이전 버전의 프로브는 1분에 한 번만 모니터를 요청하므로 1분에 최대 `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT`개만 확인합니다.
 - 한 번에 더 많은 모니터를 확인하게 하세요. `PROBE_MONITORING_WORKERS` 값을 높인 다음 프로브를 다시 시작하세요. 자체 호스팅 OneUptime이 실행하는 프로브라면 Docker Compose에서는 `config.env`의 `GLOBAL_PROBE_1_MONITORING_WORKERS`(`GLOBAL_PROBE_2_NAME`으로 이름을 정한 프로브는 `GLOBAL_PROBE_2_MONITORING_WORKERS`), Helm 차트에서는 값의 프로브 `monitoringWorkers`입니다.

@@ -184,8 +184,8 @@ Gli URL dei feed non reindirizzano mai. Rispondono `200` con qualsiasi schema ar
 Le app di calendario non consegnano gli allarmi dei feed sottoscritti (Google li scarta, Apple li rimuove per impostazione predefinita, Outlook li appiattisce), quindi OneUptime invia i propri.
 
 :::steps
-1. Apri **Impostazioni utente** > **Profilo e calendario** > **Feed calendario**.
-2. Nella scheda **Ricordamelo prima dei turni** scegli gli anticipi: **1 settimana**, **1 giorno**, **1 ora**, **15 min** oppure, con **Personalizzato**, un valore personalizzato tra 15 minuti e 14 giorni. Puoi sceglierne diversi insieme.
+1. Apri **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità) sotto **Prima dell'inizio del mio turno di reperibilità**, oppure **Impostazioni utente** > **Profilo e calendario** > **Feed calendario** nella scheda **Ricordamelo prima dei turni**.
+2. Scegli gli anticipi: **1 settimana**, **1 giorno** (attivo per impostazione predefinita), **1 ora**, **15 min** oppure, con **Personalizzato**, un valore personalizzato tra 15 minuti e 14 giorni. Puoi sceglierne diversi insieme.
 3. Scegli come ti raggiungono i promemoria in **Prima dell'inizio del mio turno di reperibilità** in **Impostazioni utente** > **Impostazioni notifiche** (scheda Reperibilità). Email e push sono attivi per impostazione predefinita.
 :::
 

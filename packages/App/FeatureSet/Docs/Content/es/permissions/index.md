@@ -423,7 +423,7 @@ El permiso de cada equipo alcanza las reglas que pertenecen a ese equipo. Alguie
 Cuando el acceso no es el que espera:
 
 :::details Alguien no puede ver o cambiar algo que debería
-Compruebe que haya aceptado la invitación: un miembro de equipo pendiente no tiene permisos. Después abra cada uno de sus equipos: un bloqueo sin etiquetas en cualquier equipo retira la capacidad, y un alcance Propios o por etiquetas solo alcanza los recursos propios o etiquetados. Un botón bloqueado nombra el permiso que necesita, o el bloqueo que lo rechaza. En un incidente, una alerta o un episodio privado solo cuentan los permisos de los equipos que son sus propietarios y los de las personas nombradas como sus propietarias: consulte [Incidentes, alertas y episodios privados](/docs/permissions/index#incidentes-alertas-y-episodios-privados).
+Compruebe que haya aceptado la invitación: un miembro de equipo pendiente no tiene permisos. Después abra cada uno de sus equipos: un bloqueo sin etiquetas en cualquier equipo retira la capacidad, y un alcance **Propios** o por etiquetas solo alcanza los recursos propios o etiquetados. Un botón bloqueado nombra el permiso que necesita, o el bloqueo que lo rechaza. En un incidente, una alerta o un episodio privado solo cuentan los permisos de los equipos que son sus propietarios y los de las personas nombradas como sus propietarias: consulte [Incidentes, alertas y episodios privados](/docs/permissions/index#incidentes-alertas-y-episodios-privados).
 :::
 
 :::details Alguien puede hacer más de lo que espera

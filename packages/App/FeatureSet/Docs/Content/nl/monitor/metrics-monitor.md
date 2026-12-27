@@ -53,7 +53,7 @@ Kies in **Wat er gebeurt** voor **Een waarschuwing maken**, **Een incident melde
 
 ### De monitor maken
 
-Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zijn eerste evaluatie volgt binnen een minuut.
+Klik op **Monitor maken**. De monitor opent op zijn pagina **Overzicht**, en zijn eerste evaluatie volgt binnen een minuut. De kaart boven aan de pagina toont wat de monitor controleert, zoals hij het leest, over de afgelopen drie uur: de waarde van elk criterium is een lijn over de query of formule die het vergelijkt, de kant die waarschuwt is gearceerd, en de statuswijzigingen van de monitor en de incidenten en waarschuwingen die hij opent zijn op de tijdlijn gemarkeerd, zodat u ziet hoe dicht de metriek bij een waarschuwing is. Kies een andere periode, sleep over een grafiek om in te zoomen, of wijzig en voeg daar metrieken toe; een waarde op een som of een aantal wordt getekend op periodes waarvan de punten een minuut lang zijn, zoals de monitor ze telt.
 :::
 
 ## Wat hij opvraagt

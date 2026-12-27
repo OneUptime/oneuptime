@@ -184,8 +184,8 @@ As URLs dos feeds nunca redirecionam. Elas respondem `200` em qualquer esquema q
 Os apps de calendário não entregam os alarmes de feeds assinados — o Google os descarta, a Apple os remove por padrão, o Outlook os achata —, então o OneUptime envia os seus.
 
 :::steps
-1. Abra **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário**.
-2. No cartão **Lembrar-me antes dos turnos**, escolha as antecedências: **1 semana**, **1 dia**, **1 hora**, **15 min** ou, com **Personalizado**, um valor próprio entre 15 minutos e 14 dias. Você pode escolher várias ao mesmo tempo.
+1. Abra **Configurações do usuário** > **Configurações de notificação** (aba Plantão) em **Antes de o meu turno de prevenção começar**, ou **Configurações do usuário** > **Perfil e calendário** > **Feed de calendário** no cartão **Lembrar-me antes dos turnos**.
+2. Escolha as antecedências: **1 semana**, **1 dia** (ativado por padrão), **1 hora**, **15 min** ou, com **Personalizado**, um valor próprio entre 15 minutos e 14 dias. Você pode escolher várias ao mesmo tempo.
 3. Escolha como os lembretes chegam até você em **Antes de o meu turno de prevenção começar**, em **Configurações do usuário** > **Configurações de notificação** (aba Plantão). E-mail e push vêm ligados por padrão.
 :::
 

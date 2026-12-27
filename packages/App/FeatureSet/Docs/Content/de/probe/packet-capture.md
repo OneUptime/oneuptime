@@ -148,7 +148,7 @@ Füllen Sie **Host oder Netzwerk**, **Port** und **Protokoll** aus, um den Mitsc
 
 ### Die Limits prüfen
 
-**Weitere Felder** enthält **Dauer**, **Paketlimit** und **Dateigrößenlimit (MB)**. Seine Zusammenfassung sagt, wann der Mitschnitt endet: `Endet nach 1 Minute, 100.000 Paketen oder 10 MB, je nachdem, was zuerst eintritt.`
+**Weitere Felder** enthält **Dauer**, **Paketlimit** und **Dateigrößenlimit (MB)**. Seine Zusammenfassung sagt, wann der Mitschnitt endet: „Endet nach 1 Minute, 100.000 Paketen oder 10 MB, je nachdem, was zuerst eintritt.“
 
 ### Auf „Mitschnitt starten“ klicken
 

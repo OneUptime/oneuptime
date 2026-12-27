@@ -29,7 +29,7 @@ Klik op **Runbook aanmaken**, voer een **Naam** in en eventueel een **Beschrijvi
 
 ### Stappen toevoegen
 
-Kies onder **Begin met uw runbook** het type van de eerste stap; onder de laatste stap biedt **Nog een stap toevoegen** dezelfde zeven typen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**. Zodra het runbook een stap heeft, voegt **Stap toevoegen** bovenaan de kaart een Manual-stap toe.
+Kies onder **Begin met uw runbook** het type van de eerste stap. Zodra het runbook een stap heeft, opent **Stap toevoegen** onder de laatste stap dezelfde zeven typen, elk met wat het doet: kies er een om die aan het einde toe te voegen. Elke stap opent met zijn **Titel** en wat zijn type nodig heeft; de rest, zoals zijn **Beschrijving** en de time-outs, is ingeklapt onder **Meer velden**.
 
 ### De stappen ordenen
 

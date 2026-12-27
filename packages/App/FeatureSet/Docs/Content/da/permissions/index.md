@@ -423,7 +423,7 @@ Hvert teams tilladelse rækker til de regler, som teamet ejer. En, der er med i 
 Når adgangen ikke er, som du forventer:
 
 :::details Nogen kan ikke se eller ændre noget, de burde kunne
-Tjek, at de har accepteret invitationen: et afventende teammedlem har ingen tilladelser. Åbn derefter hvert af deres teams: en blokering uden labels på et hvilket som helst team fjerner evnen, og et omfang Ejede eller med labels når kun ejede eller mærkede ressourcer. En låst knap nævner den tilladelse, den kræver, eller den blokering, der afviser den. På en privat hændelse, advarsel eller episode tæller kun tilladelserne fra de teams, der ejer den, og fra de personer, der er angivet som dens ejere: se [Private hændelser, advarsler og episoder](/docs/permissions/index#private-hændelser-advarsler-og-episoder).
+Tjek, at de har accepteret invitationen: et afventende teammedlem har ingen tilladelser. Åbn derefter hvert af deres teams: en blokering uden labels på et hvilket som helst team fjerner evnen, og et omfang **Ejede** eller med labels når kun ejede eller mærkede ressourcer. En låst knap nævner den tilladelse, den kræver, eller den blokering, der afviser den. På en privat hændelse, advarsel eller episode tæller kun tilladelserne fra de teams, der ejer den, og fra de personer, der er angivet som dens ejere: se [Private hændelser, advarsler og episoder](/docs/permissions/index#private-hændelser-advarsler-og-episoder).
 :::
 
 :::details Nogen kan mere, end du forventer

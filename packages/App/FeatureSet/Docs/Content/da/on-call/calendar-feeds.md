@@ -184,8 +184,8 @@ Feed-URL'er omdirigerer aldrig. De svarer `200` på det skema, der når OneUptim
 Kalenderapps leverer ikke alarmer fra abonnerede feeds — Google smider dem væk, Apple fjerner dem som standard, Outlook flader dem ud — så OneUptime sender sine egne.
 
 :::steps
-1. Åbn **Brugerindstillinger** > **Profil og kalender** > **Kalenderfeed**.
-2. Vælg på kortet **Påmind mig før vagter**, hvor lang tid i forvejen: **1 uge**, **1 dag**, **1 time**, **15 min.** eller, med **Brugerdefineret**, en egen værdi mellem 15 minutter og 14 dage. Du kan vælge flere på én gang.
+1. Åbn **Brugerindstillinger** > **Notifikationsindstillinger** (fanen Vagt) under **Før min vagt starter**, eller **Brugerindstillinger** > **Profil og kalender** > **Kalenderfeed** på kortet **Påmind mig før vagter**.
+2. Vælg, hvor lang tid i forvejen: **1 uge**, **1 dag** (slået til som standard), **1 time**, **15 min.** eller, med **Brugerdefineret**, en egen værdi mellem 15 minutter og 14 dage. Du kan vælge flere på én gang.
 3. Vælg, hvordan påmindelser når dig, under **Før min vagt starter** på **Brugerindstillinger** > **Notifikationsindstillinger** (fanen Vagt). E-mail og push er slået til som standard.
 :::
 

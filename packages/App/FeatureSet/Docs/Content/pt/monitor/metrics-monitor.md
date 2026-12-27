@@ -53,7 +53,7 @@ Em **O que acontece**, escolha **Criar um alerta**, **Declarar um incidente** ou
 
 ### Criar o monitor
 
-Clique em **Criar monitor**. O monitor abre na sua página **Visão geral**, e sua primeira avaliação acontece em até um minuto.
+Clique em **Criar monitor**. O monitor abre na sua página **Visão geral**, e sua primeira avaliação acontece em até um minuto. O cartão no topo da página mostra o que o monitor verifica, como ele o lê, nas últimas três horas: o valor de cada critério é uma linha sobre a consulta ou fórmula que ele compara, com o lado que alerta sombreado, e as mudanças de status do monitor e os incidentes e alertas que ele abre ficam marcados na linha do tempo, para você ver o quão perto a métrica está de alertar. Escolha outro intervalo de tempo, arraste sobre um gráfico para ampliar ou altere e adicione métricas ali mesmo; um valor sobre uma soma ou uma contagem é desenhado em intervalos cujos pontos duram um minuto, como o monitor os conta.
 :::
 
 ## O que ele consulta

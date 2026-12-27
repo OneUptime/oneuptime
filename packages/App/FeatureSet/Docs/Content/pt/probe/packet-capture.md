@@ -148,7 +148,7 @@ Preencha **Host ou rede**, **Porta** e **Protocolo** para restringir a captura, 
 
 ### Confira os limites
 
-**Mais campos** contém **Duração**, **Limite de pacotes** e **Limite de tamanho do arquivo (MB)**. O resumo diz quando a captura para: `Para após 1 minuto, 100.000 pacotes ou 10 MB, o que vier primeiro.`
+**Mais campos** contém **Duração**, **Limite de pacotes** e **Limite de tamanho do arquivo (MB)**. O resumo diz quando a captura para: “Para após 1 minuto, 100.000 pacotes ou 10 MB, o que vier primeiro.”
 
 ### Clique em Iniciar captura
 

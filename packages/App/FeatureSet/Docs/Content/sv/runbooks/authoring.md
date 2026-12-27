@@ -29,7 +29,7 @@ Klicka på **Skapa Runbook**, ange ett **Namn** och eventuellt en **Beskrivning*
 
 ### Lägg till steg
 
-Under **Kom igång med din runbook** väljer du typen för det första steget; under det sista steget erbjuder **Lägg till ett steg till** samma sju typer. Varje steg öppnas med sin **Titel** och det som dess typ behöver; resten, till exempel dess **Beskrivning** och tidsgränser, är hopfällt under **Fler fält**. När runbooket har ett steg lägger **Lägg till steg** högst upp på kortet till ett Manual-steg.
+Under **Kom igång med din runbook** väljer du typen för det första steget. När runbooket har ett steg öppnar **Lägg till steg** under det sista steget samma sju typer, var och en med vad den gör: välj en för att lägga till den sist. Varje steg öppnas med sin **Titel** och det som dess typ behöver; resten, till exempel dess **Beskrivning** och tidsgränser, är hopfällt under **Fler fält**.
 
 ### Ordna stegen
 
