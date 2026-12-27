@@ -98,3 +98,31 @@ pub(crate) fn roman(number: i64) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hebrew_chinese_day_and_roman_numerals_format_expected_values() {
+        assert_eq!(hebrew(0), "0");
+        assert_eq!(hebrew(1), "א׳");
+        assert_eq!(hebrew(15), "ט״ו");
+        assert_eq!(hebrew(16), "ט״ז");
+        assert_eq!(hebrew(786), "תשפ״ו");
+        assert_eq!(hebrew(5786), "ה׳ תשפ״ו");
+
+        assert_eq!(chinese_day(1), "初一");
+        assert_eq!(chinese_day(10), "初十");
+        assert_eq!(chinese_day(11), "十一");
+        assert_eq!(chinese_day(20), "二十");
+        assert_eq!(chinese_day(21), "廿一");
+        assert_eq!(chinese_day(30), "三十");
+        assert_eq!(chinese_day(31), "31");
+
+        assert_eq!(roman(1), "i");
+        assert_eq!(roman(4), "iv");
+        assert_eq!(roman(9), "ix");
+        assert_eq!(roman(12), "xii");
+    }
+}

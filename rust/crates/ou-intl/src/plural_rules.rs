@@ -102,6 +102,13 @@ impl PluralRules {
                 return Err(Error::type_error(format!("Invalid {name} : undefined")));
             }
         }
+        for (_, value) in ends {
+            if matches!(value, Value::BigInt(_)) {
+                return Err(Error::type_error(
+                    "Cannot convert a BigInt value to a number",
+                ));
+            }
+        }
         for (name, value) in ends {
             if value.to_number().is_nan() {
                 return Err(Error::range(format!("Invalid {name} : NaN")));

@@ -2,6 +2,8 @@
 //! of their own, all other languages none.
 
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use icu_properties::props::CanonicalCombiningClass;
+use icu_properties::CodePointMapData;
 
 use crate::locale::requested;
 use crate::value::{Error, Value};
@@ -28,25 +30,66 @@ pub(crate) fn upper(text: &str, locales: &Value) -> Result<String, Error> {
 /// `text.toLocaleLowerCase(locales)`
 pub(crate) fn lower(text: &str, locales: &Value) -> Result<String, Error> {
     Ok(match language(locales)?.as_str() {
-        "tr" | "az" => text
-            .replace("I\u{307}", "i")
-            .replace('\u{130}', "i")
-            .replace('I', "\u{131}")
-            .to_lowercase(),
+        "tr" | "az" => turkish_lower(text),
         "lt" => lithuanian_lower(text),
         _ => text.to_lowercase(),
     })
 }
 
-/// Leaves out the dot that Lithuanian writes over a small i with an accent.
+/// Turkish and Azeri lowercase following Unicode SpecialCasing `Before_Dot`:
+/// `I` followed by U+0307 (with no intervening ccc=0 or ccc=230 marks) becomes `i` and drops
+/// that dot above; otherwise `I` becomes dotless `\u{131}`, and `\u{130}` becomes `i`.
+fn turkish_lower(text: &str) -> String {
+    let ccc = CodePointMapData::<CanonicalCombiningClass>::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut skip_dot = vec![false; chars.len()];
+    let mut out = String::with_capacity(text.len());
+    for (idx, &letter) in chars.iter().enumerate() {
+        if skip_dot[idx] {
+            continue;
+        }
+        match letter {
+            'I' => {
+                let mut dot_pos = None;
+                for (j, &next) in chars.iter().enumerate().skip(idx + 1) {
+                    if next == '\u{307}' {
+                        dot_pos = Some(j);
+                        break;
+                    }
+                    let class = ccc.get(next);
+                    if class == CanonicalCombiningClass::NotReordered
+                        || class == CanonicalCombiningClass::Above
+                    {
+                        break;
+                    }
+                }
+                if let Some(pos) = dot_pos {
+                    skip_dot[pos] = true;
+                    out.push('i');
+                } else {
+                    out.push('\u{131}');
+                }
+            }
+            '\u{130}' => out.push('i'),
+            other => out.extend(other.to_lowercase()),
+        }
+    }
+    out
+}
+
+/// Leaves out the dot that Lithuanian writes over a small i with an accent
+/// (Unicode SpecialCasing `After_Soft_Dotted`: intervening marks with ccc 0 or 230 end context).
 fn lithuanian_upper(text: &str) -> String {
+    let ccc = CodePointMapData::<CanonicalCombiningClass>::new();
     let mut kept = String::with_capacity(text.len());
     let mut is_after_dotted = false;
     for letter in text.chars() {
         if letter == '\u{307}' && is_after_dotted {
             continue;
         }
-        if !is_accent(letter) {
+        let class = ccc.get(letter);
+        if class == CanonicalCombiningClass::NotReordered || class == CanonicalCombiningClass::Above
+        {
             is_after_dotted = is_dotted(letter);
         }
         kept.push(letter);
@@ -54,11 +97,13 @@ fn lithuanian_upper(text: &str) -> String {
     kept.to_uppercase()
 }
 
-/// Writes that dot, where an accent follows the letter.
+/// Writes that dot, where an accent above follows the letter (Unicode SpecialCasing `More_Above`:
+/// skips intervening combining marks whose ccc is neither 0 nor 230).
 fn lithuanian_lower(text: &str) -> String {
+    let ccc = CodePointMapData::<CanonicalCombiningClass>::new();
+    let chars: Vec<char> = text.chars().collect();
     let mut dotted = String::with_capacity(text.len());
-    let mut letters = text.chars().peekable();
-    while let Some(letter) = letters.next() {
+    for (idx, &letter) in chars.iter().enumerate() {
         let accent = match letter {
             '\u{cc}' => Some('\u{300}'),
             '\u{cd}' => Some('\u{301}'),
@@ -69,10 +114,22 @@ fn lithuanian_lower(text: &str) -> String {
             dotted.extend(['i', '\u{307}', accent]);
             continue;
         }
-        let has_accent = letters.peek().is_some_and(|next| is_accent_above(*next));
         dotted.push(letter);
-        if matches!(letter, 'I' | 'J' | '\u{12e}') && has_accent {
-            dotted.push('\u{307}');
+        if matches!(letter, 'I' | 'J' | '\u{12e}') {
+            let mut has_above = false;
+            for &next in chars.iter().skip(idx + 1) {
+                let class = ccc.get(next);
+                if class == CanonicalCombiningClass::Above {
+                    has_above = true;
+                    break;
+                }
+                if class == CanonicalCombiningClass::NotReordered {
+                    break;
+                }
+            }
+            if has_above {
+                dotted.push('\u{307}');
+            }
         }
     }
     dotted.to_lowercase()
@@ -98,10 +155,6 @@ fn is_dotted(letter: char) -> bool {
 
 fn is_accent(letter: char) -> bool {
     ('\u{300}'..='\u{36f}').contains(&letter)
-}
-
-fn is_accent_above(letter: char) -> bool {
-    matches!(letter, '\u{300}'..='\u{314}' | '\u{33d}'..='\u{344}' | '\u{346}' | '\u{34a}'..='\u{34c}')
 }
 
 /// Greek capitals have no accents: "\u{3ac}\u{3bd}\u{3bd}\u{3b1}" is "\u{391}\u{39d}\u{39d}\u{391}".
