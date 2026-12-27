@@ -582,8 +582,7 @@ rust/crates/ou-model-hooks/src/wave4_defaults_and_checks.rs
   apply_dropdown_renames: UPDATE {tbl} - Node: CustomFieldOptionRename.moveCustomFieldOptionValues, raw SQL
 
 rust/crates/ou-model-hooks/src/wave4_defaults_and_checks/custom_field_mapping.rs
-  backfill_project_pg: UPDATE {target_tbl} - Node: CustomFieldMappingService.restampRecords, without hooks
-  restamp_target_rows_pg: UPDATE {target_tbl} - Node: CustomFieldMappingService.restampRecords, without hooks
+  fill_in_page: UPDATE {0} - Node: CustomFieldMappingService.restampRecords, without hooks
   rename_copied_monitor_field: UPDATE {} - the definitions of custom fields have no workflows
 
 rust/crates/ou-model-hooks/src/wave4_defaults_and_checks/on_call_rule.rs

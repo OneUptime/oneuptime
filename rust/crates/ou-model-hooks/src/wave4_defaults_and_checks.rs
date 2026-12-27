@@ -42,12 +42,11 @@ mod validations_and_guards;
 use auto_remediation_rule::AutoRemediationRuleHooks;
 use calendar_feed::ScheduledMaintenanceCalendarFeedHooks;
 pub use calendar_feed::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
-use custom_field_mapping::{
-    backfill_mapped_custom_field_values, validate_custom_field_mapping_on_create,
-    validate_custom_field_mapping_on_update, CustomFieldMappingTargetHooks,
-    MonitorCustomFieldPropagationHooks, MAPPING_TARGETS,
-};
 pub(crate) use custom_field_mapping::{fields_that_copy, rename_copied_monitor_field};
+use custom_field_mapping::{
+    CustomFieldMappingHooks, CustomFieldMappingTargetHooks, MonitorCustomFieldPropagationHooks,
+    MAPPING_TARGETS,
+};
 pub(crate) use custom_field_value_validator::quote_str;
 pub use custom_field_value_validator::{
     validate_custom_field_values, value_refusal, CustomFieldDefinition,
@@ -216,28 +215,15 @@ pub fn register_wave4_hooks(
     }
 
     for kind in custom_fields::KINDS {
-        registry.register_additional(
-            kind.fields,
-            Arc::new(CustomFieldMappingHooks {
-                postgres: deps.postgres.clone(),
-            }),
-        )?;
+        registry.register_additional(kind.fields, Arc::new(CustomFieldMappingHooks))?;
     }
 
     registry.register_additional("Monitor", Arc::new(MonitorStepLimitHooks))?;
-    registry.register_additional(
-        "Monitor",
-        Arc::new(MonitorCustomFieldPropagationHooks {
-            postgres: deps.postgres.clone(),
-        }),
-    )?;
+    registry.register_additional("Monitor", Arc::new(MonitorCustomFieldPropagationHooks))?;
     for &target in MAPPING_TARGETS {
         registry.register_additional(
             target.target_table,
-            Arc::new(CustomFieldMappingTargetHooks {
-                target,
-                postgres: deps.postgres.clone(),
-            }),
+            Arc::new(CustomFieldMappingTargetHooks { target }),
         )?;
     }
     registry.register_additional(
@@ -783,76 +769,6 @@ impl ModelHooks for CustomNotificationChannelHooks {
             assert_custom_channel_name_is_free(&ctx, &name, &except_ids, &update_by.props).await?;
         }
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-// ============================================================================
-// Part B: Custom fields that copy a monitor's field
-// ============================================================================
-
-/// Refuses a field that copies one it cannot, and fills its records in once it is saved.
-#[derive(Debug, Clone)]
-struct CustomFieldMappingHooks {
-    postgres: Option<PgPool>,
-}
-
-#[async_trait]
-impl ModelHooks for CustomFieldMappingHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_custom_field_mapping_on_create(ctx, &mut create_by).await?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_create_success(
-        &self,
-        ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        let project_id = created.get("projectId").and_then(relation_id::read);
-        backfill_mapped_custom_field_values(ctx, self.postgres.as_ref(), project_id.as_deref())
-            .await;
-        Ok(created)
-    }
-
-    async fn on_before_update(
-        &self,
-        ctx: HookContext<'_>,
-        mut update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        validate_custom_field_mapping_on_update(ctx, &mut update_by).await?;
-        Ok(OnUpdate::new(update_by))
-    }
-
-    async fn on_update_success(
-        &self,
-        ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        updated_ids: &[Uuid],
-    ) -> Result<(), DbError> {
-        if !updated_ids.is_empty() {
-            let mut project_id = on_update.update_by.props.normalized_tenant_id();
-            if project_id.is_none() {
-                let mut root = InteractionProps::root();
-                root.ignore_hooks = true;
-                let mut select = Map::new();
-                select.insert("projectId".to_string(), Value::Bool(true));
-                if let Some(row) = ctx
-                    .service
-                    .find_one_by_id(ctx.table, updated_ids[0], Some(&select), &root)
-                    .await?
-                {
-                    project_id = row.get("projectId").and_then(relation_id::read);
-                }
-            }
-            backfill_mapped_custom_field_values(ctx, self.postgres.as_ref(), project_id.as_deref())
-                .await;
-        }
-        Ok(())
     }
 }
 
