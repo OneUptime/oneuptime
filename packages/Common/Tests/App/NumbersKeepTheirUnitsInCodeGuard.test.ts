@@ -109,8 +109,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an alert template's incident title, criteria name and criteria description, stored on the monitor for an operator to edit (the summary and description the picker draws are held)",
   "packages/Common/UI/Utils/TableColumnsToCsv.ts":
     "a table's CSV export, a cell a spreadsheet reads as written",
-  "packages/Common/Utils/Host/HostLogSessionFile.ts":
-    "a log session's lines downloaded as the text `logcat -v threadtime` prints, OneUptime's own lines in it written as Logcat's dividers: a log file, read as written",
   // A no-break space in a config file is one a person copies into a line the YAML parser then refuses.
   "packages/Common/Utils/HostCollector/HostCollectorDefaultConfig.ts":
     "a host collector's YAML config and its comments, which the collector reads and an operator edits as written: a page draws it only in the code editor, whose lines do not wrap",
@@ -1346,8 +1344,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "an on-call policy run's status message, stored in its column",
   "packages/App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/OpenStackCapacityView.ts":
     "a cell of the capacity page's CSV export, opened in a spreadsheet",
-  "packages/Common/Utils/NetworkDiscovery/UnclaimedScanDiagnosis.ts":
-    "a discovery scan's status message, written by the worker and stored with the scan",
   "packages/Common/Utils/OpenStack/OpenStackCollectionSettings.ts":
     "the API's refusal of an OpenStack collection interval",
   "packages/Common/Utils/VMware/VMwareCollectionSettings.ts":

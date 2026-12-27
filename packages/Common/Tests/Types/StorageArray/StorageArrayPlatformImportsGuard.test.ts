@@ -39,9 +39,8 @@ const READERS: ReadonlyArray<string> = [
   "Types/StorageArray/StorageArrayPlatformRegistry.ts",
   "Types/StorageArray/StorageSystemUtil.ts",
   "Types/StorageArray/StorageArrayResourceKindUtil.ts",
-  // What a part's status word and a series' unit mean, on any platform.
+  // What a part's status word means, on any platform.
   "Types/StorageArray/StorageArrayStatusUtil.ts",
-  "Types/StorageArray/StorageArrayMetricUnitUtil.ts",
   "Types/Monitor/StorageArrayMetricCatalog.ts",
   "Types/Monitor/StorageArrayAlertTemplates.ts",
 ];
@@ -200,7 +199,6 @@ const ENTRY_POINTS: ReadonlyArray<string> = [
   "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimblePlatform",
   "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleKindPages",
   "../../../Types/StorageArray/StorageArrayStatusUtil",
-  "../../../Types/StorageArray/StorageArrayMetricUnitUtil",
   "../../../Types/StorageArray/Platforms/StorageArrayPlatforms",
   "../../../Types/StorageArray/StorageArrayPlatformRegistry",
   "../../../Types/StorageArray/StorageSystemUtil",
