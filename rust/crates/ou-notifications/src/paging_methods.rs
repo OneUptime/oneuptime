@@ -74,4 +74,8 @@ pub trait PagingMethods: Send + Sync + fmt::Debug {
 
     /// Whether a page of one of the on-call policies `policies` reaches somebody.
     async fn reaches_somebody(&self, project_id: Uuid, policies: &[Uuid]) -> Result<bool, DbError>;
+
+    /// Clears cached on-call readiness answers for `project_id` (or every project when `None`)
+    /// after a notification method, verification status, or server policy changes (#13518, #21210).
+    fn clear_readiness_cache(&self, _project_id: Option<&str>) {}
 }

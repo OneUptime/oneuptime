@@ -673,6 +673,9 @@ pub(super) async fn handle_channel_verify(
         .store
         .verify_notification_channel(channel.clone())
         .await?;
+    if let Some(methods) = &state.paging_methods {
+        methods.clear_readiness_cache(Some(&channel.project_id));
+    }
 
     // It is verified, whatever becomes of its default notification rules (Node's
     // `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).

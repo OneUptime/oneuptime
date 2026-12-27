@@ -917,6 +917,9 @@ pub(super) async fn push_verify(
     assert_is_member(&state, &device.project_id, &user).await?;
     set_verified(&state, &device, true).await?;
     give_default_rules(&state, &device.project_id, &device.user_id, &device.id).await;
+    if let Some(methods) = &state.paging_methods {
+        methods.clear_readiness_cache(Some(&device.project_id));
+    }
     Ok(Json(json!({})))
 }
 
@@ -931,6 +934,9 @@ pub(super) async fn push_unverify(
     let (_, user) = person_who_may_change(&state, &headers, query, None).await?;
     let device = device_of(&state, &device_id, &user).await?;
     set_verified(&state, &device, false).await?;
+    if let Some(methods) = &state.paging_methods {
+        methods.clear_readiness_cache(Some(&device.project_id));
+    }
     Ok(Json(json!({})))
 }
 

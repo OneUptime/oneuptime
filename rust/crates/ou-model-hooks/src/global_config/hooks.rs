@@ -154,6 +154,11 @@ impl ModelHooks for GlobalConfigHooks {
         if data.contains_key("requireTwoFactorAuthForMasterAdmins") {
             apply_master_admin_two_factor_requirement(ctx, &on_update.update_by.props).await;
         }
+        if data.contains_key("allowUnverifiedAdminPhoneNotifications")
+            || data.contains_key("disablePushNotifications")
+        {
+            self.readiness_cache.clear(None);
+        }
         if let Some(allowed) = data.get("allowUnverifiedAdminPhoneNotifications") {
             let by = on_update
                 .update_by

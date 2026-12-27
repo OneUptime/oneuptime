@@ -31,6 +31,7 @@ use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_incidents::policy_runs::run_starter::RunTeller;
+use ou_domain_incidents::state::IncidentsDomainState;
 use ou_domain_platform::ai_answers::DashboardAnswers;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
 use ou_domain_platform::data_security::ask_ai_reads::DataSecurityReads;
@@ -39,7 +40,7 @@ use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_mcp::{SharedToolReads, StatusPageAddresses};
 use ou_model_hooks::record_entries::RecordFeeds;
-use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
+use ou_model_hooks::{DashboardUrl, ReadinessCacheInvalidator, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
 use ou_notifications::workflow_approval::WorkflowApprovalPresses;
 use ou_notifications::InstallationBrand;
@@ -291,6 +292,13 @@ impl SharedWiring {
         database
             .schedule_rosters()
             .fill(Arc::clone(&self.incidents.schedule_rosters) as Arc<dyn ScheduleRosterRefresher>);
+        // Server-wide phone/push policy switches clear cached on-call readiness answers at once
+        // (#13518, #21210).
+        database
+            .readiness_cache()
+            .fill(Arc::new(IncidentsReadinessCacheClearer(Arc::clone(
+                &self.incidents.state,
+            ))));
         // A public note waiting for a team's approval asks the people the team has now.
         database
             .public_note_approvers()
@@ -468,6 +476,17 @@ fn set_installation_brand(edition: &Edition) {
             icon_url: branding.favicon_url,
         }
     }));
+}
+
+/// Clears `IncidentsDomainState::readiness_cache` when server-wide notification settings change
+/// in `GlobalConfig` (`#13518`, `#21210`).
+#[derive(Debug)]
+struct IncidentsReadinessCacheClearer(Arc<IncidentsDomainState>);
+
+impl ReadinessCacheInvalidator for IncidentsReadinessCacheClearer {
+    fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        self.0.clear_readiness_cache(project_id);
+    }
 }
 
 /// The inventories' settings and the server's cache, which a worker reads too: its reads of a

@@ -362,8 +362,7 @@ where
             as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
     });
     state.paging_methods = incidents.map(|incidents| {
-        let store = Arc::clone(&incidents.oncall_store);
-        Arc::new(DomainPagingMethods::new(store)) as Arc<dyn PagingMethods>
+        Arc::new(DomainPagingMethods::for_state(Arc::clone(incidents))) as Arc<dyn PagingMethods>
     });
     state.setup_findings = incidents.map(|incidents| {
         Arc::new(DomainSetupFindings::new(Arc::clone(incidents))) as Arc<dyn SetupFindings>

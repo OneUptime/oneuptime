@@ -12,7 +12,7 @@ mod validation;
 pub(crate) use validation::settle_ingestion_budgets;
 
 use crate::account_writes::end_sessions_of_master_admins_without_two_factor;
-use crate::deps::HookCache;
+use crate::deps::{HookCache, ReadinessCacheInvalidatorRelay};
 use crate::user_totp_auth::{
     assert_reauthenticated, is_master_admin_two_factor_required, ReauthenticationPurpose,
 };
@@ -406,6 +406,7 @@ const MAX_TELEMETRY_BUDGET_VALUE: f64 = 1_000_000.0;
 pub struct GlobalConfigHooks {
     cache: Option<Arc<dyn HookCache>>,
     access_changes: AccessChangeRelay,
+    readiness_cache: ReadinessCacheInvalidatorRelay,
     change_log: Option<PgPool>,
     app_version: Option<String>,
     webhook_addresses: WebhookAddresses,
@@ -448,10 +449,18 @@ impl GlobalConfigHooks {
         Self {
             cache,
             access_changes,
+            readiness_cache: ReadinessCacheInvalidatorRelay::new(),
             change_log: None,
             app_version: None,
             webhook_addresses: WebhookAddresses::default(),
         }
+    }
+
+    /// The same, clearing cached on-call readiness answers through `readiness_cache` when
+    /// server-wide notification settings change (#13518, #21210).
+    pub fn with_readiness_cache(mut self, readiness_cache: ReadinessCacheInvalidatorRelay) -> Self {
+        self.readiness_cache = readiness_cache;
+        self
     }
 
     /// The same, looking up the addresses of the server's SMS and call providers with

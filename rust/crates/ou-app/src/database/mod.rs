@@ -96,8 +96,8 @@ use ou_domain_platform::threat_intel::range_lengths;
 use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
-    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
-    StatusPageSubscriberMessagesRelay, WebhookAddresses,
+    DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ReadinessCacheInvalidatorRelay,
+    ScheduleRosterRefresherRelay, StatusPageSubscriberMessagesRelay, WebhookAddresses,
 };
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
@@ -483,6 +483,9 @@ pub(super) struct HookRelays {
     /// What works out who is on call again in a schedule whose layers changed, or somebody of
     /// which left the project, and tells whoever that puts on call.
     pub(super) schedule_rosters: ScheduleRosterRefresherRelay,
+    /// Clears cached on-call readiness answers when server-wide notification settings change
+    /// (#13518, #21210).
+    pub(super) readiness_cache: ReadinessCacheInvalidatorRelay,
     /// What asks the approvers of the public notes waiting for approval again, once who belongs
     /// to a project's teams changes.
     pub(super) public_note_approvers: PublicNoteApproverReconcilerRelay,
@@ -1085,6 +1088,7 @@ impl AppDatabase {
             .with_status_page_subscriber_messages(status_page_subscriber_messages.clone())
             .with_enterprise_features(Arc::clone(&enterprise_features))
             .with_schedule_roster_refresher(relays.schedule_rosters.clone())
+            .with_readiness_cache(relays.readiness_cache.clone())
             .with_on_call_run_feed(relays.on_call_run_feed.clone())
             .with_seat_limit_checker(Arc::new(crate::identity::LicensingRelaySeatLimitChecker(
                 licensing.clone(),
@@ -1544,6 +1548,12 @@ impl AppDatabase {
     /// works out who is on call again and tells them, for the incidents domain to fill.
     pub(crate) fn schedule_rosters(&self) -> ScheduleRosterRefresherRelay {
         self.relays.schedule_rosters.clone()
+    }
+
+    /// Where `GlobalConfig` hooks clear cached on-call readiness answers when server-wide
+    /// notification settings change (#13518, #21210), for the incidents domain to fill.
+    pub(crate) fn readiness_cache(&self) -> ReadinessCacheInvalidatorRelay {
+        self.relays.readiness_cache.clone()
     }
 
     /// Where the hooks of a project's teams find what asks the approvers of the public notes

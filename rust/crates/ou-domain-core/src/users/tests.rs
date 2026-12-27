@@ -5,6 +5,7 @@ use crate::state::{
 };
 use crate::CoreDomainConfig;
 use crate::{ChannelStore, GlobalConfigStore};
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
@@ -12,10 +13,14 @@ use ou_auth::store::{InMemoryIdentityStore, SamlProviderConfig};
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
 };
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_settings::{EmailServer, MailTransportType};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::paging_methods::{MethodsLeft, PagingMethods, Reach};
+use parking_lot::Mutex;
 use std::net::SocketAddr;
 use tower::ServiceExt;
 
@@ -844,5 +849,242 @@ async fn live_channel_dispatcher_blocks_private_smtp_when_billing_enabled_even_i
     let (_, self_hosted_mail) =
         build_live_channel_dispatcher_with_env(&self_hosted_state, &pool, &self_hosted_env);
     assert!(format!("{self_hosted_mail:?}").contains("block_private_addresses: false"));
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingPagingMethods {
+    cleared: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl PagingMethods for RecordingPagingMethods {
+    async fn left_without(
+        &self,
+        _project_id: Uuid,
+        _user_id: Uuid,
+        _method_id: Uuid,
+    ) -> Result<Option<MethodsLeft>, DbError> {
+        Ok(None)
+    }
+
+    async fn reach_of(&self, _project_id: Uuid, _user_id: Uuid) -> Result<Option<Reach>, DbError> {
+        Ok(None)
+    }
+
+    async fn reaches_somebody(
+        &self,
+        _project_id: Uuid,
+        _policies: &[Uuid],
+    ) -> Result<bool, DbError> {
+        Ok(true)
+    }
+
+    fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        self.cleared.lock().push(project_id.map(str::to_string));
+    }
+}
+
+/// Regression test for #21210 (#13518): admin notification method mutations, channel verification,
+/// and push device verify/unverify must clear cached on-call readiness for the project.
+#[tokio::test]
+async fn readiness_cache_cleared_on_admin_methods_channel_verify_and_push_verify() -> TestResult {
+    let store = Arc::new(InMemoryCoreStore::default());
+    let pid = Uuid::new_v4().to_string();
+    let uid = Uuid::new_v4().to_string();
+    let admin_id = Uuid::new_v4().to_string();
+    let enc_secret = "readiness-clear-secret";
+
+    let mut proj = ProjectRecord::new(pid.clone(), "ReadinessCo");
+    proj.enable_sms_notifications = true;
+    proj.sms_or_call_balance_cents = 500;
+    store.insert_project(proj);
+    store
+        .set_global_config(GlobalConfigState {
+            allow_unverified_admin_phone_notifications: true,
+            twilio_configured: true,
+            ..GlobalConfigState::default()
+        })
+        .await?;
+    let team_id = Uuid::new_v4().to_string();
+    for (id, name, email) in [
+        (&uid, "Alice", "alice@acme.test"),
+        (&admin_id, "Bob", "bob@acme.test"),
+    ] {
+        store.insert_user(UserRecord::new(id.clone(), email, name));
+        store.insert_team_member(TeamMemberRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: pid.clone(),
+            team_id: team_id.clone(),
+            user_id: Some(id.clone()),
+            email: email.to_string(),
+            name: name.to_string(),
+            has_accepted_invitation: true,
+            has_signed_up: true,
+            invitation_email_sent: false,
+            invitation_token: String::new(),
+        });
+    }
+
+    let auth = Arc::new(InMemoryAuthResolver::new(enc_secret));
+    let tok_alice = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: uid.clone(),
+        session_id: Some("s-alice".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let tok_admin = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: admin_id.clone(),
+        session_id: Some("s-admin".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    for id in [&uid, &admin_id] {
+        auth.set_user_global_permissions(
+            id.clone(),
+            UserGlobalAccessPermission {
+                project_ids: vec![pid.clone()],
+                global_permissions: Vec::new(),
+            },
+        );
+        auth.set_user_tenant_permissions(
+            id.clone(),
+            pid.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    auth.add_project(ProjectAuthState {
+        project_id: pid.clone(),
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        is_blocked: false,
+        requires_sso: false,
+    });
+
+    let recorder = Arc::new(RecordingPagingMethods::default());
+    let mut state = CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig {
+            encryption_secret: enc_secret.to_string(),
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        auth,
+        store.clone(),
+    );
+    state.paging_methods = Some(Arc::clone(&recorder) as Arc<dyn PagingMethods>);
+    let app = routes().with_state(Arc::new(state));
+
+    // 1. Admin adds an unverified SMS number -> clears readiness cache for project.
+    let (st, added) = send_req(
+        &app,
+        Method::POST,
+        &format!("/user-notification-method-admin/user/{uid}"),
+        &tok_admin,
+        Some(&pid),
+        Some(json!({ "methodType": "SMS", "value": "+15551234567" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let method_id = added["methodId"].as_str().ok_or("methodId")?.to_string();
+    assert_eq!(recorder.cleared.lock().len(), 1);
+    assert_eq!(recorder.cleared.lock()[0].as_deref(), Some(pid.as_str()));
+
+    // 2. Admin updates the SMS number -> clears readiness cache for project.
+    let (st, _) = send_req(
+        &app,
+        Method::PUT,
+        &format!("/user-notification-method-admin/user/{uid}/SMS/{method_id}"),
+        &tok_admin,
+        Some(&pid),
+        Some(json!({ "value": "+15557654321" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recorder.cleared.lock().len(), 2);
+
+    // 3. User verifies the SMS channel -> clears readiness cache for project.
+    let mut ch = store
+        .get_notification_channel(VerificationChannelKind::Sms, &method_id)
+        .await?
+        .ok_or("sms channel missing")?;
+    ch.verification_code_digest = Some(compute_verification_code_digest(
+        enc_secret, &method_id, "123456",
+    ));
+    ch.verification_code_expires_at_ms = Some(Utc::now().timestamp_millis() + 60_000);
+    ch.verification_failed_attempts = 0;
+    store.upsert_notification_channel(ch).await?;
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        "/user-sms/verify",
+        &tok_alice,
+        Some(&pid),
+        Some(json!({ "itemId": method_id, "code": "123456" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recorder.cleared.lock().len(), 3);
+
+    // 4. Admin deletes the SMS method -> clears readiness cache for project.
+    let (st, _) = send_req(
+        &app,
+        Method::DELETE,
+        &format!("/user-notification-method-admin/user/{uid}/SMS/{method_id}"),
+        &tok_admin,
+        Some(&pid),
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recorder.cleared.lock().len(), 4);
+
+    // 5. User registers, unverifies, and re-verifies a push device -> clears on unverify & verify.
+    let (st, reg) = send_req(
+        &app,
+        Method::POST,
+        "/user-push/register",
+        &tok_alice,
+        Some(&pid),
+        Some(json!({
+            "projectId": pid,
+            "deviceToken": "ExponentPushToken[readiness]",
+            "deviceType": "ios"
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let device_id = reg["deviceId"].as_str().ok_or("deviceId")?.to_string();
+    let count_before_push = recorder.cleared.lock().len();
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/user-push/{device_id}/unverify"),
+        &tok_alice,
+        Some(&pid),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recorder.cleared.lock().len(), count_before_push + 1);
+    let (st, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/user-push/{device_id}/verify"),
+        &tok_alice,
+        Some(&pid),
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recorder.cleared.lock().len(), count_before_push + 2);
+    assert!(recorder
+        .cleared
+        .lock()
+        .iter()
+        .all(|entry| entry.as_deref() == Some(pid.as_str())));
     Ok(())
 }

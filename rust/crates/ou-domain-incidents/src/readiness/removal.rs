@@ -4,7 +4,7 @@
 //! removing it: it is worked out from their readiness, so that the two never disagree.
 
 use super::{assess, reach_of, reaches_somebody, Methods, ReadinessFacts, Status};
-use crate::state::{DomainError, OnCallStore, ProjectReadinessSettings};
+use crate::state::{DomainError, IncidentsDomainState, OnCallStore, ProjectReadinessSettings};
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_db_pg::DbError;
@@ -19,11 +19,24 @@ const PROJECT_CHANNELS: [&str; 4] = ["SMS", "Call", "WhatsApp", "Telegram"];
 #[derive(Debug, Clone)]
 pub struct DomainPagingMethods {
     store: Arc<dyn OnCallStore>,
+    incidents: Option<Arc<IncidentsDomainState>>,
 }
 
 impl DomainPagingMethods {
     pub fn new(store: Arc<dyn OnCallStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            incidents: None,
+        }
+    }
+
+    /// The same, also clearing `incidents`'s on-call readiness cache when notification methods
+    /// or verification statuses change (#13518, #21210).
+    pub fn for_state(incidents: Arc<IncidentsDomainState>) -> Self {
+        Self {
+            store: Arc::clone(&incidents.oncall_store),
+            incidents: Some(incidents),
+        }
     }
 
     async fn find(
@@ -82,6 +95,12 @@ impl PagingMethods for DomainPagingMethods {
         .await
         .map_err(unread)
     }
+
+    fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        if let Some(incidents) = &self.incidents {
+            incidents.clear_readiness_cache(project_id);
+        }
+    }
 }
 
 /// Readiness that could not be read, for a domain that knows none of this one's errors.
@@ -133,6 +152,8 @@ fn left_without(
 mod tests {
     use super::*;
     use crate::state::{ReadinessMethodRecord, UserReadinessProfile};
+    use ou_base_api::InMemoryAuthResolver;
+    use serde_json::json;
     use Reachability::{
         AlreadyNotReachable, ChannelsSwitchedOff, DependsOnProjectSettings, NotReachable, Reachable,
     };
@@ -216,5 +237,33 @@ mod tests {
             };
             assert_eq!(left, expected, "{methods:?}");
         }
+    }
+
+    #[test]
+    fn domain_paging_methods_clears_readiness_cache_for_project_and_globally() {
+        let (incidents, _, _, _, _, _) = IncidentsDomainState::in_memory(
+            Arc::new(InMemoryAuthResolver::new("readiness-cache-test")),
+            "readiness-cache-secret",
+        );
+        let now = Utc::now();
+        {
+            let mut cache = incidents.readiness_cache.write();
+            cache.insert("proj-a:user:u1".to_string(), (now, json!({ "a": 1 })));
+            cache.insert("proj-b:user:u2".to_string(), (now, json!({ "b": 2 })));
+        }
+
+        let methods = DomainPagingMethods::for_state(Arc::clone(&incidents));
+        methods.clear_readiness_cache(Some("PROJ-A"));
+        assert!(!incidents
+            .readiness_cache
+            .read()
+            .contains_key("proj-a:user:u1"));
+        assert!(incidents
+            .readiness_cache
+            .read()
+            .contains_key("proj-b:user:u2"));
+
+        methods.clear_readiness_cache(None);
+        assert!(incidents.readiness_cache.read().is_empty());
     }
 }
