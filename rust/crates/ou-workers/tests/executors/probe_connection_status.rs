@@ -585,6 +585,90 @@ async fn people_get_one_message_about_all_their_monitors_of_a_probe() -> TestRes
     Ok(())
 }
 
+/// Monitors that are archived, turned off or paused by an incident or maintenance event are in
+/// neither the disconnected nor the reconnected probe notice, and an owner whose monitors are all
+/// such receives neither notice (#20900).
+#[tokio::test]
+async fn monitors_that_are_archived_disabled_or_paused_are_left_out_of_probe_notices() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let ada = person(&lab.pool, lab.project, lab.members, "ada@example.com").await?;
+    let ben = person(&lab.pool, lab.project, lab.members, "ben@example.com").await?;
+    for user in [ada, ben] {
+        lab.is_told_of(user, MONITORS_OF_A_PROBE).await?;
+    }
+    let office = probe(&lab.pool, lab.project, "Office", None).await?;
+    let active = lab.monitor("Checkout API", &[(office, true)]).await?;
+    let archived = lab.monitor("Old API", &[(office, true)]).await?;
+    let disabled = lab.monitor("Turned Off", &[(office, true)]).await?;
+    let incident_paused = lab.monitor("Incident Paused", &[(office, true)]).await?;
+    let maint_paused = lab.monitor("Maint Paused", &[(office, true)]).await?;
+    let bens_disabled = lab.monitor("Ben Off", &[(office, true)]).await?;
+    for monitor in [active, archived, disabled, incident_paused, maint_paused] {
+        lab.is_owned_by(monitor, ada).await?;
+    }
+    lab.is_owned_by(bens_disabled, ben).await?;
+
+    for (monitor, column) in [
+        (archived, "isArchived"),
+        (disabled, "disableActiveMonitoring"),
+        (
+            incident_paused,
+            "disableActiveMonitoringBecauseOfManualIncident",
+        ),
+        (
+            maint_paused,
+            "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
+        ),
+        (bens_disabled, "disableActiveMonitoring"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "Monitor" SET "{column}" = TRUE WHERE "_id" = $1"#
+        )))
+        .bind(monitor)
+        .execute(&lab.pool)
+        .await?;
+    }
+
+    lab.goes_silent(office).await?;
+    lab.looks_and_tells().await?;
+    let to_ada = lab.emails_to("ada@example.com");
+    assert_eq!(to_ada.len(), 1, "{to_ada:?}");
+    let (subject, body) = &to_ada[0];
+    assert_eq!(
+        subject,
+        "[Probe Disconnected] Office: 1 monitor not being monitored"
+    );
+    assert!(body.contains("Checkout API"), "{body}");
+    for hidden in ["Old API", "Turned Off", "Incident Paused", "Maint Paused"] {
+        assert!(!body.contains(hidden), "{hidden} in {body}");
+    }
+    assert!(
+        lab.emails_to("ben@example.com").is_empty(),
+        "owner of only disabled monitors should get no disconnected notice"
+    );
+
+    lab.answers(office).await?;
+    lab.looks_and_tells().await?;
+    let to_ada = lab.emails_to("ada@example.com");
+    assert_eq!(to_ada.len(), 1, "{to_ada:?}");
+    let (subject, body) = &to_ada[0];
+    assert_eq!(
+        subject,
+        "[Probe Connected] Office: 1 monitor being monitored again"
+    );
+    assert!(body.contains("Checkout API"), "{body}");
+    for hidden in ["Old API", "Turned Off", "Incident Paused", "Maint Paused"] {
+        assert!(!body.contains(hidden), "{hidden} in {body}");
+    }
+    assert!(
+        lab.emails_to("ben@example.com").is_empty(),
+        "owner of only disabled monitors should get no reconnected notice"
+    );
+    Ok(())
+}
+
 /// The owners of a probe that stops answering are led to its page, and read since when in their
 /// own time zone and on their own clock, or in six time zones when they chose none.
 #[tokio::test]
