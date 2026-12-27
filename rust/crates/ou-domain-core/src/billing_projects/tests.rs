@@ -416,6 +416,57 @@ async fn billing_project_admin_routes_cover_extend_trial_adjust_balance_invoices
 }
 
 #[tokio::test]
+async fn change_plan_and_delete_project_require_a_session() -> Result<(), Box<dyn std::error::Error>>
+{
+    let store = Arc::new(InMemoryCoreStore::new());
+    let pid = Uuid::new_v4().to_string();
+    store.insert_project(ProjectRecord::new(&pid, "BillingProj"));
+    let resolver = Arc::new(InMemoryAuthResolver::new("bp-signedout-jwt"));
+    resolver.add_project(ProjectAuthState {
+        project_id: pid.clone(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let auth: Arc<dyn AuthResolver> = resolver;
+
+    for billing_enabled in [false, true] {
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig {
+                billing_enabled,
+                ..CoreDomainConfig::default()
+            },
+            Arc::clone(&auth),
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        );
+        let app = build_router(Arc::new(state));
+        for (method, path) in [
+            (Method::PUT, format!("/api/project/{pid}/change-plan")),
+            (Method::POST, format!("/api/project/{pid}/delete-project")),
+        ] {
+            for tenant in [Some(pid.as_str()), None] {
+                let mut builder = Request::builder()
+                    .method(method.clone())
+                    .uri(&path)
+                    .header("content-type", "application/json");
+                if let Some(tid) = tenant {
+                    builder = builder.header("tenantid", tid);
+                }
+                let req = builder.body(Body::from("{}"))?;
+                let resp = app.clone().oneshot(req).await?;
+                assert_eq!(
+                    resp.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "billing_enabled={billing_enabled} {method} {path} tenant={tenant:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn static_metered_plan_reports_price_and_is_noop() -> Result<(), Box<dyn std::error::Error>> {
     let price = MeteredPlanPrice {
         product_type: ProductType::ActiveMonitoring,
