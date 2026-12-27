@@ -17,8 +17,12 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::receiving_coverage::ReceivingCoverage;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_telemetry::inventory::counts::{
+    correct_counts, refresh_counts, InventoryCounts, CEPH_CLUSTER_COUNTS, DOCKER_HOST_COUNTS,
+    DOCKER_SWARM_CLUSTER_COUNTS, IOT_FLEET_COUNTS, KUBERNETES_CLUSTER_COUNTS, PODMAN_HOST_COUNTS,
+    PROXMOX_CLUSTER_COUNTS, VMWARE_VCENTER_COUNTS,
+};
 use ou_telemetry::inventory::iot;
-use ou_telemetry::inventory::kubernetes::store::refresh_counts;
 use ou_telemetry::probe_readings::{read_every_sql, silent_after_minutes, SILENT_AFTER_MINUTES};
 use sqlx::Row;
 use std::sync::Arc;
@@ -85,7 +89,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "cephClusterId",
                         env_key: "CEPH_INVENTORY_STALE_MINUTES",
                         min_minutes: 5,
-                        container_counts: None,
+                        counts: Some(&CEPH_CLUSTER_COUNTS),
                     },
                     &ctx.deadline,
                 )
@@ -100,7 +104,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "dockerHostId",
                         env_key: "DOCKER_INVENTORY_STALE_MINUTES",
                         min_minutes: 5,
-                        container_counts: Some(&DOCKER_CONTAINER_COUNTS),
+                        counts: Some(&DOCKER_HOST_COUNTS),
                     },
                     &ctx.deadline,
                 )
@@ -115,7 +119,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "dockerSwarmClusterId",
                         env_key: "DOCKER_SWARM_INVENTORY_STALE_MINUTES",
                         min_minutes: 5,
-                        container_counts: None,
+                        counts: Some(&DOCKER_SWARM_CLUSTER_COUNTS),
                     },
                     &ctx.deadline,
                 )
@@ -143,7 +147,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "podmanHostId",
                         env_key: "PODMAN_INVENTORY_STALE_MINUTES",
                         min_minutes: 5,
-                        container_counts: Some(&PODMAN_CONTAINER_COUNTS),
+                        counts: Some(&PODMAN_HOST_COUNTS),
                     },
                     &ctx.deadline,
                 )
@@ -158,7 +162,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "serverlessFunctionId",
                         env_key: "SERVERLESS_INSTANCE_STALE_MINUTES",
                         min_minutes: 10,
-                        container_counts: None,
+                        counts: None,
                     },
                     &ctx.deadline,
                 )
@@ -184,7 +188,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                         parent_fk_col: "vmwareVCenterId",
                         env_key: "VMWARE_INVENTORY_STALE_MINUTES",
                         min_minutes: 5,
-                        container_counts: None,
+                        counts: Some(&VMWARE_VCENTER_COUNTS),
                     },
                     &ctx.deadline,
                 )
@@ -306,6 +310,7 @@ async fn fetch_connected_parents(
 ///    is older than `parent.lastSeenAt - stale_minutes` in ONE set-based statement
 ///    per page (`#12362`, `#14397` Finding 2, `#14409` Finding 3). Disconnected parents
 ///    keep their last-known inventory untouched.
+/// 3. The parents' own rows say how many children are left (`counts`).
 ///
 /// NEVER THE WHOLE INVENTORY AT ONCE (Node's rule for Proxmox and XCP-ng, `#7439`),
 /// here as in every inventory prune of this file: a child goes only while another
@@ -321,7 +326,7 @@ struct ParentChildCleanupTarget {
     parent_fk_col: &'static str,
     env_key: &'static str,
     min_minutes: i64,
-    container_counts: Option<&'static ContainerCountTables>,
+    counts: Option<&'static InventoryCounts>,
 }
 
 async fn cleanup_connected_parent_children(
@@ -335,7 +340,7 @@ async fn cleanup_connected_parent_children(
         parent_fk_col,
         env_key,
         min_minutes,
-        container_counts,
+        counts,
     } = *target;
     if deadline.has_passed() {
         return Ok(0);
@@ -383,88 +388,16 @@ async fn cleanup_connected_parent_children(
             .await
             .map_err(failed)?;
         total_deleted = total_deleted.saturating_add(res.rows_affected());
-        if let Some(tables) = container_counts {
-            refresh_container_counts(&deps.pool, tables, &parent_ids).await?;
+        if let Some(counts) = counts {
+            correct_counts(&deps.pool, counts, &parent_ids)
+                .await
+                .map_err(failed)?;
         }
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
     }
     Ok(total_deleted)
-}
-
-/// A container host's inventory tables (Node's `HostInventoryTables`): the host
-/// rows that count their containers, and the inventory they count.
-#[derive(Debug, Clone, Copy)]
-struct ContainerCountTables {
-    host_table: &'static str,
-    resource_table: &'static str,
-    host_column: &'static str,
-}
-
-/// `DOCKER_INVENTORY_TABLES`.
-const DOCKER_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
-    host_table: "DockerHost",
-    resource_table: "DockerResource",
-    host_column: "dockerHostId",
-};
-
-/// `PODMAN_INVENTORY_TABLES`.
-const PODMAN_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
-    host_table: "PodmanHost",
-    resource_table: "PodmanResource",
-    host_column: "podmanHostId",
-};
-
-/// The counts the hosts list shows (`containersRunning`, `containersStopped`,
-/// `containersPaused`), from each host's own project's live containers, as
-/// Node's `refreshContainerCountsForHosts` (`getContainerCountsOfHostsStatement`)
-/// refreshed them after each page of the prune. A host with no container left
-/// counts zero; a host whose counts did not change is not written.
-async fn refresh_container_counts(
-    pool: &sqlx::PgPool,
-    tables: &ContainerCountTables,
-    host_ids: &[Uuid],
-) -> Result<u64, HandlerError> {
-    if host_ids.is_empty() {
-        return Ok(0);
-    }
-    let ContainerCountTables {
-        host_table,
-        resource_table,
-        host_column,
-    } = *tables;
-    let sql = format!(
-        r#"UPDATE "{host_table}" AS h SET
-             "containersRunning" = c."running",
-             "containersStopped" = c."stopped",
-             "containersPaused" = c."paused",
-             "updatedAt" = now(),
-             "version" = h."version" + 1
-           FROM (
-             SELECT host."_id" AS "hostId",
-               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'running')::integer AS "running",
-               COUNT(r."_id") FILTER (WHERE LOWER(r."state") IN ('exited', 'dead', 'created'))::integer AS "stopped",
-               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'paused')::integer AS "paused"
-             FROM "{host_table}" AS host
-             LEFT JOIN "{resource_table}" AS r
-               ON r."{host_column}" = host."_id"
-              AND r."projectId" = host."projectId"
-              AND r."kind" = 'Container'
-              AND r."deletedAt" IS NULL
-             WHERE host."_id" = ANY($1::uuid[])
-             GROUP BY host."_id"
-           ) AS c
-           WHERE h."_id" = c."hostId"
-             AND (h."containersRunning", h."containersStopped", h."containersPaused")
-               IS DISTINCT FROM (c."running", c."stopped", c."paused")"#
-    );
-    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(host_ids)
-        .execute(pool)
-        .await
-        .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `Kubernetes:CleanupStaleResources` (`KubernetesResourceService.ts` parity):
@@ -536,8 +469,9 @@ async fn cleanup_stale_kubernetes_resources(
             total_deleted = total_deleted.saturating_add(u64::try_from(*count).unwrap_or(0));
         }
         mark_kubernetes_inventory_changed(&deps.pool, &changed).await?;
-        let changed: Vec<String> = changed.iter().map(Uuid::to_string).collect();
-        refresh_counts(&deps.pool, &changed).await.map_err(failed)?;
+        refresh_counts(&deps.pool, &KUBERNETES_CLUSTER_COUNTS, &changed)
+            .await
+            .map_err(failed)?;
 
         let containers = sqlx::query(
             r#"DELETE FROM "KubernetesContainer" AS c
@@ -604,7 +538,8 @@ async fn mark_kubernetes_inventory_changed(
 /// marks silent clusters `'disconnected'`; for connected clusters batch-prunes stale
 /// rows anchored to `cluster.lastSeenAt`, NEVER wipes the whole inventory at once
 /// (`EXISTS` fresh row guard per cluster), and keeps native-push `Node` rows for
-/// `PVE_SILENT_NODE_RETENTION_HOURS` (default 7 days).
+/// `PVE_SILENT_NODE_RETENTION_HOURS` (default 7 days). The clusters' own rows say how many
+/// nodes, guests and storages are left.
 async fn cleanup_stale_proxmox_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -686,6 +621,9 @@ async fn cleanup_stale_proxmox_resources(
             .map_err(failed)?
         };
         total_deleted = total_deleted.saturating_add(res.rows_affected());
+        correct_counts(&deps.pool, &PROXMOX_CLUSTER_COUNTS, &cluster_ids)
+            .await
+            .map_err(failed)?;
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
@@ -917,20 +855,12 @@ async fn cleanup_stale_iot_resources(
         }
     }
 
-    let counted_otherwise: Vec<String> = sqlx::query_scalar(
-        r#"SELECT f."_id"::text
-           FROM "IoTFleet" AS f
-           LEFT JOIN "IoTDevice" AS d ON d."iotFleetId" = f."_id" AND d."deletedAt" IS NULL
-           WHERE f."deletedAt" IS NULL
-           GROUP BY f."_id"
-           HAVING (f."deviceCount", f."onlineDeviceCount") IS DISTINCT FROM (
-               COUNT(d."_id")::int, COUNT(d."_id") FILTER (WHERE d."isUp" IS TRUE)::int
-           )"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-    iot::refresh_counts(&deps.pool, &counted_otherwise)
+    let every_fleet: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "IoTFleet" WHERE "deletedAt" IS NULL"#)
+            .fetch_all(&deps.pool)
+            .await
+            .map_err(failed)?;
+    correct_counts(&deps.pool, &IOT_FLEET_COUNTS, &every_fleet)
         .await
         .map_err(failed)?;
     Ok(total_touched)
@@ -1369,10 +1299,6 @@ mod tests {
             0
         );
         assert_eq!(cleanup_stale_xcp_ng_resources(&deps, &expired).await?, 0);
-        assert_eq!(
-            refresh_container_counts(&pool, &DOCKER_CONTAINER_COUNTS, &[]).await?,
-            0
-        );
         if let Some(cloud_spec) = find_job_spec("Cloud:MoveOffRetiredCloudMetrics", false) {
             let ctx = WorkerJobContext::new(
                 cloud_spec.name,

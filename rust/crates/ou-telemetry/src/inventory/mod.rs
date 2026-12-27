@@ -13,6 +13,7 @@
 pub mod ceph;
 pub mod cloud_instances;
 pub mod container_host;
+pub mod counts;
 pub mod docker_swarm;
 pub mod heartbeat;
 pub mod iot;

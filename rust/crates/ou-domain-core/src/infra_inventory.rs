@@ -28,6 +28,8 @@ use ou_db_pg::server_products::{
 };
 use ou_db_pg::{DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
+use ou_telemetry::inventory::counts::{count_again, PROXMOX_CLUSTER_COUNTS};
+use ou_telemetry::inventory::docker_swarm::LISTED_RESOURCES;
 use ou_telemetry::inventory::storage_array::platforms::{hardware_kinds, unhealthy_statuses};
 use ou_workers::kubernetes_compliance;
 use serde_json::{json, Map, Value};
@@ -314,14 +316,24 @@ pub(crate) async fn inventory_summary(
     }
 }
 
-/// The rows of one inventory table counted per kind, with a second count of
-/// those of each kind meeting `condition` (Node's `COUNT(*) FILTER (...)`).
+/// The rows `listed` of an inventory that name the record in `owner_column`, counted per
+/// kind, with a second count of those of each kind that are as `matching` says.
 async fn counts_per_kind(
     inventory: &Inventory,
-    sql: &'static str,
+    listed: &str,
+    owner_column: &str,
+    matching: &str,
     what: &'static str,
 ) -> Result<Vec<(String, i64, i64)>, DomainError> {
-    let rows = sqlx::query(sql)
+    let sql = format!(
+        r#"SELECT "kind",
+               COUNT(*)::bigint AS "count",
+               COUNT(*) FILTER (WHERE {matching})::bigint AS "matching"
+        FROM {listed} AS listed
+        WHERE "projectId" = $1 AND "{owner_column}" = $2 AND "deletedAt" IS NULL
+        GROUP BY "kind""#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(inventory.project_id)
         .bind(inventory.owner_id)
         .fetch_all(&inventory.pool)
@@ -339,16 +351,17 @@ async fn counts_per_kind(
         .map_err(read_failed(what))
 }
 
-/// `DockerSwarmResourceService.getInventorySummary` and the keys
-/// `DockerSwarmResourceAPI` answers.
+/// The keys `DockerSwarmResourceAPI` answered, of the rows that the swarm's pages
+/// list: a task that was replaced is no longer one of them.
 async fn docker_swarm_summary(inventory: &Inventory) -> Result<Value, DomainError> {
-    const SQL: &str = r#"SELECT "kind",
-               COUNT(*)::bigint AS "count",
-               COUNT(*) FILTER (WHERE "isReady" IS TRUE)::bigint AS "matching"
-        FROM "DockerSwarmResource"
-        WHERE "projectId" = $1 AND "dockerSwarmClusterId" = $2 AND "deletedAt" IS NULL
-        GROUP BY "kind""#;
-    let rows = counts_per_kind(inventory, SQL, "the Docker Swarm inventory").await?;
+    let rows = counts_per_kind(
+        inventory,
+        LISTED_RESOURCES,
+        "dockerSwarmClusterId",
+        r#""isReady" IS TRUE"#,
+        "the Docker Swarm inventory",
+    )
+    .await?;
     let mut counts = BTreeMap::new();
     let (mut node_ready, mut task_running) = (0, 0);
     for (kind, count, ready) in rows {
@@ -377,13 +390,14 @@ async fn docker_swarm_summary(inventory: &Inventory) -> Result<Value, DomainErro
 /// `ProxmoxResourceService.getInventorySummary` and the keys
 /// `ProxmoxResourceAPI` answers.
 async fn proxmox_summary(inventory: &Inventory) -> Result<Value, DomainError> {
-    const SQL: &str = r#"SELECT "kind",
-               COUNT(*)::bigint AS "count",
-               COUNT(*) FILTER (WHERE "isUp" IS TRUE)::bigint AS "matching"
-        FROM "ProxmoxResource"
-        WHERE "projectId" = $1 AND "proxmoxClusterId" = $2 AND "deletedAt" IS NULL
-        GROUP BY "kind""#;
-    let rows = counts_per_kind(inventory, SQL, "the Proxmox inventory").await?;
+    let rows = counts_per_kind(
+        inventory,
+        r#""ProxmoxResource""#,
+        "proxmoxClusterId",
+        r#""isUp" IS TRUE"#,
+        "the Proxmox inventory",
+    )
+    .await?;
     let mut counts = BTreeMap::new();
     let (mut node_online, mut guest_running) = (0, 0);
     for (kind, count, up) in rows {
@@ -560,13 +574,14 @@ async fn xcp_ng_summary(inventory: &Inventory) -> Result<Value, DomainError> {
 /// `IoTDeviceService.getInventorySummary` and the keys `IoTDeviceAPI`
 /// answers.
 async fn iot_summary(inventory: &Inventory) -> Result<Value, DomainError> {
-    const SQL: &str = r#"SELECT "kind",
-               COUNT(*)::bigint AS "count",
-               COUNT(*) FILTER (WHERE "isUp" IS TRUE)::bigint AS "matching"
-        FROM "IoTDevice"
-        WHERE "projectId" = $1 AND "iotFleetId" = $2 AND "deletedAt" IS NULL
-        GROUP BY "kind""#;
-    let rows = counts_per_kind(inventory, SQL, "the IoT fleet's devices").await?;
+    let rows = counts_per_kind(
+        inventory,
+        r#""IoTDevice""#,
+        "iotFleetId",
+        r#""isUp" IS TRUE"#,
+        "the IoT fleet's devices",
+    )
+    .await?;
     let mut counts = BTreeMap::new();
     let (mut devices, mut online) = (0_i64, 0_i64);
     for (kind, count, up) in rows {
@@ -1315,7 +1330,7 @@ async fn may_edit_proxmox_cluster(
 /// and `ProxmoxResourceService.removeOfflineNode`): removes a node that
 /// reports over Proxmox VE's own metric push and has stopped reporting, for
 /// whoever may edit its cluster; refuses one still reporting, or one the
-/// Proxmox Agent reports.
+/// Proxmox Agent reports. The cluster's own row says at once how many are left.
 pub(crate) async fn remove_proxmox_node(
     state: &CoreDomainState,
     raw_id: &str,
@@ -1354,6 +1369,7 @@ pub(crate) async fn remove_proxmox_node(
     .await
     .map_err(|err| DomainError::Internal(format!("Failed removing the Proxmox node: {err}")))?;
     if removed.rows_affected() > 0 {
+        count_again(pool, &PROXMOX_CLUSTER_COUNTS, &cluster_id.to_string()).await;
         return Ok(json!({ "removed": true }));
     }
 

@@ -833,20 +833,21 @@ pub async fn append_silent_node_reports(
 }
 
 /// `markProxmoxSilentNodesOffline`: the silent nodes' rows say they do not report, once a
-/// half minute across every process. Never fails: a failure is logged.
+/// half minute across every process. Whether one of them was written. Never fails: a failure is
+/// logged.
 pub async fn mark_silent_nodes_offline(
     pool: &PgPool,
     project_id: &str,
     cluster_id: &str,
     report: &SilentNodeReport,
-) {
+) -> bool {
     let names: Vec<&str> = report.nodes.iter().map(String::as_str).collect();
     let fence = format!(
         "proxmox-silent-node-mark-{cluster_id}:{}",
         hex::encode(Sha1::digest(names.join("\n").as_bytes()))
     );
     if heartbeat::claim_once(&fence, Duration::from_secs(30)).await == Some(false) {
-        return;
+        return false;
     }
     let marked = async {
         let marked_at = Utc::now();
@@ -854,7 +855,7 @@ pub async fn mark_silent_nodes_offline(
             .iter()
             .map(|name| short_text(&format!("{NODE_ID_PREFIX}{name}")))
             .collect();
-        sqlx::query(
+        let marked = sqlx::query(
             r#"UPDATE "ProxmoxResource"
                SET "isUp" = false, "uptimeSeconds" = NULL, "isNativePush" = true,
                    "notReportingMarkedAt" = $5, "updatedAt" = now()
@@ -874,14 +875,15 @@ pub async fn mark_silent_nodes_offline(
         .bind(marked_at - ChronoDuration::seconds(60))
         .execute(pool)
         .await?;
-        Ok::<(), InventoryWriteError>(())
+        Ok::<bool, InventoryWriteError>(marked.rows_affected() > 0)
     }
     .await;
-    if let Err(err) = marked {
+    marked.unwrap_or_else(|err| {
         tracing::warn!(
             "Proxmox silent-node inventory write failed for cluster {cluster_id}: {err}"
         );
-    }
+        false
+    })
 }
 
 /// `adoptProxmoxNodesAsNativePush`: the nodes an agent listed before the cluster pushed
@@ -1422,7 +1424,7 @@ mod tests {
                 .ok_or_else(|| format!("nothing was reported on {cache:?}"))?;
             assert!(report.nodes.contains("pve2"), "{report:?} on {cache:?}");
             assert!(after > before, "{before} points, then {after}");
-            mark_silent_nodes_offline(&pool, project_id, cluster_id, report).await;
+            assert!(mark_silent_nodes_offline(&pool, project_id, cluster_id, report).await);
             assert_eq!(cluster.is_up(&pool, cluster.silent).await?, Some(false));
 
             for key in [

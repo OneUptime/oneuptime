@@ -16,6 +16,11 @@ fn object(identity: &[(&str, &str)], readings: &[Reading<'_>]) -> Value {
     resource_metrics(&resource, readings, Utc::now())
 }
 
+const COUNTS: &str = r#"SELECT "name", "otelCollectorStatus", "datacenterCount", "clusterCount",
+      "hostCount", "vmCount", "poweredOnVmCount", "datastoreCount", "resourcePoolCount",
+      "datastoreCapacityBytes", "datastoreUsedBytes"
+    FROM "VMwareVCenter" WHERE "projectId" = $1"#;
+
 #[tokio::test]
 async fn a_vcenter_s_objects_are_listed_and_counted() -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
@@ -83,17 +88,11 @@ async fn a_vcenter_s_objects_are_listed_and_counted() -> TestResult {
     .await?;
 
     says(
-        &h.row(
-            r#"SELECT "name", "otelCollectorStatus", "hostCount", "vmCount", "poweredOnVmCount",
-                      "clusterCount", "datastoreCount", "datastoreCapacityBytes",
-                      "datastoreUsedBytes"
-               FROM "VMwareVCenter" WHERE "projectId" = $1"#,
-        )
-        .await?,
+        &h.row(COUNTS).await?,
         &json!({
             "name": "vc-prod", "otelCollectorStatus": "connected", "hostCount": 1, "vmCount": 1,
-            "clusterCount": 1, "datastoreCount": 1, "datastoreCapacityBytes": 1000,
-            "datastoreUsedBytes": 300,
+            "poweredOnVmCount": 1, "clusterCount": 1, "datastoreCount": 1,
+            "datastoreCapacityBytes": 1000, "datastoreUsedBytes": 300,
         }),
     );
     let rows = h
@@ -134,5 +133,63 @@ async fn a_vcenter_s_objects_are_listed_and_counted() -> TestResult {
         find("cluster/DC1/C1")?,
         &json!({"kind": "Cluster", "poweredOnVmCount": 3}),
     );
+    Ok(())
+}
+
+/// The receiver sends a large vCenter's objects in several requests.
+#[tokio::test]
+async fn a_vcenter_whose_objects_come_in_several_requests_is_counted_whole_in_any_order(
+) -> TestResult {
+    let host = |name: &'static str| {
+        object(
+            &[("vcenter.host.name", name)],
+            &[("vcenter.host.cpu.utilization", 12.5, &[])],
+        )
+    };
+    let machine = |id: &'static str| {
+        object(
+            &[("vcenter.vm.id", id), ("vcenter.vm.name", id)],
+            &[("vcenter.vm.cpu.usage", 500.0, &[])],
+        )
+    };
+    let datastore = |name: &'static str, used: f64, available: f64| {
+        object(
+            &[("vcenter.datastore.name", name)],
+            &[
+                (
+                    "vcenter.datastore.disk.usage",
+                    used,
+                    &[("disk_state", "used")],
+                ),
+                (
+                    "vcenter.datastore.disk.usage",
+                    available,
+                    &[("disk_state", "available")],
+                ),
+            ],
+        )
+    };
+    let parts = [
+        vec![host("esx1"), machine("web"), datastore("ds1", 300.0, 700.0)],
+        vec![
+            host("esx2"),
+            machine("db"),
+            machine("dns"),
+            datastore("ds2", 100.0, 100.0),
+        ],
+    ];
+    for order in [[0, 1], [1, 0]] {
+        let h = ou_testkit::or_skip!(harness().await?);
+        for part in order {
+            h.metrics(parts[part].clone()).await?;
+        }
+        says(
+            &h.row(COUNTS).await?,
+            &json!({
+                "hostCount": 2, "vmCount": 3, "poweredOnVmCount": 3, "datastoreCount": 2,
+                "resourcePoolCount": 0, "datastoreCapacityBytes": 1200, "datastoreUsedBytes": 400,
+            }),
+        );
+    }
     Ok(())
 }

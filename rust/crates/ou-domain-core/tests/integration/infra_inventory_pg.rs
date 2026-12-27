@@ -1,8 +1,9 @@
 //! The inventories of clusters, vCenters, pools and fleets on the test
 //! Postgres (#14440, #14411): each summary counts the rows of its record's
 //! inventory with the keys the Dashboard reads, only for a record of the
-//! caller's project that they may read; a Proxmox node that stopped reporting
-//! is removed and no other; a host's collection is tried again by writing
+//! caller's project that they may read, and the record's own row says the same;
+//! a Proxmox node that stopped reporting is removed and no other; a host's
+//! collection is tried again by writing
 //! what Node wrote, for whoever may change the host; a host and the cloud VM
 //! it is are linked as Node linked them.
 
@@ -17,6 +18,10 @@ use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_telemetry::inventory::counts::{
+    refresh_counts, InventoryCounts, CEPH_CLUSTER_COUNTS, DOCKER_SWARM_CLUSTER_COUNTS,
+    IOT_FLEET_COUNTS, PROXMOX_CLUSTER_COUNTS, VMWARE_VCENTER_COUNTS,
+};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -187,22 +192,18 @@ impl Harness {
     }
 
     /// Rows of an inventory `table` under `owner` (its `fk` column): each a
-    /// list of `(column, SQL value)`.
+    /// list of `(column, SQL value)`, seen now when it does not say when.
     async fn rows(&self, table: &str, fk: &str, owner: Uuid, rows: &[&[(&str, &str)]]) -> Res<()> {
         for row in rows {
             let mut columns = vec![
                 "version".to_string(),
                 r#""projectId""#.to_string(),
                 format!(r#""{fk}""#),
-                r#""lastSeenAt""#.to_string(),
             ];
-            let mut values = vec![
-                "1".to_string(),
-                "$1".to_string(),
-                "$2".to_string(),
-                "NOW()".to_string(),
-            ];
-            for (column, value) in row.iter() {
+            let mut values = vec!["1".to_string(), "$1".to_string(), "$2".to_string()];
+            let now = ("lastSeenAt", "NOW()");
+            let says_when = row.iter().any(|(column, _)| *column == now.0);
+            for (column, value) in row.iter().chain((!says_when).then_some(&now)) {
                 columns.push(format!(r#""{column}""#));
                 values.push((*value).to_string());
             }
@@ -617,6 +618,101 @@ async fn the_latest_pod_readings_add_up_per_namespace_and_owner() -> TestResult 
     Ok(())
 }
 
+/// A record that counts what it holds: its route, what counts it, its table, and what the summary
+/// calls each column of its row, as `(column, key)`.
+type CountedRecord<'a> = (
+    &'a str,
+    &'a InventoryCounts,
+    &'a str,
+    &'a [(&'a str, &'a str)],
+);
+
+/// How much a record's own row says that it holds, which the lists, the API and the MCP tools show,
+/// is what the summary of its page says: `(route, id, summary)`.
+async fn assert_the_rows_say_the_same(
+    h: &Harness,
+    summaries: &[(&str, Uuid, Value)],
+) -> TestResult {
+    let records: [CountedRecord<'_>; 5] = [
+        (
+            "docker-swarm-resource",
+            &DOCKER_SWARM_CLUSTER_COUNTS,
+            "DockerSwarmCluster",
+            &[
+                ("nodeCount", "nodeCount"),
+                ("readyNodeCount", "nodeReadyCount"),
+                ("serviceCount", "serviceCount"),
+                ("taskCount", "taskCount"),
+                ("runningTaskCount", "taskRunningCount"),
+                ("stackCount", "stackCount"),
+                ("networkCount", "networkCount"),
+            ],
+        ),
+        (
+            "proxmox-resource",
+            &PROXMOX_CLUSTER_COUNTS,
+            "ProxmoxCluster",
+            &[
+                ("nodeCount", "nodeCount"),
+                ("onlineNodeCount", "nodeOnlineCount"),
+                ("guestCount", "guestCount"),
+                ("storageCount", "storageCount"),
+            ],
+        ),
+        (
+            "vmware-resource",
+            &VMWARE_VCENTER_COUNTS,
+            "VMwareVCenter",
+            &[
+                ("datacenterCount", "datacenterCount"),
+                ("clusterCount", "clusterCount"),
+                ("hostCount", "hostCount"),
+                ("vmCount", "virtualMachineCount"),
+                ("poweredOnVmCount", "poweredOnVirtualMachineCount"),
+                ("datastoreCount", "datastoreCount"),
+                ("resourcePoolCount", "resourcePoolCount"),
+            ],
+        ),
+        (
+            "ceph-resource",
+            &CEPH_CLUSTER_COUNTS,
+            "CephCluster",
+            &[
+                ("monCount", "monCount"),
+                ("osdCount", "osdCount"),
+                ("osdUpCount", "osdUpCount"),
+                ("osdInCount", "osdInCount"),
+                ("poolCount", "poolCount"),
+            ],
+        ),
+        (
+            "iot-device",
+            &IOT_FLEET_COUNTS,
+            "IoTFleet",
+            &[
+                ("deviceCount", "deviceCount"),
+                ("onlineDeviceCount", "onlineDeviceCount"),
+            ],
+        ),
+    ];
+    for (route, counts, table, columns) in records {
+        let (_, id, summary) = summaries
+            .iter()
+            .find(|(of, _, _)| *of == route)
+            .ok_or("no summary of this record")?;
+        refresh_counts(&h.pool, counts, &[*id]).await?;
+        let sql = format!(r#"SELECT to_jsonb(o) FROM "{table}" AS o WHERE "_id" = $1"#);
+        let row: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&h.pool)
+            .await?;
+        for (column, key) in columns {
+            assert_eq!(row[*column], summary[*key], "{table}.{column}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
@@ -646,6 +742,13 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
                 ("isReady", "TRUE"),
             ],
             &[("kind", "'Task'"), ("externalId", "'t2'")],
+            // One that was replaced: the swarm's pages do not list it.
+            &[
+                ("kind", "'Task'"),
+                ("externalId", "'t0'"),
+                ("isReady", "TRUE"),
+                ("lastSeenAt", "NOW() - INTERVAL '5 minutes'"),
+            ],
             &[("kind", "'Stack'"), ("externalId", "'shop'")],
             &[("kind", "'Network'"), ("externalId", "'ingress'")],
             &[("kind", "'Secret'"), ("externalId", "'token'")],
@@ -994,16 +1097,17 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
             }),
         ),
     ];
-    for (prefix, id, summary) in expected {
+    for (prefix, id, summary) in &expected {
         let uri = format!("/api/{prefix}/inventory-summary/{id}");
         for token in [&h.owner, &h.viewer] {
             let (status, body) = h.post(&uri, token, json!({})).await?;
             assert_eq!(status, StatusCode::OK, "{prefix}: {body}");
-            assert_eq!(body, summary, "{prefix}");
+            assert_eq!(&body, summary, "{prefix}");
         }
         let (status, body) = h.post(&uri, &h.stranger, json!({})).await?;
         assert_refused_reading(status, &body);
     }
+    assert_the_rows_say_the_same(&h, &expected).await?;
 
     // Another project's record is not found, with each platform's words.
     for (prefix, table, extra, not_found) in [
@@ -1372,6 +1476,14 @@ async fn a_proxmox_node_that_stopped_reporting_is_removed_and_no_other() -> Test
         proxmox_nodes(&h, cluster).await?,
         vec!["node/pve-2", "node/pve-3"]
     );
+    // The cluster's own row says at once how many are left.
+    let counts: (i32, i32) = sqlx::query_as(
+        r#"SELECT "nodeCount", "onlineNodeCount" FROM "ProxmoxCluster" WHERE "_id" = $1"#,
+    )
+    .bind(cluster)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(counts, (2, 1));
 
     // Removed already; and another project's cluster is not one to edit.
     let (status, reply) = h

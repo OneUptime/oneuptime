@@ -1,17 +1,16 @@
 //! What a Docker Swarm cluster holds (`DockerSwarmResource`), as Node's ingest wrote
 //! it: the swarm agent's inventory snapshot logs (`DockerSwarmInventoryExtractor`
-//! into `DockerSwarmResourceService.bulkUpsert`, with the cluster's counts through
-//! `DockerSwarmClusterService.updateLastSeen`), and the latest CPU and memory of each
-//! task's container (`bufferDockerSwarmTaskMetric` into `bulkUpdateLatestMetrics`).
+//! into `DockerSwarmResourceService.bulkUpsert`), and the latest CPU and memory of each
+//! task's container (`bufferDockerSwarmTaskMetric` into `bulkUpdateLatestMetrics`). The
+//! cluster's own row says how many of them there are ([`DOCKER_SWARM_CLUSTER_COUNTS`]).
 
 use super::container_host::{
     coalesced_columns_changed_sql, cpu_value_to_percent, number_points, parse_id, point_time,
     point_value, resource_text, InventoryWriteError,
 };
-use super::heartbeat::{self, MetadataValue, DOCKER_SWARM_CLUSTER};
-use super::js::{
-    js_date, js_number, js_number_to_json, js_number_to_string, js_number_value, js_parse_int,
-};
+use super::counts::{self, DOCKER_SWARM_CLUSTER_COUNTS};
+use super::heartbeat::{self, DOCKER_SWARM_CLUSTER};
+use super::js::{js_date, js_number, js_number_to_string, js_number_value, js_parse_int};
 use super::snapshot_throttle::SnapshotThrottle;
 use super::{long_text, short_text, UPSERT_BATCH_SIZE};
 use crate::otlp_codec::{KeyValue, ResourceMetrics};
@@ -19,7 +18,6 @@ use crate::pipelines::{is_js_whitespace, trim_js};
 use crate::unpacked::json_in_a_record;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::collections::BTreeMap;
 
@@ -653,6 +651,21 @@ fn fold_task_reading(readings: &mut BTreeMap<String, SwarmTaskReading>, reading:
     }
 }
 
+/// The rows of a swarm that its pages list (`keepLatestDockerSwarmSnapshot`): of each kind, those
+/// seen within two minutes of the newest. Every snapshot names every object of the swarm again, in
+/// requests that follow one another, so what the newest one does not name is gone: a task that was
+/// replaced, a node that left. Its row stays until the sweep takes it.
+pub const LISTED_RESOURCES: &str = r#"(
+    SELECT * FROM (
+      SELECT *, MAX("lastSeenAt") OVER (
+               PARTITION BY "projectId", "dockerSwarmClusterId", "kind"
+             ) AS "newestSeenAt"
+        FROM "DockerSwarmResource"
+       WHERE "deletedAt" IS NULL
+    ) AS seen
+    WHERE "lastSeenAt" >= "newestSeenAt" - INTERVAL '2 minutes'
+  )"#;
+
 /// What a request says of its Swarm clusters, by cluster row id.
 #[derive(Debug, Default)]
 pub struct SwarmInventory {
@@ -669,8 +682,8 @@ impl SwarmInventory {
             && self.task_readings.values().all(BTreeMap::is_empty)
     }
 
-    /// Writes the snapshot objects and, from them, the cluster's counts. Never
-    /// fails: a failure is logged.
+    /// Writes the snapshot objects, and how many the cluster holds now. Never fails: a
+    /// failure is logged.
     pub async fn flush_resources(self, pool: &PgPool, project_id: &str) {
         for (cluster_id, resources) in self.resources {
             if resources.is_empty() {
@@ -685,15 +698,8 @@ impl SwarmInventory {
                 );
                 continue;
             }
-            let counts = SwarmClusterCounts::of(&rows);
-            heartbeat::write_heartbeat(
-                pool,
-                &DOCKER_SWARM_CLUSTER,
-                &cluster_id,
-                &counts.metadata(),
-                &counts.fingerprint(),
-            )
-            .await;
+            counts::count_again(pool, &DOCKER_SWARM_CLUSTER_COUNTS, &cluster_id).await;
+            heartbeat::write_liveness(pool, &DOCKER_SWARM_CLUSTER, &cluster_id).await;
         }
     }
 
@@ -728,103 +734,6 @@ impl SwarmInventory {
                 }
             }
         }
-    }
-}
-
-/// A Swarm cluster's counts from one snapshot: only the kinds it carried.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SwarmClusterCounts {
-    /// `nodeCount`.
-    pub node_count: Option<i32>,
-    /// `readyNodeCount`.
-    pub ready_node_count: Option<i32>,
-    /// `managerNodeCount`.
-    pub manager_node_count: Option<i32>,
-    /// `serviceCount`.
-    pub service_count: Option<i32>,
-    /// `taskCount`.
-    pub task_count: Option<i32>,
-    /// `runningTaskCount`.
-    pub running_task_count: Option<i32>,
-    /// `stackCount`.
-    pub stack_count: Option<i32>,
-    /// `networkCount`.
-    pub network_count: Option<i32>,
-}
-
-impl SwarmClusterCounts {
-    /// The counts of the kinds `rows` hold; a kind they do not hold is left as it was.
-    pub fn of(rows: &[SwarmResource]) -> Self {
-        let count = |test: &dyn Fn(&SwarmResource) -> bool| -> i32 {
-            i32::try_from(rows.iter().filter(|row| test(row)).count()).unwrap_or(i32::MAX)
-        };
-        let saw = |kind: &str| rows.iter().any(|row| row.kind == kind);
-        let mut counts = Self::default();
-        if saw("Node") {
-            counts.node_count = Some(count(&|row| row.kind == "Node"));
-            counts.ready_node_count = Some(count(&|row| {
-                row.kind == "Node" && row.is_ready == Some(true)
-            }));
-            counts.manager_node_count = Some(count(&|row| {
-                row.kind == "Node" && row.role.as_deref() == Some("manager")
-            }));
-        }
-        if saw("Service") {
-            counts.service_count = Some(count(&|row| row.kind == "Service"));
-        }
-        if saw("Task") {
-            counts.task_count = Some(count(&|row| row.kind == "Task"));
-            counts.running_task_count = Some(count(&|row| {
-                row.kind == "Task" && row.is_ready == Some(true)
-            }));
-        }
-        if saw("Stack") {
-            counts.stack_count = Some(count(&|row| row.kind == "Stack"));
-        }
-        if saw("Network") {
-            counts.network_count = Some(count(&|row| row.kind == "Network"));
-        }
-        counts
-    }
-
-    fn columns(&self) -> [(&'static str, Option<i32>); 8] {
-        [
-            ("nodeCount", self.node_count),
-            ("readyNodeCount", self.ready_node_count),
-            ("managerNodeCount", self.manager_node_count),
-            ("serviceCount", self.service_count),
-            ("taskCount", self.task_count),
-            ("runningTaskCount", self.running_task_count),
-            ("stackCount", self.stack_count),
-            ("networkCount", self.network_count),
-        ]
-    }
-
-    /// The counts `updateLastSeen` writes (a zero too).
-    pub fn metadata(&self) -> Vec<(&'static str, MetadataValue)> {
-        self.columns()
-            .into_iter()
-            .filter_map(|(column, value)| {
-                value.map(|value| (column, MetadataValue::Integer(value)))
-            })
-            .collect()
-    }
-
-    /// `updateLastSeen`'s `extrasFingerprint`: the SHA-1 of its extras as
-    /// `JSON.stringify` wrote them (no versions from a snapshot).
-    pub fn fingerprint(&self) -> String {
-        let mut json = String::from(r#"{"dockerVersion":null,"swarmId":null,"agentVersion":null"#);
-        for (column, value) in self.columns() {
-            json.push_str(&format!(
-                r#","{column}":{}"#,
-                value.map_or_else(
-                    || "null".to_string(),
-                    |value| js_number_to_json(f64::from(value))
-                )
-            ));
-        }
-        json.push('}');
-        hex::encode(Sha1::digest(json.as_bytes()))
     }
 }
 
@@ -1228,37 +1137,6 @@ mod tests {
         assert_eq!(attributes["cpus"].to_string(), "2");
         assert_eq!(attributes["memoryBytes"].to_string(), "1024");
         Ok(())
-    }
-
-    #[test]
-    fn counts_only_the_kinds_a_snapshot_carried() {
-        let node = |id: &str, ready: bool, role: &str| SwarmResource {
-            is_ready: Some(ready),
-            role: Some(role.to_string()),
-            ..SwarmResource::empty("Node", format!("node/{id}"), at())
-        };
-        let task = |id: &str, ready: bool| SwarmResource {
-            is_ready: Some(ready),
-            ..SwarmResource::empty("Task", format!("task/{id}"), at())
-        };
-        let counts = SwarmClusterCounts::of(&[
-            node("a", true, "manager"),
-            node("b", false, "worker"),
-            task("x", true),
-            task("y", false),
-        ]);
-        assert_eq!(counts.node_count, Some(2));
-        assert_eq!(counts.ready_node_count, Some(1));
-        assert_eq!(counts.manager_node_count, Some(1));
-        assert_eq!(counts.task_count, Some(2));
-        assert_eq!(counts.running_task_count, Some(1));
-        assert_eq!(counts.service_count, None);
-        assert_eq!(counts.metadata().len(), 5);
-        // Node: sha1 of JSON.stringify of the extras, versions null.
-        let expected = hex::encode(Sha1::digest(
-            br#"{"dockerVersion":null,"swarmId":null,"agentVersion":null,"nodeCount":2,"readyNodeCount":1,"managerNodeCount":1,"serviceCount":null,"taskCount":2,"runningTaskCount":1,"stackCount":null,"networkCount":null}"#,
-        ));
-        assert_eq!(counts.fingerprint(), expected);
     }
 
     #[test]
