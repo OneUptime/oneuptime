@@ -38,7 +38,7 @@ use ou_ai::pipelines::{
     ClosedLoopEventPublisher, CodeFixTaskRecord,
 };
 use ou_ai::service::{AiLogRequest, AiService, ProjectLlm};
-use ou_ai::store::pg::PgAiStore;
+use ou_ai::store::pg::{add_ai_credits, PgAiStore};
 use ou_ai::store::{
     AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderStore, ProjectAiRow, ProjectAiStore,
     ProjectBillingDetails,
@@ -1256,6 +1256,36 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
     assert!(publisher.events.lock().is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_ai_credits_ignores_soft_deleted_project() -> Result<(), Box<dyn std::error::Error>> {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "aiCurrentBalanceInUSDCents", "deletedAt")
+           VALUES ($1, 1, 'SoftDeleted AI', $2, 300, NOW())"#,
+    )
+    .bind(project_id)
+    .bind(format!("soft-del-ai-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let mut conn = pool.acquire().await?;
+    let credited = add_ai_credits(&mut conn, project_id, 2_000).await?;
+    assert_eq!(credited, None);
+
+    let balance: i32 = sqlx::query_scalar(
+        r#"SELECT "aiCurrentBalanceInUSDCents" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(balance, 300);
 
     Ok(())
 }

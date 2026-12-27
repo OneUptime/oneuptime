@@ -114,7 +114,7 @@ const CREDIT_BALANCE: &str = r#"WITH "updated" AS (
            "lowCallAndSMSBalanceNotificationSentToOwners" = FALSE,
            "failedCallAndSMSBalanceChargeNotificationSentToOwners" = FALSE,
            "updatedAt" = CURRENT_TIMESTAMP
-     WHERE "_id" = $1
+     WHERE "_id" = $1 AND "deletedAt" IS NULL
  RETURNING "smsOrCallCurrentBalanceInUSDCents"
 ) SELECT "smsOrCallCurrentBalanceInUSDCents" FROM "updated""#;
 
