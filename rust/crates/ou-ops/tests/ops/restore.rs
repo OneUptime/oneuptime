@@ -722,6 +722,9 @@ async fn what_is_left_is_said_whatever_fails() -> TestResult {
     Ok(())
 }
 
+/// How a dump's key check is read. pg_restore refuses to run when it is not told where to write.
+const KEY_CHECK: &str = "/usr/bin/pg_restore --data-only --file=- --table=InstanceEncryptionKeyCheck --table=EncryptionSecretPendingRehash ";
+
 #[tokio::test]
 async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys() -> TestResult {
     let check_old = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "old-secret");
@@ -732,7 +735,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
 
     // 1. Matching key succeeds without reminder and prints matching closing line.
     let folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\n")?;
-    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&single_key_dump))]);
     let restored = restore_with(&args(folder.path()), &world, &[YES], "").await;
     assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
     assert!(restored
@@ -747,7 +750,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
 
     // 2. Wrong key aborts before touching PostgreSQL or stopping services, exiting 3.
     let wrong_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=wrong-secret\n")?;
-    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&single_key_dump))]);
     let restored = restore_with(&args(wrong_folder.path()), &world, &[YES], "").await;
     assert_eq!(restored.code, 3, "{}{}", restored.said, restored.warned);
     assert!(restored.said.contains(
@@ -760,7 +763,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
     assert_eq!(world.ran("CREATE DATABASE"), 0);
 
     // 3. ALLOW_ENCRYPTION_SECRET_MISMATCH=true overrides mismatch and restores anyway.
-    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&single_key_dump))]);
     let restored = restore_with(
         &args(wrong_folder.path()),
         &world,
@@ -778,7 +781,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
         "COPY public.\"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\", \"rotationKeyCheck\") FROM stdin;\n1\t{check_old}\t{check_new}\n\\.\nCOPY public.\"EncryptionSecretPendingRehash\" (\"_id\") FROM stdin;\nrow1\n\\.\n"
     );
     let one_key_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\n")?;
-    let world = World::with(&[("--data-only", ok(&rotation_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&rotation_dump))]);
     let restored = restore_with(&args(one_key_folder.path()), &world, &[YES], "").await;
     assert_eq!(restored.code, 3, "{}{}", restored.said, restored.warned);
     assert!(restored
@@ -790,7 +793,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
     let both_keys_folder = install(
         "DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\nENCRYPTION_SECRET_PREVIOUS=old-secret\n",
     )?;
-    let world = World::with(&[("--data-only", ok(&rotation_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&rotation_dump))]);
     let restored = restore_with(&args(both_keys_folder.path()), &world, &[YES], "").await;
     assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
     assert!(restored.said.contains(
@@ -804,7 +807,7 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
     let pre_rotation_dump = format!(
         "COPY public.\"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\") FROM stdin;\n1\t{check_old}\n\\.\n"
     );
-    let world = World::with(&[("--data-only", ok(&pre_rotation_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&pre_rotation_dump))]);
     let restored = restore_with(
         &RestoreArgs {
             rollback: true,
@@ -822,13 +825,13 @@ async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys
 
     // 7. ENCRYPTION_SECRET_FILE cannot be checked and continues with reminder.
     let file_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET_FILE=/run/secrets/enc\n")?;
-    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let world = World::with(&[(KEY_CHECK, ok(&single_key_dump))]);
     let restored = restore_with(&args(file_folder.path()), &world, &[YES], "").await;
     assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
     assert!(restored
         .said
         .contains("ENCRYPTION_SECRET is read from /run/secrets/enc"));
-    assert_eq!(world.ran("--data-only"), 0);
+    assert_eq!(world.ran(KEY_CHECK), 0);
     Ok(())
 }
 

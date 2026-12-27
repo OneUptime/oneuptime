@@ -288,11 +288,13 @@ impl PgTools {
         )
     }
 
-    /// `pg_restore --data-only --table=InstanceEncryptionKeyCheck ...`:
-    /// extracts key-check, pending-rehash, and legacy credential sample rows to stdout.
+    /// `pg_restore --data-only --file=- --table=InstanceEncryptionKeyCheck ...`:
+    /// extracts key-check, pending-rehash, and legacy credential sample rows to stdout, which
+    /// pg_restore writes to only when it is told so.
     pub fn extract_key_check(&self, folder: &Path, name: &str) -> Command {
         let mut args = vec![
             "--data-only".to_string(),
+            "--file=-".to_string(),
             format!("--table={KEY_CHECK_TABLE}"),
             format!("--table={PENDING_REHASH_TABLE}"),
         ];

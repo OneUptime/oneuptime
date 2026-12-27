@@ -18,6 +18,9 @@
  * a user that may not create databases and one that may not rename the
  * database (it does not own it) must each leave the database as it was.
  *
+ * And a key in config.env that the dump's own key check does not decrypt with
+ * must stop it before anything changes (#20972).
+ *
  * What restore.sh asks of Docker Compose - which services run, stopping and
  * starting them, npm run migrate in the app's image, Valkey - is stubbed:
  * `docker compose` answers as a running stack would, and its npm run migrate
@@ -34,6 +37,10 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { copyBackupScriptFiles } = require("./Utils/BackupScriptFiles");
+const { encrypt } = require("./Utils/StoredCredential");
+const {
+  ENCRYPTION_KEY_CHECK_TEXT,
+} = require("../../Scripts/Install/EncryptionKeyCheck");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
@@ -42,6 +49,7 @@ const describeRuntime = RUN ? describe : describe.skip;
 const POSTGRES_IMAGE = "postgres:15";
 const DATABASE = "oneuptimedb";
 const VERSION = "18.3.0";
+const ENCRYPTION_SECRET = "the-key-of-this-installation";
 
 jest.setTimeout(10 * 60 * 1000);
 
@@ -97,6 +105,9 @@ CREATE TABLE "Log" (
   "projectId" uuid NOT NULL REFERENCES "Project" ("_id") ON DELETE CASCADE,
   "body" text NOT NULL
 );
+CREATE TABLE "InstanceEncryptionKeyCheck" ("_id" uuid PRIMARY KEY, "keyCheck" text NOT NULL);
+INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck") VALUES
+  ('00000000-0000-0000-0000-000000000000', '${encrypt(ENCRYPTION_KEY_CHECK_TEXT, ENCRYPTION_SECRET)}');
 CREATE TABLE "migrations" ("id" serial PRIMARY KEY, "name" text NOT NULL);
 INSERT INTO "migrations" ("name") VALUES ('ReleaseN');
 INSERT INTO "Project" ("_id", "name") VALUES
@@ -240,6 +251,7 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
         "DATABASE_RESTORE_DIRECTORY=./Backups",
         "DATABASE_RESTORE_FILENAME=",
         "DATABASE_RESTORE_ASSUME_YES=1",
+        `ENCRYPTION_SECRET=${ENCRYPTION_SECRET}`,
         ...(extraLines || []),
         "",
       ].join("\n"),
@@ -300,11 +312,16 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
       ].join("\n"),
       { mode: 0o755 },
     );
-    // npm start, and the report backup.sh sends to OneUptime: no server here.
+    // npm start, and the report backup.sh sends to OneUptime: no server here. The key check is real.
     for (const command of ["npm", "node"]) {
       fs.writeFileSync(
         path.join(directory, "bin", command),
-        "#!/bin/bash\nexit 0\n",
+        [
+          "#!/bin/bash",
+          `if [ "$1" = "./Scripts/Install/EncryptionKeyCheck.js" ]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(REPO_ROOT, "Scripts", "Install", "EncryptionKeyCheck.js"))} "$@"; fi`,
+          "exit 0",
+          "",
+        ].join("\n"),
         {
           mode: 0o755,
         },
@@ -384,11 +401,14 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
     expect(restore.stdout).toContain(
       `Restore Completed: ${DATABASE} holds the backup ${dumpName}.`,
     );
+    expect(restore.stdout).toContain(
+      "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+    );
 
     // What was dumped, exactly, brought up to N+1: its table made again, empty.
     expect(sql(DATABASE, RELEASE_N_STATE)).toBe(dumped);
     expect(tablesOf(DATABASE)).toBe(
-      "Log Project TeamMember User Workflow migrations",
+      "InstanceEncryptionKeyCheck Log Project TeamMember User Workflow migrations",
     );
     expect(sql(DATABASE, 'SELECT count(*) FROM "Workflow";')).toBe("0");
     expect(
@@ -437,6 +457,25 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
     expect(compose.indexOf("compose stop app probe-1")).toBeLessThan(
       compose.indexOf(" app migrate"),
     );
+  });
+
+  test("a key in config.env that is not the backup's stops it before anything changes", () => {
+    const before = sql(DATABASE, RELEASE_N_STATE);
+    const databasesBefore = databases();
+    writeConfig(["ENCRYPTION_SECRET=the-key-of-another-installation"]);
+
+    try {
+      const restore = run("restore.sh", {}, [dumpName]);
+
+      expect(restore.status).toBe(3);
+      expect(restore.stderr).toContain(
+        "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with.",
+      );
+      expect(sql(DATABASE, RELEASE_N_STATE)).toBe(before);
+      expect(databases()).toEqual(databasesBefore);
+    } finally {
+      writeConfig();
+    }
   });
 
   test("a backup that pg_restore cannot finish leaves the database as it was, and the one it began is dropped", () => {

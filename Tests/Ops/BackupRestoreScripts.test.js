@@ -30,6 +30,7 @@ const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const { copyBackupScriptFiles } = require("./Utils/BackupScriptFiles");
+const { encrypt } = require("./Utils/StoredCredential");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BACKUP_PATH = path.join(REPO_ROOT, "backup.sh");
@@ -817,11 +818,13 @@ function runScript(scriptPath, options) {
         "  esac",
         "  exit 0",
         "fi",
-        'volume=""; file=""; is_restore=0; is_list=0; is_psql=0; statements=()',
+        'volume=""; file=""; is_restore=0; is_list=0; is_psql=0; to=""; statements=()',
         'for argument in "$@"; do',
         '  case "$argument" in',
         '    --volume=*) volume="${argument#--volume=}"; volume="${volume%%:/var/lib/postgresql/data}" ;;',
+        "    --file=-) to=stdout ;;",
         '    --file=*) file="${argument#--file=}" ;;',
+        "    --dbname=*) to=database ;;",
         "    */pg_restore|pg_restore) is_restore=1 ;;",
         "    --list) is_list=1 ;;",
         "    */psql|psql) is_psql=1 ;;",
@@ -845,6 +848,13 @@ function runScript(scriptPath, options) {
         'if [ "$is_list" -eq 1 ]; then',
         '  exit "${STUB_LIST_EXIT:-0}"',
         "fi",
+        // As PostgreSQL's own does since 12.
+        'if [ "$is_restore" -eq 1 ] && [ -z "$to" ]; then',
+        '  echo "pg_restore: error: one of -d/--dbname and -f/--file must be specified" >&2; exit 1',
+        "fi",
+        'if [ "$is_restore" -eq 1 ] && [ "$to" = "stdout" ]; then',
+        '  printf "%s" "${STUB_DUMP_DATA:-}"; exit 0',
+        "fi",
         'if [ "$is_restore" -eq 1 ] && [ "${STUB_RESTORE:-ok}" = "fail" ]; then',
         "  exit 2",
         "fi",
@@ -860,8 +870,17 @@ function runScript(scriptPath, options) {
     );
     const sudoLog = stub("sudo", "exit 99");
     const gitLog = stub("git");
-    // The report to the server (#7026), which exits STUB_NODE_EXIT.
-    const nodeLog = stub("node", 'exit "${STUB_NODE_EXIT:-0}"');
+    /*
+     * The report to the server (#7026), and the key check, which exits
+     * STUB_NODE_EXIT, or reads STUB_DUMP_DATA for real when that is set.
+     */
+    const nodeLog = stub(
+      "node",
+      [
+        `if [ -n "\${STUB_DUMP_DATA:-}" ] && [ "$1" = "./Scripts/Install/EncryptionKeyCheck.js" ]; then shift; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(REPO_ROOT, "Scripts", "Install", "EncryptionKeyCheck.js"))} "$@"; fi`,
+        'exit "${STUB_NODE_EXIT:-0}"',
+      ].join("\n"),
+    );
     // npm start, which restore.sh starts OneUptime again with (#12896).
     const npmLog = stub("npm", 'exit "${STUB_NPM_EXIT:-0}"');
     // The room the backup folder has (#12903): STUB_DF_AVAILABLE_KB, else the real df's answer.
@@ -5601,6 +5620,7 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
     const extract = run.calls[indexOf(run, KEY_EXTRACT)];
 
     expect(extract).toContain(`${CONTAINER_DATA_DIR}/db-31.backup`);
+    expect(extract).toContain(" --file=- ");
     expect(extract).not.toContain("--dbname");
     expect(extract).not.toContain("--clean");
     expect(
@@ -5630,6 +5650,43 @@ describe("restore.sh checks ENCRYPTION_SECRET before it asks (#12874)", () => {
     expect(run.stdout).not.toContain(REMINDER);
     expect(run.stdout).not.toContain(CHECK_IT);
   });
+
+  /*
+   * The whole way, with the stub's pg_restore as strict as the real one:
+   * what it writes of the dump is read with the key in config.env. A key
+   * check that got nothing to read let every key through (#20972).
+   */
+  test.each([
+    ["the key it was made with", "its-own-key", 0],
+    ["another key", "another-key", 3],
+  ])(
+    "a backup's own key check is read before it asks: %s",
+    (_name, secret, status) => {
+      const check = encrypt(keyCheck.ENCRYPTION_KEY_CHECK_TEXT, "its-own-key");
+      const run = runScript(RESTORE_PATH, {
+        input: "y\n",
+        extraConfig: [`ENCRYPTION_SECRET=${secret}`],
+        env: {
+          STUB_DUMP_DATA: `COPY public."${keyCheck.KEY_CHECK_TABLE}" (_id, "keyCheck") FROM stdin;\n1\t${check}\n\\.\n`,
+        },
+      });
+
+      expect(run.status).toBe(status);
+      expect(run.stdout).not.toContain("Could not tell whether");
+
+      if (status === 0) {
+        expect(run.stdout).toContain(
+          "ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it.",
+        );
+        expect(run.stdout).toContain("Restore Completed");
+      } else {
+        expect(run.stderr).toContain(
+          "Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with.",
+        );
+        expect(changesMade(run)).toEqual([]);
+      }
+    },
+  );
 
   test("a backup ENCRYPTION_SECRET is not the key of: stopped with exit code 3 before it asks, nothing changed, naming the value to set", () => {
     const run = runScript(RESTORE_PATH, {
