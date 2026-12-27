@@ -1108,7 +1108,6 @@ mod tests {
             mem,
             base_state.data_source_executor.clone(),
             base_state.oauth_provider.clone(),
-            base_state.health_probe.clone(),
         ));
 
         // Missing password -> BadData

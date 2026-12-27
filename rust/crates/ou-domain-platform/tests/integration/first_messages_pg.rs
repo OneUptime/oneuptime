@@ -13,8 +13,7 @@ use ou_db_pg::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_domain_platform::status_page_subscribers::{
     register_first_messages, LiveSubscriberNotifier, NewSubscriberMessages,
@@ -103,7 +102,6 @@ async fn shop() -> TestResult<Option<Shop>> {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_live_subscriber_notifier(Arc::new(LiveSubscriberNotifier::with_mail_service(mail)));
     let state = Arc::new(state);

@@ -7,8 +7,8 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Value};
@@ -39,7 +39,6 @@ impl Page {
             Arc::clone(&store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         ));
         let now = Utc::now().trunc_subsecs(0);
         state.config.set_now(Some(now));

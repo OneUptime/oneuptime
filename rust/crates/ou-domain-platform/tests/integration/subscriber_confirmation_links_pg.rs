@@ -8,8 +8,8 @@ use axum::Router;
 use futures::future::join_all;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore, RecordingSubscriberNotifier, SubscriberNotificationKind,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore, RecordingSubscriberNotifier, SubscriberNotificationKind,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -56,7 +56,6 @@ async fn page() -> TestResult<Option<Page>> {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_subscriber_notifier(notifier.clone());
     Ok(Some(Page {

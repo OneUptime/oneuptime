@@ -1,4 +1,4 @@
-//! Reference in-memory `DataSourceExecutor`, `OAuthProvider`, and `HealthProbe`.
+//! Reference in-memory `DataSourceExecutor` and `OAuthProvider`.
 
 use super::*;
 
@@ -121,86 +121,5 @@ impl OAuthProvider for InMemoryOAuthProvider {
             "provider": provider,
             "event": event_type
         }))
-    }
-}
-
-/// Reference in-memory `HealthProbe` with controllable latency, failures, and call counters.
-#[derive(Debug, Default)]
-pub struct InMemoryHealthProbe {
-    /// Simulated Postgres error (`None` = healthy).
-    pub postgres_error: RwLock<Option<String>>,
-    /// Simulated Valkey error (`None` = healthy).
-    pub valkey_error: RwLock<Option<String>>,
-    /// Simulated ClickHouse error (`None` = healthy). Intentionally NOT checked by `check_ready`!
-    pub clickhouse_error: RwLock<Option<String>>,
-    /// Simulated live check error.
-    pub live_error: RwLock<Option<String>>,
-    /// Optional delay on `check_ready` (ms) to exercise single-flight and 3500ms timeout.
-    pub ready_delay_ms: RwLock<u64>,
-    /// Invocation counters keyed by probe name.
-    pub call_counts: RwLock<HashMap<String, u64>>,
-}
-
-impl InMemoryHealthProbe {
-    /// Returns how many times `probe` was executed.
-    pub fn calls(&self, probe: &str) -> u64 {
-        self.call_counts.read().get(probe).copied().unwrap_or(0)
-    }
-
-    pub(in super::super) fn bump(&self, probe: &str) {
-        let mut guard = self.call_counts.write();
-        let entry = guard.entry(probe.to_string()).or_insert(0);
-        *entry = entry.saturating_add(1);
-    }
-}
-
-#[async_trait]
-impl HealthProbe for InMemoryHealthProbe {
-    async fn check_ready(&self) -> Result<(), String> {
-        self.bump("ready");
-        let delay = *self.ready_delay_ms.read();
-        if delay > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        }
-        // Readiness checks Postgres + Valkey, intentionally omitting ClickHouse!
-        if let Some(err) = self.postgres_error.read().clone() {
-            return Err(err);
-        }
-        if let Some(err) = self.valkey_error.read().clone() {
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    async fn check_live(&self) -> Result<(), String> {
-        self.bump("live");
-        if let Some(err) = self.live_error.read().clone() {
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    async fn check_database(&self) -> Result<(), String> {
-        self.bump("database");
-        if let Some(err) = self.postgres_error.read().clone() {
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    async fn check_global_cache(&self) -> Result<(), String> {
-        self.bump("global-cache");
-        if let Some(err) = self.valkey_error.read().clone() {
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    async fn check_analytics_database(&self) -> Result<(), String> {
-        self.bump("analytics-database");
-        if let Some(err) = self.clickhouse_error.read().clone() {
-            return Err(err);
-        }
-        Ok(())
     }
 }

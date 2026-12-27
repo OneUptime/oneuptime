@@ -37,10 +37,10 @@ use ou_domain_platform::security_playbook_one_step::{
 };
 use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
-use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
+use ou_domain_platform::{build_api_router, PlatformAuth, PlatformError};
 use ou_domain_security::executors::SecurityResponseExecutor;
 use ou_domain_security::playbook::address_blocks::{lift_one, NOT_ENFORCED_ANYWHERE_ERROR};
 use ou_domain_security::playbook::engine::RUN_PLAYBOOK_JOB;
@@ -701,7 +701,6 @@ async fn setup_world(pool: &PgPool, ch: Option<ClickHouseClient>) -> TestResult<
             Arc::new(pg_store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
         .with_one_step_block_run_starter(Arc::new(EngineOneStepRunStarter::new(Arc::clone(
@@ -718,7 +717,7 @@ async fn setup_world(pool: &PgPool, ch: Option<ClickHouseClient>) -> TestResult<
         },
     )
     .await?;
-    let router = build_router(state, PlatformAuth::new(Arc::new(resolver)));
+    let router = build_api_router(state, PlatformAuth::new(Arc::new(resolver)));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let server_handle = tokio::spawn(async move {

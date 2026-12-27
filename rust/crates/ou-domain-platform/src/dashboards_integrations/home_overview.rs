@@ -713,7 +713,7 @@ pub(super) async fn dashboard_home_overview(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_router;
+    use crate::build_api_router;
     use crate::caller::PlatformAuth;
     use crate::state::{
         InMemoryPlatformStore, ScheduledMaintenanceRecord, SecurityCaseRecord, SliType,
@@ -866,7 +866,7 @@ mod tests {
             store: Arc::clone(&mem) as Arc<dyn crate::state::PlatformStore>,
             ..base
         });
-        let app = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+        let app = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
         let req = Request::builder()
             .method(Method::POST)
             .uri("/api/dashboard/home-overview")
@@ -1008,7 +1008,6 @@ mod tests {
             pg_store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
-            in_mem.health_probe.clone(),
         ));
 
         let resolver = Arc::new(InMemoryAuthResolver::default());
@@ -1034,7 +1033,7 @@ mod tests {
             is_master_admin: false,
             exp: None,
         })?;
-        let app = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+        let app = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
 
         // 1. Unknown part rejected with 400
         let bad_req = Request::builder()

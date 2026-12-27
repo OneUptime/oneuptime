@@ -13,8 +13,8 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalEvidenceReader;
 use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -124,7 +124,6 @@ async fn the_app_is_told_the_evidence_the_chats_are() -> TestResult {
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )));
     let approver = Uuid::new_v4().to_string();
     let project = project_id.to_string();

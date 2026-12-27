@@ -31,7 +31,7 @@ use ou_domain_platform::topology::{
     TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
     TopologyEntityConnectionsRequest, TopologyEntityRequest,
 };
-use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
+use ou_domain_platform::{build_api_router, PlatformAuth, PlatformError};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -130,7 +130,6 @@ pub fn platform_parts() -> (PlatformDomainState, Arc<InMemoryPlatformStore>) {
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     (state, store)
 }
@@ -185,7 +184,6 @@ pub fn twin_platform_parts() -> (PlatformDomainState, Arc<TwinStore>) {
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     (state, store)
 }
@@ -215,7 +213,7 @@ pub fn resolver() -> Arc<InMemoryAuthResolver> {
 
 /// The platform's router, telling callers apart through [`resolver`].
 pub fn router(state: Arc<PlatformDomainState>) -> Router {
-    build_router(state, PlatformAuth::new(resolver()))
+    build_api_router(state, PlatformAuth::new(resolver()))
 }
 
 /// A header value that lives as long as the test: header lists are `&str`s.
@@ -1127,6 +1125,5 @@ pub fn state_over(store: Arc<ScriptedStore>) -> Arc<PlatformDomainState> {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }

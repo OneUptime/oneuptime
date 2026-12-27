@@ -42,8 +42,8 @@ use ou_domain_platform::security_case_notifications::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -969,7 +969,6 @@ async fn build_live_router(pool: &PgPool) -> TestResult<(Router, Arc<PgService>)
             store,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service)),
     );

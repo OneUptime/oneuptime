@@ -14,8 +14,7 @@ use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_db_ch::ClickHouseClient;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_domain_platform::testing::ensure_project;
 use serde_json::{json, Value};
@@ -120,7 +119,6 @@ impl PublicDashboard {
             Arc::new(store),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         );
         Ok(Self {
             team: analytics_router(Arc::new(AnalyticsApiState::new(

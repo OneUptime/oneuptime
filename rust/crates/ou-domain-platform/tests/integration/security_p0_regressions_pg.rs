@@ -35,8 +35,8 @@ use ou_domain_platform::security_playbook_decision::{
     RUN_CHANGE_REFUSED_MESSAGE, RUN_NOT_FOUND_MESSAGE,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
     SecurityPlaybookRunRecord,
 };
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -303,7 +303,6 @@ fn build_hooked_platform(pool: &PgPool) -> TestResult<(Arc<PlatformDomainState>,
             pg_store as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(hooked_service),
     );

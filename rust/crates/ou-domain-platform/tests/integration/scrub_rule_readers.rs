@@ -11,8 +11,8 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use serde_json::{json, Value};
@@ -37,7 +37,6 @@ fn platform_over(pool: &PgPool) -> (Router, Arc<TwinStore>) {
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::new(service));
     (common::router(Arc::new(state)), store)

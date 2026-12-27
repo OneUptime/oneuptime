@@ -17,8 +17,7 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_form::{FORM_NO_ALERT_SEVERITY_MESSAGE, FORM_NO_SEVERITY_MESSAGE};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_domain_platform::status_pages_forms::{FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE};
 use ou_domain_platform::testing::ensure_project;
@@ -130,7 +129,6 @@ pub(crate) async fn start_form(scanner: MalwareScanner) -> TestResult<Option<Tes
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::new(service))
     .with_form_rate_limit(FormRateLimit::new(

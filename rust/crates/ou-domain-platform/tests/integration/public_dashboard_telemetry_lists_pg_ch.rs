@@ -16,8 +16,8 @@ use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_telemetry::scrub_hash_token;
 use serde_json::{json, Value};
@@ -44,7 +44,6 @@ fn router_over(store: PgPlatformStore, config: PlatformConfig) -> axum::Router {
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     common::router(state)
 }

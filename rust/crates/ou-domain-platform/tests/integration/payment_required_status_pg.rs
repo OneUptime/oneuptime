@@ -9,8 +9,7 @@ use ou_base_api::ProjectAuthState;
 use ou_db_pg::PlanType;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, PlatformConfig, PlatformDomainState,
-    PlatformStore,
+    InMemoryDataSourceExecutor, PlatformConfig, PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::video_call_oauth::{
@@ -45,7 +44,6 @@ async fn plan_refused_routes_answer_402_and_bulk_callers_keep_their_handling() -
         Arc::new(LiveVideoCallOAuthProvider::new(
             VideoCallOAuthConfig::default(),
         )),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(state);
 

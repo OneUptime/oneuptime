@@ -13,7 +13,6 @@ pub use traits::*;
 
 use crate::calendar_feed_cache::CalendarFeedCache;
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
-use crate::not_served::NotServed;
 use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
 use crate::status_page_content::{StatusPageGenerations, StatusPageReads};
@@ -58,11 +57,11 @@ use ou_wire::ExceptionCode;
 use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSecrets};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{watch, Mutex, Semaphore};
+use tokio::sync::Semaphore;
 
 // ============================================================================
 // Authentication / Caller Principal
@@ -182,13 +181,6 @@ impl CallerPrincipal {
 /// Installation and runtime configuration for `ou-domain-platform`.
 #[derive(Debug)]
 pub struct PlatformConfig {
-    /// Mounted app name (default `"api"`). `StatusAPI` and `VersionAPI` mount on
-    /// both `/{app_name}` and `/`.
-    pub app_name: String,
-    /// Application version returned by `GET /version`.
-    pub app_version: String,
-    /// Git commit SHA returned by `GET /version`.
-    pub git_sha: String,
     /// Public HTTP protocol (`"http"` or `"https"`).
     pub http_protocol: String,
     /// Public host (e.g., `"oneuptime.com"`).
@@ -212,10 +204,6 @@ pub struct PlatformConfig {
     pub issues_free_custom_domain_certificates: bool,
     /// Kill switch (`DISABLE_ON_CALL_CALENDAR_FEED`) returning 503 + `Retry-After`.
     pub disable_on_call_calendar_feed: AtomicBool,
-    /// Hard timeout ceiling for `/status/ready` (default `3500` ms).
-    pub ready_check_timeout_ms: u64,
-    /// Health check result TTL cache duration (default `5000` ms).
-    pub health_check_cache_ttl_ms: u64,
     /// Max concurrent `.ics` calendar feed renders (default `4`).
     pub calendar_render_concurrency: usize,
     /// Retry-After seconds returned on kill switch or render cap.
@@ -223,10 +211,6 @@ pub struct PlatformConfig {
     /// How the client's address is read (`TRUSTED_PROXY_HOPS`): from the
     /// trusted, right-hand end of `X-Forwarded-For`.
     pub client_ip: ClientIpResolver,
-    /// Graceful shutdown flag (immediately fails `/status/ready` with 503).
-    pub graceful_shutdown: AtomicBool,
-    /// Process liveness error (causes `/status/live` to return 500 without hitting datastores).
-    pub process_liveness_error: RwLock<Option<String>>,
     /// Deterministic clock override for tests (`None` uses `Utc::now()`).
     pub now_override: RwLock<Option<DateTime<Utc>>>,
     /// Optional ClickHouse client configuration (`for_server` populates this from env).
@@ -254,9 +238,6 @@ pub struct PlatformConfig {
 impl Default for PlatformConfig {
     fn default() -> Self {
         Self {
-            app_name: "api".to_string(),
-            app_version: "18.7.0".to_string(),
-            git_sha: "dev".to_string(),
             http_protocol: "https".to_string(),
             host: "oneuptime.com".to_string(),
             encryption_secret: "oneuptime-platform-dev-secret-key".to_string(),
@@ -265,13 +246,9 @@ impl Default for PlatformConfig {
             previous_encryption_secret: None,
             issues_free_custom_domain_certificates: false,
             disable_on_call_calendar_feed: AtomicBool::new(false),
-            ready_check_timeout_ms: 3500,
-            health_check_cache_ttl_ms: 5000,
             calendar_render_concurrency: 4,
             calendar_kill_switch_retry_after_secs: 3600,
             client_ip: ClientIpResolver::default(),
-            graceful_shutdown: AtomicBool::new(false),
-            process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),
             clickhouse: None,
             subscription_plans: Vec::new(),
@@ -389,11 +366,6 @@ impl PlatformConfig {
         *self.now_override.write() = now;
     }
 
-    /// Returns whether graceful shutdown is in progress.
-    pub fn is_shutting_down(&self) -> bool {
-        self.graceful_shutdown.load(Ordering::SeqCst)
-    }
-
     /// Returns whether the on-call calendar feed kill switch is engaged.
     pub fn is_calendar_feed_disabled(&self) -> bool {
         self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
@@ -456,100 +428,6 @@ pub fn resolve_plan_type_from_list(
 }
 
 // ============================================================================
-// Health Check Single-Flight + 5s TTL Coordinator
-// ============================================================================
-
-/// Cached health probe outcome (caches BOTH success and failure).
-#[derive(Debug, Clone)]
-pub enum CachedHealthOutcome {
-    /// Probe succeeded.
-    Ok,
-    /// Probe failed with HTTP status code and message.
-    Err {
-        /// HTTP status code (500 or 503).
-        status: u16,
-        /// Error message.
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct HealthCacheEntry {
-    pub(super) outcome: CachedHealthOutcome,
-    pub(super) expires_at: DateTime<Utc>,
-}
-
-/// Coordinates 5-second TTL caching and single-flight deduplication across health checks.
-#[derive(Debug, Default)]
-pub struct HealthCheckCoordinator {
-    pub(super) cache: HashMap<String, HealthCacheEntry>,
-    pub(super) inflight: HashMap<String, watch::Receiver<Option<CachedHealthOutcome>>>,
-}
-
-impl HealthCheckCoordinator {
-    /// Invalidates a cached health check entry immediately (e.g., on graceful shutdown).
-    pub fn invalidate(&mut self, check_name: &str) {
-        self.cache.remove(check_name);
-    }
-
-    /// Reads a non-expired cached outcome, if present.
-    pub fn get_cached(
-        &mut self,
-        check_name: &str,
-        now: DateTime<Utc>,
-    ) -> Option<CachedHealthOutcome> {
-        if let Some(entry) = self.cache.get(check_name) {
-            if now < entry.expires_at {
-                return Some(entry.outcome.clone());
-            }
-            self.cache.remove(check_name);
-        }
-        None
-    }
-
-    /// Returns an existing single-flight receiver if a probe is already running, or registers
-    /// a new flight and returns its sender for the leader task.
-    pub fn join_or_start(
-        &mut self,
-        check_name: &str,
-    ) -> Result<
-        watch::Sender<Option<CachedHealthOutcome>>,
-        watch::Receiver<Option<CachedHealthOutcome>>,
-    > {
-        if let Some(rx) = self.inflight.get(check_name) {
-            return Err(rx.clone());
-        }
-        let (tx, rx) = watch::channel(None);
-        self.inflight.insert(check_name.to_string(), rx);
-        Ok(tx)
-    }
-
-    /// Completes an in-flight probe, optionally caching its outcome for `ttl_ms`.
-    pub fn finish(
-        &mut self,
-        check_name: &str,
-        outcome: CachedHealthOutcome,
-        now: DateTime<Utc>,
-        ttl_ms: u64,
-        should_cache: bool,
-    ) {
-        self.inflight.remove(check_name);
-        if should_cache {
-            let ttl = Duration::milliseconds(i64::try_from(ttl_ms).unwrap_or(5000));
-            self.cache.insert(
-                check_name.to_string(),
-                HealthCacheEntry {
-                    outcome,
-                    expires_at: now + ttl,
-                },
-            );
-        } else {
-            self.cache.remove(check_name);
-        }
-    }
-}
-
-// ============================================================================
 // Top-Level Shared Platform State
 // ============================================================================
 
@@ -563,8 +441,6 @@ pub struct PlatformDomainState {
     pub data_source_executor: Arc<dyn DataSourceExecutor>,
     /// Video call OAuth provider (`OAuthProvider`).
     pub oauth_provider: Arc<dyn OAuthProvider>,
-    /// Health probes (`HealthProbe`).
-    pub health_probe: Arc<dyn HealthProbe>,
     /// Separate read/submit form rate limiter (`ou-security`).
     pub form_rate_limit: FormRateLimit,
     /// Calendar feed rate limiter (`ou-security`).
@@ -584,8 +460,6 @@ pub struct PlatformDomainState {
     /// (`OnCallCalendarFeedCache`): in the cache every process reads where the server has
     /// Valkey ([`Self::for_server`]), else in this process.
     pub calendar_feed_cache: CalendarFeedCache,
-    /// 5s TTL + single-flight coordinator for `StatusAPI`.
-    pub health_coordinator: Mutex<HealthCheckCoordinator>,
     /// Products switched off in memory (unit tests or `for_server` without PG).
     pub server_disabled_products: RwLock<BTreeMap<ProductKey, ServerProductOffReason>>,
     /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
@@ -741,7 +615,6 @@ impl PlatformDomainState {
             Arc::new(InMemoryPlatformStore::new()),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
     }
 
@@ -753,14 +626,12 @@ impl PlatformDomainState {
         store: Arc<dyn PlatformStore>,
         data_source_executor: Arc<dyn DataSourceExecutor>,
         oauth_provider: Arc<dyn OAuthProvider>,
-        health_probe: Arc<dyn HealthProbe>,
     ) -> Self {
         Self::assemble_state(
             config,
             store,
             data_source_executor,
             oauth_provider,
-            health_probe,
             Arc::new(RecordingSubscriberNotifier::default()),
         )
     }
@@ -770,7 +641,6 @@ impl PlatformDomainState {
         store: Arc<dyn PlatformStore>,
         data_source_executor: Arc<dyn DataSourceExecutor>,
         oauth_provider: Arc<dyn OAuthProvider>,
-        health_probe: Arc<dyn HealthProbe>,
         subscriber_notifier: Arc<dyn SubscriberNotifier>,
     ) -> Self {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
@@ -783,7 +653,6 @@ impl PlatformDomainState {
             store,
             data_source_executor,
             oauth_provider,
-            health_probe,
             form_rate_limit: FormRateLimit::new(rl_store.clone(), FormRateLimitConfig::default()),
             calendar_rate_limit: OnCallCalendarFeedRateLimit::new(
                 rl_store.clone(),
@@ -802,7 +671,6 @@ impl PlatformDomainState {
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_feed_cache: CalendarFeedCache::in_process(),
-            health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
             server_disabled_products: RwLock::new(BTreeMap::new()),
             server_products: RwLock::new(None),
             subscriber_notifier,
@@ -845,8 +713,7 @@ impl PlatformDomainState {
     }
 
     /// The state a OneUptime server mounts the platform's routes on, with
-    /// [`crate::build_api_router`] or [`crate::build_router_without_probes`]
-    /// (the server answers its own status checks): its records in `store`,
+    /// [`crate::build_api_router`]: its records in `store`,
     /// its rate limits counted in `rate_limits` with the windows and limits
     /// `env` sets, the connect flows' single-use OAuth states (Zoom, Microsoft
     /// Teams, Google Meet, Mattermost, the workspaces) kept in `oauth_states` -
@@ -854,8 +721,7 @@ impl PlatformDomainState {
     /// keeps them in Redis - what a subscriber's write tells told through
     /// `emitters` (the audit log, the workflows listening for it, the pages
     /// open on it), its server product switches from
-    /// `GlobalConfig.serverProducts` and `env`, and what it has no port of yet
-    /// refused ([`NotServed`], set up from `env`).
+    /// `GlobalConfig.serverProducts` and `env`.
     pub fn for_server<C>(
         config: PlatformConfig,
         store: Arc<dyn PlatformStore>,
@@ -867,7 +733,6 @@ impl PlatformDomainState {
     where
         C: CacheBackend + AtomicCacheBackend + 'static,
     {
-        let not_served = Arc::new(NotServed::from_env(env));
         let is_billing_enabled = config.is_billing_enabled;
         let host = config.host.clone();
         let data_source_executor =
@@ -906,7 +771,6 @@ impl PlatformDomainState {
             store.clone(),
             data_source_executor,
             oauth_provider,
-            not_served,
             notifier,
         )
         .with_rate_limits(rate_limits, env);
@@ -1365,13 +1229,6 @@ impl PlatformDomainState {
             }
         }
         Ok(())
-    }
-
-    /// Triggers graceful shutdown and immediately invalidates cached `/status/ready` success.
-    #[cfg(any(test, feature = "testkit"))]
-    pub async fn begin_graceful_shutdown(&self) {
-        self.config.graceful_shutdown.store(true, Ordering::SeqCst);
-        self.health_coordinator.lock().await.invalidate("ready");
     }
 }
 
@@ -1885,7 +1742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn state_builders_wiring_products_shutdown_and_for_server_work() {
+    async fn state_builders_wiring_products_and_for_server_work() {
         let env = EnvSource::from_pairs([
             ("DISABLE_TELEMETRY_INGESTION", "true"),
             ("SERVER_PRODUCTS", "dashboards=off"),
@@ -1994,13 +1851,7 @@ mod tests {
                 .is_err());
             assert!(state.assert_record_table_is_on("Dashboard").await.is_err());
             assert!(state.assert_record_table_is_on("Project").await.is_ok());
-            state.begin_graceful_shutdown().await;
-            assert!(state.config.graceful_shutdown.load(Ordering::SeqCst));
-            return;
         }
-
-        state.begin_graceful_shutdown().await;
-        assert!(state.config.graceful_shutdown.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -2396,8 +2247,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_coordinator_config_and_in_memory_store_paths_are_covered(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn config_and_in_memory_store_paths_are_covered() -> Result<(), Box<dyn std::error::Error>>
+    {
         // 1. ServerSettings Debug redacts secrets.
         let settings = ServerSettings {
             host: "status.example.test".to_string(),
@@ -2428,36 +2279,9 @@ mod tests {
         );
         assert_eq!(cfg.resolve_plan_type(Some("Scale")), Some(PlanType::Scale));
         assert_eq!(cfg.resolve_plan_type(None), None);
-        assert!(!cfg.is_shutting_down());
         assert!(!cfg.is_calendar_feed_disabled());
 
-        // 3. HealthCheckCoordinator single-flight + TTL cache hit/miss/expiry/invalidate.
-        let mut coord = HealthCheckCoordinator::default();
-        let now = Utc::now();
-        assert!(coord.get_cached("db", now).is_none());
-        let leader = coord.join_or_start("db").map_err(|_| "expected leader")?;
-        assert!(coord.join_or_start("db").is_err());
-        drop(leader);
-        coord.finish("db", CachedHealthOutcome::Ok, now, 5000, true);
-        assert!(coord.get_cached("db", now + Duration::seconds(1)).is_some());
-        assert!(coord
-            .get_cached("db", now + Duration::seconds(10))
-            .is_none());
-        coord.finish(
-            "db",
-            CachedHealthOutcome::Err {
-                status: 503,
-                message: "down".to_string(),
-            },
-            now,
-            5000,
-            true,
-        );
-        coord.finish("db", CachedHealthOutcome::Ok, now, 5000, false);
-        assert!(coord.get_cached("db", now).is_none());
-        coord.invalidate("db");
-
-        // 4. InMemoryPlatformStore seeders & calendar/maintenance/form-session/short-link/inventory reads.
+        // 3. InMemoryPlatformStore seeders & calendar/maintenance/form-session/short-link/inventory reads.
         let store = InMemoryPlatformStore::new();
         let proj_uuid = uuid::Uuid::new_v4();
         let sched_uuid = uuid::Uuid::new_v4();

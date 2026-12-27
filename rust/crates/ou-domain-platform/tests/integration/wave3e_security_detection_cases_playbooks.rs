@@ -45,8 +45,8 @@ use ou_domain_platform::security_playbook_blocklist::{
     expire_security_blocks_with_transport, reconcile_project_blocklist_with_transport,
 };
 use ou_domain_platform::state::{
-    BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState, PlatformStore, SecurityBlocklistFeedRecord,
+    BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, PlatformStore, SecurityBlocklistFeedRecord,
 };
 use ou_domain_platform::threat_intel::indicator_rows::{
     indicator_row, insert_indicator_rows, IndicatorRow,
@@ -797,7 +797,6 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
         pg_store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
     let uid_str = user_id.to_string();

@@ -15,8 +15,8 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::status_page_content::{announce_writes, StatusPageGenerations};
 use ou_domain_platform::testing::TwinStore;
@@ -56,7 +56,6 @@ impl Server {
             Arc::clone(store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_shared_status_page_reads(pages);
         Ok(Self {

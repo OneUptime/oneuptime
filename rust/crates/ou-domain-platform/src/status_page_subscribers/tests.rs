@@ -1628,7 +1628,6 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
         state.store.clone(),
         state.data_source_executor.clone(),
         state.oauth_provider.clone(),
-        state.health_probe.clone(),
     );
     let sms_contact = SubscriberRateLimitContact::for_phone("+14155550101");
     let p1 = enforce_subscriber_rate_limit(
@@ -1681,7 +1680,6 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
             state.store.clone(),
             state.data_source_executor.clone(),
             state.oauth_provider.clone(),
-            state.health_probe.clone(),
         )
         .with_rate_limits(Arc::new(FailingRateLimitStore), &EnvSource::default());
         assert!(enforce_subscriber_rate_limit(
@@ -1773,7 +1771,6 @@ async fn subscriber_validation_urls_limits_and_rate_limit_behaviors() {
             state.store.clone(),
             state.data_source_executor.clone(),
             state.oauth_provider.clone(),
-            state.health_probe.clone(),
         )
         .with_rate_limits(Arc::new(FailOnContactRateLimitStore), &EnvSource::default());
         assert!(matches!(
@@ -1950,7 +1947,6 @@ async fn pg_subscribers_full_lifecycle_and_routes_work_against_live_pg(
         store,
         in_mem.data_source_executor.clone(),
         in_mem.oauth_provider.clone(),
-        in_mem.health_probe.clone(),
     ));
     // Foreign statusPageResources rejected by live PG store (routes.rs:246-249).
     assert!(subscribe(
@@ -2571,7 +2567,6 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
         Arc::clone(&mem) as Arc<dyn PlatformStore>,
         base_mem_state.data_source_executor.clone(),
         base_mem_state.oauth_provider.clone(),
-        base_mem_state.health_probe.clone(),
     ));
     let anon = || RequestHeaders::anonymous(HeaderMap::new());
     // 5a. All 5 channels disabled while subscriber page is enabled -> exercises channel-disabled rejections
@@ -2779,7 +2774,6 @@ async fn subscriber_routes_cover_default_policy_limits_tokens_and_cache_errors(
         mem.clone(),
         base_state.data_source_executor.clone(),
         base_state.oauth_provider.clone(),
-        base_state.health_probe.clone(),
     );
     raw_state.workspace_lock_cache = Arc::new(FailingAtomicCache);
     let state = Arc::new(raw_state);

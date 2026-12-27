@@ -1104,7 +1104,6 @@ mod tests {
             pg_store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
-            in_mem.health_probe.clone(),
         ));
 
         let sso = status_page_sso(State(Arc::clone(&state)), Path(page_id.to_string())).await?;

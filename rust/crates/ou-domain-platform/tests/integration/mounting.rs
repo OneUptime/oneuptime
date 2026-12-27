@@ -1,80 +1,20 @@
-//! The platform's routes mount beside a runtime that answers the health and
-//! version probes itself, as `ou_runtime::build_runtime_router` does, and
-//! beside frontends and models' routes of their own, as ou-app's are (#13962).
+//! The platform's routes mount beside the runtime's status checks, the frontends and the models'
+//! routes of their own, as ou-app's are (#13962).
 use crate::common;
 use crate::common::{send, TestResult};
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
-use axum::routing::{get, put};
+use axum::routing::put;
 use axum::Router;
 use ou_domain_platform::state::PlatformDomainState;
-use ou_domain_platform::{
-    build_api_router, build_router, build_router_without_probes, PlatformAuth,
-};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use std::sync::Arc;
 
-/// The paths `ou_runtime::build_runtime_router` answers before any app's.
-const RUNTIME_PROBES: [&str; 10] = [
-    "/status",
-    "/status/live",
-    "/status/ready",
-    "/version",
-    "/app-name",
-    "/api/status",
-    "/api/status/live",
-    "/api/status/ready",
-    "/api/version",
-    "/api/app-name",
-];
-
-fn state(app_name: &str) -> Arc<PlatformDomainState> {
-    let mut state = PlatformDomainState::in_memory();
-    state.config.app_name = app_name.to_string();
-    Arc::new(state)
-}
-
+/// Only routes under `/api` mount, beside the models' own: a model's `PUT` and `DELETE /:id`
+/// take the segment some of the platform's actions are named in, and each finds its own route.
+/// What the runtime and the frontends answer is left to them.
 #[tokio::test]
-async fn the_routes_mount_beside_the_runtimes_probes() -> TestResult {
-    for app_name in ["api", "", "status-page"] {
-        let runtime = RUNTIME_PROBES.iter().fold(Router::new(), |router, path| {
-            router.route(path, get(|| async { "runtime" }))
-        });
-        let app = runtime.merge(build_router_without_probes(
-            state(app_name),
-            PlatformAuth::new(common::resolver()),
-        ));
-        for path in RUNTIME_PROBES {
-            let answer = send(&app, Method::GET, path, &[], None).await?;
-            assert_eq!(answer.text()?, "runtime", "{app_name}: {path}");
-        }
-        // The platform's own routes are there.
-        let page = send(&app, Method::GET, "/api/status-page/domain", &[], None).await?;
-        assert_ne!(page.status, StatusCode::NOT_FOUND, "{app_name}");
-        // And none of its probes, under any name.
-        for path in ["/status/database", "/status-page/status/database"] {
-            let answer = send(&app, Method::GET, path, &[], None).await?;
-            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{app_name}: {path}");
-        }
-    }
-    // A server of its own still answers them.
-    let alone = build_router(state("status-page"), PlatformAuth::new(common::resolver()));
-    for path in [
-        "/status/database",
-        "/status-page/status/database",
-        "/version",
-    ] {
-        let answer = send(&alone, Method::GET, path, &[], None).await?;
-        assert_ne!(answer.status, StatusCode::NOT_FOUND, "{path}");
-    }
-    Ok(())
-}
-
-/// Under a server whose frontends answer the status pages' and public
-/// dashboards' feeds, only the routes under `/api` mount, beside the models'
-/// own: a model's `PUT` and `DELETE /:id` take the segment some of the
-/// platform's actions are named in, and each finds its own route.
-#[tokio::test]
-async fn the_api_routes_mount_beside_the_frontends_and_the_models_routes() -> TestResult {
+async fn the_routes_mount_beside_the_runtime_the_frontends_and_the_models_routes() -> TestResult {
     let models = ["/detection-rule", "/security-watchlist", "/security-block"];
     let crud = models.iter().fold(Router::new(), |router, model| {
         router.route(
@@ -84,12 +24,17 @@ async fn the_api_routes_mount_beside_the_frontends_and_the_models_routes() -> Te
     });
     let app = crud
         .merge(build_api_router(
-            state("api"),
+            Arc::new(PlatformDomainState::in_memory()),
             PlatformAuth::new(common::resolver()),
         ))
-        .fallback(|request: Request| async move { format!("frontend {}", request.uri().path()) });
+        .fallback(|request: Request| async move { format!("another's {}", request.uri().path()) });
 
     for path in [
+        "/status",
+        "/api/status/ready",
+        "/api/status/database",
+        "/version",
+        "/api/app-name",
         "/rss",
         "/llms.txt",
         "/status-page/p1/rss",
@@ -97,7 +42,7 @@ async fn the_api_routes_mount_beside_the_frontends_and_the_models_routes() -> Te
         "/public-dashboard/d1/llms.txt",
     ] {
         let answer = send(&app, Method::GET, path, &[], None).await?;
-        assert_eq!(answer.text()?, format!("frontend {path}"));
+        assert_eq!(answer.text()?, format!("another's {path}"));
     }
     let page = send(&app, Method::GET, "/api/status-page/domain", &[], None).await?;
     assert_ne!(page.status, StatusCode::NOT_FOUND);

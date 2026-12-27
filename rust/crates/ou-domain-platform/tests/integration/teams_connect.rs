@@ -28,8 +28,8 @@ use ou_domain_platform::oauth_state::{
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::teams_connect::{TeamsConnectApp, TEAMS_CONNECT_REQUEST_GONE_MESSAGE};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -330,7 +330,6 @@ fn platform_in_cloud(pool: &PgPool, base: &str, cloud: &str) -> (Arc<PlatformDom
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     state.teams_connect = TeamsConnectApp {
         sign_in_origin: format!("{base}/login"),

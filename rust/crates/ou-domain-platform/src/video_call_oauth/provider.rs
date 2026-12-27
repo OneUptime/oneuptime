@@ -3,7 +3,6 @@
 use super::token_store::*;
 use super::*;
 use crate::live_data_source::resolve_and_validate_url;
-use crate::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use crate::state::{OAuthProvider, PlatformConfig};
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -18,6 +17,8 @@ use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
 
+/// `VideoCallOAuthAPI`'s refusal of Zoom's events where the installation has not set them up.
+pub const ZOOM_EVENTS_NOT_SET_UP: &str = "Zoom events are not set up on this server: ZOOM_APP_CLIENT_ID or ZOOM_APP_WEBHOOK_SECRET_TOKEN is not set.";
 /// Production `OAuthProvider` backing `PlatformDomainState::for_server` for
 /// Zoom, Google Meet, Microsoft Teams, and Zoom webhook events.
 #[derive(Debug, Clone)]

@@ -6,8 +6,8 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, RecordingSubscriberNotifier, SubscriberNotificationKind,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    RecordingSubscriberNotifier, SubscriberNotificationKind,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -34,7 +34,6 @@ impl Installation {
             store,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_subscriber_notifier(notifier.clone());
         Self {

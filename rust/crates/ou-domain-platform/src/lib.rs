@@ -45,7 +45,6 @@ pub mod maintenance_calendar;
 pub mod message_queue_topology;
 pub mod network_address_names;
 pub mod node_rows;
-pub mod not_served;
 pub mod oauth_state;
 pub mod oncall_calendar_feed;
 pub mod openstack_audit_join;
@@ -605,26 +604,6 @@ pub fn assert_table_permission(
 // Top-Level Axum Router Builder
 // ============================================================================
 
-/// Builds the complete `ou-domain-platform` Axum `Router` mounting all Wave 5,
-/// Wave 6, and Phase 5.9 routes under `/api`, and `StatusAPI`/`VersionAPI` on both
-/// `/{appName}` and `/`.
-///
-/// Every route tells its caller apart with `auth` (see [`caller`]).
-#[cfg(any(test, feature = "testkit"))]
-pub fn build_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
-    routes(state, auth, ical_shortlink_import_ops::ops_routes)
-}
-
-/// The routes [`build_router`] mounts, without `StatusAPI`'s and
-/// `VersionAPI`'s (`/status`, `/status/live`, `/status/ready`, `/version`,
-/// `/app-name` and the rest): for a server whose runtime answers those
-/// itself, as `ou_runtime::build_runtime_router` does. Merging both would
-/// panic on the overlap.
-#[cfg(any(test, feature = "testkit"))]
-pub fn build_router_without_probes(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
-    routes(state, auth, Router::new)
-}
-
 /// The platform's routes, all under `/api`, as ou-app mounts them.
 pub fn build_api_router(state: Arc<PlatformDomainState>, auth: PlatformAuth) -> Router {
     caller::with_callers(Router::new().nest("/api", api_routes()), auth).with_state(state)
@@ -640,28 +619,6 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())
         .merge(workspace_user_group_routes::routes())
-}
-
-#[cfg(any(test, feature = "testkit"))]
-fn routes(
-    state: Arc<PlatformDomainState>,
-    auth: PlatformAuth,
-    probes: fn() -> Router<Arc<PlatformDomainState>>,
-) -> Router {
-    let mut api_router = api_routes();
-
-    let app_name = state.config.app_name.trim().trim_matches('/').to_string();
-    if app_name.is_empty() || app_name == "api" {
-        api_router = api_router.merge(probes());
-    }
-
-    let mut root = Router::new().nest("/api", api_router).merge(probes());
-
-    if !app_name.is_empty() && app_name != "api" {
-        root = root.nest(&format!("/{app_name}"), probes());
-    }
-
-    caller::with_callers(root, auth).with_state(state)
 }
 
 /// Registers every real `ou-domain-platform` background worker executor on

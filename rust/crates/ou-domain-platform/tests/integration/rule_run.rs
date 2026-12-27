@@ -14,8 +14,8 @@ use ou_domain_incidents::rule_run::{
 };
 use ou_domain_platform::rule_run::{RuleRunRefusal, RuleRunRequest, RuleRuns};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
@@ -124,7 +124,6 @@ impl Project {
             Arc::clone(&store) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_rule_runs(Arc::new(engines));
         let project = Self {

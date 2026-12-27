@@ -15,8 +15,8 @@ use super::validation::{
 use super::*;
 use crate::pg_store::PgPlatformStore;
 use crate::state::{
-    FormRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-    PlatformConfig, PlatformDomainState,
+    FormRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState,
 };
 use crate::PlatformError;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -641,7 +641,6 @@ fn pg_state(pool: &PgPool) -> PlatformDomainState {
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
 }
 

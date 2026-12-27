@@ -8,12 +8,12 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
 };
 use ou_domain_platform::testing::TwinResult;
 use ou_domain_platform::topology::iso_ms;
-use ou_domain_platform::{build_router_without_probes, PlatformAuth};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_runtime::{build_runtime_router, RuntimeState};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -1095,12 +1095,10 @@ fn server_over(pool: &PgPool) -> (Arc<PlatformDomainState>, Router) {
         Arc::new(store),
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let runtime = RuntimeState::new("api", "OneUptime", "18.8.0", "sha");
     runtime.gate().open();
-    let routes =
-        build_router_without_probes(Arc::clone(&state), PlatformAuth::new(common::resolver()));
+    let routes = build_api_router(Arc::clone(&state), PlatformAuth::new(common::resolver()));
     (state, build_runtime_router(runtime, routes))
 }
 

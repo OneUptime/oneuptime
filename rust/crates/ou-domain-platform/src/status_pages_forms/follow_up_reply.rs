@@ -314,8 +314,7 @@ mod tests {
     use super::*;
     use crate::pg_store::PgPlatformStore;
     use crate::state::{
-        FormFollowUpRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
-        PlatformConfig,
+        FormFollowUpRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig,
     };
     use crate::testing::ensure_project;
     use std::collections::BTreeMap;
@@ -418,7 +417,6 @@ mod tests {
             Arc::new(store),
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         );
         let (form, submission) = seed_request(&pool, &state).await?;
         let reply = async |email: &str, text: &str| {

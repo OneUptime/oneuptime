@@ -85,7 +85,6 @@ fn platform_of(
             )) as Arc<dyn PlatformStore>,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(service)
         .with_security_connections(connections),

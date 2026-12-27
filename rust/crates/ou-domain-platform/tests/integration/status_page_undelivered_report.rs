@@ -10,8 +10,8 @@ use axum::Router;
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::caller_guard::NOT_AUTHORIZED_FOR_PROJECT;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_domain_platform::status_page_undelivered_report::NOT_FOUND_MESSAGE;
 use ou_domain_platform::testing::TwinStore;
@@ -29,7 +29,6 @@ fn platform_over(pool: &PgPool) -> (Router, Arc<TwinStore>) {
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     );
     (common::router(Arc::new(state)), store)
 }

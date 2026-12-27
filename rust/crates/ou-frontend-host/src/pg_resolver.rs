@@ -35,6 +35,7 @@ use ou_base_api::session_token::{decode_session_token, object_id_text, verify_cl
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_db_pg::{DbError, PlanType};
 use ou_http_kit::request_host::normalize_request_host;
+use ou_security::ip_allowlist_allows;
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -176,7 +177,7 @@ impl PgFrontendResolver {
             .map(|line| js_trim(line.strip_suffix('\r').unwrap_or(line)).to_string())
             .filter(|entry| !entry.is_empty())
             .collect();
-        if !ou_domain_platform::ip_allowlist_allows(&entries, client_ip) {
+        if !ip_allowlist_allows(&entries, client_ip) {
             return Ok(None);
         }
         let form_name: Option<String> = form.try_get("name")?;

@@ -4,9 +4,6 @@
 //! - `ShortLinkAPI` (8-char `shortId`, `"status"` health check, 3-day billing TTL)
 //! - `ToolImportAPI` (human-only; reads and imports queued as Worker jobs, see
 //!   `crate::tool_import`)
-//! - `StatusAPI` & `VersionAPI` (mounted on both `/{appName}` and `/`, 5s TTL cache for
-//!   success & failure, single-flight deduplication, 3500ms `/status/ready` ceiling,
-//!   process-only `/status/live`).
 
 mod calendar_feeds;
 mod calendar_feeds_rbac;
@@ -14,8 +11,6 @@ mod calendar_feeds_rbac;
 use self::calendar_feeds::*;
 use self::calendar_feeds_rbac::*;
 use crate::dashboards_integrations::map_db_error;
-#[cfg(any(test, feature = "testkit"))]
-use crate::state::CachedHealthOutcome;
 use crate::state::PlatformDomainState;
 #[cfg(any(test, feature = "testkit"))]
 use crate::state::ShortLinkRecord;
@@ -33,13 +28,7 @@ use ou_security::OnCallCalendarFeedRateLimit;
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-#[cfg(any(test, feature = "testkit"))]
-use std::future::Future;
-#[cfg(any(test, feature = "testkit"))]
-use std::pin::Pin;
 use std::sync::Arc;
-#[cfg(any(test, feature = "testkit"))]
-use tokio::sync::watch;
 #[cfg(any(test, feature = "testkit"))]
 use uuid::Uuid;
 
@@ -509,23 +498,6 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
 }
 
-/// Builds `StatusAPI` & `VersionAPI` routes (mounted at BOTH `/{appName}` and `/`).
-#[cfg(any(test, feature = "testkit"))]
-pub fn ops_routes() -> Router<Arc<PlatformDomainState>> {
-    Router::new()
-        .route("/version", get(version_handler))
-        .route("/app-name", get(app_name_handler))
-        .route("/status", get(status_ok_handler))
-        .route("/status/ready", get(status_ready_handler))
-        .route("/status/live", get(status_live_handler))
-        .route("/status/database", get(status_database_handler))
-        .route("/status/global-cache", get(status_global_cache_handler))
-        .route(
-            "/status/analytics-database",
-            get(status_analytics_database_handler),
-        )
-}
-
 // ============================================================================
 // ShortLinkAPI
 // ============================================================================
@@ -799,234 +771,6 @@ pub(super) async fn tool_import_cancel_run(
     Ok(Json(json!({ "cancelled": true })))
 }
 
-// ============================================================================
-// StatusAPI & VersionAPI (5s TTL Cache + Single-Flight + 3500ms Ready Timeout)
-// ============================================================================
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn version_handler(State(state): State<Arc<PlatformDomainState>>) -> Json<Value> {
-    Json(json!({
-        "version": state.config.app_version,
-        "commit": state.config.git_sha,
-    }))
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn app_name_handler(State(state): State<Arc<PlatformDomainState>>) -> Json<Value> {
-    Json(json!({ "app": state.config.app_name }))
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_ok_handler() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
-}
-
-/// A status check's probe: `Ok`, or the status and message it fails with.
-#[cfg(any(test, feature = "testkit"))]
-pub(super) type HealthCheckProbe = Pin<Box<dyn Future<Output = Result<(), (u16, String)>> + Send>>;
-
-/// StatusAPI.runCachedCheck: a check that ran in the last TTL answers from
-/// the cache; otherwise callers share the one check in flight.
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn run_cached_health_check(
-    state: &Arc<PlatformDomainState>,
-    check_name: &'static str,
-    default_error_msg: &str,
-    probe: HealthCheckProbe,
-) -> Result<Json<Value>, PlatformError> {
-    let now = state.config.now();
-    let mut flight = {
-        let mut coord = state.health_coordinator.lock().await;
-        if let Some(cached) = coord.get_cached(check_name, now) {
-            return outcome_to_response(cached, default_error_msg);
-        }
-        match coord.join_or_start(check_name) {
-            Err(running) => running,
-            Ok(tx) => {
-                let rx = tx.subscribe();
-                // As Node's in-flight promise, the check runs to its end even when
-                // the request that started it goes away, so those that joined it
-                // get its answer and the next check can start.
-                ou_runtime::requests::spawn(finish_health_check(
-                    Arc::clone(state),
-                    check_name,
-                    probe,
-                    tx,
-                ));
-                rx
-            }
-        }
-    };
-    let outcome = flight
-        .wait_for(Option::is_some)
-        .await
-        .ok()
-        .and_then(|answered| answered.clone())
-        .unwrap_or(CachedHealthOutcome::Err {
-            status: 500,
-            message: default_error_msg.to_string(),
-        });
-    outcome_to_response(outcome, default_error_msg)
-}
-
-/// Runs a check, caches its outcome (not readiness during shutdown) and
-/// gives it to everyone waiting on it.
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn finish_health_check(
-    state: Arc<PlatformDomainState>,
-    check_name: &'static str,
-    probe: HealthCheckProbe,
-    answer: watch::Sender<Option<CachedHealthOutcome>>,
-) {
-    let outcome = match probe.await {
-        Ok(()) => {
-            if check_name == "ready" && state.config.is_shutting_down() {
-                CachedHealthOutcome::Err {
-                    status: 503,
-                    message: "Server is shutting down.".to_string(),
-                }
-            } else {
-                CachedHealthOutcome::Ok
-            }
-        }
-        Err((status, message)) => CachedHealthOutcome::Err { status, message },
-    };
-
-    let should_cache = !(check_name == "ready" && state.config.is_shutting_down());
-    let finish_now = state.config.now();
-    state.health_coordinator.lock().await.finish(
-        check_name,
-        outcome.clone(),
-        finish_now,
-        state.config.health_check_cache_ttl_ms,
-        should_cache,
-    );
-    answer.send_replace(Some(outcome));
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) fn outcome_to_response(
-    outcome: CachedHealthOutcome,
-    _default_error_msg: &str,
-) -> Result<Json<Value>, PlatformError> {
-    match outcome {
-        CachedHealthOutcome::Ok => Ok(Json(json!({ "status": "ok" }))),
-        CachedHealthOutcome::Err { status, message } => {
-            if status == 503 {
-                Err(PlatformError::ServiceUnavailable {
-                    message,
-                    retry_after_secs: None,
-                })
-            } else {
-                Err(PlatformError::failed(message))
-            }
-        }
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_ready_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-) -> Result<Json<Value>, PlatformError> {
-    if state.config.is_shutting_down() {
-        state.health_coordinator.lock().await.invalidate("ready");
-        return Err(PlatformError::ServiceUnavailable {
-            message: "Server is shutting down.".to_string(),
-            retry_after_secs: None,
-        });
-    }
-
-    let timeout_ms = state.config.ready_check_timeout_ms.max(1);
-    let probe = Arc::clone(&state.health_probe);
-
-    run_cached_health_check(
-        &state,
-        "ready",
-        "Server is not ready",
-        Box::pin(async move {
-            match tokio::time::timeout(
-                std::time::Duration::from_millis(timeout_ms),
-                probe.check_ready(),
-            )
-            .await
-            {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(msg)) => Err((500, msg)),
-                Err(_) => Err((503, "Readiness check timed out.".to_string())),
-            }
-        }),
-    )
-    .await
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_live_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-) -> Result<Json<Value>, PlatformError> {
-    if let Some(reason) = state.config.process_liveness_error.read().clone() {
-        return Err(PlatformError::failed(format!(
-            "Server is not live: {reason}."
-        )));
-    }
-
-    let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(
-        &state,
-        "live",
-        "Server is not live",
-        Box::pin(async move { probe.check_live().await.map_err(|msg| (500, msg)) }),
-    )
-    .await
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_database_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-) -> Result<Json<Value>, PlatformError> {
-    let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(
-        &state,
-        "database",
-        "Database is not ready",
-        Box::pin(async move { probe.check_database().await.map_err(|msg| (500, msg)) }),
-    )
-    .await
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_global_cache_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-) -> Result<Json<Value>, PlatformError> {
-    let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(
-        &state,
-        "global-cache",
-        "Global cache is not ready",
-        Box::pin(async move { probe.check_global_cache().await.map_err(|msg| (500, msg)) }),
-    )
-    .await
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) async fn status_analytics_database_handler(
-    State(state): State<Arc<PlatformDomainState>>,
-) -> Result<Json<Value>, PlatformError> {
-    let probe = Arc::clone(&state.health_probe);
-    run_cached_health_check(
-        &state,
-        "analytics-database",
-        "Analytics database is not ready",
-        Box::pin(async move {
-            probe
-                .check_analytics_database()
-                .await
-                .map_err(|msg| (500, msg))
-        }),
-    )
-    .await
-}
-
-// Re-export ShortLinkRecord helper convenience
 /// Helper to build a new `ShortLinkRecord` with a freshly minted 8-char `short_id`.
 #[cfg(any(test, feature = "testkit"))]
 pub fn new_short_link_record(
@@ -1051,7 +795,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[tokio::test]
-    async fn tool_import_route_handlers_and_version_handler_work_against_live_pg(
+    async fn tool_import_route_handlers_work_against_live_pg(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
@@ -1086,7 +830,6 @@ mod tests {
             pg_store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
-            in_mem.health_probe.clone(),
         ));
 
         let mk_headers = || {
@@ -1119,15 +862,11 @@ mod tests {
             RequestHeaders::for_test(HeaderMap::new(), Some(principal), props)
         };
 
-        // 1. version_handler
-        let ver = version_handler(State(Arc::clone(&state))).await;
-        assert!(ver.0.get("version").is_some());
-
-        // 2. tool_import_list_runs initially empty
+        // 1. tool_import_list_runs initially empty
         let list = tool_import_list_runs(State(Arc::clone(&state)), mk_headers()).await?;
         assert!(list.0["runs"].is_array());
 
-        // 3. tool_import_upload with valid Uptime Kuma JSON backup -> creates runId
+        // 2. tool_import_upload with valid Uptime Kuma JSON backup -> creates runId
         let upload_body = json!({
             "source": "UptimeKuma",
             "fileName": "kuma.json",
@@ -1150,7 +889,7 @@ mod tests {
             .ok_or("expected runId")?
             .to_string();
 
-        // 4. tool_import_get_run returns ReadyToReview plan
+        // 3. tool_import_get_run returns ReadyToReview plan
         let got = tool_import_get_run(
             State(Arc::clone(&state)),
             mk_headers(),
@@ -1159,7 +898,7 @@ mod tests {
         .await?;
         assert_eq!(got.0["run"]["status"], json!("ReadyToReview"));
 
-        // 5. tool_import_start_run starts import
+        // 4. tool_import_start_run starts import
         let started = tool_import_start_run(
             State(Arc::clone(&state)),
             mk_headers(),
@@ -1169,12 +908,12 @@ mod tests {
         .await?;
         assert_eq!(started.0["started"], json!(true));
 
-        // 6. tool_import_cancel_run cancels the run
+        // 5. tool_import_cancel_run cancels the run
         let cancelled =
             tool_import_cancel_run(State(Arc::clone(&state)), mk_headers(), Path(run_id)).await?;
         assert_eq!(cancelled.0["cancelled"], json!(true));
 
-        // 7. tool_import_read starts a PagerDuty read run
+        // 6. tool_import_read starts a PagerDuty read run
         let read_res = tool_import_read(
             State(Arc::clone(&state)),
             mk_headers(),

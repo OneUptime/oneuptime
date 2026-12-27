@@ -10,8 +10,8 @@ use ou_domain_platform::custom_domain_readiness::{
 };
 use ou_domain_platform::request_transport::{hostname_of, is_https_request};
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, InMemoryPlatformStore,
-    PlatformConfig, PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig,
+    PlatformDomainState,
 };
 use ou_security::ClientIpResolver;
 use serde_json::json;
@@ -40,7 +40,6 @@ fn state_with(config: PlatformConfig) -> Arc<PlatformDomainState> {
         Arc::new(InMemoryPlatformStore::new()),
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }
 

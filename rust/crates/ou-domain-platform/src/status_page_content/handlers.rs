@@ -1179,7 +1179,6 @@ mod tests {
             store,
             in_mem.data_source_executor.clone(),
             in_mem.oauth_provider.clone(),
-            in_mem.health_probe.clone(),
         ));
 
         let ov = overview(

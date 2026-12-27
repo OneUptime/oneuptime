@@ -32,8 +32,8 @@ use ou_domain_platform::security_data_hooks::{
     register_model_hooks as register_security_hooks, SecurityDataHookDeps,
 };
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
+    PlatformStore,
 };
 use ou_jobs::PgJobQueue;
 use parking_lot::Mutex;
@@ -281,7 +281,6 @@ fn build_pg_state(
         pg_store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(service);
     if let Some(emitter) = audit {

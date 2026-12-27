@@ -15,22 +15,21 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
-use ou_domain_platform::not_served::ZOOM_EVENTS_NOT_SET_UP;
 use ou_domain_platform::oauth_state::{
     cache_key_for_state, consume_oauth_state, create_oauth_state, ConnectStartPage,
     WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, InMemoryPlatformStore,
-    PlatformConfig, PlatformDomainState, PlatformStore,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, InMemoryPlatformStore, PlatformConfig,
+    PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::video_call_oauth::{
     hmac_sha256_hex, sign_zoom_event, LiveVideoCallOAuthProvider, VideoCallAppCredentials,
     VideoCallOAuthConfig, VideoCallOAuthTokenStore, GOOGLE_MEET_SCOPE,
     MICROSOFT_CONSUMER_TENANT_ID, MICROSOFT_TEAMS_MEETING_PERMISSION,
-    VIDEO_CALL_CONNECT_PERMISSION_MESSAGE, ZOOM_SIGNATURE_HEADER, ZOOM_SIGN_IN_REMOVED_MESSAGE,
-    ZOOM_TIMESTAMP_HEADER,
+    VIDEO_CALL_CONNECT_PERMISSION_MESSAGE, ZOOM_EVENTS_NOT_SET_UP, ZOOM_SIGNATURE_HEADER,
+    ZOOM_SIGN_IN_REMOVED_MESSAGE, ZOOM_TIMESTAMP_HEADER,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use serde_json::{json, Value};
@@ -408,7 +407,6 @@ async fn video_call_oauth_full_roundtrips_and_zoom_webhooks_on_live_postgres() -
         pg_store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(LiveVideoCallOAuthProvider::new(oauth_cfg)),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(state);
     let owner = user_headers(&user_id_str, &project_id_str);
@@ -840,7 +838,6 @@ async fn video_call_oauth_blocks_blocked_accounts_projects_label_scoped_members_
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(LiveVideoCallOAuthProvider::new(oauth_cfg)),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -1129,7 +1126,6 @@ async fn mattermost_callback_rejects_blocked_user_and_project_and_preserves_api_
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 

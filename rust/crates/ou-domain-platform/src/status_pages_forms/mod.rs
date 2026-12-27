@@ -1,8 +1,7 @@
 //! Wave 5: `StatusPageAPI`, `StatusPageSubscriberAPI`, `StatusPageAnnouncementAPI`,
-//! the writers of a status page's feed, `ScheduledMaintenanceAPI` (forward-only stages &
-//! batched monitor pause/release), `FormAPI` (share-key & custom-domain public routes,
-//! foreign-page origin guard, JSON body enforcement, separate read/submit rate limits),
-//! and `FormFollowUpRecordAPI`.
+//! `ScheduledMaintenanceAPI` (forward-only stages & batched monitor pause/release),
+//! `FormAPI` (share-key & custom-domain public routes, foreign-page origin guard, JSON body
+//! enforcement, separate read/submit rate limits), and `FormFollowUpRecordAPI`.
 
 mod embedded_and_maintenance;
 mod follow_up_people;
@@ -36,7 +35,6 @@ use crate::status_page_reach;
 use crate::status_page_subscribers;
 use axum::routing::{get, post, put};
 use axum::Router;
-use ou_config::escape::escape_xml;
 use std::sync::Arc;
 
 // ============================================================================
@@ -54,141 +52,6 @@ pub const OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML: &str = "<!DOCTYPE html><html lang=\
 pub const FORM_PAGE_HEADER: &str = "x-oneuptime-form";
 /// Required value for `FORM_PAGE_HEADER`.
 pub const FORM_PAGE_HEADER_VALUE: &str = "1";
-
-// ============================================================================
-// RSS / llms.txt Rendering
-// ============================================================================
-
-/// Default product name used in rendered `llms.txt` documents when unset or blank.
-pub const DEFAULT_LLMS_PRODUCT_NAME: &str = "OneUptime";
-
-/// Shared channel metadata for [`render_rss_2_0_xml`].
-#[derive(Debug, Clone)]
-pub struct RssChannelMeta<'a> {
-    /// Channel `<title>`.
-    pub title: &'a str,
-    /// Channel `<link>`.
-    pub link: &'a str,
-    /// Channel `<description>`.
-    pub description: &'a str,
-    /// Optional Atom self-link (`<atom:link href="..." rel="self" ... />`).
-    pub atom_self_href: Option<&'a str>,
-    /// Optional RFC-2822 `<lastBuildDate>`.
-    pub last_build_date: Option<&'a str>,
-}
-
-/// Shared item entry for [`render_rss_2_0_xml`].
-#[derive(Debug, Clone)]
-pub struct RssFeedItem {
-    /// Item `<title>`.
-    pub title: String,
-    /// Item `<description>`.
-    pub description: String,
-    /// Optional item `<link>` (omitted on compact feeds).
-    pub link: Option<String>,
-    /// Item `<guid>`.
-    pub guid: String,
-    /// Optional RFC-2822 `<pubDate>`.
-    pub pub_date: Option<String>,
-}
-
-/// The RSS 2.0 document of a feed.
-pub fn render_rss_2_0_xml(channel: &RssChannelMeta<'_>, items: &[RssFeedItem]) -> String {
-    let mut xml = String::new();
-    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    if channel.atom_self_href.is_some() {
-        xml.push_str("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n");
-    } else {
-        xml.push_str("<rss version=\"2.0\">\n");
-    }
-    xml.push_str("<channel>\n");
-    xml.push_str(&format!("<title>{}</title>\n", escape_xml(channel.title)));
-    xml.push_str(&format!("<link>{}</link>\n", escape_xml(channel.link)));
-    xml.push_str(&format!(
-        "<description>{}</description>\n",
-        escape_xml(channel.description)
-    ));
-    if let Some(self_href) = channel.atom_self_href {
-        xml.push_str(&format!(
-            "<atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\" />\n",
-            escape_xml(self_href)
-        ));
-    }
-    if let Some(last_build) = channel.last_build_date {
-        xml.push_str(&format!("<lastBuildDate>{last_build}</lastBuildDate>\n"));
-    }
-
-    for item in items {
-        if channel.atom_self_href.is_some() {
-            xml.push_str("\n<item>\n");
-            xml.push_str(&format!("<title>{}</title>\n", escape_xml(&item.title)));
-            xml.push_str(&format!(
-                "<description>{}</description>\n",
-                escape_xml(&item.description)
-            ));
-            if let Some(link) = item.link.as_deref() {
-                xml.push_str(&format!("<link>{}</link>\n", escape_xml(link)));
-            }
-            xml.push_str(&format!("<guid>{}</guid>", escape_xml(&item.guid)));
-            if let Some(pub_date) = item.pub_date.as_deref() {
-                xml.push_str(&format!("\n<pubDate>{pub_date}</pubDate>"));
-            }
-            xml.push_str("\n</item>");
-        } else {
-            xml.push_str(&format!(
-                "<item><title>{}</title><description>{}</description><guid>{}</guid></item>\n",
-                escape_xml(&item.title),
-                escape_xml(&item.description),
-                escape_xml(&item.guid)
-            ));
-        }
-    }
-
-    if channel.atom_self_href.is_some() {
-        xml.push_str("\n</channel>\n</rss>");
-    } else {
-        xml.push_str("</channel>\n</rss>\n");
-    }
-    xml
-}
-
-/// What a status page's `/llms.txt` says.
-pub fn render_status_page_llms_txt_with_product(
-    title: &str,
-    product_name: &str,
-    rss_feed_url: &str,
-    overview_api_url: &str,
-) -> String {
-    let product = if product_name.trim().is_empty() {
-        DEFAULT_LLMS_PRODUCT_NAME
-    } else {
-        product_name.trim()
-    };
-    format!(
-        "# {title} Status\n\n\
-> This is a service status page powered by {product}. It shows real-time status, incidents, announcements, and maintenance events.\n\n\
-- [RSS Feed]({rss_feed_url}): RSS feed of incidents, announcements, and maintenance events.\n\
-- [Status Overview JSON]({overview_api_url}): Machine-readable JSON overview of the current status, resources, active incidents, announcements, and maintenance events (HTTP GET).\n"
-    )
-}
-
-/// What a public dashboard's `/llms.txt` says.
-pub fn render_public_dashboard_llms_txt_with_product(
-    title: &str,
-    product_name: &str,
-    overview_api_url: &str,
-) -> String {
-    let product = if product_name.trim().is_empty() {
-        DEFAULT_LLMS_PRODUCT_NAME
-    } else {
-        product_name.trim()
-    };
-    format!(
-        "# {title}\n\n\
-> This is a public dashboard powered by {product}. It shows real-time charts, metrics, and monitoring data.\n\n\
-- [Dashboard Overview JSON]({overview_api_url}): Machine-readable JSON overview of this dashboard — its title, description, widgets, and the metric names it displays (HTTP GET).\n"
-    )
-}
 
 // ============================================================================
 // Router Mounting

@@ -66,6 +66,7 @@ uuid.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-frontend-host = { path = ".", features = ["testing"] }
+ou-security = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

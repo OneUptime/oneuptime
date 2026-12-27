@@ -1741,7 +1741,6 @@ async fn a_private_status_page_is_read_only_with_its_master_password() -> TestRe
         Arc::clone(&state.store),
         Arc::clone(&state.data_source_executor),
         Arc::clone(&state.oauth_provider),
-        Arc::clone(&state.health_probe),
     )));
     for (router, headers) in [
         (&router, [("host", "oneuptime.com")]),

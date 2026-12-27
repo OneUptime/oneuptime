@@ -2,8 +2,8 @@ use super::*;
 use crate::pg_store::PgPlatformStore;
 use crate::security_case_ai_response::AiActionError;
 use crate::state::{
-    CallerPrincipal, CredentialKind, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore, SecurityCaseRecord,
+    CallerPrincipal, CredentialKind, InMemoryDataSourceExecutor, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState, PlatformStore, SecurityCaseRecord,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
@@ -63,7 +63,6 @@ fn pg_state(pool: &PgPool) -> Arc<PlatformDomainState> {
         Arc::new(store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ))
 }
 

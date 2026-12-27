@@ -132,7 +132,6 @@ async fn master_password_verifies_and_upgrades_hashes_for_status_pages_and_dashb
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(Arc::clone(&state));
 
@@ -499,7 +498,6 @@ async fn a_release_check_and_a_monthly_report_read_an_slos_requests_from_clickho
         Arc::clone(&pg_store) as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let router = common::router(state);
     let project_id_str = project_id.to_string();

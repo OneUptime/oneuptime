@@ -6,9 +6,7 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::{Json, Router};
 use ou_crypto::encrypt as encrypt_secret;
 use ou_domain_platform::pg_store::PgPlatformStore;
-use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, PlatformConfig, PlatformDomainState,
-};
+use ou_domain_platform::state::{InMemoryDataSourceExecutor, PlatformConfig, PlatformDomainState};
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthConfig};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -77,7 +75,6 @@ async fn settings_that_cannot_be_saved_never_reach_the_provider() -> TestResult 
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(providers),
-        Arc::new(InMemoryHealthProbe::default()),
     )));
     let (project, owner) = (project.to_string(), Uuid::new_v4().to_string());
     let owner = user_headers(&owner, &project);

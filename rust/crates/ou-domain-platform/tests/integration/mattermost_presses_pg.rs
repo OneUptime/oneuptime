@@ -16,8 +16,7 @@ use ou_db_pg::{
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_markdown::{FeedMarkdown, MarkdownText};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -120,7 +119,6 @@ async fn a_press_in_mattermost_acts_in_the_project_of_its_record() -> TestResult
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )));
     let link = format!("https://oneuptime.com/dashboard/{acme}/incidents/{incident}");
     for (account, answer) in [
@@ -274,7 +272,6 @@ impl Mattermost {
             store,
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
-            Arc::new(InMemoryHealthProbe::default()),
         )
         .with_hooked_service(Arc::clone(&service))
         .with_server_products(ServerProducts::new(Arc::clone(&service), products, false))

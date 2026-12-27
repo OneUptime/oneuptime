@@ -20,8 +20,8 @@ use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::live_data_source::LiveDataSourceExecutor;
 use ou_domain_platform::state::{
-    DataSourceExecutor, DataSourceRecord, InMemoryDataSourceExecutor, InMemoryHealthProbe,
-    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore,
+    DataSourceExecutor, DataSourceRecord, InMemoryDataSourceExecutor, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState, PlatformStore,
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -57,7 +57,6 @@ fn platform_holding_back(
         Arc::clone(&store) as Arc<dyn PlatformStore>,
         executor,
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_trial_gate(trial_gate);
     (common::router(Arc::new(state)), store)

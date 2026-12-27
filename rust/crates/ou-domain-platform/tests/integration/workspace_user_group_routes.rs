@@ -192,7 +192,6 @@ async fn fixture() -> TestResult<Option<Fixture>> {
         store as Arc<dyn PlatformStore>,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
     .with_hooked_service(Arc::clone(&service))
     .with_workspace_user_groups(Arc::new(engine));

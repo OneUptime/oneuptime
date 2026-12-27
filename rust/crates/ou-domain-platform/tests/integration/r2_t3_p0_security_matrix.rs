@@ -19,15 +19,14 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::public_dashboard::PROJECT_METRICS_DATA_SOURCE_ID;
 use ou_domain_platform::state::{
     DataSourceExecutor, DataSourceQueryRequest, DataSourceQueryResult, DataSourceRecord,
-    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
-    PlatformDomainState,
+    InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
 };
 use ou_domain_platform::testing::ensure_project;
 use ou_domain_platform::video_call_oauth::{
     LiveVideoCallOAuthProvider, VideoCallAppCredentials, VideoCallOAuthConfig,
     VideoCallOAuthTokenStore,
 };
-use ou_domain_platform::{build_router, PlatformAuth};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -84,7 +83,6 @@ fn pg_parts_with_executor(
         Arc::new(store),
         executor,
         Arc::new(InMemoryOAuthProvider),
-        Arc::new(InMemoryHealthProbe::default()),
     )
 }
 
@@ -793,7 +791,6 @@ async fn r2_t3_03_video_call_connection_test_blocks_cross_tenant_idor() -> TestR
         store,
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(live_oauth),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let resolver = Arc::new(InMemoryAuthResolver::default());
     let (auth_a, tenant_a) = issue_user_headers(
@@ -802,7 +799,7 @@ async fn r2_t3_03_video_call_connection_test_blocks_cross_tenant_idor() -> TestR
         project_a,
         vec![UserPermission::allow("ProjectOwner")],
     )?;
-    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+    let router = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
 
     // Project A tries to test Project B's VideoCallConnection -> 404, 0 upstream calls, untouched lastError!
     let resp = send_json(
@@ -967,7 +964,7 @@ async fn r2_t3_04_matrix_and_mattermost_sign_in_links_are_dm_only_refuse_bots_ra
         ("authorization", auth.as_str()),
         ("tenantid", tenant.as_str()),
     ];
-    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+    let router = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
 
     // Connect Matrix & Mattermost
     assert_eq!(
@@ -1199,7 +1196,7 @@ async fn r2_t3_05_slo_recommended_rules_and_policy_routes_enforce_rbac_and_label
         vec![UserPermission::allow("SloAdmin").with_labels([label_a.to_string()])],
     )?;
 
-    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+    let router = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
     let viewer_hdrs = [
         ("authorization", viewer_auth.as_str()),
         ("tenantid", tenant.as_str()),
@@ -1438,7 +1435,7 @@ async fn r2_t3_06_calendar_feeds_enforce_rbac_label_scoping_and_cross_project_is
         vec![UserPermission::allow("ProjectMember").with_labels([label_a.to_string()])],
     )?;
 
-    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+    let router = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
     let owner_hdrs = [
         ("authorization", owner_a_auth.as_str()),
         ("tenantid", tenant_a.as_str()),
@@ -1641,7 +1638,7 @@ async fn r2_t3_09_slo_recommended_wire_keys_and_own_policy_preservation() -> Tes
         ("authorization", owner_auth.as_str()),
         ("tenantid", tenant.as_str()),
     ];
-    let router = build_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
+    let router = build_api_router(state, PlatformAuth::new(resolver as Arc<dyn AuthResolver>));
 
     // 1. Single-SLO burn-rate rules preview -> exact Node wire key `{ "rules": [...] }`
     let preview_rules = send_json(
@@ -1847,7 +1844,7 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
         ("authorization", owner_auth.as_str()),
         ("tenantid", tenant.as_str()),
     ];
-    let router = build_router(
+    let router = build_api_router(
         Arc::clone(&state),
         PlatformAuth::new(resolver as Arc<dyn AuthResolver>),
     );
@@ -2148,7 +2145,6 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
         Arc::new(r2_store),
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(r2_oauth),
-        Arc::new(InMemoryHealthProbe::default()),
     ));
     let resolver = Arc::new(InMemoryAuthResolver::default());
     let (owner_auth, tenant) = issue_user_headers(
@@ -2161,7 +2157,7 @@ async fn r2_t3_13_workspaces_matrix_appservice_auth_mattermost_encoding_and_db_e
         ("authorization", owner_auth.as_str()),
         ("tenantid", tenant.as_str()),
     ];
-    let router = build_router(
+    let router = build_api_router(
         Arc::clone(&state),
         PlatformAuth::new(resolver.clone() as Arc<dyn AuthResolver>),
     );
