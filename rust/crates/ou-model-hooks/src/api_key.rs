@@ -434,17 +434,11 @@ impl ModelHooks for ApiKeyHooks {
 
     async fn on_hard_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let rows = on_delete
-            .carry_forward
-            .get::<ApiKeyAffectedRows>()
-            .map(|c| c.rows.as_slice())
-            .unwrap_or(&[]);
-        self.invalidate_keys(rows, deleted_ids).await;
-        Ok(())
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 

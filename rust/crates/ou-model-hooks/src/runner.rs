@@ -770,17 +770,11 @@ impl ModelHooks for RunnerHooks {
 
     async fn on_hard_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let mut all_ids: BTreeSet<String> = deleted_ids.iter().map(ToString::to_string).collect();
-        if let Some(carried) = on_delete.carry_forward.get::<Vec<String>>() {
-            all_ids.extend(carried.iter().cloned());
-        }
-        let ids_vec: Vec<String> = all_ids.into_iter().collect();
-        self.invalidate_auth_cache(&ids_vec).await;
-        Ok(())
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 

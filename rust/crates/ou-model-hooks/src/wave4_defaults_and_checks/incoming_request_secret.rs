@@ -312,20 +312,11 @@ impl ModelHooks for IncomingRequestSecretHooks {
 
     async fn on_hard_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let mut projects = on_delete
-            .carry_forward
-            .take::<AffectedProjectsCarry>()
-            .map(|c| c.project_ids)
-            .unwrap_or_default();
-        if let Some(pid) = on_delete.delete_by.props.normalized_tenant_id() {
-            projects.push(pid);
-        }
-        self.forget_policies(projects).await;
-        Ok(())
+        self.on_delete_success(ctx, on_delete, deleted_ids).await
     }
 }
 

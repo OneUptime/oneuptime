@@ -68,6 +68,7 @@ mod probes;
 mod process_settings;
 mod project_mail_server;
 mod public_pages;
+mod purged_rows;
 mod realtime;
 mod record_actors_repaired;
 mod recover_admin;
