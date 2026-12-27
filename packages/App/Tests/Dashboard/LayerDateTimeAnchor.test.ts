@@ -3,6 +3,7 @@ import {
   wallClockInputToStoredInstant,
 } from "../../FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerDateTimeAnchorUtil";
 import { Moment } from "Common/Types/Date";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 
 /*
  * Guards the fix for the rotation-start / hand-off timezone asymmetry: what the
@@ -86,20 +87,19 @@ describe("LayerDateTimeAnchorUtil", () => {
     });
   });
 
-  describe("legacy behavior when no schedule timezone is set", () => {
-    test("wallClockInputToStoredInstant keeps the raw browser instant", () => {
-      const typed: Date = typedWallClock();
-      const stored: Date = wallClockInputToStoredInstant(typed, undefined);
-      expect(stored.getTime()).toBe(typed.getTime());
+  describe("a schedule without a timezone, which pages in UTC", () => {
+    const paged: string = getPagedTimezone(undefined);
+
+    test("a typed time is stored as that time in UTC", () => {
+      expect(
+        wallClockInputToStoredInstant(typedWallClock(), paged).toISOString(),
+      ).toBe("2026-07-09T09:00:00.000Z");
     });
 
-    test("storedInstantToWallClockInput returns the instant unchanged", () => {
-      const typed: Date = typedWallClock();
-      const display: Date | undefined = storedInstantToWallClockInput(
-        typed,
-        undefined,
-      );
-      expect(display!.getTime()).toBe(typed.getTime());
+    test("a stored time is shown as it reads in UTC", () => {
+      expect(
+        storedInstantToWallClockInput("2026-07-09T09:00:00.000Z", paged),
+      ).toEqual(typedWallClock());
     });
   });
 

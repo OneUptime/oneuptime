@@ -34,12 +34,11 @@ import {
   getScheduleLayersState,
   hasLayerConfigChanged,
   moveLayerInOrder,
-  reprojectLayerToTimezone,
+  stageLayerInTimezone,
   restoreRemovedLayerUser,
   sortInPriorityOrder,
   sortInTurnOrder,
 } from "./LayersDraft";
-import { getShownTimezone } from "./RestrictionTimesFieldElement";
 import {
   isScheduleLayersSaveConflict,
   saveScheduleLayers,
@@ -95,6 +94,8 @@ import DefinedTerm from "Common/UI/Components/Glossary/DefinedTerm";
 import LearnMoreLink from "Common/UI/Components/Link/LearnMoreLink";
 import { LayerProps } from "Common/Types/OnCallDutyPolicy/Layer";
 import ScheduleResolution from "Common/Types/OnCallDutyPolicy/ScheduleResolution";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import {
   buildNewScheduleLayer,
   getNewLayerName,
@@ -269,8 +270,8 @@ const Layers: FunctionComponent<ComponentProps> = (
 
   /*
    * The schedule's saved and draft IANA timezone. Changing the timezone stages
-   * in `scheduleTimezone` and immediately re-projects every layer's wall-clock
-   * times onto the new zone so the live preview matches what Save persists.
+   * in `scheduleTimezone`, with every layer as the server will have it in the
+   * new zone, so the live preview matches what Save persists.
    */
   const [savedScheduleTimezone, setSavedScheduleTimezone] = React.useState<
     string | undefined
@@ -279,6 +280,9 @@ const Layers: FunctionComponent<ComponentProps> = (
   const [scheduleTimezone, setScheduleTimezone] = React.useState<
     string | undefined
   >(undefined);
+
+  // The zone the layers' times are worked out, shown and typed in.
+  const pagedTimezone: string = getPagedTimezone(scheduleTimezone);
 
   /*
    * Whether the schedule covers only its layers' active hours (#12654), set
@@ -898,9 +902,9 @@ const Layers: FunctionComponent<ComponentProps> = (
   /*
    * Existing kept layers whose configuration settings (name, description,
    * startsAt, rotation, handOffTime, restrictionTimes) differ from saved.
-   * When the schedule timezone also changed from a known timezone to another,
-   * compare against the saved layer re-projected to the new timezone so a
-   * timezone-only change does not falsely list every layer as edited.
+   * Compared against the saved layer as the server moves it to the schedule's
+   * new timezone, so a timezone-only change does not falsely list every layer
+   * as edited.
    */
   const editedConfigLayerIds: Array<string> = useMemo(() => {
     const edited: Array<string> = [];
@@ -919,14 +923,12 @@ const Layers: FunctionComponent<ComponentProps> = (
         continue;
       }
 
-      const baseline: OnCallDutyPolicyScheduleLayer =
-        isTimezoneChanged && savedScheduleTimezone && scheduleTimezone
-          ? reprojectLayerToTimezone({
-              layer: savedLayer,
-              fromTimezone: savedScheduleTimezone,
-              toTimezone: scheduleTimezone,
-            })
-          : savedLayer;
+      const baseline: OnCallDutyPolicyScheduleLayer = stageLayerInTimezone({
+        layer: savedLayer,
+        savedTimezone: savedScheduleTimezone,
+        fromTimezone: savedScheduleTimezone,
+        toTimezone: scheduleTimezone,
+      });
 
       if (hasLayerConfigChanged(baseline, draftLayer)) {
         edited.push(layerId);
@@ -939,7 +941,6 @@ const Layers: FunctionComponent<ComponentProps> = (
     draftAddedLayerIds,
     savedLayerById,
     draftLayersById,
-    isTimezoneChanged,
     savedScheduleTimezone,
     scheduleTimezone,
   ]);
@@ -1469,7 +1470,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
           const toCreate: OnCallDutyPolicyScheduleLayer = withDaysShown(
             cloneScheduleLayer(draftLayer),
-            scheduleTimezone,
+            pagedTimezone,
           );
           delete toCreate._id;
           toCreate.id = null;
@@ -1562,25 +1563,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
         // 3. Edited configuration on kept saved layers.
         if (!isReplacingAllSavedLayers) {
-          const layerIdsToUpdate: Set<string> = new Set<string>(
-            editedConfigLayerIds,
-          );
-
-          /*
-           * When a schedule previously had no timezone set, the server does
-           * not auto-move existing layers when timezone is set for the first
-           * time, so persist the draft's re-projected times for every kept
-           * saved layer.
-           */
-          if (isTimezoneChanged && !savedScheduleTimezone && scheduleTimezone) {
-            for (const layerId of keptLayerIds) {
-              if (!draftAddedLayerIds.has(layerId)) {
-                layerIdsToUpdate.add(layerId);
-              }
-            }
-          }
-
-          for (const layerId of Array.from(layerIdsToUpdate)) {
+          for (const layerId of editedConfigLayerIds) {
             const draftLayer: OnCallDutyPolicyScheduleLayer | undefined =
               layerById.get(layerId);
 
@@ -1590,7 +1573,7 @@ const Layers: FunctionComponent<ComponentProps> = (
 
             const stamped: OnCallDutyPolicyScheduleLayer = withDaysShown(
               cloneScheduleLayer(draftLayer),
-              scheduleTimezone,
+              pagedTimezone,
             );
 
             await ModelAPI.updateById<OnCallDutyPolicyScheduleLayer>({
@@ -1918,7 +1901,7 @@ const Layers: FunctionComponent<ComponentProps> = (
           handOffTime: layer.handOffTime!,
           rotation: layer.rotation!,
           restrictionTimes: layer.restrictionTimes!,
-          timezone: scheduleTimezone,
+          timezone: pagedTimezone,
           holidays: getHolidaysOfLayer(
             layer.holidayCalendarId,
             holidayCalendars.holidaysByCalendar,
@@ -1986,7 +1969,7 @@ const Layers: FunctionComponent<ComponentProps> = (
   }, [
     keptLayers,
     keptLayerUsers,
-    scheduleTimezone,
+    pagedTimezone,
     coversOnlyActiveHours,
     overrideResolution.records,
     overrideResolution.policyContextId,
@@ -2091,69 +2074,61 @@ const Layers: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * Changing the schedule's timezone stages in the shared draft and immediately
-   * re-projects every layer's wall-clock times (startsAt, handOffTime, and
-   * restriction windows) into the new timezone so the live preview stays
-   * synchronized (a 09:00 hand-off stays at 09:00 and Monday windows stay on
-   * Monday) and nothing writes until Save changes.
+   * Changing the schedule's timezone stages in the shared draft, with every
+   * layer's times (startsAt, handOffTime, and restriction windows) as the
+   * server will have them in the new timezone (stageLayerInTimezone), so the
+   * live preview stays synchronized (from one timezone to another a 09:00
+   * hand-off stays at 09:00 and Monday windows stay on Monday) and nothing
+   * writes until Save changes.
    */
   const stageScheduleTimezone: (timezone: string | undefined) => void = (
     timezone: string | undefined,
   ): void => {
-    const previous: string | undefined = scheduleTimezone;
-
-    if (timezone === previous) {
+    if (timezone === scheduleTimezone) {
       return;
     }
 
-    const fromTimezone: string = getShownTimezone(previous);
-
-    if (timezone) {
-      setDraftLayersById((prev: Dictionary<OnCallDutyPolicyScheduleLayer>) => {
-        const next: Dictionary<OnCallDutyPolicyScheduleLayer> = { ...prev };
-
-        for (const layer of savedLayers) {
-          const id: string = getLayerId(layer);
-          const currentLayer: OnCallDutyPolicyScheduleLayer = prev[id] || layer;
-          next[id] = reprojectLayerToTimezone({
-            layer: currentLayer,
-            fromTimezone: fromTimezone,
-            toTimezone: timezone,
-          });
-        }
-
-        for (const draftId of Array.from(draftAddedLayerIds)) {
-          const currentLayer: OnCallDutyPolicyScheduleLayer | undefined =
-            prev[draftId];
-          if (currentLayer) {
-            next[draftId] = reprojectLayerToTimezone({
-              layer: currentLayer,
-              fromTimezone: fromTimezone,
-              toTimezone: timezone,
-            });
-          }
-        }
-
-        return next;
+    const staged: (
+      layer: OnCallDutyPolicyScheduleLayer,
+    ) => OnCallDutyPolicyScheduleLayer = (
+      layer: OnCallDutyPolicyScheduleLayer,
+    ): OnCallDutyPolicyScheduleLayer => {
+      return stageLayerInTimezone({
+        layer: layer,
+        savedTimezone: savedScheduleTimezone,
+        fromTimezone: scheduleTimezone,
+        toTimezone: timezone,
       });
+    };
 
-      /*
-       * The staged first layer as staged moves with it, so the move alone
-       * does not make it the reader's.
-       */
-      setStarterLayer((current: StarterLayer | null) => {
-        return current
-          ? {
-              layerId: current.layerId,
-              asStaged: reprojectLayerToTimezone({
-                layer: current.asStaged,
-                fromTimezone: fromTimezone,
-                toTimezone: timezone,
-              }),
-            }
-          : current;
-      });
-    }
+    setDraftLayersById((prev: Dictionary<OnCallDutyPolicyScheduleLayer>) => {
+      const next: Dictionary<OnCallDutyPolicyScheduleLayer> = { ...prev };
+
+      for (const layer of savedLayers) {
+        const id: string = getLayerId(layer);
+        next[id] = staged(prev[id] || layer);
+      }
+
+      for (const draftId of Array.from(draftAddedLayerIds)) {
+        const currentLayer: OnCallDutyPolicyScheduleLayer | undefined =
+          prev[draftId];
+        if (currentLayer) {
+          next[draftId] = staged(currentLayer);
+        }
+      }
+
+      return next;
+    });
+
+    /*
+     * The staged first layer as staged moves with it, so the move alone
+     * does not make it the reader's.
+     */
+    setStarterLayer((current: StarterLayer | null) => {
+      return current
+        ? { layerId: current.layerId, asStaged: staged(current.asStaged) }
+        : current;
+    });
 
     setScheduleTimezone(timezone);
     noteChange();
@@ -2206,11 +2181,17 @@ const Layers: FunctionComponent<ComponentProps> = (
             <TimezoneSelectButton
               value={scheduleTimezone}
               icon={IconProp.Globe}
-              placeholder="Not set: the server's own time is used"
+              placeholder="Not set: UTC is used"
               modalTitle={translationKey("Set schedule timezone")}
-              modalDescription={translationKey(
-                "Changing it keeps each time as it reads in the new timezone (a 09:00 hand-off stays at 09:00) and updates the live preview before you save.",
-              )}
+              modalDescription={
+                WorkingHours.isKnownTimezone(savedScheduleTimezone)
+                  ? translationKey(
+                      "Changing it keeps each time as it reads in the new timezone (a 09:00 hand-off stays at 09:00) and updates the live preview before you save.",
+                    )
+                  : translationKey(
+                      "Each time below stays the same moment and is shown in the new timezone (a 09:00 hand-off in UTC reads 18:00 in Tokyo), and the live preview updates before you save.",
+                    )
+              }
               submitButtonText="Apply timezone"
               dataTestId="schedule-timezone-button"
               onChange={(timezone: string | undefined) => {

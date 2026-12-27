@@ -1176,6 +1176,59 @@ fn daily_turns_hand_off_at_the_same_local_hour_across_a_clock_change() -> TestRe
     Ok(())
 }
 
+/// #20729: the page tests of the Dashboard hold its timeline to the same schedule and shifts, in
+/// browsers of three zones (`OnCallScheduleWithoutZoneCases.tsx`).
+#[test]
+fn a_schedule_without_a_time_zone_it_knows_is_paged_in_utc() -> TestResult {
+    for zone in [None, Some(""), Some("Mars/Olympus"), Some("UTC")] {
+        let mut office = rotating(
+            "L1",
+            1,
+            &[A, B],
+            "2026-01-05T09:00:00Z",
+            RotationUnit::Day,
+            1,
+        )?;
+        office.config.hand_off_time = t("2026-01-06T09:00:00Z")?;
+        office.config.restriction_times = daily((9, 0, 0), (17, 0, 0));
+        let mut rest = rotating(
+            "L2",
+            2,
+            &[C, D],
+            "2026-01-31T20:00:00Z",
+            RotationUnit::Month,
+            1,
+        )?;
+        rest.config.hand_off_time = t("2026-02-28T20:00:00Z")?;
+        for layer in [&mut office, &mut rest] {
+            layer.config.timezone = zone.map(str::to_string);
+        }
+
+        assert_eq!(
+            on_call_at(
+                &[office, rest],
+                &[
+                    "2026-07-28T08:59:00Z",
+                    "2026-07-28T09:00:30Z",
+                    "2026-07-28T16:59:00Z",
+                    "2026-07-28T17:00:30Z",
+                    "2026-07-28T19:59:00Z",
+                    "2026-07-28T20:00:30Z",
+                    "2026-07-29T08:59:00Z",
+                    "2026-07-29T09:00:30Z",
+                    "2026-07-29T16:59:00Z",
+                    "2026-07-29T17:00:30Z",
+                    "2026-07-30T08:59:00Z",
+                    "2026-07-30T09:00:30Z",
+                ]
+            )?,
+            each(&[D, A, A, D, D, C, C, B, B, C, C, A]),
+            "{zone:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_rotation_steps_months_as_moment_adds_them() -> TestResult {
     let utc_clock = parse_timezone(Some("UTC"));

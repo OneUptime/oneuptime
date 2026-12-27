@@ -16,7 +16,6 @@ import LayerHolidaysField from "../HolidayCalendar/LayerHolidaysField";
 import { HolidayCalendarChoice } from "../HolidayCalendar/UseHolidayCalendars";
 import RestrictionTimesFieldElement, {
   getDayOfWeekMenuOptions,
-  getShownTimezone,
 } from "./RestrictionTimesFieldElement";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
@@ -26,6 +25,7 @@ import { JSONObject } from "Common/Types/JSON";
 import RestrictionTimes, {
   RestrictionType,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 import WeeklyWindowDays from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
 import TimezoneAlias from "Common/Types/TimezoneAlias";
 import Typeof from "Common/Types/Typeof";
@@ -60,10 +60,11 @@ export interface LayerConfigValidationErrors {
 export interface ComponentProps {
   layer: OnCallDutyPolicyScheduleLayer;
   /*
-   * Schedule timezone — rotation start, hand-off and restriction times are all
-   * entered/displayed/enforced as wall-clock in it (audit F1). All three route
-   * through the same re-anchoring so "what you type" matches "what the engine
-   * enforces" regardless of the configuring admin's browser zone.
+   * The schedule's timezone, when it has one. Rotation start, hand-off and
+   * restriction times are all entered/displayed/enforced as wall-clock in the
+   * zone it pages in (getPagedTimezone; audit F1). All three route through the
+   * same re-anchoring so "what you type" matches "what the engine enforces"
+   * regardless of the configuring admin's browser zone.
    */
   timezone?: string | undefined;
   onLayerChange: (layer: OnCallDutyPolicyScheduleLayer) => void;
@@ -94,10 +95,10 @@ export interface ComponentProps {
  */
 export const withDaysShown: (
   layer: OnCallDutyPolicyScheduleLayer,
-  timezone: string | undefined,
+  timezone: string,
 ) => OnCallDutyPolicyScheduleLayer = (
   layer: OnCallDutyPolicyScheduleLayer,
-  timezone: string | undefined,
+  timezone: string,
 ): OnCallDutyPolicyScheduleLayer => {
   if (!layer.restrictionTimes) {
     return layer;
@@ -115,7 +116,7 @@ export const withDaysShown: (
 
   const stamped: RestrictionTimes = WeeklyWindowDays.withDaysOfTheirTimes(
     restrictionTimes,
-    getShownTimezone(timezone),
+    timezone,
   );
 
   if (stamped !== restrictionTimes) {
@@ -248,9 +249,11 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
 
   const dayOptions: Array<DropdownOption> = getDayOfWeekMenuOptions(translator);
 
+  const pagedTimezone: string = getPagedTimezone(props.timezone);
+
   const currentHandOffDay: DayOfWeek = getHandOffDayInTimezone(
     layer.handOffTime,
-    props.timezone,
+    pagedTimezone,
   );
   const currentHandOffDayOption: DropdownOption | undefined = dayOptions.find(
     (option: DropdownOption): boolean => {
@@ -259,7 +262,13 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
   );
 
   const currentHandOffClock: { hour: number; minute: number } =
-    getHandOffClockPartsInTimezone(layer.handOffTime, props.timezone);
+    getHandOffClockPartsInTimezone(layer.handOffTime, pagedTimezone);
+
+  // Said under the hand-off's fields and in its clock's dialog.
+  const handOffZoneNote: string = translator.translateTemplate(
+    "This time is in the schedule's timezone: {{timezone}}.",
+    { timezone: TimezoneAlias.getCanonicalTimezone(pagedTimezone) },
+  );
 
   const handOffTimePickerValue: string = OneUptimeDate.toString(
     OneUptimeDate.getDateWithCustomTime({
@@ -305,7 +314,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
   const effectiveFromDisplay: string | undefined = layer.startsAt
     ? OneUptimeDate.getDateAsFormattedStringInTimezone({
         date: OneUptimeDate.fromString(layer.startsAt),
-        timezone: props.timezone,
+        timezone: pagedTimezone,
         showWeekday: true,
         hideZone: true,
       })
@@ -410,7 +419,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                           handOffDay: currentHandOffDay,
                           hour: currentHandOffClock.hour,
                           minute: currentHandOffClock.minute,
-                          timezone: props.timezone,
+                          timezone: pagedTimezone,
                         });
                       });
                     }}
@@ -443,7 +452,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                           startsAt: draft.startsAt,
                           handOffTime: draft.handOffTime,
                           rotation: draft.rotation,
-                          timezone: props.timezone,
+                          timezone: pagedTimezone,
                         });
                       if (aligned) {
                         draft.handOffTime = aligned;
@@ -489,7 +498,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                         handOffDay: pickedDay,
                         hour: currentHandOffClock.hour,
                         minute: currentHandOffClock.minute,
-                        timezone: props.timezone,
+                        timezone: pagedTimezone,
                       });
                     });
                   }}
@@ -505,6 +514,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
               </p>
               <TimePicker
                 ariaLabelledby={handOffTimeLabelId}
+                timezoneNote={handOffZoneNote}
                 value={handOffTimePickerValue}
                 onChange={(value: unknown) => {
                   let date: Date = OneUptimeDate.getCurrentDate();
@@ -514,16 +524,15 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                     date = OneUptimeDate.fromString(value as string);
                   }
 
-                  const storedInScheduleTz: Date = props.timezone
-                    ? OneUptimeDate.getInstantFromLocalWallClockInTimezone(
-                        date,
-                        props.timezone,
-                      )
-                    : date;
+                  const storedInScheduleTz: Date =
+                    OneUptimeDate.getInstantFromLocalWallClockInTimezone(
+                      date,
+                      pagedTimezone,
+                    );
                   const pickedClock: { hour: number; minute: number } =
                     getHandOffClockPartsInTimezone(
                       storedInScheduleTz,
-                      props.timezone,
+                      pagedTimezone,
                     );
 
                   emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
@@ -533,28 +542,14 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                       handOffDay: currentHandOffDay,
                       hour: pickedClock.hour,
                       minute: pickedClock.minute,
-                      timezone: props.timezone,
+                      timezone: pagedTimezone,
                     });
                   });
                 }}
               />
             </div>
           </div>
-          <p className={TIME_ZONE_NOTE_CLASS_NAME}>
-            {props.timezone
-              ? translator.translateTemplate(
-                  "This time is in the schedule's timezone: {{timezone}}.",
-                  {
-                    timezone: TimezoneAlias.getCanonicalTimezone(
-                      props.timezone,
-                    ),
-                  },
-                )
-              : translator.translateTemplate(
-                  "This time is in your local timezone: {{timezone}}.",
-                  { timezone: OneUptimeDate.getCurrentTimezoneString() },
-                )}
-          </p>
+          <p className={TIME_ZONE_NOTE_CLASS_NAME}>{handOffZoneNote}</p>
           {inlineErrors.handOffTime && (
             <FieldError message={inlineErrors.handOffTime} announce="none" />
           )}
@@ -663,7 +658,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                   ariaLabelledby={effectiveFromLabelId}
                   ariaDescribedby={effectiveFromHelpId}
                   value={layer.startsAt}
-                  timezone={props.timezone}
+                  timezone={pagedTimezone}
                   onChange={(value: Date) => {
                     emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
                       draft.startsAt = value;
@@ -672,7 +667,7 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
                           startsAt: value,
                           handOffTime: draft.handOffTime,
                           rotation: draft.rotation,
-                          timezone: props.timezone,
+                          timezone: pagedTimezone,
                         });
                       if (aligned) {
                         draft.handOffTime = aligned;

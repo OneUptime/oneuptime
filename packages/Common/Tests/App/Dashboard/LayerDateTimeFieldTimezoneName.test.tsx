@@ -5,6 +5,7 @@ import { cleanup, render, RenderResult } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import React from "react";
 import LayerDateTimeFieldElement from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerDateTimeFieldElement";
+import { getPagedTimezone } from "../../../Types/OnCallDutyPolicy/ScheduleTimezone";
 
 /*
  * The rotation-start and hand-off fields name the zone their times are in.
@@ -56,11 +57,13 @@ describe("LayerDateTimeFieldElement timezone hint", () => {
     ).toBeInTheDocument();
   });
 
-  test("still falls back to the viewer's zone when the schedule has none", () => {
-    const result: RenderResult = render(<LayerDateTimeFieldElement />);
+  test("names UTC, which it pages in, when the schedule has none", () => {
+    const result: RenderResult = render(
+      <LayerDateTimeFieldElement timezone={getPagedTimezone(undefined)} />,
+    );
 
     expect(
-      result.getByText(/^This time is in your local timezone: /),
+      result.getByText("This time is in the schedule's timezone: UTC."),
     ).toBeInTheDocument();
   });
 });

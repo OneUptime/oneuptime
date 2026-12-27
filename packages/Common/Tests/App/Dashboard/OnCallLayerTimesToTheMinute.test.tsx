@@ -32,6 +32,7 @@ import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
 import RestrictionTimes from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
+import { getPagedTimezone } from "../../../Types/OnCallDutyPolicy/ScheduleTimezone";
 import Permission from "../../../Types/Permission";
 import Timezone from "../../../Types/Timezone";
 
@@ -385,17 +386,17 @@ describe("the layer's date and time field on its own", () => {
     ).toBe("2026-09-01 09:15:00");
   });
 
-  test("with no schedule zone, it reads the person's own zone, to the minute", () => {
+  test("with no schedule zone, it reads UTC's clock, to the minute", () => {
     render(
       <LayerDateTimeFieldElement
         dataTestId="rotation-start"
         value={new Date("2026-09-01T12:00:17.000Z")}
+        timezone={getPagedTimezone(undefined)}
       />,
     );
 
-    // 12:00:17 UTC is 08:00:17 in New York.
     expect(screen.getByTestId<HTMLInputElement>("rotation-start").value).toBe(
-      "2026-09-01T08:00",
+      "2026-09-01T12:00",
     );
   });
 });

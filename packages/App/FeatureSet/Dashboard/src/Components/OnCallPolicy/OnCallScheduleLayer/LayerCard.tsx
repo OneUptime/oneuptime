@@ -36,6 +36,7 @@ import ScheduleShiftUtil, {
   CurrentAndNextShift,
   OnCallShift,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 import { UserOverrideRecord } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
@@ -51,7 +52,7 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
 export interface ComponentProps {
   layer: OnCallDutyPolicyScheduleLayer;
   users: Array<OnCallDutyPolicyScheduleLayerUser>;
-  // The schedule's timezone — restriction hours are shown/entered in it (F1/F10).
+  // The schedule's timezone, when it has one.
   timezone?: string | undefined;
   /*
    * The project's holiday calendars (#12639): the layer's Holidays menu, and
@@ -149,11 +150,14 @@ const LayerCard: FunctionComponent<ComponentProps> = (
   const layer: OnCallDutyPolicyScheduleLayer = props.layer;
   const isTopPriority: boolean = props.index === 0;
 
+  // The zone its turns and hours are worked out and shown in (F1/F10).
+  const pagedTimezone: string = getPagedTimezone(props.timezone);
+
   const rotationSummary: string = summarizeRotation(layer.rotation);
 
   const restrictionSummary: string = summarizeRestriction(
     layer.restrictionTimes,
-    props.timezone,
+    pagedTimezone,
   );
 
   /*
@@ -195,7 +199,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
         return u.user?.id?.toString() || "";
       })
       .join(","),
-    props.timezone || "",
+    pagedTimezone,
     /*
      * Overrides belong in the key: without them, creating or editing a shift
      * override would leave this card memoized on the un-substituted rotation
@@ -222,7 +226,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
     return getLayerPreviewEvents({
       layer,
       users: props.users,
-      timezone: props.timezone,
+      timezone: pagedTimezone,
       numberOfShifts: 6,
       overrides: props.overrides,
       currentOnCallDutyPolicyId: props.overridePolicyContextId || undefined,
@@ -717,7 +721,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
               <LayerRotationSummary
                 layer={layer}
                 users={props.users}
-                timezone={props.timezone}
+                timezone={pagedTimezone}
                 events={preview.events}
                 now={preview.now}
                 /*
@@ -752,7 +756,7 @@ const LayerCard: FunctionComponent<ComponentProps> = (
               isDisabled={props.actionsDisabled}
               overrides={props.overrides}
               coverNameById={coverNameById}
-              timezone={props.timezone}
+              timezone={pagedTimezone}
               onSkipUser={props.onSkipUser}
               getSkipLockedReason={props.getSkipLockedReason}
             />

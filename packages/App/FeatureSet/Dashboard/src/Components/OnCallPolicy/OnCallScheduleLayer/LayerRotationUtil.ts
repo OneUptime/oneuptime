@@ -14,6 +14,8 @@ import PositiveNumber from "Common/Types/PositiveNumber";
  * "Weekly on Mondays at 09:00" error-prone, the editor asks for Cadence
  * (Daily / Weekly / Custom) + Handoff day & time and keeps `handOffTime`
  * aligned on or after `startsAt` automatically.
+ *
+ * Every `timezone` here is the zone the schedule pages in (getPagedTimezone).
  */
 
 export enum RotationCadence {
@@ -31,10 +33,6 @@ const ISO_WEEKDAYS: ReadonlyArray<DayOfWeek> = [
   DayOfWeek.Saturday,
   DayOfWeek.Sunday,
 ];
-
-function resolveZone(timezone: string | undefined): string {
-  return timezone || OneUptimeDate.getCurrentTimezone().toString();
-}
 
 function getIsoWeekdayForDay(day: DayOfWeek): number {
   const index: number = ISO_WEEKDAYS.indexOf(day);
@@ -101,26 +99,24 @@ export function isWeeklyInterval(rotation: Recurring | undefined): boolean {
 
 export function getHandOffDayInTimezone(
   handOffTime: Date | string | undefined,
-  timezone?: string | undefined,
+  timezone: string,
 ): DayOfWeek {
-  const zone: string = resolveZone(timezone);
   const date: Date = handOffTime
     ? OneUptimeDate.fromString(handOffTime)
     : OneUptimeDate.getCurrentDate();
-  const clock: ReturnType<typeof Moment.tz> = Moment.tz(date, zone);
+  const clock: ReturnType<typeof Moment.tz> = Moment.tz(date, timezone);
 
   return ISO_WEEKDAYS[clock.isoWeekday() - 1] || DayOfWeek.Monday;
 }
 
 export function getHandOffClockPartsInTimezone(
   handOffTime: Date | string | undefined,
-  timezone?: string | undefined,
+  timezone: string,
 ): { hour: number; minute: number } {
-  const zone: string = resolveZone(timezone);
   const date: Date = handOffTime
     ? OneUptimeDate.fromString(handOffTime)
     : OneUptimeDate.getCurrentDate();
-  const clock: ReturnType<typeof Moment.tz> = Moment.tz(date, zone);
+  const clock: ReturnType<typeof Moment.tz> = Moment.tz(date, timezone);
 
   return {
     hour: clock.hour(),
@@ -139,9 +135,9 @@ export function computeAlignedHandOffTime(params: {
   handOffDay?: DayOfWeek | undefined;
   hour: number;
   minute: number;
-  timezone?: string | undefined;
+  timezone: string;
 }): Date {
-  const zone: string = resolveZone(params.timezone);
+  const zone: string = params.timezone;
   const startDate: Date = params.startsAt
     ? OneUptimeDate.fromString(params.startsAt)
     : OneUptimeDate.getStartOfMinute(OneUptimeDate.getCurrentDate());
@@ -231,7 +227,7 @@ export function ensureHandOffAtOrAfterStart(params: {
   startsAt: Date | string | undefined;
   handOffTime: Date | string | undefined;
   rotation: Recurring | undefined;
-  timezone?: string | undefined;
+  timezone: string;
 }): Date | undefined {
   if (!params.startsAt || !params.handOffTime) {
     return params.handOffTime

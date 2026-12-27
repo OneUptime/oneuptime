@@ -16,6 +16,7 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import { getPagedTimezone } from "Common/Types/OnCallDutyPolicy/ScheduleTimezone";
 import WeeklyWindowDays, {
   WindowToCheck,
 } from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
@@ -80,12 +81,13 @@ export interface ComponentProps {
   onChange?: ((value: RestrictionTimes) => void) | undefined;
   value?: RestrictionTimes | undefined;
   /*
-   * The schedule's IANA timezone. Restriction wall-clock times are ENFORCED by
-   * the engine in this zone, but the TimePicker captures/displays in the
-   * viewer's own zone (their User Settings zone, else the browser's). Without
-   * reconciling the two, an admin in a different zone silently configured the
-   * wrong hours (audit F1). When set, times are entered, displayed and stored
-   * as wall-clock in this zone; when omitted, the viewer's zone is used.
+   * The zone the times are in: the schedule's, or an on-call rule's.
+   * Restriction wall-clock times are ENFORCED by the engine in this zone, but
+   * the TimePicker captures/displays in the viewer's own zone (their User
+   * Settings zone, else the browser's). Without reconciling the two, an admin
+   * in a different zone silently configured the wrong hours (audit F1). So
+   * times are entered, displayed and stored as wall-clock in this zone, and in
+   * UTC while there is none (getPagedTimezone).
    */
   timezone?: string | undefined;
   /*
@@ -186,17 +188,6 @@ export const getRestrictionTimeLabelIds: (data: {
 };
 
 /*
- * The zone a window's times are shown in: the schedule's, or for a schedule
- * without one the reader's own (the TimePicker's), the one the note under
- * the times names.
- */
-export const getShownTimezone: (timezone: string | undefined) => string = (
-  timezone: string | undefined,
-): string => {
-  return timezone || OneUptimeDate.getCurrentTimezone().toString();
-};
-
-/*
  * THE DAY A WEEKLY WINDOW'S MENU SHOWS IS THE DAY IT IS ON CALL (#11455):
  * the day its time falls on in the zone it is shown in, as the engine and
  * the layer's summary read it. It showed the day the window was saved
@@ -274,7 +265,18 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
   }, [props.value]);
 
   // The zone the times are shown, picked and moved between days in.
-  const shownTimezone: string = getShownTimezone(props.timezone);
+  const shownTimezone: string = getPagedTimezone(props.timezone);
+
+  /*
+   * What the form and each clock's dialog say of it. The zone by its current
+   * name, as the rotation start and hand-off over it name it ("US/Pacific"
+   * reads America/Los_Angeles), so the form names one zone one way.
+   */
+  const zoneNote: string = translator.translateTemplate(
+    props.timezoneNoteTemplate ||
+      "These times are in the schedule's timezone: {{timezone}}.",
+    { timezone: TimezoneAlias.getCanonicalTimezone(shownTimezone) },
+  );
 
   const [useCustomWeeklySpans, setUseCustomWeeklySpans] =
     useState<boolean>(false);
@@ -318,7 +320,9 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
 
   /*
    * The windows whose times fall on other days than they were saved with,
-   * by their place: each says so under it (getWindowToCheckNote).
+   * by their place: each says so under it (getWindowToCheckNote). Read in the
+   * zone itself, not in UTC while there is none: the days could then have been
+   * named in any zone.
    */
   const windowsToCheck: Map<number, WindowToCheck> = new Map<
     number,
@@ -389,13 +393,9 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
     if (!stored) {
       return OneUptimeDate.toString(stored as any);
     }
-    const display: Date = props.timezone
-      ? OneUptimeDate.getLocalDateFromWallClockInTimezone(
-          stored,
-          props.timezone,
-        )
-      : stored;
-    return OneUptimeDate.toString(display);
+    return OneUptimeDate.toString(
+      OneUptimeDate.getLocalDateFromWallClockInTimezone(stored, shownTimezone),
+    );
   };
 
   /*
@@ -417,12 +417,10 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
       date = OneUptimeDate.fromString(value);
     }
 
-    return props.timezone
-      ? OneUptimeDate.getInstantFromLocalWallClockInTimezone(
-          date,
-          props.timezone,
-        )
-      : date;
+    return OneUptimeDate.getInstantFromLocalWallClockInTimezone(
+      date,
+      shownTimezone,
+    );
   };
 
   const getDailyRestriction: GetReactElementFunction = (): ReactElement => {
@@ -440,6 +438,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           </p>
           <TimePicker
             ariaLabelledby={labelIds.from}
+            timezoneNote={zoneNote}
             value={storedDateToTimePickerValue(
               restrictionTimes?.dayRestrictionTimes?.startTime,
             )}
@@ -468,6 +467,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
           </p>
           <TimePicker
             ariaLabelledby={labelIds.to}
+            timezoneNote={zoneNote}
             value={storedDateToTimePickerValue(
               restrictionTimes?.dayRestrictionTimes?.endTime,
             )}
@@ -502,8 +502,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
    * boundary a differing schedule zone would still enforce the wrong day. We
    * interpret the default 00:00 / 01:00 as schedule-tz wall-clock (mirroring the
    * TimePicker onChange handlers) and move to the target weekday, so the enforced
-   * day/time exactly match the dropdown (audit M4). A no-op beyond the Common
-   * default when no schedule timezone is set.
+   * day/time exactly match the dropdown (audit M4).
    */
   const buildDefaultWeeklyRestriction: () => WeeklyResctriction =
     (): WeeklyResctriction => {
@@ -654,6 +653,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
             </p>
             <TimePicker
               ariaLabelledby={labelIds.from}
+              timezoneNote={zoneNote}
               value={clockStringToTimePickerValue(draft.from)}
               onChange={(value: any) => {
                 const stored: Date = timePickerValueToStoredDate(value);
@@ -674,6 +674,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
             </p>
             <TimePicker
               ariaLabelledby={labelIds.to}
+              timezoneNote={zoneNote}
               value={clockStringToTimePickerValue(draft.to)}
               onChange={(value: any) => {
                 const stored: Date = timePickerValueToStoredDate(value);
@@ -918,6 +919,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               <div>
                 <TimePicker
                   ariaLabelledby={labelIds.from}
+                  timezoneNote={zoneNote}
                   value={storedDateToTimePickerValue(
                     params.weeklyRestriction?.startTime,
                   )}
@@ -977,6 +979,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
               <div>
                 <TimePicker
                   ariaLabelledby={labelIds.to}
+                  timezoneNote={zoneNote}
                   value={storedDateToTimePickerValue(
                     params.weeklyRestriction?.endTime,
                   )}
@@ -1261,27 +1264,7 @@ const RestrictionTimesFieldElement: FunctionComponent<ComponentProps> = (
 
       {restrictionTimes &&
         restrictionTimes.restrictionType !== RestrictionType.None && (
-          /*
-           * The zone by its current name, as the rotation start and hand-off
-           * over it name it ("US/Pacific" reads America/Los_Angeles), so the
-           * form names one zone one way.
-           */
-          <p className={TIME_ZONE_NOTE_CLASS_NAME}>
-            {props.timezone
-              ? translator.translateTemplate(
-                  props.timezoneNoteTemplate ||
-                    "These times are in the schedule's timezone: {{timezone}}.",
-                  {
-                    timezone: TimezoneAlias.getCanonicalTimezone(
-                      props.timezone,
-                    ),
-                  },
-                )
-              : translator.translateTemplate(
-                  "These times are in your local timezone: {{timezone}}.",
-                  { timezone: OneUptimeDate.getCurrentTimezoneString() },
-                )}
-          </p>
+          <p className={TIME_ZONE_NOTE_CLASS_NAME}>{zoneNote}</p>
         )}
 
       {props.error && <FieldError message={props.error} announce="none" />}

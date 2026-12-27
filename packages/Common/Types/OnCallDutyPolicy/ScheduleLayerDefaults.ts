@@ -5,6 +5,7 @@ import Recurring from "../Events/Recurring";
 import ObjectID from "../ObjectID";
 import PositiveNumber from "../PositiveNumber";
 import RestrictionTimes from "./RestrictionTimes";
+import { getPagedTimezone } from "./ScheduleTimezone";
 
 /*
  * A NEW LAYER OF AN ON-CALL SCHEDULE, AS IT STARTS.
@@ -82,9 +83,9 @@ export const getNewLayerName: (data: {
 
 /*
  * When a layer that starts at `startsAt` first hands off: one rotation
- * later, counted in calendar units in the schedule's time zone, so a weekly
- * layer started on a Tuesday at 14:30 hands off the next Tuesday at 14:30 -
- * across a daylight saving change too. Hourly rotations are counted in
+ * later, counted in calendar units in the zone the schedule pages in, so a
+ * weekly layer started on a Tuesday at 14:30 hands off the next Tuesday at
+ * 14:30 - across a daylight saving change too. Hourly rotations are counted in
  * absolute hours, as the layer engine counts them.
  */
 export const getFirstHandOffTime: (data: {
@@ -107,7 +108,7 @@ export const getFirstHandOffTime: (data: {
     data.startsAt,
     Recurring.toCalendarUnit(rotation.intervalType),
     count,
-    data.timezone || undefined,
+    getPagedTimezone(data.timezone),
   );
 };
 
@@ -121,7 +122,7 @@ export interface NewScheduleLayerData {
   rotation?: Recurring | undefined;
   // When the first turn starts. Default: now, to the minute.
   startsAt?: Date | undefined;
-  // The schedule's time zone, which hand-off times are kept in.
+  // The schedule's time zone, if it has one: its hand-off times are kept in it.
   timezone?: string | undefined;
 }
 
