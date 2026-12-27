@@ -16,9 +16,6 @@ use chrono::{Duration as ChronoDuration, Utc};
 use flate2::read::GzDecoder;
 use http_body_util::BodyExt as _;
 use ou_admin::address_check::AddressCheckOptions;
-use ou_admin::admin_self_monitoring::{
-    read_self_monitoring_status, read_self_monitoring_status_with_heartbeat,
-};
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::enterprise_license::{EnterpriseLicenseFacts, LicenseSource};
 use ou_admin::extended_channels::{ExtendedChannelFacts, ExtendedChannelSource};
@@ -27,9 +24,7 @@ use ou_admin::health_actions::{
     MigrationsRunner, ServerTestEmail, SessionConfirmation, SessionRefusal,
 };
 use ou_admin::health_catalogue::HealthFinding;
-use ou_admin::health_findings::{
-    HealthThresholds, PgInstallationHealthFindings, SELF_HEARTBEAT_CACHE_KEY,
-};
+use ou_admin::health_findings::{HealthThresholds, PgInstallationHealthFindings};
 use ou_admin::health_history::{self, HealthCheck};
 use ou_admin::network_check::NetworkCheckOptions;
 use ou_admin::network_targets::{NetworkCheckSettings, NetworkSettingsSource};
@@ -1484,43 +1479,27 @@ async fn self_monitoring_and_support_bundle_probes_cover_live_records() -> TestR
         .await?;
     }
 
-    let local_cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(16));
-    local_cache
-        .set(
-            SELF_HEARTBEAT_CACHE_KEY,
-            json!({ "at": Utc::now().to_rfc3339(), "statusCode": 200 }).to_string(),
-            Duration::from_secs(60),
-        )
-        .await?;
-
-    let st_plain = read_self_monitoring_status(&pool, false, false).await?;
-    assert!(st_plain.enabled);
-    assert_eq!(
-        st_plain.project.as_ref().map(|p| p.name.as_str()),
-        Some("Self Mon Project")
+    let (auth, auth_hdr) = master_auth(master_id, Some("sess-sm"))?;
+    let sm_router = build_admin_router(
+        state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
+            .with_record_service(record_service(&pool, "enc-secret")?)
+            .with_auth_resolver(auth),
     );
-    assert_eq!(
-        st_plain.dashboard.as_ref().map(|d| d.name.as_str()),
-        Some("System Overview")
-    );
-    assert_eq!(st_plain.monitors.len(), 1);
-    assert!(st_plain.is_ingestion_key_usable);
-    assert_eq!(st_plain.services.len(), 1);
-    assert_eq!(st_plain.probe_heartbeats.len(), 2);
-
-    let st_hb = read_self_monitoring_status_with_heartbeat(
-        &pool,
-        true,
-        false,
-        Some("heartbeat.example.com"),
-        Some(&local_cache),
-    )
-    .await?;
-    assert_eq!(
-        st_hb.heartbeat.host.as_deref(),
-        Some("heartbeat.example.com")
-    );
-    assert_eq!(st_hb.heartbeat.last_answered, Some(true));
+    let hdr = [("authorization", auth_hdr.as_str())];
+    let path = "/api/admin/self-monitoring";
+    let (st, page) = req_json(&sm_router, Method::GET, path, &hdr, None).await?;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(page["enabled"], true);
+    assert_eq!(page["isIngestionKeyUsable"], true);
+    for (made, name) in [
+        (&page["project"], "Self Mon Project"),
+        (&page["dashboard"], "System Overview"),
+        (&page["ingestionKey"], "Self Key"),
+        (&page["monitors"][0], "App Health"),
+        (&page["services"][0], "oneuptime-app"),
+    ] {
+        assert_eq!(made["name"], name, "{page}");
+    }
 
     // Seed dead-letter jobs across 2 queues before building full support bundle
     let job_queue = PgJobQueue::new(pool.clone());
@@ -1596,17 +1575,10 @@ async fn self_monitoring_and_support_bundle_probes_cover_live_records() -> TestR
     sqlx::query(r#"DELETE FROM "GlobalConfig""#)
         .execute(&pool)
         .await?;
-    let (auth, auth_hdr) = master_auth(master_id, Some("sess-sm"))?;
-    let sm_router = build_admin_router(
-        state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None))
-            .with_record_service(record_service(&pool, "enc-secret")?)
-            .with_auth_resolver(auth),
-    );
-    let hdr = [("authorization", auth_hdr.as_str())];
     let (st, sm_created) = req_json(
         &sm_router,
         Method::POST,
-        "/api/admin/self-monitoring",
+        path,
         &hdr,
         Some(json!({ "enabled": true })),
     )
@@ -1617,7 +1589,7 @@ async fn self_monitoring_and_support_bundle_probes_cover_live_records() -> TestR
     let (st, sm_updated) = req_json(
         &sm_router,
         Method::POST,
-        "/api/admin/self-monitoring",
+        path,
         &hdr,
         Some(json!({ "enabled": false })),
     )

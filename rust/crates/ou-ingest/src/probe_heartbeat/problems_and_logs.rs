@@ -2,6 +2,7 @@
 
 use super::*;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use ou_admin::admin_self_monitoring::read_sending_key;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbePendingWork;
@@ -9,11 +10,9 @@ use ou_runtime::log_level::RaisedLogLevel;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
-use uuid::Uuid;
 
 // ============================================================================
 // 3. Recent Problems (`ProbeRecentProblemsStore`)
@@ -497,135 +496,70 @@ pub(super) async fn read_probe_raised_log_level(
     RaisedLogLevel::stored_for("probe", &stored).filter(|raise| raise.is_active(now))
 }
 
-#[derive(Debug, Default)]
-struct CachedSelfMonitoringKey {
-    fetched_at: Option<Instant>,
-    ingestion_key: Option<String>,
+/// How long this process goes by the key that it read.
+const SELF_MONITORING_KEY_IS_KNOWN_FOR: ChronoDuration = ChronoDuration::minutes(1);
+
+/// What this process last read of the key.
+#[derive(Default)]
+struct KnownKey {
+    read_at: Option<DateTime<Utc>>,
+    key: Option<String>,
+    /// Whether that read failed, so that the log says it once.
+    is_failing: bool,
 }
 
-/// Cached reader for `"GlobalConfig"."selfMonitoring"` + decrypted `"TelemetryIngestionKey"`
-/// matching Node's `SelfMonitoringWatcher` + `ProbeSelfMonitoring`.
+/// The key that the global probes are told to send their own telemetry with, read once a minute
+/// (`SelfMonitoringWatcher.getIngestionKey`).
 #[derive(Clone, Default)]
 pub struct SelfMonitoringKeyReader {
-    pool: Option<PgPool>,
-    secrets: Option<KeySecrets>,
-    cache: Arc<Mutex<CachedSelfMonitoringKey>>,
-    override_key: Arc<Mutex<Option<String>>>,
+    source: Option<(PgPool, KeySecrets)>,
+    known: Arc<Mutex<KnownKey>>,
 }
 
 impl std::fmt::Debug for SelfMonitoringKeyReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SelfMonitoringKeyReader")
-            .field("has_pool", &self.pool.is_some())
+            .field("has_source", &self.source.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl SelfMonitoringKeyReader {
-    /// Creates a reader querying PostgreSQL with `secrets` to decrypt the ingestion key.
-    pub fn new(pool: PgPool, secrets: KeySecrets) -> Self {
+    /// Reads the key in `pool`, and decrypts it with `secrets`.
+    pub(super) fn new(pool: PgPool, secrets: KeySecrets) -> Self {
         Self {
-            pool: Some(pool),
-            secrets: Some(secrets),
-            cache: Arc::new(Mutex::new(CachedSelfMonitoringKey::default())),
-            override_key: Arc::new(Mutex::new(None)),
+            source: Some((pool, secrets)),
+            known: Arc::default(),
         }
     }
 
-    /// Sets an explicit ingestion key override (useful in unit tests without PG).
-    pub fn set_override(&self, key: Option<String>) {
-        *self.override_key.lock() = key;
-    }
-
-    /// Clears the 60s in-process cache so the next read re-queries Postgres.
-    pub fn clear_cache(&self) {
-        let mut guard = self.cache.lock();
-        guard.fetched_at = None;
-        guard.ingestion_key = None;
-    }
-
-    /// Returns the active self-monitoring ingestion key, or `None` when disabled or unreadable.
-    pub async fn get_ingestion_key(&self) -> Option<String> {
-        if let Some(key) = self.override_key.lock().clone() {
-            return (!key.trim().is_empty()).then_some(key);
-        }
+    /// The key at `now`: none while Monitor This OneUptime is off. A read that fails changes
+    /// nothing: a probe that is told no key stops sending.
+    pub(super) async fn key_at(&self, now: DateTime<Utc>) -> Option<String> {
+        let (pool, secrets) = self.source.as_ref()?;
         {
-            let guard = self.cache.lock();
-            if let Some(at) = guard.fetched_at {
-                if at.elapsed() < SELF_MONITORING_CACHE_TTL {
-                    return guard.ingestion_key.clone();
-                }
+            let known = self.known.lock();
+            let is_fresh =
+                |read_at: DateTime<Utc>| (now - read_at).abs() < SELF_MONITORING_KEY_IS_KNOWN_FOR;
+            if known.read_at.is_some_and(is_fresh) {
+                return known.key.clone();
             }
         }
-        let (Some(pool), Some(secrets)) = (&self.pool, &self.secrets) else {
-            return None;
-        };
-        let resolved = load_self_monitoring_key_from_pg(pool, secrets).await;
-        let mut guard = self.cache.lock();
-        guard.fetched_at = Some(Instant::now());
-        guard.ingestion_key = resolved.clone();
-        resolved
+        let read = read_sending_key(pool, |stored| secrets.reveal(stored)).await;
+        let mut known = self.known.lock();
+        known.read_at = Some(now);
+        let has_failed = read.is_err();
+        match read {
+            Ok(key) => known.key = key,
+            Err(error) if !known.is_failing => tracing::warn!(
+                %error,
+                "Could not read whether OneUptime monitors itself (Admin Dashboard > Settings > Monitor This OneUptime): the global probes go on as they were, and it is read again every minute."
+            ),
+            Err(_) => {}
+        }
+        known.is_failing = has_failed;
+        known.key.clone()
     }
-}
-
-async fn load_self_monitoring_key_from_pg(pool: &PgPool, secrets: &KeySecrets) -> Option<String> {
-    let raw_settings: Option<Value> = sqlx::query_scalar(
-        r#"SELECT "selfMonitoring"
-           FROM "GlobalConfig"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT 1"#,
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
-
-    let obj = raw_settings?.as_object()?.clone();
-    if obj.get("enabled").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    let key_id = obj
-        .get("telemetryIngestionKeyId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok())?;
-    let project_id = obj
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok())?;
-
-    let row = sqlx::query(
-        r#"SELECT "secretKey", "isEnabled", "expiresAt"
-           FROM "TelemetryIngestionKey"
-           WHERE "_id" = $1
-             AND "projectId" = $2
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(key_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
-
-    let is_enabled: bool = row
-        .try_get::<Option<bool>, _>("isEnabled")
-        .ok()
-        .flatten()
-        .unwrap_or(true);
-    if !is_enabled {
-        return None;
-    }
-    let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
-    if expires_at.is_some_and(|exp| exp <= Utc::now()) {
-        return None;
-    }
-    let raw_secret: String = row
-        .try_get::<Option<String>, _>("secretKey")
-        .ok()
-        .flatten()?;
-    secrets.reveal(&raw_secret).filter(|s| !s.trim().is_empty())
 }
 
 // ============================================================================

@@ -22,6 +22,7 @@ fred.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true
+ou-admin.workspace = true
 ou-blob.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true

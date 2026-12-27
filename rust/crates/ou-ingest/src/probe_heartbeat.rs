@@ -22,10 +22,9 @@ use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
 use ou_monitor::probe_store::canonical_address;
 use ou_runtime::fleet_logs::{read_sent_lines, CHECK_IN_LINES_FIELD};
 use ou_runtime::log_level::RAISED_LOG_LEVEL_ANSWER_FIELD;
-use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,8 +108,6 @@ pub const MAX_PROBE_PENDING_WORK_DUE_IN_MS: i64 = 24 * 60 * 60 * 1000;
 pub(super) const VALKEY_FAST_TIMEOUT: Duration = Duration::from_millis(250);
 /// Write timeout for fleet processes (5s, matching Node).
 const FLEET_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// In-process cache TTL for self-monitoring ingestion key lookups (60s).
-pub(super) const SELF_MONITORING_CACHE_TTL: Duration = Duration::from_secs(60);
 
 // ============================================================================
 // 1. Interface Addresses (`ProbeInterfaceAddresses`)
@@ -503,10 +500,6 @@ pub struct ProbeHeartbeatStores {
     pub pending_work_hints: Option<ProbePendingWorkHints>,
     /// Cached reader for global-probe self-monitoring ingestion key.
     pub self_monitoring: SelfMonitoringKeyReader,
-    /// In-memory interface addresses fallback (used when no PG pool is attached).
-    pub local_interface_addresses: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// In-memory fleet process registry fallback (used when no cache is attached / tests).
-    pub local_fleet_processes: Arc<Mutex<HashMap<String, FleetProbeProcess>>>,
 }
 
 impl std::fmt::Debug for ProbeHeartbeatStores {
@@ -533,8 +526,6 @@ impl ProbeHeartbeatStores {
             cache: Some(cache),
             pending_work_hints,
             self_monitoring: SelfMonitoringKeyReader::new(pool, secrets),
-            local_interface_addresses: Arc::new(Mutex::new(HashMap::new())),
-            local_fleet_processes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -622,10 +613,6 @@ impl ProbeHeartbeatStores {
             }
         }
 
-        self.local_interface_addresses
-            .lock()
-            .insert(norm_id.clone(), addresses.to_vec());
-
         if let Some(pool) = &self.pool {
             if let Ok(uuid) = Uuid::parse_str(&norm_id) {
                 let col_val: Option<&str> = (!text.is_empty()).then_some(text.as_str());
@@ -688,10 +675,6 @@ impl ProbeHeartbeatStores {
         };
         let field = fleet_probe_field(hostname);
 
-        self.local_fleet_processes
-            .lock()
-            .insert(field.clone(), process.clone());
-
         if let Some(cache) = &self.cache {
             if let Ok(serialized) = serde_json::to_string(&process) {
                 let _ = tokio::time::timeout(
@@ -730,7 +713,7 @@ impl ProbeHeartbeatStores {
                 out.insert(RAISED_LOG_LEVEL_ANSWER_FIELD.to_string(), raise.answer());
             }
 
-            if let Some(ingestion_key) = self.self_monitoring.get_ingestion_key().await {
+            if let Some(ingestion_key) = self.self_monitoring.key_at(now).await {
                 out.insert(
                     "selfMonitoring".to_string(),
                     json!({ "ingestionKey": ingestion_key }),
@@ -1130,7 +1113,13 @@ mod tests {
 
         // Global probe heartbeat writes fleet process and fleet log lines
         stores.record_alive_now(&probe_id, true, &body, now).await;
-        assert_eq!(stores.local_fleet_processes.lock().len(), 1);
+        let process = local_cache
+            .hash_get(FLEET_PROCESSES_KEY, &fleet_probe_field("p-host"))
+            .await;
+        assert!(
+            matches!(&process, Ok(Some(kept)) if kept.contains(r#""version":"18.8.0""#)),
+            "{process:?}"
+        );
         let kept: Vec<_> = ou_runtime::fleet_logs::this_process()
             .lines()
             .iter()
@@ -1147,11 +1136,7 @@ mod tests {
             [("WARN", "w".to_string(), at), ("INFO", "i".to_string(), at)]
         );
 
-        // Self-monitoring override, cache clear, raised log level from cache, pending work formatting
-        stores
-            .self_monitoring
-            .set_override(Some("ingest-secret".to_string()));
-        stores.self_monitoring.clear_cache();
+        // Raised log level from cache, pending work formatting
         let raise = RaisedLogLevel::new("probe", "DEBUG", now, 30, Some("u1".to_string()));
         let _ = local_cache
             .set(
@@ -1161,7 +1146,6 @@ mod tests {
             )
             .await;
         let alive = stores.build_alive_answer(&probe_id, true, now).await;
-        assert_eq!(alive["selfMonitoring"]["ingestionKey"], "ingest-secret");
         assert_eq!(alive["raisedLogLevel"], raise.answer());
 
         let mut pw = ProbePendingWork::default();

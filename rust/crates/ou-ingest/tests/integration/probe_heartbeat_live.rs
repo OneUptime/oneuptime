@@ -12,6 +12,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
+use ou_cache::LocalCacheBackend;
 use ou_cache::{CacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
@@ -959,5 +960,64 @@ async fn issue_15823_empty_poll_never_clears_work_marked_pending_during_poll() -
         .del(vec![key_to_clean, auth_key_to_clean])
         .await?;
 
+    Ok(())
+}
+
+/// A probe that is told no key stops sending its own telemetry: a read that fails changes nothing,
+/// until one says that Monitor This OneUptime is off.
+#[tokio::test]
+async fn a_global_probe_keeps_its_key_while_it_cannot_be_read() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"INSERT INTO "GlobalConfig" ("version") VALUES (1) ON CONFLICT DO NOTHING"#)
+        .execute(&pool)
+        .await?;
+    let project_id = insert_project(&pool).await?;
+    let key_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "TelemetryIngestionKey" ("version", "projectId", "name", "secretKey")
+           VALUES (1, $1, 'OneUptime (this instance)', $2) RETURNING "_id""#,
+    )
+    .bind(project_id)
+    .bind(ou_crypto::encrypt("the key", &test_secret()))
+    .fetch_one(&pool)
+    .await?;
+    let turn = async |is_on: bool| {
+        let kept = json!({
+            "enabled": is_on, "projectId": project_id, "telemetryIngestionKeyId": key_id,
+        });
+        sqlx::query(r#"UPDATE "GlobalConfig" SET "selfMonitoring" = $1"#)
+            .bind(kept)
+            .execute(&pool)
+            .await
+    };
+    let rename = async |from: &str, to: &str| {
+        let renamed = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        sqlx::query(sqlx::AssertSqlSafe(renamed))
+            .execute(&pool)
+            .await
+    };
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let secrets = KeySecrets::new(test_secret(), None);
+    let stores = ProbeHeartbeatStores::production(pool.clone(), secrets, cache, None);
+    let probe = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    // A minute goes by between two reads: what was read is known for so long.
+    let told = async |minute: i64| {
+        let then = now + ChronoDuration::minutes(minute);
+        stores.build_alive_answer(&probe, true, then).await
+    };
+    let its_key = json!({ "selfMonitoring": { "ingestionKey": "the key" } });
+
+    turn(true).await?;
+    assert_eq!(told(0).await, its_key);
+    for (minute, table) in [(1, "GlobalConfig"), (2, "TelemetryIngestionKey")] {
+        rename(table, "Away").await?;
+        assert_eq!(told(minute).await, its_key, "{table}");
+        rename("Away", table).await?;
+    }
+    turn(false).await?;
+    assert_eq!(told(2).await, its_key);
+    assert_eq!(told(3).await, json!({}));
     Ok(())
 }

@@ -22,7 +22,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, Utc};
+use ou_admin::admin_self_monitoring::read_sending_key;
 use ou_config::EnvSource;
 use ou_http_kit::MeasuredRequestExt;
 use ou_runtime::app_metrics::{health as health_metrics, process};
@@ -43,11 +43,10 @@ use ou_runtime::own_telemetry::{
 };
 use ou_runtime::{RuntimeState, ShutdownSignal};
 use ou_telemetry::ingestion_keys::KeySecrets;
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
-use uuid::Uuid;
 
 /// The instrumentation scope OneUptime's own telemetry is sent under.
 const SCOPE: &str = "oneuptime";
@@ -105,83 +104,12 @@ impl SelfMonitoringDbSource {
         &self.endpoint
     }
 
-    /// Reads `"GlobalConfig"."selfMonitoring"` and decrypts its active `"TelemetryIngestionKey"`
-    /// (`SelfMonitoringSettingsReader.readSendingKey`). Returns `Err` only on a PostgreSQL read
-    /// failure so the watcher keeps its previous target and warns once.
-    pub async fn load_target(&self) -> Result<Option<SelfMonitoringTarget>, String> {
-        let raw_settings: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-            r#"SELECT "selfMonitoring"
-               FROM "GlobalConfig"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC
-               LIMIT 1"#,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|err| format!("failed to read GlobalConfig.selfMonitoring: {err}"))?;
-
-        let Some(Some(serde_json::Value::Object(obj))) = raw_settings else {
-            return Ok(None);
-        };
-        if obj.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
-            return Ok(None);
-        }
-        let Some(key_id) = obj
-            .get("telemetryIngestionKeyId")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
-        else {
-            return Ok(None);
-        };
-        let Some(project_id) = obj
-            .get("projectId")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
-        else {
-            return Ok(None);
-        };
-
-        let row = sqlx::query(
-            r#"SELECT "secretKey", "isEnabled", "expiresAt"
-               FROM "TelemetryIngestionKey"
-               WHERE "_id" = $1
-                 AND "projectId" = $2
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(key_id)
-        .bind(project_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|err| format!("failed to read self-monitoring TelemetryIngestionKey: {err}"))?;
-
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let is_enabled: bool = row
-            .try_get::<Option<bool>, _>("isEnabled")
-            .ok()
-            .flatten()
-            .unwrap_or(true);
-        if !is_enabled {
-            return Ok(None);
-        }
-        let expires_at: Option<DateTime<Utc>> = row.try_get("expiresAt").ok().flatten();
-        if expires_at.is_some_and(|exp| exp <= Utc::now()) {
-            return Ok(None);
-        }
-        let Some(raw_secret) = row.try_get::<Option<String>, _>("secretKey").ok().flatten() else {
-            return Ok(None);
-        };
-        let Some(ingestion_key) = self
-            .secrets
-            .reveal(&raw_secret)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        else {
-            return Ok(None);
-        };
-        Ok(Some(SelfMonitoringTarget {
+    /// Where this process sends now: nowhere while Monitor This OneUptime is off. A failed read is
+    /// an error, for the watcher to go on as it was.
+    pub async fn load_target(&self) -> Result<Option<SelfMonitoringTarget>, sqlx::Error> {
+        let reveal = |stored: &str| self.secrets.reveal(stored);
+        let key = read_sending_key(&self.pool, reveal).await?;
+        Ok(key.map(|ingestion_key| SelfMonitoringTarget {
             endpoint: self.endpoint.clone(),
             ingestion_key,
         }))
@@ -1218,6 +1146,7 @@ mod tests {
     use axum::http::{Method, Request, StatusCode};
     use axum::routing::post;
     use axum::Json;
+    use chrono::Utc;
     use http_body_util::BodyExt as _;
     use ou_admin::certificates::EncryptionSecrets;
     use ou_admin::health_findings::HealthThresholds;
@@ -1234,6 +1163,7 @@ mod tests {
     use std::sync::Arc;
     use tokio::net::TcpListener;
     use tower::ServiceExt as _;
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
