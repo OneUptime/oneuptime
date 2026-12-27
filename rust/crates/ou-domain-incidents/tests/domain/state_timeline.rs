@@ -126,26 +126,63 @@ fn the_same_state_twice_is_refused_whatever_its_case_or_spacing() {
 #[test]
 fn a_backdated_state_may_not_repeat_the_state_after_it() {
     let ack = moved(ST_ACK, "Acknowledged", Some(2));
+    let again = moved(&format!(" {} ", ST_ACK.to_uppercase()), "", None);
+    let refusal = |next: &StateMoveState| {
+        StateMoveUtil::get_move_refusal(Kind::Incident, None, &ack, Some(next), false)
+    };
     assert_eq!(
-        StateMoveUtil::get_move_refusal(
-            Kind::Incident,
-            None,
-            &ack,
-            Some(&format!(" {} ", ST_ACK.to_uppercase())),
-            false
-        )
-        .as_deref(),
+        refusal(&again).as_deref(),
         Some("Incident state cannot be same as next state.")
     );
     // A blank next state is no next state.
-    assert_eq!(
-        StateMoveUtil::get_move_refusal(Kind::Incident, None, &ack, Some("   "), false),
-        None
-    );
-    assert_eq!(
-        StateMoveUtil::get_move_refusal(Kind::Incident, None, &ack, Some(ST_RES), false),
-        None
-    );
+    assert_eq!(refusal(&moved("   ", "", None)), None);
+    assert_eq!(refusal(&moved(ST_RES, "Resolved", Some(3))), None);
+}
+
+/// The state after a backdated one comes after it in the list, too, but for an episode that a
+/// grouping rule opened again there.
+#[test]
+fn a_backdated_state_leads_on_to_the_state_after_it() {
+    let created = moved(ST_CREATED, "Created", Some(1));
+    let ack = moved(ST_ACK, "Acknowledged", Some(2));
+    let resolved = moved(ST_RES, "Resolved", Some(3));
+    let closed = moved(ST_CLOSED, "Closed", Some(4));
+    let between =
+        |kind: Kind, from: &StateMoveState, to: &StateMoveState, next: &StateMoveState| {
+            StateMoveUtil::get_move_refusal(kind, Some(from), to, Some(next), false)
+        };
+    for (kind, subject, list) in [
+        (Kind::Incident, "Incident", "incident states"),
+        (Kind::Alert, "Alert", "alert states"),
+        (Kind::IncidentEpisode, "Episode", "incident states"),
+        (Kind::AlertEpisode, "Episode", "alert states"),
+        (
+            Kind::ScheduledMaintenance,
+            "Scheduled Maintenance",
+            "scheduled maintenance states",
+        ),
+    ] {
+        let refusal = format!("{subject} cannot transition to Acknowledged state from Resolved state because Acknowledged is before Resolved in the order of {list}.");
+        assert_eq!(
+            between(kind, &created, &resolved, &ack),
+            Some(refusal.clone())
+        );
+        let first = StateMoveUtil::get_move_refusal(kind, None, &resolved, Some(&ack), false);
+        assert_eq!(first, Some(refusal));
+        assert_eq!(between(kind, &created, &ack, &resolved), None);
+    }
+
+    // Two states at the same place are not after each other.
+    let level = moved(ST_CLOSED, "Level", Some(2));
+    assert!(between(Kind::Alert, &created, &ack, &level).is_some());
+    // One without a place is compared by its id alone.
+    let unplaced = moved(ST_CLOSED, "", None);
+    assert_eq!(between(Kind::Alert, &created, &ack, &unplaced), None);
+
+    // Resolved, and opened again: what comes between the two goes on from the one before it.
+    let reopened = |to: &StateMoveState| between(Kind::AlertEpisode, &resolved, to, &created);
+    assert_eq!(reopened(&closed), None);
+    assert!(reopened(&ack).is_some());
 }
 
 #[test]

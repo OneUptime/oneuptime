@@ -919,7 +919,7 @@ async fn wave6_hooks_oncall_feeds_records_lifecycle_and_public_notes_pg() -> Tes
                 ),
                 (
                     "startsAt".to_string(),
-                    json!((now + ChronoDuration::seconds(5)).to_rfc3339()),
+                    json!((Utc::now() + ChronoDuration::seconds(5)).to_rfc3339()),
                 ),
             ]),
             &root,
@@ -938,7 +938,7 @@ async fn wave6_hooks_oncall_feeds_records_lifecycle_and_public_notes_pg() -> Tes
                 ),
                 (
                     "startsAt".to_string(),
-                    json!((now + ChronoDuration::seconds(10)).to_rfc3339()),
+                    json!((Utc::now() + ChronoDuration::seconds(10)).to_rfc3339()),
                 ),
             ]),
             &root,
@@ -1004,7 +1004,7 @@ async fn wave6_hooks_oncall_feeds_records_lifecycle_and_public_notes_pg() -> Tes
                     ),
                     (
                         "startsAt".to_string(),
-                        json!((now + ChronoDuration::seconds(off)).to_rfc3339()),
+                        json!((Utc::now() + ChronoDuration::seconds(off)).to_rfc3339()),
                     ),
                 ]),
                 &root,

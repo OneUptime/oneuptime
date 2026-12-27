@@ -760,7 +760,7 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
     ack_data.insert("incidentStateId".into(), json!(env.inc_acked.to_string()));
     ack_data.insert(
         "startsAt".into(),
-        json!((now + ChronoDuration::seconds(5)).to_rfc3339()),
+        json!((Utc::now() + ChronoDuration::seconds(5)).to_rfc3339()),
     );
     let mut ack_cb = CreateBy::new(ack_data, ack_props);
     ack_cb
@@ -784,7 +784,7 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
     );
     res_data.insert(
         "startsAt".into(),
-        json!((now + ChronoDuration::seconds(10)).to_rfc3339()),
+        json!((Utc::now() + ChronoDuration::seconds(10)).to_rfc3339()),
     );
     service
         .create(ist_table, res_data, &root, Vec::new())

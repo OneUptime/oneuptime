@@ -155,14 +155,6 @@ fn ids_and_places_are_read_as_node_reads_them() {
     assert_eq!(list_order(&json!(3)), Some(3));
     assert_eq!(list_order(&json!("3")), None);
     assert_eq!(list_order(&json!(1_i64 << 40)), None);
-    let named = row(json!({"name": "Acknowledged", "order": 3}));
-    let to = move_state("a", Some(&named));
-    assert_eq!(
-        (to.id.as_str(), to.name.as_str(), to.order),
-        ("a", "Acknowledged", Some(3))
-    );
-    let unread = move_state("b", None);
-    assert_eq!((unread.name.as_str(), unread.order), ("", None));
 }
 
 #[test]

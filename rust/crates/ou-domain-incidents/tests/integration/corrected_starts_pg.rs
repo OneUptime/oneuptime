@@ -9,25 +9,26 @@ use crate::state_moves_pg::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::testing::ToldWorkflows;
-use ou_db_pg::{find_table, DbError, InteractionProps, UpdateBy};
-use serde_json::{json, Map, Value};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, UpdateBy};
+use ou_schema_ir::PgTableDescriptor;
+use serde_json::{json, Value};
 use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
-/// The records whose lines can be corrected.
-const CORRECTED: [Record; 3] = [
+/// The records whose lines can start at another time. They are those with measurements, too.
+pub(crate) const CORRECTED: [Record; 3] = [
     Record::Of(Kind::Incident),
     Record::Of(Kind::Alert),
     Record::Event,
 ];
 
 /// So many minutes after 09:00 on 2 March 2026.
-fn at(minutes: i64) -> DateTime<Utc> {
+pub(crate) fn at(minutes: i64) -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + Duration::seconds(1_772_442_000) + Duration::minutes(minutes)
 }
 
 /// Everybody who corrects a line.
-fn callers() -> [(&'static str, InteractionProps); 4] {
+pub(crate) fn callers() -> [(&'static str, InteractionProps); 4] {
     [
         ("a person", signed_in(ADA)),
         ("an API key", api_key()),
@@ -37,7 +38,7 @@ fn callers() -> [(&'static str, InteractionProps); 4] {
 }
 
 /// The three states that the records of the tests go through, with their names.
-fn states(of: Record) -> [(Uuid, &'static str); 3] {
+pub(crate) fn states(of: Record) -> [(Uuid, &'static str); 3] {
     match of {
         Record::Of(kind) => [
             (kind.state(State::Created), "Created"),
@@ -52,16 +53,24 @@ fn states(of: Record) -> [(Uuid, &'static str); 3] {
     }
 }
 
-/// A record in the last of its states, and its timeline: each state ends where the next begins.
-fn in_turn(of: Record, starts: [i64; 3]) -> (Uuid, Vec<StateLine>) {
+/// A record in the last of `states`, each with when it began, and its timeline: each state ends
+/// where the next begins.
+pub(crate) fn one_after_another(states: &[(Uuid, i64)]) -> (Uuid, Vec<StateLine>) {
+    let ends = states.iter().skip(1).map(|(_, next)| Some(at(*next)));
+    let lines = states
+        .iter()
+        .zip(ends.chain([None]))
+        .map(|((state, start), end)| (*state, Some(at(*start)), end))
+        .collect();
+    let current = states.last().map(|(state, _)| *state);
+    (current.unwrap_or_default(), lines)
+}
+
+/// A record that went through its states, which began at `starts`, and its timeline.
+pub(crate) fn in_turn(of: Record, starts: [i64; 3]) -> (Uuid, Vec<StateLine>) {
     let [first, second, third] = states(of).map(|(state, _)| state);
-    let [began, next, last] = starts.map(|minutes| Some(at(minutes)));
-    let lines = vec![
-        (first, began, next),
-        (second, next, last),
-        (third, last, None),
-    ];
-    (third, lines)
+    let [began, next, last] = starts;
+    one_after_another(&[(first, began), (second, next), (third, last)])
 }
 
 /// Writes when each of the lines starts and ends, past the server.
@@ -87,7 +96,11 @@ async fn lay_out(
 }
 
 /// A record that went through its states, which began at `starts`, and the lines of its timeline.
-async fn went_through(w: &World, of: Record, starts: [i64; 3]) -> TestResult<(Uuid, [Uuid; 3])> {
+pub(crate) async fn went_through(
+    w: &World,
+    of: Record,
+    starts: [i64; 3],
+) -> TestResult<(Uuid, [Uuid; 3])> {
     let record = w.open(of, &[]).await?;
     let [_, second, third] = states(of);
     for (state, _) in [second, third] {
@@ -110,6 +123,31 @@ async fn went_through(w: &World, of: Record, starts: [i64; 3]) -> TestResult<(Uu
     Ok((record, lines))
 }
 
+/// The table of the timelines of `of`.
+pub(crate) fn timeline_table(of: Record) -> Result<&'static PgTableDescriptor, DbError> {
+    let timeline = of.timeline().0;
+    find_table(timeline).ok_or_else(|| DbError::BadData(timeline.to_string()))
+}
+
+/// The query that names `lines`.
+pub(crate) fn any_of(lines: &[Uuid]) -> PgRow {
+    let lines = json!({ "_type": "Includes", "value": lines });
+    PgRow::from_iter([("_id".to_string(), lines)])
+}
+
+/// Writes `value` into `column` of `lines`, in one update.
+pub(crate) async fn write_on(
+    w: &World,
+    of: Record,
+    lines: &[Uuid],
+    (column, value): (&str, Value),
+    by: &InteractionProps,
+) -> Result<u64, DbError> {
+    let written = PgRow::from_iter([(column.to_string(), value)]);
+    let update = UpdateBy::new(any_of(lines), written, by.clone());
+    w.0.service.update_by(timeline_table(of)?, update).await
+}
+
 /// Has the states of `lines` begin at `starts_at`, in one update.
 async fn correct(
     w: &World,
@@ -118,13 +156,7 @@ async fn correct(
     starts_at: Value,
     by: &InteractionProps,
 ) -> Result<u64, DbError> {
-    let timeline = of.timeline().0;
-    let timeline = find_table(timeline).ok_or_else(|| DbError::BadData(timeline.to_string()))?;
-    let lines = json!({ "_type": "Includes", "value": lines });
-    let query = Map::from_iter([("_id".to_string(), lines)]);
-    let start = Map::from_iter([("startsAt".to_string(), starts_at)]);
-    let update = UpdateBy::new(query, start, by.clone());
-    w.0.service.update_by(timeline, update).await
+    write_on(w, of, lines, ("startsAt", starts_at), by).await
 }
 
 /// Whoever corrects a line, the one before it ends where it starts now. The record stays in its
@@ -271,8 +303,8 @@ async fn a_correction_is_written_whole_or_not_at_all() -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?);
     for of in CORRECTED {
         let (record, lines) = went_through(&w, of, [0, 29, 75]).await?;
-        let ends_elsewhere = r#"OLD."endsAt" IS DISTINCT FROM NEW."endsAt""#;
-        fail_next(&w.0.pool, of.timeline().0, "UPDATE", ends_elsewhere).await?;
+        let [_, (timeline, update, ends_elsewhere), _] = of.writes();
+        fail_next(&w.0.pool, timeline, update, &ends_elsewhere).await?;
         let ada = signed_in(ADA);
         let answer = correct(&w, of, &[lines[1]], json!(at(12)), &ada).await;
         assert!(answer.is_err(), "{of:?}: {answer:?}");
