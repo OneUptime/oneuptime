@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "這是來自 {{product}} 的測試電話。",
   "This is a test call from {{product}}. Calls from this server work.": "這是來自 {{product}} 的測試電話。此伺服器的通話正常。",
   "This is a test page. Nothing is wrong.": "這是一則測試呼叫。一切正常。",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "這是一封自動傳送的電子郵件，因為您訂閱了此狀態頁。",
   "This is now the email address of your {{product}} account.": "此地址現在是您的 {{product}} 帳戶的電子郵件地址。",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "此連結將在 24 小時後失效。如果您沒有訂閱，可以忽略此郵件，您將不會被訂閱。",
   "This link works for {{count}} hours, and only once.": "此連結在 {{count}} 小時內有效，且只能使用一次。",

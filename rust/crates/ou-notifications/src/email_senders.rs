@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use crate::email_address::to_email;
 use crate::email_service::{EmailSendError, EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
+use crate::subscriber_messages::subscriber_email_footer;
 
 /// Parameters for sending a private user invitation email (`PrivateUserInvitation.hbs`).
 #[derive(Debug, Clone)]
@@ -215,15 +216,101 @@ fn status_page_vars(params: &StatusPageSubscriptionEmail<'_>) -> Map<String, Val
     if let Some(logo) = params.logo_url.filter(|s| !s.trim().is_empty()) {
         vars.insert("logoUrl".to_owned(), Value::String(logo.to_owned()));
     }
-    if let Some(footer) = params.footer_text.filter(|s| !s.trim().is_empty()) {
-        vars.insert("footerText".to_owned(), Value::String(footer.to_owned()));
-        vars.insert(
-            "subscriberEmailNotificationFooterText".to_owned(),
-            Value::String(footer.to_owned()),
-        );
-    }
+    let translator = ServerTranslator::for_reader(params.language);
+    let footer = subscriber_email_footer(params.footer_text, &translator);
+    vars.insert("footerText".to_owned(), Value::String(footer.clone()));
+    vars.insert(
+        "subscriberEmailNotificationFooterText".to_owned(),
+        Value::String(footer),
+    );
     if let Some(unsub) = params.unsubscribe_url.filter(|s| !s.trim().is_empty()) {
         vars.insert("unsubscribeUrl".to_owned(), Value::String(unsub.to_owned()));
     }
     vars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::email_templates::render_email_template;
+
+    #[test]
+    fn subscription_lifecycle_emails_render_localized_default_and_custom_footers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = StatusPageSubscriptionEmail {
+            to_email: "reader@example.com",
+            status_page_name: "Acme Status",
+            status_page_url: "https://status.acme.test",
+            action_url: "https://status.acme.test/action",
+            logo_url: None,
+            footer_text: None,
+            unsubscribe_url: Some("https://status.acme.test/unsubscribe/1"),
+            language: Some("en"),
+            is_public_status_page: true,
+        };
+        let expected_en = "This is an automated email sent to you because you are subscribed to this Status Page.";
+        let expected_de = "Dies ist eine automatische E-Mail, die an Sie gesendet wurde, weil Sie diese Statusseite abonniert haben.";
+        let templates = [
+            ("ConfirmStatusPageSubscription.hbs", "confirmationUrl"),
+            ("SubscribedToStatusPage.hbs", ""),
+            (
+                "ManageExistingStatusPageSubscriberSubscription.hbs",
+                "manageSubscriptionUrl",
+            ),
+        ];
+
+        for (template, action_key) in templates {
+            // Default English footer
+            let mut en_vars = status_page_vars(&base);
+            if !action_key.is_empty() {
+                en_vars.insert(
+                    action_key.to_owned(),
+                    Value::String(base.action_url.to_owned()),
+                );
+            }
+            let en_html = render_email_template(template, &Value::Object(en_vars))?;
+            assert!(en_html.contains(expected_en), "{template}: {en_html}");
+
+            // Default German footer
+            let de_params = StatusPageSubscriptionEmail {
+                language: Some("de"),
+                ..base
+            };
+            let mut de_vars = status_page_vars(&de_params);
+            de_vars.insert("emailLanguage".to_owned(), Value::String("de".to_owned()));
+            if !action_key.is_empty() {
+                de_vars.insert(
+                    action_key.to_owned(),
+                    Value::String(base.action_url.to_owned()),
+                );
+            }
+            let de_html = render_email_template(template, &Value::Object(de_vars))?;
+            assert!(de_html.contains(expected_de), "{template}: {de_html}");
+
+            // Custom footer text rendered verbatim with HTML escaping and links preserved
+            let custom_params = StatusPageSubscriptionEmail {
+                footer_text: Some(
+                    "Acme & Co. <Support>\n<a href=\"https://acme.test/help\">Help</a>",
+                ),
+                language: Some("de"),
+                ..base
+            };
+            let mut custom_vars = status_page_vars(&custom_params);
+            if !action_key.is_empty() {
+                custom_vars.insert(
+                    action_key.to_owned(),
+                    Value::String(base.action_url.to_owned()),
+                );
+            }
+            let custom_html = render_email_template(template, &Value::Object(custom_vars))?;
+            assert!(
+                custom_html.contains(
+                    "Acme &amp; Co. &lt;Support&gt;<br/><a href=\"https://acme.test/help\">Help</a>"
+                ),
+                "{template}: {custom_html}"
+            );
+            assert!(!custom_html.contains(expected_de), "{template}");
+        }
+        Ok(())
+    }
 }

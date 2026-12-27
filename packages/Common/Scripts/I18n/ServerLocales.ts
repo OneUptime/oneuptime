@@ -157,6 +157,7 @@ export const DASHBOARD_LOCALES_DIRECTORY: string = path.join(
 export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Types/StatusPage/StateChangeNoteMessage.ts",
   "packages/Common/Types/StatusPage/DefaultStatusNames.ts",
+  "packages/Common/Types/StatusPage/SubscriberEmailFooter.ts",
   "packages/Common/Utils/StatusPage/ReportText.ts",
   // A person's on-call page, in their own language (Types/UserLanguage).
   "packages/Common/Types/OnCallDutyPolicy/OnCallPageWords.ts",

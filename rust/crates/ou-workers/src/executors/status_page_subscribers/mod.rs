@@ -588,7 +588,7 @@ struct LoadedStatusPage {
     is_public: bool,
     url: String,
     logo_url: String,
-    footer_text: String,
+    footer_text: Option<String>,
     default_language: String,
     smtp_config_id: Option<Uuid>,
     call_sms_config_id: Option<Uuid>,

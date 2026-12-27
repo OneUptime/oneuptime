@@ -706,6 +706,18 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
     ] {
         assert!(html.contains(said), "{said:?} is not in {html}");
     }
+    let waiting_html = text(page_of(&preview, shop.waiting)?, "html")?;
+    assert!(
+        waiting_html.contains(
+            "This is an automated email sent to you because you are subscribed to this Status Page."
+        ),
+        "default footer missing from preview: {waiting_html}"
+    );
+    assert!(
+        !waiting_html
+            .contains("You are receiving this email because you subscribed to status updates."),
+        "old English footer still present: {waiting_html}"
+    );
     let choice = |page: Uuid, uses_custom_template: bool, reason: &str, name: Value| {
         let choice = json!({
             "usesCustomTemplate": uses_custom_template,

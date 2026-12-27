@@ -11,9 +11,6 @@ use uuid::Uuid;
 use super::database;
 use crate::subscriber_messages::{affected_resources, ResourcesInWords};
 
-/// What stands under a page's emails when it has no words of its own for it.
-const FOOTER: &str = "You are receiving this email because you subscribed to status updates.";
-
 const PAGES: &str = r#"SELECT p."_id", p."name", p."pageTitle",
            COALESCE(p."isPublicStatusPage", TRUE) AS "isPublic",
            p."logoFileId" IS NOT NULL AS "hasLogo",
@@ -51,7 +48,8 @@ pub(super) struct StatusPage {
     pub(super) timezones: Vec<String>,
     /// The language of a subscriber who chose none.
     pub(super) language: String,
-    pub(super) footer: String,
+    /// The page's custom footer text when enabled and non-empty; `None` uses the localized default.
+    pub(super) custom_footer: Option<String>,
     /// 'Send Notifications to Subscribers' is on.
     pub(super) is_sending: bool,
     pub(super) shows_incidents: bool,
@@ -108,7 +106,7 @@ impl StatusPage {
             smtp_config_id: row.try_get("smtpConfigId")?,
             timezones: known_timezones(timezones.as_ref()),
             language: row.try_get("language")?,
-            footer: written("footer")?.unwrap_or_else(|| FOOTER.to_owned()),
+            custom_footer: written("footer")?,
             is_sending: row.try_get("isSending")?,
             shows_incidents: row.try_get("showsIncidents")?,
             shows_only_scoped: row.try_get("showsOnlyScoped")?,

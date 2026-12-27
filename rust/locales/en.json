@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "This is a test call from {{product}}.",
   "This is a test call from {{product}}. Calls from this server work.": "This is a test call from {{product}}. Calls from this server work.",
   "This is a test page. Nothing is wrong.": "This is a test page. Nothing is wrong.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "This is an automated email sent to you because you are subscribed to this Status Page.",
   "This is now the email address of your {{product}} account.": "This is now the email address of your {{product}} account.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.",
   "This link works for {{count}} hours, and only once.": "This link works for {{count}} hours, and only once.",

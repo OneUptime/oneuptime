@@ -1,17 +1,19 @@
+import { translationKey } from "../Translator";
+
 /*
  * THE LINE AT THE END OF EVERY EMAIL A STATUS PAGE SENDS ITS SUBSCRIBERS.
  *
  * A status page's own text goes there only while its switch
  * (enableCustomSubscriberEmailNotificationFooterText) is on and the text
  * (subscriberEmailNotificationFooterText) is not empty; otherwise every
- * email ends with the default line. The senders ask
- * StatusPageService.getSubscriberEmailFooterText, which asks this; the
- * dashboard's Email Footer card shows what it answers, so the card says
- * what subscribers read. The default line is English, as the emails are.
+ * email ends with the default line, translated into the email's language
+ * (`rust/locales`). The dashboard's Email Footer card shows what this
+ * answers, so the card says what subscribers read.
  */
 
-export const DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT: string =
-  "This is an automated email sent to you because you are subscribed to this Status Page.";
+export const DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT: string = translationKey(
+  "This is an automated email sent to you because you are subscribed to this Status Page.",
+);
 
 export interface SubscriberEmailFooterColumns {
   enableCustomSubscriberEmailNotificationFooterText?:

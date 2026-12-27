@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "{{product}}에서 걸려 온 테스트 전화입니다.",
   "This is a test call from {{product}}. Calls from this server work.": "{{product}}에서 걸려 온 테스트 전화입니다. 이 서버의 전화가 정상적으로 작동합니다.",
   "This is a test page. Nothing is wrong.": "테스트 호출입니다. 문제가 생긴 것은 아닙니다.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "이 이메일은 이 상태 페이지를 구독하고 계시기 때문에 자동으로 발송되었습니다.",
   "This is now the email address of your {{product}} account.": "이제 이 주소가 {{product}} 계정의 이메일 주소입니다.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "이 링크는 24시간 후에 만료됩니다. 구독하지 않으셨다면 이 이메일을 무시하세요. 구독되지 않습니다.",
   "This link works for {{count}} hours, and only once.": "이 링크는 {{count}}시간 동안 유효하며 한 번만 사용할 수 있습니다.",

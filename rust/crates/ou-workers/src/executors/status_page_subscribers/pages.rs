@@ -21,9 +21,6 @@ use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
-/// What stands under a page's emails when it has no words of its own for it.
-const FOOTER: &str = "You are receiving this email because you subscribed to status updates.";
-
 /// What is read of a page, beside whether it shows what is sent.
 const PAGE_COLUMNS: &str = r#"SELECT p."_id", p."name", p."pageTitle", p."isPublicStatusPage",
            p."logoFileId" IS NOT NULL AS "hasLogo",
@@ -452,9 +449,7 @@ fn read_status_page(row: &PgRow, project_id: Uuid) -> Result<LoadedStatusPage, s
         is_public: row.try_get("isPublicStatusPage")?,
         url: String::new(),
         logo_url: String::new(),
-        footer_text: footer
-            .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| FOOTER.to_owned()),
+        footer_text: footer.filter(|text| !text.trim().is_empty()),
         default_language: row.try_get("defaultLanguage")?,
         smtp_config_id: row.try_get("smtpConfigId")?,
         call_sms_config_id: row.try_get("callSmsConfigId")?,

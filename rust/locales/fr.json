@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "Ceci est un appel de test de {{product}}.",
   "This is a test call from {{product}}. Calls from this server work.": "Ceci est un appel de test de {{product}}. Les appels depuis ce serveur fonctionnent.",
   "This is a test page. Nothing is wrong.": "Ceci est un appel de test. Tout va bien.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "Cet e-mail automatique vous est envoyé parce que vous êtes abonné à cette page de statut.",
   "This is now the email address of your {{product}} account.": "Cette adresse est désormais l'adresse e-mail de votre compte {{product}}.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Ce lien expire dans 24 heures. Si vous ne vous êtes pas abonné, ignorez cet e-mail : vous ne serez pas abonné.",
   "This link works for {{count}} hours, and only once.": "Ce lien fonctionne pendant {{count}} heures, et une seule fois.",

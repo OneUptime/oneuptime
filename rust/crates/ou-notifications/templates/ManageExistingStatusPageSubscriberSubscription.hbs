@@ -9,6 +9,10 @@
 
 {{> LinkBlock linkUrl=statusPageUrl linkLabel=(t "You can also view the status page by visiting this link:")}}
 
+{{#if subscriberEmailNotificationFooterText}}
+{{> InfoBlock info=(textWithLinksHtml subscriberEmailNotificationFooterText) }}
+
+{{/if}}
 {{> VerticalSpace this}}
 
 {{> End this}}

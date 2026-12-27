@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "यह {{product}} की ओर से एक टेस्ट कॉल है।",
   "This is a test call from {{product}}. Calls from this server work.": "यह {{product}} की ओर से एक टेस्ट कॉल है। इस सर्वर से कॉल काम कर रही हैं।",
   "This is a test page. Nothing is wrong.": "यह एक परीक्षण पेज है। कुछ भी गड़बड़ नहीं है।",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "यह एक स्वचालित ईमेल है जो आपको इसलिए भेजा गया है क्योंकि आपने इस स्थिति पृष्ठ की सदस्यता ली है।",
   "This is now the email address of your {{product}} account.": "अब यह आपके {{product}} खाते का ईमेल पता है।",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "यह लिंक 24 घंटे में समाप्त हो जाएगा। यदि आपने सदस्यता नहीं ली है, तो इस ईमेल को अनदेखा करें; आपकी सदस्यता नहीं होगी।",
   "This link works for {{count}} hours, and only once.": "यह लिंक {{count}} घंटे तक और केवल एक बार काम करता है।",

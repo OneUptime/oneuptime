@@ -8,7 +8,9 @@ use chrono::{DateTime, Utc};
 use ou_i18n::ServerTranslator;
 use ou_markdown::escape::MarkdownText;
 use ou_markdown::SafeHtml;
-use ou_notifications::subscriber_messages::{MessageValue, ResourcesInWords, TemplateValues};
+use ou_notifications::subscriber_messages::{
+    subscriber_email_footer, MessageValue, ResourcesInWords, TemplateValues,
+};
 use serde_json::Value;
 
 /// What a message says for a severity when there is none.
@@ -160,10 +162,12 @@ impl<'a> EventOnPage<'a> {
                 values.set("logoUrl", MessageValue::of_address(&self.page.logo_url));
                 let is_public = if self.page.is_public { "true" } else { "false" };
                 values.set("isPublicStatusPage", words(is_public));
-                let footer = SafeHtml::new().text_with_links(&self.page.footer_text);
+                let footer_text =
+                    subscriber_email_footer(self.page.footer_text.as_deref(), &translator);
+                let footer = SafeHtml::new().text_with_links(&footer_text);
                 let footer = MessageValue {
                     html: footer.into_string(),
-                    ..words(&self.page.footer_text)
+                    ..words(&footer_text)
                 };
                 values.set("subscriberEmailNotificationFooterText", footer);
             }

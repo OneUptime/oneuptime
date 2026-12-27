@@ -26,7 +26,8 @@ use crate::email_service::{EmailSendError, MailService};
 use crate::email_settings::EmailServer;
 use crate::email_templates::EmailEnvelope;
 use crate::subscriber_messages::{
-    state_heading, DefaultNames, MessageValue, SubscriberEmail, TemplateValues,
+    state_heading, subscriber_email_footer, DefaultNames, MessageValue, SubscriberEmail,
+    TemplateValues,
 };
 
 /// The page's own template for an email: the newest of those linked to it.
@@ -219,6 +220,7 @@ impl Writer<'_> {
             Some(&words.text),
             Some(&page.title),
         ]);
+        let footer = subscriber_email_footer(page.custom_footer.as_deref(), translator);
         let mut values = Map::new();
         for (name, value) in [
             ("statusPageName", page.title.as_str()),
@@ -230,7 +232,7 @@ impl Writer<'_> {
                 "isPublicStatusPage",
                 if page.is_public { "true" } else { "false" },
             ),
-            ("subscriberEmailNotificationFooterText", &page.footer),
+            ("subscriberEmailNotificationFooterText", &footer),
             ("preheader", &preheader),
             ("incidentTitle", &incident.title),
             ("incidentSeverity", &severity),

@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "هذه مكالمة اختبار من {{product}}.",
   "This is a test call from {{product}}. Calls from this server work.": "هذه مكالمة اختبار من {{product}}. المكالمات من هذا الخادم تعمل.",
   "This is a test page. Nothing is wrong.": "هذا استدعاء اختبار. لا توجد أي مشكلة.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "هذه رسالة بريد إلكتروني تلقائية أُرسلت إليك لأنك مشترك في صفحة الحالة هذه.",
   "This is now the email address of your {{product}} account.": "أصبح هذا العنوان عنوان البريد الإلكتروني لحسابك على {{product}}.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "تنتهي صلاحية هذا الرابط بعد 24 ساعة. إذا لم تشترك، يمكنك تجاهل هذه الرسالة ولن تُشترك.",
   "This link works for {{count}} hours, and only once.": "يعمل هذا الرابط لمدة {{count}} س، ولمرة واحدة فقط.",

@@ -688,6 +688,7 @@
   "This is a test call from {{product}}.": "Это тестовый звонок от {{product}}.",
   "This is a test call from {{product}}. Calls from this server work.": "Это тестовый звонок от {{product}}. Звонки с этого сервера работают.",
   "This is a test page. Nothing is wrong.": "Это тестовый вызов. Всё в порядке.",
+  "This is an automated email sent to you because you are subscribed to this Status Page.": "Это автоматическое письмо отправлено вам, так как вы подписаны на эту страницу статуса.",
   "This is now the email address of your {{product}} account.": "Теперь это адрес электронной почты вашей учётной записи {{product}}.",
   "This link expires in 24 hours. If you did not subscribe, you can ignore this email and you will not be subscribed.": "Ссылка действует 24 часа. Если вы не подписывались, просто проигнорируйте это письмо, и подписка не будет оформлена.",
   "This link works for {{count}} hours, and only once.": "Ссылка действует {{count}} ч и только один раз.",

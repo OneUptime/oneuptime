@@ -13,6 +13,25 @@ mod values;
 
 pub use values::{MessageValue, TemplateValues};
 
+/// What stands under a status page's emails when it has no custom footer text enabled
+/// (`DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT` in
+/// `packages/Common/Types/StatusPage/SubscriberEmailFooter.ts`).
+pub const DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT: &str =
+    "This is an automated email sent to you because you are subscribed to this Status Page.";
+
+/// The footer line for a status page's subscriber email: the page's own custom text as written
+/// when enabled and non-empty, otherwise [`DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT`] translated by
+/// `translator`.
+pub fn subscriber_email_footer(
+    custom_footer: Option<&str>,
+    translator: &ServerTranslator,
+) -> String {
+    match custom_footer.filter(|text| !text.trim().is_empty()) {
+        Some(custom) => custom.to_owned(),
+        None => translator.translate_text(DEFAULT_SUBSCRIBER_EMAIL_FOOTER_TEXT),
+    }
+}
+
 /// The names OneUptime gives the states and the severities of a new project
 /// (`DefaultStatusNames.ts`). Each reader has them in their own language; a name the project
 /// gave reads as written. A name is one of OneUptime's only in its own list.
