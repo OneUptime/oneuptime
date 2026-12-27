@@ -17,6 +17,9 @@ use crate::auto_remediation::round::{
 use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
 use crate::fix_rules::{try_again_for_subject, RemediationTryAgainOutcome};
 use crate::governance::AI_REMEDIATION_EXECUTION_FEATURE;
+use crate::insights_api::{
+    INSIGHT_ALREADY_DISMISSED, INSIGHT_ALREADY_RESOLVED, INSIGHT_NOT_FOUND_OR_NO_ACCESS,
+};
 use crate::investigation::release_first_responder_holds_in_pg_with_feed;
 use crate::investigation_card::{bad_data, viewer_of, CardError, TenantCheck};
 use crate::investigation_report::{did_not_finish, is_uuid};
@@ -216,16 +219,8 @@ pub(super) async fn ai_insight_resolve(
     let insight =
         crate::insights_api::find_accessible_insight(&state, caller.as_ref(), &body).await?;
     match insight.status.as_str() {
-        "Resolved" => {
-            return Err(AiError::BadData(
-                crate::insights_api::INSIGHT_ALREADY_RESOLVED_MESSAGE.to_string(),
-            ))
-        }
-        "Dismissed" => {
-            return Err(AiError::BadData(
-                crate::insights_api::INSIGHT_ALREADY_DISMISSED_MESSAGE.to_string(),
-            ))
-        }
+        "Resolved" => return Err(AiError::Refused(INSIGHT_ALREADY_RESOLVED)),
+        "Dismissed" => return Err(AiError::Refused(INSIGHT_ALREADY_DISMISSED)),
         _ => {}
     }
     let user_id = effective_user_id(&body, caller.as_ref());
@@ -263,10 +258,6 @@ pub(super) async fn ai_insight_reopen(
 /// `AIInsightService.MAX_TRIAGE_RUN_EVENTS`: the newest steps of a triage the panel shows.
 pub(super) const MAX_TRIAGE_RUN_EVENTS: usize = 500;
 
-/// `AiRunRefusalCode.InsightNotFoundOrNoAccess`.
-pub(super) const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
-    "AI insight not found (or you do not have access to it).";
-
 /// The insight of `insightId`, once the caller may read it (`findAccessibleInsight`).
 pub(crate) async fn accessible_insight(
     state: &AiState,
@@ -279,8 +270,8 @@ pub(crate) async fn accessible_insight(
         .pipeline_store
         .get_insight(insight_id)
         .await?
-        .ok_or_else(|| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
-    let not_found = || AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string());
+        .ok_or(AiError::Refused(INSIGHT_NOT_FOUND_OR_NO_ACCESS))?;
+    let not_found = || AiError::Refused(INSIGHT_NOT_FOUND_OR_NO_ACCESS);
     authorize_resource_project(
         Some(body),
         caller,

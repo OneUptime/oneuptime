@@ -37,6 +37,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::to_iso_string;
+use crate::investigation_card::AiRunRefusal;
 use crate::llm_connections::test_results::{from_error, TestFailure};
 use crate::llm_connections::{
     changed_settings, test_connection, validate_settings, Settings, TestedProvider,
@@ -60,16 +61,22 @@ pub const AI_INSIGHT_HIGHLIGHTS_SERVICE_MIN: usize = 2;
 
 /// An insight that does not exist or is not the caller's
 /// (`AiRunRefusalCode.InsightNotFoundOrNoAccess`).
-pub const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
-    "AI insight not found (or you do not have access to it).";
+pub const INSIGHT_NOT_FOUND_OR_NO_ACCESS: AiRunRefusal = AiRunRefusal {
+    code: "insight_not_found_or_no_access",
+    message: "AI insight not found (or you do not have access to it).",
+};
 
 /// Resolving a Resolved insight (`AiRunRefusalCode.InsightAlreadyResolved`).
-pub const INSIGHT_ALREADY_RESOLVED_MESSAGE: &str =
-    "This AI insight is already resolved and cannot be resolved again.";
+pub const INSIGHT_ALREADY_RESOLVED: AiRunRefusal = AiRunRefusal {
+    code: "insight_already_resolved",
+    message: "This AI insight is already resolved and cannot be resolved again.",
+};
 
 /// Resolving a Dismissed insight (`AiRunRefusalCode.InsightAlreadyDismissed`).
-pub const INSIGHT_ALREADY_DISMISSED_MESSAGE: &str =
-    "This AI insight is already dismissed and cannot be resolved again.";
+pub const INSIGHT_ALREADY_DISMISSED: AiRunRefusal = AiRunRefusal {
+    code: "insight_already_dismissed",
+    message: "This AI insight is already dismissed and cannot be resolved again.",
+};
 
 /// A verdict other than the two the inbox records.
 pub const INVALID_VERDICT_MESSAGE: &str = "verdict must be \"Confirmed\" or \"Dismissed\".";
@@ -120,7 +127,7 @@ pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
 
 /// `AIInsightAPI.findAccessibleInsight`: the insight a request names, when the caller may act
 /// on it. An insight that does not exist and one in another project are refused alike (`400`,
-/// [`INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE`]) so the route never says whether an id exists
+/// [`INSIGHT_NOT_FOUND_OR_NO_ACCESS`]) so the route never says whether an id exists
 /// elsewhere; a caller without the project's AI write access is refused as the pipelines refuse
 /// one.
 pub(crate) async fn find_accessible_insight(
@@ -130,7 +137,7 @@ pub(crate) async fn find_accessible_insight(
 ) -> Result<AiInsightRecord, AiError> {
     let insight_id = opt_str(body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?;
-    let not_found = || AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string());
+    let not_found = || AiError::Refused(INSIGHT_NOT_FOUND_OR_NO_ACCESS);
     let insight = if Uuid::parse_str(insight_id).is_ok() || caller.is_none() {
         state.pipeline_store.get_insight(insight_id).await?
     } else {
@@ -391,9 +398,9 @@ pub(crate) async fn ai_insight_deploy_regression_revert(
         .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
         .ok_or_else(|| AiError::NotAuthorized(NOT_A_USER_MESSAGE.to_string()))?;
     let project_id = Uuid::parse_str(&insight.project_id)
-        .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+        .map_err(|_| AiError::Refused(INSIGHT_NOT_FOUND_OR_NO_ACCESS))?;
     let insight_id = Uuid::parse_str(&insight.id)
-        .map_err(|_| AiError::BadData(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+        .map_err(|_| AiError::Refused(INSIGHT_NOT_FOUND_OR_NO_ACCESS))?;
 
     let code_tasks = state.code_tasks().ok_or_else(|| {
         AiError::Failed("Code tasks are not configured on this server.".to_string())

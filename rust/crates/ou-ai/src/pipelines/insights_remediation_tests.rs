@@ -255,7 +255,7 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // Insight without triage_ai_run_id -> run: null
     let insight_no_run = Uuid::new_v4().to_string();
