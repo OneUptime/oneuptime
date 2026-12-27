@@ -17,7 +17,7 @@
 //! switched off, a monitor is put on no status page.
 
 use crate::cloud_marketplace_adapters::{MarketplacePurchase, PurchaseStatus};
-use crate::cloud_marketplace_usage::{purchase_of, select_purchases};
+use crate::cloud_marketplace_usage::{opt_purchase_of, select_purchases};
 use crate::vercel_marketplace_billing::{said, VercelBilling};
 use crate::vercel_marketplace_provider::{is_setting_on, ResourceDetails};
 use ou_db_pg::server_products::{product_off_message, OffProduct, ProductKey, ServerProducts};
@@ -563,7 +563,7 @@ impl VercelMonitors<'_> {
             .fetch_optional(self.pool())
             .await
             .map_err(said)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(said)
     }
 }
 

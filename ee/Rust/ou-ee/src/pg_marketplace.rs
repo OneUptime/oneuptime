@@ -7,7 +7,7 @@ use crate::cloud_marketplace_adapters::{
     MarketplacePurchase, MarketplacePurchaseFacts, PurchaseStatus,
 };
 use crate::cloud_marketplace_usage::{
-    effective_status, purchase_of, resumes_billing, select_purchases, write_purchase,
+    effective_status, opt_purchase_of, resumes_billing, select_purchases, write_purchase,
 };
 use crate::marketplace::{
     purchase_cookies, CloudMarketplaceKind, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
@@ -506,15 +506,15 @@ impl PgMarketplaceStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let id: Uuid = row.get("_id");
-        let raw_mp: String = row.get("marketplace");
+        let id: Uuid = row.try_get("_id").map_err(mp_err_str)?;
+        let raw_mp: String = row.try_get("marketplace").map_err(mp_err_str)?;
         let Some(marketplace) = parse_marketplace_kind(&raw_mp) else {
             return Ok(None);
         };
-        let external_id: String = row.get("externalSubscriptionId");
-        let status: String = row.get("status");
-        let project_id: Option<Uuid> = row.get("projectId");
-        let expires_at: DateTime<Utc> = row.get("claimTokenExpiresAt");
+        let external_id: String = row.try_get("externalSubscriptionId").map_err(mp_err_str)?;
+        let status: String = row.try_get("status").map_err(mp_err_str)?;
+        let project_id: Option<Uuid> = row.try_get("projectId").map_err(mp_err_str)?;
+        let expires_at: DateTime<Utc> = row.try_get("claimTokenExpiresAt").map_err(mp_err_str)?;
         Ok(Some((
             id,
             PendingMarketplaceClaim {
@@ -542,7 +542,7 @@ impl PgMarketplaceStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(mp_err_str)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(mp_err_str)
     }
 
     /// The purchase billed through `entitlement_id` (`findPurchaseByEntitlementId`): AWS's
@@ -561,7 +561,7 @@ impl PgMarketplaceStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(mp_err_str)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(mp_err_str)
     }
 
     /// The purchase carries on under the marketplace's new ID for it: an AWS renewal's new
@@ -591,7 +591,7 @@ impl PgMarketplaceStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(mp_err_str)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(mp_err_str)
     }
 
     /// The purchase that bills a project (`findPurchaseForProject`): the one still in force if
@@ -609,7 +609,7 @@ impl PgMarketplaceStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(mp_err_str)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(mp_err_str)
     }
 
     /// Links the purchase to the project the buyer chose, with what the marketplace answered

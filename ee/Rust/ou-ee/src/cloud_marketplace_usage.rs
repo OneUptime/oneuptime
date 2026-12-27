@@ -279,28 +279,52 @@ macro_rules! select_purchases {
 }
 pub(crate) use select_purchases;
 
-pub(crate) fn purchase_of(row: &sqlx::postgres::PgRow) -> Option<MarketplacePurchase> {
-    let marketplace: String = row.get("marketplace");
-    let status: String = row.get("status");
-    Some(MarketplacePurchase {
-        id: row.get("_id"),
-        marketplace: crate::pg_marketplace::parse_marketplace_kind(&marketplace)?,
-        external_subscription_id: row.get("externalSubscriptionId"),
-        external_customer_id: row.get("externalCustomerId"),
-        external_entitlement_id: row.get("externalEntitlementId"),
-        external_offer_id: row.get("externalOfferId"),
-        external_plan_id: row.get("externalPlanId"),
-        quantity: row.get("quantity"),
-        usage_reporting_id: row.get("usageReportingId"),
-        status: PurchaseStatus::parse(&status),
-        external_state: row.get("externalState"),
-        project_id: row.get("projectId"),
-        linked_at: row.get("linkedAt"),
-        is_usage_metered: row.get("isUsageMetered"),
-        usage_reported_until: row.get("usageReportedUntil"),
-        unreported_usage_in_usd: row.get("unreportedUsageInUSD"),
-        details: row.get("details"),
-    })
+pub(crate) fn purchase_of(
+    row: &sqlx::postgres::PgRow,
+) -> Result<Option<MarketplacePurchase>, sqlx::Error> {
+    let marketplace: String = row.try_get("marketplace")?;
+    let status: String = row.try_get("status")?;
+    crate::pg_marketplace::parse_marketplace_kind(&marketplace)
+        .map(|marketplace| {
+            Ok(MarketplacePurchase {
+                id: row.try_get("_id")?,
+                marketplace,
+                external_subscription_id: row.try_get("externalSubscriptionId")?,
+                external_customer_id: row.try_get("externalCustomerId")?,
+                external_entitlement_id: row.try_get("externalEntitlementId")?,
+                external_offer_id: row.try_get("externalOfferId")?,
+                external_plan_id: row.try_get("externalPlanId")?,
+                quantity: row.try_get("quantity")?,
+                usage_reporting_id: row.try_get("usageReportingId")?,
+                status: PurchaseStatus::parse(&status),
+                external_state: row.try_get("externalState")?,
+                project_id: row.try_get("projectId")?,
+                linked_at: row.try_get("linkedAt")?,
+                is_usage_metered: row.try_get("isUsageMetered")?,
+                usage_reported_until: row.try_get("usageReportedUntil")?,
+                unreported_usage_in_usd: row.try_get("unreportedUsageInUSD")?,
+                details: row.try_get("details")?,
+            })
+        })
+        .transpose()
+}
+
+pub(crate) fn opt_purchase_of(
+    row: Option<&sqlx::postgres::PgRow>,
+) -> Result<Option<MarketplacePurchase>, sqlx::Error> {
+    Ok(row.map(purchase_of).transpose()?.flatten())
+}
+
+pub(crate) fn purchases_of(
+    rows: &[sqlx::postgres::PgRow],
+) -> Result<Vec<MarketplacePurchase>, sqlx::Error> {
+    Ok(rows
+        .iter()
+        .map(purchase_of)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 /// A report written down and not yet confirmed, as `resend_pending_reports` reads it: `_id`,
@@ -409,7 +433,7 @@ impl CloudMarketplaceBilling<'_> {
             .fetch_all(self.pool)
             .await
             .map_err(said)?;
-        Ok(rows.iter().filter_map(purchase_of).collect())
+        purchases_of(&rows).map_err(said)
     }
 
     async fn purchase_by_id(&self, id: Uuid) -> Result<Option<MarketplacePurchase>, String> {
@@ -418,7 +442,7 @@ impl CloudMarketplaceBilling<'_> {
             .fetch_optional(self.pool)
             .await
             .map_err(said)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(said)
     }
 }
 
@@ -586,7 +610,10 @@ impl CloudMarketplaceBilling<'_> {
         .fetch_optional(self.pool)
         .await
         .map_err(said)?;
-        let Some(purchase) = row.as_ref().and_then(purchase_of).filter(is_billing) else {
+        let Some(purchase) = opt_purchase_of(row.as_ref())
+            .map_err(said)?
+            .filter(is_billing)
+        else {
             return Ok(None);
         };
         if self.adapters.get(purchase.marketplace).is_none() {
@@ -820,11 +847,15 @@ impl CloudMarketplaceBilling<'_> {
         .fetch_optional(self.pool)
         .await
         .map_err(said)?
-        .map(|row| PricedProject {
-            plan_id: row.get("paymentProviderPlanId"),
-            trial_ends_at: row.get("trialEndsAt"),
-            active_monitors: row.get("currentActiveMonitorsCount"),
-        });
+        .map(|row| -> Result<PricedProject, sqlx::Error> {
+            Ok(PricedProject {
+                plan_id: row.try_get("paymentProviderPlanId")?,
+                trial_ends_at: row.try_get("trialEndsAt")?,
+                active_monitors: row.try_get("currentActiveMonitorsCount")?,
+            })
+        })
+        .transpose()
+        .map_err(said)?;
         let Some(project) = project else {
             return Ok(None);
         };
@@ -1723,5 +1754,48 @@ mod tests {
             start_of_hour(at("2026-12-10T09:59:59Z")),
             at("2026-12-10T09:00:00Z")
         );
+    }
+
+    #[tokio::test]
+    async fn purchase_row_reader_handles_nullable_columns_and_errors_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MarketplaceSubscription" (
+                   "_id", "version", "marketplace", "externalSubscriptionId", "status",
+                   "externalCustomerId", "externalEntitlementId", "externalOfferId",
+                   "externalPlanId", "quantity", "usageReportingId", "externalState",
+                   "projectId", "linkedAt", "isUsageMetered", "usageReportedUntil",
+                   "unreportedUsageInUSD", "details"
+               ) VALUES (
+                   $1, 1, 'AWS', $2, 'Active',
+                   NULL, NULL, NULL,
+                   NULL, NULL, NULL, NULL,
+                   NULL, NULL, TRUE, NULL,
+                   NULL, NULL
+               )"#,
+        )
+        .bind(id)
+        .bind(format!("sub-null-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+
+        let row = sqlx::query(select_purchases!(r#""_id" = $1"#))
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        let parsed = purchase_of(&row)?.ok_or("expected MarketplacePurchase")?;
+        assert_eq!(parsed.id, id);
+        assert!(parsed.external_customer_id.is_none());
+        assert!(parsed.project_id.is_none());
+        assert!(parsed.details.is_none());
+        assert_eq!(parsed.unreported_usage_in_usd, 0.0);
+
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        assert!(purchase_of(&bad_row).is_err());
+        Ok(())
     }
 }
