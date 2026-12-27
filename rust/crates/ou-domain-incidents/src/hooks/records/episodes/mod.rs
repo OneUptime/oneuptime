@@ -1,8 +1,9 @@
 //! `IncidentEpisode`, `AlertEpisode`, and episode state timeline hooks.
 
 use super::*;
+use crate::grouping::{episode_in_the_way, new_episode_refusal};
 use chrono::TimeDelta;
-use ou_model_hooks::record_entries::RecordEntry;
+use ou_model_hooks::record_entries::{display_number, RecordEntry};
 use std::collections::HashMap;
 
 mod timelines;
@@ -27,6 +28,14 @@ impl EpisodeRecord {
         match self {
             Self::Incident => &INCIDENT_EPISODE,
             Self::Alert => &ALERT_EPISODE,
+        }
+    }
+
+    /// Which records it holds.
+    const fn kind(self) -> EpisodeKind {
+        match self {
+            Self::Incident => EpisodeKind::Incident,
+            Self::Alert => EpisodeKind::Alert,
         }
     }
 
@@ -89,17 +98,12 @@ pub(super) struct EpisodeNames {
     /// When its last alert or incident was added.
     last_added_column: &'static str,
     owners_notified_column: &'static str,
-    limit_column: &'static str,
     number_column: &'static str,
     number_with_prefix_column: &'static str,
     member_singular: &'static str,
     member_plural: &'static str,
-    member_singular_title: &'static str,
-    single_membership_rule: &'static str,
     member_privacy_kind: PrivateRecordKind,
 }
-
-const MAX_RECORDS_NAMED_IN_REFUSAL: usize = 10;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,13 +162,10 @@ pub(super) const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
     count_column: "incidentCount",
     last_added_column: "lastIncidentAddedAt",
     owners_notified_column: "isOwnerNotifiedOfIncidentAdded",
-    limit_column: "limitIncidentsToOneEpisode",
     number_column: "incidentNumber",
     number_with_prefix_column: "incidentNumberWithPrefix",
     member_singular: "incident",
     member_plural: "incidents",
-    member_singular_title: "Incident",
-    single_membership_rule: "an incident can be in only one episode in this project",
     member_privacy_kind: PRIV_INCIDENT,
 };
 
@@ -197,13 +198,10 @@ pub(super) const ALERT_EPISODE: EpisodeNames = EpisodeNames {
     count_column: "alertCount",
     last_added_column: "lastAlertAddedAt",
     owners_notified_column: "isOwnerNotifiedOfAlertAdded",
-    limit_column: "limitAlertsToOneEpisode",
     number_column: "alertNumber",
     number_with_prefix_column: "alertNumberWithPrefix",
     member_singular: "alert",
     member_plural: "alerts",
-    member_singular_title: "Alert",
-    single_membership_rule: "an alert can be in only one episode in this project",
     member_privacy_kind: PRIV_ALERT,
 };
 
@@ -250,65 +248,6 @@ fn parse_ids_to_add(value: &Value, names: &EpisodeNames) -> Result<Vec<String>, 
         )));
     }
     Ok(ids)
-}
-
-/// Formats Node's `EpisodeSingleMembership.getNewEpisodeRefusal`.
-fn format_new_episode_single_membership_refusal(
-    names: &EpisodeNames,
-    record_labels: &[Option<String>],
-) -> String {
-    let count = record_labels.len();
-    let labels: Vec<&str> = record_labels.iter().filter_map(Option::as_deref).collect();
-    if count <= 1 {
-        let subject = match labels.first() {
-            Some(label) => format!("{} {label}", names.member_singular_title),
-            None => format!("One of the {}", names.member_plural),
-        };
-        return format!(
-            "{subject} is already in an episode, and {}. Leave it out, or remove it from its episode first.",
-            names.single_membership_rule
-        );
-    }
-    let subject = if labels.len() == count {
-        let named = &labels[..labels.len().min(MAX_RECORDS_NAMED_IN_REFUSAL)];
-        let rest = labels.len() - named.len();
-        if rest > 0 {
-            let noun = if rest == 1 {
-                names.member_singular
-            } else {
-                names.member_plural
-            };
-            format!("{} and {rest} more {noun}", named.join(", "))
-        } else if named.len() <= 1 {
-            named.first().copied().unwrap_or_default().to_string()
-        } else {
-            format!(
-                "{} and {}",
-                named[..named.len() - 1].join(", "),
-                named[named.len() - 1]
-            )
-        }
-    } else {
-        format!("{count} of the {}", names.member_plural)
-    };
-    format!(
-        "{subject} are already in an episode, and {}. Leave them out, or remove them from their episodes first.",
-        names.single_membership_rule
-    )
-}
-
-fn record_label_from_row(row: &PgRow, names: &EpisodeNames) -> Option<String> {
-    if let Some(prefixed) = row
-        .get(names.number_with_prefix_column)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(prefixed.to_string());
-    }
-    row.get(names.number_column)
-        .and_then(Value::as_i64)
-        .map(|n| format!("#{n}"))
 }
 
 /// Validates `miscDataProps.incidentIdsToAdd` / `alertIdsToAdd` before episode creation
@@ -489,56 +428,26 @@ async fn validate_members_for_new_episode(
         }
     }
 
-    // 4. Enforce single-episode membership if enabled on the project.
+    // 4. None that is in an episode already, where the project allows one for each.
     let id_uuids: Vec<Uuid> = ids
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
     if let (Some(pool), Ok(proj_uuid)) = (postgres, Uuid::parse_str(project_id)) {
-        let limit_one: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COALESCE("{limit_col}", FALSE)
-               FROM "Project"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            limit_col = names.limit_column
-        )))
-        .bind(proj_uuid)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?
-        .unwrap_or(false);
-        if limit_one && !id_uuids.is_empty() {
-            let held: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                r#"SELECT DISTINCT "{rec_col}"
-                   FROM "{member_table}"
-                   WHERE "projectId" = $1
-                     AND "{rec_col}" = ANY($2::uuid[])
-                     AND "deletedAt" IS NULL"#,
-                rec_col = names.member_record_column,
-                member_table = names.member_table,
-            )))
-            .bind(proj_uuid)
-            .bind(&id_uuids)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if !held.is_empty() {
-                let held_set: HashSet<String> = held
-                    .into_iter()
-                    .map(|u| u.to_string().to_ascii_lowercase())
-                    .collect();
-                let labels: Vec<Option<String>> = ids
-                    .iter()
-                    .filter(|id| held_set.contains(&id.to_ascii_lowercase()))
-                    .map(|id| {
-                        row_by_id
-                            .get(&id.to_ascii_lowercase())
-                            .and_then(|row| record_label_from_row(row, names))
-                    })
-                    .collect();
-                return Err(DbError::BadData(
-                    format_new_episode_single_membership_refusal(names, &labels),
-                ));
+        let kind = episode.kind();
+        let mut held = Vec::new();
+        for id in &id_uuids {
+            let in_the_way = episode_in_the_way(pool, kind, (proj_uuid, *id), None)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+            if in_the_way.is_some() {
+                let row = row_by_id.get(&id.to_string());
+                let number = row.map(|row| display_number(row, names.number_column));
+                held.push(number.unwrap_or_default());
             }
+        }
+        if !held.is_empty() {
+            return refuse(new_episode_refusal(kind, &held));
         }
 
         // 5. Find most severe severity among validated members.

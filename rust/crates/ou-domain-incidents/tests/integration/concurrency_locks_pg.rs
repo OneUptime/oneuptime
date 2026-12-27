@@ -728,7 +728,7 @@ async fn concurrent_grouping_of_same_record_respects_limit_to_one_episode() -> T
         let (outcome, _) = handle.await??;
         match outcome {
             GroupingOutcome::CreatedEpisode { episode_id, .. }
-            | GroupingOutcome::AddedToExistingEpisode { episode_id, .. } => {
+            | GroupingOutcome::HeldByEpisode { episode_id } => {
                 episode_ids.insert(episode_id);
             }
             other => return Err(format!("unexpected outcome: {other:?}").into()),
