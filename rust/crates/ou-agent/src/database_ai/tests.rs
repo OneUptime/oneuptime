@@ -1714,3 +1714,103 @@ async fn mongodb_cancel_query_kills_only_a_running_client_operation() -> TestRes
     assert_eq!(mongo.commands.lock().len(), before);
     Ok(())
 }
+
+/// A MongoDB server that does not skip the empty SCRAM exchange asks for one more `saslContinue`
+/// with an empty payload; one that never answers `done: true` is refused.
+#[tokio::test]
+async fn mongodb_scram_handles_empty_exchange_and_refuses_stalled_conversation() -> TestResult {
+    async fn start_scram_server(
+        finish_on_empty: bool,
+    ) -> Result<(u16, tokio::task::JoinHandle<()>), Box<dyn std::error::Error + Send + Sync>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut scram: Option<(String, String)> = None;
+                    let mut continues = 0usize;
+                    loop {
+                        let mut header = [0u8; 16];
+                        if stream.read_exact(&mut header).await.is_err() {
+                            return;
+                        }
+                        let length =
+                            i32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                        let request_id =
+                            i32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                        let mut body = vec![0u8; usize::try_from(length).unwrap_or(16) - 16];
+                        if stream.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let Ok(command) = super::mongo_wire::decode_op_msg_body(&body) else {
+                            return;
+                        };
+                        let name = command
+                            .entries()
+                            .first()
+                            .map(|(k, _)| k.as_str())
+                            .unwrap_or_default();
+                        let answer = if name == "saslContinue" {
+                            continues += 1;
+                            if continues == 1 {
+                                let mut first = mongo_answer(&command, &mut scram);
+                                if let Bson::Doc(ref mut pairs) = first {
+                                    for (k, v) in pairs.iter_mut() {
+                                        if k == "done" {
+                                            *v = Bson::Bool(false);
+                                        }
+                                    }
+                                }
+                                first
+                            } else {
+                                ok_reply(vec![
+                                    ("conversationId", Bson::Int32(1)),
+                                    ("done", Bson::Bool(finish_on_empty)),
+                                    ("payload", Bson::Binary(0, Vec::new())),
+                                ])
+                            }
+                        } else {
+                            mongo_answer(&command, &mut scram)
+                        };
+                        let mut message = super::mongo_wire::encode_op_msg(1, &answer);
+                        message[8..12].copy_from_slice(&request_id.to_le_bytes());
+                        if stream.write_all(&message).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Ok((port, handle))
+    }
+
+    let (ok_port, ok_server) = start_scram_server(true).await?;
+    let ok_env = env(&[
+        ("DATABASE_SYSTEM", "mongodb"),
+        ("DATABASE_ENDPOINT", &format!("127.0.0.1:{ok_port}")),
+        ("DATABASE_USERNAME", MONGO_USER),
+        ("DATABASE_PASSWORD", MONGO_PASSWORD),
+    ]);
+    let executor = DatabaseExecutor::new();
+    let ping = executor.execute(&ok_env, &guarded("db ping", None)).await;
+    ok_server.abort();
+    assert!(ping.success, "{ping:?}");
+
+    let (stall_port, stall_server) = start_scram_server(false).await?;
+    let stall_env = env(&[
+        ("DATABASE_SYSTEM", "mongodb"),
+        ("DATABASE_ENDPOINT", &format!("127.0.0.1:{stall_port}")),
+        ("DATABASE_USERNAME", MONGO_USER),
+        ("DATABASE_PASSWORD", MONGO_PASSWORD),
+    ]);
+    let stalled = executor
+        .execute(&stall_env, &guarded("db ping", None))
+        .await;
+    stall_server.abort();
+    assert!(!stalled.success, "{stalled:?}");
+    assert!(
+        error_of(&stalled).contains("did not finish the SCRAM conversation"),
+        "{stalled:?}"
+    );
+    Ok(())
+}

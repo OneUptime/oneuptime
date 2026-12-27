@@ -94,6 +94,7 @@ pub fn decode_op_msg_body(body: &[u8]) -> Result<Obj, String> {
                     .and_then(|bytes| bytes.try_into().ok())
                     .map(i32::from_le_bytes)
                     .and_then(|size| usize::try_from(size).ok())
+                    .filter(|&size| size >= 4 && size <= rest.len())
                     .ok_or("a short document sequence")?;
                 at += size;
             }
@@ -364,5 +365,59 @@ impl MongoConnection for MongoWireConnection {
 
     async fn close(mut self: Box<Self>) {
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.stream.shutdown()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_op_msg_body_skips_valid_kind1_and_rejects_malformed_sections() -> Result<(), String> {
+        let payload = encode_document(&doc(vec![("ok", Bson::Double(1.0))]));
+        // Valid kind-1 section (size = 4 + identifier "docs\0" = 9) followed by kind-0 body + CRC32 checksum flag.
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&1u32.to_le_bytes()); // flags = checksumPresent
+        msg.push(1); // kind 1
+        let seq_id = b"docs\0";
+        let seq_size = i32::try_from(4 + seq_id.len()).map_err(|e| e.to_string())?;
+        msg.extend_from_slice(&seq_size.to_le_bytes());
+        msg.extend_from_slice(seq_id);
+        msg.push(0); // kind 0
+        msg.extend_from_slice(&payload);
+        msg.extend_from_slice(&[0u8; 4]); // trailing checksum
+        let decoded = decode_op_msg_body(&msg)?;
+        assert_eq!(decoded.at("ok"), Val::Num(1.0));
+
+        // Kind-1 with size < 4 (0 or 3) must fail rather than looping inside the size header.
+        for bad_size in [0i32, 3i32, -1i32] {
+            let mut bad = Vec::new();
+            bad.extend_from_slice(&0u32.to_le_bytes());
+            bad.push(1);
+            bad.extend_from_slice(&bad_size.to_le_bytes());
+            bad.push(0);
+            bad.extend_from_slice(&payload);
+            assert!(
+                decode_op_msg_body(&bad).is_err(),
+                "size {bad_size} must be rejected"
+            );
+        }
+
+        // Kind-1 with size exceeding remaining bytes must fail even after a valid kind-0 section.
+        let mut oversized = Vec::new();
+        oversized.extend_from_slice(&0u32.to_le_bytes());
+        oversized.push(0);
+        oversized.extend_from_slice(&payload);
+        oversized.push(1);
+        oversized.extend_from_slice(&100i32.to_le_bytes());
+        oversized.extend_from_slice(b"short");
+        assert!(decode_op_msg_body(&oversized).is_err());
+
+        // Unknown section kind must fail.
+        let mut unknown = Vec::new();
+        unknown.extend_from_slice(&0u32.to_le_bytes());
+        unknown.push(2);
+        assert!(decode_op_msg_body(&unknown).is_err());
+        Ok(())
     }
 }
