@@ -219,9 +219,12 @@ impl ModelHooks for MonitorBillingHooks {
                     "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more monitors.".to_string(),
                 ));
             }
-            if let Some(limit) = ActiveMonitorPlanLimit::resolve(
+            let free_limit = usize::try_from(self.runtime.free_plan_limits().active_monitors)
+                .unwrap_or(usize::MAX);
+            if let Some(limit) = ActiveMonitorPlanLimit::resolve_with_free_limit(
                 active_monitors_limit.map(i64::from),
                 plan_name.as_deref() == Some("Free"),
+                free_limit,
             ) {
                 let store = PgBillingStore::new(pool.clone());
                 let count = store
@@ -331,9 +334,13 @@ impl ModelHooks for MonitorBillingHooks {
                     if let Some((plan_name, _, active_monitors_limit)) =
                         plan_states.get(&project_id)
                     {
-                        if let Some(limit) = ActiveMonitorPlanLimit::resolve(
+                        let free_limit =
+                            usize::try_from(self.runtime.free_plan_limits().active_monitors)
+                                .unwrap_or(usize::MAX);
+                        if let Some(limit) = ActiveMonitorPlanLimit::resolve_with_free_limit(
                             active_monitors_limit.map(i64::from),
                             plan_name.as_deref() == Some("Free"),
+                            free_limit,
                         ) {
                             let store = PgBillingStore::new(pool.clone());
                             let count = store

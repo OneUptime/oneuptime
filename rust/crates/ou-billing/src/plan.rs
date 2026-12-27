@@ -261,9 +261,24 @@ pub struct ActiveMonitorPlanLimit {
 
 impl ActiveMonitorPlanLimit {
     /// Resolves the lower of `project_limit` (`Project.activeMonitorsLimit`, ignoring `<= 0`)
-    /// and the Free plan cap (`10`, when `is_free_plan` is true), matching Node's
+    /// and the default Free plan cap (`10`, when `is_free_plan` is true), matching Node's
     /// `ActiveMonitorLimit.getLimitOfPlan`.
     pub fn resolve(project_limit: Option<i64>, is_free_plan: bool) -> Option<Self> {
+        Self::resolve_with_free_limit(
+            project_limit,
+            is_free_plan,
+            ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN,
+        )
+    }
+
+    /// Resolves the lower of `project_limit` (`Project.activeMonitorsLimit`, ignoring `<= 0`)
+    /// and `free_plan_limit` (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, when `is_free_plan`
+    /// is true), matching Node's `ActiveMonitorLimit.getLimitOfPlan`.
+    pub fn resolve_with_free_limit(
+        project_limit: Option<i64>,
+        is_free_plan: bool,
+        free_plan_limit: usize,
+    ) -> Option<Self> {
         let project = project_limit
             .filter(|&v| v >= 1)
             .and_then(|v| usize::try_from(v).ok())
@@ -272,7 +287,7 @@ impl ActiveMonitorPlanLimit {
                 kind: ActiveMonitorLimitKind::Plan,
             });
         let free = is_free_plan.then_some(Self {
-            limit: ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN,
+            limit: free_plan_limit,
             kind: ActiveMonitorLimitKind::FreePlan,
         });
         match (project, free) {
@@ -585,6 +600,27 @@ mod tests {
             })
         );
         assert_eq!(ActiveMonitorPlanLimit::resolve(Some(0), false), None);
+        assert_eq!(
+            ActiveMonitorPlanLimit::resolve_with_free_limit(None, true, 25),
+            Some(ActiveMonitorPlanLimit {
+                limit: 25,
+                kind: ActiveMonitorLimitKind::FreePlan,
+            })
+        );
+        assert_eq!(
+            ActiveMonitorPlanLimit::resolve_with_free_limit(Some(15), true, 25),
+            Some(ActiveMonitorPlanLimit {
+                limit: 15,
+                kind: ActiveMonitorLimitKind::Plan,
+            })
+        );
+        assert_eq!(
+            ActiveMonitorPlanLimit::resolve_with_free_limit(None, true, 0),
+            Some(ActiveMonitorPlanLimit {
+                limit: 0,
+                kind: ActiveMonitorLimitKind::FreePlan,
+            })
+        );
 
         let free_lim = free.unwrap_or(ActiveMonitorPlanLimit {
             limit: 10,

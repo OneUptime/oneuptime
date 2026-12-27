@@ -23,8 +23,8 @@ pub(super) async fn enforce_payg_required(
 ) -> Result<(), DbError> {
     let store = Arc::new(PgBillingStore::new(pool.clone()));
     let payg = PgPayAsYouGoService::new(store, runtime.cache.clone(), runtime.plans.clone());
-    let authorized = payg
-        .authorize_usage_now(
+    let allowed = payg
+        .require_pay_as_you_go(
             project_id,
             runtime.is_billing_enabled,
             runtime.provider.as_deref(),
@@ -32,7 +32,7 @@ pub(super) async fn enforce_payg_required(
         )
         .await
         .map_err(DbError::Database)?;
-    if authorized.is_none() {
+    if !allowed {
         return Err(DbError::PaymentRequired(
             crate::billing::NO_PAYMENT_METHODS_MESSAGE.to_string(),
         ));
