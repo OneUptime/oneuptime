@@ -1,5 +1,6 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
+mod beside;
 mod boot_warnings;
 mod datastores;
 mod migrate;
@@ -927,8 +928,14 @@ async fn serve_with_shutdown_and_drain_inner(
         .await
         .map_err(ServeFailure::Unrecorded)?;
 
-    let addr = address(&config.bind_host, config.port);
-    let listener = listen(&config.bind_host, config.port)
+    let is_beside_another = beside::another_serves(env, config.port).await;
+    let open_to = if is_beside_another {
+        beside::THIS_CONTAINER
+    } else {
+        &config.bind_host
+    };
+    let addr = address(open_to, config.port);
+    let listener = listen(open_to, config.port)
         .await
         .map_err(|e| ServeFailure::Unrecorded(format!("failed to bind {addr}: {e}")))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
@@ -978,7 +985,8 @@ async fn serve_with_shutdown_and_drain_inner(
     }));
 
     let boot_router = ou_runtime::build_runtime_router(state.clone(), Router::new());
-    let swappable_router = ou_app::features::swappable_router(boot_router, active_router_rx);
+    let swappable_router =
+        ou_app::features::swappable_router(boot_router, active_router_rx.clone());
 
     // OneUptime's own metrics, sent over OTLP and served for Prometheus, as each Node App
     // process sent and served them (#14608): from the start, so `/metrics` on
@@ -1059,13 +1067,38 @@ async fn serve_with_shutdown_and_drain_inner(
         spawn_mqtt_tcp_task(cfg, routes_rx.clone(), &internal_shutdown, fatal_tx.clone())
     });
 
-    serve_router_with_bounded_drain(
-        listener,
-        swappable_router,
-        internal_shutdown.subscribe(),
-        drain_timeout,
-    )
-    .await;
+    let listener = if is_beside_another {
+        beside::open_once_ready(
+            config,
+            listener,
+            swappable_router.clone(),
+            active_router_rx,
+            internal_shutdown.subscribe(),
+        )
+        .await
+    } else {
+        Ok(listener)
+    };
+    let refusing = match listener {
+        Ok(listener) => {
+            serve_router_with_bounded_drain(
+                listener,
+                swappable_router,
+                internal_shutdown.subscribe(),
+                drain_timeout,
+            )
+            .await;
+            Some(tokio::spawn(beside::refuse_for_a_while(
+                env.clone(),
+                config.port,
+            )))
+        }
+        Err(error) => {
+            fatal_tx.send_replace(Some(error));
+            internal_shutdown.trigger(state.gate());
+            None
+        }
+    };
     gate_task.abort();
     fault_task.abort();
     compose_task.abort();
@@ -1117,6 +1150,9 @@ async fn serve_with_shutdown_and_drain_inner(
     {
         own_telemetry_task.abort();
         let _ = own_telemetry_task.await;
+    }
+    if let Some(refusing) = refusing {
+        let _ = refusing.await;
     }
 
     if let Some(fatal) = fatal {
