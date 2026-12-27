@@ -731,6 +731,74 @@ async fn a_mobile_global_saml_sign_in_that_stops_goes_back_to_the_app() -> TestR
     Ok(())
 }
 
+/// Replaying the same SAML response across alternate UUID spellings of the provider ID (for
+/// example, non-hyphenated vs canonical hyphenated UUID) must be rejected by the same one-time-use
+/// guard on both Global SSO and Project SSO ACS routes (`ebacc47a761`, #21239).
+async fn a_saml_response_cannot_be_replayed_under_another_uuid_spelling_of_its_provider(
+) -> TestResult {
+    let app = app_with_status_page()?;
+    let idp = Idp::new()?;
+    let server = format!("https://{HOST}");
+
+    // 1. Global SSO: claim via non-hyphenated UUID, then replay via canonical hyphenated UUID.
+    let global_uuid = Uuid::new_v4();
+    let global_id = global_uuid.to_string();
+    let global_simple = global_uuid.simple().to_string();
+    let mut global_provider = saml_provider(&global_id, &idp, &[]);
+    global_provider.owner_id = None;
+    app.store.seed_saml_provider(global_provider);
+    let global_canonical_url = format!("{server}/identity/global-idp-login/{global_id}");
+    let global_simple_url = format!("{server}/identity/global-idp-login/{global_simple}");
+    let global_xml = idp.response_for_recipients(
+        &[&global_canonical_url, &global_simple_url],
+        &server,
+        "ada@example.com",
+    )?;
+    let global_form = saml_form(&STANDARD.encode(global_xml));
+
+    let (first_status, first_body) =
+        post_form(&app, &Acs::Global.path(&global_simple), &global_form, None).await?;
+    assert_ne!(
+        first_status,
+        StatusCode::BAD_REQUEST,
+        "first Global SSO sign-in via non-hyphenated provider UUID should succeed: {first_body}"
+    );
+    let replay_answer = post_form(&app, &Acs::Global.path(&global_id), &global_form, None).await?;
+    assert_eq!(
+        replay_answer,
+        refused("SAML response was already used. Sign in again.")
+    );
+
+    // 2. Project SSO: claim via non-hyphenated UUID, then replay via canonical hyphenated UUID.
+    let proj_sso_uuid = Uuid::new_v4();
+    let proj_sso_id = proj_sso_uuid.to_string();
+    let proj_sso_simple = proj_sso_uuid.simple().to_string();
+    let proj_provider = saml_provider(&proj_sso_id, &idp, &[]);
+    app.store.seed_saml_provider(proj_provider);
+    let proj_canonical_url = format!("{server}/identity/idp-login/{PROJECT}/{proj_sso_id}");
+    let proj_simple_url = format!("{server}/identity/idp-login/{PROJECT}/{proj_sso_simple}");
+    let proj_xml = idp.response_for_recipients(
+        &[&proj_canonical_url, &proj_simple_url],
+        &server,
+        "ada@example.com",
+    )?;
+    let proj_form = saml_form(&STANDARD.encode(proj_xml));
+
+    let (first_proj_status, first_proj_body) =
+        post_form(&app, &Acs::Project.path(&proj_sso_simple), &proj_form, None).await?;
+    assert_ne!(
+        first_proj_status,
+        StatusCode::BAD_REQUEST,
+        "first Project SSO sign-in via non-hyphenated provider UUID should succeed: {first_proj_body}"
+    );
+    let proj_replay = post_form(&app, &Acs::Project.path(&proj_sso_id), &proj_form, None).await?;
+    assert_eq!(
+        proj_replay,
+        refused("SAML response was already used. Sign in again.")
+    );
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     every_route_gives_its_own_early_answer,
     a_provider_that_is_off_or_anothers_is_not_found,
@@ -739,4 +807,5 @@ ou_auth::twin_tests!(
     sign_in_again_through_a_provider_since_gone_goes_to_the_sign_in_page,
     a_saml_response_is_checked_in_nodes_order,
     a_mobile_global_saml_sign_in_that_stops_goes_back_to_the_app,
+    a_saml_response_cannot_be_replayed_under_another_uuid_spelling_of_its_provider,
 );

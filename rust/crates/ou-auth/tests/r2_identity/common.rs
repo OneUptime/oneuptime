@@ -639,4 +639,43 @@ impl Idp {
             sp.reply_url
         ))
     }
+
+    /// A signed SAML response carrying bearer `SubjectConfirmation` elements for every address in
+    /// `recipients` and `Audience` set to `audience` (omitting optional `Response@Destination`),
+    /// used to test replay protection across alternate Reply URL spellings (#21239).
+    pub fn response_for_recipients(
+        &self,
+        recipients: &[&str],
+        audience: &str,
+        email: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let now = Utc::now();
+        let (nb, noa, at) = (
+            (now - Duration::seconds(30)).to_rfc3339(),
+            (now + Duration::seconds(300)).to_rfc3339(),
+            now.to_rfc3339(),
+        );
+        let assertion_id = format!("_a_{}", Uuid::new_v4().simple());
+        let confirmations: String = recipients
+            .iter()
+            .map(|recipient| {
+                format!(
+                    r#"<saml:SubjectConfirmation Method="{SAML_BEARER_METHOD}"><saml:SubjectConfirmationData Recipient="{recipient}" NotOnOrAfter="{noa}"/></saml:SubjectConfirmation>"#
+                )
+            })
+            .collect();
+        let assertion = format!(
+            r#"<saml:Assertion xmlns:saml="{SAML2_ASSERTION_NS}" ID="{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer>{ISSUER}</saml:Issuer><saml:Subject><saml:NameID>{email}</saml:NameID>{confirmations}</saml:Subject><saml:Conditions NotBefore="{nb}" NotOnOrAfter="{noa}"><saml:AudienceRestriction><saml:Audience>{audience}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="{at}" SessionIndex="_si_1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement></saml:Assertion>"#
+        );
+        let signature = build_enveloped_rsa_sha256_signature_xml(
+            &assertion,
+            &assertion_id,
+            &self.key,
+            Some(&cert_pem_to_raw_b64(&self.cert)?),
+        )?;
+        let assertion = assertion.replace("</saml:Issuer>", &format!("</saml:Issuer>{signature}"));
+        Ok(format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}" ID="_r_{assertion_id}" Version="2.0" IssueInstant="{at}"><saml:Issuer xmlns:saml="{SAML2_ASSERTION_NS}">{ISSUER}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{SAML_STATUS_SUCCESS}"/></samlp:Status>{assertion}</samlp:Response>"#
+        ))
+    }
 }
