@@ -1,9 +1,10 @@
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use futures::stream;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -41,6 +42,7 @@ use ou_security::{ClientIpResolver, ClusterKeyAuthorization};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -3849,5 +3851,121 @@ async fn server_monitor_ingest_verifies_secret_key_before_body_decode_or_queuein
         Some("5")
     );
     assert!(fail_jobs.snapshot().is_empty());
+    Ok(())
+}
+
+/// Regression test for #21325: `POST /incoming-email/sendgrid/{secret}` must refuse
+/// unconfigured (400/503) and wrong-secret (403) requests before reading a single byte
+/// of the request body, and enforce the 50 MiB limit once authenticated.
+#[tokio::test]
+async fn incoming_email_sendgrid_refuses_before_reading_body_and_enforces_limit() -> TestResult {
+    let counting_body = |polls: Arc<AtomicUsize>| {
+        Body::from_stream(stream::poll_fn(move |_cx| {
+            let n = polls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                std::task::Poll::Ready(Some(Ok::<Bytes, std::io::Error>(Bytes::from_static(
+                    b"{\"to\":\"monitor-abc@inbound.oneuptime.com\"}",
+                ))))
+            } else {
+                std::task::Poll::Ready(None)
+            }
+        }))
+    };
+
+    let (state, jobs, _buf) = ProbeIngestState::in_memory();
+    let app = probe_ingest::router(state.clone());
+
+    // 1. Missing INBOUND_EMAIL_DOMAIN -> 400 with zero body reads
+    let polls_400 = Arc::new(AtomicUsize::new(0));
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/any-secret")
+            .body(counting_body(Arc::clone(&polls_400)))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        polls_400.load(Ordering::SeqCst),
+        0,
+        "unconfigured domain must not read request body"
+    );
+
+    // 2. Shipped/placeholder INBOUND_EMAIL_WEBHOOK_SECRET -> 503 with zero body reads
+    state.set_inbound_email(
+        Some("inbound.oneuptime.com".to_string()),
+        Some("secret".to_string()),
+    );
+    let polls_503 = Arc::new(AtomicUsize::new(0));
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/secret")
+            .body(counting_body(Arc::clone(&polls_503)))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        polls_503.load(Ordering::SeqCst),
+        0,
+        "unconfigured webhook secret must not read request body"
+    );
+
+    // 3. Wrong path secret -> 403 with zero body reads
+    state.set_inbound_email(
+        Some("inbound.oneuptime.com".to_string()),
+        Some("real-sendgrid-secret-21325".to_string()),
+    );
+    let polls_403 = Arc::new(AtomicUsize::new(0));
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/probe-ingest/incoming-email/sendgrid/wrong-secret")
+            .body(counting_body(Arc::clone(&polls_403)))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(
+        polls_403.load(Ordering::SeqCst),
+        0,
+        "wrong webhook secret must not read request body"
+    );
+
+    // 4. Authenticated request with Content-Length over 50 MiB -> 413 without reading body
+    let polls_413 = Arc::new(AtomicUsize::new(0));
+    let over_limit = (ou_ingest::secondary::LARGE_BODY_LIMIT + 1).to_string();
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/real-sendgrid-secret-21325")
+            .header("content-length", over_limit)
+            .body(counting_body(Arc::clone(&polls_413)))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        polls_413.load(Ordering::SeqCst),
+        0,
+        "declared Content-Length over 50 MiB must be refused before reading body"
+    );
+
+    // 5. Authenticated valid JSON payload reads body and enqueues job
+    let polls_200 = Arc::new(AtomicUsize::new(0));
+    let (st, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/incoming-email/sendgrid/real-sendgrid-secret-21325")
+            .header("content-type", "application/json")
+            .body(counting_body(Arc::clone(&polls_200)))?,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(polls_200.load(Ordering::SeqCst) >= 1);
+    assert_eq!(jobs.snapshot().len(), 1);
     Ok(())
 }
