@@ -30,7 +30,7 @@ use crate::governance::{
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::incident_follow_up::{check_again_if_due, why_again, WhyAgain};
-use crate::insight_triage::{allowance_of_triage, insight_summary, keep_triage};
+use crate::insight_triage::{self, allowance_of_triage, insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
 use crate::investigation_context::{self, log_stall, RunSubject, StartingContext};
 use crate::investigation_coverage::{CoveredAlerts, Opening};
@@ -45,7 +45,7 @@ use crate::investigation_recording::{
     InvestigationRecordingRunLimits,
 };
 use crate::investigation_report::{
-    build_branded_report, with_lead, InfrastructureCalls, ReportCitation,
+    build_report, with_lead, InfrastructureCalls, ReportCitation, AI_ROOT_CAUSE_REPORT_HEADING,
 };
 use crate::llm::{LLMMessage, LLMProviderConfig, LLMToolDefinition, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
@@ -595,8 +595,16 @@ async fn brief(
                 input_schema: def.input_schema,
             })
             .collect();
+    // Whoever opens an insight was not paged for it: its triage is asked for a few lines, not for
+    // the report of an investigation.
+    let is_triage = run.subject_kind == "insight";
+    let persona = if is_triage {
+        insight_triage::PERSONA
+    } else {
+        INVESTIGATION_PERSONA
+    };
     let mut system = format!(
-        "{}\n\n{INVESTIGATION_PERSONA}",
+        "{}\n\n{persona}",
         build_run_system_prompt(prompt_time, &offered_tools, RunActs::Never)
     );
     let mut addenda = instructions;
@@ -611,7 +619,11 @@ async fn brief(
     }
     Ok(Some(Briefing {
         system,
-        question: format!("{INVESTIGATION_QUESTION}\n\n{context}"),
+        question: if is_triage {
+            context.clone()
+        } else {
+            format!("{INVESTIGATION_QUESTION}\n\n{context}")
+        },
         context_text: context,
         additional_instructions,
         offered_tools,
@@ -1156,7 +1168,14 @@ async fn finalize_and_post_investigation_report(
     // The report as it is posted, kept and shown: the heading, why it was written when it is not
     // the first, the analysis, the note of a limit that stopped the run, the evidence it checked
     // (Node's `buildBrandedMarkdown`).
-    let mut posted = build_branded_report(
+    let heading = if subject_kind == "insight" {
+        insight_triage::REPORT_HEADING
+    } else {
+        AI_ROOT_CAUSE_REPORT_HEADING
+    };
+    let mut posted = build_report(
+        heading,
+        None,
         report,
         result.stop_note.as_deref(),
         citations,
