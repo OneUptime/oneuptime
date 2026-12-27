@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::auto_remediation::command_plan::{CommandStepType, PlanCommand, PolicyVerdict};
+use crate::auto_remediation::git_ops::GitOpsController;
 use crate::auto_remediation::suggestion::{Suggestion, SuggestionType};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -259,5 +260,71 @@ async fn git_ops_inspector_inspect_changed_and_put_back_now_cover_live_agent_rea
     assert!(!reverted.is_empty());
 
     responder.abort();
+
+    // Multi-hop owner chain: ReplicaSet -> Deployment (owned by ArgoCD).
+    let rs_cmd = sample_plan_cmd(
+        CommandStepType::Kubectl,
+        "kubectl scale replicaset/checkout-rs --replicas=5 -n prod",
+        Some(cluster_id),
+    );
+    let rpool2 = pool.clone();
+    let responder2 = tokio::spawn(async move {
+        let rs_obj = json!({
+            "kind": "ReplicaSet",
+            "metadata": {
+                "name": "checkout-rs",
+                "namespace": "prod",
+                "ownerReferences": [{ "kind": "Deployment", "name": "checkout", "controller": true }]
+            },
+            "spec": { "replicas": 2 }
+        })
+        .to_string();
+        let deploy_obj = json!({
+            "kind": "Deployment",
+            "metadata": {
+                "name": "checkout",
+                "namespace": "prod",
+                "annotations": { "argocd.argoproj.io/tracking-id": "shop:apps/Deployment:prod/checkout" }
+            }
+        })
+        .to_string();
+        for _ in 0..120 {
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                r#"SELECT "_id", "stepId" FROM "RunnerJob" WHERE "projectId" = $1 AND "status" = 'Pending'"#,
+            )
+            .bind(project_id)
+            .fetch_all(&rpool2)
+            .await
+            .unwrap_or_default();
+            for (jid, step_id) in rows {
+                let body = if step_id.ends_with("-owner-1") {
+                    &deploy_obj
+                } else {
+                    &rs_obj
+                };
+                let _ = sqlx::query(
+                    r#"UPDATE "RunnerJob" SET "status" = 'Succeeded', "output" = $2, "exitCode" = 0, "completedAt" = now()
+                       WHERE "_id" = $1"#,
+                )
+                .bind(jid)
+                .bind(body)
+                .execute(&rpool2)
+                .await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    });
+
+    let multi = inspect(&pool, &fix, &rs_cmd)
+        .await
+        .ok_or("expected multi-hop inspection")?;
+    let git_ops = multi
+        .git_ops
+        .ok_or("expected ArgoCD owner from Deployment")?;
+    assert_eq!(git_ops.object_kind, "deployment");
+    assert_eq!(git_ops.object_name, "checkout");
+    assert_eq!(git_ops.controller, GitOpsController::ArgoCd);
+    responder2.abort();
+
     Ok(())
 }

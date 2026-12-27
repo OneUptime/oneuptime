@@ -278,6 +278,14 @@ mod tests {
             decide_telemetry_leak_verdict(deployed, week_after, "version 2.4.1", &quiet);
         assert_eq!(unverifiable.status, FixProductionStatus::Unverifiable);
         assert!(unverifiable.summary.contains("too little to tell"));
+
+        let (_, six_hours_after) = at(6);
+        let watching =
+            decide_telemetry_leak_verdict(deployed, six_hours_after, "version 2.4.1", &quiet);
+        assert_eq!(watching.status, FixProductionStatus::Watching);
+        assert!(watching
+            .summary
+            .contains("shipped the fix, and has written none of the data since"));
     }
 
     #[test]
