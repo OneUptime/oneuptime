@@ -205,6 +205,11 @@ async fn schedules_that_cannot_be_read_are_told_once_after_an_upgrade() -> TestR
     let told = store.list_logs_for_workflow("broken", 10).await?;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].workflow_status, WorkflowStatus::NotScheduled);
+    assert_eq!(
+        Uuid::parse_str(&told[0].id)?.get_version_num(),
+        7,
+        "WorkflowLog is @TimeOrderedIds() and must stamp UUIDv7 IDs for NotScheduled rows"
+    );
     for quiet in ["fine", "off", "unset"] {
         let logs = store.list_logs_for_workflow(quiet, 10).await?;
         assert!(logs.is_empty(), "{quiet}: {logs:?}");
