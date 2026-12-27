@@ -93,8 +93,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a template's description, stored for an operator to edit",
   "packages/Common/Utils/Suggestions/TracePerformanceFixSuggestion.ts":
     "the API's refusal, in the words the docs quote",
-  "packages/Common/Utils/Slo/SloFeedMarkdown.ts":
-    "an SLO feed item the server writes and stores as Markdown",
   "packages/Common/Utils/AuditLog/AuditLogValues.ts":
     "what an audit entry records in place of JSON too large to keep, stored and sent to syslog as written",
   "packages/Common/UI/Utils/AIChatExport/ChatWidgetData.ts":
@@ -1354,8 +1352,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "the API's refusal of an OpenStack collection interval",
   "packages/Common/Utils/VMware/VMwareCollectionSettings.ts":
     "the API's refusal of a vCenter collection interval",
-  "packages/Common/Utils/PromQL/PromQLEngine.ts":
-    "a PromQL error the Prometheus API returns to Grafana and other clients",
   "packages/Common/Utils/SecurityEvent/Sigma/SigmaRuleSetParser.ts":
     "a correlation's timespan, written by the server into the step title it stores",
   "packages/Common/Utils/SessionReplay/SessionReplayBudgetMetricType.ts":
@@ -1813,10 +1809,6 @@ const PLURAL_CALLS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a run's limit, written for OneUptime AI to read and into the API's refusal of a call past it",
   "packages/Common/Utils/SecurityCase/SecurityCaseTargets.ts":
     "a case's response target in the server's messages: a feed item stored as Markdown, and the SMS, push and channel posts that quote it",
-  "packages/Common/Utils/Slo/SloFeedMarkdown.ts":
-    "an SLO feed item the server writes and stores as Markdown",
-  "packages/Common/Utils/Slo/SloReleaseCheck.ts":
-    "the release check's reason: the API's answer, which a pipeline or a rollout tool writes into its log",
 };
 
 // A source that may write a figure, a plain space and a word: read through the AST only then.
