@@ -402,3 +402,35 @@ fn a_migration_fix_names_the_migrate_job_only_on_kubernetes_with_one() {
     assert_eq!(["FALSE", "no", "true"].map(told), [true, false, false]);
     assert_eq!(MigrateJob::from_env(&EnvSource::new()), None);
 }
+
+#[test]
+fn first_line_and_failed_checks_scrub_credentials_before_truncating() {
+    let url_err =
+        "connection failed to postgres://admin:pg-hunter2@db.internal:5432/oneuptime\nstack line 2";
+    let line = first_line(url_err);
+    assert!(!line.contains("pg-hunter2"), "secret leaked: {line}");
+    assert!(!line.contains("stack line 2"), "second line kept: {line}");
+
+    let bearer_err =
+        "webhook delivery failed: Authorization: Bearer tok_live_secret_9876543210 password=my-secret-pw";
+    let bearer_line = first_line(bearer_err);
+    assert!(
+        !bearer_line.contains("tok_live_secret_9876543210"),
+        "bearer leaked: {bearer_line}"
+    );
+    assert!(
+        !bearer_line.contains("my-secret-pw"),
+        "password leaked: {bearer_line}"
+    );
+
+    let mut checks = Checks::default();
+    checks.failed(
+        "postgres-health",
+        "pool connect error: redis://default:valkey-secret-42@valkey.internal:6379",
+    );
+    let reason = checks.not_run.get("postgres-health");
+    assert!(matches!(
+        reason,
+        Some(UncheckedReason::Failed(msg)) if !msg.contains("valkey-secret-42")
+    ));
+}

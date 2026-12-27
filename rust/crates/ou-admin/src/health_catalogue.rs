@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::instance_capacity::QueueJobsRunBy;
@@ -845,10 +846,11 @@ pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
     let mut plurals = BTreeMap::new();
     let words = match reason {
         UncheckedReason::Failed(error) | UncheckedReason::NotMade(error) => {
-            let error = if error.trim().is_empty() {
+            let scrubbed = scrub_secrets_from_message(error);
+            let error = if scrubbed.trim().is_empty() {
                 "no reason was given".to_string()
             } else {
-                error.trim().to_string()
+                scrubbed.trim().to_string()
             };
             values.insert("error".to_string(), error);
             catalogue.unchecked_words_of("failed")
@@ -1204,5 +1206,40 @@ mod tests {
             down.sentence,
             "Could not be checked, as PostgreSQL does not answer."
         );
+
+        let failed = unchecked(
+            "postgres-health",
+            &UncheckedReason::Failed(
+                "connect failed to postgres://admin:top-secret-pw@db.internal:5432/oneuptime"
+                    .to_string(),
+            ),
+        );
+        assert!(
+            !failed.sentence.contains("top-secret-pw"),
+            "credential leaked in unchecked sentence: {}",
+            failed.sentence
+        );
+        assert!(
+            !failed
+                .values
+                .get("error")
+                .is_some_and(|error| error.contains("top-secret-pw")),
+            "credential leaked in unchecked values: {:?}",
+            failed.values
+        );
+
+        let finding = unchecked_finding(
+            "postgres-health",
+            &UncheckedReason::Failed(
+                "request failed: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.sig".to_string(),
+            ),
+        );
+        assert!(finding.is_some_and(|finding| {
+            !finding.sentence.contains("eyJhbGciOiJIUzI1NiJ9.secret.sig")
+                && !finding
+                    .values
+                    .get("error")
+                    .is_some_and(|error| error.contains("eyJhbGciOiJIUzI1NiJ9.secret.sig"))
+        }));
     }
 }
