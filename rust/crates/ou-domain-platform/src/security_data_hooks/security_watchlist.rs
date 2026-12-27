@@ -46,7 +46,7 @@ const SCHEDULES: [&str; 3] = ["Every Hour", "Every 6 Hours", "Every Day"];
 /// What a new list read from an address does unless it says otherwise.
 const DEFAULT_SCHEDULE: &str = "Every Hour";
 /// What a list can hold (`SECURITY_WATCHLIST_ENTITY_TYPES`).
-const ENTITY_TYPES: [&str; 8] = [
+pub(super) const ENTITY_TYPES: [&str; 8] = [
     "User",
     "Host",
     "IP Address",

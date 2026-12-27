@@ -676,7 +676,7 @@ export default class WorkflowVariable extends BaseModel {
     allowedValues: Object.values(OAuth2ClientAuthenticationMethod),
     title: "OAuth Client Authentication",
     description:
-      "OAuth 2.0 variables only. How the client ID and secret are sent: in an HTTP Basic header (client_secret_basic, the default) or in the request body (client_secret_post).",
+      "OAuth 2.0 variables only. How the client ID and secret are sent: HTTP Basic Header (the default, client_secret_basic in OAuth) or Request Body (client_secret_post).",
     example: "HTTP Basic Header",
   })
   public oauthClientAuthenticationMethod?: OAuth2ClientAuthenticationMethod =

@@ -93,7 +93,7 @@ const editableColumnAccess: {
   pluralName: "Protected Entities",
   icon: IconProp.Lock,
   tableDescription:
-    "Users, hosts and IP addresses that security playbooks never contain and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways and office addresses.",
+    "Users, hosts, containers, IP addresses, domains and files that security playbooks never contain and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways, office addresses and your own domains.",
 })
 export default class SecurityProtectedEntity extends BaseModel {
   @ColumnAccessControl({
@@ -128,10 +128,18 @@ export default class SecurityProtectedEntity extends BaseModel {
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
-    allowedValues: Object.values(SecurityEntityType),
+    allowedValues: [
+      SecurityEntityType.User,
+      SecurityEntityType.Host,
+      SecurityEntityType.Container,
+      SecurityEntityType.IpAddress,
+      SecurityEntityType.Domain,
+      SecurityEntityType.FileHash,
+    ],
     canReadOnRelationQuery: true,
     title: "Type",
-    description: "User, Host or IP Address: what the value names.",
+    description:
+      "User, Host, Container, IP Address, Domain or File Hash: what the value names.",
   })
   public entityType?: SecurityEntityType = undefined;
 
@@ -142,7 +150,7 @@ export default class SecurityProtectedEntity extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Value",
     description:
-      "The user's sign-in name or the host's name, matched whatever the case. * stands for any run of characters: svc-* protects every service account. For an IP Address, an IPv4 or IPv6 address or a range such as 203.0.113.0/24, which protects every address inside it.",
+      "The user's sign-in name, the host's name or the container's, matched whatever the case. * stands for any run of characters: svc-* protects every service account. A container in Kubernetes is written as its namespace and its pod, such as kube-system/coredns-*, and kube-system/* protects every pod of the namespace. For an IP Address, an IPv4 or IPv6 address or a range such as 203.0.113.0/24, which protects every address inside it. For a Domain, a name such as status.example.com, or *.example.com to protect every name under it as well. For a File Hash, the file's MD5, SHA-1 or SHA-256 hash.",
   })
   public value?: string = undefined;
 

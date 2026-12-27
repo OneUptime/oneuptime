@@ -444,7 +444,7 @@ export default class AIAgent extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Default",
     description:
-      "Is this the default AI Agent for the project? When set, this agent will be used for automated tasks.",
+      "Marks one AI agent of the project as its default: an agent created without this is marked, and takes the mark from the one that had it. It does not decide who works: whichever AI agent of the project is online takes the tasks.",
     defaultValue: false,
   })
   public isDefault?: boolean = undefined;
