@@ -9,7 +9,9 @@
 //! to a project not connected yet, and another workspace never replaces the
 //! project's.
 use crate::common;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1918,5 +1920,114 @@ async fn slack_connect_request_completes_pending_acknowledge_and_enforces_single
     .await?;
     assert_eq!(replay.status, StatusCode::BAD_REQUEST);
     assert!(replay.text()?.contains(CONNECT_REQUEST_GONE_MESSAGE));
+    Ok(())
+}
+
+/// Every Slack Web API method called from server sources has its required bot OAuth scope(s)
+/// declared in `slack_app_manifest.json` (Node's `SlackAppManifestGuard.test.ts`).
+#[test]
+fn every_slack_api_method_in_sources_has_a_bot_scope_in_the_manifest() -> TestResult {
+    let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .ok_or("crates dir")?;
+    let sources = [
+        "ou-notifications/src/slack/client.rs",
+        "ou-notifications/src/workspace_user_groups/slack.rs",
+        "ou-notifications/src/workspace_ask_to_connect.rs",
+        "ou-domain-platform/src/slack_connect.rs",
+    ];
+    let prefixes = [
+        "auth.",
+        "chat.",
+        "conversations.",
+        "files.",
+        "reactions.",
+        "team.",
+        "usergroups.",
+        "users.",
+        "views.",
+        "bots.",
+        "oauth.",
+    ];
+    let mut methods = BTreeSet::new();
+    for rel in sources {
+        let content = fs::read_to_string(crates_root.join(rel))?;
+        let prod = content
+            .split("\n#[cfg(test)]\nmod ")
+            .next()
+            .unwrap_or(&content);
+        for line in prod.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for prefix in prefixes {
+                let mut pos = 0;
+                while let Some(idx) = trimmed[pos..].find(prefix) {
+                    let start = pos + idx;
+                    let before = trimmed[..start].chars().next_back();
+                    if matches!(before, Some('"' | '/')) {
+                        let rest = &trimmed[start..];
+                        let end = rest
+                            .find(|ch: char| {
+                                !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '_')
+                            })
+                            .unwrap_or(rest.len());
+                        if rest.as_bytes().get(end) == Some(&b'"') {
+                            methods.insert(rest[..end].to_owned());
+                        }
+                    }
+                    pos = start + prefix.len();
+                }
+            }
+        }
+    }
+    assert!(
+        methods.len() >= 20,
+        "expected >= 20 Slack Web API methods, found {}",
+        methods.len()
+    );
+    let scopes: BTreeSet<String> = manifest_scopes("bot").into_iter().collect();
+    let mut problems = Vec::new();
+    for method in &methods {
+        let required: &[&str] = match method.as_str() {
+            "auth.test" | "auth.teams.list" | "oauth.v2.access" | "views.open"
+            | "views.publish" | "views.update" => &[],
+            "chat.postMessage" | "chat.postEphemeral" | "chat.update" | "chat.delete" => {
+                &["chat:write"]
+            }
+            "conversations.create" | "conversations.archive" | "conversations.setTopic" => {
+                &["channels:manage", "groups:write"]
+            }
+            "conversations.invite" => {
+                &["channels:manage", "channels:write.invites", "groups:write"]
+            }
+            "conversations.join" => &["channels:join"],
+            "conversations.info" | "conversations.list" | "conversations.members" => {
+                &["channels:read", "groups:read", "im:read"]
+            }
+            "conversations.history" | "conversations.replies" => {
+                &["channels:history", "groups:history", "im:history"]
+            }
+            "files.getUploadURLExternal" | "files.completeUploadExternal" => &["files:write"],
+            "usergroups.list" | "usergroups.users.list" => &["usergroups:read"],
+            "usergroups.create"
+            | "usergroups.enable"
+            | "usergroups.disable"
+            | "usergroups.users.update" => &["usergroups:write"],
+            "users.info" | "users.list" => &["users:read"],
+            "users.lookupByEmail" => &["users:read.email"],
+            unknown => {
+                problems.push(format!("unmapped Slack API method: {unknown}"));
+                continue;
+            }
+        };
+        for scope in required {
+            if !scopes.contains(*scope) {
+                problems.push(format!("{method} requires bot scope {scope}"));
+            }
+        }
+    }
+    assert_eq!(problems, Vec::<String>::new());
     Ok(())
 }

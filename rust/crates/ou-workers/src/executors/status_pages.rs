@@ -360,3 +360,48 @@ async fn timeout_stuck_subscriber_notifications(
     remove_old_sendings(&deps.pool).await.map_err(failed)?;
     Ok(failed_count)
 }
+
+#[cfg(test)]
+mod stuck_columns_tests {
+    use super::STUCK_COLUMNS;
+    use std::collections::BTreeSet;
+
+    /// Every `subscriberNotificationStatus*` column in the Postgres schema is swept by
+    /// `STUCK_COLUMNS`, and every column `STUCK_COLUMNS` names exists on its table.
+    #[test]
+    fn stuck_columns_covers_every_subscriber_notification_status_column() {
+        let mut schema_status_cols: BTreeSet<(&str, &str)> = BTreeSet::new();
+        let mut schema_all_cols: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for table in ou_schema_ir::pg_tables() {
+            for col in table.columns() {
+                schema_all_cols.insert((table.table_name, col.name));
+                if col.name.starts_with("subscriberNotificationStatus")
+                    && !col.name.contains("Message")
+                {
+                    schema_status_cols.insert((table.table_name, col.name));
+                }
+            }
+        }
+        let listed: BTreeSet<(&str, &str)> = STUCK_COLUMNS
+            .iter()
+            .map(|spec| (spec.table, spec.status_col))
+            .collect();
+        assert_eq!(listed, schema_status_cols);
+        for spec in &STUCK_COLUMNS {
+            assert!(
+                schema_all_cols.contains(&(spec.table, spec.message_col)),
+                "missing message column {}.{}",
+                spec.table,
+                spec.message_col
+            );
+            if let Some(claimed) = spec.claimed_at_col {
+                assert!(
+                    schema_all_cols.contains(&(spec.table, claimed)),
+                    "missing claimed_at column {}.{}",
+                    spec.table,
+                    claimed
+                );
+            }
+        }
+    }
+}
