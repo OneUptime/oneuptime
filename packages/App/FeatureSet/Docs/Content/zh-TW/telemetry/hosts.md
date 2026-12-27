@@ -33,7 +33,7 @@ flowchart TB
 | **收集器設定** 中第一個適用於它的設定 | 設定是針對主機的系統，且若設定指定了標籤，主機具有其中之一時，該設定即適用。 |
 | 其系統的 OneUptime 預設設定 | 沒有適用的設定。 |
 
-OneUptime 預設設定在任何系統上都會讀取 CPU、記憶體、磁碟、檔案系統、網路與處理程序；在 Linux 上，若主機有 journal 與 systemd 單元，也會讀取它們；在 Windows 上讀取 System、Application 與 Security 事件記錄、主機上有的 Sysmon、Microsoft Defender 與 PowerShell 記錄以及 Windows 服務；在 macOS 上讀取 `/var/log` 中的安裝記錄與 Wi-Fi 記錄。它會排除在設計上就是滿的檔案系統，例如 snap 套件和 macOS 的 `/dev`，因此它們永遠不會讓 High Filesystem Usage 範本一直觸發。它會隨 OneUptime 的發行版本更新，因此使用預設設定的主機會獲得 OneUptime 對它的改進。
+OneUptime 預設設定在任何系統上都會讀取 CPU、記憶體、磁碟、檔案系統、網路與處理程序；在 Linux 上，若主機有 journal 與 systemd 單元，也會讀取它們；在 Windows 上讀取 System、Application 與 Security 事件記錄、主機上有的 Sysmon、Microsoft Defender 與 PowerShell 記錄以及 Windows 服務；在 macOS 上讀取 `/var/log` 中的安裝記錄與 Wi-Fi 記錄。在網域控制站上，它還會讀取目錄的事件記錄和數值。它會排除在設計上就是滿的檔案系統，例如 snap 套件和 macOS 的 `/dev`，因此它們永遠不會讓 High Filesystem Usage 範本一直觸發。它會隨 OneUptime 的發行版本更新，因此使用預設設定的主機會獲得 OneUptime 對它的改進。
 
 ## 開始之前
 
@@ -150,6 +150,8 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 主機會執行清單中第一個適用於它的設定：在 **收集器設定** 中拖曳列即可變更順序。把範圍最窄的設定放在前面，例如針對 `env:production` Web 伺服器的設定，把範圍寬的設定放在後面，例如針對所有 Linux 主機的設定。每一列都會顯示有多少台主機執行該設定，以及它在其中多少台主機上失敗。清單下方的 **OneUptime 預設設定** 卡片會顯示沒有適用設定時主機執行的內容，以及有多少台主機正在執行它。若要為某個系統變更它，請在其預設設定上選擇 **檢視設定**，然後選擇 **以此為基礎建立設定**。
 
 OneUptime 的 Windows 預設設定只從 Security 事件記錄讀取[安全性事件](/docs/telemetry/security-events)讀取的事件：登入、啟動的處理程序、對帳戶、群組、服務、排程工作和稽核原則的變更，以及記錄被清除。網路登入和服務登入、登出以及 Kerberos 票證佔網域控制站或檔案伺服器記錄的大部分，它們會留在主機上。若要傳送整個記錄，請從 Windows 預設設定建立一個設定，並在其 `windows_event_log/security` 接收器中用 `channel: Security` 取代 `query`：接收器只接受其中之一，不能兩者都設。
+
+對於網域控制站，OneUptime 的 Windows 預設設定還會傳送 Directory Service、DFS Replication 和 DNS Server 事件記錄中的錯誤和警告，每筆的記錄和事件識別碼位於屬性 `winlog.channel` 和 `winlog.event_id` 中；還會傳送目錄的五個數值：LDAP 工作階段數、每秒繫結數和搜尋數、最近一次成功繫結所花的時間，以及等待中的複寫作業數。其他 Windows 主機會傳送這三個記錄中自己有的記錄，例如 DNS 伺服器的記錄。一個都沒有的主機不會多傳送任何內容，其收集器的記錄會在啟動時指出缺少哪些。自行建立的收集器設定保持不變：若要把它們加進去，請從 Windows 預設設定的 **檢視設定** 中複製這四個接收器，並在設定的管線中寫上它們的名稱。
 
 ### 版本與還原
 

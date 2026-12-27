@@ -33,7 +33,7 @@ flowchart TB
 | **收集器配置** 中第一个适用于它的配置 | 配置面向主机的系统，并且如果配置指定了标签，主机带有其中之一时，该配置适用。 |
 | 其系统的 OneUptime 默认配置 | 没有适用的配置。 |
 
-OneUptime 默认配置在任何系统上都会读取 CPU、内存、磁盘、文件系统、网络和进程；在 Linux 上，如果主机有 journal 和 systemd 单元，还会读取它们；在 Windows 上读取 System、Application 和 Security 事件日志、主机上有的 Sysmon、Microsoft Defender 和 PowerShell 日志以及 Windows 服务；在 macOS 上读取 `/var/log` 中的安装日志和 Wi-Fi 日志。它会排除按设计就是满的文件系统，例如 snap 软件包和 macOS 的 `/dev`，因此它们永远不会让 High Filesystem Usage 模板一直触发。它随 OneUptime 的发布版本更新，因此使用默认配置的主机会获得 OneUptime 对它的改进。
+OneUptime 默认配置在任何系统上都会读取 CPU、内存、磁盘、文件系统、网络和进程；在 Linux 上，如果主机有 journal 和 systemd 单元，还会读取它们；在 Windows 上读取 System、Application 和 Security 事件日志、主机上有的 Sysmon、Microsoft Defender 和 PowerShell 日志以及 Windows 服务；在 macOS 上读取 `/var/log` 中的安装日志和 Wi-Fi 日志。在域控制器上，它还会读取目录的事件日志和数值。它会排除按设计就是满的文件系统，例如 snap 软件包和 macOS 的 `/dev`，因此它们永远不会让 High Filesystem Usage 模板一直触发。它随 OneUptime 的发布版本更新，因此使用默认配置的主机会获得 OneUptime 对它的改进。
 
 ## 开始之前
 
@@ -150,6 +150,8 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 主机运行列表中第一个适用于它的配置：在 **收集器配置** 中拖动行即可更改顺序。把范围最窄的配置放在前面，例如面向 `env:production` Web 服务器的配置，把范围宽的配置放在后面，例如面向所有 Linux 主机的配置。每一行都会显示有多少台主机运行该配置，以及它在其中多少台主机上失败。列表下方的 **OneUptime 默认配置** 卡片显示没有适用配置时主机运行的内容，以及有多少台主机在运行它。要为某个系统更改它，请在其默认配置上选择 **查看配置**，然后选择 **以此为基础创建配置**。
 
 OneUptime 的 Windows 默认配置只从 Security 事件日志读取[安全事件](/docs/telemetry/security-events)读取的事件：登录、启动的进程、对账户、组、服务、计划任务和审核策略的更改，以及日志被清除。网络登录和服务登录、注销以及 Kerberos 票据占域控制器或文件服务器日志的大部分，它们留在主机上。要发送整个日志，请从 Windows 默认配置创建一个配置，并在其 `windows_event_log/security` 接收器中用 `channel: Security` 代替 `query`：接收器只接受其中之一，不能两者都设。
+
+对于域控制器，OneUptime 的 Windows 默认配置还会发送 Directory Service、DFS Replication 和 DNS Server 事件日志中的错误和警告，每条的日志和事件 ID 位于属性 `winlog.channel` 和 `winlog.event_id` 中；还会发送目录的五个数值：LDAP 会话数、每秒绑定数和搜索数、最近一次成功绑定所用的时间，以及等待中的复制操作数。其他 Windows 主机会发送这三个日志中自己有的日志，例如 DNS 服务器的日志。一个都没有的主机不会多发送任何内容，其收集器的日志会在启动时指出缺少哪些。自己创建的收集器配置保持不变：要把它们加进去，请从 Windows 默认配置的 **查看配置** 中复制这四个接收器，并在配置的管道中写上它们的名称。
 
 ### 版本与恢复
 

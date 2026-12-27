@@ -17,6 +17,7 @@ import {
   JOURNALD_SYSTEMD_UNIT_ATTRIBUTE,
   HostCollectorHostFeatures,
   UNKNOWN_HOST_FEATURES,
+  WINDOWS_DIRECTORY_CHANNELS,
   WINDOWS_SECURITY_LOG_EVENT_IDS,
   WINDOWS_SECURITY_LOG_QUERY,
   WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
@@ -983,7 +984,7 @@ describe("Linux reads what the host has", () => {
 });
 
 describe("Windows and macOS", () => {
-  test("Windows reads the System, Application and Security logs, the security tools' logs and its services", () => {
+  test("Windows reads the System, Application and Security logs, the security tools' and the directory's logs, its services and the directory's counters", () => {
     const config: ParsedConfig = parse(
       getHostCollectorDefaultConfig(HostCollectorOsType.Windows),
     );
@@ -992,11 +993,20 @@ describe("Windows and macOS", () => {
       "host_metrics",
       "windows_event_log/application",
       "windows_event_log/defender",
+      "windows_event_log/dfs_replication",
+      "windows_event_log/directory_service",
+      "windows_event_log/dns_server",
       "windows_event_log/powershell",
       "windows_event_log/security",
       "windows_event_log/sysmon",
       "windows_event_log/system",
+      "windows_perf_counters/active_directory",
       "windows_service",
+    ]);
+    expect(config.service.pipelines["metrics"]?.receivers).toEqual([
+      "host_metrics",
+      "windows_service",
+      "windows_perf_counters/active_directory",
     ]);
     expect(config.service.pipelines["logs"]?.receivers).toEqual([
       "windows_event_log/system",
@@ -1005,6 +1015,9 @@ describe("Windows and macOS", () => {
       "windows_event_log/sysmon",
       "windows_event_log/defender",
       "windows_event_log/powershell",
+      "windows_event_log/directory_service",
+      "windows_event_log/dfs_replication",
+      "windows_event_log/dns_server",
     ]);
   });
 
@@ -1086,6 +1099,228 @@ describe("Windows and macOS", () => {
   });
 });
 
+const xmlWindow: JSDOM["window"] = new JSDOM("").window;
+
+function readXml(xml: string): Document {
+  return new xmlWindow.DOMParser().parseFromString(xml, "text/xml");
+}
+
+function selectsOf(query: string): Array<string> {
+  return Array.from(readXml(query).getElementsByTagName("Select")).map(
+    (select: Element): string => {
+      return select.textContent || "";
+    },
+  );
+}
+
+/*
+ * Whether a query selects an event: any of its Selects, evaluated over the
+ * event's XML as Windows renders it. Windows reads names without their
+ * namespace, and jsdom's XPath matches an attribute's name only in lowercase,
+ * so the event is read without its namespace and with its attributes' names
+ * lowercased; the query's own names are held to Windows' spelling apart.
+ */
+function selectsEvent(query: string, eventXml: string): boolean {
+  const event: Document = readXml(
+    eventXml
+      .replace(
+        " xmlns='http://schemas.microsoft.com/win/2004/08/events/event'",
+        "",
+      )
+      .replace(/ ([A-Za-z]+)='/g, (_match: string, name: string): string => {
+        return ` ${name.toLowerCase()}='`;
+      }),
+  );
+
+  return selectsOf(query).some((select: string): boolean => {
+    return event.evaluate(
+      select,
+      event,
+      null,
+      xmlWindow.XPathResult.BOOLEAN_TYPE,
+      null,
+    ).booleanValue;
+  });
+}
+
+/*
+ * What only a domain controller has, in the default of every Windows host
+ * (#14353): the logs of the directory, of its replication and of the DNS
+ * server, and the directory's counters. A host without them runs on, so
+ * nobody has to say which of the hosts is a controller.
+ */
+describe("of a domain controller, a Windows host sends the directory's errors and numbers", () => {
+  const LEVELS: Array<[string, string, boolean]> = [
+    ["0", "written whatever the level of the log", false],
+    ["1", "critical", true],
+    ["2", "an error", true],
+    ["3", "a warning", true],
+    ["4", "information", false],
+    ["5", "verbose", false],
+  ];
+
+  function receiversOfDefault(): Record<string, unknown> {
+    return parse(getHostCollectorDefaultConfig(HostCollectorOsType.Windows))
+      .receivers;
+  }
+
+  test("the three logs a controller has beside those of every server, by the names Windows gives them", () => {
+    expect(
+      WINDOWS_DIRECTORY_CHANNELS.map((log: { channel: string }): string => {
+        return log.channel;
+      }),
+    ).toEqual(["Directory Service", "DFS Replication", "DNS Server"]);
+  });
+
+  test.each(
+    WINDOWS_DIRECTORY_CHANNELS.map(
+      (log: { receiver: string; channel: string }): [string, string] => {
+        return [log.channel, log.receiver];
+      },
+    ),
+  )(
+    "%s is read by a receiver of its own, errors and warnings only, each line its message with the log and the event it is of",
+    (channel: string, name: string) => {
+      const receiver: Record<string, unknown> = receiversOfDefault()[
+        name
+      ] as Record<string, unknown>;
+      const { query, ...settings } = receiver;
+
+      expect(settings).toEqual({
+        start_at: "end",
+        ignore_channel_errors: true,
+        attributes: {
+          "winlog.channel": channel,
+          "winlog.event_id": "EXPR(string(body.event_id.id))",
+        },
+        // An event whose message Windows does not have stays whole.
+        operators: [
+          {
+            type: "move",
+            if: 'body.message != nil and body.message != ""',
+            from: "body.message",
+            to: "body",
+          },
+        ],
+      });
+
+      const xml: Document = readXml(query as string);
+      expect(xml.getElementsByTagName("parsererror")).toHaveLength(0);
+      expect(xml.documentElement.tagName).toBe("QueryList");
+      const paths: Array<string | null> = ["Query", "Select"].flatMap(
+        (tag: string): Array<string | null> => {
+          return Array.from(xml.getElementsByTagName(tag)).map(
+            (element: Element): string | null => {
+              return element.getAttribute("Path");
+            },
+          );
+        },
+      );
+      expect(paths).toEqual([channel, channel]);
+
+      for (const [level, what, isSent] of LEVELS) {
+        const event: string = xmlBody(
+          windowsEvent(
+            1311,
+            "Microsoft-Windows-ActiveDirectory_DomainService",
+            channel,
+            [],
+          ),
+        ).replace("<Level>0</Level>", `<Level>${level}</Level>`);
+
+        expect(event).toContain(`<Level>${level}</Level>`);
+        expect([what, selectsEvent(query as string, event)]).toEqual([
+          what,
+          isSent,
+        ]);
+      }
+    },
+  );
+
+  test("the counters are the directory's of a controller, each by OpenTelemetry's name and unit for it", () => {
+    expect(
+      receiversOfDefault()["windows_perf_counters/active_directory"],
+    ).toEqual({
+      collection_interval: "30s",
+      metrics: {
+        "active_directory.ds.ldap.client.session.count": {
+          description: "The number of connected LDAP client sessions.",
+          unit: "{sessions}",
+          gauge: null,
+        },
+        "active_directory.ds.ldap.bind.rate": {
+          description: "The number of successful LDAP binds per second.",
+          unit: "{binds}/s",
+          gauge: null,
+        },
+        "active_directory.ds.ldap.bind.last_successful.time": {
+          description: "The time the last successful LDAP bind took.",
+          unit: "ms",
+          gauge: null,
+        },
+        "active_directory.ds.ldap.search.rate": {
+          description: "The number of LDAP searches per second.",
+          unit: "{searches}/s",
+          gauge: null,
+        },
+        "active_directory.ds.replication.operation.pending": {
+          description: "The number of replication operations that wait.",
+          unit: "{operations}",
+          gauge: null,
+        },
+      },
+      perfcounters: [
+        {
+          object: "DirectoryServices",
+          instances: ["NTDS"],
+          counters: [
+            {
+              name: "LDAP Client Sessions",
+              metric: "active_directory.ds.ldap.client.session.count",
+            },
+            {
+              name: "LDAP Successful Binds/sec",
+              metric: "active_directory.ds.ldap.bind.rate",
+            },
+            {
+              name: "LDAP Bind Time",
+              metric: "active_directory.ds.ldap.bind.last_successful.time",
+            },
+            {
+              name: "LDAP Searches/sec",
+              metric: "active_directory.ds.ldap.search.rate",
+            },
+            {
+              name: "DRA Pending Replication Operations",
+              metric: "active_directory.ds.replication.operation.pending",
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  test("the receiver that stops the collector on every other host is not in it", () => {
+    const text: string = getHostCollectorDefaultConfig(
+      HostCollectorOsType.Windows,
+    );
+    expect(text).not.toContain("active_directory_ds");
+    expect(text).not.toContain("activedirectoryds");
+  });
+
+  test("no other system's default asks for them", () => {
+    for (const osType of [
+      HostCollectorOsType.Linux,
+      HostCollectorOsType.MacOS,
+      HostCollectorOsType.Any,
+    ]) {
+      expect(getHostCollectorDefaultConfig(osType)).not.toMatch(
+        /Directory|active_directory|windows_/,
+      );
+    }
+  });
+});
+
 /*
  * Of the Security log, a Windows host sends only what Security Events reads
  * (#12454): on a domain controller or a file server the rest - network and
@@ -1113,51 +1348,8 @@ describe("of the Security log, a Windows host sends what Security Events reads",
     });
   }
 
-  const xmlWindow: JSDOM["window"] = new JSDOM("").window;
-
-  function readXml(xml: string): Document {
-    return new xmlWindow.DOMParser().parseFromString(xml, "text/xml");
-  }
-
-  function selectsOf(query: string): Array<string> {
-    return Array.from(readXml(query).getElementsByTagName("Select")).map(
-      (select: Element): string => {
-        return select.textContent || "";
-      },
-    );
-  }
-
-  /*
-   * Whether the query selects an event: any of its Selects, evaluated over
-   * the event's XML as Windows renders it. Windows reads names without
-   * their namespace, and jsdom's XPath matches an attribute's name only in
-   * lowercase, so the event is read without its namespace and with its
-   * attributes' names lowercased; the query's own names are held to
-   * Windows' spelling apart.
-   */
   function querySelects(spec: WindowsEventSpec): boolean {
-    const event: Document = readXml(
-      xmlBody(spec)
-        .replace(
-          " xmlns='http://schemas.microsoft.com/win/2004/08/events/event'",
-          "",
-        )
-        .replace(/ ([A-Za-z]+)='/g, (_match: string, name: string): string => {
-          return ` ${name.toLowerCase()}='`;
-        }),
-    );
-
-    return selectsOf(WINDOWS_SECURITY_LOG_QUERY).some(
-      (select: string): boolean => {
-        return event.evaluate(
-          select,
-          event,
-          null,
-          xmlWindow.XPathResult.BOOLEAN_TYPE,
-          null,
-        ).booleanValue;
-      },
-    );
+    return selectsEvent(WINDOWS_SECURITY_LOG_QUERY, xmlBody(spec));
   }
 
   // Whether Security Events makes a security event of it, sent as the collector sends it.
@@ -1226,7 +1418,7 @@ describe("of the Security log, a Windows host sends what Security Events reads",
       `  windows_event_log/security:\n${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}\n`,
     );
 
-    // Every other log is read whole, by its channel.
+    // A receiver reads its log whole, by its channel, or asks it with a query.
     for (const name of Object.keys(config.receivers)) {
       if (!name.startsWith("windows_event_log/")) {
         continue;

@@ -33,7 +33,7 @@ flowchart TB
 | **컬렉터 구성 목록** 중 이 호스트에 적용되는 첫 번째 구성 | 구성이 호스트의 시스템용이고, 레이블을 지정한 경우 호스트에 그중 하나가 있으면 적용됩니다. |
 | 해당 시스템용 OneUptime 기본값 | 적용되는 구성이 없는 경우. |
 
-OneUptime 기본값은 모든 시스템에서 CPU, 메모리, 디스크, 파일 시스템, 네트워크, 프로세스를 읽습니다. Linux에서는 호스트에 있으면 저널과 systemd 유닛을, Windows에서는 System, Application, Security 이벤트 로그, 호스트에 있으면 Sysmon, Microsoft Defender, PowerShell 로그, Windows 서비스를, macOS에서는 `/var/log`의 설치 로그와 Wi-Fi 로그를 읽습니다. snap 패키지나 macOS의 `/dev`처럼 설계상 가득 찬 파일 시스템은 제외하므로, 이것들 때문에 High Filesystem Usage 템플릿이 계속 작동하는 일은 없습니다. 기본값은 OneUptime 릴리스를 따르므로, 기본값을 쓰는 호스트는 OneUptime이 기본값에 적용한 개선 사항을 받습니다.
+OneUptime 기본값은 모든 시스템에서 CPU, 메모리, 디스크, 파일 시스템, 네트워크, 프로세스를 읽습니다. Linux에서는 호스트에 있으면 저널과 systemd 유닛을, Windows에서는 System, Application, Security 이벤트 로그, 호스트에 있으면 Sysmon, Microsoft Defender, PowerShell 로그, Windows 서비스를, macOS에서는 `/var/log`의 설치 로그와 Wi-Fi 로그를 읽습니다. 도메인 컨트롤러에서는 디렉터리의 이벤트 로그와 수치도 읽습니다. snap 패키지나 macOS의 `/dev`처럼 설계상 가득 찬 파일 시스템은 제외하므로, 이것들 때문에 High Filesystem Usage 템플릿이 계속 작동하는 일은 없습니다. 기본값은 OneUptime 릴리스를 따르므로, 기본값을 쓰는 호스트는 OneUptime이 기본값에 적용한 개선 사항을 받습니다.
 
 ## 시작하기 전에
 
@@ -150,6 +150,8 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 호스트는 목록에서 적용되는 첫 번째 구성을 실행합니다. **컬렉터 구성 목록**의 행을 끌어 순서를 바꾸세요. `env:production` 웹 서버용처럼 범위가 좁은 구성을 먼저, 모든 Linux 호스트용처럼 범위가 넓은 구성을 그 뒤에 둡니다. 각 행에는 그 구성을 실행하는 호스트 수와 그중 실패한 호스트 수가 표시됩니다. 목록 아래의 **OneUptime 기본값 목록** 카드에는 적용되는 구성이 없을 때 호스트가 실행하는 구성과 그것을 실행하는 호스트 수가 표시됩니다. 시스템별로 이를 바꾸려면 해당 기본값에서 **구성 보기**를 선택한 다음 **이 기본값으로 구성 만들기**를 선택하세요.
 
 Windows용 OneUptime 기본값은 Security 이벤트 로그에서 [보안 이벤트](/docs/telemetry/security-events)가 읽는 이벤트만 읽습니다. 로그인, 시작된 프로세스, 계정·그룹·서비스·예약된 작업·감사 정책의 변경, 로그 지우기입니다. 네트워크 및 서비스 로그온, 로그오프, Kerberos 티켓은 도메인 컨트롤러나 파일 서버 로그의 대부분을 차지하지만 호스트에 남습니다. 로그 전체를 보내려면 Windows 기본값에서 구성을 만들고, 그 `windows_event_log/security` 수신기에서 `channel: Security`를 `query` 대신 넣으세요. 수신기는 둘 중 하나만 받으며, 둘 다는 받지 않습니다.
+
+도메인 컨트롤러에서는 Windows용 OneUptime 기본값이 Directory Service, DFS Replication, DNS Server 이벤트 로그의 오류와 경고도 보내며, 각각의 로그와 이벤트 ID는 `winlog.channel`과 `winlog.event_id` 속성에 들어 있습니다. 디렉터리의 다섯 가지 수치도 보냅니다. LDAP 세션, 초당 바인드와 검색, 마지막으로 성공한 바인드에 걸린 시간, 대기 중인 복제 작업입니다. 다른 Windows 호스트는 이 세 로그 중 자신에게 있는 것을 보냅니다. DNS 서버의 로그가 그 예입니다. 하나도 없는 호스트는 더 보내는 것이 없고, 컬렉터의 로그가 시작할 때 없는 것을 알려 줍니다. 직접 만든 컬렉터 구성은 그대로 유지됩니다. 이것들을 추가하려면 Windows 기본값의 **구성 보기**에서 수신기 네 개를 복사하고 구성의 파이프라인에 그 이름을 적으세요.
 
 ### 버전과 되돌리기
 
