@@ -206,7 +206,7 @@
   "Create Your Account": "계정 만들기",
   "Created {{date}}": "{{date}}에 생성됨",
   "Critical Incident": "심각한 인시던트",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "{{critical}}부터 심각: 마스터 관리자에게 이메일을 다시 보내고, 푸시와 SMS로 중단 알림을 보냅니다.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "{{critical}}부터 심각: 마스터 관리자에게 이메일을 다시 보내고, 중단 알림에 설정된 다른 채널로도 중단 알림을 보냅니다.",
   "Critical from {{critical}}: master admins are emailed again.": "{{critical}}부터 심각: 마스터 관리자에게 이메일을 다시 보냅니다.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "가장 오래된 작업이 {{critical}} 기다리면 심각: 마스터 관리자에게 이메일을 다시 보냅니다.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "클라이언트 하나가 {{critical}} 기다리면 심각: 마스터 관리자에게 이메일을 다시 보냅니다.",

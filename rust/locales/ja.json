@@ -206,7 +206,7 @@
   "Create Your Account": "アカウントを作成",
   "Created {{date}}": "{{date}} に作成",
   "Critical Incident": "重大インシデント",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "{{critical}} から重大: マスター管理者に再びメールが送られ、プッシュ通知と SMS で停止の通知が送られます。",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "{{critical}} から重大: マスター管理者に再びメールが送られ、停止の通知で設定された他のチャネルからも停止の通知が送られます。",
   "Critical from {{critical}}: master admins are emailed again.": "{{critical}} から重大: マスター管理者に再びメールが送られます。",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "最も古いジョブが {{critical}} 待つと重大: マスター管理者に再びメールが送られます。",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "いずれかが {{critical}} 待つと重大: マスター管理者に再びメールが送られます。",

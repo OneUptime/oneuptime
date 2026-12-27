@@ -206,7 +206,7 @@
   "Create Your Account": "Create Your Account",
   "Created {{date}}": "Created {{date}}",
   "Critical Incident": "Critical Incident",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   "Critical from {{critical}}: master admins are emailed again.": "Critical from {{critical}}: master admins are emailed again.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Critical once one has waited {{critical}}: master admins are emailed again.",

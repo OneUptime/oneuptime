@@ -691,13 +691,13 @@ export const INSTANCE_CAPACITY_LIMITS: {
    * Master Admin Alert there too (ServerAlerts).
    */
   valkeyCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   queueCritical: translationKey(
     "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   ),
   postgresConnectionsCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   // Behind PgBouncer (#12913): how long a client waits in its pool.
   pgbouncerNearLimit: translationKey(
@@ -710,7 +710,7 @@ export const INSTANCE_CAPACITY_LIMITS: {
     "Critical from {{critical}}: master admins are emailed again.",
   ),
   clickhouseDiskCritical: translationKey(
-    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   ),
   // When it fills counts too (#12799): the email goes out days ahead.
   clickhouseDiskForecast: translationKey(

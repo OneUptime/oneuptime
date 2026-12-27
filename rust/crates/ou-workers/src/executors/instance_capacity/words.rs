@@ -512,7 +512,7 @@ fn capacity_limits(
             };
             let crit_s = pct(crit_val);
             limits.push(translator.translate_template(
-                "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+                "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
                 &[("critical", &crit_s)],
             ));
             limits
@@ -563,7 +563,7 @@ fn capacity_limits(
                     &[("nearLimit", &near), ("healthyBelow", &healthy)],
                 ),
                 translator.translate_template(
-                    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+                    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
                     &[("critical", &crit)],
                 ),
             ]
@@ -606,7 +606,7 @@ fn capacity_limits(
                     &[("nearLimit", &near), ("healthyBelow", &healthy)],
                 ),
                 translator.translate_template(
-                    "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+                    "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
                     &[("critical", &crit)],
                 ),
                 translator.translate_template(

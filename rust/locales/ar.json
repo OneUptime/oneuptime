@@ -206,7 +206,7 @@
   "Create Your Account": "أنشئ حسابك",
   "Created {{date}}": "أُنشئ {{date}}",
   "Critical Incident": "حادثة حرجة",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "حرج بدءًا من {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى، ويُرسل إليهم إشعار بالانقطاع عبر الإشعارات الفورية والرسائل النصية.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "حرج بدءًا من {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى، ويُرسل إشعار بالانقطاع عبر أي قناة أخرى مُعدّة تحت إشعارات الأعطال.",
   "Critical from {{critical}}: master admins are emailed again.": "حرج بدءًا من {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "حرج متى بلغ انتظار أقدم مهمة فيها {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "حرج متى بلغ انتظار أحد العملاء {{critical}}: يُراسَل المسؤولون الرئيسيون بالبريد مرة أخرى.",

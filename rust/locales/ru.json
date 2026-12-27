@@ -206,7 +206,7 @@
   "Create Your Account": "Создать учётную запись",
   "Created {{date}}": "Создано {{date}}",
   "Critical Incident": "Критический инцидент",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Критично начиная с {{critical}}: главным администраторам снова отправляется письмо, а также уведомление о сбое по push и SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Критично начиная с {{critical}}: главным администраторам снова отправляется письмо, а уведомление о сбое отправляется по любому другому каналу, настроенному в разделе «Уведомления о сбоях».",
   "Critical from {{critical}}: master admins are emailed again.": "Критично начиная с {{critical}}: главным администраторам снова отправляется письмо.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Критично, когда самое старое задание ждёт {{critical}} или дольше: главным администраторам снова отправляется письмо.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Критично, когда время ожидания — {{critical}} или больше: главным администраторам снова отправляется письмо.",

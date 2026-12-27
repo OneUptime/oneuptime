@@ -206,7 +206,7 @@
   "Create Your Account": "创建账户",
   "Created {{date}}": "创建于 {{date}}",
   "Critical Incident": "严重事件",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "从 {{critical}} 起为严重：会再次向主管理员发送电子邮件，并通过推送和短信发送故障通知。",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "从 {{critical}} 起为严重：会再次向主管理员发送电子邮件，并通过在故障通知下设置的其他任何渠道发送故障通知。",
   "Critical from {{critical}}: master admins are emailed again.": "从 {{critical}} 起为严重：会再次向主管理员发送电子邮件。",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "当最早的任务已等待 {{critical}} 时变为严重：会再次向主管理员发送电子邮件。",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "当有客户端等待了 {{critical}} 时为严重：会再次向主管理员发送电子邮件。",
