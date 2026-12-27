@@ -391,6 +391,61 @@ async fn letting_ai_do_more_takes_an_admin_and_less_is_open_to_whoever_edits_the
     Ok(())
 }
 
+/// What AI may do on a resource is said once it is there: a create that says it is refused,
+/// whoever makes it, and one of a master admin's holds what a setting may be.
+#[tokio::test]
+async fn a_new_resource_starts_with_what_ai_may_do_everywhere() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    let host = AiResourceType::Host.allowlist_example();
+    let cluster = "kubectl rollout restart deployment/web -n web";
+    for (name, identifier, allowlist, command) in [
+        ("Host", "hostIdentifier", "aiCommandAllowlist", host),
+        (
+            "KubernetesCluster",
+            "clusterIdentifier",
+            "aiKubectlCommandAllowlist",
+            cluster,
+        ),
+    ] {
+        let table = table(name)?;
+        let create = async |column: &str, value: Value, props: InteractionProps| {
+            let mut data = row(json!({ "projectId": PROJECT, "name": "web-1" }));
+            data.insert(identifier.to_string(), json!("web-1"));
+            data.insert(column.to_string(), value);
+            service.create(table, data, &props, Vec::new()).await
+        };
+        for (column, value) in [
+            ("isAiInvestigationEnabled", json!(true)),
+            ("aiRemediationMode", json!("Automatic")),
+            (allowlist, json!([command])),
+        ] {
+            for props in [member(), owner()] {
+                let refused = create(column, value.clone(), props).await;
+                assert!(
+                    matches!(&refused, Err(DbError::BadData(why)) if why.contains(column)),
+                    "{name} {column}: {refused:?}"
+                );
+            }
+        }
+        let master_admin = || InteractionProps::master_admin(None::<String>);
+        for (column, value) in [
+            ("aiAccessConfiguredAt", json!("2026-01-01T00:00:00.000Z")),
+            ("aiRemediationMode", json!("Sometimes")),
+            (allowlist, json!([format!("{command}\n{command}")])),
+        ] {
+            let refused = create(column, value, master_admin()).await;
+            assert!(refused.is_err(), "{name} {column}: {refused:?}");
+        }
+        let counted = format!(r#"SELECT count(*) FROM "{name}""#);
+        let count = || sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(counted.as_str()));
+        assert_eq!(count().fetch_one(&pool).await?, 0, "{name}");
+        create("description", json!("The shop"), member()).await?;
+        assert_eq!(count().fetch_one(&pool).await?, 1, "{name}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_is_no_setting_is_refused_and_a_write_of_other_columns_is_not_asked_about(
 ) -> TestResult {

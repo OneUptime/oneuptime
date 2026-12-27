@@ -308,10 +308,10 @@ fn server_only_refusal(data: &PgRow) -> Option<String> {
     })
 }
 
-/// Refuses an update that is not OneUptime's and writes what OneUptime alone writes.
-pub fn refuse_server_only(update_by: &UpdateBy) -> Result<(), DbError> {
-    match server_only_refusal(&update_by.data) {
-        Some(refusal) if !update_by.props.is_root => Err(DbError::NotAuthorized(refusal)),
+/// Refuses a write that is not OneUptime's and holds what OneUptime alone writes.
+pub fn refuse_server_only(data: &PgRow, props: &InteractionProps) -> Result<(), DbError> {
+    match server_only_refusal(data) {
+        Some(refusal) if !props.is_root => Err(DbError::NotAuthorized(refusal)),
         _ => Ok(()),
     }
 }
@@ -454,27 +454,11 @@ fn agent_set_settings_refusal<'a>(
         .map(|settings| agent_set_refusal(place, settings.source))
 }
 
-/// The rules of a create, judged against what a new resource starts from (`checkCreate`).
+/// What a create may hold. Whoever creates a resource does not say what AI may do on it: nobody
+/// may set these columns on a create, and one that does is refused after its hooks.
 pub fn check_create(place: Place, create_by: &mut CreateBy) -> Result<(), DbError> {
     validate(place, &mut create_by.data)?;
-    let CreateBy { data, props, .. } = create_by;
-    if props.is_root {
-        return Ok(());
-    }
-    if let Some(refusal) = server_only_refusal(data) {
-        return Err(DbError::NotAuthorized(refusal));
-    }
-    if props.is_master_admin || !writes_a_setting(place, data) {
-        return Ok(());
-    }
-    let project_id = props
-        .normalized_tenant_id()
-        .or_else(|| data.get("projectId").and_then(relation_id::read));
-    let from = Settings::never_configured(project_id);
-    match loosening_refusal(place, data, props, std::iter::once(&from)) {
-        Some(refusal) => Err(DbError::NotAuthorized(refusal)),
-        None => Ok(()),
-    }
+    refuse_server_only(&create_by.data, &create_by.props)
 }
 
 /// The rules of an update (`checkUpdate`): what it found of the resources it writes, held to
@@ -485,7 +469,7 @@ pub async fn check_update(
     update_by: &mut UpdateBy,
 ) -> Result<Option<AccessWrite>, DbError> {
     validate(place, &mut update_by.data)?;
-    refuse_server_only(update_by)?;
+    refuse_server_only(&update_by.data, &update_by.props)?;
     if update_by.props.is_root || !writes_a_setting(place, &update_by.data) {
         return Ok(None);
     }
