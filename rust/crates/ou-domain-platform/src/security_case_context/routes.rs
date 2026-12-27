@@ -35,27 +35,7 @@ fn read_case_id(body: &Value) -> Result<Uuid, PlatformError> {
 }
 
 fn db_error_response(error: DbError) -> Response {
-    match error {
-        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) => PlatformError::Thrown {
-            code: ExceptionCode::NotAuthorizedException,
-            message: msg,
-        }
-        .into_response(),
-        DbError::BadData(msg)
-        | DbError::NameTaken { message: msg, .. }
-        | DbError::ValueTaken { message: msg, .. }
-        | DbError::ReauthenticationRequired { message: msg, .. } => PlatformError::Thrown {
-            code: ExceptionCode::BadDataException,
-            message: msg,
-        }
-        .into_response(),
-        DbError::NotFound(msg) => PlatformError::Thrown {
-            code: ExceptionCode::NotFoundException,
-            message: msg,
-        }
-        .into_response(),
-        other => PlatformError::thrown(other).into_response(),
-    }
+    PlatformError::thrown(error).into_response()
 }
 
 fn no_database_response() -> Response {
@@ -209,5 +189,33 @@ mod tests {
             "Upgrade your plan to use this feature.".to_string(),
         ));
         assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(
+            db_error_response(DbError::Forbidden("blocked".to_string())).status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            db_error_response(DbError::NotAuthorized("denied".to_string())).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            db_error_response(DbError::NotAuthenticated("login".to_string())).status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            db_error_response(DbError::Conflict("conflict".to_string())).status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            db_error_response(DbError::SsoRequired("sso".to_string())).status(),
+            StatusCode::NOT_ACCEPTABLE
+        );
+        assert_eq!(
+            db_error_response(DbError::TenantNotFound("tenant".to_string())).status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert_eq!(
+            db_error_response(DbError::Database("internal".to_string())).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

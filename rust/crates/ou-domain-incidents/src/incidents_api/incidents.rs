@@ -441,22 +441,7 @@ pub(super) fn incident_readable_member_projects(
 pub(super) const ACTIVE_INCIDENTS_STATE_FILTER_MESSAGE: &str = "This list reads incidents that are not resolved yet. Filter it by the IDs of incident states, one ID or a list of IDs (Includes), or leave currentIncidentStateId out.";
 
 pub(super) fn map_pg_db_error(err: DbError) -> DomainError {
-    match err {
-        DbError::BadData(msg)
-        | DbError::ReauthenticationRequired { message: msg, .. }
-        | DbError::NameTaken { message: msg, .. }
-        | DbError::ValueTaken { message: msg, .. }
-        | DbError::Conflict(msg) => DomainError::BadData(msg),
-        DbError::TooManyRequestsWithRetryAfter { message, .. } => {
-            DomainError::TooManyRequests(message)
-        }
-        DbError::NotAuthenticated(msg) => DomainError::NotAuthenticated(msg),
-        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) | DbError::SsoRequired(msg) => {
-            DomainError::NotAuthorized(msg)
-        }
-        DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DomainError::NotFound(msg),
-        failed => failed.into(),
-    }
+    DomainError::from(err)
 }
 
 pub(super) fn parse_active_incident_states_asked(

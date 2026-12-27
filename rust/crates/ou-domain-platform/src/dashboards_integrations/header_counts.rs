@@ -124,8 +124,8 @@ pub(crate) fn map_db_error(err: DbError) -> PlatformError {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }
         | DbError::ValueTaken { message: msg, .. }
-        | DbError::ReauthenticationRequired { message: msg, .. }
-        | DbError::Conflict(msg) => PlatformError::BadData(msg),
+        | DbError::ReauthenticationRequired { message: msg, .. } => PlatformError::BadData(msg),
+        DbError::Conflict(msg) => PlatformError::Conflict(msg),
         DbError::TooManyRequestsWithRetryAfter {
             message,
             retry_after_secs,
@@ -134,10 +134,9 @@ pub(crate) fn map_db_error(err: DbError) -> PlatformError {
             retry_after_secs,
         },
         DbError::NotAuthenticated(msg) => PlatformError::NotAuthenticated(msg),
-        DbError::NotAuthorized(msg) | DbError::Forbidden(msg) | DbError::SsoRequired(msg) => {
-            PlatformError::NotAuthorized(msg)
-        }
-        DbError::NotFound(msg) | DbError::TenantNotFound(msg) => PlatformError::NotFound(msg),
+        DbError::Forbidden(msg) => PlatformError::Forbidden(msg),
+        DbError::NotAuthorized(msg) => PlatformError::NotAuthorized(msg),
+        DbError::NotFound(msg) => PlatformError::NotFound(msg),
         DbError::Database(why) => PlatformError::Internal(why),
         said => PlatformError::Refused {
             code: said.exception_code(),

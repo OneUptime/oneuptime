@@ -1088,3 +1088,27 @@ async fn covers_alive_pending_status_logs_exceptions_repos_and_task_detail_route
 
     Ok(())
 }
+
+#[test]
+fn opaque_exception_run_error_hides_access_refusals_but_propagates_outages() {
+    assert!(matches!(
+        opaque_exception_run_error(AiError::NotFound("gone".into())),
+        AiError::BadData(ref m) if m == "Exception not found"
+    ));
+    assert!(matches!(
+        opaque_exception_run_error(AiError::NotAuthorized("denied".into())),
+        AiError::BadData(ref m) if m == "Exception not found"
+    ));
+    assert!(matches!(
+        opaque_exception_run_error(AiError::Internal("db down".into())),
+        AiError::Internal(ref m) if m == "db down"
+    ));
+    assert!(matches!(
+        opaque_exception_run_error(AiError::ServiceUnavailable("unavailable".into())),
+        AiError::ServiceUnavailable(ref m) if m == "unavailable"
+    ));
+    assert!(matches!(
+        opaque_exception_run_error(AiError::QueryTimeout("timed out".into())),
+        AiError::QueryTimeout(ref m) if m == "timed out"
+    ));
+}

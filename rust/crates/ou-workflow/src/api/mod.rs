@@ -40,7 +40,7 @@ use axum::{
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use ou_base_api::router::route_error_answer;
+use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::DistributedLock;
 use ou_config::js_json::{self, JsObject, JsValue};
@@ -458,17 +458,16 @@ async fn refuse_while_workflows_off(state: &WorkflowState) -> Result<(), Respons
 }
 
 fn db_error_to_workflow_response(err: DbError) -> Response {
-    let status = match &err {
-        DbError::NotAuthenticated(_) => StatusCode::UNAUTHORIZED,
-        DbError::Forbidden(_) => StatusCode::FORBIDDEN,
-        DbError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        DbError::BadData(_) => StatusCode::BAD_REQUEST,
-        DbError::TenantNotFound(_) => StatusCode::METHOD_NOT_ALLOWED,
-        DbError::SsoRequired(_) => StatusCode::NOT_ACCEPTABLE,
-        DbError::NotFound(_) => StatusCode::NOT_FOUND,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    json_err(status, &err.to_string())
+    let wire = middleware_error_answer(&err, None);
+    let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = (status, Json(Value::Object(wire.body))).into_response();
+    if let Some(seconds) = wire
+        .retry_after
+        .and_then(|value| HeaderValue::from_str(&value).ok())
+    {
+        response.headers_mut().insert(header::RETRY_AFTER, seconds);
+    }
+    response
 }
 
 /// Whether the caller holds one of `accepted`, permissions to change or run a workflow
@@ -791,11 +790,18 @@ fn json_err(status: StatusCode, message: &str) -> Response {
 }
 
 /// What Express's error handler answers an error a route hands to `next(err)`: the reason
-/// in `error`, at its status.
+/// in `error`, at its status, with `Retry-After` when carried.
 fn next_err(error: &DbError) -> Response {
     let wire = route_error_answer(error, None);
     let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(Value::Object(wire.body))).into_response()
+    let mut response = (status, Json(Value::Object(wire.body))).into_response();
+    if let Some(seconds) = wire
+        .retry_after
+        .and_then(|value| HeaderValue::from_str(&value).ok())
+    {
+        response.headers_mut().insert(header::RETRY_AFTER, seconds);
+    }
+    response
 }
 
 #[cfg(test)]
@@ -855,5 +861,87 @@ mod tests {
         for (error, status) in cases {
             assert_eq!(error_answer(error).status(), status);
         }
+    }
+
+    #[tokio::test]
+    async fn db_error_to_workflow_response_preserves_statuses_headers_and_hides_db_internals(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let cases = [
+            (
+                DbError::NotAuthenticated("sign in".into()),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                DbError::PaymentRequired("upgrade plan".into()),
+                StatusCode::PAYMENT_REQUIRED,
+            ),
+            (DbError::Forbidden("blocked".into()), StatusCode::FORBIDDEN),
+            (DbError::NotFound("gone".into()), StatusCode::NOT_FOUND),
+            (
+                DbError::TenantNotFound("missing tenant".into()),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                DbError::SsoRequired("use sso".into()),
+                StatusCode::NOT_ACCEPTABLE,
+            ),
+            (DbError::Conflict("conflict".into()), StatusCode::CONFLICT),
+            (
+                DbError::NotAuthorized("denied".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                DbError::TooManyRequests("slow down".into()),
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                DbError::ServiceUnavailable("try again".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                DbError::QueryTimeout("timed out".into()),
+                StatusCode::GATEWAY_TIMEOUT,
+            ),
+        ];
+        for (err, expected) in cases {
+            assert_eq!(db_error_to_workflow_response(err).status(), expected);
+        }
+
+        // Retry-After propagates on both middleware and next_err responses.
+        let limited = DbError::TooManyRequestsWithRetryAfter {
+            message: "rate limited".into(),
+            retry_after_secs: 42,
+        };
+        let mw_resp = db_error_to_workflow_response(limited.clone());
+        assert_eq!(mw_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            mw_resp
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("42")
+        );
+        let next_resp = next_err(&limited);
+        assert_eq!(next_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            next_resp
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("42")
+        );
+
+        // Internal database error text is never echoed to the caller.
+        let db_resp = db_error_to_workflow_response(DbError::Database(
+            "secret sql constraint details".into(),
+        ));
+        assert_eq!(db_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(db_resp.into_body(), 16_384).await?;
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            !text.contains("secret sql constraint details"),
+            "leaked db details: {text}"
+        );
+        Ok(())
     }
 }

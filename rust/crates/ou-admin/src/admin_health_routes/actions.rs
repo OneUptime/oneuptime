@@ -678,7 +678,12 @@ async fn send_test_email(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(|err| ActionRefusal::Failed(format!("Your account could not be read: {err}")))?;
+    .map_err(|err| {
+        tracing::warn!(error = %err, "send-test-email could not read master admin account");
+        ActionRefusal::Failed(
+            "Your account could not be read right now. Try again in a moment.".to_string(),
+        )
+    })?;
     let email = email.flatten().filter(|email| !email.trim().is_empty());
     let Some(email) = email else {
         return Err(ActionRefusal::BadData(

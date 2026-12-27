@@ -839,6 +839,10 @@ pub(super) async fn get_used_by_summary(
     Query(qp): Query<HashMap<String, String>>,
     Path((record_kind, record_id)): Path<(String, String)>,
 ) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
     let kind = record_kind.trim();
     let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
     let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
@@ -848,9 +852,6 @@ pub(super) async fn get_used_by_summary(
                 .to_string(),
         )
     })?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
 
     let mut groups = Vec::new();
     if let Some(pool) = state.store.pg_pool() {
@@ -904,6 +905,20 @@ pub(super) async fn get_used_by_relation_page(
     Query(qp): Query<HashMap<String, String>>,
     Path((record_kind, record_id, relation)): Path<(String, String, String)>,
 ) -> Result<Response, DomainError> {
+    let skip = qp
+        .get("skip")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit = qp
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(USED_BY_PAGE_SIZE)
+        .clamp(1, USED_BY_MAX_PAGE_SIZE);
+
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
     let kind = record_kind.trim();
     let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
     let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
@@ -922,19 +937,6 @@ pub(super) async fn get_used_by_relation_page(
                     .to_string(),
             )
         })?;
-    let skip = qp
-        .get("skip")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let limit = qp
-        .get("limit")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(USED_BY_PAGE_SIZE)
-        .clamp(1, USED_BY_MAX_PAGE_SIZE);
-
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
 
     let (count, hidden_count, rows_json) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
@@ -988,6 +990,13 @@ pub(super) async fn get_used_by_bulk_summary(
     Path(record_kind): Path<String>,
     body: Bytes,
 ) -> Result<Response, DomainError> {
+    let auth_body = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|value| value.as_object().cloned());
+    let props = authenticate(&state, &headers, HashMap::new(), qp, auth_body).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &project_id)?;
+
     let kind = record_kind.trim();
     let specs = used_by_specs_for_kind(kind).ok_or_else(used_by_unknown_kind_error)?;
     let target_table = used_by_target_table(kind).ok_or_else(used_by_unknown_kind_error)?;
@@ -1017,10 +1026,6 @@ pub(super) async fn get_used_by_bulk_summary(
             ids.push(u);
         }
     }
-
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
 
     let mut groups = Vec::new();
     let record_count = if let Some(pool) = state.store.pg_pool() {
@@ -1069,4 +1074,77 @@ pub(super) async fn get_used_by_bulk_summary(
         "recordCount": record_count,
         "groups": groups,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn used_by_routes_require_authentication_before_validating_params() {
+        let store: Arc<dyn crate::state::CoreStore> =
+            Arc::new(crate::state::InMemoryCoreStore::new());
+        let project_id = Uuid::new_v4().to_string();
+        let resolver = ou_base_api::InMemoryAuthResolver::new("used-by-secret");
+        resolver.add_project(ou_base_api::ProjectAuthState {
+            project_id: project_id.clone(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let auth: Arc<dyn ou_base_api::AuthResolver> = Arc::new(resolver);
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            crate::state::CoreDomainConfig::default(),
+            auth,
+            store,
+        ));
+        let mut with_tenant = HeaderMap::new();
+        if let Ok(value) = axum::http::HeaderValue::from_str(&project_id) {
+            with_tenant.insert("tenantid", value);
+        }
+
+        for headers in [HeaderMap::new(), with_tenant] {
+            let summary = get_used_by_summary(
+                State(Arc::clone(&state)),
+                headers.clone(),
+                Query(HashMap::new()),
+                Path(("not-a-kind".to_string(), "not-a-uuid".to_string())),
+            )
+            .await;
+            assert!(
+                matches!(summary, Err(DomainError::NotAuthenticated(_))),
+                "expected 401 on summary, got {summary:?}"
+            );
+
+            let page = get_used_by_relation_page(
+                State(Arc::clone(&state)),
+                headers.clone(),
+                Query(HashMap::new()),
+                Path((
+                    "not-a-kind".to_string(),
+                    "not-a-uuid".to_string(),
+                    "BadRelation".to_string(),
+                )),
+            )
+            .await;
+            assert!(
+                matches!(page, Err(DomainError::NotAuthenticated(_))),
+                "expected 401 on relation page, got {page:?}"
+            );
+
+            let bulk = get_used_by_bulk_summary(
+                State(Arc::clone(&state)),
+                headers,
+                Query(HashMap::new()),
+                Path("not-a-kind".to_string()),
+                Bytes::from_static(b"{not-json"),
+            )
+            .await;
+            assert!(
+                matches!(bulk, Err(DomainError::NotAuthenticated(_))),
+                "expected 401 on bulk summary, got {bulk:?}"
+            );
+        }
+    }
 }

@@ -848,19 +848,7 @@ fn pg_row_date(row: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 fn db_error_to_response(err: ou_db_pg::DbError) -> Response {
-    let (status, code) = match &err {
-        ou_db_pg::DbError::NotAuthorized(_) => {
-            (StatusCode::FORBIDDEN, ExceptionCode::NotAuthorizedException)
-        }
-        ou_db_pg::DbError::NotAuthenticated(_) => (
-            StatusCode::UNAUTHORIZED,
-            ExceptionCode::NotAuthenticatedException,
-        ),
-        ou_db_pg::DbError::BadData(_) => (StatusCode::BAD_REQUEST, ExceptionCode::BadDataException),
-        _ => return PlatformError::thrown(err).into_response(),
-    };
-    let body = answer_error(code, &err.to_string(), ErrorField::Error, None, None);
-    (status, body).into_response()
+    PlatformError::thrown(err).into_response()
 }
 
 /// Axum handler for `POST /telemetry/message-queues/topology`.
@@ -1527,7 +1515,19 @@ mod tests {
 
         assert_eq!(
             db_error_to_response(ou_db_pg::DbError::NotAuthorized("no".into())).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::Forbidden("no".into())).status(),
             StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::PaymentRequired("plan".into())).status(),
+            StatusCode::PAYMENT_REQUIRED
+        );
+        assert_eq!(
+            db_error_to_response(ou_db_pg::DbError::Conflict("dup".into())).status(),
+            StatusCode::CONFLICT
         );
         assert_eq!(
             db_error_to_response(ou_db_pg::DbError::NotAuthenticated("no".into())).status(),

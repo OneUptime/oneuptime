@@ -79,17 +79,42 @@ async fn a_failure_in_words_for_the_person_keeps_them_and_gets_the_reference() -
 
 #[tokio::test]
 async fn a_refusal_is_told_as_it_was() -> TestResult {
-    let refusals: [Told; 4] = [
+    let refusals: [Told; 9] = [
         (|| PlatformError::BadData("Bad.".into()), 400, "message"),
+        (
+            || map_db_error(DbError::NotAuthenticated("Bad.".into())),
+            401,
+            "message",
+        ),
         (
             || map_db_error(DbError::PaymentRequired("Bad.".into())),
             402,
             "message",
         ),
         (
+            || map_db_error(DbError::Forbidden("Bad.".into())),
+            403,
+            "message",
+        ),
+        (
             || PlatformError::thrown(DbError::NotFound("Bad.".into())),
             404,
             "error",
+        ),
+        (
+            || map_db_error(DbError::TenantNotFound("Bad.".into())),
+            405,
+            "message",
+        ),
+        (
+            || map_db_error(DbError::SsoRequired("Bad.".into())),
+            406,
+            "message",
+        ),
+        (
+            || map_db_error(DbError::Conflict("Bad.".into())),
+            409,
+            "message",
         ),
         (
             || map_db_error(DbError::TooManyRequests("Bad.".into())),

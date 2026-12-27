@@ -602,6 +602,18 @@ pub(super) async fn code_fix_create_log(
     })))
 }
 
+/// Maps an opaque task lookup failure on exception endpoints: hides authorization/not-found
+/// differences as `"Exception not found"`, while preserving server/database outage errors.
+fn opaque_exception_run_error(error: AiError) -> AiError {
+    match error {
+        AiError::Internal(_)
+        | AiError::Failed(_)
+        | AiError::ServiceUnavailable(_)
+        | AiError::QueryTimeout(_) => error,
+        _ => AiError::BadData("Exception not found".to_string()),
+    }
+}
+
 pub(super) async fn code_fix_get_exception_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -614,7 +626,7 @@ pub(super) async fn code_fix_get_exception_details(
         Some(tid) => Some(
             load_code_fix_run_opaque(&state, agent.as_ref(), tid, CodeFixRunAccess::Work)
                 .await
-                .map_err(|_| AiError::BadData("Exception not found".to_string()))?,
+                .map_err(opaque_exception_run_error)?,
         ),
         None => None,
     };
@@ -783,7 +795,7 @@ pub(super) async fn code_fix_get_code_repositories(
                 Some(tid) => Some(
                     load_code_fix_run_opaque(&state, Some(identity), tid, CodeFixRunAccess::Work)
                         .await
-                        .map_err(|_| AiError::BadData("Exception not found".to_string()))?,
+                        .map_err(opaque_exception_run_error)?,
                 ),
                 None => None,
             };

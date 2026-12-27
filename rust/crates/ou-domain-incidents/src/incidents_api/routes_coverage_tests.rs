@@ -409,6 +409,22 @@ async fn incidents_api_routes_cover_active_incidents_who_is_told_affected_search
         DomainError::PaymentRequired(_)
     ));
     assert!(matches!(
+        incidents::map_pg_db_error(DbError::Forbidden("x".into())),
+        DomainError::Forbidden(_)
+    ));
+    assert!(matches!(
+        incidents::map_pg_db_error(DbError::SsoRequired("x".into())),
+        DomainError::SsoRequired(_)
+    ));
+    assert!(matches!(
+        incidents::map_pg_db_error(DbError::TenantNotFound("x".into())),
+        DomainError::TenantNotFound(_)
+    ));
+    assert!(matches!(
+        incidents::map_pg_db_error(DbError::Conflict("x".into())),
+        DomainError::Conflict(_)
+    ));
+    assert!(matches!(
         incidents::map_pg_db_error(DbError::NotFound("x".into())),
         DomainError::NotFound(_)
     ));

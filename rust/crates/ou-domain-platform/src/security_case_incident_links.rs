@@ -285,14 +285,10 @@ fn map_declare_db_error(err: DbError) -> DeclareIncidentError {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }
         | DbError::ValueTaken { message: msg, .. }
-        | DbError::ReauthenticationRequired { message: msg, .. }
-        | DbError::TooManyRequestsWithRetryAfter { message: msg, .. }
-        | DbError::Conflict(msg) => DeclareIncidentError::BadData(msg),
-        DbError::NotAuthorized(msg)
-        | DbError::Forbidden(msg)
-        | DbError::SsoRequired(msg)
-        | DbError::NotAuthenticated(msg) => DeclareIncidentError::NotAuthorized(msg),
-        DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DeclareIncidentError::BadData(msg),
+        | DbError::ReauthenticationRequired { message: msg, .. } => {
+            DeclareIncidentError::BadData(msg)
+        }
+        DbError::NotAuthorized(msg) => DeclareIncidentError::NotAuthorized(msg),
         DbError::Database(why) => DeclareIncidentError::Internal(why),
         said => DeclareIncidentError::Failed(said.exception_code(), said.to_string()),
     }
@@ -674,5 +670,47 @@ mod tests {
                 ref msg
             ) if msg == "Upgrade plan."
         ));
+        let cases = [
+            (
+                DbError::NotAuthenticated("login".into()),
+                ou_wire::ExceptionCode::NotAuthenticatedException,
+            ),
+            (
+                DbError::Forbidden("blocked".into()),
+                ou_wire::ExceptionCode::ForbiddenException,
+            ),
+            (
+                DbError::NotFound("gone".into()),
+                ou_wire::ExceptionCode::NotFoundException,
+            ),
+            (
+                DbError::TenantNotFound("tenant".into()),
+                ou_wire::ExceptionCode::TenantNotFoundException,
+            ),
+            (
+                DbError::SsoRequired("sso".into()),
+                ou_wire::ExceptionCode::SsoAuthorizationException,
+            ),
+            (
+                DbError::Conflict("conflict".into()),
+                ou_wire::ExceptionCode::ConflictException,
+            ),
+            (
+                DbError::TooManyRequestsWithRetryAfter {
+                    message: "slow".into(),
+                    retry_after_secs: 10,
+                },
+                ou_wire::ExceptionCode::TooManyRequestsException,
+            ),
+        ];
+        for (err, expected_code) in cases {
+            assert!(
+                matches!(
+                    map_declare_db_error(err),
+                    DeclareIncidentError::Failed(code, _) if code == expected_code
+                ),
+                "expected {expected_code:?}"
+            );
+        }
     }
 }
