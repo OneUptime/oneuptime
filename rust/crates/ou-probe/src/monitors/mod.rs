@@ -2129,6 +2129,52 @@ mod tests {
         Ok(())
     }
 
+    /// Whatever form a body is sent in, its fields are in the order they are written in, for a
+    /// check and for the test of a monitor before it is saved (#20664).
+    #[tokio::test]
+    async fn a_body_is_sent_in_the_order_it_is_written_in() -> TestResult {
+        let received: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = Arc::clone(&received);
+        let take = move |body: String| async move {
+            log.lock().push(body);
+        };
+        let address = serve(Router::new().route("/", post(take))).await?;
+        let kinds = [
+            "application/json",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data",
+        ];
+        let steps = kinds.map(|kind| {
+            json!({
+                "id": kind,
+                "monitorDestination": format!("http://{address}/"),
+                "requestType": "POST",
+                "requestHeaders": { "Content-Type": kind },
+                "requestBody": r#"{ "user": "a", "action": "b", "home": { "zone": 1, "area": 2 } }"#,
+            })
+        });
+        let monitor = json!({
+            "_id": "mon-1",
+            "monitorType": "API",
+            "monitorSteps": { "monitorStepsInstanceArray": steps }
+        });
+        let exec = executor()?;
+        let time = Duration::from_secs(30);
+        for limit in [CheckLimit::starting_now(time), CheckLimit::of_a_test(time)] {
+            Box::pin(exec.execute_monitor_within(Some(limit), &monitor, "probe-1")).await;
+            let sent = std::mem::take(&mut *received.lock());
+            assert_eq!(sent.len(), kinds.len(), "{sent:?}");
+            for (kind, sent) in kinds.iter().zip(sent) {
+                let places = ["user", "action", "zone", "area"].map(|name| sent.find(name));
+                assert!(
+                    places.iter().all(Option::is_some) && places.is_sorted(),
+                    "{kind}: {sent}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The JSON a check reports it was answered with.
     fn answered(res: &ProbeMonitorResponse) -> Option<Value> {
         serde_json::from_str(res.response_body.as_ref()?.as_str()?).ok()
