@@ -350,8 +350,8 @@ pub(crate) struct TurnLinks {
     pub(crate) data_security_issue_id: Option<Uuid>,
     /// The security case it is about, when a security playbook started it (`triggeredBySecurityCaseId`).
     pub(crate) security_case_id: Option<Uuid>,
-    /// The LLM provider it is written with, when one was picked for it (an AI rule's): none
-    /// for the project's own.
+    /// The LLM provider it is written with, when one was picked for it (an AI rule's). With none,
+    /// a later turn has its task's, and a task the project's own.
     pub(crate) llm_provider_id: Option<Uuid>,
     /// The fix of OneUptime AI's it was asked from, when a person asked for a step of the fix
     /// to be made in the code that declares what it changes
@@ -495,8 +495,9 @@ impl TaskRuns<'_> {
     }
 
     /// Writes a turn (`newTurn` and `AIRunService.create`'s hooks): a queued `CodeRequest` run
-    /// in the repository, carrying the incidents and alerts its context names - and, for a
-    /// task's first turn, numbered with the project's next task number.
+    /// in the repository, carrying the incidents and alerts its context names. A task's first
+    /// turn is numbered with the project's next task number; a later one that picks no LLM
+    /// provider runs on the one of the first.
     async fn create(&self, turn: NewTurn<'_>) -> Result<Uuid, DbError> {
         let context: Vec<Value> = turn
             .request
@@ -527,7 +528,9 @@ impl TaskRuns<'_> {
              \"triggeredByAutoRemediationSuggestionId\", \"llmProviderId\", \"triggeredBySecurityCaseId\", \
              \"createdAt\", \"updatedAt\", \"createdByActorType\") \
              VALUES ($1, 1, $2, '{CODE_FIX}', 'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, \
-             $11, $12, $13, $14, $15, $16, $17, $18, now(), now(), 'System')"
+             $11, $12, $13, $14, $15, $16, COALESCE($17, (SELECT task.\"llmProviderId\" FROM \
+             \"AIRun\" task WHERE task.\"_id\" = $5 AND task.\"projectId\" = $2)), $18, now(), \
+             now(), 'System')"
         )))
         .bind(id)
         .bind(self.project_id)

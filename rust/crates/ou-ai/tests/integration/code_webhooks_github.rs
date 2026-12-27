@@ -848,6 +848,82 @@ async fn a_pull_request_is_read_before_its_run_is_queued() -> TestResult {
     Ok(())
 }
 
+/// Makes `run` one that an AI rule started: the LLM provider the rule picks, and the rule.
+pub(super) async fn started_by_a_rule(
+    pool: &PgPool,
+    run: &str,
+) -> Result<(Uuid, Uuid), sqlx::Error> {
+    let (provider, rule) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType",
+               "modelName", "isDefault")
+           SELECT $1, 1, "projectId", 'In house', $2, 'Ollama', 'llama', false
+             FROM "AIRun" WHERE "_id" = $3::uuid"#,
+    )
+    .bind(provider)
+    .bind(format!("in-house-{provider}"))
+    .bind(run)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "llmProviderId" = $2, "taskContext" = $3 WHERE "_id" = $1::uuid"#,
+    )
+    .bind(run)
+    .bind(provider)
+    .bind(json!({ "aiRuleIds": [rule] }))
+    .execute(pool)
+    .await?;
+    Ok((provider, rule))
+}
+
+/// The LLM provider that `run` picks, and the AI rules it names.
+pub(super) async fn provider_and_rules(
+    pool: &PgPool,
+    run: Option<Uuid>,
+) -> Result<(Option<Uuid>, Option<Value>), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "llmProviderId", "taskContext"->'aiRuleIds' FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+}
+
+/// A revision of the pull request that an AI rule had opened, or a reply in its task, runs on the
+/// LLM provider the rule picked and reads the rule's notes.
+#[tokio::test]
+async fn a_revision_goes_on_with_the_ai_rule_behind_the_pull_request() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let (fix, _) = h.fix_with_pull_request("FixException", None, 5).await?;
+    let (provider, rule) = started_by_a_rule(&h.pool, &fix).await?;
+    let (reply, _) = h.fix_with_pull_request("CodeRequest", None, 6).await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "codeTaskId" = $2::uuid WHERE "_id" = $1::uuid"#)
+        .bind(&reply)
+        .bind(&fix)
+        .execute(&h.pool)
+        .await?;
+
+    let rules = (Some(provider), Some(json!([rule])));
+    for (number, words, expected) in [
+        (5, "revise this", rules.clone()),
+        (6, "revise this", rules),
+        // A review looks at the pull request anew, and nobody's rule opened the last one.
+        (5, "review", (None, None)),
+        (7, "revise this", (None, None)),
+    ] {
+        h.github
+            .pull_request(number, "open", "fix-race", "acme/web");
+        let comment = pull_request_comment("octo", number, &format!("@oneuptime-ai {words}"));
+        let outcome = h.event("issue_comment", &comment).await?;
+        assert_eq!(outcome.outcome, "queued", "{words} on {number}");
+        let started = provider_and_rules(&h.pool, outcome.ai_run_id).await?;
+        assert_eq!(started, expected, "{words} on {number}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn people_who_cannot_write_get_one_reaction_and_bots_nothing() -> TestResult {
     let Some(h) = harness().await? else {

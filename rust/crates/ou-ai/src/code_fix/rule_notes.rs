@@ -1,14 +1,14 @@
 //! The notes a fix in code reads: the project's, and those of the AI rules that started it.
 //!
 //! A run names in its context the rules that started it, and what follows from it names them
-//! too: a reply in its task, the repair of its pull request's CI, its second round. Its coding
-//! agent works on a Runner, and every model call it makes goes through the server. The notes are
-//! put before the agent's own prompt there, so the agent of every Runner reads them. A run reads
-//! the same notes in each of its calls, whatever was changed since, and its activity says once
-//! which they are.
+//! too: a reply in its task, a revision of its pull request that somebody asks for on the code
+//! host, the repair of that pull request's CI, its second round. Its coding agent works on a
+//! Runner, and every model call it makes goes through the server. The notes are put before the
+//! agent's own prompt there, so the agent of every Runner reads them. A run reads the same notes
+//! in each of its calls, whatever was changed since, and its activity says once which they are.
 
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai_context::{AiContextActivity, AiContextRule};
@@ -31,6 +31,18 @@ const RULES_AND_NOTES_READ: &str = r#"SELECT
   FROM "AIRun" run
   LEFT JOIN "AIRun" task ON task."_id" = run."codeTaskId" AND task."projectId" = run."projectId"
  WHERE run."_id" = $1 AND run."projectId" = $2"#;
+
+/// The LLM provider and the rules of the run that opened a pull request, or of its task's first
+/// turn.
+const RULES_OF_PULL_REQUEST: &str = r#"SELECT
+       COALESCE(run."llmProviderId", task."llmProviderId"),
+       COALESCE(run."taskContext"->'aiRuleIds', task."taskContext"->'aiRuleIds')
+  FROM "AIAgentTaskPullRequest" pr
+ INNER JOIN "AIRun" run ON run."_id" = pr."aiRunId" AND run."projectId" = pr."projectId"
+  LEFT JOIN "AIRun" task ON task."_id" = run."codeTaskId" AND task."projectId" = run."projectId"
+ WHERE pr."projectId" = $1 AND pr."codeRepositoryId" = $2 AND pr."pullRequestNumber" = $3
+   AND pr."deletedAt" IS NULL
+ ORDER BY pr."createdAt", pr."_id" LIMIT 1"#;
 
 /// Names the AI rules that start a run in its `context`: nothing for a run that none starts.
 pub(crate) fn name_rules(context: &mut Map<String, Value>, rule_ids: &[Uuid]) {
@@ -55,6 +67,27 @@ impl StartedByRules {
             plan.insert(LLM_PROVIDER_ID.to_string(), json!(provider));
         }
         name_rules(plan, &self.rule_ids);
+    }
+
+    /// The rules that had the pull request `number` of a repository opened: none for one that no
+    /// rule had OneUptime AI open.
+    pub(crate) async fn of_pull_request(
+        connection: &mut PgConnection,
+        project_id: Uuid,
+        repository_id: Uuid,
+        number: i64,
+    ) -> Result<Self, sqlx::Error> {
+        let row: Option<(Option<Uuid>, Option<Value>)> = sqlx::query_as(RULES_OF_PULL_REQUEST)
+            .bind(project_id)
+            .bind(repository_id)
+            .bind(number)
+            .fetch_optional(connection)
+            .await?;
+        let (llm_provider_id, named) = row.unwrap_or_default();
+        Ok(Self {
+            llm_provider_id,
+            rule_ids: ids_in(named.as_ref()),
+        })
     }
 
     /// The rules that proposed the fix of a `plan`.
