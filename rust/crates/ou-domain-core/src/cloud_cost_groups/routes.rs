@@ -1,9 +1,9 @@
 //! `POST /cloud-cost-view/:viewId/make-groups` (`CloudCostViewAPI.makeGroups`): for a view made
-//! per tag value or owner team, the groups it is missing, made now rather than at the hourly
-//! job. They are written as the server, so only for whoever may create a group, and not while
-//! the server has Cloud switched off.
+//! per tag value or owner team, the groups it is missing, those that a person deleted too, made
+//! now rather than at the hourly job. They are written as the server, so only for whoever may
+//! create a group, and not while the server has Cloud switched off.
 
-use super::sync::GroupMaker;
+use super::sync::{DeletedGroups, GroupMaker};
 use crate::{
     assert_authenticated_project_principal, assert_credential_can_write, assert_tenant_scoped,
     parse_json_object, DomainError,
@@ -116,7 +116,8 @@ async fn make_groups(
         state.clickhouse.as_ref(),
         Utc::now(),
     );
-    let made = maker.make_for_view(view_id).await.map_err(|error| {
+    let made = maker.make_for_view(view_id, DeletedGroups::AreMadeAgain);
+    let made = made.await.map_err(|error| {
         DomainError::Internal(format!(
             "Cost view {view_id}'s groups could not be made: {error}"
         ))

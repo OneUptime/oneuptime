@@ -10,13 +10,14 @@
 
 use crate::cloud_shared::name_a_few;
 use ou_analytics_api::cloud_cost::rules::{read_rules, Condition, Field, Operator, Rule};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
 
 /// What OneUptime makes a view's groups per.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum MadePer {
     /// Each value of this tag.
     TagValue(String),
@@ -68,6 +69,29 @@ impl MadePer {
                 values: vec![value.to_string()],
             }],
         }
+    }
+}
+
+/// What OneUptime has made groups of a view for so far (`CloudCostView.groupsMadeFor`): the tag's
+/// values, in lower case, or the teams' IDs. One that has no group any more was deleted by a
+/// person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct MadeSoFar {
+    per: MadePer,
+    pub(super) keys: BTreeSet<String>,
+}
+
+impl MadeSoFar {
+    /// What a view keeps as `stored`, once its groups are made per `made_per`: nothing of what
+    /// they were made per before.
+    pub(super) fn read(stored: Option<Value>, made_per: &MadePer) -> Self {
+        stored
+            .and_then(|stored| serde_json::from_value::<Self>(stored).ok())
+            .filter(|made| made.per == *made_per)
+            .unwrap_or_else(|| Self {
+                per: made_per.clone(),
+                keys: BTreeSet::new(),
+            })
     }
 }
 
@@ -244,6 +268,26 @@ mod tests {
             MadePer::of_view(None, Some("team")),
         ] {
             assert_eq!(by_hand, None);
+        }
+    }
+
+    #[test]
+    fn what_a_view_made_groups_for_is_kept_with_what_it_made_them_per() {
+        let team = per_tag("team");
+        let made = MadeSoFar {
+            per: team.clone(),
+            keys: BTreeSet::from(["core".to_string(), "payments".to_string()]),
+        };
+        let stored = json!({"per": {"TagValue": "team"}, "keys": ["core", "payments"]});
+        assert_eq!(serde_json::to_value(&made).ok(), Some(stored.clone()));
+        assert_eq!(MadeSoFar::read(Some(stored.clone()), &team), made);
+        for (stored, per) in [
+            (Some(stored.clone()), per_tag("cost-center")),
+            (Some(stored), MadePer::OwnerTeam),
+            (Some(json!({"keys": ["core"]})), team.clone()),
+            (None, team),
+        ] {
+            assert!(MadeSoFar::read(stored, &per).keys.is_empty(), "{per:?}");
         }
     }
 
