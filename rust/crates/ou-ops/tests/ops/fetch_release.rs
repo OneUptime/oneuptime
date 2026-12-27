@@ -248,6 +248,52 @@ async fn a_clone_of_one_commit_gets_each_release_alone() -> TestResult {
     Ok(())
 }
 
+/// `APP_TAG` names a release after a rollback, and where one was picked, and the branch goes on
+/// without it. Each of the two ways that are named then leads to the newest release.
+#[tokio::test]
+async fn a_release_that_app_tag_names_keeps_its_own_files() -> TestResult {
+    for (tag, follow, to, then) in [
+        ("18.8.0", "release", None, "release"),
+        (
+            "enterprise-18.8.0",
+            "enterprise-release",
+            Some("18.9.0"),
+            "enterprise-18.9.0",
+        ),
+    ] {
+        let repository = Repository::new()?;
+        let install = repository.install("--depth=1").await?;
+        let config = install.folder.join("config.env");
+        let following = fs::read_to_string(&config)?;
+        let with_tag =
+            |tag: &str| following.replace("APP_TAG=release\n", &format!("APP_TAG={tag}\n"));
+        fs::write(&config, with_tag(tag))?;
+
+        // The branch is at that release still.
+        let (code, said) = install.update("18.8.0", None).await;
+        assert_eq!(code, 0, "{tag}: {said}");
+
+        repository.release("18.9.0", false)?;
+        let (code, said) = install.update("18.8.0", None).await;
+        assert_eq!(code, 1, "{tag}: {said}");
+        assert!(
+            said.contains(&format!("✗ APP_TAG in config.env is {tag}, so 18.8.0's images run here, which this update would leave with 18.9.0's files. Nothing was changed. To update to the newest release and follow it from then on, set APP_TAG={follow} in config.env, then run oneuptime update. To move to one release and stay on it, run oneuptime update --to 18.9.0.")),
+            "{tag}: {said}"
+        );
+        assert_eq!(install.holds()?.0, "18.8.0", "{tag}");
+        assert_eq!(fs::read_to_string(&config)?, with_tag(tag));
+
+        if to.is_none() {
+            fs::write(&config, with_tag(follow))?;
+        }
+        let (code, said) = install.update("18.8.0", to).await;
+        assert_eq!(code, 0, "{tag}: {said}");
+        assert_eq!(install.holds()?.0, "18.9.0", "{tag}");
+        assert_eq!(fs::read_to_string(&config)?, with_tag(then));
+    }
+    Ok(())
+}
+
 /// A copy of the folder has other times and inodes than git wrote down.
 #[tokio::test]
 async fn a_copied_checkout_moves_too() -> TestResult {

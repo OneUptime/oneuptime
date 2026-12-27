@@ -859,7 +859,7 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
     ] {
         let _ = fs::write(
             folder.join("config.env"),
-            "HOST=example.com\nAPP_TAG=18.0.0\nONEUPTIME_SKIP_PREFLIGHT=true\n",
+            "HOST=example.com\nAPP_TAG=release\nONEUPTIME_SKIP_PREFLIGHT=true\n",
         );
         let mode = fail_on.to_string();
         let runner = QueueRunner::new(move |cmd| {

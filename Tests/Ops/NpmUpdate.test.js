@@ -1265,6 +1265,62 @@ describe("run: the release that runs, not the checkout, is where an update start
     });
   });
 
+  // As after npm run rollback, and where an operator stays at a release.
+  test.each([
+    ["18.2.1", "18.2.1", "release", "18.2.1"],
+    ["enterprise-18.2.1", "18.2.1", "enterprise-release", "18.2.1"],
+    // A release that is not the newest, set by hand to move to it.
+    ["18.2.9", "18.2.9", "release", "18.2.1"],
+  ])(
+    "APP_TAG=%s on the branch of the newest release: its images are not left with that one's files",
+    (appTag, pinned, channel, running) => {
+      return inWorkspace("18.2.1", `APP_TAG=${appTag}\n`, async (directory) => {
+        const result = await runUpdate(directory, {
+          running,
+          rules: behindUpstream("18.3.0"),
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines.slice(-1)).toEqual([
+          `  ✗ APP_TAG in config.env is ${appTag}, so ${pinned}'s images run here, which this update would leave with 18.3.0's files. Nothing was updated or restarted, and the checkout is where it was. To update to the newest release and follow it from then on: ${PIN} ${channel}, then npm run update. To move to one release and stay on it: ONEUPTIME_UPDATE_TO=18.3.0 npm run update`,
+        ]);
+        expect(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).toBe(`APP_TAG=${appTag}\n`);
+        expect(moved(result.git)).toEqual([]);
+      });
+    },
+  );
+
+  test("APP_TAG at the newest release's number: the update goes to it", () => {
+    return inWorkspace("18.2.1", "APP_TAG=18.3.0\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.out.text()).toContain(
+        "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
+      );
+    });
+  });
+
+  test("at a fixed commit, as npm run rollback leaves it, the way back to the newest release has APP_TAG follow it too", () => {
+    return inWorkspace("18.2.1", "APP_TAG=18.2.1\n", async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: [["symbolic-ref", failure()]],
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.out.text()).toContain(
+        `to follow the latest release, check out the release branch (git checkout release), run ${PIN} release and run npm run update again.`,
+      );
+    });
+  });
+
   test("Docker not answering is said, with the version the check starts from instead", () => {
     return inWorkspace("18.3.0", undefined, async (directory) => {
       const result = await runUpdate(directory, {
@@ -3816,7 +3872,19 @@ describe("defaults a release changed on purpose (#12836)", () => {
       "18.8.0",
       "HOST=oneuptime.example.com\nAPP_TAG=18.7.6\nVALKEY_HOST=valkey\n",
       async (directory) => {
-        const result = await runUpdate(directory, {});
+        const result = await runUpdate(directory, {
+          env: { ONEUPTIME_UPDATE_TO: "18.8.0" },
+          rules: upToDate([
+            [
+              "rev-parse --verify --quiet refs/tags/18.8.0^{commit}",
+              answer(`${LATEST}\n`),
+            ],
+            [
+              "show 18.8.0:package.json",
+              answer(JSON.stringify({ version: "18.8.0" })),
+            ],
+          ]),
+        });
 
         expect(result.code).toBe(0);
         expect(readSettings(contentsIn(directory)).get("VALKEY_HOST")).toBe("");

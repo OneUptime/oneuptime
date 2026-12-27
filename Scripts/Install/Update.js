@@ -1116,10 +1116,12 @@ const planCheckout = (options) => {
 
   if (!succeeded(branch)) {
     const follow = branchToFollow(runGit, cwd, options.channelBranch);
+    // After npm run rollback, APP_TAG names the release it went back to.
+    const unpin = options.unpin ? `, run ${options.unpin}` : "";
 
     log(
       warn(
-        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> ${command}; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch}) and run ${command} again${follow.then}.`,
+        `This checkout is at a fixed commit, not on a branch, so it was not pulled. To move it to another release, run ONEUPTIME_UPDATE_TO=<version> ${command}; to follow ${options.channelBranch === STABLE_BRANCH ? "the stable channel" : "the latest release"}, check out the ${follow.branch} branch (git checkout ${follow.branch})${unpin} and run ${command} again${follow.then}.`,
       ),
     );
     return { kind: "detached", target: localVersion, move: null };
@@ -2189,6 +2191,9 @@ const run = async (options) => {
     readConfigSetting(cwd, "IS_ENTERPRISE_EDITION", fileSystem) === "true"
       ? ENTERPRISE_TAG_PREFIX
       : "";
+  // The release APP_TAG names, where it is no channel, and what has it follow the newest again.
+  const pinned = parseVersion(appTag);
+  const unpin = pinned ? `${PIN_COMMAND} ${tagPrefix}${RELEASE_BRANCH}` : "";
 
   const restoring = rollback && rollback.restore ? rollback.backup : null;
 
@@ -2254,6 +2259,7 @@ const run = async (options) => {
     localVersion: checkoutVersion,
     bundle: bundle,
     channelBranch: channelBranchOf(appTag),
+    unpin: unpin,
   });
 
   if (plan.stopped) {
@@ -2353,6 +2359,25 @@ const run = async (options) => {
       `    To skip them anyway, with a backup you have checked: ONEUPTIME_ALLOW_MAJOR_SKIP=true ${command}`,
     );
 
+    return 1;
+  }
+
+  /*
+   * The images of the release APP_TAG names run with its own files. The
+   * branch goes on without it, as after npm run rollback: which of the two
+   * was meant is not for an update to guess.
+   */
+  if (
+    pinned &&
+    plan.kind === "branch" &&
+    parseVersion(targetVersion) &&
+    compareVersions(pinned, targetVersion) !== 0
+  ) {
+    log(
+      stop(
+        `APP_TAG in config.env is ${appTag}, so ${pinned}'s images run here, which this update would leave with ${targetVersion}'s files. Nothing was updated or restarted, and the checkout is where it was. To update to the newest release and follow it from then on: ${unpin}, then ${command}. To move to one release and stay on it: ONEUPTIME_UPDATE_TO=${targetVersion} ${command}`,
+      ),
+    );
     return 1;
   }
 
