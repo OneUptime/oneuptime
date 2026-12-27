@@ -1656,10 +1656,120 @@ async fn run_announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executors::owner_added::OWNER_ADDED_SPECS;
+    use crate::owner_dispatch::{all_owner_notification_jobs, OwnerTablePredicate};
     use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
     use chrono::Duration as ChronoDuration;
     use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
+
+    /// What each owner job reads, as the dispatcher would say it. The reminders of open records
+    /// are read by `ou_domain_incidents`, by the time that they are due.
+    fn read_by_the_jobs() -> BTreeMap<&'static str, BTreeSet<String>> {
+        let of = |table: &str, predicates: &[OwnerTablePredicate]| -> Vec<String> {
+            let said = |predicate| format!("{table}: {predicate:?}");
+            predicates.iter().map(said).collect()
+        };
+        let mut read: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        for job in EVENT_JOBS {
+            for source in job.sources {
+                let column = source.told_column;
+                let due = match (source.held, source.only_published) {
+                    (true, _) => vec![
+                        OwnerTablePredicate::CreatedBeforeHold { column },
+                        OwnerTablePredicate::HeldBeforeMax,
+                    ],
+                    (_, true) => vec![OwnerTablePredicate::PublishedBoolColumnFalse { column }],
+                    _ => vec![OwnerTablePredicate::BoolColumnFalse { column }],
+                };
+                read.entry(job.name)
+                    .or_default()
+                    .extend(of(source.table, &due));
+            }
+        }
+        for (name, kind) in [
+            (
+                "IncidentEpisodeOwner:SendIncidentAddedEmail",
+                K::IncidentEpisodeIncidentAdded,
+            ),
+            (
+                "AlertEpisodeOwner:SendAlertAddedEmail",
+                K::AlertEpisodeAlertAdded,
+            ),
+        ] {
+            let (table, _, _, column) = member_columns(kind);
+            let due = of(table, &[OwnerTablePredicate::BoolColumnFalse { column }]);
+            read.entry(name).or_default().extend(due);
+        }
+        let told = [OwnerTablePredicate::BoolColumnFalse { column: TOLD }];
+        read.entry("StatusPageOwner:SendAnnouncementCreatedEmail")
+            .or_default()
+            .extend(of("StatusPageAnnouncement", &told));
+        for job in OWNER_ADDED_SPECS {
+            let owners = read.entry(job.job_name).or_default();
+            owners.extend(of(job.owner_user_table, &told));
+            owners.extend(of(job.owner_team_table, &told));
+        }
+        read
+    }
+
+    /// An owner job runs when the dispatcher finds something for it (#12153): of what it reads
+    /// and the dispatcher does not look for, nobody would be told.
+    #[test]
+    fn the_dispatcher_looks_for_exactly_what_each_job_reads() {
+        let read = read_by_the_jobs();
+        let mut looked_for = BTreeSet::new();
+        for job in all_owner_notification_jobs() {
+            if job
+                .job_name
+                .ends_with(":SendUnresolvedReminderNotification")
+            {
+                continue;
+            }
+            let probes = job.probes.iter();
+            let probes: BTreeSet<String> = probes
+                .map(|probe| format!("{}: {:?}", probe.table_name, probe.predicate))
+                .collect();
+            assert_eq!(
+                read.get(job.job_name.as_str()),
+                Some(&probes),
+                "{}",
+                job.job_name
+            );
+            looked_for.insert(job.job_name);
+        }
+        for name in read.keys() {
+            assert!(looked_for.contains(*name), "nothing starts {name}");
+        }
+    }
+
+    /// Whoever adds an owner, or a note, writes that its owners are not told yet (#9681, #9758):
+    /// a job reads each such column.
+    #[test]
+    fn a_job_reads_every_column_that_says_whether_owners_were_told() {
+        // `DataSecurity:NotifyOwners` is queued with the issues it tells of.
+        let told_otherwise = [("DataSecurityIssue", "isOwnerNotified")];
+        let read: BTreeSet<String> = read_by_the_jobs().into_values().flatten().collect();
+        let mut columns = 0;
+        for table in ou_schema_ir::pg_tables() {
+            let told = table.columns().iter().map(|column| column.name);
+            for column in told.filter(|name| name.starts_with("isOwnerNotified")) {
+                columns += 1;
+                let named = format!("{column:?}");
+                let is_read = |read: &String| {
+                    read.starts_with(&format!("{}: ", table.table_name)) && read.contains(&named)
+                };
+                assert!(
+                    read.iter().any(is_read)
+                        || told_otherwise.contains(&(table.table_name, column)),
+                    "no job reads {}.{column}",
+                    table.table_name
+                );
+            }
+        }
+        assert!(columns > 100, "{columns}");
+    }
 
     #[tokio::test]
     async fn live_resume_gives_up_deleted_records_and_reads_episode_batches(
