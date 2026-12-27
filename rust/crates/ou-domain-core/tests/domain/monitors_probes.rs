@@ -147,6 +147,14 @@ fn monitor(id: &str, project: &str, name: &str, kind: &str) -> MonitorRecord {
     }
 }
 
+/// The steps of a monitor with this one, as the column holds them (`MonitorSteps.toDatabase`).
+fn stored_steps(step: Value) -> Option<Value> {
+    Some(json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": step }] },
+    }))
+}
+
 /// The ID of the status event called `name` here: a UUID, as every ID of
 /// Node's is, ending in `name`'s bytes in hex.
 fn event_id(name: &str) -> String {
@@ -1141,18 +1149,12 @@ async fn kubernetes_warning_events_monitors_matches_logs_steps_and_enforces_labe
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let warning_steps = |cluster: &str, event_type: &str| {
-        Some(json!({
-            "data": {
-                "monitorStepsInstanceArray": [{
-                    "data": {
-                        "logMonitor": {
-                            "attributes": {
-                                "resource.k8s.cluster.name": cluster,
-                                "k8s.event.type": event_type,
-                            }
-                        }
-                    }
-                }]
+        stored_steps(json!({
+            "logMonitor": {
+                "attributes": {
+                    "resource.k8s.cluster.name": cluster,
+                    "k8s.event.type": event_type,
+                }
             }
         }))
     };
@@ -1234,37 +1236,25 @@ async fn host_service_monitors_matches_host_and_metrics_steps_and_enforces_label
 
     let fx = Fixture::new()?;
     seed_monitors(&fx);
-    let host_steps = Some(json!({
-        "data": {
-            "monitorStepsInstanceArray": [{
-                "data": {
-                    "hostMonitor": {
-                        "resourceId": HOST_ID,
-                        "metricViewConfig": {
-                            "queryConfigs": [{
-                                "metricQueryData": {
-                                    "filterData": {
-                                        "metricName": "windows.service.status",
-                                        "attributes": { "name": "Spooler" }
-                                    }
-                                }
-                            }]
+    let host_steps = stored_steps(json!({
+        "hostMonitor": {
+            "resourceId": { "_type": "ObjectID", "value": HOST_ID },
+            "metricViewConfig": {
+                "queryConfigs": [{
+                    "metricQueryData": {
+                        "filterData": {
+                            "metricName": "windows.service.status",
+                            "attributes": { "name": "Spooler" }
                         }
                     }
-                }
-            }]
+                }]
+            }
         }
     }));
-    let promql_steps = Some(json!({
-        "data": {
-            "monitorStepsInstanceArray": [{
-                "data": {
-                    "metricMonitor": {
-                        "queryLanguage": "PromQL",
-                        "promQLQuery": r#"windows_service_status{name="Spooler", startup_mode="auto"} != 4"#
-                    }
-                }
-            }]
+    let promql_steps = stored_steps(json!({
+        "metricMonitor": {
+            "queryLanguage": "PromQL",
+            "promQLQuery": r#"windows_service_status{name="Spooler", startup_mode="auto"} != 4"#
         }
     }));
 
