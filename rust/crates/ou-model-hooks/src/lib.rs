@@ -175,8 +175,9 @@ mod xcp_ng_pool_collection;
 
 pub use deps::{
     AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, DomainTxtRecord,
-    DomainTxtRecords, HookCache, ModelHookDeps, ScheduleRosterRefresher,
-    ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker, WorkflowChanges,
+    DomainTxtRecords, HookCache, ModelHookDeps, ReadinessCacheInvalidator,
+    ReadinessCacheInvalidatorRelay, ScheduleRosterRefresher, ScheduleRosterRefresherRelay,
+    ServerEmailStatus, UserSeatLimitChecker, WorkflowChanges,
 };
 pub use openstack_alert_links::link_older_monitors;
 pub use ou_db_pg::archivable_values;
@@ -268,7 +269,8 @@ fn cloud_account_and_platform_hooks(
                     deps.access_changes.clone(),
                 )
                 .with_change_log(deps.postgres.clone(), deps.app_version.clone())
-                .with_webhook_addresses(deps.webhook_addresses.clone()),
+                .with_webhook_addresses(deps.webhook_addresses.clone())
+                .with_readiness_cache(deps.readiness_cache.clone()),
             ),
         ),
         (

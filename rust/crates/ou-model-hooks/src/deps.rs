@@ -118,6 +118,46 @@ impl ScheduleRosterRefresherRelay {
     }
 }
 
+/// Clears cached on-call readiness answers when server-wide notification settings change
+/// (`GlobalConfig.allowUnverifiedAdminPhoneNotifications` or `disablePushNotifications`,
+/// #13518 / #21210).
+pub trait ReadinessCacheInvalidator: Send + Sync + fmt::Debug {
+    /// Drops cached readiness entries for `project_id`, or across every project when `None`.
+    fn clear_readiness_cache(&self, project_id: Option<&str>);
+}
+
+/// Late-bound relay to [`ReadinessCacheInvalidator`], filled by `ou-app` once
+/// `IncidentsDomainState` is constructed.
+#[derive(Clone, Default)]
+pub struct ReadinessCacheInvalidatorRelay(Arc<OnceLock<Arc<dyn ReadinessCacheInvalidator>>>);
+
+impl fmt::Debug for ReadinessCacheInvalidatorRelay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadinessCacheInvalidatorRelay")
+            .field("filled", &self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl ReadinessCacheInvalidatorRelay {
+    /// Creates an empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fills the relay; returns `false` if it was already filled.
+    pub fn fill(&self, invalidator: Arc<dyn ReadinessCacheInvalidator>) -> bool {
+        self.0.set(invalidator).is_ok()
+    }
+
+    /// Clears cached readiness entries if the relay has been filled.
+    pub fn clear(&self, project_id: Option<&str>) {
+        if let Some(invalidator) = self.0.get() {
+            invalidator.clear_readiness_cache(project_id);
+        }
+    }
+}
+
 /// Callback invoked when an `AlertOnCallRule` or `IncidentOnCallRule` stops holding pages for
 /// OneUptime AI (disabled, `whenToPage` changed away from `After OneUptime AI`, or deleted)
 /// (`AiFirstResponderRules.handOffForRules`, `A5-T2-05`).
@@ -219,6 +259,9 @@ pub struct ModelHookDeps {
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
     /// Late-bound relay to the canonical on-call schedule roster refresher (`A5-T2-06`).
     pub schedule_roster_refresher: ScheduleRosterRefresherRelay,
+    /// Late-bound relay clearing cached on-call readiness answers when server-wide notification
+    /// settings change (#13518, #21210).
+    pub readiness_cache: ReadinessCacheInvalidatorRelay,
     /// Late-bound relay to hand off AI first-responder holds when an on-call rule stops
     /// holding pages (`A5-T2-05`).
     pub ai_first_responder_handoff: AiFirstResponderHandoffRelay,
@@ -378,6 +421,12 @@ impl ModelHookDeps {
         refresher: ScheduleRosterRefresherRelay,
     ) -> Self {
         self.schedule_roster_refresher = refresher;
+        self
+    }
+
+    /// The same, clearing cached on-call readiness answers through `readiness_cache` (#13518, #21210).
+    pub fn with_readiness_cache(mut self, readiness_cache: ReadinessCacheInvalidatorRelay) -> Self {
+        self.readiness_cache = readiness_cache;
         self
     }
 

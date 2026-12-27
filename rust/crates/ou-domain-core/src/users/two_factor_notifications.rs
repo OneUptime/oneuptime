@@ -608,6 +608,9 @@ async fn record_admin_method_change(
     props: &InteractionProps,
     owner: Option<&ToldOwner>,
 ) {
+    if let Some(methods) = &state.paging_methods {
+        methods.clear_readiness_cache(Some(notice.project_id));
+    }
     emit_admin_method_audit_log(state, &notice, props).await;
     if let Some(owner) = owner {
         let email = admin_method_email(state, owner, &notice);
@@ -1504,6 +1507,9 @@ pub(super) async fn admin_delete_notification_method(
         state.store.delete_notification_channel(vkind, &mid).await?;
     }
 
+    if let Some(methods) = &state.paging_methods {
+        methods.clear_readiness_cache(Some(&project_id));
+    }
     emit_admin_method_audit_log(&state, &notice, &props).await;
     if let Some((email, mail)) = told.filter(|_| job.is_none()) {
         mail.send_or_owe(&email).await;

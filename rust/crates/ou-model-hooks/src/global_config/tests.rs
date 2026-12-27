@@ -2,10 +2,16 @@ use super::hooks::*;
 use super::overridden::assert_not_set_by_environment;
 use super::validation::*;
 use super::*;
+use crate::deps::{ReadinessCacheInvalidator, ReadinessCacheInvalidatorRelay};
 use ou_config::EnvSource;
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{
+    find_table, DbError, HookContext, InMemoryPgExecutor, InteractionProps, ModelHooks, OnUpdate,
+    PgService, PgServiceConfig, UpdateBy,
+};
+use parking_lot::Mutex;
 use serde_json::json;
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 fn map_of(v: Value) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
@@ -783,4 +789,66 @@ fn global_config_gateway_telegram_budget_and_retention_validators_cover_edges() 
 
     // Session length non-number/non-string fallback
     assert!(session_length_setting_problem("unknownColumn", Some(&json!(10))).is_none());
+}
+
+#[derive(Debug, Default)]
+struct RecordingReadinessInvalidator {
+    calls: Mutex<Vec<Option<String>>>,
+}
+
+impl ReadinessCacheInvalidator for RecordingReadinessInvalidator {
+    fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        self.calls.lock().push(project_id.map(str::to_string));
+    }
+}
+
+#[tokio::test]
+async fn global_config_notification_policy_updates_clear_readiness_cache(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let recorder = Arc::new(RecordingReadinessInvalidator::default());
+    let relay = ReadinessCacheInvalidatorRelay::new();
+    relay.fill(Arc::clone(&recorder) as Arc<dyn ReadinessCacheInvalidator>);
+    let hooks = GlobalConfigHooks::new(None, AccessChangeRelay::new()).with_readiness_cache(relay);
+    let table = find_table("GlobalConfig").ok_or("GlobalConfig table missing")?;
+    let service = PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    let ctx = HookContext {
+        table,
+        service: &service,
+    };
+    let id = Uuid::nil();
+
+    // Unrelated switch does not clear readiness cache.
+    let mut unrelated = OnUpdate::new(UpdateBy::by_id(
+        id,
+        map_of(json!({ "disableSignup": true })),
+        InteractionProps::root(),
+    ));
+    hooks.on_update_success(ctx, &mut unrelated, &[id]).await?;
+    assert!(recorder.calls.lock().is_empty());
+
+    // Toggling allowUnverifiedAdminPhoneNotifications clears the readiness cache globally.
+    let mut phone_policy = OnUpdate::new(UpdateBy::by_id(
+        id,
+        map_of(json!({ "allowUnverifiedAdminPhoneNotifications": true })),
+        InteractionProps::root(),
+    ));
+    hooks
+        .on_update_success(ctx, &mut phone_policy, &[id])
+        .await?;
+    assert_eq!(*recorder.calls.lock(), vec![None]);
+
+    // Toggling disablePushNotifications clears the readiness cache globally.
+    let mut push_policy = OnUpdate::new(UpdateBy::by_id(
+        id,
+        map_of(json!({ "disablePushNotifications": true })),
+        InteractionProps::root(),
+    ));
+    hooks
+        .on_update_success(ctx, &mut push_policy, &[id])
+        .await?;
+    assert_eq!(*recorder.calls.lock(), vec![None, None]);
+    Ok(())
 }
