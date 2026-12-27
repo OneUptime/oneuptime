@@ -9,7 +9,7 @@
 //! `Email` and the password as a `HashedString`. A public dashboard's or a
 //! form's sign-in page sends plain text, and its routes read text alone.
 
-use crate::common::{user, App, TestResult, HOST, SECRET};
+use crate::common::{sends_email, user, App, TestResult, HOST, SECRET};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use axum::http::StatusCode;
@@ -25,7 +25,6 @@ use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
     PrivateUserRecord, TotpAuthenticatorRecord,
 };
-use ou_auth::server_sending::ServerEmailConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -162,14 +161,7 @@ async fn sign_up_reads_the_registration_form() -> TestResult {
 async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> TestResult {
     let app = App::new()?;
     // A server that can send email: one that cannot refuses every link.
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
+    sends_email(&app);
     app.store.upsert_user(user(ADA, &password())?).await?;
 
     // The mobile app's `requestPasswordReset`.

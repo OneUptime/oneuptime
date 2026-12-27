@@ -166,11 +166,6 @@ impl UtmAttribution {
             || self.gad_source.is_some()
             || self.gad_campaign_id.is_some()
     }
-
-    /// Returns `true` if any campaign parameter OR `utm_url` is set.
-    pub fn is_empty(&self) -> bool {
-        !self.has_campaign_keys() && self.utm_url.is_none()
-    }
 }
 
 /// Complete sanitized visitor attribution for a new account (`SignUpAttribution`).

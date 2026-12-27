@@ -10,7 +10,7 @@ use crate::store::{
 use crate::AuthError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::Slug;
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 fn uuid(text: &str) -> Result<Uuid, AuthError> {
@@ -34,6 +34,25 @@ impl PgIdentityStore {
             .await
             .map_err(failed)?;
         Ok(())
+    }
+
+    /// The columns of `User` that hold something of `user_id`'s sign-up: where they came from, and
+    /// what they said of their company.
+    pub async fn kept_of_sign_up(&self, user_id: &str) -> Result<Value, AuthError> {
+        sqlx::query_scalar(
+            r#"SELECT jsonb_strip_nulls(to_jsonb(kept)) FROM (
+                   SELECT "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent",
+                          "utmUrl", "utmId", "utmSourcePlatform", "utmCreativeFormat",
+                          "utmMarketingTactic", "gadSource", "gadCampaignId", "clickIds",
+                          "firstTouchAttribution", "companyName", "companyPhoneNumber", "jobRole",
+                          "companySize", "referral"
+                   FROM "User" WHERE "_id" = $1
+               ) kept"#,
+        )
+        .bind(uuid(user_id)?)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)
     }
 
     /// Keeps a picture (`File`), as a profile page uploads one.

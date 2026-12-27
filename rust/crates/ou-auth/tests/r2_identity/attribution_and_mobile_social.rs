@@ -15,7 +15,7 @@ use ou_auth::oidc::{
 use ou_auth::passkeys::challenge_keys;
 use ou_auth::router::{GlobalAuthSettings, IdentityStore};
 use ou_auth::{AuthConfig, HttpProtocol};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use url::Url;
 
@@ -70,8 +70,7 @@ fn parse_deep_link(headers: &HeaderMap) -> Result<Url, Box<dyn std::error::Error
     Ok(url)
 }
 
-async fn password_signup_persists_whitelisted_attribution_columns_and_drops_extra_keys(
-) -> TestResult {
+async fn a_sign_up_keeps_where_its_person_came_from_and_their_company() -> TestResult {
     // 1. Self-hosted immediate sign-up
     let app = App::new()?;
     // Seed an existing admin so this signup is a normal user.
@@ -96,6 +95,11 @@ async fn password_signup_persists_whitelisted_attribution_columns_and_drops_extr
             "utmMarketingTactic": "prospecting",
             "gadSource": "1",
             "gadCampaignId": "998877",
+            "companyName": "Acme Corp",
+            "companyPhoneNumber": "+15550100",
+            "jobRole": "SRE",
+            "companySize": "50-100",
+            "referral": "A friend",
             "clickIds": {
                 "gclid": "gclid-abc",
                 "wbraid": "wbraid-1",
@@ -117,54 +121,34 @@ async fn password_signup_persists_whitelisted_attribution_columns_and_drops_extr
     let (status, _, answer) = app.post("/api/identity/signup", payload).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let created = app.account("utm-self@example.com").await?;
-    let attr = app
-        .store
-        .get_user_attribution(&created.id)
-        .await?
-        .ok_or("attribution persisted")?;
-
-    assert_eq!(attr.utm.utm_source.as_deref(), Some("google"));
-    assert_eq!(attr.utm.utm_medium.as_deref(), Some("cpc"));
-    assert_eq!(attr.utm.utm_campaign.as_deref(), Some("wave1-launch"));
-    assert_eq!(attr.utm.utm_term.as_deref(), Some("uptime monitoring"));
-    assert_eq!(attr.utm.utm_content.as_deref(), Some("hero-cta"));
-    assert_eq!(
-        attr.utm.utm_url.as_deref(),
-        Some("https://oneuptime.com/pricing?utm_source=google")
-    );
-    assert_eq!(attr.utm.utm_id.as_deref(), Some("cid-100"));
-    assert_eq!(attr.utm.utm_source_platform.as_deref(), Some("google_ads"));
-    assert_eq!(attr.utm.utm_creative_format.as_deref(), Some("responsive"));
-    assert_eq!(
-        attr.utm.utm_marketing_tactic.as_deref(),
-        Some("prospecting")
-    );
-    assert_eq!(attr.utm.gad_source.as_deref(), Some("1"));
-    assert_eq!(attr.utm.gad_campaign_id.as_deref(), Some("998877"));
-
-    let clicks = attr.click_ids.ok_or("clickIds")?;
-    assert_eq!(
-        clicks.get("gclid").and_then(Value::as_str),
-        Some("gclid-abc")
-    );
-    assert_eq!(
-        clicks.get("wbraid").and_then(Value::as_str),
-        Some("wbraid-1")
-    );
-    assert!(!clicks.contains_key("maliciousKey"));
-
-    let ft = attr.first_touch.ok_or("firstTouch")?;
-    assert_eq!(ft.get("utmSource").and_then(Value::as_str), Some("reddit"));
-    assert!(!ft.contains_key("injectedKey"));
-    let ft_clicks = ft
-        .get("clickIds")
-        .and_then(Value::as_object)
-        .ok_or("ft clickIds")?;
-    assert_eq!(
-        ft_clicks.get("rdt_cid").and_then(Value::as_str),
-        Some("rdt-42")
-    );
-    assert!(!ft_clicks.contains_key("badClick"));
+    let kept = json!({
+        "utmSource": "google",
+        "utmMedium": "cpc",
+        "utmCampaign": "wave1-launch",
+        "utmTerm": "uptime monitoring",
+        "utmContent": "hero-cta",
+        "utmUrl": "https://oneuptime.com/pricing?utm_source=google",
+        "utmId": "cid-100",
+        "utmSourcePlatform": "google_ads",
+        "utmCreativeFormat": "responsive",
+        "utmMarketingTactic": "prospecting",
+        "gadSource": "1",
+        "gadCampaignId": "998877",
+        "clickIds": { "gclid": "gclid-abc", "wbraid": "wbraid-1" },
+        "firstTouchAttribution": {
+            "utmSource": "reddit",
+            "landingUrl": "https://oneuptime.com/",
+            "referrer": "https://reddit.com/",
+            "timestamp": "2026-12-14T10:00:00Z",
+            "clickIds": { "rdt_cid": "rdt-42" },
+        },
+        "companyName": "Acme Corp",
+        "companyPhoneNumber": "+15550100",
+        "jobRole": "SRE",
+        "companySize": "50-100",
+        "referral": "A friend",
+    });
+    assert_eq!(app.store.kept_of_sign_up(&created.id).await?, kept);
 
     // 2. Cloud email-proved sign-up also persists attribution after answer.
     let cloud = App::cloud()?;
@@ -181,19 +165,9 @@ async fn password_signup_persists_whitelisted_attribution_columns_and_drops_extr
     assert_eq!(status, StatusCode::OK);
     let _ = cloud.outbox().await?;
     let cloud_user = cloud.account("utm-cloud@example.com").await?;
-    let cloud_attr = cloud
-        .store
-        .get_user_attribution(&cloud_user.id)
-        .await?
-        .ok_or("cloud attribution")?;
-    assert_eq!(cloud_attr.utm.utm_source.as_deref(), Some("linkedin"));
     assert_eq!(
-        cloud_attr
-            .click_ids
-            .as_ref()
-            .and_then(|c| c.get("li_fat_id"))
-            .and_then(Value::as_str),
-        Some("li-777")
+        cloud.store.kept_of_sign_up(&cloud_user.id).await?,
+        json!({ "utmSource": "linkedin", "clickIds": { "li_fat_id": "li-777" } })
     );
     Ok(())
 }
@@ -259,19 +233,14 @@ async fn social_signup_persists_attribution_from_cookie_and_ignores_corrupt_cook
         .any(|c| c.starts_with("oneuptime-sign-in-attribution=;")));
 
     let google_user = app.account("google-utm@example.com").await?;
-    let attr = app
-        .store
-        .get_user_attribution(&google_user.id)
-        .await?
-        .ok_or("google attribution")?;
-    assert_eq!(attr.utm.utm_source.as_deref(), Some("google"));
-    assert_eq!(attr.utm.utm_campaign.as_deref(), Some("social-test"));
     assert_eq!(
-        attr.click_ids
-            .as_ref()
-            .and_then(|c| c.get("gclid"))
-            .and_then(Value::as_str),
-        Some("g-cookie-1")
+        app.store.kept_of_sign_up(&google_user.id).await?,
+        json!({
+            "utmSource": "google",
+            "utmCampaign": "social-test",
+            "clickIds": { "gclid": "g-cookie-1" },
+            "firstTouchAttribution": { "landingUrl": "https://oneuptime.com/start" },
+        })
     );
 
     // 2. Microsoft signup with corrupt attribution cookie still succeeds cleanly
@@ -311,7 +280,7 @@ async fn social_signup_persists_attribution_from_cookie_and_ignores_corrupt_cook
         Some("/dashboard?signed_up_with=microsoft")
     );
     let ms_user = app.account("ms-badcookie@example.com").await?;
-    assert!(app.store.get_user_attribution(&ms_user.id).await?.is_none());
+    assert_eq!(app.store.kept_of_sign_up(&ms_user.id).await?, json!({}));
     Ok(())
 }
 
@@ -629,7 +598,7 @@ async fn mobile_social_errors_redirect_to_app_deep_link() -> TestResult {
 }
 
 ou_auth::twin_tests!(
-    password_signup_persists_whitelisted_attribution_columns_and_drops_extra_keys,
+    a_sign_up_keeps_where_its_person_came_from_and_their_company,
     social_signup_persists_attribution_from_cookie_and_ignores_corrupt_cookies,
     mobile_google_and_microsoft_pkce_hand_off_exchanges_for_session,
     mobile_social_legacy_without_pkce_redirects_with_session_tokens,

@@ -11,13 +11,12 @@
 //! and again from a script, with disposable inboxes, and used the trial
 //! project each account made for abuse.
 
-use crate::common::{user, App, TestResult, HOST, SECRET};
+use crate::common::{sends_email, user, App, TestResult, HOST, SECRET};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
 use ou_auth::account_mail::AccountMailKind;
 use ou_auth::router::IdentityStore;
-use ou_auth::server_sending::ServerEmailConfig;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_security::CaptchaVerifier;
 use parking_lot::Mutex;
@@ -275,18 +274,6 @@ async fn with_captcha_off_no_route_asks_for_one() -> TestResult {
     let (status, body) = answer(&app, "/api/identity/send-magic-link", ask).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
-}
-
-/// A server whose email is set up, so the links it is asked for go out.
-fn sends_email(app: &App) {
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
 }
 
 ou_auth::twin_tests!(

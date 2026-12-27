@@ -361,7 +361,7 @@ async fn claim_invited_account(
         return Ok(None);
     }
     if let Some(project_id) = invitation_project_id {
-        let accepted = store.accept_project_invitations_for_user(project_id, &claimed.id);
+        let accepted = store.accept_pending_project_invitations(project_id, &claimed.id);
         if let Err(error) = accepted.await {
             tracing::error!(
                 user_id = %claimed.id,

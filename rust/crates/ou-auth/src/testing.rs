@@ -35,6 +35,7 @@ use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
+use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -160,6 +161,16 @@ impl TwinStore {
     /// The store over Node's tables, when this run is over them.
     pub fn postgres(&self) -> Option<&PgIdentityStore> {
         self.postgres.as_ref()
+    }
+
+    /// The columns of `User` that hold something of `user_id`'s sign-up: where they came from, and
+    /// what they said of their company.
+    pub async fn kept_of_sign_up(&self, user_id: &str) -> Result<Value, AuthError> {
+        self.ready().await?;
+        match &self.postgres {
+            Some(postgres) => postgres.kept_of_sign_up(user_id).await,
+            None => Ok(self.memory.kept_of_sign_up(user_id)),
+        }
     }
 
     /// The accounts whose address the in-memory store was told is verified, in that order.
@@ -620,13 +631,6 @@ impl IdentityStore for TwinStore {
             .await
     }
 
-    async fn get_user_attribution(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<SignUpAttribution>, AuthError> {
-        self.ready().await?.get_user_attribution(user_id).await
-    }
-
     async fn update_user_signup_profile(
         &self,
         user_id: &str,
@@ -636,13 +640,6 @@ impl IdentityStore for TwinStore {
             .await?
             .update_user_signup_profile(user_id, profile)
             .await
-    }
-
-    async fn get_user_signup_profile(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<crate::store::SignUpProfile>, AuthError> {
-        self.ready().await?.get_user_signup_profile(user_id).await
     }
 
     async fn find_user_pending_email_change(
@@ -950,17 +947,6 @@ impl IdentityStore for TwinStore {
             .await
     }
 
-    async fn accept_project_invitations_for_user(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<usize, AuthError> {
-        self.ready()
-            .await?
-            .accept_project_invitations_for_user(project_id, user_id)
-            .await
-    }
-
     async fn save_email_verification_token(
         &self,
         record: EmailVerificationTokenRecord,
@@ -1083,6 +1069,10 @@ impl IdentityStore for TwinStore {
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError> {
         let found = self.ready().await?.find_oidc_provider(id).await?;
         Ok(found.map(|p| self.with_endpoint(p)))
+    }
+
+    async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError> {
+        self.ready().await?.find_oidc_name_claim(id).await
     }
 
     async fn get_project_sso_binding(

@@ -589,11 +589,12 @@ impl PgIdentityStore {
         let accepted: Vec<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember"
                SET "hasAcceptedInvitation" = true,
-                   "invitationAcceptedAt" = NOW(),
-                   "updatedAt" = NOW()
+                   "invitationAcceptedAt" = now(),
+                   "updatedAt" = now(),
+                   "version" = "version" + 1
                WHERE "projectId" = $1
                  AND "userId" = $2
-                 AND COALESCE("hasAcceptedInvitation", false) = false
+                 AND "hasAcceptedInvitation" = false
                  AND "deletedAt" IS NULL
                RETURNING "_id""#,
         )

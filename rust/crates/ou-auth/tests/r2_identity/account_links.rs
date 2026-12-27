@@ -2,7 +2,7 @@
 //! Node's `/forgot-password`, `/reset-password`, `/send-magic-link` and
 //! `/login-with-magic-link` do.
 
-use crate::common::{user, App, TestResult, PROJECT, SECRET, TEAM};
+use crate::common::{sends_email, user, App, TestResult, PROJECT, SECRET, TEAM};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -12,8 +12,8 @@ use ou_auth::account_links::{
     VERIFICATION_LINK_INVALID_MESSAGE,
 };
 use ou_auth::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
-    InMemoryAccountMailer,
+    AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
+    AccountSecurityMail, ExtendedAccountMail, InMemoryAccountMailer,
 };
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, totp_otp_url, SIGN_IN_AUTHENTICATOR_APP_NAME,
@@ -34,18 +34,6 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 const SERVER: &str = "https://oneuptime.example.com";
-
-/// A server whose email is set up, so the links it is asked for go out.
-fn sends_email(app: &App) {
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
-}
 
 /// What Node keeps of a link's token: `HashedString.hashValue(token,
 /// EncryptionSecret)`, the SHA-256 of the secret and the token.
@@ -757,6 +745,15 @@ impl AccountMailer for HeldMailer {
     async fn send(&self, mail: AccountMail) {
         self.may_send.notified().await;
         self.sent.send(mail).await;
+    }
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
+        self.sent.try_send(mail).await
+    }
+    async fn is_email_configured(&self) -> Option<bool> {
+        self.sent.is_email_configured().await
+    }
+    async fn send_extended(&self, mail: ExtendedAccountMail) {
+        self.sent.send_extended(mail).await;
     }
     async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars) {
         self.may_send.notified().await;

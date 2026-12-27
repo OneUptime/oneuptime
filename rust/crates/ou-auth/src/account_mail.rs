@@ -378,28 +378,16 @@ pub trait AccountMailer: Send + Sync + std::fmt::Debug {
     /// Fallible delivery for routes (such as master-admin password reset link
     /// delivery, #13890) that must know whether the email was actually handed
     /// off so they can roll back state or report failure instead of silently
-    /// succeeding. Default delegates to [`Self::send`] and succeeds.
-    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
-        self.send(mail).await;
-        Ok(())
-    }
+    /// succeeding.
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError>;
 
     /// Optional hint of whether the mailer has a configured delivery transport
     /// (`Some(false)` for [`UndeliveredAccountMailer`], `None` when unknown).
-    async fn is_email_configured(&self) -> Option<bool> {
-        None
-    }
+    async fn is_email_configured(&self) -> Option<bool>;
 
     /// Sends a rich [`ExtendedAccountMail`] carrying request origin, status
-    /// page logo/SMTP, or SSO sign-in links (#13939, #13904). Default logs a
-    /// warning so existing implementors remain backwards-compatible.
-    async fn send_extended(&self, mail: ExtendedAccountMail) {
-        let kind = mail.kind;
-        tracing::warn!(
-            ?kind,
-            "Extended account mailer is not wired for this deployment."
-        );
-    }
+    /// page logo/SMTP, or SSO sign-in links (#13939, #13904).
+    async fn send_extended(&self, mail: ExtendedAccountMail);
 
     /// The job that sends `mail`, as [`AccountMailer::job_of`] gives one. `None` where there is no
     /// queue: [`AccountMailer::send_extended`] sends it then.

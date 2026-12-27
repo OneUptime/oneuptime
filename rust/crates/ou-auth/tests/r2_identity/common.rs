@@ -25,6 +25,7 @@ use ou_auth::saml::{
     cert_pem_to_raw_b64, SamlServiceProvider, SAML2_ASSERTION_NS, SAML_BEARER_METHOD,
     SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
 };
+use ou_auth::server_sending::ServerEmailConfig;
 use ou_auth::testing::TwinStore;
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
@@ -120,6 +121,23 @@ impl PermissionRefresher for Refreshed {
     }
 
     async fn forget_permissions_in_projects(&self, _: &[(&str, &str)]) {}
+}
+
+/// The email settings of a server with a mail server of its own.
+pub fn custom_smtp() -> ServerEmailConfig {
+    ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }
+}
+
+/// A server whose email is set up, so the links it is asked for go out.
+pub fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(custom_smtp()));
 }
 
 pub struct App {
