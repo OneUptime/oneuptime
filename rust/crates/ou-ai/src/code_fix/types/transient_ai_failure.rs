@@ -51,6 +51,7 @@ impl TransientAIFailureKind {
     }
 
     /// The kind `value` names, if it names one (`TransientAIFailure.isKind`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn read(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
@@ -196,11 +197,13 @@ impl TransientAIFailure {
     }
 
     /// Whether trying again can work (`isTransient`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_transient(message: Option<&str>) -> bool {
         Self::classify(message).is_some()
     }
 
     /// Whether `value` is the name of a kind (`isKind`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn is_kind(value: &str) -> bool {
         TransientAIFailureKind::read(value).is_some()
     }

@@ -614,11 +614,6 @@ pub fn classify_pull_request(
     }
 }
 
-/// Whether a pull request is a fix a deploy freeze lets through (`isReliabilityOrFixPullRequest`).
-pub fn is_reliability_or_fix_pull_request(input: &PullRequestClassificationInput<'_>) -> bool {
-    classify_pull_request(input).is_reliability_or_fix
-}
-
 /// Where a repository or a pull request opts its review's check into failing on a deploy
 /// freeze (`SloFreezeCheckEnforcementInput`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

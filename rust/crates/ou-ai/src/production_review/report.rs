@@ -405,13 +405,6 @@ impl ProductionReviewPosting {
             Self::None => "None",
         }
     }
-
-    /// The posting `value` names exactly.
-    pub fn read(value: &str) -> Option<Self> {
-        [Self::Review, Self::Link, Self::None]
-            .into_iter()
-            .find(|posting| posting.as_str() == value)
-    }
 }
 
 /// What started a review (`ProductionReviewTrigger`).
@@ -1029,10 +1022,6 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(posting).ok(),
                 Some(json!(posting.as_str()))
-            );
-            assert_eq!(
-                ProductionReviewPosting::read(posting.as_str()),
-                Some(posting)
             );
         }
         for trigger in [

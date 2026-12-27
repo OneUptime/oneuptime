@@ -106,21 +106,6 @@ const NOT_A_PROJECT_MEMBER_MESSAGE: &str = "You are not authorized to access thi
 const LLM_CONNECTION_OPERATE_PERMISSIONS: &[&str] =
     &["ProjectOwner", "ProjectAdmin", "LlmObservabilityAdmin"];
 
-/// The title an AI connection's provider goes by (`LlmConnectionCatalog`).
-pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
-    Some(match provider.trim().to_ascii_lowercase().as_str() {
-        "openai" => "OpenAI",
-        "anthropic" => "Anthropic",
-        "azure-openai" => "Azure OpenAI and Microsoft Foundry",
-        "aws-bedrock" => "Amazon Bedrock",
-        "google-vertex-ai" => "Google Vertex AI",
-        "cursor" => "Cursor",
-        "claude-enterprise" => "Claude Enterprise",
-        "microsoft-365-copilot" => "Microsoft 365 Copilot",
-        _ => return None,
-    })
-}
-
 // ============================================================================
 // Insight access
 // ============================================================================

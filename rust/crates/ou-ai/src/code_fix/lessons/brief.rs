@@ -865,6 +865,7 @@ pub fn assemble(sources: &MemorySources<'_>, max_chars: usize) -> (String, Brief
 }
 
 /// The brief of a repository's ranked lessons alone, held to `max_chars` ([`assemble`]).
+#[cfg(test)]
 pub fn assemble_brief(lessons: &[RankedLesson], max_chars: usize) -> (String, BriefCounts) {
     assemble(
         &MemorySources {

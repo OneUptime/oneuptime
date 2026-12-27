@@ -221,7 +221,16 @@ async fn providers(stores: &Stores) -> TestResult {
     let mut own_default = provider("Own Z default", Some(PROJECT));
     own_default.is_default = true;
     let other = provider("Other's", Some(OTHER_PROJECT));
-    for each in [&global_b, &global_a, &other_global, &own_b, &own_a, &other] {
+    let nobodys = provider("Nobody's", None);
+    for each in [
+        &global_b,
+        &global_a,
+        &other_global,
+        &own_b,
+        &own_a,
+        &other,
+        &nobodys,
+    ] {
         stores.add_provider(each).await?;
     }
 
@@ -253,6 +262,11 @@ async fn providers(stores: &Stores) -> TestResult {
     );
     assert_eq!(
         chat(Some(other.id.to_string())).await?,
+        Some(own_default.id)
+    );
+    // One that is no project's and not marked global is nobody's to use.
+    assert_eq!(
+        chat(Some(nobodys.id.to_string())).await?,
         Some(own_default.id)
     );
     assert_eq!(

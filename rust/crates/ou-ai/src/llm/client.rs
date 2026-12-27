@@ -64,12 +64,14 @@ impl LLMClient {
     }
 
     /// Times retries with `clock` (a test's, which need not wait).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_retry_clock(mut self, clock: Arc<dyn RetryClock>) -> Self {
         self.retry_clock = clock;
         self
     }
 
     /// Replaces the DNS lookup implementation (e.g. `StaticDnsLookup` for deterministic tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_dns(mut self, dns: Arc<dyn DnsLookup>) -> Self {
         self.dns = dns;
         self
@@ -82,12 +84,14 @@ impl LLMClient {
     }
 
     /// Overrides the maximum response size cap (never exceeds `LLM_PROVIDER_MAX_ANSWER_BYTES`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_max_answer_bytes(mut self, bytes: usize) -> Self {
         self.max_answer_bytes = bytes.min(LLM_PROVIDER_MAX_ANSWER_BYTES);
         self
     }
 
     /// Returns a reference to the per-endpoint adaptation cache.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn adaptations(&self) -> &RequestAdaptationCache {
         &self.adaptations
     }

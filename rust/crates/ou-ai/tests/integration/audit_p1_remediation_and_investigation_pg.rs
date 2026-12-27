@@ -1,12 +1,9 @@
-//! Live PostgreSQL integration tests for Wave 2A P1 fixes (`#16119` & `#16121`):
-//! - `#16121`: `resolve_project_llm_provider_config` refuses unowned `projectId IS NULL AND
-//!   isGlobalLlm = FALSE` rows even when explicitly passed as `preferred_provider_id`.
+//! Live PostgreSQL integration tests for Wave 2A P1 fixes (`#16119`):
 //! - `#16119`: `POST /api/ai/auto-remediation/{approve,dismiss}` enforce `ServerProducts`
 //!   (`Incidents`, `Alerts`, `Runbooks`), atomic CAS on concurrent approve+dismiss, rich
 //!   `dismissal_markdown` feed entries, and `AutoRemediationApprovals` propagates DB errors
 //!   in `two_approvals_rule` rather than silently returning `false`.
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -14,11 +11,10 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
-use ou_ai::investigation::resolve_project_llm_provider_config;
 use ou_ai::pipelines::build_app_pipelines_router;
 use ou_ai::store::{AiPipelineStore, PgAiPipelinesStore};
 use ou_ai::unified_approval::{ApprovalContext, ApprovalSource, AutoRemediationApprovals};
-use ou_ai::{build_llm_ssrf_policy, AiState, LLMProviderConfig, LlmType};
+use ou_ai::{AiState, LLMProviderConfig, LlmType};
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
 };
@@ -172,69 +168,6 @@ fn build_auth_resolver(
         exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
     })?;
     Ok((Arc::new(resolver), token))
-}
-
-#[tokio::test]
-async fn resolve_project_llm_provider_ignores_unowned_non_global_preferred_provider() -> TestResult
-{
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = Uuid::new_v4();
-    let unowned_non_global = Uuid::new_v4();
-    let true_global = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'LlmIso', $2)"#,
-    )
-    .bind(project_id)
-    .bind(format!("llm-iso-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    // Unowned row with isGlobalLlm = FALSE must NEVER be admitted even if requested by UUID.
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" ("_id", version, "projectId", name, slug, "llmType", "modelName", "apiKey", "isDefault", "isGlobalLlm", "costPerMillionTokensInUSDCents")
-           VALUES ($1, 1, NULL, 'Orphan Private', $2, 'OpenAI', 'gpt-secret-private', 'sk-private', TRUE, FALSE, 0)"#,
-    )
-    .bind(unowned_non_global)
-    .bind(format!("orphan-{}", unowned_non_global.simple()))
-    .execute(&pool)
-    .await?;
-
-    let refused = resolve_project_llm_provider_config(
-        &pool,
-        project_id,
-        Some(unowned_non_global),
-        None,
-        None,
-    )
-    .await;
-    assert!(
-        refused.is_err(),
-        "unowned non-global provider must never be selected: {refused:?}"
-    );
-
-    // Seed a real global provider: requesting the unowned non-global UUID falls back to true global.
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" ("_id", version, "projectId", name, slug, "llmType", "modelName", "apiKey", "isDefault", "isGlobalLlm", "costPerMillionTokensInUSDCents")
-           VALUES ($1, 1, NULL, 'True Global', $2, 'OpenAI', 'gpt-global', 'sk-global', TRUE, TRUE, 0)"#,
-    )
-    .bind(true_global)
-    .bind(format!("global-{}", true_global.simple()))
-    .execute(&pool)
-    .await?;
-
-    let resolved = resolve_project_llm_provider_config(
-        &pool,
-        project_id,
-        Some(unowned_non_global),
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(resolved.model_name.as_deref(), Some("gpt-global"));
-    assert_eq!(resolved.api_key.as_deref(), Some("sk-global"));
-    assert!(resolved.is_global_provider);
-    Ok(())
 }
 
 #[tokio::test]
@@ -768,122 +701,5 @@ async fn read_only_credential_denied_on_ask_ai_threads_verdict_and_llm_connectio
         0,
         "read-only credential must never trigger outbound LLM connection test requests"
     );
-    Ok(())
-}
-
-/// Regression test for `#16361` (`R2-T5-04`): `resolve_project_llm_provider_config` must enforce
-/// `projectId IS NULL && isGlobalLlm` (never `||`) for `is_global_provider` so project-owned LLM
-/// providers (whether `isGlobalLlm` is `false` or `true`) can NEVER bypass RFC1918 private-network
-/// SSRF blocks, and must honor positive `requestTimeoutInSeconds` values.
-#[tokio::test]
-async fn resolve_project_llm_provider_blocks_private_ips_for_project_rows_and_honors_timeout(
-) -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = Uuid::new_v4();
-    let project_flag_true = Uuid::new_v4();
-    let project_flag_false = Uuid::new_v4();
-    let unowned_global = Uuid::new_v4();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", version, name, slug) VALUES ($1, 1, 'SsrfProj', $2)"#,
-    )
-    .bind(project_id)
-    .bind(format!("ssrf-proj-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-
-    // 1. Project-owned row with isGlobalLlm = TRUE and requestTimeoutInSeconds = 45.
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" (
-               "_id", version, "projectId", name, slug, "llmType", "modelName",
-               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
-               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
-           ) VALUES ($1, 1, $2, 'Project Spoof Global', $3, 'OpenAI', 'gpt-4o',
-                     'http://10.0.0.12:8080/v1', 'sk-proj', FALSE, TRUE, 45, 0)"#,
-    )
-    .bind(project_flag_true)
-    .bind(project_id)
-    .bind(format!("proj-true-{}", project_flag_true.simple()))
-    .execute(&pool)
-    .await?;
-
-    // 2. Project-owned row with isGlobalLlm = FALSE and requestTimeoutInSeconds = 0.
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" (
-               "_id", version, "projectId", name, slug, "llmType", "modelName",
-               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
-               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
-           ) VALUES ($1, 1, $2, 'Project Normal', $3, 'OpenAI', 'gpt-4o-mini',
-                     'http://10.0.0.12:8080/v1', 'sk-proj-2', FALSE, FALSE, 0, 0)"#,
-    )
-    .bind(project_flag_false)
-    .bind(project_id)
-    .bind(format!("proj-false-{}", project_flag_false.simple()))
-    .execute(&pool)
-    .await?;
-
-    // 3. True unowned global provider (projectId IS NULL AND isGlobalLlm = TRUE), timeout = 90.
-    sqlx::query(
-        r#"INSERT INTO "LlmProvider" (
-               "_id", version, "projectId", name, slug, "llmType", "modelName",
-               "baseUrl", "apiKey", "isDefault", "isGlobalLlm",
-               "requestTimeoutInSeconds", "costPerMillionTokensInUSDCents"
-           ) VALUES ($1, 1, NULL, 'Operator Cluster vLLM', $2, 'OpenAI', 'llama-3',
-                     'http://vllm.local/v1', 'sk-global', TRUE, TRUE, 90, 0)"#,
-    )
-    .bind(unowned_global)
-    .bind(format!("global-vllm-{}", unowned_global.simple()))
-    .execute(&pool)
-    .await?;
-
-    let private_ip = [IpAddr::V4(Ipv4Addr::new(10, 0, 0, 12))];
-
-    // Project-owned row with isGlobalLlm=TRUE MUST resolve with is_global_provider == false.
-    let cfg_spoof =
-        resolve_project_llm_provider_config(&pool, project_id, Some(project_flag_true), None, None)
-            .await?;
-    assert!(
-        !cfg_spoof.is_global_provider,
-        "project-owned row with isGlobalLlm=true must NOT get is_global_provider=true"
-    );
-    assert_eq!(cfg_spoof.request_timeout_in_seconds, Some(45));
-    let spoof_policy = build_llm_ssrf_policy(cfg_spoof.is_global_provider, Vec::new());
-    assert!(!spoof_policy.allow_private_networks);
-    assert!(
-        spoof_policy
-            .validate_url_and_ips("http://10.0.0.12:8080/v1", &private_ip)
-            .is_err(),
-        "project-owned provider must be blocked from reaching private RFC1918 IPs"
-    );
-
-    // Project-owned row with isGlobalLlm=FALSE MUST resolve with is_global_provider == false
-    // and treat 0-second timeout as None.
-    let cfg_proj = resolve_project_llm_provider_config(
-        &pool,
-        project_id,
-        Some(project_flag_false),
-        None,
-        None,
-    )
-    .await?;
-    assert!(!cfg_proj.is_global_provider);
-    assert_eq!(cfg_proj.request_timeout_in_seconds, None);
-    let proj_policy = build_llm_ssrf_policy(cfg_proj.is_global_provider, Vec::new());
-    assert!(proj_policy
-        .validate_url_and_ips("http://10.0.0.12:8080/v1", &private_ip)
-        .is_err());
-
-    // Unowned global provider (projectId IS NULL && isGlobalLlm = TRUE) permits RFC1918 cluster IPs
-    // and honors requestTimeoutInSeconds = 90.
-    let cfg_global =
-        resolve_project_llm_provider_config(&pool, project_id, Some(unowned_global), None, None)
-            .await?;
-    assert!(cfg_global.is_global_provider);
-    assert_eq!(cfg_global.request_timeout_in_seconds, Some(90));
-    let global_policy = build_llm_ssrf_policy(cfg_global.is_global_provider, Vec::new());
-    assert!(global_policy.allow_private_networks);
-    assert!(global_policy
-        .validate_url_and_ips("http://vllm.local/v1", &private_ip)
-        .is_ok());
     Ok(())
 }

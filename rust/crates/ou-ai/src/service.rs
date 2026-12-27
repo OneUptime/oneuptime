@@ -740,6 +740,7 @@ impl AiService {
 
     /// Installs a custom [`GenAiTelemetrySink`] to observe `gen_ai.*` span attributes and
     /// metrics emitted for every [`ProjectLlm::execute_with_logging`] call.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_telemetry_sink(mut self, telemetry: Arc<dyn GenAiTelemetrySink>) -> Self {
         self.telemetry = telemetry;
         self
@@ -747,6 +748,7 @@ impl AiService {
 
     /// Overrides `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` for this service instance
     /// (useful for deterministic tests without mutating process environment variables).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_capture_message_content(mut self, enabled: bool) -> Self {
         self.capture_message_content_override = Some(enabled);
         self

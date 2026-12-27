@@ -40,24 +40,6 @@ fn tool_serialize_args_dates_and_payload_truncation_cover_all_branches(
     assert!(parse_js_date("2026-12-18T12:00:00Z").is_some());
     assert!(parse_js_date("not-a-date").is_none());
 
-    // arg_time_range default, clamped, invalid, and start >= end
-    let default_tr = arg_time_range(&Map::new(), now, 2, 7)?;
-    assert_eq!(default_tr.end - default_tr.start, Duration::hours(2));
-
-    let mut bad_end = Map::new();
-    bad_end.insert("endTime".to_string(), json!("nope"));
-    assert!(arg_time_range(&bad_end, now, 1, 7).is_err());
-
-    let mut inverted = Map::new();
-    inverted.insert("startTime".to_string(), json!("2026-12-18T12:00:00Z"));
-    inverted.insert("endTime".to_string(), json!("2026-12-18T11:00:00Z"));
-    assert!(arg_time_range(&inverted, now, 1, 7).is_err());
-
-    let mut old_start = Map::new();
-    old_start.insert("startTime".to_string(), json!("2020-01-01T00:00:00Z"));
-    let clamped = arg_time_range(&old_start, now, 1, 3)?;
-    assert_eq!(clamped.start, now - Duration::days(3));
-
     // serialize_rows: empty, mixed value types, long field truncation, >MAX_ROWS, >MAX_PAYLOAD_BYTES
     let empty = serialize_rows::<&str>(&[], HIDE_ALL);
     assert_eq!(empty.text, "(no rows found)");

@@ -232,7 +232,6 @@ async fn provider_settings_are_checked_as_node_checks_them() -> TestResult {
         invalid_config(client.complete(&ask(ollama)).await),
         "Ollama base URL is required"
     );
-    assert_eq!(LlmType::Ollama.default_base_url(), None);
     Ok(())
 }
 

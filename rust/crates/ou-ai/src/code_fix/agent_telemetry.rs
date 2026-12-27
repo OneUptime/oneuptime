@@ -133,13 +133,21 @@ pub fn describe_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::governance::AiRunLimitSettings;
 
     fn limits(
-        tool_calls: Option<i64>,
-        model_calls: Option<i64>,
-        tokens: Option<i64>,
+        max_tool_calls: Option<f64>,
+        max_model_calls: Option<f64>,
+        max_tokens: Option<f64>,
     ) -> AIAgentRunLimits {
-        AIAgentRunLimits::from_project_settings(model_calls, tool_calls, tokens, Some(30))
+        let settings = AiRunLimitSettings {
+            max_model_calls,
+            max_tool_calls,
+            max_tokens,
+            time_limit_in_minutes: Some(30.0),
+            ..AiRunLimitSettings::default()
+        };
+        AIAgentRunLimits::from_settings(&settings, None)
     }
 
     #[test]
@@ -150,7 +158,7 @@ mod tests {
             Ok(())
         );
 
-        let all = limits(Some(5), Some(10), Some(1_000));
+        let all = limits(Some(5.0), Some(10.0), Some(1_000.0));
         let tool_calls = evaluate_tool_call(&all, 10, 1_000, 5, 10, Some(5))
             .err()
             .unwrap_or_default();

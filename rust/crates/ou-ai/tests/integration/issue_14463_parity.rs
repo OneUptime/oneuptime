@@ -1,7 +1,7 @@
 //! Live PostgreSQL + HTTP integration tests for Issue `#14463` (all 7 findings):
 //! 1. Real tool-backed AI investigations, `subjectType`/`subjectId`, create-path triggers, never empty `Completed`.
 //! 2. "Approve & Run" requires `suggestionId`, verifies fingerprint & two-approver policy, runs fixes.
-//! 3. `RunnerJob` dispatch for `run_kubectl`, `run_infrastructure_command`, approved `CommandPlan`, and `test_resource_ai_access`.
+//! 3. `RunnerJob` dispatch for `run_kubectl`, `run_infrastructure_command`, and approved `CommandPlan`.
 //! 4. Full 106-tool + 8 run-only (114 total) registry with real PG + ClickHouse data.
 //! 5. Auto-Remediation rule engine including zero-LLM `FullAuto` runbooks & hourly circuit breaker.
 //! 6. `/ai-first-responder/page-now` releasing holds with `'Page now pressed'`.
@@ -284,7 +284,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         .await
         .is_err());
 
-    // 2. Enqueue kubectl & resource commands + test_resource_ai_access on PG.
+    // 2. Enqueue kubectl & resource commands on PG.
     let cluster_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug, "clusterIdentifier")
            VALUES (1, $1, 'prod-eks', 'prod-eks', 'prod-eks') RETURNING "_id""#,
@@ -301,12 +301,6 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .bind(now)
     .fetch_one(&pool)
     .await?;
-    let access_res = test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id)
-        .await
-        .map_err(|e| format!("test_resource_ai_access error: {e}"))?;
-    assert!(access_res.reachable);
-    assert_eq!(access_res.agent_id, Some(k8s_agent_id));
-
     // Read-only kubectl rejects write command; accepts read command and writes real RunnerJob with claimDeadlineAt.
     assert!(enqueue_kubectl_job(
         &pool,

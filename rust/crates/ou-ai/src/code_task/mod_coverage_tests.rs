@@ -26,6 +26,58 @@ use crate::daily_usage::AiDailyUsageCounter;
 use crate::store::pg::PgAiStore;
 use crate::usage::AiUsage;
 
+impl CodeTaskApiState {
+    /// Starts a Code task for a Data Security issue, recording `triggeredByDataSecurityIssueId`
+    /// (`DataSecurityCodeTask.requestFix` -> `CodeTaskRuns.start`).
+    async fn start_data_security_issue_fix(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        repository_id: Uuid,
+        issue_id: Uuid,
+        message: &str,
+    ) -> Result<(Uuid, String), DbError> {
+        writes::start_for_data_security_issue(
+            self,
+            props,
+            project_id,
+            repository_id,
+            issue_id,
+            message,
+            None,
+        )
+        .await
+    }
+
+    /// Main-branch file paths of each given repository (`getRepositoryTreePaths`).
+    async fn read_main_branch_trees(
+        &self,
+        project_id: Uuid,
+        repositories: &[readiness::ResolvableRepository],
+    ) -> HashMap<Uuid, Vec<String>> {
+        match readiness::read_main_branch_trees(&self.db, &self.readers, project_id, repositories)
+            .await
+        {
+            Ok(Some(main_trees)) => main_trees
+                .trees
+                .into_iter()
+                .map(|(id, tree)| (id, (*tree).clone()))
+                .collect(),
+            _ => HashMap::new(),
+        }
+    }
+
+    /// Reads the state of a Data Security issue or group's Code task for `props`.
+    async fn read_data_security_fix_state(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        task_id: Uuid,
+    ) -> Option<Value> {
+        group_fix::group_fix_state(&self.db, &self.pool, project_id, task_id, props).await
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const SECRET: &str = "code-task-mod-test-secret";

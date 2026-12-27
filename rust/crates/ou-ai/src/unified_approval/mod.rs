@@ -745,6 +745,7 @@ pub trait ApprovalSource: Send + Sync {
 
 /// An engine whose approvals this server cannot list or decide yet: its listing says so in
 /// `degradedEngines`, and a decision on it is refused in words before anything is read.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 pub struct UnservedApprovals {
     engine: UnifiedApprovalEngine,
@@ -752,6 +753,7 @@ pub struct UnservedApprovals {
     not_decided: String,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl UnservedApprovals {
     /// `engine`, whose listing says `not_listed` and whose decisions say `not_decided`.
     pub fn new(
@@ -767,6 +769,7 @@ impl UnservedApprovals {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ApprovalSource for UnservedApprovals {
     fn engine(&self) -> UnifiedApprovalEngine {

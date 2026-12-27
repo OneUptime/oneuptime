@@ -17,7 +17,6 @@ use crate::code_task::CodeTaskApiState;
 use crate::daily_usage::AiDailyUsageCounter;
 use crate::governance::normalize_cap;
 use crate::insight_scan::trace_insight::TraceInsightKind;
-use crate::insights_api::llm_connection_provider_title;
 use crate::investigation_card::{latest_posted_report, SubjectKind};
 use crate::report_text::{extract_root_cause_section, report_summary};
 use crate::store::pg::PgAiStore;
@@ -28,21 +27,6 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
 fn covers_public_p0_and_zero_hit_pure_helpers() {
-    // P0 insights_api::llm_connection_provider_title (all 8 known + unknown)
-    for (raw, expected) in [
-        ("openai", Some("OpenAI")),
-        ("Anthropic", Some("Anthropic")),
-        ("azure-openai", Some("Azure OpenAI and Microsoft Foundry")),
-        ("aws-bedrock", Some("Amazon Bedrock")),
-        ("google-vertex-ai", Some("Google Vertex AI")),
-        ("cursor", Some("Cursor")),
-        ("claude-enterprise", Some("Claude Enterprise")),
-        ("microsoft-365-copilot", Some("Microsoft 365 Copilot")),
-        ("unknown-vendor", None),
-    ] {
-        assert_eq!(llm_connection_provider_title(raw), expected, "{raw}");
-    }
-
     // P0 report_text::extract_root_cause_section & report_summary (flatten_summary markdown paths)
     assert_eq!(extract_root_cause_section("   "), None);
     let md = "## Most likely root cause\n\nSee [checkout service](https://example.test/svc) where ~~legacy~~ _broken_ `retry_loop` and *db_pool* failed (`foo_bar`).\n\n## Evidence\n\nChecked logs.\n";

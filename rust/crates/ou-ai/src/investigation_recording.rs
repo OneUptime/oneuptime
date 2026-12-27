@@ -6,8 +6,8 @@
 //! `Server/Services/AIRunRecordingService.ts`, #14717).
 //!
 //! Kept by the server only (`AIRunRecording`: no API reads it, no user can), compressed with
-//! Brotli (`compressedRecording`), for [`INVESTIGATION_RECORDING_RETENTION_IN_DAYS`] (30 days,
-//! swept by `ou-workers` retention on every install, billed or not), and held to the caps below.
+//! Brotli (`compressedRecording`), for 30 days (swept by `ou-workers` retention on every install,
+//! billed or not), and held to the caps below.
 //! Sampling is off (`0`) until the operator sets `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`.
 
 use std::io::{Read, Write};
@@ -25,9 +25,6 @@ use crate::governance::{AIAgentRunLimits, AIRunTimeLimitSource};
 /// The shape of a recording; a replay reads only the versions it knows
 /// (`INVESTIGATION_RECORDING_VERSION`).
 pub const INVESTIGATION_RECORDING_VERSION: u32 = 1;
-
-/// How long a recording is kept (`INVESTIGATION_RECORDING_RETENTION_IN_DAYS`).
-pub const INVESTIGATION_RECORDING_RETENTION_IN_DAYS: u32 = 30;
 
 /// The most tool calls one recording keeps (`INVESTIGATION_RECORDING_MAX_TOOL_CALLS`).
 pub const INVESTIGATION_RECORDING_MAX_TOOL_CALLS: usize = 300;
@@ -277,11 +274,6 @@ impl InvestigationRecorder {
         });
     }
 
-    /// How many tool calls the recording holds so far.
-    pub fn tool_call_count(&self) -> usize {
-        self.tool_calls.len()
-    }
-
     /// Produces a snapshot [`InvestigationRecording`] with `inputs`. Subsequent calls to
     /// [`Self::add`] never mutate an already-taken recording.
     pub fn get_recording(&self, inputs: InvestigationRecordingInputs) -> InvestigationRecording {
@@ -479,6 +471,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    impl InvestigationRecorder {
+        /// How many tool calls the recording holds so far.
+        fn tool_call_count(&self) -> usize {
+            self.tool_calls.len()
+        }
+    }
+
     const PROMPT_TIME: &str = "2026-11-10T08:30:00.000Z";
 
     fn sample_inputs() -> InvestigationRecordingInputs {
@@ -556,7 +555,6 @@ mod tests {
     #[test]
     fn constants_match_node() {
         assert_eq!(INVESTIGATION_RECORDING_VERSION, 1);
-        assert_eq!(INVESTIGATION_RECORDING_RETENTION_IN_DAYS, 30);
         assert_eq!(INVESTIGATION_RECORDING_MAX_TOOL_CALLS, 300);
         assert_eq!(INVESTIGATION_RECORDING_MAX_RESULT_CHARACTERS, 100_000);
         assert_eq!(INVESTIGATION_RECORDING_MAX_TOTAL_CHARACTERS, 1_000_000);

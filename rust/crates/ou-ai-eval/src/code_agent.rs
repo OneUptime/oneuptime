@@ -20,7 +20,7 @@ use ou_ai::llm::{
     LLMCompletionRequest, LLMMessage, LLMToolCall as AiToolCall,
     LLMToolDefinition as AiToolDefinition, MessageRole,
 };
-use ou_ai::llm_context_window::context_window_tokens;
+use ou_ai::llm_context_window::{context_window_tokens, llm_type_name};
 use ou_domain_platform::data_security::ai::telemetry_fix_prompt::build_telemetry_leak_fix_request;
 use ou_domain_platform::data_security::checks::{data_type_name, SECRETS_IN_TELEMETRY};
 use ou_domain_platform::data_security::telemetry::leak_places::read_leak_places;
@@ -50,9 +50,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::cli::{
-    describe_model_options, format_with_commas, get_arg_value, has_flag, llm_type_name,
-    needs_api_key, parse_csv_arg, parse_llm_type, read_model_options, read_whole_number,
-    EvalEnvironment, EvalUsageError, MODEL_API_KEY_ENV,
+    describe_model_options, format_with_commas, get_arg_value, has_flag, needs_api_key,
+    parse_csv_arg, parse_llm_type, read_model_options, read_whole_number, EvalEnvironment,
+    EvalUsageError, MODEL_API_KEY_ENV,
 };
 use crate::model::{create_pinned_model, PinnedModelOptions};
 
@@ -97,11 +97,9 @@ const CURRENCIES: &[&str] = &[
 ];
 const FORMAT_VARIANTS: usize = 14;
 const BUGGY_DISCOUNT: &str = "  return totalCents - Math.round(totalCents * percentOff);";
-const FIXED_DISCOUNT: &str = "  return totalCents - Math.round((totalCents * percentOff) / 100);";
+const BUGGY_ATTEMPTS: &str = "  for (let attempt = 1; attempt < maxAttempts; attempt++) {";
 const BUGGY_SLUGIFY: &str =
     "  return String(title).trim().toLowerCase().replace(/[^a-z0-9]+/g, \"-\");";
-const BUGGY_ATTEMPTS: &str = "  for (let attempt = 1; attempt < maxAttempts; attempt++) {";
-const FIXED_ATTEMPTS: &str = "  for (let attempt = 1; attempt <= maxAttempts; attempt++) {";
 
 /// File-content regex check used by Data Security fix evals (`FixEvalFileCheck`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -952,67 +950,6 @@ const failingTimes = (times) => { let calls = 0; return async () => { calls++; i
             }
         }
     }
-
-    /// Applies the known-good human fix to `repo_path` (used by unit tests to prove every check
-    /// fails before the fix and passes after).
-    pub fn solve(&self, repo_path: &Path) -> Result<(), String> {
-        match &self.kind {
-            TaskKind::LongFile => rewrite_file(
-                repo_path,
-                "src/billing.js",
-                BUGGY_DISCOUNT,
-                FIXED_DISCOUNT,
-            ),
-            TaskKind::FailingTest => rewrite_file(
-                repo_path,
-                "src/slugify.js",
-                BUGGY_SLUGIFY,
-                "  return String(title)\n    .normalize(\"NFKD\")\n    .replace(/[\\u0300-\\u036f]/g, \"\")\n    .trim()\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, \"-\")\n    .replace(/^-+|-+$/g, \"\");",
-            ),
-            TaskKind::ManyFiles => {
-                for &(rel, from) in MANY_FILES_READERS {
-                    rewrite_file(
-                        repo_path,
-                        rel,
-                        from,
-                        &from.replace("fullName", "displayName"),
-                    )?;
-                }
-                Ok(())
-            }
-            TaskKind::SlowTests => rewrite_file(
-                repo_path,
-                "src/retryQueue.js",
-                BUGGY_ATTEMPTS,
-                FIXED_ATTEMPTS,
-            ),
-            TaskKind::TelemetryLeak(eval_case) => {
-                for (rel, content) in &eval_case.solution {
-                    let full = repo_path.join(rel);
-                    if let Some(parent) = full.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| format!("Failed creating dir for {rel}: {e}"))?;
-                    }
-                    std::fs::write(&full, content)
-                        .map_err(|e| format!("Failed writing solution {rel}: {e}"))?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-fn rewrite_file(repo_path: &Path, relative: &str, from: &str, to: &str) -> Result<(), String> {
-    let full = repo_path.join(relative);
-    let text =
-        std::fs::read_to_string(&full).map_err(|e| format!("Failed reading {relative}: {e}"))?;
-    if !text.contains(from) {
-        return Err(format!(
-            "{relative} no longer holds the text the fix replaces."
-        ));
-    }
-    std::fs::write(&full, text.replacen(from, to, 1))
-        .map_err(|e| format!("Failed writing {relative}: {e}"))
 }
 
 fn changed_files(
@@ -1949,6 +1886,73 @@ pub async fn run_code_agent_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FIXED_DISCOUNT: &str =
+        "  return totalCents - Math.round((totalCents * percentOff) / 100);";
+    const FIXED_ATTEMPTS: &str = "  for (let attempt = 1; attempt <= maxAttempts; attempt++) {";
+
+    fn rewrite_file(repo_path: &Path, relative: &str, from: &str, to: &str) -> Result<(), String> {
+        let full = repo_path.join(relative);
+        let text = std::fs::read_to_string(&full)
+            .map_err(|e| format!("Failed reading {relative}: {e}"))?;
+        if !text.contains(from) {
+            return Err(format!(
+                "{relative} no longer holds the text the fix replaces."
+            ));
+        }
+        std::fs::write(&full, text.replacen(from, to, 1))
+            .map_err(|e| format!("Failed writing {relative}: {e}"))
+    }
+
+    impl CodeAgentBenchmarkTask {
+        /// Applies the known-good human fix to `repo_path` (used by unit tests to prove every check
+        /// fails before the fix and passes after).
+        fn solve(&self, repo_path: &Path) -> Result<(), String> {
+            match &self.kind {
+                TaskKind::LongFile => rewrite_file(
+                    repo_path,
+                    "src/billing.js",
+                    BUGGY_DISCOUNT,
+                    FIXED_DISCOUNT,
+                ),
+                TaskKind::FailingTest => rewrite_file(
+                    repo_path,
+                    "src/slugify.js",
+                    BUGGY_SLUGIFY,
+                    "  return String(title)\n    .normalize(\"NFKD\")\n    .replace(/[\\u0300-\\u036f]/g, \"\")\n    .trim()\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, \"-\")\n    .replace(/^-+|-+$/g, \"\");",
+                ),
+                TaskKind::ManyFiles => {
+                    for &(rel, from) in MANY_FILES_READERS {
+                        rewrite_file(
+                            repo_path,
+                            rel,
+                            from,
+                            &from.replace("fullName", "displayName"),
+                        )?;
+                    }
+                    Ok(())
+                }
+                TaskKind::SlowTests => rewrite_file(
+                    repo_path,
+                    "src/retryQueue.js",
+                    BUGGY_ATTEMPTS,
+                    FIXED_ATTEMPTS,
+                ),
+                TaskKind::TelemetryLeak(eval_case) => {
+                    for (rel, content) in &eval_case.solution {
+                        let full = repo_path.join(rel);
+                        if let Some(parent) = full.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("Failed creating dir for {rel}: {e}"))?;
+                        }
+                        std::fs::write(&full, content)
+                            .map_err(|e| format!("Failed writing solution {rel}: {e}"))?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn every_task_fails_before_solve_and_passes_after_solve() {

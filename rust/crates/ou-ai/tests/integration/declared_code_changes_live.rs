@@ -672,6 +672,18 @@ async fn a_step_that_cannot_be_asked_for_in_its_code_is_refused_and_nothing_is_w
     let fix = h.fix(PROJ, INCIDENT, vec![argo_scale()], json!({})).await?;
     let mut not_lasting_step = kubectl(1, SCALE);
     not_lasting_step["gitOps"] = argo_cd(false);
+    // The same step once OneUptime saw the change undone: it lasts in the code alone.
+    let mut undone_step = not_lasting_step.clone();
+    undone_step["revertWatch"] = json!({
+        "kind": "deployment",
+        "name": "checkout",
+        "namespace": "shop",
+        "fields": [{ "path": "spec.replicas", "before": "2", "after": "4" }],
+        "capturedAt": "2026-12-17T08:00:10.000Z",
+        "putBackAt": "2026-12-17T08:02:10.000Z",
+        "putBackFields": ["spec.replicas"],
+    });
+    let undone = h.fix(PROJ, INCIDENT, vec![undone_step], json!({})).await?;
     let not_lasting = h
         .fix(PROJ, INCIDENT, vec![not_lasting_step], json!({}))
         .await?;
@@ -807,6 +819,11 @@ async fn a_step_that_cannot_be_asked_for_in_its_code_is_refused_and_nothing_is_w
             );
         }
     }
+
+    let owner = "/auto-remediation/declared-code-owner";
+    let (status, answer) = h.post(owner, &h.owner, ask(&undone, json!(1))).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["hasRepository"], json!(true));
 
     // What only the ask refuses: a pull request to no repository - asked before anything is
     // read - and the change of a fix that was rolled back, which the dialog still shows.

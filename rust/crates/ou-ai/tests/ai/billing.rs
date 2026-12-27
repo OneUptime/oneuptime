@@ -506,14 +506,14 @@ async fn without_the_lock_auto_recharge_does_not_run() -> TestResult {
         assert_eq!(billing.recharge_balance(PROJECT, 20.0).await?, 2100);
         store.put_project(PROJECT, project(100, true));
     }
-    // A lease that cannot be given back is left to run out.
-    RechargeGuard::new(Arc::new(Down), Arc::new(Down))
-        .release_lock(Some(LockLease {
-            key: "k".to_string(),
-            token: "t".to_string(),
-        }))
+    // Without the shared cache no lock is taken, and none is given back.
+    assert!(RechargeGuard::without_valkey()
+        .take_renewable_lock(PROJECT)
+        .await
+        .is_none());
+    RechargeGuard::without_valkey()
+        .release_renewable_lock(None)
         .await;
-    RechargeGuard::without_valkey().release_lock(None).await;
 
     // A recharge under way elsewhere is waited for, then given up on.
     let (guard, cache) = local_guard();
@@ -541,18 +541,21 @@ async fn the_lock_and_the_failure_are_nodes_in_valkey() -> TestResult {
     let guard = RechargeGuard::new(valkey.clone(), valkey.clone())
         .with_acquire_timeout(Duration::from_millis(150));
     let project = Uuid::new_v4();
-    let lease = guard.take_lock(project).await.ok_or("no lock")?;
+    let held = guard.take_renewable_lock(project).await.ok_or("no lock")?;
+    let token = held.lease().map(|lease| lease.token.clone());
     // Node's servers wait on the same key.
-    let held: Option<String> = fred::interfaces::KeysInterface::get(
+    let stored: Option<String> = fred::interfaces::KeysInterface::get(
         &client,
         format!("mutex:AIBillingService.recharge-{project}"),
     )
     .await?;
-    assert_eq!(held.as_deref(), Some(lease.token.as_str()));
-    assert!(guard.take_lock(project).await.is_none());
-    guard.release_lock(Some(lease)).await;
-    let lease = guard.take_lock(project).await.ok_or("no lock")?;
-    guard.release_lock(Some(lease)).await;
+    assert!(token.is_some());
+    assert_eq!(stored, token);
+    assert!(guard.take_renewable_lock(project).await.is_none());
+    guard.release_renewable_lock(Some(held)).await;
+    let again = guard.take_renewable_lock(project).await;
+    assert!(again.is_some());
+    guard.release_renewable_lock(again).await;
 
     guard.remember_failure(project).await;
     let failed_at: Option<String> =

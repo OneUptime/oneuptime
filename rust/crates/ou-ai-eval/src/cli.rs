@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use ou_ai::llm::LlmType;
+use ou_ai::llm_context_window::llm_type_name;
 use serde::{Deserialize, Serialize};
 
 use crate::model::PinnedModelOptions;
@@ -102,16 +103,6 @@ pub fn assert_no_key_arguments(argv: &[String]) -> Result<(), EvalUsageError> {
         }
     }
     Ok(())
-}
-
-/// Canonical display name for an [`LlmType`].
-pub fn llm_type_name(llm_type: LlmType) -> &'static str {
-    for &(ty, name) in ALL_LLM_TYPES {
-        if ty == llm_type {
-            return name;
-        }
-    }
-    "OpenAI"
 }
 
 /// Parses an [`LlmType`] case-insensitively (`EvalCommandLine.parseLlmType`).

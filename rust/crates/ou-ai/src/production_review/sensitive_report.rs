@@ -96,6 +96,7 @@ pub const CARD_SECURITY_CODES_STORED_CHECK_ID: &str = "card-security-codes-store
 
 /// The infrastructure checks a file can show, each a rule of its own
 /// (`INFRASTRUCTURE_LEAK_CHECK_IDS`).
+#[cfg(any(test, feature = "testkit"))]
 pub const INFRASTRUCTURE_LEAK_CHECK_IDS: &[&str] = &[
     "public-read",
     "public-write",

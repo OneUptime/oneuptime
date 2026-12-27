@@ -262,20 +262,6 @@ pub async fn start_runbook_execution_in_pg(
     }
 }
 
-/// Puts a job on the server's durable queue, where its workers take it from. A job whose
-/// `idempotency_key` is still queued or running is not added again.
-pub async fn enqueue_ou_job(
-    pool: &PgPool,
-    queue: &str,
-    idempotency_key: &str,
-    payload: Value,
-) -> Result<(), String> {
-    let mut job = EnqueueJob::new(queue, payload);
-    job.idempotency_key = Some(idempotency_key.to_string());
-    job.max_attempts = 1;
-    enqueue_job(pool, &job).await
-}
-
 /// Puts `job` on the server's durable queue.
 pub(crate) async fn enqueue_job(pool: &PgPool, job: &EnqueueJob) -> Result<(), String> {
     PgJobQueue::new(pool.clone())

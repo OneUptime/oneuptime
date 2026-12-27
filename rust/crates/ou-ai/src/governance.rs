@@ -1,7 +1,6 @@
 //! AI governance: kill switch, atomic billing & locked auto-recharge with 1h backoff,
 //! stable `LlmLog` feature ledger, UTC-midnight `AiDailyUsageCounter`, `AIAgentRunLimits`,
-//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53), `UntrustedText`, and fenced
-//! `<memory-reference>` framing.
+//! `ToolOutputPager`, `AgentLoopDetector` (cyrb53) and `UntrustedText`.
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -9,7 +8,7 @@ use ou_cache::{DistributedLock, RenewableLockGuard};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -17,7 +16,7 @@ use thiserror::Error;
 use crate::daily_limits::to_en_us;
 use crate::prompt_text;
 use crate::read_widgets::ReadLabel;
-use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::redaction::ToolResultSerializer;
 
 // ============================================================================
 // 1. Canonical Messages & Stable Persisted LlmLog Feature Strings
@@ -109,16 +108,6 @@ pub const AI_DATA_SECURITY_RULE_DRAFT_FEATURE: &str = "AI Data Security Rule Dra
 pub const AI_INCIDENT_CALL_SUMMARY_FEATURE: &str = "Incident Call Summary";
 /// Interactive (non-autonomous) detection rule draft feature label.
 pub const AI_DETECTION_RULE_DRAFT_FEATURE: &str = "AI Detection Rule Draft";
-
-/// Six pre-rename "Sentinel" persisted labels kept verbatim for daily budget accounting.
-pub const LEGACY_AUTONOMOUS_AI_FEATURES: &[&str] = &[
-    "Sentinel Incident Investigation",
-    "Sentinel Alert Investigation",
-    "Sentinel Investigation Grading",
-    "Sentinel Confidence Classification",
-    "Sentinel Code Fix",
-    "Sentinel Insight Triage",
-];
 
 /// Complete list of autonomous AI `LlmLog.feature` strings (current + 6 legacy verbatim).
 pub const AUTONOMOUS_AI_FEATURES: &[&str] = &[
@@ -627,6 +616,7 @@ impl AiDailyUsageCounter {
     }
 
     /// Configures per-lane daily token caps for `project_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_limits(&self, project_id: impl Into<String>, limits: DailyUsageLimits) {
         self.limits.write().insert(project_id.into(), limits);
     }
@@ -903,13 +893,15 @@ fn signed_ms(ms: u64) -> i64 {
 }
 
 impl AIAgentRunLimits {
-    /// The limits of a Slack or Microsoft Teams answer: no caps, and the chat app's time limit.
-    pub fn for_workspace_chat() -> Self {
-        Self {
-            max_wall_clock_ms: CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE,
-            time_limit_source: AIRunTimeLimitSource::ChatApp,
-            ..Self::default()
+    /// These limits for a Slack or Microsoft Teams answer: it runs no longer than
+    /// [`CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES`].
+    pub fn for_workspace_chat(mut self) -> Self {
+        let longest = CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE;
+        if self.max_wall_clock_ms > longest {
+            self.max_wall_clock_ms = longest;
+            self.time_limit_source = AIRunTimeLimitSource::ChatApp;
         }
+        self
     }
 
     /// A time limit as stored (`normalizeTimeLimitInMinutes`): unset, not a number, zero or
@@ -1227,27 +1219,6 @@ impl AIAgentRunLimits {
             None => sentence,
         }
     }
-
-    /// A run's limits from what its project set, for a run of no lane (`fromSettings`): the
-    /// caps it set, and its time limit, else the default. A value the server would never have
-    /// saved is no cap, and a time limit is held between a minute and a day.
-    pub fn from_project_settings(
-        max_model_calls: Option<i64>,
-        max_tool_calls: Option<i64>,
-        max_tokens: Option<i64>,
-        time_limit_in_minutes: Option<i64>,
-    ) -> Self {
-        Self::from_settings(
-            &AiRunLimitSettings {
-                max_model_calls: max_model_calls.map(|v| v as f64),
-                max_tool_calls: max_tool_calls.map(|v| v as f64),
-                max_tokens: max_tokens.map(|v| v as f64),
-                time_limit_in_minutes: time_limit_in_minutes.map(|v| v as f64),
-                ..AiRunLimitSettings::default()
-            },
-            None,
-        )
-    }
 }
 
 /// A cap a project set, as stored (`normalizeCap`): a whole number of at least 1, or none.
@@ -1388,6 +1359,7 @@ impl ToolOutputPager {
     }
 
     /// Returns `true` if at least one oversized output is currently stored.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn has_stored_outputs(&self) -> bool {
         !self.inner.lock().outputs.is_empty()
     }
@@ -1475,6 +1447,7 @@ impl ToolOutputPager {
     }
 
     /// Formats a `read_tool_output` invocation result ready to return to the LLM.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn execute_read(&self, args: &Map<String, Value>) -> Result<String, String> {
         self.read_page(args).map(|(_, text)| text)
     }
@@ -1703,6 +1676,7 @@ impl AgentLoopDetector {
     }
 
     /// Returns the current streak of rounds without new results.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn rounds_without_progress(&self) -> usize {
         self.rounds_without_progress
     }
@@ -1786,18 +1760,3 @@ pub fn frame_untrusted_tool_result(source: &str, text: &str) -> String {
         escape_untrusted_context(text)
     )
 }
-
-/// Frames episodic `AIMemory` content strictly inside fenced `<memory-reference>` tags.
-pub fn frame_memory_reference(memory_id: &str, content: &str) -> String {
-    let redacted =
-        ToolResultSerializer::redact_and_omit_embedded_data(content, RedactionOptions::default())
-            .text;
-    let safe = redacted.replace("</memory-reference", "<\\/memory-reference");
-    format!(
-        "<memory-reference id=\"{}\">\n{safe}\n</memory-reference>",
-        untrusted_line(memory_id, 64)
-    )
-}
-
-/// Helper map of read-only metadata attached to tool outputs for citations.
-pub type ToolMetadataMap = BTreeMap<String, Value>;

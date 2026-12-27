@@ -45,9 +45,7 @@ use crate::external_mcp::toolkit::{
     may_use_servers, servers_for_answer, AnswerMcpServers, ExternalMcpAccess, McpChatApp,
     McpPurpose, McpRunToolkit,
 };
-use crate::governance::{
-    AIRunTimeLimitSource, AI_DISABLED_MESSAGE, CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES,
-};
+use crate::governance::AI_DISABLED_MESSAGE;
 use crate::llm::{LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LlmError};
 use crate::project_llm_backend::{
     completion_response_of, llm_error_of, ProjectLlmBackend, ProjectLlmCallContext,
@@ -66,8 +64,6 @@ const MAX_OUTPUT_TOKENS: u32 = 1_500;
 
 /// Sampling temperature (`ObservabilityAssistant.TEMPERATURE`).
 const TEMPERATURE: f64 = 0.2;
-
-const MILLISECONDS_IN_A_MINUTE: u64 = 60_000;
 
 /// Live [`ChatAiAnswerer`] backed by the project's [`ProjectLlm`], read-only observability
 /// toolbox, PostgreSQL record lookup, run-limit reader, and external read-only MCP servers.
@@ -482,13 +478,11 @@ impl ChatAiAnswerer for LiveChatAiAnswerer {
         }
         messages.push(LLMMessage::user(request.question));
 
-        // Read project run limits and cap wall-clock time at the chat app window (25 min).
-        let mut limits = self.run_limits.read(&project_id.to_string(), None).await;
-        let chat_window_ms = CHAT_APP_ANSWER_TIME_LIMIT_IN_MINUTES * MILLISECONDS_IN_A_MINUTE;
-        if limits.max_wall_clock_ms > chat_window_ms {
-            limits.max_wall_clock_ms = chat_window_ms;
-            limits.time_limit_source = AIRunTimeLimitSource::ChatApp;
-        }
+        let limits = self
+            .run_limits
+            .read(&project_id.to_string(), None)
+            .await
+            .for_workspace_chat();
 
         let mut call_context = ProjectLlmCallContext::new(project_id, feature);
         call_context.user_id = Some(request.user_id);

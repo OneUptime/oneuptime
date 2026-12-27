@@ -19,8 +19,6 @@ use super::suggestion::{Subject, SuggestionType};
 
 /// Step id prefix for inline auto-executed commands (`INLINE_COMMAND_STEP_ID_PREFIX`).
 pub const INLINE_COMMAND_STEP_ID_PREFIX: &str = "ai-command-";
-/// Step id prefix for human-approved commands (`APPROVED_COMMAND_STEP_ID_PREFIX`).
-pub const APPROVED_COMMAND_STEP_ID_PREFIX: &str = "ai-approved-";
 /// How long after its deadline a fix still counts as being verified
 /// (`PENDING_VERIFICATION_HOLD_GRACE_MINUTES`). The verifier looks every minute: later than this
 /// it does not run, and no target waits for it.

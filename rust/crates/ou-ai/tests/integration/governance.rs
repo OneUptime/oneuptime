@@ -460,7 +460,12 @@ fn run_limits_decide_and_say_what_node_says() {
         AIAgentRunLimits::default().max_wall_clock_ms,
         DEFAULT_AI_RUN_TIME_LIMIT_IN_MINUTES * 60_000
     );
-    let chat = AIAgentRunLimits::for_workspace_chat();
+    // An answer in Slack or Microsoft Teams ends within 25 minutes, or the project's own limit.
+    let chat = AIAgentRunLimits {
+        max_wall_clock_ms: 60 * 60_000,
+        ..AIAgentRunLimits::default()
+    }
+    .for_workspace_chat();
     assert_eq!(
         (chat.max_wall_clock_ms, chat.time_limit_source),
         (
@@ -469,6 +474,12 @@ fn run_limits_decide_and_say_what_node_says() {
         )
     );
     assert_eq!(chat.deadline_at_ms(1_000), 1_000 + 25 * 60_000);
+    let shorter = AIAgentRunLimits {
+        max_wall_clock_ms: 10 * 60_000,
+        time_limit_source: AIRunTimeLimitSource::Project,
+        ..AIAgentRunLimits::default()
+    };
+    assert_eq!(shorter.clone().for_workspace_chat(), shorter);
 
     let decision = |reason, may_answer| Some(AIRunStopDecision { reason, may_answer });
     let used =

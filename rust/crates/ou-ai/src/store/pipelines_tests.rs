@@ -6,7 +6,7 @@ use ou_db_pg::DbError;
 use serde_json::{json, Value};
 
 use super::{
-    apply_tool_action_decision, split_repository, truncate_chars, AiAgentRecord, AiInsightAction,
+    apply_tool_action_decision, truncate_chars, AiAgentRecord, AiInsightAction,
     AiInsightHighlightRow, AiInsightRecord, AiPipelineStore, AiRunEventRecord, AiRunRecord,
     AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
     AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
@@ -345,8 +345,6 @@ impl AiPipelineStore for MinimalPipelineStore {
 async fn helpers_debug_redaction_and_default_trait_methods_are_covered() -> TestResult {
     assert_eq!(truncate_chars("hello", 10), "hello");
     assert_eq!(truncate_chars("héllo world", 4), "héll");
-    assert_eq!(split_repository(" acme / web "), ("acme", "web"));
-    assert_eq!(split_repository(" solo "), ("", "solo"));
 
     let agent = AiAgentRecord {
         id: "a1".to_string(),

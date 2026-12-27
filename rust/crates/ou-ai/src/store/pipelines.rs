@@ -31,14 +31,6 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     }
 }
 
-/// Splits a `"org/repo"` string into `(repo_org, repo_name)`.
-pub fn split_repository(repository: &str) -> (&str, &str) {
-    match repository.split_once('/') {
-        Some((org, name)) => (org.trim(), name.trim()),
-        None => ("", repository.trim()),
-    }
-}
-
 // ============================================================================
 // Conversations & Messages (`AIConversation`, `AIConversationMessage`)
 // ============================================================================

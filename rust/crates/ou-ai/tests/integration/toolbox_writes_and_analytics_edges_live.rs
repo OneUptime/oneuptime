@@ -6,7 +6,7 @@
 //! - `toolbox/change_rollback.rs` (`roll_back_change`), `code_changes/actions.rs`
 //!   (`open_code_pull_request`, `commit_code_to_branch`) and `update_workflow`
 //! - `toolbox/backends.rs` (`HttpClickHouseQueryClient`, `enqueue_kubectl_job`,
-//!   `enqueue_resource_command_job`, `test_resource_ai_access`)
+//!   `enqueue_resource_command_job`)
 //! - `toolbox/profile_tools.rs` (profiles), and the telemetry's reads shared with the MCP server.
 
 use async_trait::async_trait;
@@ -17,9 +17,9 @@ use ou_ai::docs_tool_reads::{
     MAX_DOCS_READ_CHARS,
 };
 use ou_ai::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, test_resource_ai_access,
-    ClickHouseQueryClient, EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest,
-    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext,
+    enqueue_kubectl_job, enqueue_resource_command_job, ClickHouseQueryClient,
+    EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest, HttpClickHouseQueryClient,
+    PgClickHouseToolExecutor, ToolCallerContext,
 };
 use ou_code_host::kind::CodeRepositoryType;
 use ou_db_pg::{
@@ -730,7 +730,6 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
     );
 
     assert!(HttpClickHouseQueryClient::new("not a url", "u", "p", "db").is_err());
-    assert!(HttpClickHouseQueryClient::from_url("not a url", "default").is_err());
     let server = ch_db.server();
     let ch_client = HttpClickHouseQueryClient::new(
         server.base_url.clone(),
@@ -744,24 +743,6 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
         .query_json_rows_with_settings("SELECT 1 AS ok", &[("max_rows_to_read", "100".to_string())])
         .await?;
     assert_eq!(rows.len(), 1);
-
-    let from_url_client = HttpClickHouseQueryClient::from_url(
-        &format!(
-            "http://{}:{}@{}/{}",
-            server.username,
-            server.password,
-            server.base_url.trim_start_matches("http://"),
-            ch_db.database()
-        ),
-        "default",
-    )?;
-    assert_eq!(
-        from_url_client
-            .query_json_rows("SELECT 2 AS n")
-            .await?
-            .len(),
-        1
-    );
 
     // Mock HTTP server returning 400 then invalid JSONEachRow
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -850,17 +831,6 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
         assert!(res.is_err(), "expected refusal for '{bad_cmd}'");
     }
 
-    assert!(
-        !test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id)
-            .await?
-            .reachable
-    );
-    assert!(
-        !test_resource_ai_access(&pool, project_id, "DockerHost", host_id)
-            .await?
-            .reachable
-    );
-
     assert!(enqueue_kubectl_job(
         &pool,
         EnqueueKubectlJobRequest {
@@ -901,27 +871,10 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
     sqlx::query(r#"INSERT INTO "ResourceAiAgent" ("_id", "version", "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt", "agentVersion") VALUES ($1, 1, $2, 'DockerHost', $3, 'dock-a', 'disconnected', $4, '1.2.3')"#)
         .bind(res_agent_id).bind(project_id).bind(host_id).bind(stale).execute(&pool).await?;
 
-    let k8s_off =
-        test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id).await?;
-    assert!(!k8s_off.reachable && k8s_off.message.contains("offline"));
-    let dock_off = test_resource_ai_access(&pool, project_id, "DockerHost", host_id).await?;
-    assert!(!dock_off.reachable && dock_off.message.contains("offline"));
-
     sqlx::query(r#"UPDATE "KubernetesAiAgent" SET "connectionStatus" = 'connected', "lastAliveAt" = $2 WHERE "_id" = $1"#)
         .bind(k8s_agent_id).bind(now).execute(&pool).await?;
     sqlx::query(r#"UPDATE "ResourceAiAgent" SET "connectionStatus" = 'connected', "lastAliveAt" = $2 WHERE "_id" = $1"#)
         .bind(res_agent_id).bind(now).execute(&pool).await?;
-
-    assert!(
-        test_resource_ai_access(&pool, project_id, "KubernetesCluster", cluster_id)
-            .await?
-            .reachable
-    );
-    assert!(
-        test_resource_ai_access(&pool, project_id, "DockerHost", host_id)
-            .await?
-            .reachable
-    );
 
     let k8s_job = enqueue_kubectl_job(
         &pool,

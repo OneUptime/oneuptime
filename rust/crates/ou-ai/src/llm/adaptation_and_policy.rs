@@ -647,6 +647,7 @@ pub fn build_llm_ssrf_policy_for_deployment(
 /// Builds the fail-closed `SsrfPolicy` for an LLM provider call (assuming
 /// `block_private_addresses = true`, where only `is_global_provider == true` may reach private
 /// networks). Deployment callers should prefer [`build_llm_ssrf_policy_for_deployment`].
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_llm_ssrf_policy(
     is_global_provider: bool,
     extra_allowlist: Vec<AllowlistEntry>,
@@ -767,11 +768,13 @@ impl DnsLookup for SystemDnsLookup {
 }
 
 /// Deterministic static DNS resolver for testing SSRF and pinned mock servers.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct StaticDnsLookup {
     pub(super) records: RwLock<HashMap<String, Vec<IpAddr>>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl StaticDnsLookup {
     /// Creates an empty static DNS table.
     pub fn new() -> Self {
@@ -786,6 +789,7 @@ impl StaticDnsLookup {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl DnsLookup for StaticDnsLookup {
     async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, LlmError> {

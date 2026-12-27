@@ -7,8 +7,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    has_connected_repository, is_ai_enabled, refused, run_llm_provider_id,
-    run_repository_allowance, subject_service_name,
+    has_connected_repository, is_ai_enabled, refused, run_repository_allowance,
+    subject_service_name,
 };
 
 #[tokio::test]
@@ -21,10 +21,6 @@ async fn subject_run_helpers_cover_allowance_ai_enabled_connected_repo_and_alert
     let allowance = run_repository_allowance(Some(&picked_ctx));
     assert!(!allowance.is_every_repository);
     assert_eq!(allowance.repository_ids, vec![repo_id.to_string()]);
-    assert_eq!(
-        run_llm_provider_id(&format!("  {repo_id}  ")),
-        Some(repo_id)
-    );
 
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = Arc::new(PgService::new(

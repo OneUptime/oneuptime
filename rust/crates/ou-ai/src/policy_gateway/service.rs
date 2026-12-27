@@ -143,6 +143,7 @@ impl PolicyGateway {
     }
 
     /// `getRecentAuditRecords`: the records kept of `project_id`, oldest first.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn recent_audit_records(&self, project_id: &str) -> Vec<PolicyAuditRecord> {
         let key = project_id.trim().to_lowercase();
         self.chains

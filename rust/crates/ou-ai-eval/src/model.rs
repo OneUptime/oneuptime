@@ -21,10 +21,9 @@ use ou_ai::llm::{
     LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMToolDefinition, LlmError, LlmType,
 };
+use ou_ai::llm_context_window::llm_type_name;
 use ou_http_kit::AllowlistEntry;
 use url::Url;
-
-use crate::cli::llm_type_name;
 
 /// Provider and model pinned from the command line and environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,11 +95,6 @@ impl PinnedModelBackend {
     pub fn new(options: PinnedModelOptions) -> Self {
         let client = build_eval_llm_client(&options);
         Self { client, options }
-    }
-
-    /// Returns the pinned options.
-    pub fn options(&self) -> &PinnedModelOptions {
-        &self.options
     }
 
     /// Executes a direct single completion call (for judging, Data Security, fast-model evals).
