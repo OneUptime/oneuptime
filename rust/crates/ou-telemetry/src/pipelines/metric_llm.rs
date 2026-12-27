@@ -21,7 +21,7 @@ pub enum MetricPipelineRuleType {
     Drop,
     /// Keep `sample_percentage`% of matching rows.
     Sample,
-    /// Rename metric name (forbids reserved OneUptime prefixes!).
+    /// Rename the metric called `rename_from_key` (forbids reserved OneUptime prefixes!).
     RenameMetric,
     /// Rename attribute key (`rename_from_key` -> `rename_to_key`).
     RenameAttribute,
@@ -114,7 +114,7 @@ pub struct MetricPipelineRule {
     pub filter_condition: MetricFilterCombinator,
     /// Filter predicates (empty matches all rows).
     pub filters: Vec<MetricRuleFilter>,
-    /// Source key for `RenameAttribute`.
+    /// The name `RenameMetric` takes, in any case, or the key `RenameAttribute` takes.
     pub rename_from_key: Option<String>,
     /// Target name/key for `RenameMetric` or `RenameAttribute`.
     pub rename_to_key: Option<String>,
@@ -130,20 +130,46 @@ pub struct MetricPipelineRule {
     pub sort_order: i32,
 }
 
-/// Returns `true` if `metric_name` begins with a reserved OneUptime prefix,
-/// lowercased and trimmed as JavaScript does - except that Node's
-/// session-replay check does not trim.
-pub fn is_reserved_metric_name(metric_name: &str) -> bool {
-    let lower = metric_name.to_lowercase();
-    let trimmed = lower.trim_matches(is_js_space);
-    RESERVED_METRIC_PREFIXES.iter().any(|prefix| {
-        let name = if *prefix == SESSION_REPLAY_METRIC_PREFIX {
-            lower.as_str()
-        } else {
-            trimmed
+impl MetricPipelineRule {
+    /// What a `RenameMetric` rule calls a metric its filters match, where it renames it.
+    ///
+    /// It renames the metric it names and no other. One saved without that name renames what its
+    /// filters match, and nothing when it has none: every metric would get the same name, and
+    /// what each was called is kept nowhere.
+    fn new_name_of(&self, metric_name: &str) -> Option<&str> {
+        let new_name = entered(self.rename_to_key.as_deref())?;
+        let is_renamed = match entered(self.rename_from_key.as_deref()) {
+            Some(name) => is_same_metric_name(metric_name, name),
+            None => !self.filters.is_empty(),
         };
-        name.starts_with(prefix)
-    })
+        is_renamed.then_some(new_name)
+    }
+}
+
+/// What a person entered in a box of a rule, without the blanks around it: nothing for an empty
+/// one.
+fn entered(text: Option<&str>) -> Option<&str> {
+    text.map(trim_js).filter(|text| !text.is_empty())
+}
+
+/// Whether two names are of one metric: ingest writes a name in lower case, whatever case it was
+/// sent in, and people type it as they sent it.
+fn is_same_metric_name(stored: &str, typed: &str) -> bool {
+    if stored.is_ascii() && typed.is_ascii() {
+        stored.eq_ignore_ascii_case(typed)
+    } else {
+        stored.to_lowercase() == typed.to_lowercase()
+    }
+}
+
+/// Whether a metric's name begins with a prefix only OneUptime itself uses, in any case and with
+/// or without blanks around it.
+pub fn is_reserved_metric_name(metric_name: &str) -> bool {
+    let name = metric_name.to_lowercase();
+    let name = trim_js(&name);
+    RESERVED_METRIC_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
 }
 
 /// Metric pipeline rule engine (service-scoped rules before project-wide rules).
@@ -231,15 +257,15 @@ impl MetricPipelineRuleService {
                 }
             }
             MetricPipelineRuleType::RenameMetric => {
-                if let Some(to) = rule.rename_to_key.as_deref().filter(|s| !s.is_empty()) {
-                    row.name = to.to_string();
+                if let Some(new_name) = rule.new_name_of(&row.name) {
+                    row.name = new_name.to_string();
                 }
                 Some(row)
             }
             MetricPipelineRuleType::RenameAttribute => {
                 if let (Some(from), Some(to)) = (
-                    rule.rename_from_key.as_deref().filter(|s| !s.is_empty()),
-                    rule.rename_to_key.as_deref().filter(|s| !s.is_empty()),
+                    entered(rule.rename_from_key.as_deref()),
+                    entered(rule.rename_to_key.as_deref()),
                 ) {
                     // Written under the new key, then the old one let go: a rule
                     // that renames a key to itself removes it, as Node's does.
@@ -252,7 +278,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::AddAttribute => {
-                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
                     let value = rule.add_attribute_value.as_deref().unwrap_or_default();
                     room.write(&mut row.attributes, &[key], value, true);
                     *dirty_keys = true;
@@ -260,7 +286,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RemoveAttribute => {
-                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
                     if row.attributes.remove(key).is_some() {
                         *dirty_keys = true;
                     }
@@ -268,7 +294,7 @@ impl MetricPipelineRuleService {
                 Some(row)
             }
             MetricPipelineRuleType::RedactAttribute => {
-                if let Some(key) = rule.add_attribute_key.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(key) = entered(rule.add_attribute_key.as_deref()) {
                     if let Some(slot) = row.attributes.get_mut(key) {
                         *slot = rule
                             .redact_replacement

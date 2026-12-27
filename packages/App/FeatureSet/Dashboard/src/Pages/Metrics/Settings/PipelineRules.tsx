@@ -174,7 +174,7 @@ A pipeline rule changes metric data points as they arrive, before they are store
 |-----------|---------------------------------------------|
 | **Filter** | Keeps only them, and drops the rest |
 | **Drop** | Drops them |
-| **Rename Metric** | Renames their metric |
+| **Rename Metric** | Renames the metric entered under **Rename From**, and no other |
 | **Rename Attribute** | Renames an attribute key wherever it appears on them |
 | **Add Attribute** | Adds an attribute with a value you set |
 | **Remove Attribute** | Removes an attribute |
@@ -244,6 +244,85 @@ export const getPipelineRuleAdvancedSummary: (
   return hasDescription || hasService || isSwitchedOff
     ? undefined
     : [PIPELINE_RULE_DEFAULTS_SUMMARY];
+};
+
+/*
+ * What a rule's type needs is asked for, and the server refuses a rule
+ * without it: ingest would leave every data point as it is.
+ */
+type TypedRule = Pick<FormValues<MetricPipelineRule>, "ruleType">;
+
+const isRenameRule: (rule: TypedRule) => boolean = (
+  rule: TypedRule,
+): boolean => {
+  return (
+    rule.ruleType === MetricPipelineRuleType.RenameMetric ||
+    rule.ruleType === MetricPipelineRuleType.RenameAttribute
+  );
+};
+
+const isAttributeRule: (rule: TypedRule) => boolean = (
+  rule: TypedRule,
+): boolean => {
+  return (
+    rule.ruleType === MetricPipelineRuleType.AddAttribute ||
+    rule.ruleType === MetricPipelineRuleType.RemoveAttribute ||
+    rule.ruleType === MetricPipelineRuleType.RedactAttribute
+  );
+};
+
+const isSampleRule: (rule: TypedRule) => boolean = (
+  rule: TypedRule,
+): boolean => {
+  return rule.ruleType === MetricPipelineRuleType.Sample;
+};
+
+// A metric is named by a filter on its name as well as by Rename From.
+const isRenameFromRequired: (
+  values: FormValues<MetricPipelineRule>,
+) => boolean = (values: FormValues<MetricPipelineRule>): boolean => {
+  return (
+    values.ruleType === MetricPipelineRuleType.RenameAttribute ||
+    (values.ruleType === MetricPipelineRuleType.RenameMetric &&
+      !MetricPipelineRuleFilterConditionUtil.hasMetricNameFilter(
+        values.filters as Array<MetricPipelineRuleFilterCondition> | undefined,
+      ))
+  );
+};
+
+/*
+ * What the list says of a rule that does nothing, because it was saved
+ * before it was asked for what its type needs.
+ */
+const getWhyRuleDoesNothing: (
+  rule: MetricPipelineRule,
+) => string | undefined = (rule: MetricPipelineRule): string | undefined => {
+  const isMissing: (text: string | undefined) => boolean = (
+    text: string | undefined,
+  ): boolean => {
+    return !text?.trim();
+  };
+
+  if (rule.ruleType === MetricPipelineRuleType.RenameMetric) {
+    return isMissing(rule.renameFromKey) && !rule.filters?.length
+      ? translationKey(
+          "Renames nothing until you enter the metric's current name.",
+        )
+      : undefined;
+  }
+  if (isSampleRule(rule)) {
+    return typeof rule.samplePercentage === "number"
+      ? undefined
+      : translationKey("Keeps every data point until you enter a percentage.");
+  }
+
+  const isKeyMissing: boolean =
+    (isRenameRule(rule) &&
+      (isMissing(rule.renameFromKey) || isMissing(rule.renameToKey))) ||
+    (isAttributeRule(rule) && isMissing(rule.addAttributeKey));
+  return isKeyMissing
+    ? translationKey("Changes nothing until you enter the attribute's key.")
+    : undefined;
 };
 
 const pipelineRuleMoreFields: FormFieldCollapsibleSection<MetricPipelineRule> =
@@ -429,13 +508,8 @@ const MetricPipelineRules: FunctionComponent<
            */
           description: "The current name, exactly as it arrives.",
           fieldType: FormFieldSchemaType.Text,
-          required: false,
-          showIf: (values: FormValues<MetricPipelineRule>): boolean => {
-            return (
-              values.ruleType === MetricPipelineRuleType.RenameMetric ||
-              values.ruleType === MetricPipelineRuleType.RenameAttribute
-            );
-          },
+          required: isRenameFromRequired,
+          showIf: isRenameRule,
         },
         {
           field: { renameToKey: true },
@@ -443,13 +517,8 @@ const MetricPipelineRules: FunctionComponent<
           stepId: "action",
           description: "The name to store it under.",
           fieldType: FormFieldSchemaType.Text,
-          required: false,
-          showIf: (values: FormValues<MetricPipelineRule>): boolean => {
-            return (
-              values.ruleType === MetricPipelineRuleType.RenameMetric ||
-              values.ruleType === MetricPipelineRuleType.RenameAttribute
-            );
-          },
+          required: isRenameRule,
+          showIf: isRenameRule,
         },
         {
           field: { addAttributeKey: true },
@@ -458,14 +527,8 @@ const MetricPipelineRules: FunctionComponent<
           description:
             "The attribute to act on, such as deployment.environment.",
           fieldType: FormFieldSchemaType.Text,
-          required: false,
-          showIf: (values: FormValues<MetricPipelineRule>): boolean => {
-            return (
-              values.ruleType === MetricPipelineRuleType.AddAttribute ||
-              values.ruleType === MetricPipelineRuleType.RemoveAttribute ||
-              values.ruleType === MetricPipelineRuleType.RedactAttribute
-            );
-          },
+          required: isAttributeRule,
+          showIf: isAttributeRule,
         },
         {
           field: { addAttributeValue: true },
@@ -497,11 +560,9 @@ const MetricPipelineRules: FunctionComponent<
           stepId: "action",
           description: "0 drops everything, 100 keeps everything.",
           fieldType: FormFieldSchemaType.Number,
-          required: false,
+          required: isSampleRule,
           placeholder: "10",
-          showIf: (values: FormValues<MetricPipelineRule>): boolean => {
-            return values.ruleType === MetricPipelineRuleType.Sample;
-          },
+          showIf: isSampleRule,
         },
       ]}
       showRefreshButton={true}
@@ -545,9 +606,17 @@ const MetricPipelineRules: FunctionComponent<
           },
         },
         {
-          field: { ruleType: true },
+          field: {
+            ruleType: true,
+            renameFromKey: true,
+            renameToKey: true,
+            addAttributeKey: true,
+            samplePercentage: true,
+            filters: true,
+          },
           title: "Rule Type",
           type: FieldType.Element,
+          wrapContent: true,
           getElement: (item: MetricPipelineRule): ReactElement => {
             const key: string = (item.ruleType as string) || "unknown";
             const config: PillConfig = ruleTypeConfig[key] || {
@@ -556,13 +625,22 @@ const MetricPipelineRules: FunctionComponent<
               icon: IconProp.Filter,
               tooltip: key,
             };
+            const whyItDoesNothing: string | undefined =
+              getWhyRuleDoesNothing(item);
             return (
-              <Pill
-                text={config.label}
-                color={config.color}
-                tooltip={config.tooltip}
-                isMinimal={true}
-              />
+              <div>
+                <Pill
+                  text={config.label}
+                  color={config.color}
+                  tooltip={config.tooltip}
+                  isMinimal={true}
+                />
+                {whyItDoesNothing && (
+                  <div className="text-xs text-amber-700 mt-0.5">
+                    {translator.translateText(whyItDoesNothing)}
+                  </div>
+                )}
+              </div>
             );
           },
         },

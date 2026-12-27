@@ -1,6 +1,7 @@
 //! PAYG and telemetry scrub/drop/pipeline/recording/retention model validation hooks.
 
 use async_trait::async_trait;
+use ou_config::js;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, FailedStatement, HookContext, HookRegistryError, ModelHooks,
     OnCreate, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -15,8 +16,8 @@ use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::validation::{
     validate_drop_filter, validate_log_pipeline_processor, validate_log_scrub_rule,
     validate_metric_pipeline_rule, validate_metric_pipeline_rule_filters,
-    validate_metric_recording_rule_output_name, validate_telemetry_retention_days,
-    validate_trace_scrub_rule, DropFilterValidationCandidate,
+    validate_metric_pipeline_rule_is_complete, validate_metric_recording_rule_output_name,
+    validate_telemetry_retention_days, validate_trace_scrub_rule, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate, TelemetryValidationError,
 };
 use ou_telemetry::{IngestionKeyError, PgBillingProjectAdmission};
@@ -628,17 +629,43 @@ impl ModelHooks for LogPipelineProcessorValidationHooks {
     }
 }
 
+/// A metric rule's row, as its checks read it.
+fn metric_rule_of(row: &PgRow) -> MetricPipelineRuleValidationCandidate<'_> {
+    MetricPipelineRuleValidationCandidate {
+        rule_type: row_opt_str(row, "ruleType").unwrap_or_default(),
+        rename_from: row_opt_str(row, "renameFromKey"),
+        rename_to: row_opt_str(row, "renameToKey"),
+        attribute_key: row_opt_str(row, "addAttributeKey"),
+        filters: row.get("filters"),
+        sample_percentage: row_opt_f64(row, "samplePercentage"),
+    }
+}
+
 pub(super) fn validate_metric_pipeline_rule_row(row: &PgRow) -> Result<(), DbError> {
-    let rule_type = row_opt_str(row, "ruleType").unwrap_or_default();
-    let rename_to_metric_name =
-        row_opt_str(row, "renameToKey").or_else(|| row_opt_str(row, "renameToMetricName"));
-    let sample_percentage = row_opt_f64(row, "samplePercentage");
-    let candidate = MetricPipelineRuleValidationCandidate {
-        rule_type,
-        rename_to_metric_name,
-        sample_percentage,
-    };
-    validate_metric_pipeline_rule(&candidate).map_err(|err| DbError::BadData(err.to_string()))
+    validate_metric_pipeline_rule(&metric_rule_of(row))
+        .map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// Refuses a change that leaves a rule without what its type acts on. One saved before that was
+/// asked can still be renamed, moved and switched off.
+fn validate_changed_metric_rule_is_complete(saved: &PgRow, now: &PgRow) -> Result<(), DbError> {
+    let (saved, now) = (metric_rule_of(saved), metric_rule_of(now));
+    let answer = validate_metric_pipeline_rule_is_complete(&now);
+    if saved.rule_type == now.rule_type
+        && answer == validate_metric_pipeline_rule_is_complete(&saved)
+    {
+        return Ok(());
+    }
+    answer.map_err(|err| DbError::BadData(err.to_string()))
+}
+
+/// Keeps the names and keys a save sends without the blanks around them.
+fn trim_metric_rule_keys(sent: &mut PgRow) {
+    for column in ["renameFromKey", "renameToKey", "addAttributeKey"] {
+        if let Some(Value::String(text)) = sent.get_mut(column) {
+            *text = js::trim(text).to_string();
+        }
+    }
 }
 
 /// The filters a create or an update sends; one that sends none is not judged on the saved ones.
@@ -656,11 +683,14 @@ impl ModelHooks for MetricPipelineRuleValidationHooks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.ignore_hooks {
+            trim_metric_rule_keys(&mut create_by.data);
             validate_sent_metric_rule_filters(&create_by.data)?;
             validate_metric_pipeline_rule_row(&create_by.data)?;
+            validate_metric_pipeline_rule_is_complete(&metric_rule_of(&create_by.data))
+                .map_err(|err| DbError::BadData(err.to_string()))?;
         }
         Ok(OnCreate::new(create_by))
     }
@@ -670,27 +700,33 @@ impl ModelHooks for MetricPipelineRuleValidationHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        const FIELDS: [&str; 3] = ["ruleType", "renameToKey", "samplePercentage"];
-        if !update_by.props.ignore_hooks {
-            validate_sent_metric_rule_filters(&update_by.data)?;
+        const WHAT_IT_DOES: [&str; 3] = ["ruleType", "renameToKey", "samplePercentage"];
+        const WHAT_IT_ACTS_ON: [&str; 3] = ["renameFromKey", "addAttributeKey", "filters"];
+        if update_by.props.ignore_hooks {
+            return Ok(OnUpdate::new(update_by));
         }
-        if !update_by.props.ignore_hooks && FIELDS.iter().any(|k| update_by.data.contains_key(*k)) {
-            let select: Map<String, Value> = [
-                ("_id", Value::Bool(true)),
-                ("ruleType", Value::Bool(true)),
-                ("renameToKey", Value::Bool(true)),
-                ("samplePercentage", Value::Bool(true)),
-            ]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
+        trim_metric_rule_keys(&mut update_by.data);
+        validate_sent_metric_rule_filters(&update_by.data)?;
+        let is_sent =
+            |columns: &[&str]| columns.iter().any(|key| update_by.data.contains_key(*key));
+        let is_action_sent = is_sent(&WHAT_IT_DOES);
+        if is_action_sent || is_sent(&WHAT_IT_ACTS_ON) {
+            let select: Map<String, Value> = ["_id"]
+                .iter()
+                .chain(&WHAT_IT_DOES)
+                .chain(&WHAT_IT_ACTS_ON)
+                .map(|column| ((*column).to_string(), Value::Bool(true)))
+                .collect();
             let rows = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
             for row in &rows {
                 let candidate = merged_row(row, &update_by.data);
-                validate_metric_pipeline_rule_row(&candidate)?;
+                if is_action_sent {
+                    validate_metric_pipeline_rule_row(&candidate)?;
+                }
+                validate_changed_metric_rule_is_complete(row, &candidate)?;
             }
         }
         Ok(OnUpdate::new(update_by))

@@ -70,8 +70,6 @@ Under **Aggreger efter** vælger du, hvordan værdierne i hvert punkt i diagramm
 > [!TIP]
 > En tæller, der kun stiger, såsom `system.disk.io`, læses bedst som en rate. Slå **Omregn til rate pr. sekund** til for at vise, hvor hurtigt den ændrer sig, i stedet for dens løbende total; udforskeren foreslår det, når den genkender sådan en tæller.
 
-Et histogram, såsom en forespørgsels varighed, læses ud fra det, der blev målt i hvert trin af diagrammet, også når din tjeneste sender løbende totaler, som OpenTelemetry-SDK'er og Prometheus gør, medmindre de får andet at vide. Et trins gennemsnit, antal og percentiler er dem for dets egne forespørgsler, og et trin uden en forespørgsel har hverken gennemsnit eller percentil. **Count** med **Omregn til rate pr. sekund** viser forespørgsler pr. sekund. En løbende total indeholder ikke et trins laveste og højeste værdi, så **Min** og **Max** læser dem ud fra de buckets, der blev fyldt i det, så præcist som dens buckets er.
-
 Hver forespørgsel tegner sit eget diagram. For at tegne en forespørgsel i samme diagram som den forrige skal du slå **Læg oven på forrige forespørgsel** til i dens **Visningsindstillinger**.
 
 Et overlejret diagram aflæser sin venstre værdiakse i sin første forespørgsels enhed og omregner en forespørgsel i en anden enhed af samme slags til den, som megabyte i et diagram i gigabyte. En forespørgsel i en enhed af en anden slags, som bytes i et diagram i procent, tegnes mod en ekstra værdiakse i diagrammets højre side, i sin egen enhed, og forklaringen under diagrammet siger, hvilken akse hver serie tegnes mod. Kun en tredje slags enhed passer til ingen af akserne: den tegnes på sin egen skala, uden akse, og både diagrammet og kontakten siger det. Aflæs dens værdier i forklaringen og værktøjstippet.
@@ -193,7 +191,7 @@ Genstart collectoren. Hver tjeneste, hvis traces går gennem den, sender derefte
 | --- | --- |
 | Filter (tilladelsesliste) | Beholder kun de datapunkter, der passer, og kasserer resten. |
 | Kassér | Kasserer de datapunkter, der passer. |
-| Omdøb metrik | Omdøber metrikken. |
+| Omdøb metrik | Omdøber den metrik, der er angivet under **Omdøb fra**, og ingen anden. En regel uden det navn omdøber det, dens filtre matcher, og intet, hvis den ingen har. |
 | Omdøb attribut | Omdøber en attributs nøgle på de datapunkter, der passer. |
 | Tilføj attribut | Tilføjer en attribut til de datapunkter, der passer. |
 | Fjern attribut | Fjerner en attribut, for eksempel en med for mange værdier til at være nyttig. |

@@ -8,6 +8,7 @@ import {
   test,
 } from "@jest/globals";
 import {
+  RenderResult,
   act,
   cleanup,
   configure,
@@ -660,6 +661,197 @@ describe("Metrics > Settings > Pipeline Rules", () => {
     expect(dialog().textContent).not.toMatch(
       /For (RenameMetric|RenameAttribute|AddAttribute|RedactAttribute|Sample):/,
     );
+  });
+
+  /*
+   * A rule renamed every metric of the project: nothing read the name under
+   * Rename From, and the box was optional (#20619).
+   */
+  describe("a Rename Metric rule", () => {
+    function renameBox(name: "Rename From" | "Rename To"): HTMLElement {
+      return within(dialog()).getByRole("textbox", { name });
+    }
+
+    async function askToRename(): Promise<void> {
+      await pressNext();
+      await pickRuleType(MetricPipelineRuleType.RenameMetric);
+      await within(dialog()).findByText(
+        "The current name, exactly as it arrives.",
+      );
+      fireEvent.change(renameBox("Rename To"), {
+        target: { value: "http.server.request.duration" },
+      });
+    }
+
+    test("REGRESSION: is not saved until it says which metric it renames", async () => {
+      await openCreateForm();
+      await nameRule("Rename the duration");
+      await askToRename();
+      await submit();
+
+      expect(
+        await within(dialog()).findByText("Rename From is required."),
+      ).toBeInTheDocument();
+      expect(createOrUpdateMock).not.toHaveBeenCalled();
+
+      fireEvent.change(renameBox("Rename From"), {
+        target: { value: "http.server.duration" },
+      });
+      await submit();
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+      expect(sentModel()["renameFromKey"]).toBe("http.server.duration");
+      expect(sentModel()["renameToKey"]).toBe("http.server.request.duration");
+    });
+
+    test("needs no Rename From when a filter names the metric", async () => {
+      await openCreateForm();
+      await nameRule("Rename the duration");
+      await addFilter("http.server.duration");
+      await askToRename();
+      await submit();
+
+      await waitFor(() => {
+        expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+      });
+      expect(sentModel()["renameFromKey"] || undefined).toBeUndefined();
+      expect(sentModel()["renameToKey"]).toBe("http.server.request.duration");
+    });
+
+    test("is not saved without a new name", async () => {
+      await openCreateForm();
+      await nameRule("Rename the duration");
+      await askToRename();
+      fireEvent.change(renameBox("Rename From"), {
+        target: { value: "http.server.duration" },
+      });
+      fireEvent.change(renameBox("Rename To"), { target: { value: "" } });
+      await submit();
+
+      expect(
+        await within(dialog()).findByText("Rename To is required."),
+      ).toBeInTheDocument();
+      expect(createOrUpdateMock).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * A rule that redacts, removes, renames or adds an attribute was saved
+   * without the attribute, and then did nothing (#20634).
+   */
+  test.each([
+    [MetricPipelineRuleType.RedactAttribute, "Attribute Key"],
+    [MetricPipelineRuleType.RemoveAttribute, "Attribute Key"],
+    [MetricPipelineRuleType.AddAttribute, "Attribute Key"],
+    [MetricPipelineRuleType.RenameAttribute, "Rename From"],
+  ])(
+    "a %s rule is not saved until %s is filled in",
+    async (ruleType: MetricPipelineRuleType, needed: string) => {
+      await openCreateForm();
+      await nameRule("Hide the user");
+      await pressNext();
+      await pickRuleType(ruleType);
+      await within(dialog()).findByText(needed);
+      await submit();
+
+      expect(
+        await within(dialog()).findByText(`${needed} is required.`),
+      ).toBeInTheDocument();
+      expect(createOrUpdateMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a Sample rule starts at 100, and is not saved without a percentage", async () => {
+    await openCreateForm();
+    await nameRule("Keep one in ten");
+    await pressNext();
+    await pickRuleType(MetricPipelineRuleType.Sample);
+
+    const share: HTMLElement = await within(dialog()).findByRole("spinbutton", {
+      name: /^Sample Percentage/,
+    });
+    // What the column starts at.
+    expect(share).toHaveValue(100);
+    fireEvent.change(share, { target: { value: "" } });
+    await submit();
+
+    expect(
+      await within(dialog()).findByText(
+        "Sample Percentage (% to keep) is required.",
+      ),
+    ).toBeInTheDocument();
+    expect(createOrUpdateMock).not.toHaveBeenCalled();
+  });
+
+  test("the list says of a rule that does nothing what it lacks", async () => {
+    await openCreateForm();
+
+    const column: ModelTableProps<BaseModel>["columns"][number] =
+      mockTable.lastProps!.columns.find(
+        (each: ModelTableProps<BaseModel>["columns"][number]): boolean => {
+          return each.title === "Rule Type";
+        },
+      )!;
+    // The list reads what the sentence is worked out from.
+    expect(column.field).toEqual({
+      ruleType: true,
+      renameFromKey: true,
+      renameToKey: true,
+      addAttributeKey: true,
+      samplePercentage: true,
+      filters: true,
+    });
+
+    const lackOf: (saved: Partial<MetricPipelineRule>) => string | null = (
+      saved: Partial<MetricPipelineRule>,
+    ): string | null => {
+      const cell: RenderResult = render(
+        column.getElement!(Object.assign(new MetricPipelineRule(), saved)),
+      );
+      const words: string | null =
+        cell.container.querySelector(".text-amber-700")?.textContent ?? null;
+      cell.unmount();
+      return words;
+    };
+
+    const type: typeof MetricPipelineRuleType = MetricPipelineRuleType;
+    const noName: string =
+      "Renames nothing until you enter the metric's current name.";
+    const noKey: string =
+      "Changes nothing until you enter the attribute's key.";
+    const noShare: string =
+      "Keeps every data point until you enter a percentage.";
+    const old: string = "http.server.duration";
+
+    const rules: Array<[Partial<MetricPipelineRule>, string | null]> = [
+      [{ ruleType: type.RenameMetric }, noName],
+      [
+        { ruleType: type.RenameMetric, renameFromKey: " ", filters: [] },
+        noName,
+      ],
+      [{ ruleType: type.RenameMetric, renameFromKey: old }, null],
+      [{ ruleType: type.RenameMetric, filters: [metricNameFilter(old)] }, null],
+      [{ ruleType: type.RedactAttribute }, noKey],
+      [{ ruleType: type.RemoveAttribute, addAttributeKey: "" }, noKey],
+      [{ ruleType: type.AddAttribute, addAttributeKey: "tier" }, null],
+      [{ ruleType: type.RenameAttribute, renameFromKey: "env" }, noKey],
+      [
+        {
+          ruleType: type.RenameAttribute,
+          renameFromKey: "env",
+          renameToKey: "stage",
+        },
+        null,
+      ],
+      [{ ruleType: type.Sample }, noShare],
+      [{ ruleType: type.Sample, samplePercentage: 0 }, null],
+      [{ ruleType: type.Drop }, null],
+    ];
+    for (const [saved, lacks] of rules) {
+      expect([saved, lackOf(saved)]).toEqual([saved, lacks]);
+    }
   });
 
   test("creates a rule from Action, on, for every service, combining with All", async () => {

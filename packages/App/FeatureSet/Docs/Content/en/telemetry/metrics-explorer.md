@@ -70,8 +70,6 @@ Open **Display Settings** to pick the **Chart type** (Line, Area or Bar), set a 
 > [!TIP]
 > A counter that only ever goes up, such as `system.disk.io`, reads best as a rate. Turn on **Convert to per-second rate** to plot how fast it changes instead of its running total; the explorer suggests it when it sees such a counter.
 
-A histogram, such as a request duration, is read by what was measured in each step of the chart, also when your service sends running totals, as OpenTelemetry SDKs and Prometheus do unless told otherwise. The average, the count and the percentiles of a step are those of its own requests, and a step without a request has no average and no percentile. **Count** with **Convert to per-second rate** draws requests per second. A running total does not hold the lowest and the highest value of a step, so **Min** and **Max** read them from the buckets that filled in it, as precisely as the buckets are.
-
 Each query draws its own chart. To draw a query on the same chart as the one before it, turn on **Overlay with previous query** in its **Display Settings**.
 
 An overlaid chart reads its left value axis in its first query's unit, and converts a query in another unit of the same kind into it, such as megabytes on a chart in gigabytes. A query in a unit of another kind, such as bytes on a chart in percent, is drawn against a second value axis on the chart's right, in its own unit, and the legend under the chart says which axis each series is drawn against. Only a third kind of unit fits neither axis: it is drawn to a scale of its own, with no axis, and the chart and the switch both say so. Read its values in the legend and the tooltip.
@@ -193,7 +191,7 @@ Restart the collector. Each service whose traces pass through it then sends `tra
 | --- | --- |
 | Filter (allowlist) | Keeps only the data points that match, and drops the rest. |
 | Drop | Drops the data points that match. |
-| Rename Metric | Renames the metric. |
+| Rename Metric | Renames the metric entered under **Rename From** and no other. A rule without that name renames what its filters match, and nothing if it has none. |
 | Rename Attribute | Renames an attribute's key on matching data points. |
 | Add Attribute | Adds an attribute to matching data points. |
 | Remove Attribute | Removes an attribute, such as one with too many values to be useful. |

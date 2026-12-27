@@ -5,7 +5,9 @@
  *
  * - Filter:           keep only rows matching the match expression; drop others.
  * - Drop:             drop rows matching the match expression; keep others.
- * - RenameMetric:     rename the metric (row.name) from one string to another.
+ * - RenameMetric:     rename one metric (renameFromKey -> renameToKey). A rule
+ *                     saved without renameFromKey renames what its filters
+ *                     match, and nothing when it has none.
  * - RenameAttribute:  rename an attribute key (renameFromKey -> renameToKey).
  * - AddAttribute:     add an attribute (addAttributeKey = addAttributeValue).
  * - RemoveAttribute:  remove an attribute by key.

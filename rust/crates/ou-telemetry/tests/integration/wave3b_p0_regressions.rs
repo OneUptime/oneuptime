@@ -620,7 +620,10 @@ fn save_time_validators_refuse_invalid_rules_filters_grok_reserved_metrics_and_r
     assert!(
         validate_metric_pipeline_rule(&MetricPipelineRuleValidationCandidate {
             rule_type: "RenameMetric",
-            rename_to_metric_name: Some("oneuptime.kubernetes.cost.total"),
+            rename_from: Some("cost.total"),
+            rename_to: Some("oneuptime.kubernetes.cost.total"),
+            attribute_key: None,
+            filters: None,
             sample_percentage: None,
         })
         .is_err()

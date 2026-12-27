@@ -70,8 +70,6 @@ Abra **Ajustes de visualización** para elegir el **Tipo de gráfico** (líneas,
 > [!TIP]
 > Un contador que solo sube, como `system.disk.io`, se lee mejor como tasa. Active **Convertir a tasa por segundo** para mostrar lo rápido que cambia en lugar de su total acumulado; el explorador lo sugiere cuando detecta un contador así.
 
-Un histograma, como la duración de una solicitud, se lee por lo que se midió en cada paso del gráfico, también cuando su servicio envía totales acumulados, como hacen los SDK de OpenTelemetry y Prometheus si no se les indica otra cosa. El promedio, el recuento y los percentiles de un paso son los de sus propias solicitudes, y un paso sin solicitudes no tiene promedio ni percentil. **Count** con **Convertir a tasa por segundo** muestra las solicitudes por segundo. Un total acumulado no contiene el valor más bajo ni el más alto de un paso, así que **Min** y **Max** los leen de los buckets que se llenaron en él, con la precisión que tengan los buckets.
-
 Cada consulta dibuja su propio gráfico. Para dibujar una consulta en el mismo gráfico que la anterior, active **Superponer con la consulta anterior** en sus **Ajustes de visualización**.
 
 Un gráfico superpuesto lee su eje de valores izquierdo en la unidad de su primera consulta, y convierte a ella una consulta en otra unidad del mismo tipo, como megabytes en un gráfico en gigabytes. Una consulta en una unidad de otro tipo, como bytes en un gráfico en porcentaje, se dibuja sobre un segundo eje de valores a la derecha del gráfico, en su propia unidad, y la leyenda bajo el gráfico indica sobre qué eje se dibuja cada serie. Solo un tercer tipo de unidad no encaja en ningún eje: se dibuja con una escala propia, sin eje, y el gráfico y el interruptor lo indican. Lee sus valores en la leyenda y en la información emergente.
@@ -193,7 +191,7 @@ Reinicie el collector. Cada servicio cuyas trazas pasan por él envía entonces 
 | --- | --- |
 | Filtro (lista de permitidos) | Conserva solo los puntos de datos que coinciden y descarta el resto. |
 | Descartar | Descarta los puntos de datos que coinciden. |
-| Renombrar métrica | Cambia el nombre de la métrica. |
+| Renombrar métrica | Cambia el nombre de la métrica indicada en **Renombrar de** y de ninguna otra. Una regla sin ese nombre cambia el de las que coinciden con sus filtros, y ninguno si no los tiene. |
 | Renombrar atributo | Cambia la clave de un atributo en los puntos de datos que coinciden. |
 | Añadir atributo | Añade un atributo a los puntos de datos que coinciden. |
 | Eliminar atributo | Quita un atributo, como uno con demasiados valores para ser útil. |

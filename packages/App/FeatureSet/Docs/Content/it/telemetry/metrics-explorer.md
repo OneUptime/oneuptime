@@ -70,8 +70,6 @@ Aprite **Impostazioni di visualizzazione** per scegliere il **Tipo di grafico** 
 > [!TIP]
 > Un contatore che cresce soltanto, come `system.disk.io`, si legge meglio come tasso. Attivate **Converti in tasso al secondo** per mostrare quanto velocemente cambia invece del suo totale progressivo; l'esploratore lo suggerisce quando riconosce un contatore del genere.
 
-Un istogramma, come la durata di una richiesta, si legge da ciò che è stato misurato in ogni passo del grafico, anche quando il vostro servizio invia totali progressivi, come fanno gli SDK di OpenTelemetry e Prometheus se non si indica altro. La media, il conteggio e i percentili di un passo sono quelli delle sue sole richieste, e un passo senza richieste non ha né media né percentile. **Count** con **Converti in tasso al secondo** mostra le richieste al secondo. Un totale progressivo non contiene il valore più basso e il più alto di un passo, quindi **Min** e **Max** li leggono dai bucket che si sono riempiti in quel passo, con la precisione dei bucket.
-
 Ogni query disegna il proprio grafico. Per disegnare una query sullo stesso grafico della precedente, attivate **Sovrapponi alla query precedente** nelle sue **Impostazioni di visualizzazione**.
 
 Un grafico sovrapposto legge il suo asse dei valori di sinistra nell'unità della sua prima query, e vi converte una query in un'altra unità dello stesso tipo, come megabyte su un grafico in gigabyte. Una query in un'unità di un altro tipo, come byte su un grafico in percentuale, viene disegnata su un secondo asse dei valori a destra del grafico, nella sua unità, e la legenda sotto il grafico indica su quale asse è disegnata ciascuna serie. Solo un terzo tipo di unità non rientra in nessuno dei due assi: viene disegnata su una scala propria, senza asse, e sia il grafico sia l'interruttore lo indicano. Leggi i suoi valori nella legenda e nel tooltip.
@@ -193,7 +191,7 @@ Riavviate il collector. Ogni servizio le cui tracce lo attraversano invia allora
 | --- | --- |
 | Filtro (allowlist) | Conserva solo i punti dati che corrispondono e scarta il resto. |
 | Scarta | Scarta i punti dati che corrispondono. |
-| Rinomina metrica | Rinomina la metrica. |
+| Rinomina metrica | Rinomina la metrica indicata in **Rinomina da** e nessun'altra. Una regola senza quel nome rinomina ciò che corrisponde ai suoi filtri, e nulla se non ne ha. |
 | Rinomina attributo | Rinomina la chiave di un attributo sui punti dati che corrispondono. |
 | Aggiungi attributo | Aggiunge un attributo ai punti dati che corrispondono. |
 | Rimuovi attributo | Rimuove un attributo, ad esempio uno con troppi valori per essere utile. |

@@ -1047,7 +1047,7 @@ fn metric_pipeline_rules_all_8_types_service_precedence_and_reserved_prefix_guar
         rule_type: MetricPipelineRuleType::RenameMetric,
         filter_condition: MetricFilterCombinator::All,
         filters: vec![],
-        rename_from_key: None,
+        rename_from_key: Some("custom.m".into()),
         rename_to_key: Some("oneuptime.rum.product.spoof".into()),
         add_attribute_key: None,
         add_attribute_value: None,
@@ -2632,17 +2632,19 @@ fn remove_and_redact_attribute_rules_name_their_key_as_node_reads_it() -> TestRe
 }
 
 #[test]
-fn metrics_renamed_into_oneuptime_names_are_dropped_as_node_drops_them() -> TestResult {
-    // OtelMetricsIngestService.ts checks the name the pipeline ends with
-    // against each OneUptime prefix, only when it differs from the name
-    // the metric came with.
+fn metrics_renamed_into_oneuptime_names_are_dropped() -> TestResult {
+    // The name the pipeline ends with counts, and only when it differs from the name the metric
+    // came with. Each rule renames what the one before it named.
     let renamed = |from: &str, to: &[&str]| {
+        let named = std::iter::once(&from).chain(to);
         let rules: Vec<MetricPipelineRule> = to
             .iter()
+            .zip(named)
             .zip(1..)
-            .map(|(name, order)| {
+            .map(|((new_name, name), order)| {
                 let mut rule = metric_rule(MetricPipelineRuleType::RenameMetric, order);
-                rule.rename_to_key = Some((*name).to_string());
+                rule.rename_from_key = Some((*name).to_string());
+                rule.rename_to_key = Some((*new_name).to_string());
                 rule
             })
             .collect();
@@ -2656,17 +2658,12 @@ fn metrics_renamed_into_oneuptime_names_are_dropped_as_node_drops_them() -> Test
         "oneuptime.vmware.swap.rate",
         "oneuptime.telemetry.budget.bytes",
         "oneuptime.telemetry.usage.rows",
-        // trimmed and lowercased as JavaScript does, U+FEFF and the
-        // Kelvin sign included
+        // In any case and with blanks around it, U+FEFF and the Kelvin sign included.
         "\u{feff} OneUptime.\u{212A}ubernetes.Cost.cpu",
+        " oneuptime.rum.session.replay.bytes",
     ] {
         assert_eq!(renamed("app.m", &[reserved]), None, "{reserved:?}");
     }
-    // Node's session-replay check alone does not trim the name.
-    assert_eq!(
-        renamed("app.m", &[" oneuptime.rum.session.replay.bytes"]).as_deref(),
-        Some(" oneuptime.rum.session.replay.bytes")
-    );
     // A reserved name passed through on the way is no reason to drop...
     assert_eq!(
         renamed("app.m", &["oneuptime.rum.product.x", "app.n"]).as_deref(),
