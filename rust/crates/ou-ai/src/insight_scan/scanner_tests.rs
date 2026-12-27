@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{Duration, Utc};
@@ -59,7 +58,10 @@ async fn noted_insights_ask_when_the_rule_lets_them_and_never_once_somebody_clos
     }
 
     let mut summary = ProjectScanSummary::default();
-    scanner.have_them_ask(project_id, &mut summary).await;
+    let set_apart = SetApart::default();
+    scanner
+        .have_them_ask(project_id, &set_apart, &mut summary)
+        .await;
     assert_eq!((summary.now_asking, summary.fixes), (2, 0));
     assert_eq!(status_of(&pool, ids[0]).await?, "ActionRequired");
     assert_eq!(status_of(&pool, ids[1]).await?, "ActionRequired");
@@ -70,16 +72,8 @@ async fn noted_insights_ask_when_the_rule_lets_them_and_never_once_somebody_clos
         .bind(ids[2])
         .execute(&pool)
         .await?;
-    let mut fixed = HashSet::new();
     scanner
-        .have_it_ask(
-            project_id,
-            ids[2],
-            (true, true),
-            now,
-            &mut fixed,
-            &mut summary,
-        )
+        .have_it_ask(project_id, ids[2], (true, true), now, &mut summary)
         .await;
     assert_eq!(status_of(&pool, ids[2]).await?, "Dismissed");
     assert_eq!(summary.now_asking, 2);
@@ -88,16 +82,11 @@ async fn noted_insights_ask_when_the_rule_lets_them_and_never_once_somebody_clos
     sqlx::query(r#"DROP TABLE "AIInsight" CASCADE"#)
         .execute(&pool)
         .await?;
-    scanner.have_them_ask(project_id, &mut summary).await;
     scanner
-        .have_it_ask(
-            project_id,
-            ids[2],
-            (true, true),
-            now,
-            &mut fixed,
-            &mut summary,
-        )
+        .have_them_ask(project_id, &set_apart, &mut summary)
+        .await;
+    scanner
+        .have_it_ask(project_id, ids[2], (true, true), now, &mut summary)
         .await;
     assert_eq!((summary.now_asking, summary.fixes), (2, 0));
     Ok(())

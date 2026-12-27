@@ -1,8 +1,6 @@
 //! Core planted-fault closed-loop scenarios 1-4 (`ExceptionCrash`, `NPlusOneLatency`,
 //! `CpuProfileHotspot`, `RumRageClick`).
 
-use std::collections::{HashMap, HashSet};
-
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::adaptive_autonomy::detectors::Verdict;
 use ou_ai::change_impact::ChangeWindowStats;
@@ -19,10 +17,11 @@ use ou_ai::insight_scan::impact_priority::{
     ImpactPriorityInput, ImpactPriorityRumSignal, ImpactPrioritySignals, ImpactPrioritySloSignal,
 };
 use ou_ai::insight_scan::profiles::{FunctionList, ListedFunction};
+use ou_ai::insight_scan::related::Says;
 use ou_ai::insight_scan::rum_frustration::{DominantSignal, FrustrationRouteRow, SignalBreakdown};
 use ou_ai::insight_scan::{
-    ERROR_LOG_SPIKE, EXCEPTION_SPIKE, LOG_NOISY_PATTERN, PRODUCT_FUNNEL_DROP, PROFILE_HOTSPOT,
-    RUM_FRUSTRATION_SPIKE, TRACE_LATENCY_REGRESSION,
+    ERROR_LOG_SPIKE, EXCEPTION_SPIKE, PRODUCT_FUNNEL_DROP, RUM_FRUSTRATION_SPIKE,
+    TRACE_LATENCY_REGRESSION,
 };
 use ou_ai::policy_gateway::types::{
     PolicyActionCategory, PolicyDecisionEffect, PolicyEvaluationContext, PolicyRiskTier,
@@ -39,7 +38,7 @@ use super::super::canary_and_agents_md::{
 use super::super::random::DeterministicRandom;
 use super::{
     build_clean_historical_outcomes, build_healthy_rule_outcomes, make_code_write_request,
-    make_correlatable, make_details, make_healthy_slo, make_mcp_event, ClosedLoopAutonomySpec,
+    make_details, make_healthy_slo, make_mcp_event, make_problem, ClosedLoopAutonomySpec,
     ClosedLoopCanarySpec, ClosedLoopCiRepairSpec, ClosedLoopCorrelationSpec,
     ClosedLoopDetectionInput, ClosedLoopFaultKind, ClosedLoopImpactRankingSpec,
     ClosedLoopMemoryInput, ClosedLoopMemorySpec, ClosedLoopPolicyAndSloSpec,
@@ -179,35 +178,28 @@ pub(super) fn build_scenario_1_exception_crash(
             min_expected_score_points: 75.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "exc-checkout-percentoff",
                     EXCEPTION_SPIKE,
-                    "TypeError reading percentOff in checkout-service",
                     "High",
                     &service_id,
-                    "checkout-service",
-                    88.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
+                make_problem(
+                    2,
                     "log-checkout-500-burst",
                     ERROR_LOG_SPIKE,
-                    "HTTP 500 error log spike on POST /api/checkout",
                     "High",
                     &service_id,
-                    "checkout-service",
-                    72.0,
                     now_utc - Duration::minutes(3),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "exc-checkout-percentoff".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "exc-checkout-percentoff",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["unit-tests".to_string(), "typecheck".to_string()],
@@ -455,35 +447,28 @@ pub(super) fn build_scenario_2_n_plus_one(
             min_expected_score_points: 65.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "trace-orders-n-plus-one",
                     TRACE_LATENCY_REGRESSION,
-                    "GET /api/orders p99 latency regression",
                     "High",
                     &service_id,
-                    "orders-service",
-                    79.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
-                    "log-orders-slow-query-noise",
-                    LOG_NOISY_PATTERN,
-                    "Repeated SQL query log volume spike in orders-service",
+                make_problem(
+                    2,
+                    "log-orders-timeouts",
+                    ERROR_LOG_SPIKE,
                     "Medium",
                     &service_id,
-                    "orders-service",
-                    41.0,
                     now_utc - Duration::minutes(5),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "trace-orders-n-plus-one".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "trace-orders-n-plus-one",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["integration-sql-tests".to_string()],
@@ -717,11 +702,6 @@ pub(super) fn build_scenario_3_cpu_profile(
     let canary_cpu = random.series(30, 8.0, 1.5, 1.0);
     let evt_id = format!("evt-{}", random.hex(12));
 
-    let mut connected_services = HashMap::new();
-    let mut adj = HashSet::new();
-    adj.insert(service_id.clone());
-    connected_services.insert(gateway_service_id.clone(), adj);
-
     let detector_verdicts: Vec<Verdict> = (0..22)
         .map(|index| Verdict {
             is_dismissed: index >= 20,
@@ -775,35 +755,28 @@ pub(super) fn build_scenario_3_cpu_profile(
         },
         impact_ranking: build_scenario_3_impact_ranking(now_utc),
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "trace-gateway-billing-latency",
                     TRACE_LATENCY_REGRESSION,
-                    "api-gateway /v1/invoices latency increased",
                     "High",
                     &gateway_service_id,
-                    "api-gateway",
-                    74.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
-                    "profile-billing-serialize",
-                    PROFILE_HOTSPOT,
-                    "CPU hotspot in serializeInvoiceGraph",
+                make_problem(
+                    2,
+                    "trace-billing-invoices-latency",
+                    TRACE_LATENCY_REGRESSION,
                     "High",
                     &service_id,
-                    "billing-service",
-                    71.0,
                     now_utc - Duration::minutes(4),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services,
-            expected_primary_fingerprint: "trace-gateway-billing-latency".to_string(),
-            expected_suppressed_count: 1,
+            caller: gateway_service_id.parse().ok(),
+            in_front: "trace-billing-invoices-latency",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["cpu-benchmark-lint".to_string()],
@@ -1078,35 +1051,28 @@ pub(super) fn build_scenario_4_rum_rage_click(
             min_expected_score_points: 70.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "rum-frustration-checkout-payment",
                     RUM_FRUSTRATION_SPIKE,
-                    "Rage clicks surged on /checkout/payment",
                     "High",
                     &service_id,
-                    "web-storefront",
-                    81.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
+                make_problem(
+                    2,
                     "rum-funnel-drop-checkout-payment",
                     PRODUCT_FUNNEL_DROP,
-                    "Checkout payment conversion dropped 18.5pp",
                     "High",
                     &service_id,
-                    "web-storefront",
-                    78.0,
                     now_utc - Duration::minutes(2),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "rum-frustration-checkout-payment".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "rum-frustration-checkout-payment",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["playwright-checkout-ux".to_string()],

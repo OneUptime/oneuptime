@@ -47,7 +47,6 @@ use crate::code_task::present::utf16_prefix;
 use crate::code_task::stack_repository::{candidate_paths, merge_candidate_paths};
 use crate::insight_scan::about::{kind_in_words, SERVICE};
 use crate::insight_scan::attention::{is_only_noted, is_worked_on, set_aside};
-use crate::insight_scan::correlator::is_duplicate_fix_suppressed;
 use crate::insight_scan::impact_priority::{compare_impact_priority, score_persisted_insight};
 use crate::insight_scan::turns::{turn_of_finding, StillFound};
 use crate::investigation_card::{database, AiRunRefusal, CardError, AI_OFF};
@@ -68,6 +67,9 @@ pub(crate) const REPORT_HEADING: &str = "Insight Triage";
 
 /// How much of each part of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
 const MAX_RENDERED_EVIDENCE_CHARS: usize = 4_000;
+
+/// How many of the insights that wait behind one its triage is told of.
+const MAX_FOUND_WITH: i64 = 20;
 
 /// The verdicts a triage may end with.
 const VERDICTS: [&str; 5] = [
@@ -633,11 +635,6 @@ async fn start_triages_of(
             if insight.try_get::<bool, _>("isOnItsWay")? {
                 continue;
             }
-            let evidence: Option<Value> = insight.try_get("evidence")?;
-            // Correlated secondary siblings defer automatic triage to the episode primary.
-            if is_duplicate_fix_suppressed(evidence.as_ref()) {
-                continue;
-            }
             let insight_type: String = insight.try_get("insightType")?;
             let llm_provider_id = match share.worker {
                 WorkedOnBy::Nobody => continue,
@@ -799,10 +796,31 @@ pub(crate) async fn insight_summary(
         detail: insight.try_get("detailMarkdown")?,
         evidence: insight.try_get("evidence")?,
         telemetry_exception_id: insight.try_get("telemetryExceptionId")?,
+        found_with: found_with(readers, insight_id).await?,
     };
     let owners = owners_of(readers, &finding).await;
     let question = question_of(&finding, owners.as_ref());
     Ok(Some((question, owners)))
+}
+
+/// The titles of what waits behind an insight in the same place, the oldest first: whoever may
+/// read the one may read these.
+async fn found_with(readers: &RunReaders, insight_id: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT waits."title" FROM "AIInsight" first
+             JOIN "AIInsight" waits ON waits."projectId" = first."projectId"
+              AND waits."evidence" ->> 'relatedTo' = first."_id"::text
+              AND COALESCE(waits."telemetryServiceId", waits."resourceId")
+                    = COALESCE(first."telemetryServiceId", first."resourceId")
+            WHERE first."_id" = $1 AND first."projectId" = $2
+              AND waits."status" = 'Detected' AND waits."deletedAt" IS NULL
+            ORDER BY waits."firstSeenAt", waits."_id" LIMIT $3"#,
+    )
+    .bind(insight_id)
+    .bind(readers.audience().project_id)
+    .bind(MAX_FOUND_WITH)
+    .fetch_all(readers.pool())
+    .await
 }
 
 /// Who owns the files of a finding (`CodeOwnersTriageContext.resolveForInsight`), by the
@@ -899,6 +917,8 @@ struct Finding {
     evidence: Option<Value>,
     /// The exception it is about.
     telemetry_exception_id: Option<Uuid>,
+    /// The titles of what is taken for the same cause.
+    found_with: Vec<String>,
 }
 
 /// What a triage is asked about a finding whose files `owners` own (`buildInsightSummary`). A
@@ -949,6 +969,11 @@ fn question_of(finding: &Finding, owners: Option<&FileOwners>) -> String {
         lines.push("## Detector's evidence (deterministic, computed at detect time)".to_string());
         lines.push(detail.to_string());
     }
+    if !finding.found_with.is_empty() {
+        lines.push(String::new());
+        lines.push("## Found together with it, most likely of the same cause".to_string());
+        lines.extend(finding.found_with.iter().map(|title| format!("- {title}")));
+    }
     let evidence = evidence_lines(finding.evidence.as_ref());
     if !evidence.is_empty() {
         lines.push(String::new());
@@ -963,7 +988,7 @@ fn question_of(finding: &Finding, owners: Option<&FileOwners>) -> String {
 }
 
 /// The parts of the stored evidence a triage reads, in this order (`renderEvidence`).
-const EVIDENCE_PARTS: [&str; 20] = [
+const EVIDENCE_PARTS: [&str; 19] = [
     "exception",
     "logSpike",
     "latency",
@@ -983,7 +1008,6 @@ const EVIDENCE_PARTS: [&str; 20] = [
     "rumWebVitals",
     "productFunnel",
     "codeOwners",
-    "correlation",
 ];
 
 /// The stored evidence, a line for each part, its values as they are and each held to a length
@@ -1152,12 +1176,16 @@ mod tests {
                 "Seen 12 times in an hour.\n\nLast message: login of ada@example.com failed, password={password}"
             )),
             evidence: Some(json!({
-                "correlation": { "correlatedServices": ["checkout"], "findingCount": 2 },
                 "exception": { "count": 12, "message": "Session of ada@example.com expired" },
                 "impactPriority": { "score": 3 },
+                "relatedTo": "5229aaaa-0000-4000-8000-000000000002",
                 "trace": null,
             })),
             telemetry_exception_id: None,
+            found_with: vec![
+                "Failing operation: POST /session".to_string(),
+                "Error in logs: no session for ada@example.com".to_string(),
+            ],
         }
     }
 
@@ -1185,9 +1213,12 @@ Seen 12 times in an hour.
 
 Last message: login of [redacted-email] failed, password=[redacted]
 
+## Found together with it, most likely of the same cause
+- Failing operation: POST /session
+- Error in logs: no session for [redacted-email]
+
 ## Raw evidence values
-- exception: {{\"count\":12,\"message\":\"Session of [redacted-email] expired\"}}
-- correlation: {{\"correlatedServices\":[\"checkout\"],\"findingCount\":2}}"
+- exception: {{\"count\":12,\"message\":\"Session of [redacted-email] expired\"}}"
             )
         );
     }

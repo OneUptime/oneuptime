@@ -480,7 +480,7 @@ impl ClosedLoopBenchmark {
         // Inner loop (Stages 1-5)
         stage_results.push(inner::run_detect_stage(scenario));
         stage_results.push(inner::run_impact_rank_stage(scenario));
-        stage_results.push(inner::run_correlate_stage(scenario, now));
+        stage_results.push(inner::run_correlate_stage(scenario));
         stage_results.push(inner::run_fix_pr_and_ci_repair_stage(scenario));
         stage_results.push(inner::run_policy_and_slo_gate_stage(
             scenario,

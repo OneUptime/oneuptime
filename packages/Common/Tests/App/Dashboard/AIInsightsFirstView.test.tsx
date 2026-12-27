@@ -35,21 +35,30 @@ interface ListRequest {
 interface InsightRow {
   status?: string | undefined;
   severity?: string | undefined;
+  evidence?: { relatedTo?: string | undefined } | undefined;
 }
 
 let rows: Array<InsightRow> = [];
 let listRequests: Array<ListRequest> = [];
+// The reads of what waits behind the rows shown.
+let relatedRequests: Array<ListRequest> = [];
 let answerCounts: () => Promise<void>;
+let answerRelated: () => Promise<void>;
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   // The rows a query of the page keeps, as the server keeps them.
   const kept: (query: Record<string, unknown>) => Array<InsightRow> = (
     query: Record<string, unknown>,
   ): Array<InsightRow> => {
+    const evidence: { relatedTo: { values: Array<string> } } | undefined =
+      query["evidence"] as { relatedTo: { values: Array<string> } } | undefined;
+
     return rows.filter((row: InsightRow): boolean => {
       return (
         (!query["status"] || row.status === query["status"]) &&
-        (!query["severity"] || row.severity === query["severity"])
+        (!query["severity"] || row.severity === query["severity"]) &&
+        (!evidence ||
+          evidence.relatedTo.values.includes(row.evidence?.relatedTo || ""))
       );
     });
   };
@@ -58,7 +67,12 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
     __esModule: true,
     default: {
       getList: async (request: ListRequest): Promise<unknown> => {
-        listRequests.push(request);
+        if (request.query["evidence"]) {
+          relatedRequests.push(request);
+          await answerRelated();
+        } else {
+          listRequests.push(request);
+        }
         const found: Array<InsightRow> = kept(request.query);
 
         return {
@@ -198,7 +212,9 @@ async function expectTitles(titles: Array<string>): Promise<void> {
 beforeEach(() => {
   rows = [ASKS, CAN_WAIT, SHORT_LIVED, CLOSED];
   listRequests = [];
+  relatedRequests = [];
   answerCounts = async (): Promise<void> => {};
+  answerRelated = async (): Promise<void> => {};
   setUrl("");
   jest.spyOn(API, "post").mockImplementation(async (): Promise<any> => {
     return new HTTPResponse<JSONObject>(200, { openCount: 0 }, {});
@@ -273,6 +289,7 @@ describe("AI Insights opens with what asks for attention", () => {
       severity: true,
       classification: true,
       humanVerdictAt: true,
+      evidence: true,
     });
     expect(window.location.search).toBe("?status=Detected");
   });
@@ -288,6 +305,150 @@ describe("AI Insights opens with what asks for attention", () => {
 
     expect(document.body).not.toHaveTextContent("Can wait");
     expect(document.body).not.toHaveTextContent("Short-lived so far");
+  });
+});
+
+describe("one cause takes one row", () => {
+  const SLOW: AIInsight = insight(
+    "search is slow",
+    AIInsightSeverity.Medium,
+    AIInsightStatus.ActionRequired,
+  );
+
+  // Found together with `first`, and only noted.
+  function behind(title: string, first: AIInsight): AIInsight {
+    const waits: AIInsight = insight(
+      title,
+      AIInsightSeverity.Medium,
+      AIInsightStatus.Detected,
+    );
+    waits.evidence = { relatedTo: first.id!.toString() };
+    return waits;
+  }
+
+  function shownCounts(): Array<string | null> {
+    return screen
+      .getAllByTestId("ai-insight-row")
+      .map((row: HTMLElement): string | null => {
+        return (
+          row.querySelector('[data-testid="ai-insight-related-count"]')
+            ?.textContent || null
+        );
+      });
+  }
+
+  test("the row says how many insights wait behind it", async () => {
+    rows = [
+      ASKS,
+      SLOW,
+      insight(
+        "logins fail",
+        AIInsightSeverity.Medium,
+        AIInsightStatus.ActionRequired,
+      ),
+      behind("checkout logs errors", ASKS),
+      behind("orders are slow", ASKS),
+      behind("search logs errors", SLOW),
+      SHORT_LIVED,
+    ];
+    renderPage();
+    await expectTitles(["checkout fails", "search is slow", "logins fail"]);
+
+    await waitFor(() => {
+      expect(shownCounts()).toEqual(["+2 related", "+1 related", null]);
+    });
+    // One read for all the rows shown, of nothing but what they are behind.
+    expect(relatedRequests).toHaveLength(1);
+    expect(relatedRequests[0]).toMatchObject({
+      query: {
+        status: "Detected",
+        evidence: {
+          relatedTo: {
+            values: rows.slice(0, 3).map((row: InsightRow): string => {
+              return (row as AIInsight).id!.toString();
+            }),
+          },
+        },
+      },
+      select: { evidence: true },
+    });
+    expect(Object.keys(relatedRequests[0]!.select)).toEqual(["evidence"]);
+  });
+
+  test("what waits is noted, and says why it does not ask", async () => {
+    rows = [ASKS, behind("checkout logs errors", ASKS)];
+    setUrl("?status=Detected");
+    renderPage();
+    await expectTitles(["checkout logs errors"]);
+
+    expect(screen.getByTestId("ai-insight-row")).toHaveTextContent(
+      "Same cause as another",
+    );
+    expect(document.body).not.toHaveTextContent("Short-lived so far");
+  });
+
+  test("Load More reads what waits behind the rows it brings", async () => {
+    const many: Array<AIInsight> = Array.from(
+      { length: 21 },
+      (_: unknown, index: number): AIInsight => {
+        return insight(
+          `finding ${index}`,
+          AIInsightSeverity.Medium,
+          AIInsightStatus.ActionRequired,
+        );
+      },
+    );
+    rows = [
+      ...many,
+      behind("behind the first", many[0]!),
+      behind("behind the last", many[20]!),
+    ];
+    renderPage();
+    await waitFor(() => {
+      expect(shownTitles()).toHaveLength(20);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Load More/ }));
+    });
+    await waitFor(() => {
+      expect(shownCounts()).toEqual([
+        "+1 related",
+        ...Array.from({ length: 19 }, () => {
+          return null;
+        }),
+        "+1 related",
+      ]);
+    });
+    expect(
+      relatedRequests.map((request: ListRequest): number => {
+        return (
+          request.query["evidence"] as { relatedTo: { values: Array<string> } }
+        ).relatedTo.values.length;
+      }),
+    ).toEqual([20, 1]);
+  });
+
+  test("nothing is read behind an empty list, and a failed read holds nothing up", async () => {
+    rows = [];
+    renderPage(PRODUCT);
+    await screen.findByText("No insights yet");
+    expect(relatedRequests).toHaveLength(0);
+
+    cleanup();
+    answerRelated = async (): Promise<void> => {
+      throw new Error("down");
+    };
+    rows = [ASKS, behind("checkout logs errors", ASKS)];
+    renderPage();
+    await expectTitles(["checkout fails"]);
+    await waitFor(() => {
+      expect(relatedRequests).toHaveLength(1);
+    });
+    await act(async () => {});
+
+    expect(shownTitles()).toEqual(["checkout fails"]);
+    expect(shownCounts()).toEqual([null]);
   });
 });
 

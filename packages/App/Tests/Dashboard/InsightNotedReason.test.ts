@@ -2,6 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
 import AIInsightSeverity from "Common/Types/AI/AIInsightSeverity";
 import {
+  getInsightClosedReason,
   getInsightNotedReason,
   InsightNotedReason,
 } from "../../FeatureSet/Dashboard/src/Components/AIInsights/InsightNotedReason";
@@ -11,13 +12,17 @@ import {
  * the server decides it (is_only_noted in ou-ai's insight_scan/attention.rs).
  */
 
+const FIRST: string = "11111111-1111-4111-8111-111111111111";
+
 function reasonOf(
   severity: AIInsightSeverity,
   classification?: string,
   isAnswered: boolean = false,
+  relatedTo?: string,
 ): InsightNotedReason {
   const insight: AIInsight = new AIInsight();
   insight.severity = severity;
+  insight.evidence = relatedTo ? { relatedTo: relatedTo } : {};
   if (classification) {
     insight.classification = classification;
   }
@@ -58,8 +63,42 @@ describe("why an insight is only noted", () => {
       );
 
       expect(reason.label).toBe(label);
+      expect(reason.relatedTo).toBeUndefined();
       // What asked once and was set aside can be brought back.
       expect(Boolean(reason.isReopenOffered)).toBe(label === "Expected");
+
+      // One that waits behind another says so, unless it is noted anyway.
+      const behind: InsightNotedReason = reasonOf(
+        severity,
+        classification,
+        isAnswered,
+        FIRST,
+      );
+      const isNotedAnyway: boolean = label !== "Short-lived so far";
+
+      expect(behind.label).toBe(
+        isNotedAnyway ? label : "Same cause as another",
+      );
+      expect(behind.relatedTo).toBe(isNotedAnyway ? undefined : FIRST);
+      expect(behind.sentence.includes("{{insight}}")).toBe(!isNotedAnyway);
+      expect(Boolean(behind.isReopenOffered)).toBe(label !== "Can wait");
     },
   );
+});
+
+describe("why OneUptime closed an insight that no person closed", () => {
+  test("it was closed with the one it waited behind", () => {
+    const insight: AIInsight = new AIInsight();
+    expect(getInsightClosedReason(insight)).toBeUndefined();
+
+    insight.evidence = { log: {} as never };
+    expect(getInsightClosedReason(insight)).toBeUndefined();
+
+    insight.evidence = { relatedTo: FIRST };
+    expect(getInsightClosedReason(insight)).toEqual({
+      sentence:
+        "OneUptime closed this together with {{insight}}, which most likely has the same cause.",
+      relatedTo: FIRST,
+    });
+  });
 });

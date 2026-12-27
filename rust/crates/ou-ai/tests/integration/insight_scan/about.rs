@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use ou_ai::insight_scan::set_apart::SetApart;
 use ou_ai::insight_scan::store::upsert_candidates;
 use ou_ai::insight_scan::{InsightCandidate, RUM_FRUSTRATION_SPIKE, SEVERITY_HIGH};
 use ou_db_pg::find_table;
@@ -104,10 +103,8 @@ async fn an_insight_says_what_it_is_about() -> Outcome {
     find("unknown", Some(Uuid::new_v4()), unknown.clone());
     find("nothing", None, unknown);
 
-    let nothing_set_apart = SetApart::default();
     for some in found.chunks(8) {
-        let filed =
-            upsert_candidates(&pool, project_id, some, Utc::now(), &nothing_set_apart).await;
+        let filed = upsert_candidates(&pool, project_id, some, Utc::now()).await;
         assert_eq!(filed.created.len(), some.len(), "{filed:?}");
     }
     assert_eq!(told(&pool, project_id).await?, expected);
@@ -121,7 +118,6 @@ async fn an_insight_found_again_says_what_it_is_about() -> Outcome {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool, true, false).await?;
     let app = stored(&pool, "RumApplication", project_id, json!({})).await?;
-    let nothing_set_apart = SetApart::default();
     let of_app = (Some("RumApplication".to_string()), Some(app), None);
     for (named, about) in [
         (None, (None, None, None)),
@@ -130,7 +126,7 @@ async fn an_insight_found_again_says_what_it_is_about() -> Outcome {
         (None, of_app),
     ] {
         let found = [finding("slow page", named)];
-        upsert_candidates(&pool, project_id, &found, Utc::now(), &nothing_set_apart).await;
+        upsert_candidates(&pool, project_id, &found, Utc::now()).await;
         let expected = BTreeMap::from([("slow page".to_string(), about)]);
         assert_eq!(told(&pool, project_id).await?, expected);
     }
@@ -196,17 +192,24 @@ async fn an_insight_names_a_cluster_and_takes_it_for_no_service() -> Outcome {
             assert_eq!(row.try_get::<String, _>("serviceName")?, "checkout");
             let (kind, id, _) = about_of(&row)?;
             let service_id: Option<Uuid> = row.try_get("telemetryServiceId")?;
-            // The findings it is grouped with, itself among them.
-            let evidence: Value = row.try_get("evidence")?;
-            let grouped = evidence["correlation"]["correlatedSummaries"].as_array();
-            let told = (kind.as_deref(), service_id, grouped.map(Vec::len));
             let expected = if id == Some(cluster) {
-                (Some("ProxmoxCluster"), None, None)
+                (Some("ProxmoxCluster"), None)
             } else {
-                (Some("Service"), Some(service), Some(2))
+                (Some("Service"), Some(service))
             };
-            assert_eq!(told, expected, "{title}");
+            assert_eq!((kind.as_deref(), service_id), expected, "{title}");
         }
+        let behind_its_own: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIInsight" logs
+                 JOIN "AIInsight" exception ON exception."resourceId" = logs."resourceId"
+                  AND exception."_id"::text = logs."evidence" ->> 'relatedTo'
+                WHERE logs."projectId" = $1 AND logs."insightType" = 'ErrorLogSpike'
+                  AND exception."insightType" = 'NewException'"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(behind_its_own, 2);
         // The insights that said the cluster's id say its name when they are found again.
         sqlx::query(
             r#"UPDATE "AIInsight" SET "title" = 'Errors in ' || "resourceId"::text,
@@ -216,52 +219,5 @@ async fn an_insight_names_a_cluster_and_takes_it_for_no_service() -> Outcome {
         .execute(&pool)
         .await?;
     }
-    Ok(())
-}
-
-/// Three findings of one shop, about its web application, a host and a table: each tells of the
-/// others that its readers may read.
-#[tokio::test]
-async fn an_insight_tells_of_the_findings_that_nothing_sets_apart() -> Outcome {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = seed_project(&pool, true, false).await?;
-    let app = stored(&pool, "RumApplication", project_id, json!({})).await?;
-    let host = stored(&pool, "Host", project_id, json!({})).await?;
-    let (store, table) = seed_table(&pool, project_id).await?;
-    let found = [
-        finding("of the app", Some(app)),
-        finding("of the host", Some(host)),
-        finding("of the table", Some(table)),
-    ];
-    let everything = vec!["of the app", "of the host", "of the table"];
-    let tells_of = async |set_apart: &[Uuid],
-                          found: &[InsightCandidate]|
-           -> Outcome<BTreeMap<String, Vec<String>>> {
-        let set_apart = SetApart::of(set_apart.iter().map(Uuid::to_string));
-        upsert_candidates(&pool, project_id, found, Utc::now(), &set_apart).await;
-        let mut tells_of = BTreeMap::new();
-        for row in insights(&pool, project_id).await? {
-            let evidence: Value = row.try_get("evidence")?;
-            let summaries = evidence["correlation"]["correlatedSummaries"].as_array();
-            let mut others: Vec<String> = summaries
-                .into_iter()
-                .flatten()
-                .filter_map(|other| Some(other["fingerprint"].as_str()?.to_string()))
-                .collect();
-            others.sort_unstable();
-            tells_of.insert(row.try_get("fingerprint")?, others);
-        }
-        Ok(tells_of)
-    };
-
-    let open = tells_of(&[], &found).await?;
-    for finding in &everything {
-        assert_eq!(open[*finding], everything);
-    }
-    // The host is found again, and the others are read from their rows.
-    let narrowed = tells_of(&[app, store], &found[1..2]).await?;
-    assert_eq!(narrowed["of the host"], ["of the host"]);
-    let narrowed = tells_of(&[app], &found[1..2]).await?;
-    assert_eq!(narrowed["of the host"], ["of the host", "of the table"]);
     Ok(())
 }

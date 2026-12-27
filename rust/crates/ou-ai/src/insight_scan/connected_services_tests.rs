@@ -127,6 +127,9 @@ async fn connected_services_covers_empty_isolated_multi_hop_and_dedupe_graphs() 
         })
     );
     assert!(graph.blast_radius(&|_| false).is_empty());
+    // Who calls whom, of those that were asked for.
+    assert!(graph.calls(svc_a, svc_b) && graph.calls(svc_c, svc_b));
+    assert!(!graph.calls(svc_b, svc_a) && !graph.calls(svc_b, svc_b));
 
     let a_and_b = vec![svc_a.to_string(), svc_b.to_string()];
     let adj =

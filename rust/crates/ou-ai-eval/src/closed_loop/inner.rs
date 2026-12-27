@@ -16,13 +16,13 @@ use ou_ai::code_fix::ci_repair::{
     build_ci_repair_instruction, evaluate_ci_repair_gate, CiRepairGateFacts, CiRepairOutcome,
     MAX_CI_REPAIR_ATTEMPTS,
 };
-use ou_ai::insight_scan::correlator::{correlate, CorrelatorOptions};
 use ou_ai::insight_scan::deploys::deploy_regression_severity;
 use ou_ai::insight_scan::exceptions::evaluate_exception_spike;
 use ou_ai::insight_scan::impact_priority::{compare_impact_priority, score_impact_priority};
 use ou_ai::insight_scan::latency::evaluate_latency_regression;
 use ou_ai::insight_scan::llm_bad_answers::{evaluate_bad_answer_spike, pick_top_issue};
 use ou_ai::insight_scan::profiles::pick_candidates;
+use ou_ai::insight_scan::related::{waiting, Problem};
 use ou_ai::insight_scan::rum_frustration::evaluate_route_spike;
 use ou_ai::policy_gateway::evaluate as evaluate_policy;
 use ou_ai::policy_gateway::types::{
@@ -37,6 +37,7 @@ use ou_ai::slo_budget::{
 };
 use ou_code_host::ci_status::FixPullRequestCiStatus;
 use ou_code_host::pull_request_state::PullRequestState;
+use uuid::Uuid;
 
 use super::canary_and_agents_md::{
     evaluate_auto_merge_gate, verify_auto_merge_token, AutoMergeGateRequest, PurePolicyAuditChain,
@@ -491,56 +492,29 @@ pub(super) fn run_impact_rank_stage(scenario: &ClosedLoopScenario) -> ClosedLoop
     )
 }
 
-/// Stage 3 (Inner): multi-detector correlation & order-invariance via `InsightCorrelator`.
-pub(super) fn run_correlate_stage(
-    scenario: &ClosedLoopScenario,
-    now: DateTime<Utc>,
-) -> ClosedLoopStageResult {
+/// Stage 3 (Inner): what one cause shows as takes one row, whichever is found first.
+pub(super) fn run_correlate_stage(scenario: &ClosedLoopScenario) -> ClosedLoopStageResult {
     let started = Instant::now();
     let spec = &scenario.correlation;
-    let opts = CorrelatorOptions {
-        connected_services: spec.connected_services.clone(),
-        now: Some(now),
-        ..CorrelatorOptions::default()
-    };
-    let forward = correlate(&spec.inputs, &opts);
-    let reversed_inputs: Vec<_> = spec.inputs.iter().rev().cloned().collect();
-    let reversed = correlate(&reversed_inputs, &opts);
-
-    let episode = forward.correlated_episodes.first();
-    let rev_episode = reversed.correlated_episodes.first();
-    let suppressed_count = episode
-        .map(|ep| {
-            ep.siblings
-                .iter()
-                .filter(|m| m.suppress_duplicate_fix_dispatch)
-                .count()
-        })
-        .unwrap_or(0);
-    let order_invariant = forward.correlated_episodes.len() == reversed.correlated_episodes.len()
-        && episode.map(|e| e.episode_key.as_str()) == rev_episode.map(|e| e.episode_key.as_str())
-        && episode.map(|e| e.primary.fingerprint.as_str())
-            == rev_episode.map(|e| e.primary.fingerprint.as_str());
-    let primary_fp = episode.map_or("none", |e| e.primary.fingerprint.as_str());
+    let calls = |caller: Uuid, _: Uuid| spec.caller == Some(caller);
+    let mut problems: Vec<&Problem> = spec.problems.iter().map(|(_, problem)| problem).collect();
+    let behind = waiting(&problems, &calls);
+    problems.reverse();
+    let order_invariant = waiting(&problems, &calls) == behind;
+    let in_front: Vec<&str> = spec
+        .problems
+        .iter()
+        .filter(|(_, problem)| !behind.contains_key(&problem.id))
+        .map(|(name, _)| *name)
+        .collect();
+    let in_front = in_front.join(", ");
 
     let assertions = vec![
         assertion(
-            "correlation_unified_into_single_episode",
-            forward.correlated_episodes.len() == 1,
-            "correlatedEpisodes=1",
-            format!("correlatedEpisodes={}", forward.correlated_episodes.len()),
-        ),
-        assertion(
-            "correlation_primary_root_selected",
-            primary_fp == spec.expected_primary_fingerprint,
-            spec.expected_primary_fingerprint.as_str(),
-            primary_fp,
-        ),
-        assertion(
-            "correlation_duplicate_fix_suppressed",
-            suppressed_count == spec.expected_suppressed_count,
-            format!("suppressed={}", spec.expected_suppressed_count),
-            format!("suppressed={suppressed_count}"),
+            "correlation_one_cause_takes_one_row",
+            in_front == spec.in_front,
+            spec.in_front,
+            in_front.as_str(),
         ),
         assertion(
             "correlation_order_invariant",
@@ -556,11 +530,13 @@ pub(super) fn run_correlate_stage(
         started,
         assertions,
         vec![format!(
-            "correlate:primary={primary_fp},suppressed={suppressed_count}"
+            "correlate:in_front={in_front},behind={}",
+            behind.len()
         )],
         format!(
-            "InsightCorrelator unified {} findings under {primary_fp} and suppressed {suppressed_count} duplicate fix dispatch(es).",
-            episode.map_or(0, |e| e.correlated_count)
+            "Of {} findings {in_front} stands in front, and {} wait behind it.",
+            spec.problems.len(),
+            behind.len()
         ),
     )
 }

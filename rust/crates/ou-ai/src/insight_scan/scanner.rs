@@ -6,7 +6,6 @@
 //! over several runs, each project once a round. Where a run got to is kept at that moment, not
 //! once the projects it still looks at are done: one of them may take longer than the run has.
 
-use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,12 +17,10 @@ use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use parking_lot::Mutex;
-use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::attention::{let_ask, those_that_ask};
-use super::correlator::{is_duplicate_fix_suppressed, read_episode_key};
 use super::data_drift::{DataDriftDetector, DATA_DRIFT_LOOK};
 use super::deploy_regression_responder::respond_to_deploy_regression;
 use super::deploys::DeployRegressionDetector;
@@ -602,8 +599,22 @@ impl InsightScanner {
         run_started_at: chrono::DateTime<Utc>,
         out_of_time: &(dyn Fn() -> bool + Send + Sync),
     ) -> ProjectScanSummary {
-        let (mut summary, due) = self.find_insights(project, run_started_at).await;
-        self.have_them_ask(project.id, &mut summary).await;
+        let set_apart = match SetApart::read(&self.pool, project.id).await {
+            Ok(set_apart) => set_apart,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not read which resources are set apart from somebody in the project; the next scan looks for findings again"
+                );
+                return ProjectScanSummary::default();
+            }
+        };
+        let (mut summary, due) = self
+            .find_insights(project, run_started_at, &set_apart)
+            .await;
+        self.have_them_ask(project.id, &set_apart, &mut summary)
+            .await;
         let still_found = match self.cache.as_deref() {
             Some(cache) => StillFound::load(cache, project.id).await,
             None => StillFound::default(),
@@ -656,20 +667,10 @@ impl InsightScanner {
         &self,
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
+        set_apart: &SetApart,
     ) -> (ProjectScanSummary, Vec<LookSchedule>) {
         let mut summary = ProjectScanSummary::default();
         let now = Utc::now();
-        let set_apart = match SetApart::read(&self.pool, project.id).await {
-            Ok(set_apart) => set_apart,
-            Err(error) => {
-                tracing::error!(
-                    project_id = %project.id,
-                    error = %error,
-                    "AI Insights: could not read which resources are set apart from somebody in the project; the next scan looks for findings again"
-                );
-                return (summary, Vec::new());
-            }
-        };
 
         // A look that runs less often than every scan runs on the project's first scan of its
         // period (`claimDueLooks`).
@@ -697,7 +698,7 @@ impl InsightScanner {
             cache: self.look_claims.as_deref(),
             kept: self.cache.as_deref(),
             sensitivity_multiplier: LOWEST_BAR,
-            set_apart: &set_apart,
+            set_apart,
         };
         let kept = self.cache.as_deref().map(Kept);
         let mut candidates: Vec<InsightCandidate> = Vec::new();
@@ -743,12 +744,11 @@ impl InsightScanner {
             project.id,
             &candidates,
             now,
-            &set_apart,
+            set_apart,
         )
         .await;
 
-        let result =
-            upsert_candidates(&self.pool, project.id, &ranked_candidates, now, &set_apart).await;
+        let result = upsert_candidates(&self.pool, project.id, &ranked_candidates, now).await;
         summary.created = result.created.len() as u64;
         summary.refreshed = result.refreshed;
         summary.suppressed = result.suppressed;
@@ -760,14 +760,19 @@ impl InsightScanner {
     }
 
     /// Has the project's noted insights that may ask for attention now do so.
-    async fn have_them_ask(&self, project_id: Uuid, summary: &mut ProjectScanSummary) {
-        let insights = match those_that_ask(&self.pool, project_id).await {
+    async fn have_them_ask(
+        &self,
+        project_id: Uuid,
+        set_apart: &SetApart,
+        summary: &mut ProjectScanSummary,
+    ) {
+        let insights = match those_that_ask(&self.pool, project_id, set_apart).await {
             Ok(insights) => insights,
             Err(error) => {
                 tracing::error!(
                     %project_id,
                     error = %error,
-                    "AI Insights: could not read which of the noted insights ask for attention; the next scan does"
+                    "AI Insights: could not tell which of the open insights ask for attention; the next scan does"
                 );
                 return;
             }
@@ -777,17 +782,9 @@ impl InsightScanner {
         }
         let project_flags = self.read_project_response_flags(project_id).await;
         let now = Utc::now();
-        let mut dispatched_fix_episodes: HashSet<String> = HashSet::new();
         for insight_id in insights {
-            self.have_it_ask(
-                project_id,
-                insight_id,
-                project_flags,
-                now,
-                &mut dispatched_fix_episodes,
-                summary,
-            )
-            .await;
+            self.have_it_ask(project_id, insight_id, project_flags, now, summary)
+                .await;
         }
     }
 
@@ -812,29 +809,27 @@ impl InsightScanner {
     }
 
     /// Has one noted insight ask for attention (Node's `routeNewInsight`). A deploy regression is
-    /// answered as it does, and a latency regression gets the fix its evidence points at, once in
-    /// an episode: with a fix on its way it is `FixOpened`, else `ActionRequired`.
+    /// answered as it does, and a latency regression gets the fix its evidence points at: with a
+    /// fix on its way it is `FixOpened`, else `ActionRequired`.
     async fn have_it_ask(
         &self,
         project_id: Uuid,
         insight_id: Uuid,
         (enable_ai, enable_insight_fix_tasks): (bool, bool),
         now: DateTime<Utc>,
-        dispatched_fix_episodes: &mut HashSet<String>,
         summary: &mut ProjectScanSummary,
     ) {
-        let row = match sqlx::query(
-            r#"SELECT "insightType", "evidence"
-               FROM "AIInsight"
+        let read = sqlx::query_scalar(
+            r#"SELECT "insightType" FROM "AIInsight"
                WHERE "_id" = $1 AND "projectId" = $2 AND "status" = $3 AND "deletedAt" IS NULL"#,
         )
         .bind(insight_id)
         .bind(project_id)
         .bind(STATUS_DETECTED)
         .fetch_optional(&self.pool)
-        .await
-        {
-            Ok(Some(row)) => row,
+        .await;
+        let insight_type: String = match read {
+            Ok(Some(insight_type)) => insight_type,
             Ok(None) => return,
             Err(error) => {
                 tracing::error!(
@@ -847,19 +842,7 @@ impl InsightScanner {
             }
         };
 
-        let insight_type: String = row
-            .try_get::<Option<String>, _>("insightType")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let evidence: Option<Value> = row.try_get("evidence").ok().flatten();
-        let episode_key = read_episode_key(evidence.as_ref());
-        let suppressed_by_correlation = is_duplicate_fix_suppressed(evidence.as_ref())
-            || episode_key
-                .as_deref()
-                .is_some_and(|key| dispatched_fix_episodes.contains(key));
-
-        if !suppressed_by_correlation && insight_type == DEPLOY_REGRESSION {
+        if insight_type == DEPLOY_REGRESSION {
             let response = respond_to_deploy_regression(
                 &self.pool,
                 self.clickhouse.as_ref(),
@@ -874,9 +857,6 @@ impl InsightScanner {
             .await;
 
             if let Some(fix_run_id) = response.fix_ai_run_id {
-                if let Some(key) = episode_key {
-                    dispatched_fix_episodes.insert(key);
-                }
                 match sqlx::query(
                     r#"UPDATE "AIInsight"
                        SET "status" = $2, "fixAiRunId" = $3, "updatedAt" = NOW()
@@ -922,19 +902,14 @@ impl InsightScanner {
             }
         }
 
-        if suppressed_by_correlation || insight_type != TRACE_LATENCY_REGRESSION {
+        if insight_type != TRACE_LATENCY_REGRESSION {
             return;
         }
         let Some(code) = &self.code else {
             return;
         };
         match route_new_latency_fix(code, project_id, insight_id).await {
-            Ok(Some(_)) => {
-                if let Some(key) = episode_key {
-                    dispatched_fix_episodes.insert(key);
-                }
-                summary.fixes += 1;
-            }
+            Ok(Some(_)) => summary.fixes += 1,
             Ok(None) => {}
             Err(error) => tracing::error!(
                 project_id = %project_id,

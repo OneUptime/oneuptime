@@ -16,9 +16,13 @@ import {
   getTriageVerdictElement,
 } from "../../../Components/AIInsights/InsightPresentation";
 import {
+  getInsightClosedReason,
   getInsightNotedReason,
   InsightNotedReason,
+  InsightReason,
 } from "../../../Components/AIInsights/InsightNotedReason";
+import InsightReasonSentence from "../../../Components/AIInsights/InsightReasonSentence";
+import RelatedInsights from "../../../Components/AIInsights/RelatedInsights";
 import InsightFactsList, {
   InsightFact,
 } from "../../../Components/AIInsights/InsightFactsList";
@@ -155,9 +159,7 @@ const ACTION_ROUTES: Record<InsightAction, string> = {
  * that feed the AI's measured per-detector precision. Every one of those
  * actions is reversible from this page — including after the insight closes.
  */
-const AIInsightViewPage: FunctionComponent<
-  PageComponentProps
-> = (): ReactElement => {
+const AIInsightView: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const isAiOffered: boolean = useAiOffered();
   /*
@@ -650,6 +652,9 @@ const AIInsightViewPage: FunctionComponent<
     status === AIInsightStatus.Detected
       ? getInsightNotedReason(insight)
       : undefined;
+  // Why it stands where it does, when no person put it there.
+  const reason: InsightReason | undefined =
+    isTerminal && !humanVerdict ? getInsightClosedReason(insight) : notedReason;
 
   /*
    * A button is disabled only when pressing it would change nothing — never
@@ -1142,13 +1147,18 @@ const AIInsightViewPage: FunctionComponent<
         </div>
 
         {/*
-         * Says why a noted insight asks for nothing, what a closed insight
-         * means and — the part that was missing — that it is not a dead end.
+         * Says why a noted insight asks for nothing, why OneUptime closed
+         * one, what a closed insight means and — the part that was missing —
+         * that it is not a dead end.
          */}
         <p className="border-t border-gray-100 bg-gray-50 px-5 py-3 text-xs text-gray-500 md:px-6">
-          {notedReason
-            ? `${translator.translateText(notedReason.sentence)} `
-            : ""}
+          {reason ? (
+            <>
+              <InsightReasonSentence reason={reason} />{" "}
+            </>
+          ) : (
+            <></>
+          )}
           {isTerminal
             ? translator.translateTemplate(
                 "This insight is closed as {{status}}. OneUptime does not reopen it, and files a new one if this happens again, but you can reopen it here, or change your answer, at any time.",
@@ -1412,10 +1422,24 @@ const AIInsightViewPage: FunctionComponent<
           <InsightPanel title="Details" icon={IconProp.List}>
             <InsightFactsList facts={facts} />
           </InsightPanel>
+
+          <RelatedInsights
+            insightId={modelId.toString()}
+            isClosed={isTerminal}
+          />
         </div>
       </div>
     </div>
   );
+};
+
+// A page of its own for each insight: one may link to another.
+const AIInsightViewPage: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
+  const { id } = useParams();
+
+  return <AIInsightView key={id} />;
 };
 
 export default AIInsightViewPage;

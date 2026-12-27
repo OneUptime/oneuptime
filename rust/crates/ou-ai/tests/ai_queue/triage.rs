@@ -258,6 +258,30 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     let llm = Arc::new(Answering::default());
     let app = app(&f, Arc::clone(&llm))?;
     let (insight, exception, failed) = f.insight("Error").await?;
+    // What waits behind it: in its own service, in another one, and one that is over.
+    let gateway = Uuid::new_v4();
+    sqlx::query(r#"UPDATE "AIInsight" SET "telemetryServiceId" = $2 WHERE "_id" = $1"#)
+        .bind(insight)
+        .bind(gateway)
+        .execute(&f.pool)
+        .await?;
+    for (title, service, status) in [
+        ("Failing operation: POST /login", gateway, "Detected"),
+        ("Failing operation: GET /cart", Uuid::new_v4(), "Detected"),
+        ("Error in logs: no session", gateway, "Resolved"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIInsight" (version, "projectId", "insightType", status, severity, fingerprint, title, "detailMarkdown", "telemetryServiceId", evidence, "firstSeenAt", "lastSeenAt")
+               VALUES (1, $1, 'TraceFailingOperation', $2, 'Medium', gen_random_uuid()::text, $3, 'Found.', $4, $5, NOW(), NOW())"#,
+        )
+        .bind(f.project)
+        .bind(status)
+        .bind(title)
+        .bind(service)
+        .bind(json!({ "relatedTo": insight }))
+        .execute(&f.pool)
+        .await?;
+    }
 
     let (status, panel) = app.post("/api/ai-insight/triage-run", insight).await?;
     assert_eq!(status, StatusCode::OK, "{panel}");
@@ -330,7 +354,8 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
         "Title: New exception: Session expired",
         "Attributed service: gateway",
         "Seen 12 times in an hour.",
-        "- exception: {\"count\":12}",
+        // The titles of what is found in the same service with it, and of nothing else.
+        "most likely of the same cause\n- Failing operation: POST /login\n\n## Raw evidence values\n- exception: {\"count\":12}",
     ] {
         assert!(
             question.content.contains(part),
@@ -773,11 +798,11 @@ async fn what_needs_no_triage_stands_in_front_of_no_other_and_fifty_run_at_a_tim
 }
 
 /// A rule that names one service has a new finding there investigated in the next look, whatever
-/// else waits: the findings of other services, the others of an episode, and those whose
+/// else waits: the findings of other services, those that wait behind another one, and those whose
 /// investigation failed.
 #[tokio::test]
 async fn a_new_finding_a_rule_wants_is_triaged_behind_sixty_others() -> TestResult {
-    for others in ["another service's", "an episode's", "failed"] {
+    for others in ["another service's", "behind another", "failed"] {
         let f = ou_testkit::or_skip!(fixture().await?);
         let payments = f.service("payments").await?;
         let search = f.service("search").await?;
@@ -809,9 +834,9 @@ async fn a_new_finding_a_rule_wants_is_triaged_behind_sixty_others() -> TestResu
             .await?;
         }
         match others {
-            "an episode's" => {
-                sqlx::query(r#"UPDATE "AIInsight" SET evidence = $1"#)
-                    .bind(json!({ "correlation": { "suppressDuplicateFixDispatch": true } }))
+            "behind another" => {
+                sqlx::query(r#"UPDATE "AIInsight" SET status = 'Detected', evidence = $1"#)
+                    .bind(json!({ "relatedTo": Uuid::new_v4() }))
                     .execute(&f.pool)
                     .await?;
             }

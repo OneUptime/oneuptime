@@ -1,20 +1,13 @@
 use chrono::{Duration, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{
-    upsert_candidates_with_options, UpsertOptions, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN,
-    STATUS_DISMISSED,
-};
+use super::{upsert_candidates, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
+use crate::insight_scan::turns::turn_of;
 use crate::insight_scan::InsightCandidate;
 
-fn candidate(
-    fp: &str,
-    insight_type: &'static str,
-    severity: &'static str,
-    service_id: Option<Uuid>,
-    service_name: Option<&str>,
-) -> InsightCandidate {
+fn candidate(fp: &str, insight_type: &'static str, severity: &'static str) -> InsightCandidate {
     InsightCandidate {
         insight_type,
         severity,
@@ -22,130 +15,124 @@ fn candidate(
         title: format!("Title {fp}"),
         detail_markdown: format!("Detail for {fp}"),
         resource_id: None,
-        telemetry_service_id: service_id,
+        telemetry_service_id: None,
         telemetry_exception_id: None,
-        service_name: service_name.map(str::to_string),
+        service_name: None,
         metric_name: None,
         trace_id: None,
         evidence: json!({"source": "test"}),
     }
 }
 
+async fn project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Findings', $2)"#,
+    )
+    .bind(id)
+    .bind(id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
 #[tokio::test]
-async fn upsert_candidates_covers_correlation_primary_promotion_open_updates_and_cap(
+async fn an_open_finding_is_refreshed_and_keeps_what_was_written_on_it_since(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = Uuid::new_v4();
-    let svc_id = Uuid::new_v4();
-    let now = Utc::now();
-
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
-           VALUES ($1, $2, $2, 1, 'UpsertCorr', $3)"#,
-    )
-    .bind(project_id)
-    .bind(now)
-    .bind(format!("up-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "Service" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug")
-           VALUES ($1, $2, $2, 1, $3, 'billing', 'billing')"#,
-    )
-    .bind(svc_id)
-    .bind(now)
-    .bind(project_id)
-    .execute(&pool)
-    .await?;
-
-    // Seed a recently Dismissed insight matching primary candidate "fp-primary" (suppressed by cooldown!)
-    sqlx::query(
-        r#"INSERT INTO "AIInsight" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "insightType", "status", "severity", "fingerprint", "title", "detailMarkdown",
-               "occurrenceCount", "firstSeenAt", "lastSeenAt", "telemetryServiceId", "serviceName"
-           ) VALUES ($1, $2, $2, 1, $3, 'DeployRegression', $4, 'High', 'fp-primary',
-                     'Primary', 'Details', 5, $2, $2, $5, 'billing')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(now - Duration::hours(1))
-    .bind(project_id)
-    .bind(STATUS_DISMISSED)
-    .bind(svc_id)
-    .execute(&pool)
-    .await?;
-
-    // Seed an already-open insight on same service so episode correlation refreshes its evidence!
-    sqlx::query(
-        r#"INSERT INTO "AIInsight" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "insightType", "status", "severity", "fingerprint", "title", "detailMarkdown",
-               "occurrenceCount", "firstSeenAt", "lastSeenAt", "telemetryServiceId", "serviceName"
-           ) VALUES ($1, $2, $2, 1, $3, 'LogVolumeSpike', 'ActionRequired', 'Low', 'fp-open-existing',
-                     'Open Existing', 'Details', 3, $2, $2, $4, 'billing')"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(now - Duration::minutes(5))
-    .bind(project_id)
-    .bind(svc_id)
-    .execute(&pool)
-    .await?;
-
-    // Correlated batch: fp-primary (High DeployRegression -> suppressed by cooldown) + 2 siblings -> sibling 1 promoted, sibling 2 inherits!
-    let batch = vec![
-        candidate(
-            "fp-primary",
-            "DeployRegression",
-            "High",
-            Some(svc_id),
-            Some("billing"),
+    let project_id = project(&pool).await?;
+    let first_seen_at = Utc::now() - Duration::hours(2);
+    let owners = json!({ "owners": ["@example/payments"], "team": null });
+    let first = "5229aaaa-0000-4000-8000-000000000002";
+    let cases = [
+        (None, json!({"source": "test"})),
+        (Some(json!({"source": "old"})), json!({"source": "test"})),
+        (
+            Some(json!({"source": "old", "codeOwners": owners})),
+            json!({"source": "test", "codeOwners": owners}),
         ),
-        candidate(
-            "fp-sib-1",
-            "ExceptionSpike",
-            "High",
-            Some(svc_id),
-            Some("billing"),
+        (
+            Some(json!({"source": "old", "relatedTo": first})),
+            json!({"source": "test", "relatedTo": first}),
         ),
-        candidate(
-            "fp-sib-2",
-            "TraceLatencyRegression",
-            "Medium",
-            Some(svc_id),
-            Some("billing"),
+        (
+            Some(json!({"relatedTo": first, "codeOwners": owners, "exception": {}})),
+            json!({"source": "test", "relatedTo": first, "codeOwners": owners}),
         ),
     ];
-    let res1 =
-        upsert_candidates_with_options(&pool, project_id, &batch, now, UpsertOptions::default())
-            .await;
-    assert_eq!(res1.suppressed, 1);
-    assert_eq!(res1.created.len(), 2);
-
-    // Exceed MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN with skip_correlation=true -> hits dropped_by_cap!
-    let mut cap_batch = Vec::new();
-    for i in 0..=(MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN + 1) {
-        cap_batch.push(candidate(
-            &format!("fp-cap-{i}"),
-            "ExceptionSpike",
-            "Low",
-            None,
-            None,
-        ));
+    for (index, (kept, expected)) in cases.into_iter().enumerate() {
+        let fingerprint = format!("fp-{index}");
+        for status in ["Detected", "ActionRequired", "FixOpened"] {
+            let fingerprint = format!("{fingerprint}-{status}");
+            sqlx::query(
+                r#"INSERT INTO "AIInsight" (
+                       "_id", "version", "projectId", "insightType", "status", "severity",
+                       "fingerprint", "title", "detailMarkdown", "occurrenceCount", "firstSeenAt",
+                       "lastSeenAt", "evidence"
+                   ) VALUES ($1, 1, $2, 'ErrorLogSpike', $3, 'Medium', $4, 'Error logs', 'Many', 3,
+                             $5, $5, $6)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(status)
+            .bind(&fingerprint)
+            .bind(first_seen_at)
+            .bind(&kept)
+            .execute(&pool)
+            .await?;
+            let found = candidate(&fingerprint, "ErrorLogSpike", "High");
+            let filed = upsert_candidates(&pool, project_id, &[found], Utc::now()).await;
+            assert_eq!((filed.refreshed, filed.created.len()), (1, 0), "{kept:?}");
+            let row: (String, String, i32, bool, Value) = sqlx::query_as(
+                r#"SELECT "status", "severity", "occurrenceCount",
+                          "lastSeenAt" > "firstSeenAt" + INTERVAL '1 hour', "evidence"
+                     FROM "AIInsight" WHERE "projectId" = $1 AND "fingerprint" = $2"#,
+            )
+            .bind(project_id)
+            .bind(&fingerprint)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                row,
+                (
+                    status.to_string(),
+                    "High".to_string(),
+                    4,
+                    true,
+                    expected.clone()
+                ),
+                "{kept:?}"
+            );
+        }
     }
-    let res2 = upsert_candidates_with_options(
-        &pool,
-        project_id,
-        &cap_batch,
-        now,
-        UpsertOptions {
-            skip_correlation: true,
-            ..UpsertOptions::default()
-        },
-    )
-    .await;
-    assert_eq!(res2.created.len(), MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN);
-    assert!(res2.dropped_by_cap >= 2);
+    Ok(())
+}
 
+#[tokio::test]
+async fn a_scan_files_ten_new_findings_and_says_whose_turn_found_the_others(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = project(&pool).await?;
+    let service = Uuid::new_v4();
+    let found: Vec<InsightCandidate> = (0..MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN + 2)
+        .map(|index| InsightCandidate {
+            telemetry_service_id: (index % 2 == 0).then_some(service),
+            ..candidate(&format!("fp-{index}"), "ExceptionSpike", "Medium")
+        })
+        .collect();
+
+    let first = upsert_candidates(&pool, project_id, &found, Utc::now()).await;
+    assert_eq!(first.created.len(), MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN);
+    assert_eq!((first.dropped_by_cap, first.failed), (2, 0));
+    // One of the two was found in no service's turn.
+    assert_eq!(
+        first.past_cap,
+        [("ExceptionSpike", turn_of(&service.to_string(), None))]
+    );
+
+    let second = upsert_candidates(&pool, project_id, &found, Utc::now()).await;
+    assert_eq!(second.refreshed, 10);
+    assert_eq!((second.created.len(), second.dropped_by_cap), (2, 0));
     Ok(())
 }
 
@@ -157,15 +144,7 @@ type Closed<'a> = (&'a str, &'a str, i64);
 async fn a_dismissed_finding_is_filed_again_after_30_days_or_when_it_gets_worse(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let project_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Quiet', $2)"#,
-    )
-    .bind(project_id)
-    .bind(format!("quiet-{}", project_id.simple()))
-    .execute(&pool)
-    .await?;
-
+    let project_id = project(&pool).await?;
     let now = Utc::now();
     // What people closed, the earliest first, how severe it is now, and whether it is filed again.
     let closed: [(&[Closed<'_>], &str, bool); 13] = [
@@ -227,15 +206,8 @@ async fn a_dismissed_finding_is_filed_again_after_30_days_or_when_it_gets_worse(
             .execute(&pool)
             .await?;
         }
-        let found = candidate(&fingerprint, "ErrorLogSpike", severity, None, None);
-        let filed = upsert_candidates_with_options(
-            &pool,
-            project_id,
-            &[found],
-            now,
-            UpsertOptions::default(),
-        )
-        .await;
+        let found = candidate(&fingerprint, "ErrorLogSpike", severity);
+        let filed = upsert_candidates(&pool, project_id, &[found], now).await;
         assert_eq!(
             (filed.created.len() == 1, filed.suppressed == 1),
             (is_filed, !is_filed),

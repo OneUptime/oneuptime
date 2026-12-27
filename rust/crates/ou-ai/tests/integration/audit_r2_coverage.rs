@@ -58,8 +58,7 @@ use ou_ai::governance::{AIAgentRunLimits, AIRunLane, AIRunStopReason, AIRunTimeL
 use ou_ai::incidents_tool_reads::{IncidentsToolRead, IncidentsToolReader};
 use ou_ai::insight_scan::scanner::{InsightScanner, ScannedProject};
 use ou_ai::insight_scan::store::{
-    upsert_candidates_with_options, UpsertOptions, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN,
-    STATUS_DISMISSED,
+    upsert_candidates, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN, STATUS_DISMISSED,
 };
 use ou_ai::insight_scan::trace_insight::TraceTracingGap;
 use ou_ai::insight_scan::InsightCandidate;
@@ -1049,7 +1048,7 @@ async fn int_llm_connections_insight_store_fix_rules_and_resource_telemetry() ->
         assert!(!res.provider.is_empty());
     }
 
-    // 2. insight_scan::upsert_candidates_with_options inside INT binary!
+    // 2. insight_scan::upsert_candidates inside INT binary!
     let project_id = Uuid::new_v4();
     let svc_id = Uuid::new_v4();
     let inc_state = Uuid::new_v4();
@@ -1114,23 +1113,17 @@ async fn int_llm_connections_insight_store_fix_rules_and_resource_telemetry() ->
             trace_id: None,
             evidence: json!({"source": "int"}),
         };
-    let res1 = upsert_candidates_with_options(
-        &pool,
-        project_id,
-        &[
-            mk("int-fp-primary", "DeployRegression", "High", Some(svc_id)),
-            mk("int-fp-sib-1", "ExceptionSpike", "High", Some(svc_id)),
-            mk(
-                "int-fp-sib-2",
-                "TraceLatencyRegression",
-                "Medium",
-                Some(svc_id),
-            ),
-        ],
-        now,
-        UpsertOptions::default(),
-    )
-    .await;
+    let found = [
+        mk("int-fp-primary", "DeployRegression", "High", Some(svc_id)),
+        mk("int-fp-sib-1", "ExceptionSpike", "High", Some(svc_id)),
+        mk(
+            "int-fp-sib-2",
+            "TraceLatencyRegression",
+            "Medium",
+            Some(svc_id),
+        ),
+    ];
+    let res1 = upsert_candidates(&pool, project_id, &found, now).await;
     assert_eq!(res1.suppressed, 1);
     assert_eq!(res1.created.len(), 2);
 
@@ -1138,17 +1131,7 @@ async fn int_llm_connections_insight_store_fix_rules_and_resource_telemetry() ->
     for i in 0..=(MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN + 1) {
         cap_items.push(mk(&format!("int-cap-{i}"), "ExceptionSpike", "Low", None));
     }
-    let res2 = upsert_candidates_with_options(
-        &pool,
-        project_id,
-        &cap_items,
-        now,
-        UpsertOptions {
-            skip_correlation: true,
-            ..UpsertOptions::default()
-        },
-    )
-    .await;
+    let res2 = upsert_candidates(&pool, project_id, &cap_items, now).await;
     assert!(res2.dropped_by_cap >= 2);
 
     // 3. fix_rules inside INT binary (incident, alert, waiting decision)!
@@ -3566,29 +3549,23 @@ async fn int_batch_12a_covers_commit_reader_host_memory_lessons_gh_and_closed_po
         .await
         .is_none());
 
-    // insight_scan::store FK error on unopened primary (lines 584-594)
+    // A finding of a project that is gone cannot be filed.
     let bad_proj = Uuid::new_v4();
-    let fk_res = upsert_candidates_with_options(
-        &pool,
-        bad_proj,
-        &[InsightCandidate {
-            insight_type: "DeployRegression",
-            severity: "High",
-            fingerprint: "fk-fail-primary".to_string(),
-            title: "FK fail".to_string(),
-            detail_markdown: "D".to_string(),
-            resource_id: None,
-            telemetry_service_id: None,
-            telemetry_exception_id: None,
-            service_name: Some("api".to_string()),
-            metric_name: None,
-            trace_id: None,
-            evidence: json!({}),
-        }],
-        now,
-        UpsertOptions::default(),
-    )
-    .await;
+    let of_no_project = InsightCandidate {
+        insight_type: "DeployRegression",
+        severity: "High",
+        fingerprint: "fk-fail-primary".to_string(),
+        title: "FK fail".to_string(),
+        detail_markdown: "D".to_string(),
+        resource_id: None,
+        telemetry_service_id: None,
+        telemetry_exception_id: None,
+        service_name: Some("api".to_string()),
+        metric_name: None,
+        trace_id: None,
+        evidence: json!({}),
+    };
+    let fk_res = upsert_candidates(&pool, bad_proj, &[of_no_project], now).await;
     assert_eq!(fk_res.failed, 1);
 
     // production_review::FindingsReads on closed pool -> unread_sections includes Exceptions & Incidents

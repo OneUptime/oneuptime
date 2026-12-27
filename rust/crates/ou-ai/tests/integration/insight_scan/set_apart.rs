@@ -2,9 +2,6 @@
 //! kept from one, and once a label sets a service, an SLO and a cloud account apart from somebody,
 //! only what everybody who reads the insight may read.
 
-use ou_ai::insight_scan::correlator::{
-    is_duplicate_fix_suppressed, parse_correlation_evidence, read_episode_key,
-};
 use ou_db_ch::ClickHouseClient;
 
 use super::*;
@@ -18,6 +15,7 @@ type Outcome<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What a scan wrote about one of the services.
 struct Written {
+    id: Uuid,
     insight_type: String,
     service: String,
     /// Its title, its text and its evidence.
@@ -33,6 +31,7 @@ async fn written(pool: &PgPool, project_id: Uuid) -> Result<Vec<Written>, sqlx::
             let detail: String = row.try_get("detailMarkdown")?;
             let evidence: Value = row.try_get("evidence")?;
             Ok(Written {
+                id: row.try_get("_id")?,
                 insight_type: row.try_get("insightType")?,
                 service: row.try_get("serviceName")?,
                 text: format!("{title}\n{detail}\n{evidence}"),
@@ -51,6 +50,15 @@ fn find<'a>(
         .iter()
         .find(|it| it.insight_type == insight_type && it.service == service)
         .ok_or_else(|| format!("no {insight_type} of {service}"))
+}
+
+/// The one that each of the insights waits behind, by its kind and its service.
+fn behind<'a>(insights: &'a [Written], insight: &Written) -> Option<(&'a str, &'a str)> {
+    let first = insight.evidence["relatedTo"].as_str()?;
+    insights
+        .iter()
+        .find(|it| it.id.to_string() == first)
+        .map(|it| (it.insight_type.as_str(), it.service.as_str()))
 }
 
 /// The shop calls payroll, has an SLO that burns and a cloud bill that grew. Answers the SLO and
@@ -224,7 +232,7 @@ impl Project {
                 message,
                 fingerprint,
                 count: 9,
-                first_seen_at: Utc::now() - Duration::hours(2),
+                first_seen_at: Utc::now() - Duration::hours(1),
                 error_class: "code-fault",
                 merged_into: None,
             };
@@ -337,7 +345,6 @@ async fn an_insight_tells_what_everybody_who_reads_it_may_read() -> TestResult {
     let open = project.scan(5).await?;
     for kind in KINDS {
         let insight = find(&open, kind, "shop")?;
-        assert!(insight.text.contains("payroll"), "{}", insight.text);
         let priority = &insight.evidence["impactPriority"];
         assert_eq!(priority["sloBurnRate"], 9.0, "{priority}");
         assert_eq!(priority["dailyCostIncreaseUsd"], 600.0, "{priority}");
@@ -350,6 +357,12 @@ async fn an_insight_tells_what_everybody_who_reads_it_may_read() -> TestResult {
     }
     let slow = find(&open, "TraceLatencyRegression", "shop")?;
     assert!(slow.text.contains("SELECT salary"), "{}", slow.text);
+    // The five have one cause, in the service that is called.
+    for insight in &open {
+        let first = ("NewException", "payroll");
+        let is_first = (insight.insight_type.as_str(), insight.service.as_str()) == first;
+        assert_eq!(behind(&open, insight), (!is_first).then_some(first));
+    }
 
     // What an insight says is brought to it by the next scan that finds it again.
     project.set_apart().await?;
@@ -357,21 +370,12 @@ async fn an_insight_tells_what_everybody_who_reads_it_may_read() -> TestResult {
     for kind in KINDS {
         project.assert_tells_of_the_shop_alone(find(&narrowed, kind, "shop")?);
     }
-    // Whoever reads payroll's insights reads payroll, and the shop.
-    let spike = find(&narrowed, "ErrorLogSpike", "payroll")?;
-    assert!(spike.text.contains("shop"), "{}", spike.text);
-
-    // The five are one episode still, with one of them leading its fix.
-    let leading = narrowed
-        .iter()
-        .filter(|it| !is_duplicate_fix_suppressed(Some(&it.evidence)));
-    assert_eq!(leading.count(), 1);
-    let episodes: std::collections::HashSet<Option<String>> = narrowed
-        .iter()
-        .map(|it| read_episode_key(Some(&it.evidence)))
-        .collect();
-    assert_eq!(episodes.len(), 1);
-    assert!(!episodes.contains(&None));
+    // Whoever reads what waits behind an insight may read that one.
+    for insight in &narrowed {
+        let first = ("NewException", insight.service.as_str());
+        let is_first = insight.insight_type == first.0;
+        assert_eq!(behind(&narrowed, insight), (!is_first).then_some(first));
+    }
     Ok(())
 }
 
@@ -381,7 +385,22 @@ async fn what_was_written_before_leaves_the_others_out_once() -> TestResult {
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project = Project::open(&pool, &clickhouse).await?;
     project.scan(5).await?;
-    // A log spike named the services with the most lines then.
+    // Each named what was found with it then, and a log spike the services with the most lines.
+    sqlx::query(r#"UPDATE "AIInsight" SET "evidence" = "evidence" || $1"#)
+        .bind(json!({ "correlation": {
+            "episodeKey": "ep-1",
+            "isPrimary": false,
+            "suppressDuplicateFixDispatch": true,
+            "correlatedAt": "2026-12-01T08:00:00.000Z",
+            "primaryFingerprint": "fp-payroll",
+            "correlatedCount": 5,
+            "correlatedTypes": KINDS,
+            "correlatedServices": ["payroll", "shop"],
+            "correlatedSummaries": [{ "title": "New exception in payroll" }],
+            "unifiedSummary": "payroll and shop have problems",
+        } }))
+        .execute(&pool)
+        .await?;
     sqlx::query(
         r#"UPDATE "AIInsight" SET "evidence" = jsonb_set("evidence", '{logSpike,topServices}', $1)
             WHERE "insightType" = 'ErrorLogSpike'"#,
@@ -405,19 +424,26 @@ async fn what_was_written_before_leaves_the_others_out_once() -> TestResult {
     project.set_apart().await?;
     sqlx::raw_sql(LEAVE_OTHERS_OUT).execute(&pool).await?;
     let kept = written(&pool, project.id).await?;
-    for (kept, before) in kept.iter().zip(&open) {
-        assert_eq!(kept.evidence.get("impactPriority"), None);
+    for insight in &kept {
+        assert_eq!(insight.evidence.get("impactPriority"), None);
         // Which fix belongs to which insight stays.
-        let (now, before) = (Some(&kept.evidence), Some(&before.evidence));
-        let correlation = parse_correlation_evidence(now).ok_or("no correlation")?;
-        assert_eq!(read_episode_key(now), read_episode_key(before));
+        let mut correlation = insight.evidence["correlation"].clone();
+        let own = correlation["primaryFingerprint"].take();
+        assert!(own.is_string() && own != "fp-payroll", "{own}");
         assert_eq!(
-            is_duplicate_fix_suppressed(now),
-            is_duplicate_fix_suppressed(before)
+            correlation,
+            json!({
+                "episodeKey": "ep-1",
+                "isPrimary": false,
+                "suppressDuplicateFixDispatch": true,
+                "correlatedAt": "2026-12-01T08:00:00.000Z",
+                "primaryFingerprint": null,
+                "correlatedCount": 1,
+                "correlatedTypes": [insight.insight_type],
+                "correlatedSummaries": [],
+                "unifiedSummary": "",
+            })
         );
-        assert_eq!(correlation.correlated_count, 1);
-        assert!(correlation.correlated_summaries.is_empty());
-        assert_eq!(correlation.correlated_services, None);
     }
     let exception = find(&kept, "NewException", "shop")?;
     assert!(!exception.text.contains("payroll"), "{}", exception.text);

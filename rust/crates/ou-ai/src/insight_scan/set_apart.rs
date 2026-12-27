@@ -3,8 +3,8 @@
 //! Whoever may read its service reads an insight, with its evidence and with what is made of it
 //! later: an answer of OneUptime AI, a digest, an incident. An owner or a label can set another
 //! service, an SLO, a RUM application, a data store or a cloud account apart from one of them. So
-//! an insight tells of those that are set apart from nobody. The order that findings are filed and
-//! fixed in, and which of them are one episode, still count everything.
+//! an insight tells of those that are set apart from nobody, and waits behind none in one that is
+//! ([`super::related`]). The order that findings are filed and fixed in still counts everything.
 
 use std::collections::HashSet;
 

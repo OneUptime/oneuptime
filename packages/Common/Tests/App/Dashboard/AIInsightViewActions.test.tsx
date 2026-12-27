@@ -73,6 +73,11 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       // The fix task's pull requests, with what production showed.
       getList: (...args: Array<any>) => {
+        // What waits behind the insight: nothing does here.
+        if (args[0].query.evidence) {
+          return Promise.resolve({ data: [], count: 0, skip: 0, limit: 5 });
+        }
+
         return getListMock(...args);
       },
       getCommonHeaders: () => {

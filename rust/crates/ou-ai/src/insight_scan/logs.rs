@@ -28,12 +28,11 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{
     ChParamType, ClickHouseClient, ParamOptions, QuerySettings, Statement, TimeoutOverflowMode,
 };
-use ou_telemetry::{looks_like_stack_trace, LOG_SEVERITY_INFERRED_ATTRIBUTE};
+use ou_telemetry::{looks_like_stack_trace, sha256_hex, LOG_SEVERITY_INFERRED_ATTRIBUTE};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::correlator::hash_hex_64;
 use super::exception_text::sanitize_exception_message;
 use super::lane_look::LaneLook;
 use super::log_insight::{
@@ -1162,7 +1161,7 @@ impl LogReads for ClickHouseLogReads<'_> {
                 ") GROUP BY filePath, functionName, lineNumber HAVING filePath != '' ORDER BY cnt DESC LIMIT ",
             )
             .push_param(ChParamType::UInt64, CODE_LOCATION_LIMIT.to_string());
-        let question = format!("places-{}", hash_hex_64(pattern));
+        let question = format!("places-{}", sha256_hex(pattern));
         Ok(self
             .pattern_rows(&statement, &question, project_id, service_id)
             .await?

@@ -19,9 +19,10 @@ use ou_ai::insight_scan::impact_priority::{
     ImpactPriorityInput, ImpactPrioritySignals, ImpactPrioritySloSignal,
 };
 use ou_ai::insight_scan::llm_bad_answers::{AnswerIssue, IssueBreakdown};
+use ou_ai::insight_scan::related::Says;
 use ou_ai::insight_scan::{
     DEPLOY_REGRESSION, ERROR_LOG_SPIKE, EXCEPTION_SPIKE, LLM_BAD_ANSWER_SPIKE, LLM_COST_REGRESSION,
-    METRIC_DRIFT, NEW_EXCEPTION,
+    NEW_EXCEPTION, TRACE_FAILING_OPERATION, TRACE_LATENCY_REGRESSION,
 };
 use ou_ai::policy_gateway::types::{
     PolicyActionCategory, PolicyDecisionEffect, PolicyEvaluationContext, PolicyRiskTier,
@@ -42,7 +43,7 @@ use super::super::canary_and_agents_md::{
 use super::super::random::DeterministicRandom;
 use super::{
     build_clean_historical_outcomes, build_failing_rule_outcomes, build_healthy_rule_outcomes, iso,
-    make_code_write_request, make_correlatable, make_details, make_healthy_slo, make_mcp_event,
+    make_code_write_request, make_details, make_healthy_slo, make_mcp_event, make_problem,
     ClosedLoopAutonomySpec, ClosedLoopCanarySpec, ClosedLoopCiRepairSpec,
     ClosedLoopCorrelationSpec, ClosedLoopDetectionInput, ClosedLoopFaultKind,
     ClosedLoopImpactRankingSpec, ClosedLoopMemoryInput, ClosedLoopMemorySpec,
@@ -151,35 +152,28 @@ pub(super) fn build_scenario_5_llm_bad_answer(
             min_expected_score_points: 72.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "llm-bad-answer-copilot",
                     LLM_BAD_ANSWER_SPIKE,
-                    "LLM bad-answer spike on support-copilot",
                     "High",
                     &service_id,
-                    "support-copilot",
-                    84.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
+                make_problem(
+                    2,
                     "llm-cost-regression-copilot",
                     LLM_COST_REGRESSION,
-                    "Daily LLM spend increased 135% on support-copilot",
                     "High",
                     &service_id,
-                    "support-copilot",
-                    75.0,
                     now_utc - Duration::minutes(6),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "llm-bad-answer-copilot".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "llm-bad-answer-copilot",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["llm-eval-smoke".to_string()],
@@ -629,47 +623,37 @@ pub(super) fn build_scenario_6_deploy_regression(
             min_expected_score_points: 82.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "deploy-reg-payments-v4120",
                     DEPLOY_REGRESSION,
-                    "Deploy v4.12.0 regressed payments-service",
                     "High",
                     &service_id,
-                    "payments-service",
-                    95.0,
-                    now_utc,
-                    Some(head_sha.clone()),
-                    Some("v4.12.0".to_string()),
+                    now_utc - Duration::minutes(5),
+                    Says::Change(head_sha.clone()),
                 ),
-                make_correlatable(
+                make_problem(
+                    2,
                     "new-exc-settlement-deadlock",
                     NEW_EXCEPTION,
-                    "New exception SettlementLockDeadlockError",
                     "High",
                     &service_id,
-                    "payments-service",
-                    86.0,
                     now_utc - Duration::minutes(2),
-                    Some(head_sha.clone()),
-                    Some("v4.12.0".to_string()),
+                    Says::Nothing,
                 ),
-                make_correlatable(
+                make_problem(
+                    3,
                     "err-log-payments-deadlock",
                     ERROR_LOG_SPIKE,
-                    "Error log spike in payments-service",
                     "High",
                     &service_id,
-                    "payments-service",
-                    72.0,
                     now_utc - Duration::minutes(3),
-                    Some(head_sha.clone()),
-                    Some("v4.12.0".to_string()),
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "deploy-reg-payments-v4120".to_string(),
-            expected_suppressed_count: 2,
+            caller: None,
+            in_front: "deploy-reg-payments-v4120",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["payments-unit-tests".to_string()],
@@ -906,35 +890,28 @@ pub(super) fn build_scenario_7_gitops_drift(
             min_expected_score_points: 60.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
-                    "gitops-drift-worker-pool",
-                    METRIC_DRIFT,
-                    "worker-pool queue depth drifted after GitOps revert",
-                    "High",
-                    &service_id,
-                    "worker-pool",
-                    73.0,
-                    now_utc,
-                    None,
-                    None,
-                ),
-                make_correlatable(
-                    "log-worker-pool-backpressure",
-                    ERROR_LOG_SPIKE,
-                    "Queue backpressure warnings in worker-pool",
+            problems: vec![
+                make_problem(
+                    1,
+                    "trace-worker-pool-queue-wait",
+                    TRACE_LATENCY_REGRESSION,
                     "Medium",
                     &service_id,
-                    "worker-pool",
-                    54.0,
+                    now_utc,
+                    Says::Nothing,
+                ),
+                make_problem(
+                    2,
+                    "log-worker-pool-backpressure",
+                    ERROR_LOG_SPIKE,
+                    "High",
+                    &service_id,
                     now_utc - Duration::minutes(4),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "log-worker-pool-backpressure".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "trace-worker-pool-queue-wait",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["helm-template-lint".to_string()],
@@ -1184,35 +1161,28 @@ pub(super) fn build_scenario_8_slo_freeze_chaos(
             min_expected_score_points: 80.0,
         },
         correlation: ClosedLoopCorrelationSpec {
-            inputs: vec![
-                make_correlatable(
+            problems: vec![
+                make_problem(
+                    1,
                     "exc-freeze-checkout-spike",
                     EXCEPTION_SPIKE,
-                    "Exception spike draining Checkout Availability budget",
                     "High",
                     &service_id,
-                    "checkout-service",
-                    91.0,
                     now_utc,
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
-                make_correlatable(
-                    "metric-freeze-checkout-drift",
-                    METRIC_DRIFT,
-                    "Error-budget burn rate metric drifted upward",
+                make_problem(
+                    2,
+                    "trace-freeze-checkout-failing",
+                    TRACE_FAILING_OPERATION,
                     "Medium",
                     &service_id,
-                    "checkout-service",
-                    63.0,
                     now_utc - Duration::minutes(2),
-                    None,
-                    None,
+                    Says::Nothing,
                 ),
             ],
-            connected_services: HashMap::new(),
-            expected_primary_fingerprint: "exc-freeze-checkout-spike".to_string(),
-            expected_suppressed_count: 1,
+            caller: None,
+            in_front: "exc-freeze-checkout-spike",
         },
         ci_repair: ClosedLoopCiRepairSpec {
             failing_check_names: vec!["promo-ui-tests".to_string()],
