@@ -87,6 +87,11 @@ rust/crates/ou-domain-core/src/infra_jobs/connection_reads/mod.rs
 rust/crates/ou-domain-core/src/monitors_probes/global_probe_follow_up.rs
   refresh_probe_status: UPDATE Monitor - Node: MonitorService.syncProbeMonitorsSetBased, raw SQL
 
+rust/crates/ou-domain-core/src/network_alert_policy_engine/while_off.rs
+  write: UPDATE Monitor - only whileAlertPolicyIsOff, which the model does not have; the update it is written with starts them
+  turn_off_with_policy: UPDATE Monitor - only whileAlertPolicyIsOff, which the model does not have
+  forget_what_was_left: UPDATE Monitor - only whileAlertPolicyIsOff, which the model does not have
+
 rust/crates/ou-domain-core/src/pg_store/channels.rs
   upsert_verifiable: INSERT {table} - a person's ways to be told have no workflows
   count_failed_guess: UPDATE {table} - a person's ways to be told have no workflows

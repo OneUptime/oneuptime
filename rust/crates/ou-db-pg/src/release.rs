@@ -350,6 +350,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         migration!(timestamp: 1_809_358_560_000, name: "HandHostsBackToTelemetry"),
+        migration!(timestamp: 1_809_358_570_000, name: "KeepMonitorsPeopleTurnedOff"),
     ]
 }
 
