@@ -541,6 +541,7 @@
   "Signed in at:": "登入時間：",
   "Signed out at:": "登出時間：",
   "Single sign-on:": "單一登入：",
+  "Skipped at {{time}}: {{reason}}": "已於 {{time}} 略過：{{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "已有人確認，因此無需升級。",
   "Someone": "某人",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "有人要求了您的 {{product}} 帳戶所在專案的單一登入（SSO）登入連結。下方每個按鈕都會開啟該專案的 SSO 登入頁面。",

@@ -541,6 +541,7 @@
   "Signed in at:": "Angemeldet am:",
   "Signed out at:": "Abgemeldet am:",
   "Single sign-on:": "Single Sign-On:",
+  "Skipped at {{time}}: {{reason}}": "Übersprungen um {{time}}: {{reason}}",
   "Somebody acknowledged it already, so there is nothing to escalate.": "Jemand hat es bereits bestätigt, daher gibt es nichts zu eskalieren.",
   "Someone": "Jemand",
   "Someone asked for the single sign-on (SSO) sign-in links of the projects your {{product}} account is in. Each button below opens that project's SSO sign-in page.": "Jemand hat die Single-Sign-On-Anmeldelinks (SSO) der Projekte angefordert, in denen Ihr {{product}}-Konto ist. Jede Schaltfläche unten öffnet die SSO-Anmeldeseite dieses Projekts.",

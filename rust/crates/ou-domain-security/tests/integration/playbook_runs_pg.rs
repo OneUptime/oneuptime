@@ -51,6 +51,7 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::playbook_approval::{read_run_approval, ApprovalWords, StoredRun};
 use ou_notifications::slack::SlackClient;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
@@ -966,6 +967,71 @@ async fn a_step_that_needs_approval_holds_the_run_until_it_is_approved() -> Test
             "🏁 Playbook **Contain** finished: 3 steps ran.",
         ]
     );
+    Ok(())
+}
+
+/// Somebody declares an incident for the case while the step that would waits for approval. Once
+/// approved the step is skipped, the run goes on, and the approval's message says so and why.
+#[tokio::test]
+async fn an_approved_step_with_nothing_left_to_do_says_that_it_was_skipped() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let severity = json!({ "incidentSeverityId": w.incident_values().await? });
+    let mut declare = step("incident", "Declare Incident", severity.clone());
+    declare["requiresApproval"] = json!(true);
+    let steps = json!([
+        declare,
+        step("after", "Add Case Note", json!({ "note": "After" })),
+    ]);
+    let playbook = w.playbook("Escalate", steps.clone()).await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.run_row(run).await?.0, "Waiting for Approval");
+
+    let at_once = json!([step("now", "Declare Incident", severity)]);
+    let sooner = w.start(w.playbook("Declare", at_once).await?).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(sooner).await?, ["Succeeded"]);
+
+    w.approve(run).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, _, results, _) = w.run_row(run).await?;
+    assert_eq!(status, "Succeeded");
+    assert_eq!(w.step_statuses(run).await?, ["Skipped", "Succeeded"]);
+    let approval = read_run_approval(
+        &StoredRun {
+            project_id: w.project,
+            run_id: run,
+            security_case_id: Some(w.case),
+            security_playbook_id: Some(playbook),
+            automatic_response_policy_id: None,
+            trigger: "Manual",
+            status: &status,
+            steps: &steps,
+            step_results: &results,
+            started_by: None,
+            playbook_name: "Escalate",
+        },
+        0,
+    )
+    .ok_or("the approval")?;
+    let said = ApprovalWords::in_english()
+        .progress(&approval.standing)
+        .ok_or("how the step went")?
+        .text;
+    assert!(
+        said.starts_with("Skipped at ")
+            && said.ends_with(": An incident is already declared for this case."),
+        "{said}"
+    );
+    // Its message, wherever it was sent, is drawn again with that, in the background.
+    for _ in 0..100 {
+        if !w.channels.refreshed.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*w.channels.refreshed.lock(), [run.to_string()]);
     Ok(())
 }
 
