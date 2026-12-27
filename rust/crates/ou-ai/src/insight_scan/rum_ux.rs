@@ -309,11 +309,11 @@ pub(crate) fn js_number(value: f64) -> Value {
 }
 
 /// The project's RUM applications that are not archived, the newest first
-/// (`loadActiveRumApplications`): none when they cannot be read.
+/// (`loadActiveRumApplications`).
 pub async fn load_active_rum_applications(
     pool: &PgPool,
     project_id: Uuid,
-) -> Vec<ActiveRumApplication> {
+) -> Result<Vec<ActiveRumApplication>, String> {
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "appIdentifier" FROM "RumApplication"
             WHERE "projectId" = $1 AND "isArchived" = FALSE AND "deletedAt" IS NULL
@@ -323,15 +323,10 @@ pub async fn load_active_rum_applications(
     .bind(project_id)
     .bind(RUM_UX_MAX_APPLICATIONS_PER_SCAN)
     .fetch_all(pool)
-    .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::debug!(%project_id, %error, "RUM UX detectors: could not load the project's RUM applications");
-            return Vec::new();
-        }
-    };
-    rows.iter()
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(rows
+        .iter()
         .filter_map(|row| {
             let object_id: Uuid = row.try_get("_id").ok()?;
             let id = object_id.to_string();
@@ -361,7 +356,7 @@ pub async fn load_active_rum_applications(
                 app_identifier,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// One change event, as a release is matched with it (`ChangeEvent`'s fields read).

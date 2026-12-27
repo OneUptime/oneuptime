@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime 会自行检查每个案例的响应计划中的步骤，并在这些步骤有效时推进案例。",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime 会检查此监视器，并在满足其标准时创建事件和警报。",
   "OneUptime checks your website or API around the clock.": "OneUptime 全天候检查您的网站或 API。",
+  "OneUptime closed this because it had not been found since {{date}}.": "OneUptime 已关闭此项，因为自 {{date}} 起未再发现它。",
+  "OneUptime closed this because its exception was resolved or archived.": "OneUptime 已关闭此项，因为其异常已解决或归档。",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime 已将此项与{{insight}}一并关闭，二者很可能原因相同。",
   "OneUptime collector": "OneUptime 收集器",
   "OneUptime connects": "OneUptime 进行连接",

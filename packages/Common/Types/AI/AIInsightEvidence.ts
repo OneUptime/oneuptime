@@ -951,6 +951,13 @@ export interface AIInsightEvidence {
    * (ou-ai's insight_scan/related.rs).
    */
   relatedTo?: string | undefined;
+  /*
+   * Why OneUptime closed this insight on its own: its problem was not found
+   * for a week and a day, or its exception was resolved or archived. Written
+   * by the scan (ou-ai's insight_scan/over.rs), and taken away when a person
+   * reopens it.
+   */
+  closedBecause?: "NotFound" | "ExceptionClosed" | undefined;
 }
 
 export default AIInsightEvidence;

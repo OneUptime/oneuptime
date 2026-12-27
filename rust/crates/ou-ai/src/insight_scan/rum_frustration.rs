@@ -748,25 +748,20 @@ fn rank_spikes(mut qualifying: Vec<Qualifying>) -> Vec<Qualifying> {
     deduped
 }
 
-/// Reads the pages of the apps, or nothing when they cannot be read.
+/// Reads the pages of the apps.
 async fn read_frustration_rows(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     apps: &[ActiveRumApplication],
     windows: FrustrationWindows,
-) -> Vec<FrustrationRouteRow> {
+) -> Result<Vec<FrustrationRouteRow>, String> {
     let ids: Vec<String> = apps.iter().map(|app| app.object_id.to_string()).collect();
     let statement = frustration_statement(project_id, &ids, windows);
-    match clickhouse
+    let rows = clickhouse
         .query_statement_json_values(&statement, &interactive_read_settings())
         .await
-    {
-        Ok(rows) => parse_frustration_rows(&rows),
-        Err(error) => {
-            tracing::debug!(%project_id, %error, "RumFrustrationSpikeDetector: could not read the RUM sessions (missing table or unavailable)");
-            Vec::new()
-        }
-    }
+        .map_err(|error| error.to_string())?;
+    Ok(parse_frustration_rows(&rows))
 }
 
 /// Node's `RumFrustrationSpikeDetector`. Reads the project's RUM applications in Postgres and
@@ -781,10 +776,8 @@ impl InsightDetector for RumFrustrationSpikeDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
-        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await;
+        let clickhouse = ctx.telemetry_database()?;
+        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await?;
         if apps.is_empty() {
             return Ok(Vec::new());
         }
@@ -793,7 +786,7 @@ impl InsightDetector for RumFrustrationSpikeDetector {
             .map(|app| (app.id.to_lowercase(), app))
             .collect();
         let windows = FrustrationWindows::at(ctx.now);
-        let rows = read_frustration_rows(clickhouse, ctx.project_id, &apps, windows).await;
+        let rows = read_frustration_rows(clickhouse, ctx.project_id, &apps, windows).await?;
 
         let qualifying: Vec<Qualifying> = rows
             .into_iter()

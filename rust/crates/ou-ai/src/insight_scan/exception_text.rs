@@ -330,10 +330,10 @@ pub struct NewExceptionDetail<'a> {
     pub message: &'a str,
     /// What it was raised in: a service, a host or another resource.
     pub place: Option<&'a Place>,
+    /// Whether it was told of before and closed: it is new no more, but back.
+    pub is_back: bool,
     /// When it was first seen.
     pub first_seen_at: Option<DateTime<Utc>>,
-    /// How far back "new" reaches.
-    pub lookback_hours: i64,
     /// Its occurrences, every group's summed.
     pub total_occurrence_count: i64,
     /// The exception groups (stack variants) counted together.
@@ -345,7 +345,11 @@ pub struct NewExceptionDetail<'a> {
 /// A new exception's evidence as a person reads it on its insight.
 pub fn build_new_exception_detail(detail: &NewExceptionDetail<'_>) -> String {
     let mut lines = vec![
-        plain("**New exception detected**"),
+        plain(if detail.is_back {
+            "**Exception is back**"
+        } else {
+            "**New exception detected**"
+        }),
         plain(""),
         line(&["- Exception: `", "`"], &[detail.label]),
     ];
@@ -359,11 +363,7 @@ pub fn build_new_exception_detail(detail: &NewExceptionDetail<'_>) -> String {
         ));
     }
     let first_seen = format_first_seen(detail.first_seen_at);
-    let lookback = detail.lookback_hours.to_string();
-    lines.push(line(
-        &["- First seen: ", " (within the last ", "h)"],
-        &[&first_seen, &lookback],
-    ));
+    lines.push(line(&["- First seen: ", ""], &[&first_seen]));
     let total = format_count(detail.total_occurrence_count as f64);
     lines.push(line(&["- Occurrences so far: ", ""], &[&total]));
     if detail.group_count > 1 {
@@ -610,8 +610,8 @@ mod tests {
                 label: "TypeError: boom",
                 message: "boom",
                 place: Some(place),
+                is_back: false,
                 first_seen_at: None,
-                lookback_hours: 24,
                 total_occurrence_count: 3,
                 group_count: 1,
                 own_code: None,
@@ -659,20 +659,24 @@ mod tests {
                 line_number: 42,
             }],
         };
-        let detail = build_new_exception_detail(&NewExceptionDetail {
-            label: "TypeError: boom",
-            message: "boom",
-            place: None,
-            first_seen_at: None,
-            lookback_hours: 48,
-            total_occurrence_count: 3,
-            group_count: 2,
-            own_code: Some(&own_code),
-        });
+        let detail = |is_back| {
+            build_new_exception_detail(&NewExceptionDetail {
+                label: "TypeError: boom",
+                message: "boom",
+                place: None,
+                is_back,
+                first_seen_at: None,
+                total_occurrence_count: 3,
+                group_count: 2,
+                own_code: Some(&own_code),
+            })
+        };
+        let says = "- Exception: `TypeError: boom`\n- First seen: unknown\n- Occurrences so far: 3\n- Raised from 2 distinct stack traces (same exception type and message — counted together as one failure mode)\n\n**Your code in its stack trace**\n\n- `getOrder` at `src/orders.ts:42`";
         assert_eq!(
-            detail,
-            "**New exception detected**\n\n- Exception: `TypeError: boom`\n- First seen: unknown (within the last 48h)\n- Occurrences so far: 3\n- Raised from 2 distinct stack traces (same exception type and message — counted together as one failure mode)\n\n**Your code in its stack trace**\n\n- `getOrder` at `src/orders.ts:42`"
+            detail(false),
+            format!("**New exception detected**\n\n{says}")
         );
+        assert_eq!(detail(true), format!("**Exception is back**\n\n{says}"));
     }
 
     #[test]

@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime は各ケースの対応計画のステップを自らチェックし、それらが維持されていればケースを先に進めることができます。",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime はこのモニターをチェックし、条件に一致するとインシデントとアラートを作成します。",
   "OneUptime checks your website or API around the clock.": "OneUptime が Web サイトや API を 24 時間チェックします。",
+  "OneUptime closed this because it had not been found since {{date}}.": "{{date}} 以降は見つかっていなかったため、OneUptime はこれを閉じました。",
+  "OneUptime closed this because its exception was resolved or archived.": "例外が解決またはアーカイブされたため、OneUptime はこれを閉じました。",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime はこれを{{insight}}と一緒に閉じました。原因が同じである可能性が高いためです。",
   "OneUptime collector": "OneUptime コレクター",
   "OneUptime connects": "OneUptime が接続",

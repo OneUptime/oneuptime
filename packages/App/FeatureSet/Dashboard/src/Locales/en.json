@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime checks this monitor and opens incidents and alerts when its criteria match.",
   "OneUptime checks your website or API around the clock.": "OneUptime checks your website or API around the clock.",
+  "OneUptime closed this because it had not been found since {{date}}.": "OneUptime closed this because it had not been found since {{date}}.",
+  "OneUptime closed this because its exception was resolved or archived.": "OneUptime closed this because its exception was resolved or archived.",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime closed this together with {{insight}}, which most likely has the same cause.",
   "OneUptime collector": "OneUptime collector",
   "OneUptime connects": "OneUptime connects",

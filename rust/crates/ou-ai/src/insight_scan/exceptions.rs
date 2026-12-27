@@ -7,7 +7,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{ChParamType, QuerySettings, Statement};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres, Row};
 use uuid::Uuid;
 
 use super::about::{places, Place};
@@ -16,6 +18,8 @@ use super::exception_text::{
     build_new_exception_detail, read_own_code, sanitize_exception_message, ExceptionOwnCodeReading,
     ExceptionSpikeDetail, NewExceptionDetail, EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
 };
+use super::over::OVER_AFTER_DAYS;
+use super::store::STATUS_DISMISSED;
 use super::{
     clickhouse_time, to_fixed, DetectorContext, InsightCandidate, InsightDetector, EXCEPTION_SPIKE,
     NEW_EXCEPTION, SEVERITY_HIGH, SEVERITY_MEDIUM,
@@ -28,7 +32,7 @@ pub const NON_ACTIONABLE_ERROR_CLASSES: [&str; 2] = ["user-error", "expected-den
 /// Only exceptions first seen this recently are new: over two days, so that what fails once a
 /// night is found again in its second night. An older one is looked at for spikes.
 pub const NEW_EXCEPTION_LOOKBACK_HOURS: i64 = 48;
-/// A new exception is found while it goes on: it was raised this recently.
+/// An exception is found while it goes on: it was raised this recently.
 pub const NEW_EXCEPTION_ONGOING_HOURS: i64 = 1;
 /// For this long after a service, a host or another resource became known, nobody can tell which
 /// of its exceptions are new and which it always had: only one that is loud is filed.
@@ -41,6 +45,8 @@ pub const NEW_EXCEPTION_HIGH_SEVERITY_OCCURRENCE_COUNT: i64 = 50;
 pub const NEW_EXCEPTION_GROUP_SCAN_LIMIT: i64 = 100;
 /// How many new failure modes one scan files.
 pub const NEW_EXCEPTION_CANDIDATE_LIMIT: usize = 25;
+/// How many groups one scan reads of the exceptions that an insight told of before.
+const TOLD_EXCEPTION_GROUP_SCAN_LIMIT: i64 = 1000;
 
 /// The spike window.
 pub const EXCEPTION_SPIKE_RECENT_WINDOW_HOURS: i64 = 1;
@@ -87,7 +93,7 @@ impl ExceptionGroupRow {
     }
 }
 
-fn exception_group_of_row(row: &sqlx::postgres::PgRow) -> Result<ExceptionGroupRow, sqlx::Error> {
+fn exception_group_of_row(row: &PgRow) -> Result<ExceptionGroupRow, sqlx::Error> {
     Ok(ExceptionGroupRow {
         id: row.try_get("_id")?,
         message: row.try_get("message")?,
@@ -103,11 +109,35 @@ fn exception_group_of_row(row: &sqlx::postgres::PgRow) -> Result<ExceptionGroupR
     })
 }
 
-fn non_actionable_error_classes() -> Vec<String> {
-    NON_ACTIONABLE_ERROR_CLASSES
-        .iter()
-        .map(|class| (*class).to_string())
-        .collect()
+/// The groups `e` of the project `$1` that a finding may be about, as `which` says: none that
+/// somebody closed, none of the classes `$2` ([`NON_ACTIONABLE_ERROR_CLASSES`]), and none that was
+/// merged into another one, on which it counts already.
+fn open_groups(which: &str) -> String {
+    format!(
+        r#"SELECT e."_id", e."message", e."exceptionType", e."fingerprint", e."occuranceCount",
+                  e."firstSeenAt", e."lastSeenAt", e."primaryEntityId"
+             FROM "TelemetryException" e
+            WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
+              AND e."mergedIntoTelemetryExceptionId" IS NULL
+              AND e."formerFingerprintOfTelemetryExceptionId" IS NULL
+              AND e."isResolved" = FALSE AND e."isArchived" = FALSE
+              AND NOT (e."errorClass" = ANY($2))
+              AND {which}"#
+    )
+}
+
+async fn read_groups(
+    pool: &PgPool,
+    query: Query<'_, Postgres, PgArguments>,
+) -> Result<Vec<ExceptionGroupRow>, String> {
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(exception_group_of_row)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
 }
 
 /// Whether a new failure mode is filed, and how urgent it is. Where `place` became known less than
@@ -289,9 +319,132 @@ fn iso(at: Option<DateTime<Utc>>) -> Option<String> {
     at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-/// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`), as long as
-/// it goes on. Postgres only. What was merged into another exception counts on that one already,
-/// so it is no finding of its own.
+/// A failure mode that is told of, or was before and goes on.
+struct Told {
+    mode: NewExceptionFailureMode,
+    severity: &'static str,
+    /// Whether an insight about it was closed before: it is back.
+    is_back: bool,
+}
+
+impl Told {
+    fn fingerprint(&self) -> String {
+        fingerprint_of(&self.mode)
+    }
+}
+
+/// What the insight about a new exception is known by.
+fn fingerprint_of(mode: &NewExceptionFailureMode) -> String {
+    format!("new-exception:{}", mode.failure_mode_key)
+}
+
+/// The failure modes first seen since `new_since` that went on since `ongoing_since`.
+async fn new_failure_modes(
+    ctx: &DetectorContext<'_>,
+    new_since: DateTime<Utc>,
+    ongoing_since: DateTime<Utc>,
+) -> Result<Vec<NewExceptionFailureMode>, String> {
+    // Those that go on come first: the others only add to the count of their failure mode.
+    let sql = open_groups(
+        r#"e."firstSeenAt" >= $3 AND e."occuranceCount" >= $4
+            ORDER BY (e."lastSeenAt" >= $5) IS TRUE DESC, e."occuranceCount" DESC,
+                     e."firstSeenAt" ASC
+            LIMIT $6"#,
+    );
+    let groups = read_groups(
+        ctx.pool,
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ctx.project_id)
+            .bind(&NON_ACTIONABLE_ERROR_CLASSES[..])
+            .bind(new_since)
+            .bind(i32::try_from(NEW_EXCEPTION_MIN_OCCURRENCE_COUNT).unwrap_or(i32::MAX))
+            .bind(ongoing_since)
+            .bind(NEW_EXCEPTION_GROUP_SCAN_LIMIT),
+    )
+    .await?;
+    let mut ongoing = bucket_into_failure_modes(&groups);
+    ongoing.retain(|mode| mode.last_seen_at.is_some_and(|at| at >= ongoing_since));
+    Ok(ongoing)
+}
+
+/// The failure modes that are new no more, went on since `ongoing_since`, and were told of. They
+/// are found as long as their insight is open, as severe as that says, and when it was resolved
+/// they are back. Of what a person resolved more than [`OVER_AFTER_DAYS`] ago nobody knows whether
+/// it was gone in between: only a rise of it is told ([`ExceptionSpikeDetector`]), as of what was
+/// dismissed.
+async fn told_failure_modes(
+    ctx: &DetectorContext<'_>,
+    new_since: DateTime<Utc>,
+    ongoing_since: DateTime<Utc>,
+) -> Result<Vec<Told>, String> {
+    let sql = open_groups(
+        r#"e."firstSeenAt" < $3 AND e."lastSeenAt" >= $4
+              AND EXISTS (
+                SELECT 1 FROM "AIInsight" i
+                  JOIN "TelemetryException" told ON told."_id" = i."telemetryExceptionId"
+                 WHERE i."projectId" = $1 AND i."insightType" = $5 AND i."status" <> $6
+                   AND i."deletedAt" IS NULL
+                   AND told."primaryEntityId" = e."primaryEntityId"
+                   AND told."exceptionType" IS NOT DISTINCT FROM e."exceptionType")
+            ORDER BY e."occuranceCount" DESC
+            LIMIT $7"#,
+    );
+    let groups = read_groups(
+        ctx.pool,
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(ctx.project_id)
+            .bind(&NON_ACTIONABLE_ERROR_CLASSES[..])
+            .bind(new_since)
+            .bind(ongoing_since)
+            .bind(NEW_EXCEPTION)
+            .bind(STATUS_DISMISSED)
+            .bind(TOLD_EXCEPTION_GROUP_SCAN_LIMIT),
+    )
+    .await?;
+    let modes = bucket_into_failure_modes(&groups);
+    // By the last insight of each.
+    let told_of: Vec<(String, bool, bool)> = sqlx::query_as(
+        r#"SELECT "fingerprint", "isOpen" AND "severity" = 'High', "insights" > 1 OR NOT "isOpen"
+             FROM (SELECT DISTINCT ON ("fingerprint") "fingerprint", "severity", "status",
+                          "humanVerdictAt", "lastSeenAt",
+                          "status" NOT IN ('Resolved', 'Dismissed') AS "isOpen",
+                          COUNT(*) OVER (PARTITION BY "fingerprint") AS "insights"
+                     FROM "AIInsight"
+                    WHERE "projectId" = $1 AND "fingerprint" = ANY($2) AND "deletedAt" IS NULL
+                    ORDER BY "fingerprint", "createdAt" DESC) told
+            WHERE "isOpen" OR ("status" = 'Resolved'
+                               AND ("humanVerdictAt" IS NULL
+                                    OR GREATEST("humanVerdictAt", "lastSeenAt") >= $3))"#,
+    )
+    .bind(ctx.project_id)
+    .bind(modes.iter().map(fingerprint_of).collect::<Vec<_>>())
+    .bind(ctx.now - ChronoDuration::days(OVER_AFTER_DAYS))
+    .fetch_all(ctx.pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let told_of: HashMap<String, (bool, bool)> = told_of
+        .into_iter()
+        .map(|(fingerprint, is_severe, is_back)| (fingerprint, (is_severe, is_back)))
+        .collect();
+    Ok(modes
+        .into_iter()
+        .filter_map(|mode| {
+            let (is_severe, is_back) = *told_of.get(&fingerprint_of(&mode))?;
+            Some(Told {
+                mode,
+                severity: if is_severe {
+                    SEVERITY_HIGH
+                } else {
+                    SEVERITY_MEDIUM
+                },
+                is_back,
+            })
+        })
+        .collect())
+}
+
+/// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`), found as
+/// long as it goes on and its insight is open, and again when it is back. Postgres only.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewExceptionDetector;
 
@@ -302,54 +455,27 @@ impl InsightDetector for NewExceptionDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let first_seen_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
+        let new_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
         let ongoing_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_ONGOING_HOURS);
-        // Those that go on come first: the others only add to the count of their failure mode.
-        let rows = sqlx::query(
-            r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
-                      "firstSeenAt", "lastSeenAt", "primaryEntityId"
-               FROM "TelemetryException"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "mergedIntoTelemetryExceptionId" IS NULL
-                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
-                 AND "firstSeenAt" >= $2
-                 AND "isResolved" = FALSE
-                 AND "isArchived" = FALSE
-                 AND NOT ("errorClass" = ANY($3))
-                 AND "occuranceCount" >= $4
-               ORDER BY ("lastSeenAt" >= $5) IS TRUE DESC, "occuranceCount" DESC, "firstSeenAt" ASC
-               LIMIT $6"#,
-        )
-        .bind(ctx.project_id)
-        .bind(first_seen_since)
-        .bind(non_actionable_error_classes())
-        .bind(i32::try_from(NEW_EXCEPTION_MIN_OCCURRENCE_COUNT).unwrap_or(i32::MAX))
-        .bind(ongoing_since)
-        .bind(NEW_EXCEPTION_GROUP_SCAN_LIMIT)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        let groups = rows
+        let new = new_failure_modes(ctx, new_since, ongoing_since).await?;
+        let mut told = told_failure_modes(ctx, new_since, ongoing_since).await?;
+        let raised_in: Vec<Uuid> = new
             .iter()
-            .map(exception_group_of_row)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-
-        let mut ongoing = bucket_into_failure_modes(&groups);
-        ongoing.retain(|mode| mode.last_seen_at.is_some_and(|at| at >= ongoing_since));
-        let raised_in: Vec<Uuid> = ongoing
-            .iter()
+            .chain(told.iter().map(|told| &told.mode))
             .filter_map(|mode| mode.representative.primary_entity_id)
             .collect();
         let places = places(ctx.pool, ctx.project_id, &raised_in).await;
-        let mut found: Vec<(NewExceptionFailureMode, &'static str)> = ongoing
+        let mut found: Vec<Told> = new
             .into_iter()
             .filter_map(|mode| {
                 let place = mode.representative.place(&places);
                 let severity =
                     evaluate_new_exception(mode.total_occurrence_count, mode.first_seen_at, place)?;
-                Some((mode, severity))
+                Some(Told {
+                    mode,
+                    severity,
+                    is_back: false,
+                })
             })
             .collect();
         if found.len() > NEW_EXCEPTION_CANDIDATE_LIMIT {
@@ -360,65 +486,87 @@ impl InsightDetector for NewExceptionDetector {
             );
             found.truncate(NEW_EXCEPTION_CANDIDATE_LIMIT);
         }
+        let new: BTreeSet<String> = found.iter().map(Told::fingerprint).collect();
+        told.retain(|told| !new.contains(&told.fingerprint()));
+        found.append(&mut told);
         let ids: Vec<Uuid> = found
             .iter()
-            .map(|(mode, _)| mode.representative.id)
+            .map(|told| told.mode.representative.id)
             .collect();
         let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
+        Ok(found
+            .iter()
+            .map(|told| {
+                let representative = &told.mode.representative;
+                told_candidate(
+                    told,
+                    representative.place(&places),
+                    own_code.get(&representative.id),
+                )
+            })
+            .collect())
+    }
+}
 
-        let mut candidates = Vec::with_capacity(found.len());
-        for (mode, severity) in found {
-            let place = mode.representative.place(&places);
-            let service_id = place.and_then(Place::service_id);
-            let label = build_exception_label(
-                mode.representative.exception_type.as_deref(),
-                Some(&mode.safe_message),
-                EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
-            );
-            let code = own_code.get(&mode.representative.id);
+/// The finding about a failure mode, raised in `place`.
+fn told_candidate(
+    told: &Told,
+    place: Option<&Place>,
+    own_code: Option<&ExceptionOwnCodeReading>,
+) -> InsightCandidate {
+    let mode = &told.mode;
+    let service_id = place.and_then(Place::service_id);
+    let label = build_exception_label(
+        mode.representative.exception_type.as_deref(),
+        Some(&mode.safe_message),
+        EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
+    );
 
-            let mut fields = Map::new();
-            fields.insert("exceptionMessage".to_string(), json!(mode.safe_message));
-            if let Some(kind) = &mode.representative.exception_type {
-                fields.insert("exceptionType".to_string(), json!(kind));
-            }
-            fields.insert(
-                "totalOccurrenceCount".to_string(),
-                json!(mode.total_occurrence_count),
-            );
-            fields.insert(
-                "distinctExceptionGroupCount".to_string(),
-                json!(mode.group_count),
-            );
-            if let Some(first_seen) = iso(mode.first_seen_at) {
-                fields.insert("firstSeenAt".to_string(), json!(first_seen));
-            }
+    let mut fields = Map::new();
+    fields.insert("exceptionMessage".to_string(), json!(mode.safe_message));
+    if let Some(kind) = &mode.representative.exception_type {
+        fields.insert("exceptionType".to_string(), json!(kind));
+    }
+    fields.insert(
+        "totalOccurrenceCount".to_string(),
+        json!(mode.total_occurrence_count),
+    );
+    fields.insert(
+        "distinctExceptionGroupCount".to_string(),
+        json!(mode.group_count),
+    );
+    // What is back began again as it was found, not when it was first seen.
+    if let Some(first_seen) = iso(mode.first_seen_at).filter(|_| !told.is_back) {
+        fields.insert("firstSeenAt".to_string(), json!(first_seen));
+    }
 
-            candidates.push(InsightCandidate {
-                insight_type: NEW_EXCEPTION,
-                fingerprint: format!("new-exception:{}", mode.failure_mode_key),
-                title: format!("New exception: {label}{}", in_place(place)),
-                detail_markdown: build_new_exception_detail(&NewExceptionDetail {
-                    label: &label,
-                    message: &mode.safe_message,
-                    place,
-                    first_seen_at: mode.first_seen_at,
-                    lookback_hours: NEW_EXCEPTION_LOOKBACK_HOURS,
-                    total_occurrence_count: mode.total_occurrence_count,
-                    group_count: mode.group_count,
-                    own_code: code,
-                }),
-                severity,
-                evidence: exception_evidence(fields, service_id, code),
-                service_name: place.map(|place| place.name.clone()),
-                resource_id: mode.representative.primary_entity_id,
-                telemetry_service_id: service_id,
-                telemetry_exception_id: Some(mode.representative.id),
-                trace_id: None,
-                metric_name: None,
-            });
-        }
-        Ok(candidates)
+    let what = if told.is_back {
+        "Exception is back"
+    } else {
+        "New exception"
+    };
+    InsightCandidate {
+        insight_type: NEW_EXCEPTION,
+        fingerprint: told.fingerprint(),
+        title: format!("{what}: {label}{}", in_place(place)),
+        detail_markdown: build_new_exception_detail(&NewExceptionDetail {
+            label: &label,
+            message: &mode.safe_message,
+            place,
+            is_back: told.is_back,
+            first_seen_at: mode.first_seen_at,
+            total_occurrence_count: mode.total_occurrence_count,
+            group_count: mode.group_count,
+            own_code,
+        }),
+        severity: told.severity,
+        evidence: exception_evidence(fields, service_id, own_code),
+        service_name: place.map(|place| place.name.clone()),
+        resource_id: mode.representative.primary_entity_id,
+        telemetry_service_id: service_id,
+        telemetry_exception_id: Some(mode.representative.id),
+        trace_id: None,
+        metric_name: None,
     }
 }
 
@@ -547,9 +695,7 @@ async fn count_occurrences_in_windows(
     prior_start: DateTime<Utc>,
     recent_start: DateTime<Utc>,
 ) -> Result<HashMap<String, (u64, u64)>, String> {
-    let Some(clickhouse) = ctx.clickhouse else {
-        return Err("no telemetry database to count occurrences in".to_string());
-    };
+    let clickhouse = ctx.telemetry_database()?;
     let (prior_start, recent_start, now) = (
         clickhouse_time(prior_start),
         clickhouse_time(recent_start),
@@ -602,35 +748,21 @@ impl InsightDetector for ExceptionSpikeDetector {
             recent_start - ChronoDuration::hours(EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS);
         let new_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
 
-        let rows = sqlx::query(
-            r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
-                      "firstSeenAt", "lastSeenAt", "primaryEntityId"
-               FROM "TelemetryException"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "mergedIntoTelemetryExceptionId" IS NULL
-                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
-                 AND "lastSeenAt" >= $2
-                 AND "firstSeenAt" < $3
-                 AND "isResolved" = FALSE
-                 AND "isArchived" = FALSE
-                 AND NOT ("errorClass" = ANY($4))
-               ORDER BY "occuranceCount" DESC
-               LIMIT $5"#,
+        let sql = open_groups(
+            r#"e."lastSeenAt" >= $3 AND e."firstSeenAt" < $4
+                ORDER BY e."occuranceCount" DESC
+                LIMIT $5"#,
+        );
+        let exceptions = read_groups(
+            ctx.pool,
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(ctx.project_id)
+                .bind(&NON_ACTIONABLE_ERROR_CLASSES[..])
+                .bind(recent_start)
+                .bind(new_since)
+                .bind(EXCEPTION_SPIKE_CANDIDATE_LIMIT),
         )
-        .bind(ctx.project_id)
-        .bind(recent_start)
-        .bind(new_since)
-        .bind(non_actionable_error_classes())
-        .bind(EXCEPTION_SPIKE_CANDIDATE_LIMIT)
-        .fetch_all(ctx.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        let exceptions: Vec<ExceptionGroupRow> = rows
-            .iter()
-            .map(exception_group_of_row)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
+        .await?;
 
         let counted: Vec<(ExceptionGroupRow, String)> = exceptions
             .into_iter()

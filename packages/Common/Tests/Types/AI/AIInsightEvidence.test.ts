@@ -33,7 +33,7 @@ import { PerformanceFindingType } from "../../../Types/AI/CodeFixTaskContext";
 
 type EvidenceSection = Exclude<
   keyof AIInsightEvidence,
-  "impactPriority" | "codeOwners" | "relatedTo"
+  "impactPriority" | "codeOwners" | "relatedTo" | "closedBecause"
 >;
 
 /*

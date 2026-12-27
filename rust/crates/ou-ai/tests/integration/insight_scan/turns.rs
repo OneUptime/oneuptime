@@ -9,19 +9,19 @@ use ou_cache::{AtomicCacheBackend, CacheError};
 
 use super::*;
 
-/// Every scan has its hourly looks, as if an hour had passed since the last one.
+/// Whether each scan has its hourly and daily looks, as if the time for them had passed.
 #[derive(Debug)]
-struct EveryScanLooks;
+pub(super) struct LooksAreDue(pub(super) bool);
 
 #[async_trait]
-impl AtomicCacheBackend for EveryScanLooks {
+impl AtomicCacheBackend for LooksAreDue {
     async fn set_if_absent(
         &self,
         _key: &str,
         _value: String,
         _ttl: StdDuration,
     ) -> Result<bool, CacheError> {
-        Ok(true)
+        Ok(self.0)
     }
 
     async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
@@ -160,7 +160,7 @@ async fn ten_slow_services_have_their_finding_after_four_looks() -> TestResult {
         products(&pool, ""),
         Some(Arc::new(LocalCacheBackend::new(100)) as Arc<dyn CacheBackend>),
     )
-    .with_look_claims(Arc::new(EveryScanLooks));
+    .with_look_claims(Arc::new(LooksAreDue(true)));
     // The services in the order of their turns.
     let turns = services[1..].iter().chain(&services[..1]);
     let of_service = |id: &Uuid| format!("trace-slow:{id}:GET /orders");
@@ -247,7 +247,7 @@ async fn the_look_at_metrics_comes_to_every_service_in_its_turn() -> TestResult 
         products(&pool, ""),
         Some(Arc::new(LocalCacheBackend::new(100)) as Arc<dyn CacheBackend>),
     )
-    .with_look_claims(Arc::new(EveryScanLooks));
+    .with_look_claims(Arc::new(LooksAreDue(true)));
     for found_after in [3, 5] {
         scanner.scan_all_projects(&never_out_of_time).await;
         let found: Vec<String> =
@@ -288,7 +288,7 @@ async fn rare_slow_reports_do_not_hide_a_slow_checkout() -> TestResult {
         .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
         .await?;
     let scanner = InsightScanner::new(pool.clone(), Some(clickhouse), products(&pool, ""), None)
-        .with_look_claims(Arc::new(EveryScanLooks));
+        .with_look_claims(Arc::new(LooksAreDue(true)));
     scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(
         slow_operations(&pool, project_id).await?,

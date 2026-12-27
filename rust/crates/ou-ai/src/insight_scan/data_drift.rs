@@ -245,9 +245,7 @@ impl InsightDetector for DataDriftDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let settings = QuerySettings {
             max_execution_time_secs: Some(READ_TIME_LIMIT_SECONDS),
             timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),

@@ -16,6 +16,7 @@ use futures::stream::{self, StreamExt};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_workers::receiving_coverage::ReceivingCoverage;
 use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -36,6 +37,7 @@ use super::logs::LogLook;
 use super::looks::{claim_look, LookSchedule};
 use super::metric_drift::{MetricDriftDetector, METRIC_DRIFT_LOOK};
 use super::metrics::MetricLook;
+use super::over::end_what_is_over;
 use super::priority_ranker::rank_candidates_for_scan;
 use super::product_funnel::ProductFunnelDropDetector;
 use super::profiles::ProfileHotspotDetector;
@@ -247,6 +249,8 @@ pub struct InsightScanSummary {
     pub suppressed: u64,
     /// The new findings past a project's per-scan cap.
     pub dropped_by_cap: u64,
+    /// The open insights whose problem was over.
+    pub ended: u64,
     /// The noted insights that ask for attention now.
     pub now_asking: u64,
     /// The triages started.
@@ -264,6 +268,7 @@ impl InsightScanSummary {
         self.refreshed += project.refreshed;
         self.suppressed += project.suppressed;
         self.dropped_by_cap += project.dropped_by_cap;
+        self.ended += project.ended;
         self.now_asking += project.now_asking;
         self.triages += project.triages;
         self.fixes += project.fixes;
@@ -281,6 +286,8 @@ pub struct ProjectScanSummary {
     pub suppressed: u64,
     /// The new findings past the per-scan cap.
     pub dropped_by_cap: u64,
+    /// The open insights whose problem was over.
+    pub ended: u64,
     /// The noted insights that ask for attention now.
     pub now_asking: u64,
     /// The triages started.
@@ -289,10 +296,20 @@ pub struct ProjectScanSummary {
     pub fixes: u64,
 }
 
+/// What the looks of a project's scan came to.
+struct Looks {
+    /// The looks that were due, beside those of every scan.
+    due: Vec<LookSchedule>,
+    /// The kinds of insights that were looked for, found or not.
+    looked_for: Vec<&'static str>,
+}
+
 /// The `AIInsight:ScanForInsights` job.
 #[derive(Clone)]
 pub struct InsightScanner {
     pool: PgPool,
+    /// When this server was receiving: what was not found while it was not is not over.
+    receiving: ReceivingCoverage,
     clickhouse: Option<ClickHouseClient>,
     server_products: ServerProducts,
     cache: Option<Arc<dyn CacheBackend>>,
@@ -349,6 +366,7 @@ impl InsightScanner {
         cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
         Self {
+            receiving: ReceivingCoverage::new(pool.clone()),
             pool,
             clickhouse,
             server_products,
@@ -584,8 +602,9 @@ impl InsightScanner {
     }
 
     /// One project's scan (Node's `scanProjectForInsights`): every detector runs on its own - one
-    /// failing does not blind the others - and what they find is filed as noted. Then what may ask
-    /// for attention does ([`super::attention`]), and what waits for a triage gets one.
+    /// failing does not blind the others - and what they find is filed as noted. Then what is over
+    /// ends ([`super::over`]), what may ask for attention does ([`super::attention`]), and what
+    /// waits for a triage gets one.
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
         self.scan_project_in_run(project, Utc::now(), &|| false)
             .await
@@ -610,15 +629,31 @@ impl InsightScanner {
                 return ProjectScanSummary::default();
             }
         };
-        let (mut summary, due) = self
-            .find_insights(project, run_started_at, &set_apart)
-            .await;
-        self.have_them_ask(project.id, &set_apart, &mut summary)
+        let mut summary = ProjectScanSummary::default();
+        let looks = self
+            .find_insights(project, run_started_at, &set_apart, &mut summary)
             .await;
         let still_found = match self.cache.as_deref() {
             Some(cache) => StillFound::load(cache, project.id).await,
             None => StillFound::default(),
         };
+        let ended = end_what_is_over(
+            &self.pool,
+            &self.receiving,
+            project.id,
+            &looks.looked_for,
+            &still_found,
+        );
+        match ended.await {
+            Ok(ended) => summary.ended = ended,
+            Err(error) => tracing::error!(
+                project_id = %project.id,
+                error = %error,
+                "AI Insights: could not tell which of the open insights are over; the next scan does"
+            ),
+        }
+        self.have_them_ask(project.id, &set_apart, &mut summary)
+            .await;
         if let Some(project_llm) = &self.project_llm {
             let starter = InvestigationStarter {
                 pool: &self.pool,
@@ -638,7 +673,7 @@ impl InsightScanner {
             // A product's pull requests are opened on its own look (`getLaneLook`).
             let is_lane_due = |lane: TelemetryAiLane| {
                 let look = look_of_lane(lane);
-                look.is_on_every_scan() || due.contains(&look)
+                look.is_on_every_scan() || looks.due.contains(&look)
             };
             let sweep =
                 start_waiting_fixes(code, project.id, &still_found, &is_lane_due, out_of_time);
@@ -662,14 +697,14 @@ impl InsightScanner {
         summary
     }
 
-    /// The project's findings, filed, and the looks of this scan that were due.
+    /// Files the project's findings.
     async fn find_insights(
         &self,
         project: &ScannedProject,
         run_started_at: chrono::DateTime<Utc>,
         set_apart: &SetApart,
-    ) -> (ProjectScanSummary, Vec<LookSchedule>) {
-        let mut summary = ProjectScanSummary::default();
+        summary: &mut ProjectScanSummary,
+    ) -> Looks {
         let now = Utc::now();
 
         // A look that runs less often than every scan runs on the project's first scan of its
@@ -702,6 +737,7 @@ impl InsightScanner {
         };
         let kept = self.cache.as_deref().map(Kept);
         let mut candidates: Vec<InsightCandidate> = Vec::new();
+        let mut looked_for: Vec<&'static str> = Vec::new();
         for detector in project.detectors(&is_due) {
             let insight_type = detector.insight_type();
             // How people's verdicts on what the detector filed tuned it (Node's
@@ -723,17 +759,21 @@ impl InsightScanner {
                 ..ctx
             };
             match detector.detect(&tuned).await {
-                Ok(found) => candidates.extend(found),
+                Ok(found) => {
+                    candidates.extend(found);
+                    looked_for.push(insight_type);
+                }
                 Err(error) => tracing::error!(
                     project_id = %project.id,
-                    insight_type = detector.insight_type(),
+                    insight_type,
                     error = %error,
                     "AI Insights: a detector failed; continuing with the others"
                 ),
             }
         }
+        let looks = Looks { due, looked_for };
         if candidates.is_empty() {
-            return (summary, due);
+            return looks;
         }
 
         // Rank candidate findings by business & user impact priority before applying
@@ -756,7 +796,7 @@ impl InsightScanner {
         if let Some(cache) = self.cache.as_deref() {
             come_first(cache, project.id, &result.past_cap).await;
         }
-        (summary, due)
+        looks
     }
 
     /// Has the project's noted insights that may ask for attention now do so.

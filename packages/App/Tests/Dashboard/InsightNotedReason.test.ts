@@ -101,4 +101,22 @@ describe("why OneUptime closed an insight that no person closed", () => {
       relatedTo: FIRST,
     });
   });
+
+  test("it was not found for a while, or its exception was closed", () => {
+    const insight: AIInsight = new AIInsight();
+    insight.lastSeenAt = new Date("2026-03-12T10:00:00Z");
+    // What it waited behind does not matter then.
+    insight.evidence = { closedBecause: "NotFound", relatedTo: FIRST };
+    expect(getInsightClosedReason(insight)).toEqual({
+      sentence:
+        "OneUptime closed this because it had not been found since {{date}}.",
+      date: insight.lastSeenAt,
+    });
+
+    insight.evidence = { closedBecause: "ExceptionClosed", relatedTo: FIRST };
+    expect(getInsightClosedReason(insight)).toEqual({
+      sentence:
+        "OneUptime closed this because its exception was resolved or archived.",
+    });
+  });
 });

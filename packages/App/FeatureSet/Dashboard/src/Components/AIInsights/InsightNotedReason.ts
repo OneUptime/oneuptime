@@ -13,6 +13,8 @@ export interface InsightReason {
   sentence: string;
   // The id of the insight that the sentence names, as {{insight}}.
   relatedTo?: string | undefined;
+  // The day that the sentence names, as {{date}}.
+  date?: Date | undefined;
 }
 
 // Why an insight is only noted and does not ask for attention.
@@ -59,6 +61,18 @@ const CLOSED_TOGETHER: InsightReason = {
   ),
 };
 
+const NOT_FOUND: InsightReason = {
+  sentence: translationKey(
+    "OneUptime closed this because it had not been found since {{date}}.",
+  ),
+};
+
+const EXCEPTION_CLOSED: InsightReason = {
+  sentence: translationKey(
+    "OneUptime closed this because its exception was resolved or archived.",
+  ),
+};
+
 // What a triage calls an error that is meant to happen.
 const EXPECTED_CLASSIFICATIONS: ReadonlyArray<string | undefined> = [
   ErrorClass.ExpectedDenial,
@@ -88,7 +102,15 @@ export function getInsightNotedReason(insight: AIInsight): InsightNotedReason {
 export function getInsightClosedReason(
   insight: AIInsight,
 ): InsightReason | undefined {
-  const relatedTo: string | undefined = insight.evidence?.relatedTo;
+  switch (insight.evidence?.closedBecause) {
+    case "NotFound":
+      return { ...NOT_FOUND, date: insight.lastSeenAt };
+    case "ExceptionClosed":
+      return EXCEPTION_CLOSED;
+    default: {
+      const relatedTo: string | undefined = insight.evidence?.relatedTo;
 
-  return relatedTo ? { ...CLOSED_TOGETHER, relatedTo } : undefined;
+      return relatedTo ? { ...CLOSED_TOGETHER, relatedTo } : undefined;
+    }
+  }
 }

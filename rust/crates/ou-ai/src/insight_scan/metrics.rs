@@ -22,7 +22,7 @@
 //! The metrics and the services of each of the last three take turns ([`super::turns`]), so none
 //! is left out for good. The catalog is asked about 20 services a look at most for each of the two.
 //! Each part is read on its own: one that fails finds nothing, says why in the log, and leaves
-//! the others to find what they find. Missing metrics and missing request metrics are only looked
+//! the others to find what they find; the look fails with all of them. Missing metrics and missing request metrics are only looked
 //! for when the hour's metrics were read: without them, every service would seem to send none.
 //!
 //! Deterministic: no LLM anywhere here. Read as OneUptime with the project pinned, as every
@@ -566,6 +566,9 @@ pub async fn look_at_metrics(
             reads.service_span_health(project_id, window)
         ),
     );
+    if volumes.is_none() && patterns.is_none() && traffic.is_none() {
+        return Err("nothing of the hour could be read".to_string());
+    }
     let (volumes, patterns) = (volumes.as_deref(), patterns.as_deref());
 
     // Whose turn it is, of the metrics to read closely and of the services to ask about.
@@ -940,14 +943,8 @@ pub struct MetricLook;
 
 #[async_trait]
 impl LaneLook for MetricLook {
-    fn name(&self) -> &'static str {
-        "MetricProblemDetector"
-    }
-
     async fn look(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let reads = ClickHouseMetricReads {
             pool: ctx.pool,
             clickhouse,
@@ -1646,6 +1643,8 @@ mod tests {
         served: HashMap<String, MetricServedSpansReading>,
         operations: HashMap<String, Vec<MetricTopOperation>>,
         broken_volumes: bool,
+        broken_patterns: bool,
+        broken_traffic: bool,
         broken_catalog: HashSet<String>,
         read: Mutex<Vec<String>>,
     }
@@ -1688,6 +1687,9 @@ mod tests {
             _min_name_count: f64,
             _limit: usize,
         ) -> Result<Vec<MetricNamePatternReading>, String> {
+            if self.broken_patterns {
+                return Err("too slow".to_string());
+            }
             let mut patterns = self.patterns.clone();
             patterns.retain(|pattern| service_ids.contains(&pattern.service_id));
             Ok(patterns)
@@ -1698,6 +1700,9 @@ mod tests {
             _project_id: Uuid,
             _window: MetricInsightWindow,
         ) -> Result<Vec<ServiceSpanHealth>, String> {
+            if self.broken_traffic {
+                return Err("too slow".to_string());
+            }
             Ok(self.traffic.clone())
         }
 
@@ -2096,6 +2101,27 @@ mod tests {
             .lock()
             .iter()
             .all(|read| !read.starts_with("catalog:")));
+        Ok(())
+    }
+
+    /// One part of the hour is enough for a look; one that read none of it failed.
+    #[tokio::test]
+    async fn a_look_that_read_nothing_of_the_hour_fails() -> TestResult {
+        for (volumes, patterns, traffic) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let reads = Stub {
+                broken_volumes: volumes,
+                broken_patterns: patterns,
+                broken_traffic: traffic,
+                ..stub()
+            };
+            let is_blind = volumes && patterns && traffic;
+            assert_eq!(first_look(&reads).await.is_err(), is_blind);
+        }
         Ok(())
     }
 

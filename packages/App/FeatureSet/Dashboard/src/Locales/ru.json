@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime сам проверяет шаги плана реагирования каждого кейса и может перевести кейс дальше, когда они действуют.",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime проверяет этот монитор и открывает инциденты и оповещения, когда выполняются его критерии.",
   "OneUptime checks your website or API around the clock.": "OneUptime круглосуточно проверяет ваш сайт или API.",
+  "OneUptime closed this because it had not been found since {{date}}.": "OneUptime закрыл это, потому что с {{date}} оно больше не обнаруживалось.",
+  "OneUptime closed this because its exception was resolved or archived.": "OneUptime закрыл это, потому что исключение было решено или архивировано.",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime закрыл это после закрытия {{insight}}: скорее всего, причина у них одна.",
   "OneUptime collector": "коллектор OneUptime",
   "OneUptime connects": "OneUptime подключается",

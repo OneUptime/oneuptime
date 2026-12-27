@@ -173,7 +173,7 @@ Every 15 minutes OneUptime looks through your exceptions for new ones, ones that
 
 | Finding | When OneUptime files it | The pull request |
 | --- | --- | --- |
-| **New Exception** | An exception first seen in the last 48 hours that happened 3 or more times and still happens. In a service's first 24 hours, when nobody can tell yet which of its errors are new, it takes 50 or more. | Fixes the exception, or handles it better. |
+| **New Exception** | An exception first seen in the last 48 hours that happened 3 or more times and still happens. In a service's first 24 hours, when nobody can tell yet which of its errors are new, it takes 50 or more. An exception that comes back after OneUptime closed its finding gets a new one. | Fixes the exception, or handles it better. |
 | **Exception Spike** | An exception first seen more than 48 hours ago that happened 10 or more times in the last hour, at 5 or more times its hourly rate over the 24 hours before. | Fixes the exception, or handles it better. |
 | **Missing Stack Trace** | The exceptions a service recorded in the last day carry no stack trace, and together happened 20 or more times. | Makes the service record a stack trace with each exception. |
 

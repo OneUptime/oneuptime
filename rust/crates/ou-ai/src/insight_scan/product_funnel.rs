@@ -972,8 +972,8 @@ struct SavedFunnel {
     definition: Value,
 }
 
-/// The project's saved funnels, the newest first: none when they cannot be read.
-async fn load_saved_funnels(pool: &PgPool, project_id: Uuid) -> Vec<SavedFunnel> {
+/// The project's saved funnels, the newest first.
+async fn load_saved_funnels(pool: &PgPool, project_id: Uuid) -> Result<Vec<SavedFunnel>, String> {
     let rows = sqlx::query(
         r#"SELECT "_id", "name", "rumApplicationId", "definition" FROM "RumProductAnalyticsSavedView"
             WHERE "projectId" = $1 AND "viewType" = $2 AND "deletedAt" IS NULL
@@ -984,31 +984,26 @@ async fn load_saved_funnels(pool: &PgPool, project_id: Uuid) -> Vec<SavedFunnel>
     .bind(SAVED_FUNNEL)
     .bind(PRODUCT_FUNNEL_MAX_SAVED_FUNNELS)
     .fetch_all(pool)
-    .await;
-    match rows {
-        Ok(rows) => rows
-            .iter()
-            .filter_map(|row| {
-                Some(SavedFunnel {
-                    id: row.try_get("_id").ok()?,
-                    name: row
-                        .try_get::<Option<String>, _>("name")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default(),
-                    rum_application_id: row.try_get("rumApplicationId").ok()?,
-                    definition: row
-                        .try_get::<Option<Value>, _>("definition")
-                        .ok()
-                        .flatten()?,
-                })
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(SavedFunnel {
+                id: row.try_get("_id").ok()?,
+                name: row
+                    .try_get::<Option<String>, _>("name")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+                rum_application_id: row.try_get("rumApplicationId").ok()?,
+                definition: row
+                    .try_get::<Option<Value>, _>("definition")
+                    .ok()
+                    .flatten()?,
             })
-            .collect(),
-        Err(error) => {
-            tracing::debug!(%project_id, %error, "ProductFunnelDropDetector: could not load the saved funnels");
-            Vec::new()
-        }
-    }
+        })
+        .collect())
 }
 
 /// Node's `ProductFunnelDropDetector`. Reads the project's RUM applications and saved funnels in
@@ -1024,9 +1019,9 @@ impl ProductFunnelDropDetector {
         ctx: &DetectorContext<'_>,
         by_id: &HashMap<String, &ActiveRumApplication>,
         apps_with_saved_funnels: &mut HashSet<String>,
-    ) -> Vec<QualifiedFunnelDrop> {
+    ) -> Result<Vec<QualifiedFunnelDrop>, String> {
         let mut drops = Vec::new();
-        for view in load_saved_funnels(ctx.pool, ctx.project_id).await {
+        for view in load_saved_funnels(ctx.pool, ctx.project_id).await? {
             let Some(app) = by_id.get(&view.rum_application_id.to_string().to_lowercase()) else {
                 continue;
             };
@@ -1089,7 +1084,7 @@ impl ProductFunnelDropDetector {
                 baseline_end: recent_start,
             });
         }
-        drops
+        Ok(drops)
     }
 
     /// Path B: the flows of the apps without a saved funnel.
@@ -1100,20 +1095,13 @@ impl ProductFunnelDropDetector {
         by_id: &HashMap<String, &ActiveRumApplication>,
         windows: FunnelWindows,
         sensitivity_multiplier: f64,
-    ) -> Vec<QualifiedFunnelDrop> {
+    ) -> Result<Vec<QualifiedFunnelDrop>, String> {
         let ids: Vec<String> = apps.iter().map(|app| app.object_id.to_string()).collect();
-        let entry_rows = match read_rows(
+        let entry_rows = read_rows(
             clickhouse,
             &inferred_step_entries_statement(project_id, &ids, windows),
         )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::debug!(%project_id, %error, "ProductFunnelDropDetector: could not read the inferred step entries");
-                return Vec::new();
-            }
-        };
+        .await?;
         let entries: Vec<InferredStepEntry> = entry_rows
             .iter()
             .map(|row| InferredStepEntry {
@@ -1125,20 +1113,13 @@ impl ProductFunnelDropDetector {
             .filter(|entry| !entry.rum_application_id.is_empty() && !entry.step_key.is_empty())
             .collect();
         if entries.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let transition_rows = match read_rows(
+        let transition_rows = read_rows(
             clickhouse,
             &inferred_transitions_statement(project_id, &ids, windows),
         )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::debug!(%project_id, %error, "ProductFunnelDropDetector: could not read the inferred transitions");
-                return Vec::new();
-            }
-        };
+        .await?;
         let transitions: Vec<InferredTransition> = transition_rows
             .iter()
             .map(|row| InferredTransition {
@@ -1154,7 +1135,8 @@ impl ProductFunnelDropDetector {
                     && !row.to_step_key.is_empty()
             })
             .collect();
-        evaluate_inferred_transitions(&entries, &transitions, sensitivity_multiplier)
+        let drops = evaluate_inferred_transitions(&entries, &transitions, sensitivity_multiplier);
+        Ok(drops
             .into_iter()
             .filter_map(|(rum_application_id, decision)| {
                 let app = by_id.get(&rum_application_id.to_lowercase())?;
@@ -1177,7 +1159,7 @@ impl ProductFunnelDropDetector {
                     baseline_end: windows.recent_start,
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// `readSessionErrors`, by app id in lower case: none when they cannot be read.
@@ -1321,10 +1303,8 @@ impl InsightDetector for ProductFunnelDropDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
-        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await;
+        let clickhouse = ctx.telemetry_database()?;
+        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await?;
         if apps.is_empty() {
             return Ok(Vec::new());
         }
@@ -1335,7 +1315,7 @@ impl InsightDetector for ProductFunnelDropDetector {
 
         let mut apps_with_saved_funnels: HashSet<String> = HashSet::new();
         let mut drops =
-            Self::saved_funnel_drops(clickhouse, ctx, &by_id, &mut apps_with_saved_funnels).await;
+            Self::saved_funnel_drops(clickhouse, ctx, &by_id, &mut apps_with_saved_funnels).await?;
 
         let inferred_apps: Vec<&ActiveRumApplication> = apps
             .iter()
@@ -1349,17 +1329,23 @@ impl InsightDetector for ProductFunnelDropDetector {
             now: ctx.now,
         };
         if !inferred_apps.is_empty() {
-            drops.extend(
-                Self::inferred_drops(
-                    clickhouse,
-                    ctx.project_id,
-                    &inferred_apps,
-                    &by_id,
-                    windows,
-                    ctx.sensitivity_multiplier,
-                )
-                .await,
-            );
+            let inferred = Self::inferred_drops(
+                clickhouse,
+                ctx.project_id,
+                &inferred_apps,
+                &by_id,
+                windows,
+                ctx.sensitivity_multiplier,
+            )
+            .await;
+            match inferred {
+                Ok(inferred) => drops.extend(inferred),
+                Err(error) if drops.is_empty() => return Err(error),
+                // What the saved funnels say is told all the same.
+                Err(error) => {
+                    tracing::error!(project_id = %ctx.project_id, %error, "ProductFunnelDropDetector: could not read the flows of the apps without a saved funnel");
+                }
+            }
         }
         if drops.is_empty() {
             return Ok(Vec::new());

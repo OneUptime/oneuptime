@@ -173,7 +173,7 @@ Hvert 15. minutt går OneUptime gjennom unntakene dine etter nye, etter dem som 
 
 | Funn | Når OneUptime registrerer det | Pull requesten |
 | --- | --- | --- |
-| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 48 timene, som har skjedd 3 ganger eller mer og fortsatt skjer. I en tjenestes første 24 timer, når ingen ennå kan si hvilke av feilene dens som er nye, kreves 50 eller mer. | Retter unntaket, eller håndterer det bedre. |
+| **Nytt unntak** | Et unntak som ble sett for første gang i løpet av de siste 48 timene, som har skjedd 3 ganger eller mer og fortsatt skjer. I en tjenestes første 24 timer, når ingen ennå kan si hvilke av feilene dens som er nye, kreves 50 eller mer. Et unntak som kommer tilbake etter at OneUptime har lukket funnet, får et nytt. | Retter unntaket, eller håndterer det bedre. |
 | **Topp i unntak** | Et unntak som ble sett for første gang for mer enn 48 timer siden, og som har skjedd 10 ganger eller mer i løpet av den siste timen, med 5 ganger eller mer sin timerate fra de 24 timene før. | Retter unntaket, eller håndterer det bedre. |
 | **Manglende stack trace** | Unntakene en tjeneste registrerte det siste døgnet har ingen stack trace og har til sammen skjedd 20 ganger eller mer. | Får tjenesten til å registrere en stack trace med hvert unntak. |
 

@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime خودش گام‌های برنامهٔ پاسخ هر پرونده را بررسی می‌کند و وقتی پابرجا باشند می‌تواند پرونده را جلو ببرد.",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime این مانیتور را بررسی می‌کند و وقتی معیارهایش برقرار شود، حادثه و هشدار باز می‌کند.",
   "OneUptime checks your website or API around the clock.": "OneUptime وب‌سایت یا API شما را شبانه‌روز بررسی می‌کند.",
+  "OneUptime closed this because it had not been found since {{date}}.": "OneUptime این را بست، چون از {{date}} دیگر پیدا نشده بود.",
+  "OneUptime closed this because its exception was resolved or archived.": "OneUptime این را بست، چون استثنای آن برطرف یا بایگانی شد.",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime این را همراه با {{insight}} بست، که به احتمال زیاد علت یکسانی دارد.",
   "OneUptime collector": "کالکتور OneUptime",
   "OneUptime connects": "OneUptime متصل می‌شود",

@@ -192,8 +192,8 @@ impl PgAiPipelinesStore {
                 // of people again, or noted where its closing is undone, and the verdict
                 // that closed it is cleared (it must not count toward a detector's
                 // precision). When a person brought it back stays, so its triage does not
-                // set it aside, and it waits behind no other insight. One in front of people
-                // is returned as it is.
+                // set it aside and it does not end before its time, and it waits behind no
+                // other insight. One in front of people is returned as it is.
                 let sql = format!(
                     r#"UPDATE "AIInsight"
                        SET "status" = CASE
@@ -204,8 +204,11 @@ impl PgAiPipelinesStore {
                            "humanVerdictAt" = CASE WHEN NOT $2 THEN CURRENT_TIMESTAMP END,
                            "humanVerdictByUserId" = NULL,
                            "evidence" = CASE
-                               WHEN NOT $2 AND "evidence" ? 'relatedTo'
-                               THEN "evidence" - 'relatedTo'
+                               WHEN jsonb_typeof("evidence") = 'object'
+                               THEN "evidence" - CASE
+                                   WHEN $2 THEN ARRAY['closedBecause']
+                                   ELSE ARRAY['closedBecause', 'relatedTo']
+                               END
                                ELSE "evidence"
                            END,
                            "version" = "version" + 1,

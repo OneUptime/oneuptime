@@ -34343,6 +34343,8 @@
   "OneUptime checks the steps of each case's Response Plan itself, and can move a case on when they hold.": "OneUptime은 각 케이스의 대응 계획 단계를 직접 확인하며, 단계가 유지되면 케이스를 다음으로 진행할 수 있습니다.",
   "OneUptime checks this monitor and opens incidents and alerts when its criteria match.": "OneUptime이 이 모니터를 확인하고 기준이 충족되면 인시던트와 경고를 생성합니다.",
   "OneUptime checks your website or API around the clock.": "OneUptime이 웹사이트나 API를 24시간 확인합니다.",
+  "OneUptime closed this because it had not been found since {{date}}.": "{{date}} 이후로 발견되지 않아 OneUptime이 이것을 닫았습니다.",
+  "OneUptime closed this because its exception was resolved or archived.": "예외가 해결되거나 보관되어 OneUptime이 이것을 닫았습니다.",
   "OneUptime closed this together with {{insight}}, which most likely has the same cause.": "OneUptime이 이것을 {{insight}}와(과) 함께 닫았습니다. 원인이 같을 가능성이 높습니다.",
   "OneUptime collector": "OneUptime 컬렉터",
   "OneUptime connects": "OneUptime이 연결합니다",

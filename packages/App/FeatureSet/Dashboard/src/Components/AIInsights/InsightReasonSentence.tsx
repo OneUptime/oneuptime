@@ -1,4 +1,5 @@
 import AIInsight from "Common/Models/DatabaseModels/AIInsight";
+import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import Link from "Common/UI/Components/Link/Link";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -27,7 +28,7 @@ const InsightReasonSentence: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const relatedTo: string | undefined = props.reason.relatedTo;
+  const { relatedTo, date } = props.reason;
   const [title, setTitle] = useState<string>("");
 
   useEffect(() => {
@@ -59,7 +60,16 @@ const InsightReasonSentence: FunctionComponent<ComponentProps> = (
   }, [relatedTo]);
 
   if (!relatedTo) {
-    return <>{translator.translateText(props.reason.sentence)}</>;
+    return (
+      <>
+        {translator.translateTemplate(
+          props.reason.sentence,
+          date && {
+            date: OneUptimeDate.getDateAsLocalDayMonthYearString(date),
+          },
+        )}
+      </>
+    );
   }
 
   return (

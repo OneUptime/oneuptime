@@ -573,9 +573,7 @@ impl InsightDetector for DeployRegressionDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let recorded = read_changes(clickhouse, ctx.project_id, ctx.now).await?;
         let mut to_check: Vec<RecentChange> = Vec::new();
         for change in select_changes(&recorded, ctx.now) {
