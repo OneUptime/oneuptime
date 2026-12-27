@@ -1,6 +1,7 @@
-//! Mock-HTTP ClickHouse (and live PostgreSQL) execution tests covering all 17
+//! Mock-HTTP ClickHouse (and live PostgreSQL) execution tests covering all 18
 //! active pre-`17.0.0` ClickHouse data migrations (`migrations_pre17/clickhouse.rs`).
 
+use super::clickhouse::TELEMETRY_TABLES_BEFORE_11;
 use super::run_pre17_data_migration;
 use crate::migrations_18x::migrations_18x_tests::mock_ch::MockClickHouse;
 use crate::migrations_18x::ClickHouseMigrationContext;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const CH_PRE17_MIGRATIONS: &[&str] = &[
+    "DropUnusedTelemetryTables",
     "DropPreclusteredAnalyticsBackupTables",
     "ConvertAnalyticsTablesToCluster",
     "AddMetricEntityMinuteAggregateMaterializedViews",
@@ -350,6 +352,66 @@ async fn pre17_clickhouse_migrations_cover_missing_modify_and_error_branches() -
         );
     }
 
+    Ok(())
+}
+
+/// An upgrade from before 11.0 gives back the room of the telemetry tables that no release since
+/// then reads, whatever becomes of one of them, and touches no table of this release and none that
+/// was renamed to be kept.
+#[tokio::test]
+async fn an_upgrade_gives_back_the_room_of_telemetry_tables_that_nothing_reads_any_more(
+) -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+    let baseline = ClickHouseBaseline::embedded()?;
+    let target = ClusterTarget::new("oneuptime", "oneuptime", None)?;
+    let clickhouse = MockClickHouse::start(|_path, sql| {
+        if sql.contains("oneuptime.LogItemV2 ") {
+            return (500, "it is read at the moment".to_string());
+        }
+        (200, String::new())
+    })
+    .await?;
+    let ctx = ClickHouseMigrationContext {
+        client: &clickhouse.client,
+        baseline,
+        target: &target,
+    };
+    let name = "DropUnusedTelemetryTables";
+    run_pre17_data_migration(name, &pool, "sec", Some(ctx), None)
+        .await
+        .ok_or("expected Some")??;
+
+    let mut dropped: Vec<String> = Vec::new();
+    for sql in clickhouse.statements() {
+        let words: Vec<&str> = sql.split_whitespace().collect();
+        let ["DROP", "VIEW" | "TABLE", "IF", "EXISTS", name, "ON", "CLUSTER", ..] = words[..]
+        else {
+            return Err(format!("the step did something else: {sql}").into());
+        };
+        let name = name.strip_prefix("oneuptime.").ok_or("another database")?;
+        assert!(baseline.find_object(name).is_none(), "{name} is in use");
+        dropped.push(name.to_string());
+    }
+    // The view goes before the tables that it reads and fills.
+    assert_eq!(
+        dropped.first().map(String::as_str),
+        Some("MetricItemAggMV1mByHost_mv")
+    );
+    assert_eq!(dropped[1..], *TELEMETRY_TABLES_BEFORE_11);
+    // What the releases before 11.0 kept telemetry in, by the table of the upgrade guide.
+    for table in [
+        "LogItemV2",
+        "MetricItemV2",
+        "SpanItemV2",
+        "ExceptionItemV2",
+        "ProfileItemV2",
+        "ProfileSampleItemV2",
+        "MonitorLogV2",
+        "AuditLogV1",
+    ] {
+        assert!(dropped.iter().any(|name| name == table), "{table} stays");
+    }
     Ok(())
 }
 

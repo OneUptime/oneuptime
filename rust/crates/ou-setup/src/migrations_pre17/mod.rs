@@ -4,8 +4,8 @@
 //! can upgrade directly to the Rust release.
 //!
 //! Partition across the 199 migrations:
-//! - 70 `NOOP` / ClickHouse-baseline-covered markers (recorded as executed)
-//! - 17 active ClickHouse / PG+CH migrations ([`clickhouse`])
+//! - 69 `NOOP` / ClickHouse-baseline-covered markers (recorded as executed)
+//! - 18 active ClickHouse / PG+CH migrations ([`clickhouse`])
 //! - 32 early PostgreSQL migrations ([`postgres_early`])
 //! - 24 access, notifications, files, keys, and rules migrations ([`postgres_access_files`], [`postgres_keys_and_links`])
 //! - 16 network, monitor, dashboard, and measurement migrations ([`postgres_network`], [`postgres_monitors`])
@@ -76,7 +76,7 @@ pub const DOMAIN_DATA_MIGRATIONS_PRE17: &[&str] = &[
     "BackfillProductAnalyticsFromKeptSessions",
 ];
 
-/// The 70 pre-`17.0.0` (and `runsInClusterMode() == false`) data migrations
+/// The 69 pre-`17.0.0` (and `runsInClusterMode() == false`) data migrations
 /// that are either intentional `18.7.6` no-ops (including the 7 deferred
 /// `#9266` `Encrypt*` markers whose recorded timestamp starts the 24-hour
 /// settle timer for `CredentialsAtRest:EncryptInPlace`) or ClickHouse DDL
@@ -128,7 +128,6 @@ pub const NOOP_OR_BASELINE_MIGRATIONS_PRE17: &[&str] = &[
     "AddTelemetryV3ColumnCodecs",
     "RebuildMetricBaselineHourlyWithBFloat16Quantiles",
     "AddDedupWindowToTelemetryTables",
-    "DropUnusedTelemetryTables",
     "RebuildMetricAggTablesMissingPrimaryEntityId",
     "AddAttributeKeysToExceptionInstance",
     "AddMutableMetricTable",
@@ -560,8 +559,9 @@ pub async fn run_pre17_data_migration(
             Some(postgres_platform::restore_cut_microsoft_teams_chat_ids(pool).await)
         }
 
-        // ClickHouse & PG+CH pre-17 (17)
-        "DropPreclusteredAnalyticsBackupTables"
+        // ClickHouse & PG+CH pre-17 (18)
+        "DropUnusedTelemetryTables"
+        | "DropPreclusteredAnalyticsBackupTables"
         | "ConvertAnalyticsTablesToCluster"
         | "AddMetricEntityMinuteAggregateMaterializedViews"
         | "MigrateMetricAggregatesToStrictSchema"
@@ -605,7 +605,7 @@ mod tests {
     fn pre17_17x_and_18x_cover_every_embedded_baseline_data_migration_in_exact_order(
     ) -> Result<(), ou_db_pg::PgError> {
         assert_eq!(MIGRATIONS_PRE17.len(), 199);
-        assert_eq!(NOOP_OR_BASELINE_MIGRATIONS_PRE17.len(), 70);
+        assert_eq!(NOOP_OR_BASELINE_MIGRATIONS_PRE17.len(), 69);
         assert_eq!(DOMAIN_DATA_MIGRATIONS_PRE17.len(), 30);
 
         let mut combined: BTreeSet<&str> = BTreeSet::new();

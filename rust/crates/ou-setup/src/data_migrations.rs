@@ -68,7 +68,7 @@ pub const REPAIRS: [&str; 19] = [
 
 /// The data migrations that read or write ClickHouse. A server that starts while it is away runs
 /// the others, and leaves these until it answers (#17777).
-const NEED_CLICKHOUSE: [&str; 44] = [
+const NEED_CLICKHOUSE: [&str; 45] = [
     "AddMetricEntityMinuteAggregateMaterializedViews",
     "AddIsEntrySpanToSpanTable",
     "BackfillAuditLogRootResource",
@@ -77,6 +77,7 @@ const NEED_CLICKHOUSE: [&str; 44] = [
     "ConvertAnalyticsTablesToCluster",
     "DropPreclusteredAnalyticsBackupTables",
     "DropTtlOnlyDropPartsFromMixedRetentionTables",
+    "DropUnusedTelemetryTables",
     "KeepProductAnalyticsForTheLongestRetention",
     "MaterializeAttributeValuesIndex",
     "MigrateMetricAggregatesToStrictSchema",
