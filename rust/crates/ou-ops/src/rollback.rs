@@ -10,7 +10,7 @@
 //! nothing changes, the database least of all.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 
@@ -20,7 +20,7 @@ use crate::console::{Console, OK, STOP, WARN};
 use crate::dumps::{package_version, version_of};
 use crate::fetch_release::{git, release_tag_of};
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
-use crate::install::{Context, Install};
+use crate::install::{recorded_running_version, Context, Install};
 use crate::is_up::is_up;
 use crate::restore::{self, RestoreArgs};
 use crate::rollback_check::{can_use_the_database, postgres_refusal, say_waiting_runs, ReleaseAt};
@@ -75,12 +75,31 @@ fn resolve_backup(install: &Install, named: &str) -> (String, PathBuf, bool) {
     (name, where_path, found)
 }
 
+/// The release whose files are in `folder`.
+fn release_in(folder: &Path) -> Option<String> {
+    let package = fs::read_to_string(folder.join("package.json")).ok()?;
+    package_version(&package)
+}
+
+/// The release to go back to from `current`: the one that runs, where `current` did not start, or
+/// else the last that a start recorded before it.
+fn release_before(folder: &Path, running: SemVer, current: SemVer) -> Option<SemVer> {
+    let last = recorded_running_version(folder).and_then(|last| parse_version(&last));
+    [Some(running), last]
+        .into_iter()
+        .flatten()
+        .find(|release| *release < current)
+        .or_else(|| read_previous_version(folder).and_then(|before| parse_version(&before)))
+}
+
 /// Whether nothing is in the way of going back from `current` to `target`;
-/// `false`, once it has said what is. `restores`: a backup that `target` made
-/// takes the database's place, so the migrations since go with it.
+/// `false`, once it has said what is. `running`: the release that runs, where
+/// `current` did not start. `restores`: a backup that `target` made takes the
+/// database's place, so the migrations since go with it.
 fn can_go_back(
     install: &Install,
     context: &Context<'_>,
+    running: SemVer,
     current: SemVer,
     target: ReleaseAt<'_>,
     restores: bool,
@@ -111,12 +130,9 @@ fn can_go_back(
             .filter(|before| *before > current)
             .unwrap_or(current)
             .to_string();
-        let checked_out = fs::read_to_string(folder.join("package.json"))
-            .ok()
-            .and_then(|package| package_version(&package));
         let newest = ReleaseAt {
             version: &newest,
-            git_ref: if checked_out.as_deref() == Some(newest.as_str()) {
+            git_ref: if release_in(folder).as_deref() == Some(newest.as_str()) {
                 "HEAD"
             } else {
                 &newest
@@ -132,7 +148,7 @@ fn can_go_back(
         ) {
             return false;
         }
-        say_waiting_runs(install, runner, &current.to_string(), to, console);
+        say_waiting_runs(install, runner, &running.to_string(), to, console);
     }
     if !can_pull(
         install,
@@ -205,16 +221,26 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         return 1;
     }
 
-    let current_raw = install
+    let running_raw = install
         .running_version(context.runner)
         .await
         .version
         .unwrap_or_default();
-    let Some(current_ver) = parse_version(&current_raw) else {
+    let Some(running) = parse_version(&running_raw) else {
         console.say(&format!(
             "  {STOP} Could not tell which release of OneUptime runs here, so there is nothing to go back from, and nothing was changed. Start OneUptime and run oneuptime rollback again, or go to a release with oneuptime update --to <version>."
         ));
         return 1;
+    };
+    // Where the files are a newer release's than what runs, that one did not start, and it is the
+    // one to go back from: its migrations may be in the database.
+    let current_ver = release_in(&install.folder)
+        .and_then(|version| parse_version(&version))
+        .map_or(running, |files| files.max(running));
+    let here = if current_ver > running {
+        "whose files are here"
+    } else {
+        "which runs here"
     };
 
     let named_to = args
@@ -286,8 +312,7 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         backup_info = Some((name, restore_raw.clone()));
     }
 
-    let Some(target) = target_ver
-        .or_else(|| read_previous_version(&install.folder).and_then(|prev| parse_version(&prev)))
+    let Some(target) = target_ver.or_else(|| release_before(&install.folder, running, current_ver))
     else {
         console.say(&format!(
             "  {STOP} Nothing here says which release ran before {current_ver}, so nothing was changed. Name the release to go back to: oneuptime rollback --to <version>"
@@ -296,14 +321,16 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
     };
 
     if target == current_ver {
-        console.say(&format!(
-            "  {STOP} OneUptime {current_ver} runs here already, so nothing was changed."
-        ));
+        console.say(&if current_ver > running {
+            format!("  {STOP} {current_ver}'s files are here already, and OneUptime {running} runs: oneuptime update --to {current_ver} starts {current_ver}. Nothing was changed.")
+        } else {
+            format!("  {STOP} OneUptime {current_ver} runs here already, so nothing was changed.")
+        });
         return 1;
     }
     if target > current_ver {
         console.say(&format!(
-            "  {STOP} {target} is newer than {current_ver}, which runs here, and oneuptime rollback only goes back, so nothing was changed. To go to {target}, run oneuptime update --to {target}."
+            "  {STOP} {target} is newer than {current_ver}, {here}, and oneuptime rollback only goes back, so nothing was changed. To go to {target}, run oneuptime update --to {target}."
         ));
         return 1;
     }
@@ -328,6 +355,7 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
     if !can_go_back(
         &install,
         context,
+        running,
         current_ver,
         ReleaseAt {
             version: &target_text,

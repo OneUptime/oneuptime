@@ -10,6 +10,7 @@ const { ok, stop } = require("./StartOutput");
 const {
   parseVersion,
   compareVersions,
+  recordedVersion,
   previousVersion,
 } = require("./RunningVersion");
 const Update = require("./Update");
@@ -44,6 +45,10 @@ const { runGitCommand, succeeded } = require("./FetchRelease");
  *   - else the one that made the backup ONEUPTIME_ROLLBACK_RESTORE names;
  *   - else the one that ran here before this one, which npm start records
  *     in .oneuptime/previous-version (RunningVersion.js).
+ *
+ * An update whose release did not start is what it undoes first (#20827): the
+ * files are that release's, and the one that ran until then runs still, or is
+ * the last that npm start recorded.
  *
  * OneUptime runs no migration backwards, so without a backup it goes back on
  * the database as this release left it, with what was written since. When a
@@ -196,7 +201,16 @@ const run = async (options) => {
     return 1;
   }
 
-  const current = running.version;
+  /*
+   * The release to go back from: the files' own where it is newer than what
+   * runs, as it did not start. Its migrations may be in the database.
+   */
+  const files = parseVersion(Update.readPackageVersion(cwd, fileSystem));
+  const serving =
+    files && compareVersions(files, running.version) > 0
+      ? running.version
+      : null;
+  const current = serving ? files : running.version;
   let target = null;
 
   if (named) {
@@ -250,7 +264,12 @@ const run = async (options) => {
   }
 
   if (!target) {
-    target = previousVersion(cwd, fileSystem);
+    const last = serving || recordedVersion(cwd, fileSystem);
+
+    target =
+      last && compareVersions(last, current) < 0
+        ? last
+        : previousVersion(cwd, fileSystem);
 
     if (!target) {
       log(
@@ -266,8 +285,8 @@ const run = async (options) => {
     log(
       stop(
         compareVersions(target, current) === 0
-          ? `OneUptime ${current} runs here already, so nothing was changed.${backup ? ` To restore ${backup.name}, which it made, run npm run restore -- ${restoreArgument}` : ""}`
-          : `${target} is newer than ${current}, which runs here, and npm run rollback only goes back, so nothing was changed. To go to ${target}, run ONEUPTIME_UPDATE_TO=${target} npm run update.${named || backup ? "" : " To go back further, name the release: ONEUPTIME_ROLLBACK_TO=<version> npm run rollback"}`,
+          ? `${serving ? `${current}'s files are here already, and OneUptime ${serving} runs: npm start starts ${current}. Nothing was changed.` : `OneUptime ${current} runs here already, so nothing was changed.`}${backup ? ` To restore ${backup.name}, which it made, run npm run restore -- ${restoreArgument}` : ""}`
+          : `${target} is newer than ${current}, ${serving ? "whose files are here" : "which runs here"}, and npm run rollback only goes back, so nothing was changed. To go to ${target}, run ONEUPTIME_UPDATE_TO=${target} npm run update.${named || backup ? "" : " To go back further, name the release: ONEUPTIME_ROLLBACK_TO=<version> npm run rollback"}`,
       ),
     );
     return 1;
@@ -308,7 +327,7 @@ const run = async (options) => {
     env: Object.assign({}, env, overrides),
     argv: [],
     getRunningVersion: () => {
-      return running;
+      return Object.assign({}, running, { version: current });
     },
     isInteractive: given.isInteractive,
     prompt: given.prompt,
@@ -316,22 +335,23 @@ const run = async (options) => {
     // The pull, and docker info for what it needs (PullImages.js, #13109).
     runOnTerminal: given.runOnTerminal,
     runCommand: given.runCommand,
-    rollback: backup
-      ? {
-          backup: backup.name,
-          restore: () => {
-            return restoreBackup({
-              cwd: cwd,
-              log: log,
-              runGit: runGit,
-              runRestore: runRestore,
-              backup: restoreArgument,
-              name: backup.name,
-              target: target,
-            });
-          },
-        }
-      : {},
+    rollback: Object.assign(
+      { serving: serving },
+      backup && {
+        backup: backup.name,
+        restore: () => {
+          return restoreBackup({
+            cwd: cwd,
+            log: log,
+            runGit: runGit,
+            runRestore: runRestore,
+            backup: restoreArgument,
+            name: backup.name,
+            target: target,
+          });
+        },
+      },
+    ),
   });
 };
 

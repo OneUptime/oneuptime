@@ -588,6 +588,75 @@ async fn it_names_the_runs_that_wait_and_ends_when_the_release_answers() -> Test
     Ok(())
 }
 
+/// An update whose release did not start is undone first: back to the release that ran until
+/// then, which serves still, or was stopped for it (#20827).
+#[tokio::test]
+async fn an_update_whose_release_did_not_start_is_undone() -> TestResult {
+    let updated = |settings: &str| -> Result<Install, std::io::Error> {
+        let install = Install::with(settings)?;
+        install.write("package.json", "{\n  \"version\": \"18.9.0\"\n}\n")?;
+        install.write(".oneuptime/running-version", "18.7.0\n")?;
+        install.write(".oneuptime/previous-version", "17.2.0\n")?;
+        Ok(install)
+    };
+    let world = |running: &str| {
+        let container = format!(
+            "[{{\"State\":{{\"Running\":true}},\"Config\":{{\"Env\":[\"APP_VERSION={running}\"]}}}}]\n"
+        );
+        let mut world = Install::world(
+            "18.7.0",
+            "ALTER TABLE \"Monitor\" ADD \"color\" text;",
+            &[
+                ("docker inspect", ok(&container)),
+                (
+                    "\"workflowStatus\" = 'Waiting'",
+                    ok("oneuptime-waiting-run:{\"workflow\":\"Ask\",\"project\":\"Example\",\"dueAt\":\"2026-12-13 08:00\",\"all\":1}\n"),
+                ),
+            ],
+        );
+        // The files are 18.9.0's, so git has them at HEAD.
+        for (part, _) in &mut world.overrides {
+            *part = part.replace("18.9.0", "HEAD");
+        }
+        world
+    };
+
+    for running in ["18.7.0", "18.9.0"] {
+        let port = oneuptime_that_answers().await?;
+        let install = updated(&format!("ONEUPTIME_HTTP_PORT={port}\n"))?;
+        let world = world(running);
+        let (code, said) = install.go_back(&world, RollbackArgs::default()).await;
+        assert_eq!(code, 0, "{running}: {said}");
+        for line in [
+            "✓ Going back leaves the database as 18.9.0 left it, with what was written since: none of the 1 schema migrations since 18.7.0",
+            "✓ Going back from 18.9.0 to 18.7.0.",
+        ] {
+            assert!(said.contains(line), "{running}: {line}: {said}");
+        }
+        // Runs that wait are 18.7.0's own, and it goes on with them, unless 18.9.0 ran.
+        assert_eq!(said.contains("Sleep step"), running == "18.9.0", "{said}");
+        let state = |file: &str| fs::read_to_string(install.path().join(".oneuptime").join(file));
+        assert_eq!(state("running-version")?, "18.7.0\n");
+        assert_eq!(state("previous-version")?, "18.9.0\n");
+    }
+
+    for (named, says) in [
+        (
+            "18.9.0",
+            "✗ 18.9.0's files are here already, and OneUptime 18.7.0 runs: oneuptime update --to 18.9.0 starts 18.9.0. Nothing was changed.",
+        ),
+        ("18.10.0", "✗ 18.10.0 is newer than 18.9.0, whose files are here,"),
+    ] {
+        let install = updated("")?;
+        let world = world("18.7.0");
+        let (code, said) = install.go_back(&world, to(named)).await;
+        assert_eq!(code, 1, "{said}");
+        assert!(said.contains(says), "{said}");
+        nothing_changed(&world, &install)?;
+    }
+    Ok(())
+}
+
 /// With a backup: the checks, then the restore, then the checkout; the
 /// migrations since go with the database, so nothing is said of them.
 #[tokio::test]

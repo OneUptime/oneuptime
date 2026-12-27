@@ -3242,6 +3242,27 @@ describe("merging config.env", () => {
     );
   });
 
+  test.each([
+    ["18.4.0", "the one that had it last"],
+    ["18.4.6", "a correction of that one"],
+    ["18.3.1", "an earlier one"],
+  ])(
+    "going back to %s, %s, says nothing of a setting that release reads",
+    (release) => {
+      return inWorkspace(
+        release,
+        `${TEMPLATE}\nFLUENT_LOGS_CONCURRENCY=100\n`,
+        (directory) => {
+          const out = logger();
+
+          mergeConfig({ cwd: directory, log: out.log, release });
+
+          expect(out.lines.join("\n")).not.toContain("does nothing any more");
+        },
+      );
+    },
+  );
+
   test("a config.env with every setting is not written, and nothing is said", () => {
     return inWorkspace("18.3.0", TEMPLATE, (directory) => {
       const out = logger();
