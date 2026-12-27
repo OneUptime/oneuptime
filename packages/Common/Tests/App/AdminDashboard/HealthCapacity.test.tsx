@@ -272,7 +272,7 @@ describe("the capacity checks", () => {
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
       // Where OneUptime Health calls it something to fix (#12768).
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     const queues: HTMLElement = row(InstanceCapacityCheck.QueueBacklog);
@@ -311,7 +311,7 @@ describe("the capacity checks", () => {
         }),
     ).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       // And by when it fills (#12799): a page keeps a count with its word.
       "Near the limit too once it is forecast to fill within 14\u00A0days; within 3\u00A0days, master admins are emailed again.",
     ]);

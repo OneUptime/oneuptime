@@ -206,7 +206,7 @@
   "Create Your Account": "अपना खाता बनाएं",
   "Created {{date}}": "{{date}} को बनाया गया",
   "Critical Incident": "गंभीर घटना",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "{{critical}} से गंभीर: मास्टर एडमिन को फिर से ईमेल किया जाता है, और पुश और SMS से आउटेज सूचना भेजी जाती है।",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "{{critical}} से गंभीर: मास्टर एडमिन को फिर से ईमेल किया जाता है, और आउटेज सूचनाएँ के अंतर्गत सेट अप किसी भी अन्य चैनल के माध्यम से आउटेज सूचना भेजी जाती है।",
   "Critical from {{critical}}: master admins are emailed again.": "{{critical}} से गंभीर: मास्टर एडमिन को फिर से ईमेल किया जाता है।",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "जब इसका सबसे पुराना जॉब {{critical}} इंतज़ार कर चुका हो, तो गंभीर: मास्टर एडमिन को फिर से ईमेल किया जाता है।",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "जब कोई {{critical}} प्रतीक्षा कर चुका हो, तो गंभीर: मास्टर एडमिन को फिर से ईमेल किया जाता है।",

@@ -1259,7 +1259,7 @@ describe("what a check says, in English", () => {
     expect(said.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
       "Bulk telemetry is refused from 85%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
     expect(said.setting.template).toBe(
       INSTANCE_CAPACITY_SETTINGS[InstanceCapacitySetting.ValkeyMemory].template,
@@ -1305,12 +1305,12 @@ describe("what a check says, in English", () => {
     // Ingest has no share of a missing maxmemory to refuse telemetry at.
     expect(noLimit.limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     expect(words({ ...valkeyAt(50, false), refusePercent: 0 }).limits).toEqual([
       "Near the limit from 70%, healthy again below 60%.",
-      "Critical from 85%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
 
     // Refusing from lower down: critical from there (#12768).
@@ -1318,7 +1318,7 @@ describe("what a check says, in English", () => {
       [
         "Near the limit from 70%, healthy again below 60%.",
         "Bulk telemetry is refused from 75%.",
-        "Critical from 75%: master admins are emailed again, and sent an outage notification by push and SMS.",
+        "Critical from 75%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       ],
     );
   });
@@ -1452,7 +1452,7 @@ describe("what a check says, in English", () => {
     // And where the doctor and the alerts call it something to fix (#12768).
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 70%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
     ]);
     expect(said.setting.slots).toEqual({
       composeMaxConnections: "POSTGRES_MAX_CONNECTIONS",
@@ -1494,7 +1494,7 @@ describe("what a check says, in English", () => {
     // And when it fills (#12799): days ahead, however full it is.
     expect(said.limits).toEqual([
       "Near the limit from 80%, healthy again below 75%.",
-      "Critical from 90%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
     expect(said.setting.slots).toEqual({
@@ -1520,7 +1520,7 @@ describe("what a check says, in English", () => {
     // A threshold set on the ClickHouse page moves both lines.
     expect(words(clickhouseDiskAt(60, false, 95)).limits).toEqual([
       "Near the limit from 95%, healthy again below 90%.",
-      "Critical from 95%: master admins are emailed again, and sent an outage notification by push and SMS.",
+      "Critical from 95%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
       "Near the limit too once it is forecast to fill within 14 days; within 3 days, master admins are emailed again.",
     ]);
   });

@@ -5681,7 +5681,7 @@
   "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.": "از {{nearLimit}} نزدیک سقف، و زیر {{healthyBelow}} دوباره سالم.",
   "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.": "وقتی یک پراب در {{nearLimit}} از مانیتورهایش و دست‌کم در {{minimum}} مانیتور عقب باشد نزدیک سقف، و زیر {{healthyBelow}} دوباره سالم.",
   "Bulk telemetry is refused from {{refusePercent}}.": "از {{refusePercent}} به بعد، تله‌متری انبوه رد می‌شود.",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود، و یک اعلان قطعی از راه اعلان پوش و پیامک برایشان فرستاده می‌شود.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود، و یک اعلان قطعی از طریق هر کانال دیگری که در اعلان‌های قطعی تنظیم شده باشد فرستاده می‌شود.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "وقتی قدیمی‌ترین کارش {{critical}} منتظر مانده باشد بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود.",
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "وقتی پیش‌بینی شود ظرف {{nearDays}} پر می‌شود هم نزدیک به حد است؛ اگر ظرف {{criticalDays}} باشد، دوباره به مدیران ارشد ایمیل زده می‌شود.",
   "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.": "با رشد دو هفته گذشته‌اش، حدود {{days}} دیگر، نزدیک {{date}}، به حد خود می‌رسد.",

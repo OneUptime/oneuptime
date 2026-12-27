@@ -206,7 +206,7 @@
   "Create Your Account": "ساختن حساب",
   "Created {{date}}": "ساخته‌شده در {{date}}",
   "Critical Incident": "حادثه بحرانی",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود، و یک اعلان قطعی از راه اعلان پوش و پیامک برایشان فرستاده می‌شود.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود، و یک اعلان قطعی از طریق هر کانال دیگری که در اعلان‌های قطعی تنظیم شده باشد فرستاده می‌شود.",
   "Critical from {{critical}}: master admins are emailed again.": "از {{critical}} بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "وقتی قدیمی‌ترین کارش {{critical}} منتظر مانده باشد بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "وقتی یکی {{critical}} منتظر مانده باشد بحرانی: دوباره به مدیران ارشد ایمیل زده می‌شود.",

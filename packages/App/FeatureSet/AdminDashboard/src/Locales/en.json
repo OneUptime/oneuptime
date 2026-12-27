@@ -5681,7 +5681,7 @@
   "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.": "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.",
   "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.": "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.",
   "Bulk telemetry is refused from {{refusePercent}}.": "Bulk telemetry is refused from {{refusePercent}}.",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Critical once its oldest job has waited {{critical}}: master admins are emailed again.",
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.",
   "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.": "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.",

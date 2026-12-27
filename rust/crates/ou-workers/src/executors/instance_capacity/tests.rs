@@ -1119,6 +1119,66 @@ fn words_render_all_checks_install_kinds_forecasts_settings_and_emails() {
             let _ = evaluation_from_result(case.clone(), true, now);
         }
     }
+
+    // Critical-limit lines for Valkey memory, PostgreSQL connections, and ClickHouse disk
+    // must not promise push and SMS unconditionally; they refer to channels set up under
+    // Outage Notifications instead.
+    for (case, expected_en, expected_de) in [
+        (
+            evaluate_valkey(
+                &[ValkeyReading {
+                    instance: CapacityValkey::Valkey,
+                    used_bytes: Some(90.0 * 1024.0 * 1024.0),
+                    max_bytes: Some(100.0 * 1024.0 * 1024.0),
+                }],
+                85.0,
+                false,
+            ),
+            "Critical from 85%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
+            "Kritisch ab 85 %: Master-Administratoren erhalten erneut eine E-Mail, und eine Ausfallbenachrichtigung wird über jeden anderen unter Ausfallbenachrichtigungen eingerichteten Kanal gesendet.",
+        ),
+        (
+            evaluate_postgres(
+                Some(PostgresReading {
+                    in_use: 90.0,
+                    max: 100.0,
+                }),
+                false,
+            ),
+            "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
+            "Kritisch ab 90 %: Master-Administratoren erhalten erneut eine E-Mail, und eine Ausfallbenachrichtigung wird über jeden anderen unter Ausfallbenachrichtigungen eingerichteten Kanal gesendet.",
+        ),
+        (
+            evaluate_clickhouse_disk(
+                Some(&[ClickhouseDiskReading {
+                    host: "ch-1".to_string(),
+                    disk_name: "default".to_string(),
+                    used_bytes: 90.0 * 1024.0_f64.powi(3),
+                    total_bytes: 100.0 * 1024.0_f64.powi(3),
+                    forecast: None,
+                }]),
+                ch_cfg,
+                Some(InstallKind::DockerCompose),
+                false,
+            ),
+            "Critical from 90%: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.",
+            "Kritisch ab 90 %: Master-Administratoren erhalten erneut eine E-Mail, und eine Ausfallbenachrichtigung wird über jeden anderen unter Ausfallbenachrichtigungen eingerichteten Kanal gesendet.",
+        ),
+    ] {
+        let en = words::render_capacity_words(&case, now, "en", false);
+        assert!(
+            en.limits.iter().any(|line| line == expected_en),
+            "{:?}",
+            en.limits
+        );
+        assert!(en.limits.iter().all(|line| !line.contains("push and SMS")));
+        let de = words::render_capacity_words(&case, now, "de", false);
+        assert!(
+            de.limits.iter().any(|line| line == expected_de),
+            "{:?}",
+            de.limits
+        );
+    }
 }
 
 #[tokio::test]

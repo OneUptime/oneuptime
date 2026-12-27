@@ -5681,7 +5681,7 @@
   "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.": "{{nearLimit}} から上限に接近、{{healthyBelow}} を下回ると再び正常。",
   "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.": "プローブのモニターの {{nearLimit}} 以上かつ {{minimum}} 件以上が遅れると上限に接近、{{healthyBelow}} を下回ると再び正常。",
   "Bulk telemetry is refused from {{refusePercent}}.": "{{refusePercent}} からバルクテレメトリが拒否されます。",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "{{critical}} から重大: マスター管理者に再びメールが送られ、プッシュ通知と SMS で停止の通知が送られます。",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "{{critical}} から重大: マスター管理者に再びメールが送られ、停止の通知で設定された他のチャネルからも停止の通知が送られます。",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "最も古いジョブが {{critical}} 待つと重大: マスター管理者に再びメールが送られます。",
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "{{nearDays}} 以内にいっぱいになると予測された時点でも「上限に接近」になります。{{criticalDays}} 以内なら、マスター管理者に再びメールが送られます。",
   "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.": "過去 2 週間の増加ペースでは、{{date}} 頃に上限に達します（残り約 {{days}}）。",

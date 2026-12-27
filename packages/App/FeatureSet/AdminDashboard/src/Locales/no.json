@@ -5681,7 +5681,7 @@
   "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.": "Nær grensen fra {{nearLimit}}, feilfri igjen under {{healthyBelow}}.",
   "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.": "Nær grensen så snart en sonde ligger etter på {{nearLimit}} av monitorene sine og på minst {{minimum}}, feilfri igjen under {{healthyBelow}}.",
   "Bulk telemetry is refused from {{refusePercent}}.": "Massetelemetri avvises fra {{refusePercent}}.",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen og får en varsling om brudd via push og SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen, og en varsling om brudd sendes gjennom enhver annen kanal som er satt opp under Varslinger om brudd.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Kritisk så snart den eldste jobben har ventet {{critical}}: Hovedadministratorer får e-post igjen.",
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "Også nær grensen når den ventes å bli full innen {{nearDays}}; innen {{criticalDays}} får hovedadministratorer e-post igjen.",
   "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.": "Med veksten de siste to ukene når den grensen om omtrent {{days}}, rundt {{date}}.",

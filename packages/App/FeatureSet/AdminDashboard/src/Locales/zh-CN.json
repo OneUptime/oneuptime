@@ -5681,7 +5681,7 @@
   "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.": "从 {{nearLimit}} 起接近上限，低于 {{healthyBelow}} 时恢复健康。",
   "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.": "当探测器在 {{nearLimit}} 的监视器上延迟、且至少 {{minimum}} 个时接近上限，低于 {{healthyBelow}} 时恢复健康。",
   "Bulk telemetry is refused from {{refusePercent}}.": "从 {{refusePercent}} 起拒绝批量遥测数据。",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "从 {{critical}} 起为严重：会再次向主管理员发送电子邮件，并通过推送和短信发送故障通知。",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "从 {{critical}} 起为严重：会再次向主管理员发送电子邮件，并通过在故障通知下设置的其他任何渠道发送故障通知。",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "当最早的任务已等待 {{critical}} 时变为严重：会再次向主管理员发送电子邮件。",
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "当预测它将在 {{nearDays}} 内写满时，也视为接近上限；在 {{criticalDays}} 内时，会再次向主管理员发送电子邮件。",
   "At its growth of the last two weeks, it reaches its limit in about {{days}}, around {{date}}.": "按照它最近两周的增长速度，它将在大约 {{days}} 后（{{date}} 左右）达到上限。",

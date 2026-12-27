@@ -206,7 +206,7 @@
   "Create Your Account": "Opprett kontoen din",
   "Created {{date}}": "Opprettet {{date}}",
   "Critical Incident": "Kritisk hendelse",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen og får en varsling om brudd via push og SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen, og en varsling om brudd sendes gjennom enhver annen kanal som er satt opp under Varslinger om brudd.",
   "Critical from {{critical}}: master admins are emailed again.": "Kritisk fra {{critical}}: Hovedadministratorer får e-post igjen.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Kritisk så snart den eldste jobben har ventet {{critical}}: Hovedadministratorer får e-post igjen.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Kritisk så snart en har ventet {{critical}}: Hovedadministratorer får e-post igjen.",

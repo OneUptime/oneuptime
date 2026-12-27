@@ -206,7 +206,7 @@
   "Create Your Account": "Crear su cuenta",
   "Created {{date}}": "Creado el {{date}}",
   "Critical Incident": "Incidente crítico",
-  "Critical from {{critical}}: master admins are emailed again, and sent an outage notification by push and SMS.": "Crítico a partir del {{critical}}: se vuelve a enviar un correo a los administradores maestros, y se les envía un aviso de caída por push y SMS.",
+  "Critical from {{critical}}: master admins are emailed again, and an outage notification goes out through any other channel set up under Outage Notifications.": "Crítico a partir del {{critical}}: se vuelve a enviar un correo a los administradores maestros, y se envía un aviso de caída a través de cualquier otro canal configurado en Avisos de caídas.",
   "Critical from {{critical}}: master admins are emailed again.": "Crítico a partir del {{critical}}: se vuelve a enviar un correo a los administradores maestros.",
   "Critical once its oldest job has waited {{critical}}: master admins are emailed again.": "Crítico en cuanto su tarea más antigua ha esperado {{critical}}: se vuelve a enviar un correo a los administradores maestros.",
   "Critical once one has waited {{critical}}: master admins are emailed again.": "Crítico en cuanto uno ha esperado {{critical}}: se vuelve a enviar un correo a los administradores maestros.",
