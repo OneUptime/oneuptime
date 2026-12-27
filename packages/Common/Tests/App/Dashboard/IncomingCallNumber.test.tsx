@@ -107,6 +107,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import Phone from "../../../Types/Phone";
+import { PAGE_SKELETON_TEST_ID } from "../../../UI/Components/Page/PageSkeleton";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import { getProjectPermissionsStorageKey } from "../../../UI/Utils/Permission";
 import { readDashboardLocale } from "../../Helpers/DashboardLocales";
@@ -579,6 +580,7 @@ describe("which phone rings", () => {
 
     render(<IncomingCallNumber />);
     await settle();
+    expect(screen.getByTestId(PAGE_SKELETON_TEST_ID)).toBeInTheDocument();
     expect(said()).not.toContain("Incoming calls ring");
     expect(waysToAdd()).toEqual([]);
 
