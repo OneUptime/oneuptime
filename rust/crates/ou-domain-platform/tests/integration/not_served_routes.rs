@@ -975,7 +975,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         ),
         (
             format!("/api/data-observability/bi-connections/{id}/refresh-alert"),
-            false,
+            true,
         ),
     ] {
         routes.push(data_observability(&uri, by_key));

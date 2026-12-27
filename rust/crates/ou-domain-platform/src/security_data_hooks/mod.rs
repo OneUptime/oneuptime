@@ -318,6 +318,7 @@ pub fn register_model_hooks(
         ("DataCheck", RecordKind::Check),
         ("DataReconciliation", RecordKind::Reconciliation),
         ("DataProduct", RecordKind::DataProduct),
+        ("DataBiConnection", RecordKind::BiTool),
     ] {
         let hooks = SetUpOnSaveHooks::new(kind, deps.postgres.clone(), turns.clone());
         registry.register_additional(table, Arc::new(hooks))?;

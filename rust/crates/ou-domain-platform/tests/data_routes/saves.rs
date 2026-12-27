@@ -1,7 +1,8 @@
-//! What goes with a data check, a reconciliation and a data product is made as the record is
-//! saved, by anybody and with their permissions: a check's monitor, a reconciliation's two checks
-//! and its monitor, a data product's monitor and its SLO. Saved here as an API key of the project
-//! saves, through the service the API, the MCP server and the workflows write by.
+//! What goes with a data check, a reconciliation, a data product and a BI tool is made as the
+//! record is saved, by anybody and with their permissions: a check's monitor, a reconciliation's
+//! two checks and its monitor, a data product's monitor and its SLO, the monitor on a Power BI
+//! tool's failed refreshes. Saved here as an API key of the project saves, through the service the
+//! API, the MCP server and the workflows write by.
 
 use crate::common::{api_key_headers, TestResult};
 use crate::support::Platform;
@@ -159,6 +160,10 @@ fn too_many(asset: Uuid) -> Value {
     })
 }
 
+fn power_bi(name: &str) -> Value {
+    json!({ "name": name, "tool": "Power BI", "alertOnFailedRefreshes": true })
+}
+
 #[tokio::test]
 async fn saving_a_check_makes_changes_and_removes_its_monitor() -> TestResult {
     let Some(platform) = Platform::start(None).await? else {
@@ -258,14 +263,16 @@ async fn whoever_may_not_make_monitors_hears_that_nobody_is_told() -> TestResult
     let orders = table(&platform, "orders").await?;
     let archive = table(&platform, "archive").await?;
     let checks_only = key(&platform, "DataObservabilityAdmin");
-    for (model, columns, said) in [
+    for (model, monitor, columns, said) in [
         (
             "DataCheck",
+            "monitorId",
             too_many(orders),
             "The check \"Too many\" is saved, but nobody is told when it goes wrong, as its monitor could not be made. ",
         ),
         (
             "DataReconciliation",
+            "monitorId",
             json!({
                 "name": "Orders match", "toleranceType": "Percent", "tolerance": 1, "intervalInMinutes": 60,
                 "sourceDataAssetId": orders, "sourceMeasure": "Row Count",
@@ -275,8 +282,15 @@ async fn whoever_may_not_make_monitors_hears_that_nobody_is_told() -> TestResult
         ),
         (
             "DataProduct",
+            "monitorId",
             json!({ "name": "Revenue", "slaTargetPercentage": 99, "maxDataAgeInMinutes": 60 }),
             "The data product \"Revenue\" is saved, but nobody is told when it goes wrong, as its monitor and its SLO could not be made. ",
+        ),
+        (
+            "DataBiConnection",
+            "refreshMonitorId",
+            power_bi("Finance"),
+            "The BI tool \"Finance\" is saved, but nobody is told of its failed refreshes, as its monitor could not be made. ",
         ),
     ] {
         let (record, left_undone) = create(&platform, model, columns, &checks_only).await?;
@@ -286,11 +300,130 @@ async fn whoever_may_not_make_monitors_hears_that_nobody_is_told() -> TestResult
         let why = sentence.strip_prefix(said).ok_or_else(|| sentence.clone())?;
         assert!(why.to_lowercase().contains("permission"), "{why}");
         assert_eq!(
-            columns_of(&platform, model, id_of(&record)?, &["monitorId", "name"]).await?["monitorId"],
+            columns_of(&platform, model, id_of(&record)?, &[monitor, "name"]).await?[monitor],
             Value::Null
         );
     }
     assert_eq!(monitors(&platform).await?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn saving_a_power_bi_tool_makes_renames_and_removes_its_monitor() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    seed(&platform).await?;
+    let terraform = key(&platform, "ProjectAdmin");
+    let model = "DataBiConnection";
+
+    let (tool, left_undone) = create(&platform, model, power_bi("Finance"), &terraform).await?;
+    assert_eq!(left_undone, Vec::<String>::new());
+    let id = id_of(&tool)?;
+    let monitor = tool["refreshMonitorId"].as_str().ok_or("no monitor")?;
+    // Whoever saves it is answered with the monitor, and the tool keeps it.
+    let kept = json!({ "refreshMonitorId": monitor });
+    assert_eq!(
+        columns_of(&platform, model, id, &["refreshMonitorId"]).await?,
+        kept
+    );
+    assert_eq!(monitors(&platform).await?, ["Finance - Failed Refreshes"]);
+    let steps = platform.steps_of(monitor).await?.to_string();
+    for part in [
+        "oneuptime.data.bi.refresh_failed",
+        "[Data] Power BI Refresh Failed - Finance",
+    ] {
+        assert!(steps.contains(part), "{steps}");
+    }
+    // The Dashboard asks for it once more after a save: it is the same one.
+    let caller = api_key_headers(platform.project);
+    let path = format!("/bi-connections/{id}/refresh-alert");
+    assert_eq!(
+        platform.ask(&caller, &path, json!({})).await?,
+        json!({ "monitorId": monitor })
+    );
+
+    // Renamed: the monitor's name and its texts follow, and what people chose in it stays.
+    let policy = platform.choose_in_monitor(monitor).await?;
+    let renamed = json!({ "name": "Sales" });
+    assert_eq!(
+        change(&platform, model, id, renamed, &terraform).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(monitors(&platform).await?, ["Sales - Failed Refreshes"]);
+    let made = platform.chosen_in_monitor(monitor, policy).await?;
+    let says = made["alerts"][0]["description"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(says.starts_with("The last refresh of a dataset of Sales failed"));
+
+    // Turned off and on again.
+    let alert = |is_on: bool| json!({ "alertOnFailedRefreshes": is_on });
+    assert_eq!(
+        change(&platform, model, id, alert(false), &terraform).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        columns_of(&platform, model, id, &["refreshMonitorId"]).await?,
+        json!({ "refreshMonitorId": null })
+    );
+    assert_eq!(monitors(&platform).await?, Vec::<String>::new());
+    assert_eq!(
+        change(&platform, model, id, alert(true), &terraform).await?,
+        Vec::<String>::new()
+    );
+    assert_eq!(monitors(&platform).await?, ["Sales - Failed Refreshes"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_power_bi_tool_that_alerts_gets_a_monitor_and_one_saved_before_at_its_next_save(
+) -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    seed(&platform).await?;
+    let terraform = key(&platform, "ProjectAdmin");
+    let model = "DataBiConnection";
+    for (tool, alerts) in [("Metabase", true), ("Power BI", false)] {
+        let columns = json!({
+            "name": tool, "tool": tool, "baseUrl": "https://bi.example.com",
+            "alertOnFailedRefreshes": alerts,
+        });
+        let (record, left_undone) = create(&platform, model, columns, &terraform).await?;
+        assert_eq!(left_undone, Vec::<String>::new());
+        let renamed = json!({ "name": format!("{tool} of finance") });
+        let left_undone = change(&platform, model, id_of(&record)?, renamed, &terraform).await?;
+        assert_eq!(left_undone, Vec::<String>::new());
+    }
+    assert_eq!(monitors(&platform).await?, Vec::<String>::new());
+
+    let saved = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataBiConnection" ("_id", "version", "projectId", "name", "tool",
+                                               "alertOnFailedRefreshes")
+               VALUES ('{saved}', 1, '{{project}}', 'Saved before', 'Power BI', true)"#
+        )])
+        .await?;
+    // OneUptime's own writes, such as what a read found, make none.
+    let root = InteractionProps::root();
+    change(
+        &platform,
+        model,
+        saved,
+        json!({ "dashboardCount": 3 }),
+        &root,
+    )
+    .await?;
+    assert_eq!(monitors(&platform).await?, Vec::<String>::new());
+    let enabled = json!({ "isEnabled": true });
+    let left_undone = change(&platform, model, saved, enabled, &terraform).await?;
+    assert_eq!(left_undone, Vec::<String>::new());
+    assert_eq!(
+        monitors(&platform).await?,
+        ["Saved before - Failed Refreshes"]
+    );
     Ok(())
 }
 
@@ -412,7 +545,7 @@ async fn the_requests_that_set_a_record_up_can_be_sent_with_an_api_key() -> Test
     };
     seed(&platform).await?;
     let orders = table(&platform, "orders").await?;
-    let [check, reconciliation, product] = [(); 3].map(|()| Uuid::new_v4());
+    let [check, reconciliation, product, tool] = [(); 4].map(|()| Uuid::new_v4());
     platform
         .run(&[
             &format!(
@@ -431,6 +564,11 @@ async fn the_requests_that_set_a_record_up_can_be_sent_with_an_api_key() -> Test
                 r#"INSERT INTO "DataProduct" ("_id", "version", "projectId", "name", "slaTargetPercentage")
                    VALUES ('{product}', 1, '{{project}}', 'Revenue', 99)"#
             ),
+            &format!(
+                r#"INSERT INTO "DataBiConnection" ("_id", "version", "projectId", "name", "tool",
+                                                   "alertOnFailedRefreshes")
+                   VALUES ('{tool}', 1, '{{project}}', 'Finance', 'Power BI', true)"#
+            ),
         ])
         .await?;
     let key = api_key_headers(platform.project);
@@ -438,11 +576,18 @@ async fn the_requests_that_set_a_record_up_can_be_sent_with_an_api_key() -> Test
         format!("/checks/{check}/alert"),
         format!("/reconciliations/{reconciliation}/sync"),
         format!("/data-products/{product}/sync"),
+        format!("/bi-connections/{tool}/refresh-alert"),
     ] {
-        let made = platform.ask(&key, &path, json!({})).await?;
+        // Two at once, as when a page asks right after a save: they make one monitor.
+        let (made, asked_too) = tokio::join!(
+            platform.ask(&key, &path, json!({})),
+            platform.ask(&key, &path, json!({}))
+        );
+        let (made, asked_too) = (made?, asked_too?);
         assert!(made["monitorId"].is_string(), "{path}: {made}");
+        assert_eq!(made["monitorId"], asked_too["monitorId"], "{path}");
     }
-    assert_eq!(monitors(&platform).await?.len(), 3);
+    assert_eq!(monitors(&platform).await?.len(), 4);
     Ok(())
 }
 

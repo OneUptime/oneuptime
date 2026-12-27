@@ -1,6 +1,6 @@
-//! What goes with a data check, a reconciliation and a data product, made and kept in step as the
-//! record is saved: a check's monitor, a reconciliation's two checks and its monitor, a data
-//! product's monitor and its SLO.
+//! What goes with a data check, a reconciliation, a data product and a BI tool, made and kept in
+//! step as the record is saved: a check's monitor, a reconciliation's two checks and its monitor,
+//! a data product's monitor and its SLO, the monitor on a Power BI tool's failed refreshes.
 //!
 //! Every save brings them, over the Dashboard, the API, Terraform, the MCP server or a workflow,
 //! and they are made as whoever saved the record, with their permissions. The record stays saved
@@ -10,6 +10,7 @@
 //! Records that were saved without them get them at their next save, never by themselves: a
 //! monitor may page people.
 
+use super::bi::refresh_alert::sync_bi_refresh_alert;
 use super::check_alerts::sync_data_check_alert;
 use super::product_sync::sync_data_product;
 use super::read_scope::db;
@@ -58,6 +59,8 @@ pub enum RecordKind {
     Reconciliation,
     /// A data product.
     DataProduct,
+    /// A BI tool.
+    BiTool,
 }
 
 impl RecordKind {
@@ -67,20 +70,30 @@ impl RecordKind {
             Self::Check => "check",
             Self::Reconciliation => "reconciliation",
             Self::DataProduct => "data product",
+            Self::BiTool => "BI tool",
         }
     }
 
     /// What goes with it.
     const fn goes_with(self) -> &'static str {
         match self {
-            Self::Check => "monitor",
+            Self::Check | Self::BiTool => "monitor",
             Self::Reconciliation => "two checks and its monitor",
             Self::DataProduct => "monitor and its SLO",
         }
     }
 
+    /// What nobody is told of while it has no monitor.
+    const fn untold(self) -> &'static str {
+        match self {
+            Self::Check | Self::Reconciliation | Self::DataProduct => "when it goes wrong",
+            Self::BiTool => "of its failed refreshes",
+        }
+    }
+
     /// Of the records `$1`, those that something goes with, each after its project: not a check
-    /// without an alert and a monitor, and not one that reads a side of a reconciliation.
+    /// without an alert and a monitor, not one that reads a side of a reconciliation, and not a
+    /// BI tool that neither alerts nor has a monitor.
     const fn to_set_up_sql(self) -> &'static str {
         match self {
             Self::Check => {
@@ -96,6 +109,12 @@ impl RecordKind {
             Self::DataProduct => {
                 r#"SELECT "projectId", "_id" FROM "DataProduct"
                    WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "projectId" IS NOT NULL"#
+            }
+            Self::BiTool => {
+                r#"SELECT "projectId", "_id" FROM "DataBiConnection"
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "projectId" IS NOT NULL
+                     AND ("refreshMonitorId" IS NOT NULL
+                          OR ("tool" = 'Power BI' AND "alertOnFailedRefreshes" = true))"#
             }
         }
     }
@@ -118,6 +137,11 @@ impl RecordKind {
                           m."_id" IS NOT NULL AND r."serviceLevelObjectiveId" IS NULL
                    FROM "DataProduct" r
                    LEFT JOIN "Monitor" m ON m."_id" = r."monitorId" AND m."deletedAt" IS NULL
+                   WHERE r."_id" = $1"#
+            }
+            Self::BiTool => {
+                r#"SELECT r."name", m."_id" IS NOT NULL, false FROM "DataBiConnection" r
+                   LEFT JOIN "Monitor" m ON m."_id" = r."refreshMonitorId" AND m."deletedAt" IS NULL
                    WHERE r."_id" = $1"#
             }
         }
@@ -224,6 +248,10 @@ impl SettingUp {
             RecordKind::DataProduct => sync_data_product(service, pool, project_id, id, props)
                 .await?
                 .to_json(),
+            RecordKind::BiTool => {
+                let monitor = sync_bi_refresh_alert(service, pool, project_id, id, props).await?;
+                json!({ "refreshMonitorId": monitor.map(|id| id.to_string()) })
+            }
         };
         Ok(match columns {
             Value::Object(columns) => columns,
@@ -308,7 +336,8 @@ impl SettingUp {
                 "The {noun} \"{name}\" is saved, but its {goes_with} could not follow it. {why}"
             )
         } else {
-            format!("The {noun} \"{name}\" is saved, but nobody is told when it goes wrong, as its {goes_with} could not be made. {why}")
+            let untold = kind.untold();
+            format!("The {noun} \"{name}\" is saved, but nobody is told {untold}, as its {goes_with} could not be made. {why}")
         })
     }
 }
