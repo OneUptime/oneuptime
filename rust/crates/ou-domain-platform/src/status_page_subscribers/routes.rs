@@ -1017,7 +1017,8 @@ pub(crate) struct ConfirmSubscriptionQuery {
 
 /// `GET /status-page/confirm-subscription/{statusPageSubscriberId}`: verifies
 /// confirmation token (constant-time) and 24h expiry, marks confirmed, sends
-/// welcome message once, and emits hooks.
+/// welcome message once, and emits hooks. A subscription that was cancelled stays cancelled,
+/// and the answer says so.
 pub(crate) async fn confirm_subscription(
     State(state): State<Arc<PlatformDomainState>>,
     Path(subscriber_id): Path<String>,
@@ -1048,6 +1049,10 @@ pub(crate) async fn confirm_subscription(
         }
         return Err(not_found());
     }
+    let cancelled = || PlatformError::Conflict(SUBSCRIPTION_CANCELLED_MESSAGE.to_string());
+    if sub.record.is_unsubscribed {
+        return Err(cancelled());
+    }
     if !sub.record.is_confirmed {
         if let Some(created_at) = sub.created_at {
             if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
@@ -1066,9 +1071,14 @@ pub(crate) async fn confirm_subscription(
             .confirm_subscriber(&sub.record.id, &code)
             .await?
     {
-        // Another opening of the link was first, or a wrong code, and then it confirms nothing.
+        // Another opening of the link was first; or it was cancelled, or a wrong code tried, and
+        // then it confirms nothing.
         let now = state.store.get_subscriber_full(&subscriber_id).await?;
-        if !now.is_some_and(|now| now.record.is_confirmed) {
+        let now = now.ok_or_else(not_found)?.record;
+        if now.is_unsubscribed {
+            return Err(cancelled());
+        }
+        if !now.is_confirmed {
             return Err(not_found());
         }
     } else if !was_confirmed {

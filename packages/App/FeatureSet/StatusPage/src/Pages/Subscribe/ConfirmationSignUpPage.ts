@@ -10,8 +10,9 @@ import PageMap from "../../Utils/PageMap";
  * one has run out.
  *
  * The Confirm Subscription page shows it with its "expired or not valid"
- * message. Null when the page offers neither channel: there is then no page
- * to send the visitor to, and the message says what to do on its own.
+ * message, and with the one that the subscription was cancelled. Null when
+ * the page offers neither channel: there is then no page to send the visitor
+ * to, and the message stands on its own.
  *
  * React-free, so App's tests can read it.
  */
@@ -47,3 +48,9 @@ export function getConfirmationSignUpPage(data: {
  * not the link's doing, and is shown as it is.
  */
 export const LINK_NOT_VALID_STATUS_CODES: ReadonlyArray<number> = [400, 404];
+
+/*
+ * The answer for a subscription that was cancelled, before or after it was
+ * confirmed: it stays cancelled, whichever of its links is opened later.
+ */
+export const SUBSCRIPTION_CANCELLED_STATUS_CODE: number = 409;

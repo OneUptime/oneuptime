@@ -367,6 +367,8 @@ pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
     "This confirmation link has expired. Please subscribe again.";
 pub const CONFIRMATION_NOT_FOUND_MESSAGE: &str =
     "Subscriber not found or confirmation token is invalid";
+const SUBSCRIPTION_CANCELLED_MESSAGE: &str =
+    "This subscription has been cancelled, and this link does not start it again. To hear from this status page again, subscribe again.";
 pub const EMAIL_ONLY_PRIVATE_USERS_MESSAGE: &str =
     "This status page only takes email subscriptions.";
 pub const NOT_SIGNED_IN_READER_MESSAGE: &str = "Sign in to this status page to subscribe to it.";

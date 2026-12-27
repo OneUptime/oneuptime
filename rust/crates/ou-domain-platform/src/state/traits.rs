@@ -261,13 +261,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         self.upsert_subscriber_full(subscriber).await
     }
 
-    /// Confirms the subscription that waits with `code`, in a single statement: whether this
-    /// call did it.
+    /// Confirms the subscription that waits with `code` and was not cancelled, in a single
+    /// statement: whether this call did it.
     async fn confirm_subscriber(&self, subscriber_id: &str, code: &str) -> StoreResult<bool> {
         let Some(mut sub) = self.get_subscriber_full(subscriber_id).await? else {
             return Ok(false);
         };
-        if sub.record.is_confirmed || sub.subscription_confirmation_token.as_deref() != Some(code) {
+        let waits = !sub.record.is_confirmed && !sub.record.is_unsubscribed;
+        if !waits || sub.subscription_confirmation_token.as_deref() != Some(code) {
             return Ok(false);
         }
         sub.record.is_confirmed = true;

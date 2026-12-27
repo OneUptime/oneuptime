@@ -31,6 +31,7 @@ import PageComponentProps from "../PageComponentProps";
 import {
   ConfirmationSignUpChannels,
   LINK_NOT_VALID_STATUS_CODES,
+  SUBSCRIPTION_CANCELLED_STATUS_CODE,
   getConfirmationSignUpPage,
 } from "./ConfirmationSignUpPage";
 import {
@@ -41,7 +42,8 @@ import {
 export interface ComponentProps extends PageComponentProps {
   /*
    * The channels the page offers that confirm by a link, for the way to a
-   * new link when this one has expired or is not valid.
+   * new link when this one has expired, is not valid, or is of a
+   * subscription that was cancelled.
    */
   signUpChannels: ConfirmationSignUpChannels & Partial<ManageLinkChannels>;
 }
@@ -50,6 +52,8 @@ export interface ComponentProps extends PageComponentProps {
 enum ConfirmationState {
   Confirming = "confirming",
   Confirmed = "confirmed",
+  // The subscription was cancelled, and stays so.
+  Cancelled = "cancelled",
   // The link confirms nothing: it has expired, or it is not valid.
   LinkNotValid = "link-not-valid",
   // Something else went wrong: the server, the network.
@@ -97,6 +101,11 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
       if (response instanceof HTTPErrorResponse) {
         if (LINK_NOT_VALID_STATUS_CODES.includes(response.statusCode)) {
           setState(ConfirmationState.LinkNotValid);
+          return;
+        }
+
+        if (response.statusCode === SUBSCRIPTION_CANCELLED_STATUS_CODE) {
+          setState(ConfirmationState.Cancelled);
           return;
         }
 
@@ -159,6 +168,20 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
     isPreview: isPreview,
   });
 
+  const subscribeAgain: ReactElement | undefined = signUpPage ? (
+    <Button
+      title={t("subscribe.confirm.subscribeAgain")}
+      isTitleTranslated={true}
+      buttonStyle={ButtonStyleType.PRIMARY}
+      dataTestId="confirm-subscription-subscribe-again"
+      onClick={() => {
+        Navigation.navigate(
+          RouteUtil.populateRouteParams(RouteMap[signUpPage] as Route),
+        );
+      }}
+    />
+  ) : undefined;
+
   const renderBody: () => ReactElement = (): ReactElement => {
     if (state === ConfirmationState.Confirming) {
       return <FormSkeleton />;
@@ -204,28 +227,24 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
       );
     }
 
+    if (state === ConfirmationState.Cancelled) {
+      return (
+        <SubscribeConfirmation
+          message={t("subscribe.unsubscribe.alreadyUnsubscribed")}
+          icon={IconProp.BellSlash}
+          tone={SubscribeConfirmationTone.NextStep}
+          dataTestId="confirm-subscription-cancelled"
+          actions={subscribeAgain}
+        />
+      );
+    }
+
     if (state === ConfirmationState.LinkNotValid) {
       return (
         <div data-testid="confirm-subscription-link-not-valid">
           <ErrorMessage
             message={t("subscribe.confirm.linkNotValid")}
-            action={
-              signUpPage ? (
-                <Button
-                  title={t("subscribe.confirm.subscribeAgain")}
-                  isTitleTranslated={true}
-                  buttonStyle={ButtonStyleType.PRIMARY}
-                  dataTestId="confirm-subscription-subscribe-again"
-                  onClick={() => {
-                    Navigation.navigate(
-                      RouteUtil.populateRouteParams(
-                        RouteMap[signUpPage] as Route,
-                      ),
-                    );
-                  }}
-                />
-              ) : undefined
-            }
+            action={subscribeAgain}
           />
         </div>
       );
