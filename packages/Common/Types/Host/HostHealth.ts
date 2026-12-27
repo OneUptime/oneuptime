@@ -1,4 +1,5 @@
 import { HostCollectorConfigStatus } from "../HostCollector/HostCollector";
+import { ProbeReadRecord, getSilentAfterMs } from "../Probe/ProbeReadings";
 import { StorageUsageThresholds } from "../../Utils/Storage/StorageUsage";
 
 /*
@@ -32,7 +33,8 @@ import { StorageUsageThresholds } from "../../Utils/Storage/StorageUsage";
  *
  * While a host is not reporting, what it reported last is no longer the
  * truth: it is "Not reporting", nothing else. A reading older than fifteen
- * minutes - a collector that no longer sends host metrics - is not judged.
+ * minutes - a collector that no longer sends host metrics - is not judged;
+ * that of a host a probe reads less often may be older (ProbeReadings).
  *
  * The words are English, marked as keys of the Dashboard's locales and
  * looked up where they are drawn. React-free and server-safe: the API and
@@ -67,9 +69,6 @@ export const HOST_MEMORY_CRITICAL_PERCENT: number = 95;
 export const HOST_SWAP_HIGH_PERCENT: number = 80;
 // The 15-minute load past which work queues for the CPU: twice its cores.
 export const HOST_LOAD_PER_CORE_HIGH: number = 2;
-
-// A reading older than this, while the host still reports, is not judged.
-export const HOST_READINGS_STALE_MS: number = 15 * 60 * 1000;
 
 /*
  * How long a host may wait for its first data after its collector
@@ -153,7 +152,7 @@ export interface HostHealthAssessment {
  * A host as the rules read it: the Host columns, from Postgres on the server
  * or from ModelAPI in the Dashboard.
  */
-export interface HostHealthRow {
+export interface HostHealthRow extends ProbeReadRecord {
   otelCollectorStatus?: string | null | undefined;
   lastSeenAt?: Date | string | null | undefined;
   createdAt?: Date | string | null | undefined;
@@ -264,8 +263,9 @@ export function isHostReporting(row: HostHealthRow): boolean {
 }
 
 /*
- * Whether the readings are recent enough to judge: written within the last
- * fifteen minutes. A host whose readings were never written has none.
+ * Whether the readings are recent enough to judge: no older than a host
+ * read as this one may send nothing. A host whose readings were never
+ * written has none.
  */
 export function hasFreshHostReadings(
   row: HostHealthRow,
@@ -275,7 +275,7 @@ export function hasFreshHostReadings(
   if (!updatedAt) {
     return false;
   }
-  return now.getTime() - updatedAt.getTime() <= HOST_READINGS_STALE_MS;
+  return now.getTime() - updatedAt.getTime() <= getSilentAfterMs(row);
 }
 
 const SEVERITY_ORDER: Record<HostHealthSeverity, number> = {

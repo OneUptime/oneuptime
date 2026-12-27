@@ -92,7 +92,7 @@ Et lagret passord sendes bare noensinne til adressen, gjennom sonden og til sert
 
 | Innstilling | Standard | Merknader |
 |---|---|---|
-| Innsamlingsintervall | 2 minutter | Fra 1 til 60 minutter. Samle inn fra en stor vCenter sjeldnere for å skåne den. |
+| Innsamlingsintervall | 2 minutter | Fra 1 til 60 minutter. Samle inn fra en stor vCenter sjeldnere for å skåne den. En vCenter som samles inn sjeldnere enn hvert 5. minutt, får først statusen **Frakoblet** når to innsamlinger på rad mangler, ikke etter 15 minutter, og monitoren [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) venter like lenge. |
 | Samtidige innsamlinger | 4 per sonde | En innsamling som er tregere enn intervallet sitt, hoppes over og stables aldri. |
 | Største innsamling | Omtrent 48 MiB | Større vCenter-er trenger VMware-agenten. |
 | Tilkoblingstest | 90 sekunder til start | En test som ingen sonde plukker opp i tide, eller som varer lenger enn 2 minutter, besvares som mislykket. |

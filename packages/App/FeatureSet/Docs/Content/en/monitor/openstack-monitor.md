@@ -84,7 +84,7 @@ Click **Create Monitor**. OneUptime opens the monitor's page and evaluates it ev
 
 A filter narrows only a series that carries its label: `openstack_nova_up` has no project, so a project filter leaves it as it is.
 
-Keep the window at three collections or more of what you read: 6 minutes for compute, network, volume and placement, 15 for identity and image. A shorter one does not hold enough collections for **All Values** to mean a duration.
+Keep the window at three collections or more of what you read: 6 minutes for compute, network, volume and placement, 15 for identity and image. A shorter one does not hold enough collections for **All Values** to mean a duration. When a [probe collects the cloud](/docs/telemetry/openstack-agentless) less often than every 5 minutes, a check between two collections changes nothing, and **Cloud Stopped Reporting** fires once two collections in a row are missing.
 
 ## Identity attributes
 

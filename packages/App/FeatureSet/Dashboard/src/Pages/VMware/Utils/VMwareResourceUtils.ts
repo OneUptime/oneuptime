@@ -26,6 +26,10 @@ import { JSONObject } from "Common/Types/JSON";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
+import {
+  LONGEST_SILENT_AFTER_MS,
+  getReadingsCountedTo,
+} from "Common/Types/Probe/ProbeReadings";
 import { InfrastructureResource } from "../../../Components/Infrastructure/ResourceTable";
 import { VMWARE_METRIC_STALE_MS } from "./VMwareHostData";
 
@@ -252,7 +256,7 @@ export function displayStatusForResource(row: VMwareResourceModel): string {
   return "";
 }
 
-const INVENTORY_SELECT: Record<string, boolean> = {
+const INVENTORY_SELECT: Record<string, boolean | Record<string, boolean>> = {
   // Which vCenter's rules judge the part, and its last readings (#11469).
   vmwareVCenterId: true,
   healthReadings: true,
@@ -301,6 +305,12 @@ const INVENTORY_SELECT: Record<string, boolean> = {
   criticalClusterCount: true,
   metricsUpdatedAt: true,
   lastSeenAt: true,
+  // What the age of its readings is counted to (getReadingsCountedTo).
+  vmwareVCenter: {
+    collectionMethod: true,
+    otelCollectorStatus: true,
+    lastSeenAt: true,
+  },
 };
 
 /**
@@ -464,7 +474,7 @@ export function getVMwareAttentionConditions(
 
 /*
  * The virtual machines that may need attention (VMwareHealth's rules for a
- * VM): powered on, with a reading of the last 15 minutes, and swapped,
+ * VM): powered on, with a reading that may still be judged, and swapped,
  * reading swapped memory back, ballooned or waiting for a CPU. One read per
  * condition, each by the vCenter's own rows, so a vCenter of thousands of
  * VMs is never read whole for the few that need a look; the rules then
@@ -485,7 +495,7 @@ export async function fetchVMwareVirtualMachinesThatMayNeedAttention(options: {
     kind: VMwareResourceKind.VirtualMachine,
     isPoweredOn: true,
     metricsUpdatedAt: new GreaterThan<Date>(
-      new Date(options.now.getTime() - METRIC_STALE_MS),
+      new Date(options.now.getTime() - LONGEST_SILENT_AFTER_MS),
     ),
   };
   if (options.hostName) {
@@ -548,7 +558,7 @@ export async function fetchVMwareVirtualMachinesByCpuReady(options: {
         kind: VMwareResourceKind.VirtualMachine,
         isPoweredOn: true,
         metricsUpdatedAt: new GreaterThan<Date>(
-          new Date(options.now.getTime() - METRIC_STALE_MS),
+          new Date(options.now.getTime() - LONGEST_SILENT_AFTER_MS),
         ),
         cpuReadinessPercent: new GreaterThan<number>(0),
       },
@@ -631,7 +641,8 @@ export function hasFreshMetrics(
     return false;
   }
   const ageMs: number =
-    now.getTime() - new Date(row.metricsUpdatedAt as Date).getTime();
+    getReadingsCountedTo(row.vmwareVCenter, now).getTime() -
+    new Date(row.metricsUpdatedAt as Date).getTime();
   return Number.isFinite(ageMs) && ageMs <= METRIC_STALE_MS;
 }
 

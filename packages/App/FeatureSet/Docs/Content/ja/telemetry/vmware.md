@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter が切断状態と表示される
-OneUptime が vCenter から 15 分間何も受信しないと、vCenter は切断状態になります。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。Collector が動作していること、ログにエクスポートエラーがないこと、そして収集が `VCENTER_COLLECTION_INTERVAL` 以内に完了していることを確認してください (下の大規模インベントリの項目を参照)。次のデータが届くと、vCenter は再び接続状態になります。
+OneUptime が vCenter から 15 分間何も受信しないと、vCenter は切断状態になります。OneUptime は 5 分ごとに確認し、OneUptime 自身がデータを受信していなかった時間は数えません。Collector が動作していること、ログにエクスポートエラーがないこと、そして収集が `VCENTER_COLLECTION_INTERVAL` 以内に完了していることを確認してください (下の大規模インベントリの項目を参照)。次のデータが届くと、vCenter は再び接続状態になります。[プローブ](/docs/telemetry/vmware-agentless)が 5 分より長い間隔で収集する vCenter は、収集が 2 回続けて欠けたときにだけ切断状態になります。
 :::
 
 :::details x509 または TLS のエラー

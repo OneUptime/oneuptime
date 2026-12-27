@@ -100,7 +100,7 @@ Under it, each host's **Status** says how it is in one word, with the reason und
 | **Healthy** | It reports, and nothing on it needs a look. |
 | **Degraded** | Something needs a look: a filesystem or its inodes more than 85% full, memory more than 90% used, swap more than 80% used, a 15-minute load average above twice its cores, a failed systemd unit, or a collector config that did not start. |
 | **Unhealthy** | Something is critical: a filesystem or its inodes more than 95% full, or memory more than 95% used. |
-| **Not reporting** | Nothing has arrived from it for 15 minutes. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
+| **Not reporting** | Nothing has arrived from it for 15 minutes, or, if a probe reads it less often than every 5 minutes, two readings in a row are missing. Its last readings are no longer the truth, so its row shows no numbers, and says when it last reported. |
 | **Starting** | Its collector registered in the last ten minutes, and its first metrics are on their way. A host that has sent nothing after that reads **No data yet**. |
 | **Reporting** | It reports, but sends none of the readings these rules judge, such as a host whose collector was configured without `hostmetrics`. |
 
@@ -271,7 +271,7 @@ OneUptime has not heard from the host's supervisor for more than 15 minutes. Che
 :::
 
 :::details A host's CPU, Memory or Disk shows a dash
-OneUptime shows no number rather than an old one: the host has not reported for 15 minutes, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime shows no number rather than an old one: the host is **Not reporting**, or its collector sends no `hostmetrics`. A collector you configured yourself needs the `hostmetrics` receiver with its `cpu`, `memory` and `filesystem` scrapers, as in [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Next steps

@@ -746,7 +746,21 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     expect(cleanup).toMatch(
       /mark_stale_collectors_disconnected\(\s*deps,\s*"KubernetesCluster",\s*"lastSeenAt",/,
     );
-    expect(sweeps).toContain("const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;");
+    const probeReadings: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-telemetry",
+        "src",
+        "probe_readings.rs",
+      ),
+      "utf8",
+    );
+    expect(sweeps).toContain("get_silence_cutoff(SILENT_AFTER_MINUTES, now)");
+    expect(probeReadings).toContain(
+      "pub const SILENT_AFTER_MINUTES: i64 = 15;",
+    );
     expect(cleanup).toContain('DELETE FROM "KubernetesResource"');
     expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.agentStatus).toContain(
       "about 15 to 20 minutes",

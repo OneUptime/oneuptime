@@ -531,7 +531,7 @@ Loggen läses som containerns, så punkterna nedan gäller. En tjänst som hela 
 :::
 
 :::details vCenter visas som frånkopplat
-Ett vCenter blir frånkopplat när OneUptime inte har tagit emot något från det på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då OneUptime själv inte tog emot data räknas inte. Kontrollera att collectorn körs, att dess loggar inte visar några exportfel och att en insamling blir klar inom `VCENTER_COLLECTION_INTERVAL` (se punkten om stora inventarier nedan). vCenter blir anslutet igen med sina nästa data.
+Ett vCenter blir frånkopplat när OneUptime inte har tagit emot något från det på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då OneUptime själv inte tog emot data räknas inte. Kontrollera att collectorn körs, att dess loggar inte visar några exportfel och att en insamling blir klar inom `VCENTER_COLLECTION_INTERVAL` (se punkten om stora inventarier nedan). vCenter blir anslutet igen med sina nästa data. Ett vCenter som en [sond samlar in](/docs/telemetry/vmware-agentless) mer sällan än var 5:e minut blir frånkopplat först när två insamlingar i rad saknas.
 :::
 
 :::details x509- eller TLS-fel

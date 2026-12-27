@@ -29,6 +29,7 @@ import {
   formatStorageBytes,
   getStorageUsage,
 } from "Common/Utils/Storage/StorageUsage";
+import { getReadingsCountedTo } from "Common/Types/Probe/ProbeReadings";
 import {
   ResourceAttentionFact,
   ResourceAttentionItem,
@@ -973,7 +974,8 @@ export function getXcpNgProblemItems(data: {
      */
     if (data.problem.kind === "hostsOffline") {
       const seenAt: Date | null = toXcpNgDate(row.lastSeenAt);
-      if (seenAt && data.now.getTime() - seenAt.getTime() > data.staleMs) {
+      const countedTo: Date = getReadingsCountedTo(row.xcpNgPool, data.now);
+      if (seenAt && countedTo.getTime() - seenAt.getTime() > data.staleMs) {
         item.lastReportAt = seenAt;
       }
     }

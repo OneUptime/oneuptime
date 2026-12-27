@@ -23,7 +23,10 @@ import { ResourceTopologyData } from "../ResourceTopologyPage";
  * and its open incidents and alerts.
  */
 
-export const VMWARE_TOPOLOGY_SELECT: Record<string, boolean> = {
+export const VMWARE_TOPOLOGY_SELECT: Record<
+  string,
+  boolean | Record<string, boolean>
+> = {
   // Which vCenter's rules judge the part, and its last readings (#11469).
   vmwareVCenterId: true,
   healthReadings: true,
@@ -55,6 +58,12 @@ export const VMWARE_TOPOLOGY_SELECT: Record<string, boolean> = {
   poweredOnHostCount: true,
   metricsUpdatedAt: true,
   lastSeenAt: true,
+  // What the age of its readings is counted to (getReadingsCountedTo).
+  vmwareVCenter: {
+    collectionMethod: true,
+    otelCollectorStatus: true,
+    lastSeenAt: true,
+  },
 };
 
 export async function loadVMwareTopology(
@@ -73,6 +82,8 @@ export async function loadVMwareTopology(
       select: {
         name: true,
         lastSeenAt: true,
+        otelCollectorStatus: true,
+        collectionMethod: true,
         collectionStatus: true,
       },
     }),
@@ -105,6 +116,8 @@ export async function loadVMwareTopology(
             id: vcenterId.toString(),
             name: name,
             lastSeenAt: vcenter?.lastSeenAt || null,
+            otelCollectorStatus: vcenter?.otelCollectorStatus,
+            collectionMethod: vcenter?.collectionMethod,
             collectionStatus: vcenter?.collectionStatus || null,
           },
           rows: rows.data,

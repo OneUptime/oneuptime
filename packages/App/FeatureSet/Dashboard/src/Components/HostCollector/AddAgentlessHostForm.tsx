@@ -837,6 +837,11 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
               }}
               className="mt-1 block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900"
             />
+            <p className="mt-1 text-xs text-gray-500">
+              {translator.translateText(
+                "From 1 to 60 minutes. The less often it is read, the later you hear that it stopped: once two readings in a row are missing.",
+              )}
+            </p>
           </div>
 
           {(protocol === HostCollectionProtocol.WinRM ||

@@ -226,7 +226,7 @@ export function getVMwareConnectFormFields(
       defaultValue: DEFAULT_VMWARE_COLLECTION_INTERVAL_IN_MINUTES,
       // The bounds and default of VMwareCollectionSettings.
       description:
-        "From 1 to 60 minutes. Every 2 minutes matches the VMware agent; collect a large vCenter less often to go easier on it.",
+        "From 1 to 60 minutes (the VMware agent: 2). Less often is easier on a large vCenter, but you hear later that it stopped.",
       validation: {
         minValue: MIN_VMWARE_COLLECTION_INTERVAL_IN_MINUTES,
         maxValue: MAX_VMWARE_COLLECTION_INTERVAL_IN_MINUTES,
@@ -346,7 +346,7 @@ export function getVMwareConnectionFormFields(
       required: false,
       // The bounds and default of VMwareCollectionSettings.
       description:
-        "From 1 to 60 minutes. Every 2 minutes matches the VMware agent; collect a large vCenter less often to go easier on it.",
+        "From 1 to 60 minutes (the VMware agent: 2). Less often is easier on a large vCenter, but you hear later that it stopped.",
       validation: {
         minValue: MIN_VMWARE_COLLECTION_INTERVAL_IN_MINUTES,
         maxValue: MAX_VMWARE_COLLECTION_INTERVAL_IN_MINUTES,

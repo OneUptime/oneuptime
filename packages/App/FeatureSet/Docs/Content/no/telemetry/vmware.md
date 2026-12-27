@@ -531,7 +531,7 @@ Loggen leses som containerens, så punktene nedenfor gjelder. En tjeneste som st
 :::
 
 :::details vCenter-et vises som frakoblet
-Et vCenter blir frakoblet når OneUptime ikke har mottatt noe fra det på 15 minutter; OneUptime sjekker hvert 5. minutt, og tid da OneUptime selv ikke mottok data, teller ikke. Sjekk at collectoren kjører, at loggene ikke viser eksportfeil, og at en innsamling blir ferdig innenfor `VCENTER_COLLECTION_INTERVAL` (se punktet om store inventarer nedenfor). vCenter-et blir tilkoblet igjen med de neste dataene.
+Et vCenter blir frakoblet når OneUptime ikke har mottatt noe fra det på 15 minutter; OneUptime sjekker hvert 5. minutt, og tid da OneUptime selv ikke mottok data, teller ikke. Sjekk at collectoren kjører, at loggene ikke viser eksportfeil, og at en innsamling blir ferdig innenfor `VCENTER_COLLECTION_INTERVAL` (se punktet om store inventarer nedenfor). vCenter-et blir tilkoblet igjen med de neste dataene. Et vCenter som en [sonde samler inn](/docs/telemetry/vmware-agentless) sjeldnere enn hvert 5. minutt, blir først frakoblet når to innsamlinger på rad mangler.
 :::
 
 :::details x509- eller TLS-feil

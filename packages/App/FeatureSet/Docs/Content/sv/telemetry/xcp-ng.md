@@ -399,7 +399,7 @@ Xen Orchestra behövde mer än 50 sekunder, agentens gräns, för att samla in m
 :::
 
 :::details En pool är Frånkopplad
-OneUptime markerar en pool som Frånkopplad när inget har lästs för den på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då den själv inte tog emot data räknas inte.
+OneUptime markerar en pool som Frånkopplad när inget har lästs för den på 15 minuter; OneUptime kontrollerar var 5:e minut, och tid då den själv inte tog emot data räknas inte. En pool som en [sond läser](/docs/telemetry/xcp-ng-agentless) mer sällan än var 5:e minut blir Frånkopplad först när två läsningar i rad saknas.
 
 1. Är alla den här Xen Orchestras pooler Frånkopplade kontrollerar du agenten: `docker compose ps` och `docker logs oneuptime-xcp-ng-agent`, i agentens mapp.
 2. Är det bara en rapporterar Xen Orchestra den inte längre: under *Settings → Servers* i Xen Orchestra måste poolens server vara ansluten. Poolens värdar, VM:ar och lagring finns kvar som Xen Orchestra senast rapporterade dem.

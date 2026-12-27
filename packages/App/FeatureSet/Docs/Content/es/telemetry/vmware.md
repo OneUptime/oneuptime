@@ -531,7 +531,7 @@ El log se lee como el del contenedor, así que se aplican las entradas de abajo.
 :::
 
 :::details El vCenter aparece como desconectado
-Un vCenter pasa a desconectado cuando OneUptime no ha recibido nada de él durante 15 minutos; OneUptime lo comprueba cada 5 minutos, y el tiempo en que él mismo no recibía datos no cuenta. Comprueba que el colector se ejecuta, que sus logs no muestran errores de exportación y que una recopilación termina dentro de `VCENTER_COLLECTION_INTERVAL` (consulta la entrada sobre inventarios grandes más abajo). El vCenter vuelve a estar conectado con sus siguientes datos.
+Un vCenter pasa a desconectado cuando OneUptime no ha recibido nada de él durante 15 minutos; OneUptime lo comprueba cada 5 minutos, y el tiempo en que él mismo no recibía datos no cuenta. Comprueba que el colector se ejecuta, que sus logs no muestran errores de exportación y que una recopilación termina dentro de `VCENTER_COLLECTION_INTERVAL` (consulta la entrada sobre inventarios grandes más abajo). El vCenter vuelve a estar conectado con sus siguientes datos. Un vCenter que una [sonda recopila](/docs/telemetry/vmware-agentless) con menos frecuencia que cada 5 minutos pasa a desconectado solo cuando faltan dos recopilaciones seguidas.
 :::
 
 :::details Errores de x509 o TLS

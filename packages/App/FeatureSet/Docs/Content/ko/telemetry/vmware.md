@@ -531,7 +531,7 @@ curl -s http://127.0.0.1:8890/metrics | grep -E 'otelcol_(receiver_accepted|expo
 :::
 
 :::details vCenter가 연결 끊김으로 표시됨
-OneUptime이 15분 동안 vCenter에서 아무것도 받지 못하면 vCenter는 연결 끊김 상태가 됩니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 계산하지 않습니다. Collector가 실행 중인지, 로그에 내보내기 오류가 없는지, 수집이 `VCENTER_COLLECTION_INTERVAL` 안에 끝나는지 확인하세요(아래의 대규모 인벤토리 항목 참고). 다음 데이터가 들어오면 vCenter는 다시 연결됨 상태가 됩니다.
+OneUptime이 15분 동안 vCenter에서 아무것도 받지 못하면 vCenter는 연결 끊김 상태가 됩니다. OneUptime은 5분마다 확인하며, OneUptime 자체가 데이터를 받지 못한 시간은 계산하지 않습니다. Collector가 실행 중인지, 로그에 내보내기 오류가 없는지, 수집이 `VCENTER_COLLECTION_INTERVAL` 안에 끝나는지 확인하세요(아래의 대규모 인벤토리 항목 참고). 다음 데이터가 들어오면 vCenter는 다시 연결됨 상태가 됩니다. [프로브](/docs/telemetry/vmware-agentless)가 5분보다 긴 간격으로 수집하는 vCenter는 수집이 두 번 연속 빠졌을 때만 연결 끊김 상태가 됩니다.
 :::
 
 :::details x509 또는 TLS 오류

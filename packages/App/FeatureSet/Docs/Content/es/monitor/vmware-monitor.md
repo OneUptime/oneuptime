@@ -86,7 +86,7 @@ Haga clic en **Crear monitor**. OneUptime abre la página del monitor y lo eval�
 | **Intervalo de tiempo** | Todas | La ventana móvil que lee la consulta, de **Past 1 Minute** a **Past 365 Days**. Un monitor nuevo empieza en **Últimos 5 minutos**; las plantillas fijan la suya. |
 | **Seleccionar métricas** | Avanzado | El constructor de consultas: **Métrica**, **Agregar por**, **Filtrar por atributos**, **Agrupar por**, además de **Añadir métrica** y **Añadir fórmula** para combinar consultas. |
 
-vCenter se lee una vez por intervalo de recogida, 2 minutos por defecto, así que una ventana de 1 minuto puede no contener ninguna muestra. Mantenga la ventana en 5 minutos o más, y más larga si aumentó el intervalo de recogida para un inventario grande.
+vCenter se lee una vez por intervalo de recogida, 2 minutos por defecto, así que una ventana de 1 minuto puede no contener ninguna muestra. Mantenga la ventana en 5 minutos o más, y más larga que el intervalo de recogida del agente si lo aumentó para un inventario grande. Cuando una [sonda recopila el vCenter](/docs/telemetry/vmware-agentless) con menos frecuencia que cada 5 minutos, la ventana puede quedarse como está: una comprobación entre dos recopilaciones no cambia nada, y **vCenter Stopped Reporting** se dispara cuando faltan dos recopilaciones seguidas.
 
 ## Atributos de identidad
 

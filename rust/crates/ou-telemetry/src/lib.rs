@@ -63,6 +63,7 @@ pub mod otlp_grpc;
 pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
+pub mod probe_readings;
 pub mod production;
 pub mod profile_frames;
 pub mod profile_functions;

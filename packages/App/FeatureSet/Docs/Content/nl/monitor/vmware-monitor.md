@@ -86,7 +86,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en evalueert
 | **Tijdsbereik** | Alle | Het voortschrijdende venster dat de query leest, van **Past 1 Minute** tot **Past 365 Days**. Een nieuwe monitor begint bij **Afgelopen 5 minuten**; templates stellen hun eigen venster in. |
 | **Selecteer metrieken** | Geavanceerd | De querybouwer: **Metriek**, **Aggregeren op**, **Filteren op attributen**, **Groeperen op**, plus **Metriek toevoegen** en **Formule toevoegen** om queries te combineren. |
 
-vCenter wordt één keer per verzamelinterval gelezen, standaard 2 minuten, dus een venster van 1 minuut bevat mogelijk helemaal geen monster. Houd het venster op 5 minuten of meer, en langer als je het verzamelinterval voor een grote inventaris hebt verhoogd.
+vCenter wordt één keer per verzamelinterval gelezen, standaard 2 minuten, dus een venster van 1 minuut bevat mogelijk helemaal geen monster. Houd het venster op 5 minuten of meer, en langer dan het verzamelinterval van de agent als je dat voor een grote inventaris hebt verhoogd. Als een [sonde](/docs/telemetry/vmware-agentless) het vCenter minder vaak dan elke 5 minuten verzamelt, kan het venster blijven zoals het is: een controle tussen twee verzamelingen verandert niets, en **vCenter Stopped Reporting** gaat af als er twee verzamelingen achter elkaar ontbreken.
 
 ## Identiteitsattributen
 

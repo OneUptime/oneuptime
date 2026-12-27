@@ -197,7 +197,7 @@ Ironic toont een project alleen de nodes die het bezit, en weigert het de lijst 
 
 | Instelling | Standaard | Opmerkingen |
 |---|---|---|
-| Verzamelen elke | 2 minuten | Van 1 tot 60 minuten. Verzamel een grote cloud minder vaak om hem te ontzien. Keystone en Glance worden ongeveer elke vijf minuten gelezen, hoe vaak de rest ook. |
+| Verzamelen elke | 2 minuten | Van 1 tot 60 minuten. Verzamel een grote cloud minder vaak om hem te ontzien. Keystone en Glance worden ongeveer elke vijf minuten gelezen, hoe vaak de rest ook. Een cloud die minder vaak dan elke 5 minuten wordt verzameld, krijgt pas de status **Verbinding verbroken** als er twee verzamelingen achter elkaar ontbreken, niet na 15 minuten, en zijn monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) wacht even lang. |
 | Endpoint-interface | public | Welke van de URL's uit de catalogus wordt gebruikt: public, internal of admin. |
 | Gelijktijdige verzamelingen | 4 per sonde | Een verzameling die trager is dan zijn interval wordt overgeslagen, nooit opgestapeld. |
 | Grootste upload | 48 MiB | Een verzameling gaat in zoveel uploads als nodig, maximaal tien. Boven [5.000 instanties](/docs/telemetry/openstack-very-large-clouds#samenvattingsmodus) gaat wat niet is veranderd in beurten. |

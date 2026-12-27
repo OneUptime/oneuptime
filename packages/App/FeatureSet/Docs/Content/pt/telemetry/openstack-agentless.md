@@ -197,7 +197,7 @@ O Ironic mostra a um projeto apenas os nós que ele possui e recusa a ele a list
 
 | Configuração | Padrão | Observações |
 |---|---|---|
-| Coletar a cada | 2 minutos | De 1 a 60 minutos. Colete uma nuvem grande com menos frequência para pesar menos sobre ela. O Keystone e o Glance são lidos a cada cerca de cinco minutos, não importa com que frequência o restante seja lido. |
+| Coletar a cada | 2 minutos | De 1 a 60 minutos. Colete uma nuvem grande com menos frequência para pesar menos sobre ela. O Keystone e o Glance são lidos a cada cerca de cinco minutos, não importa com que frequência o restante seja lido. Uma nuvem coletada com menos frequência do que a cada 5 minutos só passa a **Desconectado** quando faltam duas coletas seguidas, e não após 15 minutos, e o monitor [Cloud Stopped Reporting](/docs/monitor/openstack-monitor) dela espera o mesmo tempo. |
 | Interface do endpoint | public | Qual das URLs do catálogo usar: public, internal ou admin. |
 | Coletas simultâneas | 4 por sonda | Uma coleta mais lenta que seu intervalo é ignorada, nunca empilhada. |
 | Maior envio | 48 MiB | Uma coleta vai em quantos envios forem necessários, até dez. Acima de [5.000 instâncias](/docs/telemetry/openstack-very-large-clouds#modo-resumo), o que não mudou vai em rodízio. |

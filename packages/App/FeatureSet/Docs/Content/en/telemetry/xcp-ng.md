@@ -399,7 +399,7 @@ Xen Orchestra took longer than 50 seconds, the agent's limit, to gather the metr
 :::
 
 :::details A pool shows as Disconnected
-OneUptime marks a pool Disconnected when nothing has been read for it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count.
+OneUptime marks a pool Disconnected when nothing has been read for it for 15 minutes; OneUptime checks every 5 minutes, and time it was not receiving data itself does not count. A pool that a [probe reads](/docs/telemetry/xcp-ng-agentless) less often than every 5 minutes turns Disconnected only once two reads in a row are missing.
 
 1. If every pool of this Xen Orchestra is Disconnected, check the agent: `docker compose ps` and `docker logs oneuptime-xcp-ng-agent`, in the agent's folder.
 2. If only one is, Xen Orchestra stopped reporting it: under *Settings → Servers* in Xen Orchestra, the pool's server must be connected. The pool's hosts, VMs and storage stay as Xen Orchestra last reported them.

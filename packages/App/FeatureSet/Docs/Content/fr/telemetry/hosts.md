@@ -100,7 +100,7 @@ En dessous, le **Statut** de chaque hôte dit en un mot comment il va, avec la r
 | **Sain** | Il remonte des données, et rien sur lui ne mérite un coup d'œil. |
 | **Dégradé** | Quelque chose mérite un coup d'œil : un système de fichiers ou ses inodes pleins à plus de 85 %, la mémoire utilisée à plus de 90 %, le swap utilisé à plus de 80 %, une charge moyenne sur 15 minutes au-dessus du double de ses cœurs, une unité systemd en échec, ou une configuration de collecteur qui n'a pas démarré. |
 | **Défaillant** | Quelque chose est critique : un système de fichiers ou ses inodes pleins à plus de 95 %, ou la mémoire utilisée à plus de 95 %. |
-| **Ne remonte plus de données** | Rien n'est arrivé de lui depuis 15 minutes. Ses dernières mesures ne sont plus vraies : sa ligne n'affiche donc aucun chiffre et indique quand il a remonté des données pour la dernière fois. |
+| **Ne remonte plus de données** | Rien n'est arrivé de lui depuis 15 minutes, ou deux relevés de suite manquent si une sonde le lit moins souvent que toutes les 5 minutes. Ses dernières mesures ne sont plus vraies : sa ligne n'affiche donc aucun chiffre et indique quand il a remonté des données pour la dernière fois. |
 | **Démarrage** | Son collecteur s'est enregistré dans les dix dernières minutes, et ses premières métriques sont en route. Un hôte qui n'a rien envoyé passé ce délai affiche **Pas encore de données**. |
 | **Remonte des données** | Il remonte des données, mais aucune des mesures que ces règles jugent, comme un hôte dont le collecteur a été configuré sans `hostmetrics`. |
 
@@ -271,7 +271,7 @@ OneUptime n'a pas eu de nouvelles du superviseur de l'hôte depuis plus de 15 mi
 :::
 
 :::details Le CPU, la mémoire ou le disque d'un hôte affiche un tiret
-OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte n'a rien remonté depuis 15 minutes, ou son collecteur n'envoie pas de `hostmetrics`. Un collecteur que vous avez configuré vous-même a besoin du receiver `hostmetrics` avec ses scrapers `cpu`, `memory` et `filesystem`, comme dans [Collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector).
+OneUptime préfère n'afficher aucun chiffre plutôt qu'un ancien : l'hôte est à l'état **Ne remonte plus de données**, ou son collecteur n'envoie pas de `hostmetrics`. Un collecteur que vous avez configuré vous-même a besoin du receiver `hostmetrics` avec ses scrapers `cpu`, `memory` et `filesystem`, comme dans [Collecteur OpenTelemetry pour hôte](/docs/telemetry/host-otel-collector).
 :::
 
 ## Étapes suivantes

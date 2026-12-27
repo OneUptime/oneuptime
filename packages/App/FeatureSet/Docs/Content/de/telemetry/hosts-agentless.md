@@ -162,7 +162,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 | Einstellung | Standard | Limit oder Hinweise |
 | --- | --- | --- |
-| Erfassen alle | 1 Minute | Ganze Minuten von 1 bis 60 |
+| Erfassen alle | 1 Minute | Ganze Minuten von 1 bis 60. Ein Host, der seltener als alle 5 Minuten gelesen wird, gilt erst als **Meldet nicht**, wenn zwei Messungen hintereinander fehlen, nicht schon nach 15 Minuten, und sein Monitor [Host Stopped Reporting](/docs/monitor/host-monitor) wartet ebenso lange. |
 | Gleichzeitige Erfassungen pro Sonde | 16 | Langsamere Erfassungen stauen sich nie auf |
 | Größter Bericht pro Erfassung | 16 MiB | Nutzen Sie für größere Hosts den OpenTelemetry Collector |
 | Timeouts für Verbindungstests | 90 Sekunden bis zum Start, 120 Sekunden Laufzeit | Bis zu 10 aktive Tests pro Projekt |

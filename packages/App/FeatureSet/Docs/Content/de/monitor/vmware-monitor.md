@@ -86,7 +86,7 @@ Klicken Sie auf **Monitor erstellen**. OneUptime öffnet die Seite des Monitors 
 | **Zeitbereich** | Alle | Das gleitende Zeitfenster, das die Abfrage liest, von **Past 1 Minute** bis **Past 365 Days**. Ein neuer Monitor beginnt bei **Letzte 5 Minuten**; Vorlagen setzen ihr eigenes. |
 | **Metriken auswählen** | Erweitert | Der Abfrage-Builder: **Metrik**, **Aggregieren nach**, **Nach Attributen filtern**, **Gruppieren nach**, dazu **Metrik hinzufügen** und **Formel hinzufügen**, um Abfragen zu kombinieren. |
 
-vCenter wird einmal pro Erfassungsintervall gelesen, standardmäßig alle 2 Minuten, sodass ein Fenster von 1 Minute womöglich gar keine Stichprobe enthält. Halten Sie das Fenster bei 5 Minuten oder mehr, und länger, wenn Sie das Erfassungsintervall für ein großes Inventar erhöht haben.
+vCenter wird einmal pro Erfassungsintervall gelesen, standardmäßig alle 2 Minuten, sodass ein Fenster von 1 Minute womöglich gar keine Stichprobe enthält. Halten Sie das Fenster bei 5 Minuten oder mehr, und länger als das Erfassungsintervall des Agenten, wenn Sie dieses für ein großes Inventar erhöht haben. Erfasst eine [Sonde](/docs/telemetry/vmware-agentless) das vCenter seltener als alle 5 Minuten, kann das Fenster bleiben, wie es ist: Eine Prüfung zwischen zwei Erfassungen ändert nichts, und **vCenter Stopped Reporting** löst aus, sobald zwei Erfassungen hintereinander fehlen.
 
 ## Identitätsattribute
 

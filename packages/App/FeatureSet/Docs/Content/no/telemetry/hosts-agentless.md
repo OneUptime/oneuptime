@@ -162,7 +162,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 | Innstilling | Standard | Grense eller merknader |
 | --- | --- | --- |
-| Samle inn hvert | 1 minutt | Hele minutter fra 1 til 60 |
+| Samle inn hvert | 1 minutt | Hele minutter fra 1 til 60. En vert som leses sjeldnere enn hvert 5. minutt, får først statusen **Rapporterer ikke** når to målinger på rad mangler, ikke etter 15 minutter, og monitoren [Host Stopped Reporting](/docs/monitor/host-monitor) venter like lenge. |
 | Samtidige innsamlinger per sonde | 16 | Tregere innsamlinger hoper seg aldri opp |
 | Største rapport per innsamling | 16 MiB | Bruk OpenTelemetry Collector for større verter |
 | Tidsavbrudd for tilkoblingstester | 90 sekunder for å starte, 120 sekunder for å kjøre | Opptil 10 aktive tester per prosjekt |

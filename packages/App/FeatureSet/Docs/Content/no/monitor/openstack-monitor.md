@@ -84,7 +84,7 @@ Klikk **Opprett monitor**. OneUptime åpner monitorens side og evaluerer den hve
 
 Et filter avgrenser bare en serie som har etiketten sin: `openstack_nova_up` har ikke noe prosjekt, så et prosjektfilter lar den være som den er.
 
-Hold vinduet på minst tre innsamlinger av det du leser: 6 minutter for compute, network, volume og placement, 15 for identity og image. Et kortere vindu rommer ikke nok innsamlinger til at **Alle verdier** kan bety en varighet.
+Hold vinduet på minst tre innsamlinger av det du leser: 6 minutter for compute, network, volume og placement, 15 for identity og image. Et kortere vindu rommer ikke nok innsamlinger til at **Alle verdier** kan bety en varighet. Når en [sonde samler inn skyen](/docs/telemetry/openstack-agentless) sjeldnere enn hvert 5. minutt, endrer en sjekk mellom to innsamlinger ingenting, og **Cloud Stopped Reporting** utløses når to innsamlinger på rad mangler.
 
 ## Identitetsattributter
 

@@ -100,7 +100,7 @@ Darunter sagt der **Status** jedes Hosts in einem Wort, wie es ihm geht, mit dem
 | **Fehlerfrei** | Er meldet, und nichts an ihm muss geprüft werden. |
 | **Beeinträchtigt** | Etwas sollte geprüft werden: ein Dateisystem oder seine Inodes zu mehr als 85 % voll, Arbeitsspeicher zu mehr als 90 % belegt, Swap zu mehr als 80 % belegt, ein 15-Minuten-Lastdurchschnitt über dem Doppelten seiner Kerne, eine fehlgeschlagene Systemd-Unit oder eine Collector-Konfiguration, die nicht gestartet ist. |
 | **Fehlerhaft** | Etwas ist kritisch: ein Dateisystem oder seine Inodes zu mehr als 95 % voll oder Arbeitsspeicher zu mehr als 95 % belegt. |
-| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
+| **Meldet nicht** | Seit 15 Minuten ist nichts von ihm eingetroffen, oder zwei Messungen hintereinander fehlen, wenn eine Sonde ihn seltener als alle 5 Minuten liest. Seine letzten Werte stimmen nicht mehr, daher zeigt seine Zeile keine Zahlen und sagt, wann er zuletzt gemeldet hat. |
 | **Wird gestartet** | Sein Collector hat sich in den letzten zehn Minuten registriert, und seine ersten Metriken sind unterwegs. Ein Host, der danach nichts gesendet hat, zeigt **Noch keine Daten**. |
 | **Meldet** | Er meldet, sendet aber keinen der Werte, die diese Regeln beurteilen, etwa ein Host, dessen Collector ohne `hostmetrics` konfiguriert wurde. |
 
@@ -271,7 +271,7 @@ OneUptime hat seit mehr als 15 Minuten nichts vom Supervisor des Hosts gehört. 
 :::
 
 :::details CPU, Arbeitsspeicher oder Datenträger eines Hosts zeigen einen Strich
-OneUptime zeigt lieber keine Zahl als eine alte: Der Host hat seit 15 Minuten nicht gemeldet, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
+OneUptime zeigt lieber keine Zahl als eine alte: Der Host gilt als **Meldet nicht**, oder sein Collector sendet kein `hostmetrics`. Ein Collector, den Sie selbst konfiguriert haben, braucht den Receiver `hostmetrics` mit seinen Scrapern `cpu`, `memory` und `filesystem`, wie in [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Nächste Schritte

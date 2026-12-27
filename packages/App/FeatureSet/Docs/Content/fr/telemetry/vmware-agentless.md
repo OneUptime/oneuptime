@@ -92,7 +92,7 @@ Ouvrez la page **Paramètres** du vCenter. Sa carte **Collecte des données** pr
 
 | Paramètre | Par défaut | Remarques |
 |---|---|---|
-| Collecter toutes les | 2 minutes | De 1 à 60 minutes. Collectez un grand vCenter moins souvent pour le ménager. |
+| Collecter toutes les | 2 minutes | De 1 à 60 minutes. Collectez un grand vCenter moins souvent pour le ménager. Un vCenter collecté moins souvent que toutes les 5 minutes ne passe à **Déconnecté** que lorsque deux collectes de suite manquent, et non après 15 minutes, et son moniteur [vCenter Stopped Reporting](/docs/monitor/vmware-monitor) attend aussi longtemps. |
 | Collectes simultanées | 4 par sonde | Une collecte plus lente que son intervalle est sautée, jamais empilée. |
 | Plus grande collecte | Environ 48 Mio | Les vCenter plus grands nécessitent l'agent VMware. |
 | Test de connexion | 90 secondes pour démarrer | Un test qu'aucune sonde ne prend en charge à temps, ou qui dure plus de 2 minutes, est déclaré en échec. |

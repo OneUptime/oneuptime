@@ -100,7 +100,7 @@ Under det sier hver verts **Status** med ett ord hvordan den har det, med årsak
 | **Feilfri** | Den rapporterer, og ingenting på den bør sjekkes. |
 | **Redusert** | Noe bør sjekkes: et filsystem eller inodene dets mer enn 85 % fullt, minne mer enn 90 % brukt, swap mer enn 80 % brukt, et lastgjennomsnitt over 15 minutter over det dobbelte av kjernene dens, en mislykket systemd-enhet eller en innsamlerkonfigurasjon som ikke startet. |
 | **Ikke feilfri** | Noe er kritisk: et filsystem eller inodene dets mer enn 95 % fullt, eller minne mer enn 95 % brukt. |
-| **Rapporterer ikke** | Ingenting har kommet fra den på 15 minutter. De siste målingene stemmer ikke lenger, så raden viser ingen tall og sier når den sist rapporterte. |
+| **Rapporterer ikke** | Ingenting har kommet fra den på 15 minutter, eller to målinger på rad mangler hvis en sonde leser den sjeldnere enn hvert 5. minutt. De siste målingene stemmer ikke lenger, så raden viser ingen tall og sier når den sist rapporterte. |
 | **Starter** | Innsamleren registrerte seg i løpet av de siste ti minuttene, og de første målingene er på vei. En vert som ikke har sendt noe etter det, viser **Ingen data ennå**. |
 | **Rapporterer** | Den rapporterer, men sender ingen av målingene disse reglene vurderer, for eksempel en vert der innsamleren er konfigurert uten `hostmetrics`. |
 
@@ -271,7 +271,7 @@ OneUptime har ikke hørt fra vertens supervisor på mer enn 15 minutter. Sjekk a
 :::
 
 :::details En verts CPU, minne eller disk viser en strek
-OneUptime viser heller ingen tall enn et gammelt: verten har ikke rapportert på 15 minutter, eller innsamleren sender ingen `hostmetrics`. En innsamler du har konfigurert selv, trenger mottakeren `hostmetrics` med skraperne `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
+OneUptime viser heller ingen tall enn et gammelt: verten har statusen **Rapporterer ikke**, eller innsamleren sender ingen `hostmetrics`. En innsamler du har konfigurert selv, trenger mottakeren `hostmetrics` med skraperne `cpu`, `memory` og `filesystem`, som i [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector).
 :::
 
 ## Neste steg

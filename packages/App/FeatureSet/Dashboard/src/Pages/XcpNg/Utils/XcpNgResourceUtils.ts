@@ -13,6 +13,7 @@ import {
   getGlobalTranslator,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
+import { getReadingsCountedTo } from "Common/Types/Probe/ProbeReadings";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
 
 /*
@@ -38,7 +39,9 @@ import { formatCompactDuration } from "../../../Utils/Milliseconds";
  * busiest-VMs ranking and the topology draw no CPU or memory for it rather
  * than a number from an hour ago. A part's own page shows its last reading
  * whatever its age, with when it reported in its hero. Fifteen minutes, as
- * a pool turns Disconnected after (XcpNgPoolService.markDisconnectedPools).
+ * a pool turns Disconnected after; one that a probe reads less often turns
+ * so later, and until then the age is counted to its last reading
+ * (getReadingsCountedTo).
  */
 export const XCP_NG_METRIC_STALE_MS: number = 15 * 60 * 1000;
 
@@ -69,15 +72,19 @@ export function toXcpNgDate(value: unknown): Date | null {
 
 /*
  * Whether a row's latest readings (CPU, memory, used space) are recent
- * enough to draw as now: written within `staleMs` of `now`.
+ * enough to draw as now: written within `staleMs` of `now`, or of the last
+ * reading of a pool a probe reads.
  */
 export function isXcpNgReadingFresh(
-  row: Pick<XcpNgResource, "metricsUpdatedAt">,
+  row: Pick<XcpNgResource, "metricsUpdatedAt" | "xcpNgPool">,
   now: Date,
   staleMs: number = XCP_NG_METRIC_STALE_MS,
 ): boolean {
   const updatedAt: Date | null = toXcpNgDate(row.metricsUpdatedAt);
-  return Boolean(updatedAt && now.getTime() - updatedAt.getTime() <= staleMs);
+  const countedTo: Date = getReadingsCountedTo(row.xcpNgPool, now);
+  return Boolean(
+    updatedAt && countedTo.getTime() - updatedAt.getTime() <= staleMs,
+  );
 }
 
 /*
@@ -254,7 +261,10 @@ export function xcpNgRatioToPercent(value: number): number {
  * The columns the pages read, every kind's: one select, so the lists, the
  * detail pages and the Overview can never disagree about a row.
  */
-export const XCP_NG_INVENTORY_SELECT: Record<string, boolean> = {
+export const XCP_NG_INVENTORY_SELECT: Record<
+  string,
+  boolean | Record<string, boolean>
+> = {
   _id: true,
   kind: true,
   externalId: true,
@@ -289,6 +299,12 @@ export const XCP_NG_INVENTORY_SELECT: Record<string, boolean> = {
   tags: true,
   metricsUpdatedAt: true,
   lastSeenAt: true,
+  // What the age of its readings is counted to (getReadingsCountedTo).
+  xcpNgPool: {
+    collectionMethod: true,
+    otelCollectorStatus: true,
+    lastSeenAt: true,
+  },
   // What a probe reads from Xen Orchestra (#10997).
   lastBackupAt: true,
   lastBackupStatus: true,

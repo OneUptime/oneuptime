@@ -162,7 +162,7 @@ Open de pagina **Instellingen** van een host:
 
 | Instelling | Standaard | Limiet of opmerkingen |
 | --- | --- | --- |
-| Verzamelen elke | 1 minuut | Hele minuten van 1 tot 60 |
+| Verzamelen elke | 1 minuut | Hele minuten van 1 tot 60. Een host die minder vaak dan elke 5 minuten wordt gelezen, krijgt pas de status **Rapporteert niet** als er twee metingen achter elkaar ontbreken, niet na 15 minuten, en zijn monitor [Host Stopped Reporting](/docs/monitor/host-monitor) wacht even lang. |
 | Gelijktijdige verzamelingen per sonde | 16 | Tragere verzamelingen stapelen zich nooit op |
 | Grootste rapport per verzameling | 16 MiB | Gebruik de OpenTelemetry Collector voor grotere hosts |
 | Time-outs voor verbindingstests | 90 seconden om te starten, 120 seconden om uit te voeren | Maximaal 10 actieve tests per project |

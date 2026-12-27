@@ -100,7 +100,7 @@ Debajo, el **Estado** de cada host dice en una palabra cómo está, con el motiv
 | **En buen estado** | Informa, y nada en él necesita revisión. |
 | **Degradado** | Algo necesita revisión: un sistema de archivos o sus inodos llenos en más del 85 %, la memoria usada en más del 90 %, el swap usado en más del 80 %, una carga media de 15 minutos por encima del doble de sus núcleos, una unidad de systemd fallida o una configuración del recolector que no arrancó. |
 | **Con problemas** | Algo es crítico: un sistema de archivos o sus inodos llenos en más del 95 %, o la memoria usada en más del 95 %. |
-| **Sin informar** | No ha llegado nada de él en 15 minutos. Sus últimas lecturas ya no son ciertas, así que su fila no muestra números y dice cuándo informó por última vez. |
+| **Sin informar** | No ha llegado nada de él en 15 minutos, o faltan dos lecturas seguidas si una sonda lo lee con menos frecuencia que cada 5 minutos. Sus últimas lecturas ya no son ciertas, así que su fila no muestra números y dice cuándo informó por última vez. |
 | **Iniciando** | Su recolector se registró en los últimos diez minutos y sus primeras métricas están en camino. Un host que no ha enviado nada después de eso muestra **Aún no hay datos**. |
 | **Informando** | Informa, pero no envía ninguna de las lecturas que juzgan estas reglas, como un host cuyo recolector se configuró sin `hostmetrics`. |
 
@@ -271,7 +271,7 @@ OneUptime no tiene noticias del supervisor del host desde hace más de 15 minuto
 :::
 
 :::details La CPU, la memoria o el disco de un host muestran un guion
-OneUptime prefiere no mostrar ningún número antes que uno viejo: el host no ha informado en 15 minutos, o su recolector no envía `hostmetrics`. Un recolector que configuró usted mismo necesita el receiver `hostmetrics` con sus scrapers `cpu`, `memory` y `filesystem`, como en [Recolector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector).
+OneUptime prefiere no mostrar ningún número antes que uno viejo: el host está **Sin informar**, o su recolector no envía `hostmetrics`. Un recolector que configuró usted mismo necesita el receiver `hostmetrics` con sus scrapers `cpu`, `memory` y `filesystem`, como en [Recolector de OpenTelemetry para hosts](/docs/telemetry/host-otel-collector).
 :::
 
 ## Próximos pasos

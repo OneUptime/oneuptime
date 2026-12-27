@@ -206,6 +206,8 @@ async fn a_host_past_any_line_is_on_the_card_with_its_readings() -> TestResult {
             "failedSystemdUnitCount": 0,
             "failedSystemdUnits": [],
             "readingsUpdatedAt": moment("2026-12-01T11:59:00.000Z"),
+            "collectionMethod": "Collector",
+            "collectionIntervalInMinutes": 1,
             "collectorInstanceUid": null,
             "collectorRegisteredAt": null,
             "collectorConfigStatus": null,
