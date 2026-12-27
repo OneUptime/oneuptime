@@ -191,6 +191,8 @@ struct Names<'a> {
     /// Whether it may read a table that it does not name: one that is filled in, or that of
     /// another statement in the same text
     reads_more: bool,
+    /// Whether it reads a table of PostgreSQL itself, whose columns the schema does not have
+    reads_catalog: bool,
 }
 
 /// What `text` names, if it is SQL that names something in double quotes.
@@ -215,6 +217,8 @@ fn names_in(text: &str) -> Option<Names<'_>> {
         let is_table = matches!(before, Word(word) if BEFORE_A_TABLE.contains(&word))
             // `IS DISTINCT FROM "name"`, `EXTRACT(EPOCH FROM "createdAt")`
             && !matches!(earlier, Word("DISTINCT" | "EPOCH"));
+        names.reads_catalog |= is_table
+            && matches!(token, Word(table) if table.starts_with("pg_") || table == "information_schema");
         match (before, token, next) {
             // `AS "name"`, `AS name("column", "column")`
             (Word("AS"), Name(name) | Word(name), _) => {
@@ -319,7 +323,7 @@ impl Schema {
             });
             if given.contains(column)
                 || is_of_another
-                || is_alone && self.tables.contains_key(*column)
+                || is_alone && (names.reads_catalog || self.tables.contains_key(*column))
             {
                 continue;
             }
@@ -571,6 +575,9 @@ fn the_names_of_a_piece_are_looked_up() {
         r#" AND "title" = '"heading"' -- "heading""#,
         r#" AND "title" IS DISTINCT FROM "state""#,
         r#" AND "title" > EXTRACT(EPOCH FROM "state")"#,
+        // Tables of PostgreSQL itself.
+        r#"SELECT 1 FROM pg_stat_activity WHERE "datname" = current_database()"#,
+        r#"SELECT "table_name" FROM information_schema.columns WHERE {filter}"#,
         // A table of another system.
         r#"SELECT i."schema" FROM {tables} JOIN svv_table_info i ON i."table" = t.name"#,
         // Both columns that must have a value, and a list that goes on as it runs.
