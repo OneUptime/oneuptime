@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_jobs::{JobError, PgJobQueue};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -522,84 +523,35 @@ async fn retry_dead_letter(
         );
     }
 
-    let mut tx = match state.pool.begin().await {
-        Ok(t) => t,
-        Err(err) => {
-            return json_no_store(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("Transaction start failed: {err}") }),
-            );
-        }
-    };
-
-    let deleted: Option<Value> = match sqlx::query_scalar(
-        r#"DELETE FROM "ou_job_dead_letters"
-           WHERE "id" = $1 AND "queue" = $2
-           RETURNING "payload""#,
-    )
-    .bind(dlq_id)
-    .bind(&queue)
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(row) => row,
-        Err(err) => {
-            return json_no_store(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("Failed to take dead letter: {err}") }),
-            );
-        }
-    };
-
-    let Some(payload) = deleted else {
-        return json_no_store(
+    match put_back(&state.pool, &queue, dlq_id).await {
+        Ok(Some(new_id)) => json_no_store(
+            StatusCode::OK,
+            json!({ "retried": true, "deadLetterId": dlq_id, "newJobId": new_id }),
+        ),
+        Ok(None) => json_no_store(
             StatusCode::NOT_FOUND,
             json!({ "error": "Dead-letter job not found." }),
-        );
-    };
-
-    let new_id: i64 = match sqlx::query_scalar(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "available_at")
-           VALUES ($1, $2, 'queued', 0, NOW())
-           RETURNING "id""#,
-    )
-    .bind(&queue)
-    .bind(payload)
-    .fetch_one(&mut *tx)
-    .await
-    {
-        Ok(id) => id,
-        Err(err) => {
-            return json_no_store(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("Failed to re-enqueue dead letter: {err}") }),
-            );
-        }
-    };
-
-    if let Err(err) = sqlx::query("SELECT pg_notify($1, $2)")
-        .bind(ou_jobs::JOBS_NOTIFY_CHANNEL)
-        .bind(&queue)
-        .execute(&mut *tx)
-        .await
-    {
-        return json_no_store(
+        ),
+        Err(err) => json_no_store(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("Failed to notify workers for retried dead letter: {err}") }),
-        );
+            json!({ "error": format!("Failed to retry dead letter: {err}") }),
+        ),
     }
+}
 
-    if let Err(err) = tx.commit().await {
-        return json_no_store(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("Failed to commit retry: {err}") }),
-        );
-    }
-
-    json_no_store(
-        StatusCode::OK,
-        json!({ "retried": true, "deadLetterId": dlq_id, "newJobId": new_id }),
+/// Queues the failed job `dead_letter` of `queue` once more: its id there, if it is still kept.
+async fn put_back(pool: &PgPool, queue: &str, dead_letter: i64) -> Result<Option<i64>, JobError> {
+    let kept: Vec<i64> = sqlx::query_scalar(
+        r#"SELECT "id" FROM "ou_job_dead_letters" WHERE "id" = $1 AND "queue" = $2"#,
     )
+    .bind(dead_letter)
+    .bind(queue)
+    .fetch_all(pool)
+    .await?;
+    let queued = PgJobQueue::new(pool.clone())
+        .retry_dead_letters(&kept)
+        .await?;
+    Ok(queued.first().copied())
 }
 
 async fn discard_dead_letter(
@@ -894,19 +846,19 @@ mod tests {
             .await?;
         assert_eq!(retry.status(), StatusCode::OK);
 
-        let dlq_remaining: i64 =
-            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "id" = $1"#)
-                .bind(dlq_id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(dlq_remaining, 0);
-
-        let requeued: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "ou_jobs" WHERE "queue" = 'WorkerCritical' AND "status" = 'queued'"#,
+        // It runs once more, and is found among the failed jobs no longer.
+        let requeued: Vec<(i32, i32)> = sqlx::query_as(
+            r#"SELECT "attempts", "max_attempts" FROM "ou_jobs"
+               WHERE "queue" = 'WorkerCritical' AND "status" = 'queued'"#,
         )
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await?;
-        assert_eq!(requeued, 1);
+        assert_eq!(requeued, [(5, 6)]);
+        let again = Request::post(format!(
+            "/worker/inspect/queue/super-secret-token/api/queues/WorkerCritical/dead-letters/{dlq_id}/retry"
+        ));
+        let again = app.oneshot(again.body(Body::empty())?).await?;
+        assert_eq!(again.status(), StatusCode::NOT_FOUND);
 
         Ok(())
     }

@@ -1319,6 +1319,40 @@ impl PgJobQueue {
             .collect()
     }
 
+    /// Queues the failed jobs `dead_letters` once more, and answers with the ids they have now.
+    /// Each keeps its priority and the count of its attempts, and has one more: one that fails
+    /// again is a failed job again. One that is no longer kept is left out.
+    pub async fn retry_dead_letters(&self, dead_letters: &[i64]) -> Result<Vec<i64>, JobError> {
+        if dead_letters.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.pool.begin().await?;
+        let queued: Vec<(i64, String)> = sqlx::query_as(
+            r#"WITH "taken" AS (
+                   DELETE FROM "ou_job_dead_letters" WHERE "id" = ANY($1)
+                   RETURNING "queue", "payload", "attempts", "options"
+               )
+               INSERT INTO "ou_jobs" ("queue", "payload", "priority", "attempts", "max_attempts")
+               SELECT "queue", "payload", COALESCE(("options"->>'priority')::int, 0), "attempts",
+                      "attempts" + 1
+               FROM "taken"
+               RETURNING "id", "queue""#,
+        )
+        .bind(dead_letters)
+        .fetch_all(&mut *tx)
+        .await?;
+        let queues: BTreeSet<&str> = queued.iter().map(|(_, queue)| queue.as_str()).collect();
+        for queue in queues {
+            sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(JOBS_NOTIFY_CHANNEL)
+                .bind(queue)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(queued.into_iter().map(|(id, _)| id).collect())
+    }
+
     /// Reclaims jobs whose worker crashed and let `lease_expires_at` elapse:
     /// dead-letters exhausted ones (preserving `processed_by`), retires
     /// superseded `waiting_dedup_key` runs, re-queues jobs with remaining

@@ -432,7 +432,7 @@ async fn retry_failed_jobs(
             "PostgreSQL is not connected: no failed job was retried.".to_string(),
         ));
     };
-    let count = super::queues::retry_queue_dead_letters(pool, Some(queue), None)
+    let count = super::queues::retry_failed_jobs_of(pool, queue, None)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, queue, "could not retry the queue's failed jobs");

@@ -6,9 +6,10 @@ use ou_admin::build_admin_router;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::{HealthThresholds, PgInstallationHealthFindings};
 use ou_admin::support_bundle_probes::queue_diagnostics;
-use ou_jobs::PgJobQueue;
+use ou_jobs::{NackOutcome, PgJobQueue};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::time::Duration;
 
 use crate::audit_coverage::{master_auth, req_json, state_with_pg};
 use crate::support::{seed_master_admin, TestResult};
@@ -31,12 +32,16 @@ async fn seed(pool: &PgPool) -> TestResult {
     .await?;
     sqlx::query(
         r#"INSERT INTO "ou_job_dead_letters"
-               ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
-           VALUES (1, 'incoming-email', '{"subject":"Down"}', 3, 'refused', NOW() - INTERVAL '1 minute'),
-                  (2, 'incoming-email', '{"subject":"Up"}', 3, 'refused', NOW() - INTERVAL '2 minutes'),
-                  (3, 'server-monitor-ingest', '{"host":"a"}', 3, 'refused', NOW() - INTERVAL '3 minutes'),
-                  (4, 'MonitorIngest', '{"jobName":"Process"}', 3, 'refused', NOW() - INTERVAL '4 minutes'),
-                  (5, 'Worker', '{"jobName":"Clean"}', 3, 'refused', NOW() - INTERVAL '5 minutes')"#,
+               ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at", "options")
+           VALUES (1, 'incoming-email', '{"subject":"Down"}', 3, 'refused', NOW() - INTERVAL '1 minute',
+                   '{"attempts":3,"priority":7}'),
+                  (2, 'incoming-email', '{"subject":"Up"}', 1, 'refused', NOW() - INTERVAL '2 minutes',
+                   '{"attempts":1}'),
+                  (3, 'server-monitor-ingest', '{"host":"a"}', 3, 'refused', NOW() - INTERVAL '3 minutes',
+                   NULL),
+                  (4, 'MonitorIngest', '{"jobName":"Process"}', 3, 'refused', NOW() - INTERVAL '4 minutes',
+                   NULL),
+                  (5, 'Worker', '{"jobName":"Clean"}', 3, 'refused', NOW() - INTERVAL '5 minutes', NULL)"#,
     )
     .execute(pool)
     .await?;
@@ -146,26 +151,36 @@ async fn failed_reports_are_listed_retried_and_discarded_with_their_queue() -> T
         ]
     );
 
-    // One kind of report alone, back under the name it was kept under.
+    // One kind of report alone, back under the name it was kept under, with its priority and one
+    // attempt more than it had.
     let one_kind = Some(json!({ "job": "incoming-email" }));
     let retry = format!("{FAILED_JOBS}/retry");
     let (status, answer) = req_json(&router, Method::POST, &retry, &headers, one_kind).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["count"], 2, "{answer}");
-    let waiting: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "ou_jobs"
-           WHERE "queue" = 'incoming-email' AND "status" = 'queued' AND "payload" ? 'subject'"#,
+    let waiting: Vec<(i32, i32, i32)> = sqlx::query_as(
+        r#"SELECT "priority", "attempts", "max_attempts" FROM "ou_jobs"
+           WHERE "queue" = 'incoming-email' AND "status" = 'queued' AND "payload" ? 'subject'
+           ORDER BY "priority" DESC"#,
     )
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await?;
-    assert_eq!(waiting, 2);
+    assert_eq!(waiting, [(7, 3, 4), (0, 1, 2)]);
+    // One that fails again is a failed job again.
+    let (jobs, minute) = (PgJobQueue::new(pool.clone()), Duration::from_secs(60));
+    let job = jobs
+        .claim_next("incoming-email", "worker-1", minute)
+        .await?;
+    let job = job.ok_or("no job waits")?;
+    let failed = jobs.nack(job.id, "worker-1", "refused again", minute, minute);
+    assert_eq!(failed.await?, NackOutcome::DeadLettered);
 
     // Then all that is left of the queue, and nothing of another.
     let all = Some(json!({}));
     let discard = format!("{FAILED_JOBS}/discard");
     let (status, answer) = req_json(&router, Method::POST, &discard, &headers, all).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["count"], 2, "{answer}");
+    assert_eq!(answer["count"], 3, "{answer}");
     let left: Vec<String> = sqlx::query_scalar(r#"SELECT "queue" FROM "ou_job_dead_letters""#)
         .fetch_all(&pool)
         .await?;
