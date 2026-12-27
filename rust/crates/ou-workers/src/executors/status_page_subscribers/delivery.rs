@@ -610,7 +610,7 @@ impl<'a> Sender<'a> {
             });
         }
         if page.allow_choose_event_types {
-            let event_type = self.kind.meta().status_page_event_type;
+            let event_type = self.kind.meta().status_page_event_type.name();
             subscribers.retain(|subscriber| {
                 subscriber.is_subscribed_to_all_event_types
                     || subscriber.event_types.iter().any(|kind| kind == event_type)

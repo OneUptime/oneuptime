@@ -37,6 +37,7 @@ use ou_base_api::router::route_error_answer;
 use ou_base_api::session_token::is_uuid_text;
 use ou_config::each_once;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
+use ou_model_hooks::resource_defaults::StatusPageEventType;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
 use serde_json::{json, Map, Value};
@@ -90,10 +91,10 @@ impl EventType {
     /// The kind of event `value` names, if it names one this route suggests
     /// pages for (`StatusPagesListingMonitors.isEventType`).
     pub fn named(value: &Value) -> Option<Self> {
-        match value.as_str() {
-            Some("Scheduled Event") => Some(Self::ScheduledEvent),
-            Some("Announcement") => Some(Self::Announcement),
-            _ => None,
+        match StatusPageEventType::named(value.as_str()?)? {
+            StatusPageEventType::ScheduledEvent => Some(Self::ScheduledEvent),
+            StatusPageEventType::Announcement => Some(Self::Announcement),
+            StatusPageEventType::Incident => None,
         }
     }
 }

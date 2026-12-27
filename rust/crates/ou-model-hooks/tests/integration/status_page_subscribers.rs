@@ -199,6 +199,77 @@ async fn a_signed_up_subscribers_webhook_stays_public_whoever_changes_it() -> Te
     Ok(())
 }
 
+/// A subscriber hears of the event types it lists, so it lists only those there are, whoever saves
+/// it. What it lists already may be sent back: the Dashboard sends every field with each save.
+#[tokio::test]
+async fn a_subscriber_lists_only_the_event_types_there_are_whoever_saves_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let page = status_page(&world).await?;
+    let subscriber = |event_types: &Value| {
+        json!({
+            "statusPageId": page,
+            "subscriberEmail": format!("{}@example.com", Uuid::new_v4().simple()),
+            "isSubscribedToAllEventTypes": false,
+            "statusPageEventTypes": event_types,
+        })
+    };
+    let listing = |event_types: &Value| json!({ "statusPageEventTypes": event_types });
+    let refused =
+        "Event types must be a list of any of these: Incident, Announcement, Scheduled Event.";
+    let all = json!(["Incident", "Announcement", "Scheduled Event"]);
+    let wrong = [
+        json!(["Incidents"]),
+        json!(["Incident", 5]),
+        json!("Incident"),
+    ];
+    let owner = world.as_owner();
+    for (who, props) in [
+        ("a person", &owner),
+        ("an API key", &world.as_api_key()),
+        ("a workflow", &as_workflow(&world)),
+    ] {
+        let added = world.create(SUBSCRIBER, subscriber(&all), props).await?;
+        for wrong in &wrong {
+            let made = world.create(SUBSCRIBER, subscriber(wrong), props).await;
+            assert_eq!(refusal(made), refused, "{who} adds one with {wrong}");
+            let changed = world
+                .update(SUBSCRIBER, &[added], listing(wrong), props)
+                .await;
+            assert_eq!(refusal(changed), refused, "{who} gives one {wrong}");
+        }
+        let kept = world
+            .stored(SUBSCRIBER, "statusPageEventTypes", &[added])
+            .await?;
+        assert_eq!(kept, std::slice::from_ref(&all), "added by {who}");
+    }
+
+    let before = world.insert(SUBSCRIBER, subscriber(&wrong[0])).await?;
+    let another = world.insert(SUBSCRIBER, subscriber(&all)).await?;
+    for (subscribers, change, is_taken) in [
+        (&[before][..], json!({ "language": "de" }), true),
+        (
+            &[before],
+            json!({ "language": "fr", "statusPageEventTypes": ["Incidents"] }),
+            true,
+        ),
+        (&[before], listing(&json!(["Incidents", "Incident"])), true),
+        (&[before], listing(&json!(["Incidents", "Alerts"])), false),
+        (&[before, another], listing(&json!(["Incidents"])), false),
+        // Once it is taken off, it is one there is not.
+        (&[before], listing(&json!(["Incident"])), true),
+        (&[before], listing(&json!(["Incidents"])), false),
+    ] {
+        let said = change.to_string();
+        let changed = world.update(SUBSCRIBER, subscribers, change, &owner).await;
+        if is_taken {
+            assert_eq!(changed?, 1, "{said}");
+        } else {
+            assert_eq!(refusal(changed), refused, "{said}");
+        }
+    }
+    Ok(())
+}
+
 /// The migration that marks those a team added before: whoever has a creator, or was made by
 /// anything but OneUptime itself, under this server's names and Node's.
 #[tokio::test]

@@ -7,16 +7,16 @@ import path from "path";
 /*
  * THE API REFERENCE NAMES THE EVENTS A SUBSCRIBER CAN CHOOSE.
  *
- * The server asks by these names whom an event reaches. A subscriber saved
- * with any other word, such as "Incidents", hears of nothing, so the
- * description gives every name as it has to be sent (#20577).
+ * The server asks by these names whom an event reaches, and refuses any
+ * other word, such as "Incidents", so the description gives every name as
+ * it has to be sent (#20577).
  */
 
 const NAMES: Array<string> = Object.values(StatusPageEventType).sort();
 
 const SERVER: string = path.join(
   __dirname,
-  "../../../../../rust/crates/ou-workers/src/executors/status_page_subscribers/mod.rs",
+  "../../../../../rust/crates/ou-model-hooks/src/resource_defaults/status_page_event_types.rs",
 );
 
 describe("the names of a status page subscriber's event types", () => {
@@ -33,16 +33,14 @@ describe("the names of a status page subscriber's event types", () => {
     expect(named.sort()).toEqual(NAMES);
   });
 
-  test("are the ones the server asks by", () => {
-    const asked: Array<string> = Array.from(
-      fs
-        .readFileSync(SERVER, "utf8")
-        .matchAll(/status_page_event_type: "([^"]+)"/g),
+  test("are the ones the server takes and asks by", () => {
+    const known: Array<string> = Array.from(
+      fs.readFileSync(SERVER, "utf8").matchAll(/Self::\w+ => "([^"]+)"/g),
       (found: RegExpMatchArray): string => {
         return found[1] || "";
       },
     );
 
-    expect(Array.from(new Set(asked)).sort()).toEqual(NAMES);
+    expect(known.sort()).toEqual(NAMES);
   });
 });

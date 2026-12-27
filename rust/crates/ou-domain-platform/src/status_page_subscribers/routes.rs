@@ -350,6 +350,11 @@ async fn make_subscription(
         }
     }
 
+    let event_types = if has_explicit_event_types {
+        read_event_types(body, &[])?
+    } else {
+        Vec::new()
+    };
     let resource_ids = read_resource_ids(body, "statusPageResources");
     check_resources_picked(state, &page.id, &resource_ids, &[]).await?;
 
@@ -419,7 +424,6 @@ async fn make_subscription(
         .get("isSubscribedToAllResources")
         .and_then(Value::as_bool)
         .unwrap_or(resource_ids.is_empty());
-    let event_types = read_resource_ids(body, "statusPageEventTypes");
     let is_subscribed_to_all_event_types = body
         .get("isSubscribedToAllEventTypes")
         .and_then(Value::as_bool)
@@ -1641,7 +1645,7 @@ pub(crate) async fn update_subscription(
     if body.get("statusPageEventTypes").is_some() {
         recognized_field = true;
         if allow_event_types {
-            let evs = read_resource_ids(body, "statusPageEventTypes");
+            let evs = read_event_types(body, &sub.status_page_event_types)?;
             sub.status_page_event_types = evs.clone();
             updated_fields.insert("statusPageEventTypes".to_string(), json!(evs));
         }
