@@ -21,6 +21,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::support::World;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn obj(value: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
@@ -2540,5 +2542,42 @@ async fn a_private_user_the_team_adds_is_sent_an_invitation_with_the_link_it_is_
     assert_eq!(recorded.sent.lock().len(), sent_before);
     let link = reset_link(&pool, "StatusPagePrivateUser", &again).await?;
     assert_eq!(link, (None, None));
+    Ok(())
+}
+
+/// A copy of an SLO is given the original's burn rate rules: its create says that it goes without
+/// the ones every other new SLO starts with.
+#[tokio::test]
+async fn an_slo_can_be_made_without_the_standard_burn_rate_rules() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let standard = vec!["Fast burn", "Slow burn", "Slow leak"];
+    for (misc, rules) in [
+        (json!({}), standard.clone()),
+        (json!({"withoutDefaultBurnRateRules": false}), standard),
+        (json!({"withoutDefaultBurnRateRules": true}), vec![]),
+    ] {
+        let row = json!({"name": "Shop is up", "targetPercentage": 99.9});
+        let slo = world
+            .create_with("ServiceLevelObjective", row, misc.clone(), &owner)
+            .await?;
+        let made: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "ServiceLevelObjectiveBurnRateRule"
+               WHERE "serviceLevelObjectiveId" = $1 ORDER BY "name""#,
+        )
+        .bind(slo)
+        .fetch_all(&world.pool)
+        .await?;
+        assert_eq!(made, rules, "{misc}");
+
+        // It is evaluated as any other.
+        let evaluated_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "nextEvaluationAt" FROM "ServiceLevelObjective" WHERE "_id" = $1"#,
+        )
+        .bind(slo)
+        .fetch_one(&world.pool)
+        .await?;
+        assert!(evaluated_at.is_some(), "{misc}");
+    }
     Ok(())
 }

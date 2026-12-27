@@ -6,7 +6,7 @@
 //! where the server stops, or where a step fails for a moment.
 
 use super::*;
-use crate::monitor_probe::probes_of_new_monitor;
+use crate::monitor_probe::{probes_of_new_monitor, CREATED_WITH_ITS_MONITOR};
 use ou_db_pg::record_rows::RowWithRecord;
 
 /// Where a monitor's job keeps the status it was created in. The job of a server that wrote a
@@ -19,9 +19,6 @@ const STATUS_HISTORY: &str = "MonitorStatusTimeline";
 /// What the status says that OneUptime recorded again for a monitor without any history
 /// (`Monitor:KeepCurrentStateConsistent`). It is not the monitor's first one.
 const RECORDED_AGAIN: &str = "This monitor's status history had been deleted";
-
-/// What the create of a monitor's probe carries when it is made with the monitor.
-const CREATED_WITH_ITS_MONITOR: &str = "createdWithItsMonitor";
 
 fn status_in(monitor: &PgRow) -> Option<String> {
     monitor
@@ -47,9 +44,8 @@ pub(super) async fn write_with_monitor(
     };
     let monitor_type = extract_str(create_by.data.get("monitorType")).unwrap_or_default();
     if is_probable_monitor(&monitor_type) {
-        let selected = selected_probe_ids_from_misc_data(&create_by.misc_data_props);
-        let probe_ids = resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await?;
-        on_create.rows = probes_of_new_monitor(&project_id, &monitor_id, probe_ids)?;
+        let probes = probes_for_new_monitor(ctx, &project_id, &create_by.misc_data_props).await?;
+        on_create.rows = probes_of_new_monitor(&project_id, &monitor_id, probes)?;
     }
     let handed_on = json!({ FIRST_STATUS: status_in(&create_by.data) });
     let record = WorkspaceRecord::new(project_id, WorkspaceEventType::Monitor, monitor_id);

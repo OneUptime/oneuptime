@@ -50,6 +50,24 @@ impl World {
         self.insert("Probe", probe).await
     }
 
+    /// Has `probe` check every new monitor of its project from now on.
+    async fn add_to_new_monitors(&self, probe: Uuid) -> TestResult {
+        let on_new_monitors = json!({"shouldAutoEnableProbeOnNewMonitors": true});
+        let root = InteractionProps::root_no_hooks();
+        self.update("Probe", &[probe], on_new_monitors, &root)
+            .await?;
+        Ok(())
+    }
+
+    /// The status every new monitor starts in.
+    async fn add_first_status(&self) -> TestResult<Uuid> {
+        let status = json!({
+            "name": "Operational", "slug": "operational", "color": "#22c55e", "priority": 1,
+            "isOperationalState": true,
+        });
+        self.insert("MonitorStatus", status).await
+    }
+
     fn on(&self, monitor: Uuid, probe: Uuid) -> Value {
         json!({"projectId": self.project, "monitorId": monitor, "probeId": probe, "isEnabled": true})
     }
@@ -142,11 +160,7 @@ async fn a_monitor_says_when_nobody_checks_it() -> TestResult {
 async fn a_new_monitor_says_whether_a_probe_checks_it() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let owner = world.as_owner();
-    let status = json!({
-        "name": "Operational", "slug": "operational", "color": "#22c55e", "priority": 1,
-        "isOperationalState": true,
-    });
-    world.insert("MonitorStatus", status).await?;
+    world.add_first_status().await?;
     let new_monitor = |name: &str| json!({"name": name, "monitorType": "Website"});
 
     let alone = world.create("Monitor", new_monitor("Shop"), &owner).await?;
@@ -155,11 +169,7 @@ async fn a_new_monitor_says_whether_a_probe_checks_it() -> TestResult {
 
     for connection in ["disconnected", "connected", "disconnected"] {
         let probe = world.add_probe(connection, false).await?;
-        let on_new_monitors = json!({"shouldAutoEnableProbeOnNewMonitors": true});
-        let root = InteractionProps::root_no_hooks();
-        world
-            .update("Probe", &[probe], on_new_monitors, &root)
-            .await?;
+        world.add_to_new_monitors(probe).await?;
     }
     let checked = world.create("Monitor", new_monitor("Blog"), &owner).await?;
     let rows: i64 =
@@ -170,6 +180,61 @@ async fn a_new_monitor_says_whether_a_probe_checks_it() -> TestResult {
     assert_eq!(rows, 3);
     assert_eq!(world.says(checked).await?, CHECKED);
     assert_eq!(world.news(checked).await?, [""; 0]);
+    Ok(())
+}
+
+/// A copy of a monitor is made with the original's probes, each on or off as there, and with none
+/// of those every new monitor starts with.
+#[tokio::test]
+async fn a_new_monitor_is_given_probes_that_are_switched_off() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    world.add_first_status().await?;
+    let usual = world.add_probe("connected", false).await?;
+    world.add_to_new_monitors(usual).await?;
+    let on = world.add_probe("connected", false).await?;
+    let off = world.add_probe("connected", false).await?;
+    let other_project = world.add_project("Globex").await?;
+    let of_another_project = world.add_probe("connected", false).await?;
+    let moved = r#"UPDATE "Probe" SET "projectId" = $1 WHERE "_id" = $2"#;
+    sqlx::query(moved)
+        .bind(other_project)
+        .bind(of_another_project)
+        .execute(&world.pool)
+        .await?;
+
+    for (picked, given, says) in [
+        // Of a probe named in both lists, the one that has it on is right.
+        (
+            json!({"probes": [on], "probesTurnedOff": [off, on, of_another_project]}),
+            vec![(on, true), (off, false)],
+            CHECKED,
+        ),
+        (
+            json!({"probes": [], "probesTurnedOff": [off]}),
+            vec![(off, false)],
+            NO_PROBE,
+        ),
+        (
+            json!({"probesTurnedOff": [off]}),
+            vec![(usual, true), (off, false)],
+            CHECKED,
+        ),
+    ] {
+        let row = json!({"name": "Shop", "monitorType": "Website"});
+        let monitor = world
+            .create_with("Monitor", row, picked.clone(), &owner)
+            .await?;
+        let probes: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT "probeId", "isEnabled" FROM "MonitorProbe" WHERE "monitorId" = $1
+               ORDER BY "isEnabled" DESC"#,
+        )
+        .bind(monitor)
+        .fetch_all(&world.pool)
+        .await?;
+        assert_eq!(probes, given, "{picked}");
+        assert_eq!(world.says(monitor).await?, says, "{picked}");
+    }
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, MoveInListResult, PgHookRegistry, PgService,
+    CreateBy, DbError, DeleteBy, InteractionProps, MoveInListResult, PgHookRegistry, PgService,
     PgServiceConfig, PlanType, RbacEngine, RecordingAuditEmitter, SqlxPgExecutor, UpdateBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
@@ -153,10 +153,20 @@ impl World {
         row: Value,
         props: &InteractionProps,
     ) -> Result<Uuid, DbError> {
-        let created = self
-            .svc
-            .create(table(table_name)?, object(row)?, props, Vec::new())
-            .await?;
+        self.create_with(table_name, row, json!({}), props).await
+    }
+
+    /// The same, with what the write says beside its row (`miscDataProps`).
+    pub async fn create_with(
+        &self,
+        table_name: &str,
+        row: Value,
+        misc: Value,
+        props: &InteractionProps,
+    ) -> Result<Uuid, DbError> {
+        let mut create_by = CreateBy::new(object(row)?, props.clone());
+        create_by.misc_data_props = object(misc)?;
+        let created = self.svc.create_with(table(table_name)?, create_by).await?;
         let id = created.record.get("_id").and_then(Value::as_str);
         id.and_then(|id| Uuid::parse_str(id).ok())
             .ok_or_else(|| DbError::Database(format!("a new {table_name} has no id")))

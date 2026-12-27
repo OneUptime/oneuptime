@@ -16,6 +16,7 @@ use super::*;
 use crate::deps::{DomainTxtRecord, DomainTxtRecords};
 use crate::incoming_request_keys::tell_of_saved_keys;
 use crate::latest_incoming_request::{ReadersCopy, KEEPS_CONTENT};
+use crate::monitor_probe::ProbeOfNewMonitor;
 use crate::monitor_rules::slos::check_monitor_type;
 use crate::monitor_steps::{
     check_create, check_update, judges_update, read_written_steps, JUDGED_COLUMNS,
@@ -393,11 +394,14 @@ impl MonitorHooks {
                 && misses_its_probes(ctx, on_create, created, &monitor_id).await
             {
                 if let Some(monitor_probe_table) = find_table("MonitorProbe") {
-                    let selected =
-                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
-                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
-                        Ok(probe_ids) => {
-                            for probe_id in probe_ids {
+                    let picked = &on_create.create_by.misc_data_props;
+                    match probes_for_new_monitor(ctx, &project_id, picked).await {
+                        Ok(probes) => {
+                            for ProbeOfNewMonitor {
+                                probe_id,
+                                is_enabled,
+                            } in probes
+                            {
                                 let mut mp_data = PgRow::new();
                                 mp_data.insert(
                                     "projectId".to_string(),
@@ -409,7 +413,7 @@ impl MonitorHooks {
                                 );
                                 mp_data
                                     .insert("probeId".to_string(), Value::String(probe_id.clone()));
-                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+                                mp_data.insert("isEnabled".to_string(), Value::Bool(is_enabled));
 
                                 let mut mp_create = CreateBy::new(mp_data, root_props());
                                 mp_create.misc_data_props.insert(
@@ -622,16 +626,26 @@ pub(crate) async fn find_default_operational_status_id(
         .and_then(|row| row.get("_id").and_then(ou_db_pg::relation_id::read)))
 }
 
-/// Extracts explicit probe IDs from `create_by.misc_data_props["probes"]`
+/// The probes a new monitor is checked from, by their ids in its create's `miscDataProps`.
+/// Without the list it is checked from the ones every new monitor starts with.
+pub(super) const PROBES: &str = "probes";
+
+/// The probes a new monitor is given switched off, by their ids in its create's `miscDataProps`:
+/// a copy of a monitor has each of the original's probes on or off as there. One that is in
+/// [`PROBES`] too is on.
+pub(super) const PROBES_TURNED_OFF: &str = "probesTurnedOff";
+
+/// Extracts explicit probe IDs from `create_by.misc_data_props[list]`
 /// (`MonitorService.getSelectedProbeIdsFromMiscDataProps`).
 ///
-/// Returns `None` when `"probes"` is absent or not a JSON array (fall back to
+/// Returns `None` when `list` is absent or not a JSON array (fall back to
 /// project/global defaults), and `Some(vec)` (including `Some(vec![])`) when an
 /// explicit selection array was passed.
-pub fn selected_probe_ids_from_misc_data(
+pub(super) fn probe_ids_from_misc_data(
     misc_data_props: &Map<String, Value>,
+    list: &str,
 ) -> Option<Vec<String>> {
-    let Value::Array(raw_ids) = misc_data_props.get("probes")? else {
+    let Value::Array(raw_ids) = misc_data_props.get(list)? else {
         return None;
     };
     let mut out = Vec::new();
@@ -674,7 +688,32 @@ pub fn is_gone_global_probe(row: &PgRow, now: DateTime<Utc>) -> bool {
     now.signed_duration_since(last_alive) > ChronoDuration::hours(24)
 }
 
-pub(super) async fn resolve_probe_ids_for_new_monitor(
+/// The probes a new monitor is given: those its create names ([`PROBES`],
+/// [`PROBES_TURNED_OFF`]), of which the project may use each, or the ones every new monitor starts
+/// with.
+pub(super) async fn probes_for_new_monitor(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    misc_data_props: &Map<String, Value>,
+) -> Result<Vec<ProbeOfNewMonitor>, DbError> {
+    let picked = probe_ids_from_misc_data(misc_data_props, PROBES);
+    let on = resolve_probe_ids_for_new_monitor(ctx, project_id, picked).await?;
+    let turned_off = probe_ids_from_misc_data(misc_data_props, PROBES_TURNED_OFF);
+    let turned_off = turned_off.unwrap_or_default();
+    let mut off = resolve_probe_ids_for_new_monitor(ctx, project_id, Some(turned_off)).await?;
+    off.retain(|id| !on.iter().any(|on| on.eq_ignore_ascii_case(id)));
+
+    let given = |ids: Vec<String>, is_enabled| {
+        let probe = move |probe_id| ProbeOfNewMonitor {
+            probe_id,
+            is_enabled,
+        };
+        ids.into_iter().map(probe)
+    };
+    Ok(given(on, true).chain(given(off, false)).collect())
+}
+
+async fn resolve_probe_ids_for_new_monitor(
     ctx: HookContext<'_>,
     project_id: &str,
     selected_probe_ids: Option<Vec<String>>,
