@@ -115,3 +115,14 @@ impl WritesWithRecord for VerifiedAddressSetUp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creator_set_up_reads_only_id_column() {
+        let setup = CreatorSetUp(NewMember::creator(Uuid::new_v4(), Uuid::new_v4()));
+        assert_eq!(setup.columns(), &["_id"]);
+    }
+}

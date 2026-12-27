@@ -585,4 +585,12 @@ mod tests {
         assert_eq!(change.is_api_token_set, None);
         Ok(())
     }
+
+    #[test]
+    fn missing_address_is_refused_with_connection_type_message() {
+        let err = address_missing(XEN_ORCHESTRA);
+        assert!(matches!(err, DbError::BadData(ref msg) if !msg.is_empty()));
+        let err_pool = address_missing(XAPI);
+        assert!(matches!(err_pool, DbError::BadData(ref msg) if !msg.is_empty()));
+    }
 }

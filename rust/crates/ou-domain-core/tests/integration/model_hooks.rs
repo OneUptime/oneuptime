@@ -4097,3 +4097,415 @@ async fn only_master_admins_create_projects_while_the_server_says_so() -> TestRe
     assert_eq!(projects_named("Open Co").await?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn backup_run_scim_invite_endpoint_secret_and_hard_delete_hooks() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    ou_domain_core::network_rules::register_network_rule_hooks(&mut hooks)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let find = |name: &str| {
+        ou_db_pg::find_table(name).ok_or_else(|| format!("missing table descriptor {name}"))
+    };
+
+    // 1. BackupRunWriteHooks: MasterAdmin (passes RBAC, is_root=false) is refused on create,
+    //    update, and delete with BACKUP_RUN_WRITE_REFUSED_MESSAGE; root succeeds on all three.
+    let backup_tbl = find("BackupRun")?;
+    let mut master = InteractionProps::for_user(ADA, None::<&str>);
+    master.is_master_admin = true;
+    let backup_data = object(json!({
+        "kind": "Backup",
+        "status": "Completed",
+        "trigger": "Manual",
+        "includesPostgres": true,
+        "includesClickhouse": false,
+    }));
+    let c_err = svc
+        .create(backup_tbl, backup_data.clone(), &master, Vec::new())
+        .await;
+    assert!(
+        matches!(c_err, Err(DbError::BadData(ref m)) if m.contains("Settings > Backups")),
+        "master admin BackupRun create must be refused: {c_err:?}"
+    );
+    let created_backup = svc
+        .create(
+            backup_tbl,
+            backup_data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let backup_id = Uuid::parse_str(
+        created_backup
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing backup _id")?,
+    )?;
+
+    let u_err = svc
+        .update_one_by_id(
+            backup_tbl,
+            backup_id,
+            object(json!({ "status": "Failed" })),
+            None,
+            &master,
+        )
+        .await;
+    assert!(
+        matches!(u_err, Err(DbError::BadData(ref m)) if m.contains("Settings > Backups")),
+        "master admin BackupRun update must be refused: {u_err:?}"
+    );
+    svc.update_one_by_id(
+        backup_tbl,
+        backup_id,
+        object(json!({ "status": "Failed" })),
+        None,
+        &InteractionProps::root(),
+    )
+    .await?;
+
+    let d_err = svc
+        .delete_by(backup_tbl, ou_db_pg::DeleteBy::by_id(backup_id, master))
+        .await;
+    assert!(
+        matches!(d_err, Err(DbError::BadData(ref m)) if m.contains("Settings > Backups")),
+        "master admin BackupRun delete must be refused: {d_err:?}"
+    );
+    svc.delete_by(
+        backup_tbl,
+        ou_db_pg::DeleteBy::by_id(backup_id, InteractionProps::root()),
+    )
+    .await?;
+
+    // 2. TeamMemberHooks::on_before_create refuses non-root invites when SCIM Push Groups is enabled.
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+           VALUES ($1, $2::uuid, 'Engineering', 'eng-scim', 1)"#,
+    )
+    .bind(team_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" (
+               "_id", "projectId", "name", "bearerToken",
+               "autoProvisionUsers", "autoDeprovisionUsers", "enablePushGroups", "version"
+           ) VALUES ($1, $2::uuid, 'Okta', 'tok-scim', true, true, true, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let tm_tbl = find("TeamMember")?;
+    let invite_err = svc
+        .create(
+            tm_tbl,
+            object(json!({
+                "projectId": PROJECT,
+                "teamId": team_id.to_string(),
+                "userId": BO,
+            })),
+            &owner(ADA),
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(invite_err, Err(DbError::BadData(ref m)) if m == ou_domain_core::hooks::SCIM_PUSH_GROUPS_INVITE_MESSAGE),
+        "SCIM Push Groups must block non-root TeamMember create: {invite_err:?}"
+    );
+
+    // 3. NetworkEndpointHooks::on_create_permitted stamps editedAt for non-root, leaves NULL for root.
+    let dev_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" (
+               "_id", "projectId", "name", "slug", "hostname", "nextPollAt",
+               "isPollingEnabled", "isArchived", "autoApplyVendorHealthTemplate",
+               "collectEndpoints", "walkInterfaces", "version"
+           ) VALUES ($1, $2::uuid, 'Switch 1', 'switch-1', 'sw1.local', now(), false, false, false, false, false, 1)"#,
+    )
+    .bind(dev_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let ep_tbl = find("NetworkEndpoint")?;
+    let ep_root = Uuid::new_v4();
+    let mut ep_admin = owner(ADA);
+    ep_admin.is_master_admin = true;
+    let created_ep_user = svc
+        .create(
+            ep_tbl,
+            object(json!({
+                "projectId": PROJECT,
+                "attachedNetworkDeviceId": dev_id.to_string(),
+                "macAddress": "aa:bb:cc:dd:ee:01",
+            })),
+            &ep_admin,
+            Vec::new(),
+        )
+        .await?;
+    let ep_user = Uuid::parse_str(
+        created_ep_user
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing ep_user _id")?,
+    )?;
+    svc.create(
+        ep_tbl,
+        object(json!({
+            "_id": ep_root.to_string(),
+            "projectId": PROJECT,
+            "attachedNetworkDeviceId": dev_id.to_string(),
+            "macAddress": "aa:bb:cc:dd:ee:02",
+        })),
+        &InteractionProps::root(),
+        Vec::new(),
+    )
+    .await?;
+    let user_edited: bool = sqlx::query_scalar(
+        r#"SELECT "editedAt" IS NOT NULL FROM "NetworkEndpoint" WHERE "_id" = $1"#,
+    )
+    .bind(ep_user)
+    .fetch_one(&pool)
+    .await?;
+    let root_edited: bool = sqlx::query_scalar(
+        r#"SELECT "editedAt" IS NOT NULL FROM "NetworkEndpoint" WHERE "_id" = $1"#,
+    )
+    .bind(ep_root)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        user_edited,
+        "non-root NetworkEndpoint create must stamp editedAt"
+    );
+    assert!(
+        !root_edited,
+        "root NetworkEndpoint create must leave editedAt NULL"
+    );
+
+    // 4. IncomingRequestSecret count_covering_secrets_excluding with SpecificMonitors + SpecificLabels
+    //    secrets, followed by hard_delete_by across all hooks implementing on_hard_delete_success.
+    let status_id = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    let probe_id = Uuid::new_v4();
+    let mp_id = Uuid::new_v4();
+    let label_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+               "_id", "projectId", "name", "slug", "color", "priority",
+               "isOperationalState", "isOfflineState", "isArchived", "version"
+           ) VALUES ($1, $2::uuid, 'Up', 'up-hd', '#00ff00', 1, true, false, false, 1)"#,
+    )
+    .bind(status_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident",
+               "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "isArchived",
+               "isOwnerNotifiedOfResourceCreation", "keepMonitoringDuringIncidents",
+               "keepResponseContent", "version"
+           ) VALUES ($1, $2::uuid, 'Mon', 'mon-hd', 'Incoming Request', $3, false, false, false, false, false, false, false, 1)"#,
+    )
+    .bind(mon_id)
+    .bind(PROJECT)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" (
+               "_id", "name", "slug", "key", "probeVersion", "isGlobalProbe",
+               "shouldAutoEnableProbeOnNewMonitors", "version"
+           ) VALUES ($1, 'Probe HD', 'probe-hd', 'key-hd', '1.0', false, false, 1)"#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("_id", "projectId", "monitorId", "probeId", "isEnabled", "version")
+           VALUES ($1, $2::uuid, $3, $4, true, 1)"#,
+    )
+    .bind(mp_id)
+    .bind(PROJECT)
+    .bind(mon_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+           VALUES ($1, $2::uuid, 'Prod', 'prod-hd', '#112233', 1)"#,
+    )
+    .bind(label_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let sec1 = Uuid::new_v4();
+    let sec2 = Uuid::new_v4();
+    for (sid, name, access) in [
+        (sec1, "SecMon", "Specific Monitors"),
+        (sec2, "SecLbl", "Monitors With Labels"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncomingRequestSecret" ("_id", "projectId", "name", "secretValue", "monitorAccess", "version")
+               VALUES ($1, $2::uuid, $3, 'sec-val', $4, 1)"#,
+        )
+        .bind(sid)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(access)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecretMonitor" ("incomingRequestSecretId", "monitorId") VALUES ($1, $2)"#,
+    )
+    .bind(sec1)
+    .bind(mon_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncomingRequestSecretLabel" ("incomingRequestSecretId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(sec2)
+    .bind(label_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "requireIncomingRequestSecret" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let sec_tbl = find("IncomingRequestSecret")?;
+    // First covering secret can be hard-deleted because sec2 still covers.
+    svc.hard_delete_by(
+        sec_tbl,
+        ou_db_pg::DeleteBy::by_id(sec1, InteractionProps::root()),
+    )
+    .await?;
+    // Deleting the last covering secret is refused even as non-root.
+    let last_sec_err = svc
+        .delete_by(sec_tbl, ou_db_pg::DeleteBy::by_id(sec2, owner(ADA)))
+        .await;
+    assert!(
+        last_sec_err.is_err(),
+        "deleting last covering secret must be refused"
+    );
+
+    // Exercise on_hard_delete_success across remaining core hooks.
+    let cc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version")
+           VALUES ($1, $2::uuid, 'AWS HD', 'AWS', true, '{}', 1)"#,
+    )
+    .bind(cc_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let ncc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkControllerConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version")
+           VALUES ($1, $2::uuid, 'Ctrl HD', 'Meraki', true, '{}', 1)"#,
+    )
+    .bind(ncc_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let dmc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DeviceManagementConnection" ("_id", "projectId", "name", "provider", "isEnabled", "secrets", "version")
+           VALUES ($1, $2::uuid, 'MDM HD', 'Jamf', true, '{}', 1)"#,
+    )
+    .bind(dmc_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let nst_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSiteType" ("_id", "projectId", "name", "slug", "isUnitLevel", "version")
+           VALUES ($1, $2::uuid, 'SiteType HD', 'st-hd', false, 1)"#,
+    )
+    .bind(nst_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let ns_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" (
+               "_id", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt",
+               "offlineThresholdPercent", "shouldAlertWhenUnhealthy", "version"
+           ) VALUES ($1, $2::uuid, 'Site HD', 'ns-hd', 'AnyUnhealthy', now(), 50, false, 1)"#,
+    )
+    .bind(ns_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let unr_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationRule" (
+               "_id", "projectId", "userId", "ruleType", "notifyAfterMinutes",
+               "repeatEveryMinutes", "pushNotificationLevel", "version"
+           ) VALUES ($1, $2::uuid, $3::uuid, 'When incident created', 0, 0, 'Critical', 1)"#,
+    )
+    .bind(unr_id)
+    .bind(PROJECT)
+    .bind(ADA)
+    .execute(&pool)
+    .await?;
+    let tm_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+           VALUES ($1, $2::uuid, $3, $4::uuid, true, 1)"#,
+    )
+    .bind(tm_id)
+    .bind(PROJECT)
+    .bind(team_id)
+    .bind(ADA)
+    .execute(&pool)
+    .await?;
+    let proj2 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+           VALUES ($1, 'Hard Delete Proj', 'hd-proj', 1)"#,
+    )
+    .bind(proj2)
+    .execute(&pool)
+    .await?;
+
+    for (table_name, row_id) in [
+        ("CloudConnection", cc_id),
+        ("NetworkControllerConnection", ncc_id),
+        ("DeviceManagementConnection", dmc_id),
+        ("NetworkSiteType", nst_id),
+        ("NetworkSite", ns_id),
+        ("MonitorProbe", mp_id),
+        ("UserNotificationRule", unr_id),
+        ("TeamMember", tm_id),
+        ("Project", proj2),
+    ] {
+        let tbl = find(table_name)?;
+        let deleted = svc
+            .hard_delete_by(
+                tbl,
+                ou_db_pg::DeleteBy::by_id(row_id, InteractionProps::root()),
+            )
+            .await?;
+        assert_eq!(deleted, 1, "hard_delete_by failed on {table_name}");
+    }
+
+    Ok(())
+}
