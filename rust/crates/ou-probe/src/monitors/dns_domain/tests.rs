@@ -1,6 +1,7 @@
 use super::domain_lookup::*;
 use super::whois::*;
 use super::*;
+use crate::monitors::network::SystemResolver;
 use crate::monitors::website_api::GuardedHostResolver;
 use crate::test_support::{
     dns_reply, joined, loopback_ssrf_policy, saturated_listener, FakeDns, FakeResolver,
@@ -18,6 +19,22 @@ use std::sync::{
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
+
+/// Evaluates DNSSEC chain validity, earliest RRSIG expiry, resolver AD consensus,
+/// and nameserver SOA consistency from collected DNSSEC artifacts.
+fn evaluate_dnssec(input: DnssecEvaluationInput<'_>) -> DnssecMonitorResponse {
+    evaluate_dnssec_with_options(input, true)
+}
+
+/// Runs a live `DnssecMonitor` check against a set of validating resolvers, bounded by an
+/// overall time budget (`timeout * 3`) and including authoritative nameserver consistency checks.
+async fn check_dnssec(
+    domain: &str,
+    resolvers: &[SocketAddr],
+    timeout: Duration,
+) -> DnssecMonitorResponse {
+    check_dnssec_with_ns_resolver(domain, resolvers, timeout, Some(&SystemResolver)).await
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2279,13 +2296,15 @@ async fn rdap_enforces_ssrf_redirect_revalidation_and_body_cap() -> TestResult {
     );
     let sentinel_addr = start_http(sentinel_app).await?;
 
-    // 1. Default strict `query_rdap_url` refuses loopback without connecting.
-    let direct = query_rdap_url(
+    // 1. The default policy refuses loopback without connecting.
+    let direct = query_rdap_url_with_policy(
         "example.com",
         &format!("http://{sentinel_addr}/secret"),
         Duration::from_secs(5),
         &TrustedCas::default(),
         &ProbeProxy::default(),
+        &SsrfPolicy::default(),
+        None,
     )
     .await;
     assert!(
@@ -2400,7 +2419,7 @@ async fn whois_referrals_enforce_port_43_and_ssrf_policy() -> TestResult {
         }
     });
 
-    // 1. Default strict `query_whois_with_referrals` refuses non-43 ports and private/loopback IPs.
+    // 1. The default policy refuses non-43 ports and private/loopback IPs.
     for (spec, expected_substr) in [
         (sentinel_addr.to_string(), "only port 43 is permitted"),
         (
@@ -2411,7 +2430,15 @@ async fn whois_referrals_enforce_port_43_and_ssrf_policy() -> TestResult {
         ("10.0.0.5".to_string(), "WHOIS request refused:"),
         ("localhost".to_string(), "WHOIS request refused:"),
     ] {
-        let res = query_whois_with_referrals("example.com", &spec, Duration::from_secs(2)).await;
+        let res = query_whois_with_referrals_with_policy(
+            "example.com",
+            &spec,
+            Duration::from_secs(2),
+            &SsrfPolicy::default(),
+            None,
+            WhoisPortPolicy::OnlyPort43,
+        )
+        .await;
         assert!(
             res.as_ref()
                 .is_err_and(|e| e.message.contains(expected_substr) && !e.is_retryable),

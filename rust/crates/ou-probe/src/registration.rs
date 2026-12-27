@@ -37,6 +37,7 @@ const MAX_RETRY_WAIT_MS: u64 = 60 * 1000;
 
 /// The longest wait between two attempts while OneUptime does not answer: with its random part of
 /// up to a fifth, which keeps probes that were started together from asking at one moment.
+#[cfg(any(test, feature = "testkit"))]
 pub const LONGEST_REGISTRATION_WAIT: Duration = Duration::from_millis(MAX_RETRY_WAIT_MS * 6 / 5);
 
 /// The longest a busy answer's `Retry-After` holds the next attempt back.

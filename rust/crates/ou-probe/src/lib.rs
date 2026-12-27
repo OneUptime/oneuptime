@@ -51,4 +51,5 @@ mod watched_body;
 pub mod wire;
 pub mod xcp_ng;
 
+#[cfg(any(test, feature = "testkit"))]
 pub use registration::LONGEST_REGISTRATION_WAIT;

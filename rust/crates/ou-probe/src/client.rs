@@ -18,8 +18,8 @@ use crate::trusted_ca::TrustedCas;
 use crate::watched_body::{WatchedBody, QUEUED_BYTES};
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
-    ProbeMonitorResponse, ProbeStatusReport, SnmpTrap, SyslogMessage, NO_MONITOR_DUE,
-    PROBE_MONITORS_DUE_IN_HEADER, PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+    ProbeMonitorResponse, SnmpTrap, SyslogMessage, NO_MONITOR_DUE, PROBE_MONITORS_DUE_IN_HEADER,
+    PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
 };
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -237,7 +237,6 @@ pub fn parse_monitors_due_hint(headers: &HeaderMap) -> MonitorsDueHint {
 #[derive(Clone)]
 pub struct ProbeApiClient {
     ingest_base_url: String,
-    oneuptime_base_url: String,
     probe_key: String,
     register_probe_key: Option<String>,
     probe_name: Option<String>,
@@ -305,7 +304,6 @@ impl ProbeApiClient {
 
         Ok(Self {
             ingest_base_url: config.probe_ingest_url.trim_end_matches('/').to_string(),
-            oneuptime_base_url: config.oneuptime_base_url.trim_end_matches('/').to_string(),
             probe_key: config.probe_key.clone(),
             register_probe_key: config.register_probe_key.clone(),
             probe_name: config.probe_name.clone(),
@@ -338,19 +336,15 @@ impl ProbeApiClient {
     }
 
     /// Returns a handle to the client's [`ProbeRecentProblemsTracker`].
+    #[cfg(test)]
     pub fn recent_problems(&self) -> &ProbeRecentProblemsTracker {
         &self.recent_problems
     }
 
     /// Overrides the slow-request warning threshold (useful in tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_slow_request_threshold(mut self, threshold: Duration) -> Self {
         self.slow_request_threshold = threshold;
-        self
-    }
-
-    /// Overrides the gzip refusal window (useful in tests).
-    pub fn with_gzip_refused_duration(mut self, duration: Duration) -> Self {
-        self.gzip_refused_for = duration;
         self
     }
 
@@ -375,16 +369,6 @@ impl ProbeApiClient {
         guard
             .gzip_refused_until
             .is_some_and(|until| Instant::now() < until)
-    }
-
-    /// Returns the OneUptime base URL (without `/probe-ingest`).
-    pub fn oneuptime_base_url(&self) -> &str {
-        &self.oneuptime_base_url
-    }
-
-    /// Returns the full Probe Ingest URL (`.../probe-ingest`).
-    pub fn ingest_base_url(&self) -> &str {
-        &self.ingest_base_url
     }
 
     /// Builds a `ProbeAuthBody` with `"probeKey"` and `"probeId"` serialized first.
@@ -452,28 +436,6 @@ impl ProbeApiClient {
         let auth = self.auth_body()?;
         let resp = self.post_raw("/probe/pending-work", &auth, false).await?;
         Ok(resp.json)
-    }
-
-    /// Reports probe offline self-check diagnostics (`POST /probe/status-report/offline`).
-    pub async fn send_offline_status_report(
-        &self,
-        report: &ProbeStatusReport,
-    ) -> Result<(), ProbeClientError> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Body<'a> {
-            status_report: &'a ProbeStatusReport,
-        }
-        let payload = AuthenticatedPayload {
-            auth: self.auth_body()?,
-            payload: Body {
-                status_report: report,
-            },
-        };
-        let _ = self
-            .post_raw("/probe/status-report/offline", &payload, false)
-            .await?;
-        Ok(())
     }
 
     /// Claims due monitors (`POST /monitor/list`), sending `limit` and optional `syntheticLimit`.
@@ -597,19 +559,6 @@ impl ProbeApiClient {
             .post_raw("/probe/snmp-trap/receiver", &payload, false)
             .await?;
         Ok(resp.json)
-    }
-
-    /// Forwards a batch of SNMP traps (`POST /probe/snmp-trap/batch`, falling back to `/probe/snmp-trap` on 404/405).
-    pub async fn send_snmp_trap_batch(&self, traps: &[SnmpTrap]) -> Result<(), ProbeClientError> {
-        match self.send_snmp_trap_batch_route(traps).await? {
-            SnmpTrapBatchAnswer::Taken => Ok(()),
-            SnmpTrapBatchAnswer::NoBatchRoute => {
-                for trap in traps {
-                    self.send_snmp_trap(trap).await?;
-                }
-                Ok(())
-            }
-        }
     }
 
     /// Forwards a batch of SNMP traps to `POST /probe/snmp-trap/batch` alone: a OneUptime older
@@ -1593,7 +1542,6 @@ fn scrub_secret(text: &str, secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::export_otlp_metrics_once;
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::self_telemetry::ProbeSelfTelemetry;
     use crate::test_support::{
@@ -1614,6 +1562,19 @@ mod tests {
     use ou_http_kit::testing::CalledServer;
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    impl ProbeApiClient {
+        /// Overrides the gzip refusal window (useful in tests).
+        fn with_gzip_refused_duration(mut self, duration: Duration) -> Self {
+            self.gzip_refused_for = duration;
+            self
+        }
+
+        /// Returns the full Probe Ingest URL (`.../probe-ingest`).
+        fn ingest_base_url(&self) -> &str {
+            &self.ingest_base_url
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1636,7 +1597,6 @@ mod tests {
         client.send_alive(json!({})).await?;
         let telemetry = ProbeSelfTelemetry::new(&config, Instant::now(), Arc::new(|| 0))?;
         assert!(telemetry.export_metrics_once().await?);
-        export_otlp_metrics_once(&config, &url, 1.0, 0).await?;
         let (cas, proxy) = (&config.trusted_cas, &config.proxy);
         let name = probe_user_agent(&config.probe_version);
         run_connectivity_self_test(client.ingest_base_url(), cas, proxy, &name).await;
@@ -1645,7 +1605,6 @@ mod tests {
             [
                 "POST /probe-ingest/register OneUptime-Probe/19.0.0",
                 "POST /probe-ingest/alive OneUptime-Probe/19.0.0",
-                "POST /v1/metrics OneUptime-Probe/19.0.0",
                 "POST /v1/metrics OneUptime-Probe/19.0.0",
                 "GET /probe-ingest OneUptime-Probe/19.0.0",
             ]
@@ -1725,10 +1684,6 @@ mod tests {
             .route(
                 "/probe-ingest/probe/pending-work",
                 post(|| async { Json(json!({ "monitors": true })) }),
-            )
-            .route(
-                "/probe-ingest/probe/status-report/offline",
-                post(|| async { Json(json!({ "ok": true })) }),
             )
             .route(
                 "/probe-ingest/monitor/list",
@@ -1858,7 +1813,6 @@ mod tests {
         let client = ProbeApiClient::new(&cfg)?;
         let id = client.register_or_validate().await?;
         assert_eq!(id, "registered-probe-uuid");
-        assert_eq!(client.oneuptime_base_url(), base_url);
         assert_eq!(client.ingest_base_url(), format!("{base_url}/probe-ingest"));
 
         // Alive check verifies key order, URI-encoded headers, and clock skew
@@ -1879,14 +1833,6 @@ mod tests {
         // All control-plane routes
         let pending = client.fetch_pending_work().await?;
         assert_eq!(pending["monitors"], json!(true));
-        client
-            .send_offline_status_report(&ProbeStatusReport {
-                is_ping_check_offline: false,
-                is_website_check_offline: true,
-                is_port_check_offline: false,
-                hostname: "node-1".to_string(),
-            })
-            .await?;
 
         let list = client.fetch_monitor_list(50, Some(4)).await?;
         assert_eq!(list.list.data.len(), 1);
@@ -1924,7 +1870,8 @@ mod tests {
         client.ingest_single_response(&big).await?;
         client.ingest_monitor_test_response("test-99", &big).await?;
 
-        // Passive batches + SNMP trap 404 fallback
+        // Batches of what devices send; a OneUptime of before the traps' batches has no route
+        // for one, and takes a trap at a time.
         let trap = SnmpTrap {
             source_ip_address: "10.0.0.1".to_string(),
             trap_oid: "1.3.6.1.6.3.1.1.5.3".to_string(),
@@ -1942,11 +1889,17 @@ mod tests {
             signed_by: None,
             context_name: None,
         };
-        client
-            .send_snmp_trap_batch(std::slice::from_ref(&trap))
-            .await?;
+        let traps = [trap];
+        assert_eq!(
+            client.send_snmp_trap_batch_route(&traps).await?,
+            SnmpTrapBatchAnswer::Taken
+        );
         state.reject_trap_batch.store(true, Ordering::SeqCst);
-        client.send_snmp_trap_batch(&[trap]).await?;
+        assert_eq!(
+            client.send_snmp_trap_batch_route(&traps).await?,
+            SnmpTrapBatchAnswer::NoBatchRoute
+        );
+        client.send_snmp_trap(&traps[0]).await?;
 
         client
             .send_syslog_batch(&[SyslogMessage {

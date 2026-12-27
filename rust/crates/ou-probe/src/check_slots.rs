@@ -282,11 +282,6 @@ impl Reservation {
             Self::Waiting(receiver) => receiver.await.ok(),
         }
     }
-
-    /// Whether the check found a slot at once.
-    pub const fn is_ready(&self) -> bool {
-        matches!(self, Self::Ready(_))
-    }
 }
 
 /// The probe's synthetic lane (`SplitMonitorCheckSlots`' synthetic half): its slots and
@@ -549,6 +544,13 @@ impl Drop for SyntheticPlace {
 mod tests {
     use super::*;
     use std::pin::pin;
+
+    impl Reservation {
+        /// Whether the check found a slot at once.
+        const fn is_ready(&self) -> bool {
+            matches!(self, Self::Ready(_))
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

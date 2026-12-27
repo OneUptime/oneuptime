@@ -13,7 +13,7 @@
 mod snmp_and_data;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -64,18 +64,6 @@ const URI_COMPONENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
 /// Encodes a header value identically to JavaScript's `encodeURIComponent`.
 pub fn encode_uri_component(input: &str) -> String {
     utf8_percent_encode(input, URI_COMPONENT_ENCODE_SET).to_string()
-}
-
-/// Decodes a URI-encoded header value identically to `ProbeKeyHeaders.read`.
-pub fn decode_uri_component(input: &str) -> Option<String> {
-    if input.is_empty() {
-        return None;
-    }
-    // Percent-decoding never turns a non-empty input into an empty string.
-    percent_decode_str(input)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
 }
 
 /// Builds `x-oneuptime-probe-id` and `x-oneuptime-probe-key` headers (URL-encoded).
@@ -283,6 +271,7 @@ pub enum TaggedDestination {
     Hostname(String),
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl TaggedDestination {
     /// Returns the inner string value.
     pub fn value(&self) -> &str {
@@ -825,23 +814,6 @@ impl DnsRecordType {
             Self::AAAA => 28,
             Self::SRV => 33,
             Self::CAA => 257,
-        }
-    }
-
-    /// Converts an IANA RRTYPE number back into a `DnsRecordType`.
-    pub const fn from_wire_code(code: u16) -> Option<Self> {
-        match code {
-            1 => Some(Self::A),
-            2 => Some(Self::NS),
-            5 => Some(Self::CNAME),
-            6 => Some(Self::SOA),
-            12 => Some(Self::PTR),
-            15 => Some(Self::MX),
-            16 => Some(Self::TXT),
-            28 => Some(Self::AAAA),
-            33 => Some(Self::SRV),
-            257 => Some(Self::CAA),
-            _ => None,
         }
     }
 }
@@ -1543,20 +1515,6 @@ pub struct NetworkFlowRecord {
     /// Number of raw flow records aggregated into this entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flow_count: Option<u32>,
-}
-
-/// Offline self-check status report sent to `/probe/status-report/offline`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProbeStatusReport {
-    /// Whether ICMP ping check failed.
-    pub is_ping_check_offline: bool,
-    /// Whether website check failed.
-    pub is_website_check_offline: bool,
-    /// Whether TCP port check failed.
-    pub is_port_check_offline: bool,
-    /// Probe hostname.
-    pub hostname: String,
 }
 
 #[cfg(test)]

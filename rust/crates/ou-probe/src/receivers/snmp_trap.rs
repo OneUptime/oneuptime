@@ -235,6 +235,7 @@ impl SnmpTrapReceiver {
     }
 
     /// Current number of traps that wait for OneUptime.
+    #[cfg(test)]
     pub fn buffered_count(&self) -> usize {
         self.waiting.lock().len() + self.forwarder.kept_count()
     }
@@ -397,6 +398,7 @@ impl SnmpTrapReceiver {
     }
 
     /// Runs the UDP listener and periodic flush loop until `shutdown` fires.
+    #[cfg(test)]
     pub async fn run_on_socket(
         self,
         socket: UdpSocket,

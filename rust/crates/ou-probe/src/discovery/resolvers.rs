@@ -3,7 +3,7 @@
 use super::scanner::truncate_str;
 use super::*;
 use futures::future::join_all;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 // ============================================================================
 // 4. DiscoveryPing (`fping` batch + per-host `ping` fallback)

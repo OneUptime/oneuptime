@@ -71,7 +71,7 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # Its checks are judged from the request on.
 ou-monitor = { workspace = true, features = ["testkit"] }
-ou-probe.workspace = true
+ou-probe = { workspace = true, features = ["testkit"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true

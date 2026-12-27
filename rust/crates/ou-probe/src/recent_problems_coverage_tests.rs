@@ -7,7 +7,6 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tracing_subscriber::layer::SubscriberExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -38,9 +37,8 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
     assert!(rep_resend.startup_settings.is_some());
     tracker.mark_check_in_answered();
 
-    // 2. Tracing layer + TeeLogSubscriber (covers all Subscriber trait methods!)
-    let layer_sub = tracing_subscriber::registry().with(tracker.tracing_layer());
-    tracing::subscriber::with_default(layer_sub, || {
+    // 2. TeeLogSubscriber (covers all Subscriber trait methods!)
+    tracing::subscriber::with_default(tracker.tee_current_subscriber(), || {
         tracing::warn!(code = 429, "rate limited with super-secret-key");
         tracing::error!("boom error");
         tracing::info!("ignored info");

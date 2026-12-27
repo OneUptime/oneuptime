@@ -52,12 +52,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How often a probe polls `/probe/vmware/work` (`VMWARE_PROBE_WORK_POLL_INTERVAL_IN_SECONDS`).
-pub const VMWARE_PROBE_WORK_POLL_INTERVAL_SECS: u64 = 10;
 /// Maximum concurrent vCenter collections per probe (`VMWARE_PROBE_COLLECTION_CONCURRENCY`).
 pub const VMWARE_PROBE_COLLECTION_CONCURRENCY: usize = 4;
-/// Maximum connection tests claimed per work response (`VMWARE_PROBE_TEST_BATCH_SIZE`).
-pub const VMWARE_PROBE_TEST_BATCH_SIZE: usize = 5;
 /// Largest uncompressed OTLP `resourceMetrics` JSON uploaded (`VMWARE_COLLECTION_MAX_PAYLOAD_BYTES`: 48 MiB).
 pub const VMWARE_COLLECTION_MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
 /// Hard ceiling for one vCenter collection (`MAX_COLLECTION_TIME_IN_MS`: 10 minutes).
@@ -732,17 +728,6 @@ struct SummaryCounts {
 pub struct VMwareCollector;
 
 impl VMwareCollector {
-    /// Collects one vCenter using production DNS, verified TLS, and session caching.
-    pub async fn collect(
-        job: &VMwareCollectionJob,
-        sessions: &VSphereSessionCache,
-        trusted_cas: TrustedCas,
-        probe_version: &str,
-    ) -> VMwareCollectionReport {
-        let deps = VMwareCollectorDeps::production(trusted_cas, probe_version.to_string());
-        Self::collect_with_deps(job, sessions, &deps).await
-    }
-
     /// Collects one vCenter using injectable [`VMwareCollectorDeps`].
     pub async fn collect_with_deps(
         job: &VMwareCollectionJob,
@@ -906,16 +891,6 @@ impl VMwareCollector {
             .num_milliseconds();
         report.duration_in_ms = u64::try_from(elapsed.max(0)).unwrap_or(0);
         report
-    }
-
-    /// Runs a vCenter connection test using production DNS and verified TLS.
-    pub async fn test(
-        job: &VMwareConnectionTestJob,
-        trusted_cas: TrustedCas,
-        probe_version: &str,
-    ) -> VMwareConnectionTestReport {
-        let deps = VMwareCollectorDeps::production(trusted_cas, probe_version.to_string());
-        Self::test_with_deps(job, &deps).await
     }
 
     /// Runs a vCenter connection test using injectable [`VMwareCollectorDeps`].

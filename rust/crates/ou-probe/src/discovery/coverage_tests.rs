@@ -11,7 +11,7 @@ use crate::monitors::snmp::{
 };
 use ou_config::EnvSource;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -939,26 +939,8 @@ exit 1"#,
 }
 
 #[tokio::test]
-async fn discovery_range_expansion_and_rdns_budget_and_no_server_edge_paths() -> TestResult {
-    // 1. expand_scan_targets_bounded: start_ip-end_ip range, dedup, CIDR + cap truncation
-    let expanded = expand_scan_targets_bounded(
-        "192.168.1.10-192.168.1.13, 192.168.1.11, 10.0.0.1/32, 10.0.0.2/32",
-        5,
-    );
-    assert_eq!(
-        expanded,
-        vec![
-            "192.168.1.10",
-            "192.168.1.11",
-            "192.168.1.12",
-            "192.168.1.13",
-            "10.0.0.1"
-        ]
-    );
-    assert!(expand_scan_targets_bounded("", 10).is_empty());
-    assert!(expand_scan_targets_bounded("192.168.1.10-192.168.1.5", 10).is_empty());
-
-    // 2. attach_reverse_dns_hostnames: no nameserver configured -> unreachable + failure_budget -> skipped-no-resolver!
+async fn reverse_dns_budget_and_no_server_edge_paths() -> TestResult {
+    // 1. attach_reverse_dns_hostnames: no nameserver configured -> unreachable + failure_budget -> skipped-no-resolver!
     let mut no_srv_hosts = vec![
         DiscoveredHost::ping_only("10.0.0.1".into()),
         DiscoveredHost::ping_only("10.0.0.2".into()),
@@ -1006,7 +988,7 @@ async fn discovery_range_expansion_and_rdns_budget_and_no_server_edge_paths() ->
         Some("failed")
     );
 
-    // 3. RCODE 4 (other error) + silent timeout UDP socket -> retry pass exercises timeout & RCODE other!
+    // 2. RCODE 4 (other error) + silent timeout UDP socket -> retry pass exercises timeout & RCODE other!
     let silent_sock = UdpSocket::bind("127.0.0.1:0").await?;
     let silent_addr = silent_sock.local_addr()?;
     let rcode4_sock = UdpSocket::bind("127.0.0.1:0").await?;

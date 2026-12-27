@@ -335,6 +335,7 @@ impl TotpCodeIssuer {
 
     /// Waits if the current code for `name` has less than its minimum validity left,
     /// then generates and records a fresh code using injectable clock and sleep functions.
+    #[cfg(test)]
     pub async fn issue_with_clock<C, F, Fut>(
         &mut self,
         name: &str,
@@ -355,6 +356,7 @@ impl TotpCodeIssuer {
 
     /// Waits if the current code for `name` is about to expire, then generates and records
     /// a fresh code using the UTC clock and `tokio::time::sleep`.
+    #[cfg(test)]
     pub async fn issue(&mut self, name: &str) -> Result<String, TotpError> {
         self.issue_with_clock(name, utc_now_ms, tokio::time::sleep)
             .await
@@ -376,13 +378,6 @@ impl TotpCodeIssuer {
             }
         }
         Ok(out)
-    }
-
-    /// Replaces all `{{monitorSecrets.NAME}}` placeholders using the current UTC clock
-    /// without waiting for expiring periods.
-    pub fn fill_now(&mut self, input: &str) -> Result<String, TotpError> {
-        let now = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
-        self.fill_at(input, now)
     }
 
     /// Waits if any referenced TOTP secret in `inputs` has less than its minimum validity
@@ -511,6 +506,15 @@ mod tests {
     use data_encoding::BASE32_NOPAD;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
+
+    impl TotpCodeIssuer {
+        /// Replaces all `{{monitorSecrets.NAME}}` placeholders using the current UTC clock
+        /// without waiting for expiring periods.
+        fn fill_now(&mut self, input: &str) -> Result<String, TotpError> {
+            let now = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
+            self.fill_at(input, now)
+        }
+    }
 
     /// Some sites hand out keys of as many characters as they like. The codes are those of the
     /// Node probe.

@@ -32,8 +32,6 @@ type HmacSha1 = Hmac<Sha1>;
 
 /// Default concurrent cloud collections per probe (`OPENSTACK_PROBE_COLLECTION_CONCURRENCY`).
 pub const OPENSTACK_PROBE_COLLECTION_CONCURRENCY: usize = 4;
-/// Maximum connection tests claimed in one poll (`OPENSTACK_PROBE_TEST_BATCH_SIZE`).
-pub const OPENSTACK_PROBE_TEST_BATCH_SIZE: usize = 5;
 /// Maximum concurrent API checks per probe (`OPENSTACK_PROBE_API_CHECK_CONCURRENCY`).
 pub const OPENSTACK_PROBE_API_CHECK_CONCURRENCY: usize = 16;
 /// Maximum concurrent lifecycle checks per probe (`OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY`).
@@ -46,19 +44,9 @@ pub const OPENSTACK_COLLECTION_MAX_UPLOADS: usize = 10;
 /// The most metrics of one collection, as JSON (`OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES`).
 pub const OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES: usize =
     OPENSTACK_COLLECTION_MAX_UPLOADS * OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES;
-/// Soft ceiling for a rolling single-part upload (`OPENSTACK_ROLLING_TARGET_BYTES_PER_COLLECTION`).
-pub const OPENSTACK_ROLLING_TARGET_BYTES_PER_COLLECTION: usize = 24 * 1024 * 1024;
-/// Maximum number of collections in a rolling refresh cycle (`OPENSTACK_MAX_ROLLING_TURNS`).
-pub const OPENSTACK_MAX_ROLLING_TURNS: usize = 30;
-/// Estimated JSON bytes per rolling datapoint (`OPENSTACK_ROLLING_BYTES_PER_DATAPOINT`).
-pub const OPENSTACK_ROLLING_BYTES_PER_DATAPOINT: usize = 1_100;
-/// Instance count above which automatic mode switches to summary mode (`OPENSTACK_SUMMARY_MODE_INSTANCE_LIMIT`).
-pub const OPENSTACK_SUMMARY_MODE_INSTANCE_LIMIT: usize = 5_000;
 
 /// Per-connection TCP/TLS handshake timeout (`OPENSTACK_CONNECT_TIMEOUT_IN_MS`).
 pub const OPENSTACK_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// Per-HTTP-request timeout (`OPENSTACK_REQUEST_TIMEOUT_IN_MS`).
-pub const OPENSTACK_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Maximum response body read for collections (`OPENSTACK_MAX_RESPONSE_BYTES`).
 pub const OPENSTACK_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum response body read for API/lifecycle checks (`OPENSTACK_CHECK_MAX_RESPONSE_BYTES`).
@@ -76,16 +64,6 @@ pub const DEFAULT_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES: u64 = 30;
 pub const MIN_OPENSTACK_LIFECYCLE_CHECK_INTERVAL_IN_MINUTES: u64 = 15;
 /// Default lifecycle volume size in GiB.
 pub const DEFAULT_OPENSTACK_LIFECYCLE_VOLUME_SIZE_IN_GIB: u64 = 1;
-
-/// Scale & pacing limits (`OpenStackScale.ts`).
-pub const OPENSTACK_PER_PART_READS_PER_COLLECTION: usize = 2_000;
-pub const OPENSTACK_PROJECT_LIMIT_READS_PER_COLLECTION: usize = 250;
-pub const OPENSTACK_CANDIDATE_READS_PER_COLLECTION: usize = 4;
-pub const OPENSTACK_CANDIDATE_RESULT_LIMIT: usize = 1_000;
-pub const OPENSTACK_INSTANCE_ACTION_READS_PER_COLLECTION: usize = 25;
-pub const OPENSTACK_INSTANCE_ACTION_READS_LEFT_FOR_LATER: usize = 500;
-pub const OPENSTACK_DHCP_AGENT_READS_PER_ROUND: usize = 20;
-pub const OPENSTACK_DHCP_AGENT_ROUND_EVERY_MINUTES: u64 = 10;
 
 /// CloudKitty constants (`OpenStackCloudKitty.ts`).
 pub const OPENSTACK_CLOUDKITTY_READ_EVERY_MINUTES: u64 = 60;

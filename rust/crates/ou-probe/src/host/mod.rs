@@ -27,8 +27,7 @@ pub use types::{
     HostCollectionReport, HostCollectionSummary, HostConnectionTestJob, HostConnectionTestReport,
     HostCredentialAuthMethod, HostIdentityFingerprint, HostPresentedIdentity,
     HostPresentedIdentityKind, HOST_COLLECTION_MAX_PAYLOAD_BYTES,
-    HOST_PROBE_COLLECTION_CONCURRENCY, HOST_PROBE_TEST_BATCH_SIZE,
-    HOST_PROBE_WORK_POLL_INTERVAL_IN_SECONDS,
+    HOST_PROBE_COLLECTION_CONCURRENCY,
 };
 
 use crate::host::redfish::{collect_redfish_host, test_redfish_host};
@@ -140,16 +139,6 @@ impl HostCollectorDeps {
 pub struct HostCollectorRouter;
 
 impl HostCollectorRouter {
-    /// Collects one host using production dependencies.
-    pub async fn collect(
-        job: &HostCollectionJob,
-        state: &HostCollectorState,
-        trusted_cas: TrustedCas,
-    ) -> HostCollectionReport {
-        let deps = HostCollectorDeps::production(trusted_cas);
-        Self::collect_with_deps(job, state, &deps).await
-    }
-
     /// Collects one host using explicit injectable dependencies, enforcing
     /// `HOST_COLLECTION_MAX_PAYLOAD_BYTES` on the serialized `resourceMetrics`.
     pub async fn collect_with_deps(
@@ -201,15 +190,6 @@ impl HostCollectorRouter {
         };
 
         enforce_payload_limit(report, deps.max_payload_bytes)
-    }
-
-    /// Tests one host connection using production dependencies.
-    pub async fn test(
-        job: &HostConnectionTestJob,
-        trusted_cas: TrustedCas,
-    ) -> HostConnectionTestReport {
-        let deps = HostCollectorDeps::production(trusted_cas);
-        Self::test_with_deps(job, &deps).await
     }
 
     /// Tests one host connection using explicit injectable dependencies.

@@ -274,6 +274,7 @@ impl ProbeSelfTelemetry {
     }
 
     /// Returns the static telemetry configuration.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn config(&self) -> &ProbeSelfTelemetryConfig {
         &self.config
     }
@@ -281,11 +282,6 @@ impl ProbeSelfTelemetry {
     /// Returns the shared tracing log/span collector.
     pub fn collector(&self) -> &OwnTelemetryCollector {
         &self.collector
-    }
-
-    /// Returns `true` when dynamic `/alive`-driven self-monitoring can be turned on.
-    pub fn is_self_monitoring_available(&self) -> bool {
-        self.config.self_monitoring_available
     }
 
     /// Returns the active dynamic self-monitoring target, if currently turned on.
@@ -651,6 +647,13 @@ mod tests {
     use std::io::Read as _;
     use tracing::Dispatch;
 
+    impl ProbeSelfTelemetry {
+        /// Returns `true` when dynamic `/alive`-driven self-monitoring can be turned on.
+        fn is_self_monitoring_available(&self) -> bool {
+            self.config.self_monitoring_available
+        }
+    }
+
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[derive(Clone, Default)]
@@ -782,6 +785,9 @@ mod tests {
 
         assert_eq!(telemetry.flush_traces_once().await?, 1);
         assert_eq!(telemetry.flush_logs_once().await?, 2);
+        ou_runtime::app_metrics::probe::MONITOR_CHECK_COUNT
+            .add(1.0, &[("monitor.type", "Ping"), ("outcome", "online")]);
+        ou_runtime::app_metrics::probe::INGEST_QUEUE_SIZE.observe(|| vec![(0.0, Vec::new())]);
         assert!(telemetry.export_metrics_once().await?);
 
         let traces = collector.traces.lock().clone();
@@ -834,6 +840,23 @@ mod tests {
             "oneuptime.probe.monitor_batcher_queue_size"
         );
         assert_eq!(metric_list[3]["gauge"]["dataPoints"][0]["asInt"], "7");
+        // With them those the probe recorded, and those it reads now.
+        let named = |name: &str| {
+            metric_list
+                .iter()
+                .find(|metric| metric["name"] == name)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let checks = named("probe.monitor.check.count");
+        assert_eq!(checks["sum"]["isMonotonic"], true);
+        assert!(checks["sum"]["dataPoints"][0]["asDouble"]
+            .as_f64()
+            .is_some_and(|count| count >= 1.0));
+        assert_eq!(
+            named("probe.ingest.queue.size")["gauge"]["dataPoints"][0]["asDouble"],
+            0.0
+        );
         Ok(())
     }
 

@@ -150,26 +150,6 @@ fn says_not_registered(
     wording::free_sentence(domain_name, text).map(|sentence| format!("answer: {sentence}"))
 }
 
-/// Performs a WHOIS lookup starting at `initial_server`, following up to
-/// [`MAX_WHOIS_REFERRALS`] referral hops on TCP port 43 under the default strict [`SsrfPolicy`],
-/// and validating that registration data was returned (`WhoisLookup.lookup`).
-pub async fn query_whois_with_referrals(
-    domain_name: &str,
-    initial_server: &str,
-    timeout: Duration,
-) -> Result<DomainMonitorResponse, DomainLookupFailure> {
-    let policy = SsrfPolicy::default();
-    query_whois_with_referrals_with_policy(
-        domain_name,
-        initial_server,
-        timeout,
-        &policy,
-        None,
-        WhoisPortPolicy::OnlyPort43,
-    )
-    .await
-}
-
 pub(super) async fn query_whois_with_referrals_with_policy(
     domain_name: &str,
     initial_server: &str,

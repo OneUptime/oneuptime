@@ -5544,6 +5544,7 @@ dependencies = [
  "ou-openstack",
  "ou-oracle-reader",
  "ou-postgres-relay",
+ "ou-probe",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",

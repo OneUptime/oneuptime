@@ -26,7 +26,6 @@ use tokio::net::lookup_host;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Dispatch, Event, Level, Metadata, Subscriber};
-use tracing_subscriber::layer::{Context, Layer};
 use url::Url;
 
 #[cfg(test)]
@@ -311,14 +310,6 @@ impl ProbeRecentProblemsTracker {
         self.state.lock().next_seq
     }
 
-    /// Returns a composable `tracing_subscriber::Layer` that feeds every `WARN` and `ERROR`
-    /// tracing event into this tracker.
-    pub fn tracing_layer(&self) -> ProbeLogCaptureLayer {
-        ProbeLogCaptureLayer {
-            tracker: self.clone(),
-        }
-    }
-
     /// Returns a `tracing::Subscriber` that forwards every event/span to the currently
     /// active global/thread dispatcher while simultaneously capturing `WARN`/`ERROR`
     /// events into this tracker.
@@ -573,19 +564,6 @@ impl ProbeRecentProblemsTracker {
         if let Some(fleet_seq) = guard.in_flight_fleet_seq.take() {
             guard.last_sent_fleet_seq = guard.last_sent_fleet_seq.max(fleet_seq);
         }
-    }
-}
-
-/// Composable `tracing_subscriber::Layer` capturing `WARN` and `ERROR` events into a
-/// [`ProbeRecentProblemsTracker`].
-#[derive(Debug, Clone)]
-pub struct ProbeLogCaptureLayer {
-    tracker: ProbeRecentProblemsTracker,
-}
-
-impl<S: Subscriber> Layer<S> for ProbeLogCaptureLayer {
-    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-        capture_tracing_event(&self.tracker, event);
     }
 }
 
@@ -1030,7 +1008,6 @@ mod tests {
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tracing_subscriber::layer::SubscriberExt;
 
     #[test]
     fn tracks_logs_disconnections_and_startup_settings_until_acknowledged(
@@ -1097,10 +1074,10 @@ mod tests {
     }
 
     #[test]
-    fn tracing_layer_captures_warn_and_error_for_both_recent_problems_and_fleet_logs(
+    fn warnings_and_errors_are_kept_for_both_recent_problems_and_fleet_logs(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let tracker = ProbeRecentProblemsTracker::new(true, Some("secret-token-xyz".into()));
-        let sub = tracing_subscriber::registry().with(tracker.tracing_layer());
+        let sub = tracker.tee_current_subscriber();
         tracing::subscriber::with_default(sub, || {
             tracing::info!("ignored info line");
             tracing::warn!(

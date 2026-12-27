@@ -1,5 +1,5 @@
 use super::*;
-use crate::pinned_tls::sha256_fingerprint_der;
+use crate::pinned_tls::{self, sha256_fingerprint_der, PinPolicy};
 use crate::vmware::inventory::{
     collect_vmware_inventory, get_inventory_path, get_perf_batch_size, get_swap_rate_sample_count,
     parse_vsan_entity_metrics, read_swap_rates, to_vsphere_bytes_per_second, VMwareComputeResource,
@@ -18,7 +18,7 @@ use crate::vmware::soap::{
     VSphereSoapError, MAX_CACHED_SESSIONS, SESSION_IDLE_TIMEOUT,
 };
 use crate::vmware::tls::{
-    judge_peer_certificate, resolve_vcenter_addresses, VMwarePresentedCertificate,
+    format_cert_rejection, resolve_vcenter_addresses, VMwarePresentedCertificate,
     VSphereHttpRequest, VSphereHttpResponse, VSphereHttpTransport, VSphereTransport,
     VSphereTransportError,
 };
@@ -33,6 +33,42 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Evaluates whether a peer certificate is acceptable (`judgePeerCertificate` in `VSphereTls.ts`).
+fn judge_peer_certificate(
+    host: &str,
+    der: &[u8],
+    authorized: bool,
+    authorization_error: Option<&str>,
+    trusted_fingerprint: Option<&str>,
+) -> Result<(), VSphereTransportError> {
+    let pin_policy = PinPolicy::from_optional(trusted_fingerprint.map(ToString::to_string));
+    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
+        .map_err(|rejection| format_cert_rejection(host, rejection))
+}
+
+impl VMwareCollector {
+    /// Collects one vCenter using production DNS, verified TLS, and session caching.
+    async fn collect(
+        job: &VMwareCollectionJob,
+        sessions: &VSphereSessionCache,
+        trusted_cas: TrustedCas,
+        probe_version: &str,
+    ) -> VMwareCollectionReport {
+        let deps = VMwareCollectorDeps::production(trusted_cas, probe_version.to_string());
+        Self::collect_with_deps(job, sessions, &deps).await
+    }
+
+    /// Runs a vCenter connection test using production DNS and verified TLS.
+    async fn test(
+        job: &VMwareConnectionTestJob,
+        trusted_cas: TrustedCas,
+        probe_version: &str,
+    ) -> VMwareConnectionTestReport {
+        let deps = VMwareCollectorDeps::production(trusted_cas, probe_version.to_string());
+        Self::test_with_deps(job, &deps).await
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 

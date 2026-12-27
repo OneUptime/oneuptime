@@ -18,7 +18,6 @@ use crate::openstack::client::{
     OpenStackListOptions, OpenStackPaging, OpenStackQueryValue, OpenStackReadSpec,
     OpenStackReadState, OpenStackReadTurns, OpenStackRollingSend, OpenStackRollingState,
     OpenStackSendGate, OpenStackServiceClient, OpenStackServiceClientOptions, OpenStackServiceRun,
-    SummaryOnlySendGate,
 };
 use crate::openstack::collectors::{
     choose_compute_microversion, compare_microversions, compute_microversion_headers,
@@ -33,9 +32,9 @@ use crate::openstack::keystone::{
 };
 use crate::openstack::otlp::stable_cinder_service_uuid;
 use crate::openstack::transport::{
-    classify_openstack_error, is_swift_recon_request, judge_openstack_certificate,
-    read_error_message, resolve_openstack_url, LiveOpenStackTransport, OpenStackApiErrorKind,
-    OpenStackHttpRequest, OpenStackHttpResponse, OpenStackTransport, OpenStackTransportError,
+    classify_openstack_error, format_cert_rejection, is_swift_recon_request, read_error_message,
+    resolve_openstack_url, LiveOpenStackTransport, OpenStackApiErrorKind, OpenStackHttpRequest,
+    OpenStackHttpResponse, OpenStackTransport, OpenStackTransportError,
 };
 use crate::openstack::types::{
     add_cloudkitty_rows, build_openstack_check_name, build_openstack_check_run_id,
@@ -52,7 +51,7 @@ use crate::openstack::types::{
     OpenStackLifecycleCheckOptions, OpenStackMetric, OpenStackPresentedCertificate,
     OpenStackServiceOutcome, OpenStackServiceType, SERVICES_IN_ORDER,
 };
-use crate::pinned_tls::sha256_fingerprint_der;
+use crate::pinned_tls::{self, sha256_fingerprint_der, PinPolicy};
 use crate::trusted_ca::TrustedCas;
 use async_trait::async_trait;
 use ou_openstack::instance_metrics::InstanceMetricsMode;
@@ -63,6 +62,21 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Evaluates whether a peer certificate is acceptable under OpenStack's multi-fingerprint rule
+/// (`judgeOpenStackCertificate` in `OpenStackTls.ts`).
+fn judge_openstack_certificate(
+    der: &[u8],
+    authorized: bool,
+    authorization_error: Option<&str>,
+    trusted_fingerprints: &[String],
+    host: &str,
+    port: u16,
+) -> Result<(), OpenStackTransportError> {
+    let pin_policy = PinPolicy::from_list(trusted_fingerprints.to_vec());
+    pinned_tls::judge_peer_certificate(der, authorized, authorization_error, &pin_policy, None)
+        .map_err(|rejection| format_cert_rejection(host, port, rejection))
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -1811,8 +1825,12 @@ async fn api_check_and_lifecycle_check_cover_full_pass_guards_failures_and_clean
     assert!(bound_fault_message(&"a".repeat(1200)).ends_with('…'));
     assert!(!ping_openstack_address("127.0.0.1".to_string(), 1000).await);
     assert!(!ping_openstack_address("not-an-ip".to_string(), 1000).await);
-    assert!(get_openstack_lifecycle_run_budget_in_ms(10) > 0);
-    assert!(get_openstack_janitor_age_in_ms(10) > 0);
+    // A run takes nine tenths of its interval at the most, and never more than 40 minutes; what
+    // it left behind is taken away after two intervals. No interval is shorter than the least.
+    let least = 15 * 60_000;
+    assert_eq!(get_openstack_lifecycle_run_budget_in_ms(1), least * 9 / 10);
+    assert_eq!(get_openstack_lifecycle_run_budget_in_ms(120), 40 * 60_000);
+    assert_eq!(get_openstack_janitor_age_in_ms(1), least * 2);
     assert_eq!(CheckResourceKind::Server.as_str(), "server");
     assert_eq!(CheckResourceKind::Volume.as_str(), "volume");
     assert_eq!(CheckResourceKind::FloatingIp.as_str(), "floating_ip");
@@ -1980,7 +1998,6 @@ async fn client_paging_retries_pacing_runs_and_rolling_send_cover_all_branches()
         usual_answer_in_ms: Some(500.0),
     }));
     client.set_header("X-Test", "1");
-    client.remove_header("X-Test");
 
     assert!(client
         .get(OpenStackGetOptions {
@@ -2157,7 +2174,7 @@ async fn client_paging_retries_pacing_runs_and_rolling_send_cover_all_branches()
     assert!(run.must_back_off());
     assert!(!run.is_api_up());
 
-    // OpenStackReadTurns & SummaryOnlySendGate & OpenStackRollingSend
+    // OpenStackReadTurns & OpenStackRollingSend
     let mem = Arc::new(OpenStackCollectorMemory::new());
     let turns = OpenStackReadTurns::<String>::new(mem, "turns-k".to_string(), 1000);
     turns
@@ -2171,23 +2188,6 @@ async fn client_paging_retries_pacing_runs_and_rolling_send_cover_all_branches()
         .map_err(|e| e.to_string())?;
     assert_eq!(turns.get_record("a").as_deref(), Some("A"));
 
-    let mut summary_gate = SummaryOnlySendGate::new(HashSet::from(["keep-proj".to_string()]));
-    assert!(summary_gate.should_send("openstack_nova_up", &[], Some(1.0)));
-    assert!(!summary_gate.should_send(
-        "openstack_nova_server_status",
-        &[("status", "ACTIVE"), ("tenant_id", "other")],
-        Some(0.0)
-    ));
-    assert!(summary_gate.should_send(
-        "openstack_nova_server_status",
-        &[("status", "ERROR"), ("tenant_id", "other")],
-        Some(4.0)
-    ));
-    assert!(summary_gate.should_send(
-        "openstack_nova_server_status",
-        &[("status", "ACTIVE"), ("tenant_id", "keep-proj")],
-        Some(0.0)
-    ));
     assert!(is_series_kept_in_summary_mode(
         "openstack_cinder_volume_gb",
         Some("error"),

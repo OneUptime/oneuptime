@@ -4,6 +4,7 @@ use super::resolvers::{count_unnamed_hosts_whose_rdns_failed, stamp_netbios_skip
 use super::status_message::clip_status_message;
 use super::*;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use tokio::time::MissedTickBehavior;
 
 // ============================================================================

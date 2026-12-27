@@ -4,11 +4,13 @@ use super::*;
 
 impl AgentlessCoordinator {
     /// Returns the IDs of VMware vCenters currently being collected in background tasks.
+    #[cfg(test)]
     pub fn running_vmware_vcenter_ids(&self) -> Vec<String> {
         self.running_vmware_ids.lock().iter().cloned().collect()
     }
 
     /// Awaits every spawned VMware collection and connection-test task (used in tests and shutdown).
+    #[cfg(test)]
     pub async fn wait_for_vmware_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {
@@ -219,6 +221,7 @@ impl AgentlessCoordinator {
     }
 
     /// Awaits all currently spawned XCP-ng collection and connection test background tasks.
+    #[cfg(test)]
     pub async fn wait_for_xcp_ng_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {
@@ -441,6 +444,7 @@ impl AgentlessCoordinator {
     }
 
     /// Awaits every currently spawned storage array collection and connection test task.
+    #[cfg(test)]
     pub async fn wait_for_storage_array_tasks(&self) {
         loop {
             let handles: Vec<JoinHandle<()>> = {

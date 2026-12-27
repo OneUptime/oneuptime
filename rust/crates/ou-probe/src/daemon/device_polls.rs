@@ -8,6 +8,7 @@ use crate::network_device::{
     poll_network_device, read_inventory_again, DevicePollBatch, DevicePollConfig,
     DeviceReachabilityCheck, NetworkDevicePollReport,
 };
+#[cfg(test)]
 use ou_runtime::ShutdownController;
 use rand::Rng;
 use std::pin::pin;
@@ -69,6 +70,7 @@ impl ProbeDaemon {
 
     /// Asks once for the network devices that are due (`POST /probe/network-device/list`), polls
     /// them and waits for the polls. Returns how many it polled.
+    #[cfg(test)]
     pub async fn poll_and_execute_network_devices_once(&self) -> Result<usize, ProbeClientError> {
         let mut polls = JoinSet::new();
         let goes_on = ShutdownController::new();

@@ -366,11 +366,6 @@ impl ProbePendingWorkGate {
     pub fn stop_refreshing(&self) {
         self.state.lock().refresh_in_ms = None;
     }
-
-    /// Returns the server-advertised refresh cadence, if active.
-    pub fn refresh_interval_ms(&self) -> Option<u64> {
-        self.state.lock().refresh_in_ms
-    }
 }
 
 fn extract_pending_work_flags(
@@ -418,6 +413,13 @@ fn extract_refresh_in_ms(response_data: &Value) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    impl ProbePendingWorkGate {
+        /// Returns the server-advertised refresh cadence, if active.
+        fn refresh_interval_ms(&self) -> Option<u64> {
+            self.state.lock().refresh_in_ms
+        }
+    }
 
     /// A job that ticks less often than its work comes due is woken when it comes due (Node's
     /// `armDueWakes`, #12511): Data Security's and Data Observability's, while their hints say

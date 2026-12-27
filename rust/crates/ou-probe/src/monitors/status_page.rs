@@ -105,26 +105,15 @@ struct ParsedIncident {
 enum ParsePayloadError {
     /// Body is not a recognized status page JSON/feed (e.g., a web page or another XML document):
     /// `fetch_status_page` falls back to basic HTTP `"reachable"`.
-    NotStatusFeed(String),
+    NotStatusFeed,
     /// XML payload tripped a safety guard (DTD/ENTITY declaration, max element count,
     /// or max nesting depth): `fetch_status_page` MUST fail closed (`is_online: false`).
     XmlSafety(String),
 }
 
-impl ParsePayloadError {
-    fn no_feed() -> Self {
-        Self::NotStatusFeed("the document is no RSS or Atom feed".to_string())
-    }
-
-    fn into_message(self) -> String {
-        match self {
-            Self::NotStatusFeed(msg) | Self::XmlSafety(msg) => msg,
-        }
-    }
-}
-
 /// Auto-detects the status page format from `body` (or uses `hint`) and parses into
 /// `ExternalStatusPageMonitorResponse` with scope filtering applied.
+#[cfg(test)]
 pub fn parse_status_page_payload(
     body: &str,
     hint: ExternalStatusPageProviderType,
@@ -134,8 +123,12 @@ pub fn parse_status_page_payload(
     now: DateTime<Utc>,
 ) -> Result<ExternalStatusPageMonitorResponse, String> {
     let scope = PageScope::new(component_group_name, component_names);
-    parse_status_page_payload_classified(body, hint, &scope, response_time_in_ms, now)
-        .map_err(ParsePayloadError::into_message)
+    parse_status_page_payload_classified(body, hint, &scope, response_time_in_ms, now).map_err(
+        |refused| match refused {
+            ParsePayloadError::NotStatusFeed => "no status page".to_string(),
+            ParsePayloadError::XmlSafety(reason) => reason,
+        },
+    )
 }
 
 fn parse_status_page_payload_classified(
@@ -147,18 +140,15 @@ fn parse_status_page_payload_classified(
 ) -> Result<ExternalStatusPageMonitorResponse, ParsePayloadError> {
     let trimmed = body.trim();
     if trimmed.is_empty() {
-        return Err(ParsePayloadError::NotStatusFeed(
-            "status page returned empty body".to_string(),
-        ));
+        return Err(ParsePayloadError::NotStatusFeed);
     }
 
     if trimmed.starts_with('{') {
-        let json: Value = serde_json::from_str(trimmed).map_err(|e| {
-            ParsePayloadError::NotStatusFeed(format!("invalid status page JSON: {e}"))
-        })?;
-        let contents =
-            parse_json_status_page(&json, &hint).map_err(ParsePayloadError::NotStatusFeed)?;
-        return Ok(scope.answer_of_page(contents, response_time_in_ms));
+        return serde_json::from_str(trimmed)
+            .ok()
+            .and_then(|json| parse_json_status_page(&json, &hint))
+            .map(|contents| scope.answer_of_page(contents, response_time_in_ms))
+            .ok_or(ParsePayloadError::NotStatusFeed);
     }
 
     if trimmed.starts_with('<') {
@@ -166,9 +156,7 @@ fn parse_status_page_payload_classified(
         return Ok(scope.answer_of_feed(feed, response_time_in_ms));
     }
 
-    Err(ParsePayloadError::NotStatusFeed(
-        "unrecognized status page payload format".to_string(),
-    ))
+    Err(ParsePayloadError::NotStatusFeed)
 }
 
 /// Reads JSON as what the chosen provider's pages answer, else as what it looks like. Other JSON
@@ -176,7 +164,7 @@ fn parse_status_page_payload_classified(
 fn parse_json_status_page(
     json: &Value,
     chosen: &ExternalStatusPageProviderType,
-) -> Result<ParsedPageContents, String> {
+) -> Option<ParsedPageContents> {
     let has = |field: &str| json.pointer(field).is_some();
     let has_list = |field: &str| json.pointer(field).is_some_and(Value::is_array);
     let is_atlassian = json
@@ -192,20 +180,17 @@ fn parse_json_status_page(
         ExternalStatusPageProviderType::OneUptime => parse_oneuptime_summary_checked(json),
         _ => None,
     };
-    if let Some(contents) = of_the_chosen {
-        return Ok(contents);
+    if of_the_chosen.is_some() {
+        return of_the_chosen;
     }
     if has("/ongoing_incidents") || has("/summary/ongoing_incidents") || has("/affected_components")
     {
-        return Ok(parse_incident_io(json));
+        return Some(parse_incident_io(json));
     }
     if has("/overallStatus") || has("/resources") || has("/activeIncidents") {
-        return Ok(parse_oneuptime(json));
+        return Some(parse_oneuptime(json));
     }
-    if is_atlassian {
-        return Ok(parse_atlassian(json));
-    }
-    Err("the JSON says nothing of a status page".to_string())
+    is_atlassian.then(|| parse_atlassian(json))
 }
 
 /// Builds the three Atlassian Statuspage v2 API URLs under `status_page_url`
@@ -977,7 +962,7 @@ fn assert_xml_is_safe_to_parse(body: &str) -> Result<(), ParsePayloadError> {
 
 fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, ParsePayloadError> {
     if starts_with_html_doctype(xml) {
-        return Err(ParsePayloadError::no_feed());
+        return Err(ParsePayloadError::NotStatusFeed);
     }
     assert_xml_is_safe_to_parse(xml)?;
 
@@ -1024,7 +1009,7 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                     provider = match tag.as_str() {
                         "rss" => Some(ExternalStatusPageProviderType::Rss),
                         "feed" => Some(ExternalStatusPageProviderType::Atom),
-                        _ => return Err(ParsePayloadError::no_feed()),
+                        _ => return Err(ParsePayloadError::NotStatusFeed),
                     };
                 }
                 if tag == "item" || tag == "entry" {
@@ -1125,18 +1110,14 @@ fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, P
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => {
-                return Err(ParsePayloadError::NotStatusFeed(format!(
-                    "malformed status feed XML: {e}"
-                )));
-            }
+            Err(_) => return Err(ParsePayloadError::NotStatusFeed),
             _ => {}
         }
         buf.clear();
     }
 
     Ok(ParsedFeedContents {
-        provider: provider.ok_or_else(ParsePayloadError::no_feed)?,
+        provider: provider.ok_or(ParsePayloadError::NotStatusFeed)?,
         recent_items,
     })
 }
@@ -1654,7 +1635,7 @@ async fn fetch_status_page(
                 make_offline_response(config, None, "unknown", reason, elapsed_ms, false);
             (response, Some(refusal_outcome))
         }
-        Err(ParsePayloadError::NotStatusFeed(_)) => (
+        Err(ParsePayloadError::NotStatusFeed) => (
             ExternalStatusPageMonitorResponse {
                 // A page that lists no components has none of the chosen ones.
                 unmatched_component_names: config.scope.chosen_names(),
@@ -1988,12 +1969,9 @@ mod tests {
     }
 
     #[test]
-    fn malformed_json_is_reported_and_feed_hints_on_json_fall_back_to_atlassian(
+    fn malformed_json_is_no_page_and_feed_hints_on_json_fall_back_to_atlassian(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let err = parse("{not json", AUTO, None, &[])
-            .err()
-            .ok_or("expected error")?;
-        assert!(err.starts_with("invalid status page JSON"), "{err}");
+        assert!(parse("{not json", AUTO, None, &[]).is_err());
 
         let body = json!({ "status": { "indicator": "major" } }).to_string();
         let res = parse(&body, ExternalStatusPageProviderType::Rss, None, &[])?;

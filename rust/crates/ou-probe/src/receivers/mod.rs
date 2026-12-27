@@ -215,6 +215,7 @@ impl RateLimiter {
     }
 
     /// Everything dropped since the limiter was made.
+    #[cfg(test)]
     pub fn dropped_total(&self) -> u64 {
         self.window.lock().dropped_total
     }

@@ -866,6 +866,7 @@ impl NtpPacket {
     }
 
     /// Encodes a Unix timestamp in milliseconds as an 8-byte RFC 5905 NTP timestamp.
+    #[cfg(test)]
     pub fn unix_ms_to_ntp_timestamp(unix_ms: i64) -> [u8; 8] {
         let total_secs = unix_ms.div_euclid(1000) + NTP_TO_UNIX_EPOCH_SECONDS;
         let rem_ms = unix_ms.rem_euclid(1000) as u64;

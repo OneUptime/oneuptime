@@ -1714,7 +1714,6 @@ async fn storage_array_transport_types_and_dispatch_cover_all_branches() -> Test
     );
 
     // 3. Types, JSON parsing, Debug redaction, unsupported platform dispatch
-    assert_eq!(supported_storage_systems().len(), 3);
     let _ = production_deps(TrustedCas::default(), "1.0.0");
     let cj = StorageArrayCollectionJob::from_json(&json!({
         "storageArrayConnectionId": "c1",

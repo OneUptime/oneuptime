@@ -852,6 +852,10 @@ fn no_such_name_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
     get_response(request.request_id, 2, 1, &[])
 }
 
+fn general_error_reply(request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
+    get_response(request.request_id, 5, 1, &[])
+}
+
 fn garbage_reply(_request: &SnmpMessage) -> Result<Vec<u8>, SnmpError> {
     Ok(vec![0xff, 0xff])
 }
@@ -873,33 +877,39 @@ async fn start_snmp_agent(
     Ok((addr, tokio::spawn(serve_snmp_get(agent, reply))))
 }
 
-async fn poll(target: SocketAddr, version: SnmpVersion, oid: &str) -> SnmpMonitorResponse {
-    poll_snmp_get(
-        target,
+/// What the device at `target` answers when it is asked for `oid`, waited for `timeout`.
+async fn ask(
+    target: SocketAddr,
+    version: SnmpVersion,
+    oid: &str,
+    timeout: Duration,
+) -> Result<Vec<SnmpVarbind>, (String, bool)> {
+    let config = SnmpPollConfig {
         version,
-        "public",
-        &[oid.to_string()],
-        Duration::from_secs(5),
-    )
-    .await
+        ..SnmpPollConfig::from_json(&json!({ "communityString": "public" }))
+    };
+    let mut session =
+        SnmpSession::from_config(target, &config).map_err(|refused| (refused, false))?;
+    session.get(&[oid.to_string()], 1, timeout).await
+}
+
+/// The answer to one question, from a device that gives one.
+async fn read(target: SocketAddr, version: SnmpVersion, oid: &str) -> TestResult<Vec<SnmpVarbind>> {
+    let read = ask(target, version, oid, Duration::from_secs(5)).await;
+    read.map_err(|(cause, _)| cause.into())
 }
 
 #[tokio::test]
 async fn poll_reads_values_and_system_info_from_the_agent() -> TestResult {
     let (addr, agent) = start_snmp_agent(sys_descr_reply).await?;
 
-    let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+    let answer = read(addr, SnmpVersion::V2c, SYS_DESCR).await?;
 
     let request = joined(agent).await??;
-    assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.is_timeout, Some(false));
-    assert_eq!(res.total_attempts, Some(1));
-    assert_eq!(res.oid_responses.len(), 1);
-    assert_eq!(res.oid_responses[0].oid, SYS_DESCR);
-    assert_eq!(res.oid_responses[0].value, json!("OneUptime Mock Agent"));
-    assert_eq!(res.oid_responses[0].data_type, SnmpDataType::OctetString);
+    let descr = SnmpValue::OctetString(b"OneUptime Mock Agent".to_vec());
+    assert_eq!(answer, [vb(SYS_DESCR, descr)]);
     assert_eq!(
-        res.system_info.and_then(|s| s.sys_descr).as_deref(),
+        parse_system_info(&answer).sys_descr.as_deref(),
         Some("OneUptime Mock Agent")
     );
     // A v2c GET for the OID with a NULL value under a positive Integer32 request-id.
@@ -912,15 +922,13 @@ async fn poll_reads_values_and_system_info_from_the_agent() -> TestResult {
 }
 
 #[tokio::test]
-async fn poll_without_system_oids_reports_no_system_info() -> TestResult {
+async fn a_device_of_snmpv1_is_asked_in_snmpv1() -> TestResult {
     let (addr, agent) = start_snmp_agent(if_number_reply).await?;
 
-    let res = poll(addr, SnmpVersion::V1, "1.3.6.1.2.1.2.1.0").await;
+    let answer = read(addr, SnmpVersion::V1, "1.3.6.1.2.1.2.1.0").await?;
 
     assert_eq!(joined(agent).await??.version, SnmpVersion::V1);
-    assert!(res.is_online, "{}", res.failure_cause);
-    assert_eq!(res.oid_responses[0].value, json!(4));
-    assert_eq!(res.system_info, None);
+    assert_eq!(answer, [vb("1.3.6.1.2.1.2.1.0", SnmpValue::Integer(4))]);
     Ok(())
 }
 
@@ -944,13 +952,13 @@ async fn poll_ignores_replies_to_other_requests() -> TestResult {
     let addr = agent.local_addr()?;
     let server = tokio::spawn(serve_snmp_after_a_stale_reply(agent));
 
-    let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+    let answer = read(addr, SnmpVersion::V2c, SYS_DESCR).await?;
 
     joined(server).await??;
     // Regression: the first datagram used to be taken as the answer.
     assert_eq!(
-        res.system_info.and_then(|s| s.sys_descr).as_deref(),
-        Some("real")
+        answer,
+        [vb(SYS_DESCR, SnmpValue::OctetString(b"real".to_vec()))]
     );
     Ok(())
 }
@@ -974,30 +982,28 @@ async fn poll_accepts_the_reply_from_another_address() -> TestResult {
     let addr = agent.local_addr()?;
     let server = tokio::spawn(serve_snmp_from_another_address(agent));
 
-    let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+    let answer = read(addr, SnmpVersion::V2c, SYS_DESCR).await?;
 
     joined(server).await??;
-    assert!(res.is_online, "{}", res.failure_cause);
     assert_eq!(
-        res.system_info.and_then(|s| s.sys_descr).as_deref(),
-        Some("real")
+        answer,
+        [vb(SYS_DESCR, SnmpValue::OctetString(b"real".to_vec()))]
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn poll_reports_agent_error_status() -> TestResult {
+async fn an_object_a_device_does_not_have_is_absent_and_another_refusal_fails() -> TestResult {
     let (addr, agent) = start_snmp_agent(no_such_name_reply).await?;
-
-    let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
-
+    let answer = read(addr, SnmpVersion::V2c, SYS_DESCR).await?;
     joined(agent).await??;
-    assert!(!res.is_online);
-    assert_eq!(res.is_timeout, Some(false));
-    assert_eq!(
-        res.failure_cause,
-        "SNMP agent returned error-status 2 at index 1"
-    );
+    assert_eq!(answer, [vb(SYS_DESCR, SnmpValue::NoSuchInstance)]);
+
+    let (addr, agent) = start_snmp_agent(general_error_reply).await?;
+    let refused = ask(addr, SnmpVersion::V2c, SYS_DESCR, Duration::from_secs(5)).await;
+    joined(agent).await??;
+    let cause = "SNMP agent returned error-status 5 at index 1".to_string();
+    assert_eq!(refused, Err((cause, false)));
     Ok(())
 }
 
@@ -1005,20 +1011,13 @@ async fn poll_reports_agent_error_status() -> TestResult {
 async fn poll_waits_past_a_malformed_reply_until_it_times_out() -> TestResult {
     let (addr, agent) = start_snmp_agent(garbage_reply).await?;
 
-    let res = poll_snmp_get(
-        addr,
-        SnmpVersion::V2c,
-        "public",
-        &[SYS_DESCR.to_string()],
-        Duration::from_millis(200),
-    )
-    .await;
+    let timeout = Duration::from_millis(200);
+    let answer = ask(addr, SnmpVersion::V2c, SYS_DESCR, timeout).await;
 
     joined(agent).await??;
     // net-snmp matches no request to a datagram it cannot decode: the poll times out.
-    assert!(!res.is_online);
-    assert_eq!(res.is_timeout, Some(true));
-    assert_eq!(res.failure_cause, format!("SNMP poll to {addr} timed out"));
+    let cause = format!("SNMP poll to {addr} timed out");
+    assert_eq!(answer, Err((cause, true)));
     Ok(())
 }
 
@@ -1042,14 +1041,13 @@ async fn poll_passes_over_a_datagram_that_is_not_snmp() -> TestResult {
     let addr = agent.local_addr()?;
     let server = tokio::spawn(serve_snmp_after_a_stray_datagram(agent));
 
-    let res = poll(addr, SnmpVersion::V2c, SYS_DESCR).await;
+    let answer = read(addr, SnmpVersion::V2c, SYS_DESCR).await?;
 
     joined(server).await??;
     // Regression: the stray datagram failed the poll as a malformed reply.
-    assert!(res.is_online, "{}", res.failure_cause);
     assert_eq!(
-        res.system_info.and_then(|s| s.sys_descr).as_deref(),
-        Some("real")
+        answer,
+        [vb(SYS_DESCR, SnmpValue::OctetString(b"real".to_vec()))]
     );
     Ok(())
 }
@@ -1059,18 +1057,11 @@ async fn poll_times_out_on_silent_agents() -> TestResult {
     let silent = UdpSocket::bind("127.0.0.1:0").await?;
     let addr = silent.local_addr()?;
 
-    let res = poll_snmp_get(
-        addr,
-        SnmpVersion::V2c,
-        "public",
-        &[SYS_DESCR.to_string()],
-        Duration::from_millis(50),
-    )
-    .await;
+    let timeout = Duration::from_millis(50);
+    let answer = ask(addr, SnmpVersion::V2c, SYS_DESCR, timeout).await;
 
-    assert!(!res.is_online);
-    assert_eq!(res.is_timeout, Some(true));
-    assert_eq!(res.failure_cause, format!("SNMP poll to {addr} timed out"));
+    let cause = format!("SNMP poll to {addr} timed out");
+    assert_eq!(answer, Err((cause, true)));
     Ok(())
 }
 
@@ -1114,32 +1105,31 @@ async fn a_silent_device_times_out_at_every_snmpv3_level() -> TestResult {
 #[tokio::test]
 async fn poll_reports_send_failures() {
     // Sending to the limited broadcast address without SO_BROADCAST is refused locally.
-    let res = poll(
-        SocketAddr::from(([255, 255, 255, 255], 161)),
+    let broadcast = SocketAddr::from(([255, 255, 255, 255], 161));
+    let answer = ask(
+        broadcast,
         SnmpVersion::V2c,
         SYS_DESCR,
+        Duration::from_secs(5),
     )
     .await;
-    assert!(!res.is_online);
-    assert_eq!(res.is_timeout, Some(false));
     assert!(
-        res.failure_cause.starts_with("UDP send failed: "),
-        "{}",
-        res.failure_cause
+        matches!(&answer, Err((cause, false)) if cause.starts_with("UDP send failed: ")),
+        "{answer:?}"
     );
 }
 
 #[tokio::test]
 async fn poll_rejects_invalid_oids_before_sending() {
-    let res = poll(
-        SocketAddr::from(([127, 0, 0, 1], 161)),
+    let device = SocketAddr::from(([127, 0, 0, 1], 161));
+    let answer = ask(
+        device,
         SnmpVersion::V2c,
         "not-an-oid",
+        Duration::from_secs(5),
     )
     .await;
-    assert!(!res.is_online);
-    assert_eq!(res.failure_cause, "invalid OID 'not-an-oid'");
-    assert_eq!(res.response_time_in_ms, 0.0);
+    assert_eq!(answer, Err(("invalid OID 'not-an-oid'".to_string(), false)));
 }
 
 #[tokio::test]

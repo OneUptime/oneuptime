@@ -74,6 +74,7 @@ impl ProbeDaemon {
 
     /// Asks once for the tests that wait (`POST /monitor-test/list`), runs them and sends what
     /// they found. Returns how many it ran.
+    #[cfg(test)]
     pub async fn poll_and_execute_monitor_tests_once(&self) -> Result<usize, ProbeClientError> {
         let mut tests = JoinSet::new();
         let started = self.start_monitor_tests(&mut tests).await;
@@ -83,6 +84,7 @@ impl ProbeDaemon {
 
     /// Asks once for the diagnostics that wait (`POST /probe/network-device-diagnostic/list`),
     /// runs them and sends what they found. Returns how many it was handed.
+    #[cfg(test)]
     pub async fn poll_and_execute_network_device_diagnostics_once(
         &self,
     ) -> Result<usize, ProbeClientError> {

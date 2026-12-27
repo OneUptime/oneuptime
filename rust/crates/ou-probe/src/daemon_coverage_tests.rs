@@ -131,19 +131,9 @@ async fn daemon_covers_pending_work_refresh_slow_tick_and_diagnostics() -> TestR
     let daemon3 = daemon2;
     daemon3.run_slow_auxiliary_tick().await;
 
-    // 4. run_fast_auxiliary_tick & wake_features across all remaining features + ProbePendingWorkFeature round-trip
+    // 4. run_fast_auxiliary_tick, and every feature is read as it is named.
     let wakeups = DaemonWakeups::default();
     daemon3.run_fast_auxiliary_tick(&wakeups).await;
-    daemon3
-        .wake_features(&[
-            ProbePendingWorkFeature::OpenStackChecks,
-            ProbePendingWorkFeature::DataSecurity,
-            ProbePendingWorkFeature::DataObservability,
-            ProbePendingWorkFeature::NetworkDevices,
-            ProbePendingWorkFeature::DiscoveryScans,
-            ProbePendingWorkFeature::PacketCaptures,
-        ])
-        .await;
     for feat in [
         ProbePendingWorkFeature::MonitorTests,
         ProbePendingWorkFeature::VMware,
