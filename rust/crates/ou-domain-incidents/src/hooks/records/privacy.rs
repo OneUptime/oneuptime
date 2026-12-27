@@ -13,6 +13,7 @@ use crate::rules::{
     apply_privacy_rules, plan_privacy_rules, privacy_rule_record, DraftRuleRecord, PrivacyOfNew,
     PrivateBy, PRIVACY_RULES_APPLIED, PRIVACY_RULES_UNCHECKED,
 };
+use ou_db_pg::data_check_health::refresh_checks_of_alerts;
 use ou_db_pg::heap_future::boxed;
 use ou_model_hooks::feed::has_feed_item;
 use ou_model_hooks::record_follow_up::{IS_LAST_TRY, PRIVACY_RULES_UNREAD};
@@ -274,6 +275,10 @@ impl NewRecord<'_> {
             return Ok(());
         };
         created.insert("isPrivate".to_string(), Value::Bool(true));
+        if rule_kind == RuleRecordKind::Alert {
+            // The data check that it is of does not give it away.
+            refresh_checks_of_alerts(self.pool, &[self.record_id]).await;
+        }
         self.tell(said, props).await
     }
 
