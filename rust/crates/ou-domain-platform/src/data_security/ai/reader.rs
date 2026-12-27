@@ -377,6 +377,26 @@ pub async fn readable_fact_ids(
     readable
 }
 
+/// The data stores among `store_ids` that the reader of `props` may read.
+pub async fn readable_data_stores(
+    service: &PgService,
+    project_id: Uuid,
+    store_ids: &[Uuid],
+    props: &InteractionProps,
+) -> HashSet<Uuid> {
+    let read = Read {
+        service,
+        props,
+        project_id,
+    };
+    let ids: Vec<String> = store_ids.iter().map(Uuid::to_string).collect();
+    read.readable_ids("data stores", "DataStore", &ids, &["_id"])
+        .await
+        .into_iter()
+        .filter_map(|id| Uuid::parse_str(&id).ok())
+        .collect()
+}
+
 /// `readIssue`: the issue's store, the issue read with the reader's own permissions - `None` for
 /// one they may not read, which is not found to them.
 pub async fn read_issue(

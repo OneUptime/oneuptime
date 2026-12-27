@@ -986,6 +986,15 @@ async fn store_configuration_fix_queues_read_verifies_and_emails_when_not_applie
     .bind(format!("infra-{team_id}"))
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ReadDataStore', 'All', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
     let owner_id = insert_member(&pool, project_id, team_id, "owner@acme.io", "Owner").await?;
     let author_id = insert_member(&pool, project_id, team_id, "author@acme.io", "Author").await?;
 
@@ -1905,5 +1914,243 @@ async fn data_security_linked_pull_request_hook_and_follower_follow_merge_close_
         "expected realtime update for PR #92: {rt2:?}"
     );
     let _ = repo_id;
+    Ok(())
+}
+
+/// The "merged, not applied" email goes only to current project members who can read its data
+/// stores (and only about the stores they can read), while store owners are told as for new
+/// issues and timelines are written even when nobody is emailed (#20944).
+#[tokio::test]
+async fn fix_not_applied_emails_only_members_who_can_read_the_stores() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let (project_id, _service_id, _repo_id) = insert_project_and_repo(&pool).await?;
+    let cloud_conn_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled")
+           VALUES ($1, 1, $2, 'AWS Prod', 'aws', '{}', true)"#,
+    )
+    .bind(cloud_conn_id)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let [label_a, label_b] = [Uuid::new_v4(), Uuid::new_v4()];
+    for (id, name) in [(label_a, "team-a"), (label_b, "team-b")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, $3, $4, '#000000')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{id}"))
+        .execute(&pool)
+        .await?;
+    }
+
+    let [team_all, team_a_only, team_no_read, team_left] = [(); 4].map(|()| Uuid::new_v4());
+    for (id, name) in [
+        (team_all, "AllStores"),
+        (team_a_only, "TeamAOnly"),
+        (team_no_read, "NoRead"),
+        (team_left, "LeftTeam"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{id}"))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ReadDataStore', 'All', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_all)
+    .execute(&pool)
+    .await?;
+    let perm_a = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ReadDataStore', 'All', false)"#,
+    )
+    .bind(perm_a)
+    .bind(project_id)
+    .bind(team_a_only)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(perm_a)
+    .bind(label_a)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "scope", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, 'ReadDataStore', 'All', false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_left)
+    .execute(&pool)
+    .await?;
+
+    let owner_id = insert_member(&pool, project_id, team_all, "owner@acme.io", "Owner").await?;
+    let reader_all = insert_member(&pool, project_id, team_all, "all@acme.io", "All").await?;
+    let reader_a = insert_member(&pool, project_id, team_a_only, "only-a@acme.io", "OnlyA").await?;
+    let no_read =
+        insert_member(&pool, project_id, team_no_read, "noread@acme.io", "NoRead").await?;
+    let departed = insert_member(&pool, project_id, team_left, "left@acme.io", "Left").await?;
+    sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = NOW() WHERE "userId" = $1"#)
+        .bind(departed)
+        .execute(&pool)
+        .await?;
+
+    let now = Utc::now();
+    let merged_at = now - Duration::hours(30);
+    let [store_a, store_b, issue_a, issue_b] = [(); 4].map(|()| Uuid::new_v4());
+    for (store_id, name, label, issue_id, key) in [
+        (store_a, "orders-a", label_a, issue_a, "issue-a"),
+        (store_b, "billing-b", label_b, issue_b, "issue-b"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "DataStore"
+                   ("_id", "version", "projectId", "name", "storeKey", "kind", "provider",
+                    "cloudConnectionId", "cloudAccountNumber", "configurationReadAt")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, '123456789012', $8)"#,
+        )
+        .bind(store_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("cloud:aws:s3:{name}"))
+        .bind(kind::AWS_S3_BUCKET)
+        .bind(provider::AWS)
+        .bind(cloud_conn_id)
+        .bind(merged_at + Duration::hours(26))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ($1, $2)"#)
+            .bind(store_id)
+            .bind(label)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "DataSecurityIssue"
+                   ("_id", "version", "projectId", "dataStoreId", "issueKey", "checkId",
+                    "title", "severity", "status")
+               VALUES ($1, 1, $2, $3, $4, 'public-read', 'Bucket allows public read', 'Critical', 'Open')"#,
+        )
+        .bind(issue_id)
+        .bind(project_id)
+        .bind(store_id)
+        .bind(key)
+        .execute(&pool)
+        .await?;
+    }
+
+    let mail = TestMail::default();
+    let service = build_plain_service(&pool);
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(100)),
+    )
+    .with_mail_service(mail.service(Arc::clone(&service)));
+    let mut jobs = DomainExecutorRegistry::ported_only();
+    ou_domain_platform::register_executors(&mut jobs, &deps);
+
+    let both_issues = vec![
+        NotAppliedIssue {
+            issue_id: issue_a,
+            data_store_id: store_a,
+            check_id: "public-read".to_string(),
+        },
+        NotAppliedIssue {
+            issue_id: issue_b,
+            data_store_id: store_b,
+            check_id: "public-read".to_string(),
+        },
+    ];
+    let make_notice = |number: u64, author_user_id: Option<Uuid>| FixNotApplied {
+        project_id,
+        fix: ResolutionFix {
+            pull_request_id: Uuid::new_v4().to_string(),
+            task_id: None,
+            number: Some(number),
+            url: None,
+            repository: None,
+            merged_at: None,
+            version: None,
+            commit_sha: None,
+            deployed_at: None,
+        },
+        merged_at,
+        issues: both_issues.clone(),
+        author_user_id,
+    };
+
+    // 1. Author who left the project: no email, timelines still written.
+    make_notice(61, Some(departed))
+        .owed("fix-not-applied:departed")
+        .write_down(&pool)
+        .await?;
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert!(mail.taken().is_empty(), "{:?}", mail.taken());
+    assert!(issue_feed_events(&pool, issue_a)
+        .await?
+        .iter()
+        .any(|(kind, _)| kind == "FixNotApplied"));
+    assert!(store_feed_events(&pool, store_a)
+        .await?
+        .iter()
+        .any(|(kind, _)| kind == "IssueFixNotApplied"));
+
+    // 2. Member who cannot read data stores: no email.
+    make_notice(62, Some(no_read))
+        .owed("fix-not-applied:noread")
+        .write_down(&pool)
+        .await?;
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert!(mail.taken().is_empty(), "{:?}", mail.taken());
+
+    // 3. Member scoped to label_a: emailed once, mentioning orders-a and not billing-b.
+    make_notice(63, Some(reader_a))
+        .owed("fix-not-applied:only-a")
+        .write_down(&pool)
+        .await?;
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    assert_eq!(mail.taken().len(), 1, "{:?}", mail.taken());
+    assert_eq!(mail.taken()[0].0, "only-a@acme.io");
+    let scoped_body = mail.bodies().pop().ok_or("missing email body")?;
+    assert!(scoped_body.contains("orders-a"), "{scoped_body}");
+    assert!(!scoped_body.contains("billing-b"), "{scoped_body}");
+
+    // 4. Store owner + member author who can read both stores: each emailed once.
+    sqlx::query(
+        r#"INSERT INTO "DataStoreOwnerUser" ("version", "projectId", "userId", "dataStoreId", "isOwnerNotified")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project_id)
+    .bind(owner_id)
+    .bind(store_b)
+    .execute(&pool)
+    .await?;
+    make_notice(64, Some(reader_all))
+        .owed("fix-not-applied:owner-and-reader")
+        .write_down(&pool)
+        .await?;
+    assert!(run_owed_notices(&jobs, &pool).await?.is_empty());
+    let mut recipients: Vec<String> = mail.taken().into_iter().skip(1).map(|(to, _)| to).collect();
+    recipients.sort();
+    assert_eq!(recipients, ["all@acme.io", "owner@acme.io"]);
     Ok(())
 }
