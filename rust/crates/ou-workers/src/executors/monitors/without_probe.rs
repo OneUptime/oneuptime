@@ -23,7 +23,7 @@ use crate::user_notifications::{
 use crate::JOB_BACKOFF_DELAY_FIELD;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_markdown::escape_markdown_inline;
-use ou_model_hooks::monitor_probe::PROBEABLE_MONITOR_TYPES;
+use ou_model_hooks::monitor_probe::PROBED_MONITOR_TYPES;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{json, Map, Value};
@@ -105,7 +105,7 @@ async fn monitors_without_probe(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error>
                  WHERE mp."monitorId" = m."_id" AND mp."deletedAt" IS NULL AND mp."isEnabled"
              )"#,
     )
-    .bind(PROBEABLE_MONITOR_TYPES)
+    .bind(PROBED_MONITOR_TYPES)
     .fetch_all(pool)
     .await
 }

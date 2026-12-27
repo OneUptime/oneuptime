@@ -13,6 +13,7 @@ use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_monitor_text::monitor_types::is_telemetry_monitor_type;
 use serde_json::json;
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashSet};
@@ -53,34 +54,6 @@ const PAUSE_FLAG_COLUMNS: &[&str] = &[
     "disableActiveMonitoringBecauseOfManualIncident",
     "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
 ];
-
-const TELEMETRY_MONITOR_TYPES: &[&str] = &[
-    "Logs",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Metrics",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-];
-
-/// Returns `true` when `monitor_type` is evaluated by the telemetry worker
-/// (`MonitorTypeHelper.isTelemetryMonitor`).
-fn is_telemetry_monitor(monitor_type: &str) -> bool {
-    TELEMETRY_MONITOR_TYPES.contains(&monitor_type)
-}
 
 // ============================================================================
 // IncomingEmailMonitorAddress validation
@@ -756,7 +729,7 @@ async fn write_next_check(
         .execute(&mut *connection)
         .await?;
     }
-    if monitor_type.is_some_and(is_telemetry_monitor) {
+    if monitor_type.is_some_and(is_telemetry_monitor_type) {
         let next = telemetry_next_run_at(&monitor_id.to_string(), interval, now);
         sqlx::query(
             r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2

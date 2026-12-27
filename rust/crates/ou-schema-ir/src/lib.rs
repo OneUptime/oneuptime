@@ -15,7 +15,7 @@ pub use api_categories::{
     API_RESOURCE_CATEGORY_ORDER, CORE_OPENAPI_TABLES, OPENAPI_SPEC_GROUPS,
 };
 pub use api_names::{api_plural_name, api_singular_name};
-pub use column_facts::QueryOperatorFamily;
+pub use column_facts::{QueryOperatorFamily, MONITOR_TYPES};
 
 pub use document::{
     OrderedJsonObject, SchemaIrChColumn, SchemaIrChModel, SchemaIrColumnAccessControl,

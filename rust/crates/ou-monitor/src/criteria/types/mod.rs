@@ -37,7 +37,8 @@ use crate::server_process_watch::{
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ou_monitor_text::evaluation_sentence::{EvaluationText, SentenceValue};
 pub use ou_monitor_text::monitor_types::{
-    is_metric_backed_monitor_type, METRIC_BACKED_MONITOR_TYPES,
+    is_infrastructure_monitor_type, is_metric_backed_monitor_type, is_probed_monitor_type,
+    is_telemetry_monitor_type, TELEMETRY_MONITOR_TYPES,
 };
 use serde_json::{Map, Value};
 
@@ -76,56 +77,6 @@ pub mod monitor_type {
     pub const CEPH: &str = "Ceph";
     pub const STORAGE_ARRAY: &str = "Storage Array";
     pub const IOT_DEVICE: &str = "IoT Device";
-}
-
-/// All 19 telemetry & infrastructure monitor types evaluated on schedule against ClickHouse.
-pub const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
-    monitor_type::LOGS,
-    monitor_type::TRACES,
-    monitor_type::EXCEPTIONS,
-    monitor_type::PROFILES,
-    monitor_type::SECURITY_EVENTS,
-    monitor_type::LLM,
-    monitor_type::METRICS,
-    monitor_type::KUBERNETES,
-    monitor_type::DOCKER,
-    monitor_type::HOST,
-    monitor_type::PODMAN,
-    monitor_type::DOCKER_SWARM,
-    monitor_type::PROXMOX,
-    monitor_type::OPENSTACK,
-    monitor_type::VMWARE,
-    monitor_type::XCP_NG,
-    monitor_type::CEPH,
-    monitor_type::STORAGE_ARRAY,
-    monitor_type::IOT_DEVICE,
-];
-
-/// Infrastructure monitor types whose empty telemetry windows represent agent/collector
-/// silence rather than recovery (`MonitorTypeHelper.isInfrastructureMonitor`).
-pub const INFRASTRUCTURE_MONITOR_TYPES: [&str; 12] = [
-    monitor_type::KUBERNETES,
-    monitor_type::DOCKER,
-    monitor_type::HOST,
-    monitor_type::PODMAN,
-    monitor_type::DOCKER_SWARM,
-    monitor_type::PROXMOX,
-    monitor_type::OPENSTACK,
-    monitor_type::VMWARE,
-    monitor_type::XCP_NG,
-    monitor_type::CEPH,
-    monitor_type::STORAGE_ARRAY,
-    monitor_type::IOT_DEVICE,
-];
-
-/// Returns `true` if `mt` is an infrastructure monitor type.
-pub fn is_infrastructure_monitor_type(mt: &str) -> bool {
-    INFRASTRUCTURE_MONITOR_TYPES.contains(&mt)
-}
-
-/// Returns `true` if `mt` is evaluated by `TelemetryMonitorEvaluator` against ClickHouse.
-pub fn is_telemetry_monitor_type(mt: &str) -> bool {
-    TELEMETRY_MONITOR_TYPES.contains(&mt)
 }
 
 /// Additional `FilterType` constants beyond those in `criteria::filter_type`.

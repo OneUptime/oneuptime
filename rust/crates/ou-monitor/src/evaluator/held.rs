@@ -86,7 +86,7 @@ impl PgMonitorEvaluator {
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
         let monitor = self.checked_monitor(monitor_id, None).await?;
-        if !PROBED_MONITOR_TYPES.contains(&monitor.identity.monitor_type.as_str()) {
+        if !is_probed_monitor_type(&monitor.identity.monitor_type) {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         }
         let monitor = monitor.unless_paused()?;

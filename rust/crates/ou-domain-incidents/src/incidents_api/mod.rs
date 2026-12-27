@@ -666,50 +666,6 @@ pub(crate) const MONITOR_READ: TableAccess =
 pub(crate) const MONITOR_CREATE: TableAccess =
     TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Create);
 
-/// `MonitorType`'s values: the kinds of monitor there are.
-pub(super) const MONITOR_TYPES: &[&str] = &[
-    "Manual",
-    "Website",
-    "API",
-    "Ping",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-    "IP",
-    "Incoming Request",
-    "Incoming Email",
-    "Port",
-    "Server",
-    "SSL Certificate",
-    "SQL Query",
-    "Database",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "Logs",
-    "Metrics",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Network Device",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "External Status Page",
-    "Probe Status",
-];
-
 /// `MonitorGroup` read permissions.
 pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::MONITOR_GROUP,

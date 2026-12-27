@@ -22,7 +22,8 @@ use crate::criteria::{
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
     extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_look_for_email,
-    is_telemetry_monitor_type, is_unheard_of, monitor_type, waits_for_window,
+    is_probed_monitor_type, is_telemetry_monitor_type, is_unheard_of, monitor_type,
+    waits_for_window,
 };
 use crate::evaluation_details::{evaluation_details, DescribedCheck};
 use crate::evaluation_summary::{
@@ -114,25 +115,6 @@ pub mod refusals {
     pub const MONITOR_DISABLED_BY_MAINTENANCE: &str = "Monitor is disabled because one of the maintenance events this monitor is attached to has not ended. Please end that maintenance event to start monitoring again.";
     pub const PROBE_NOT_ASSIGNED: &str = "Probe is not assigned to this monitor";
 }
-
-/// The monitor types a probe checks (`MonitorTypeHelper.isProbableMonitor`).
-pub const PROBED_MONITOR_TYPES: [&str; 15] = [
-    "API",
-    "Website",
-    "IP",
-    "Ping",
-    "Port",
-    "SSL Certificate",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "SQL Query",
-    "Database",
-    "External Status Page",
-];
 
 /// Node's per-monitor evaluation lock (`MonitorEvaluationLock`): its Redis
 /// mutex's namespace, so that Node's and Rust's evaluations of one monitor

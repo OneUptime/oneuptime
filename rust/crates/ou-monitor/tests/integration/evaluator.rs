@@ -18,7 +18,7 @@ use ou_domain_core::{
 };
 use ou_monitor::evaluator::{
     default_status_root_causes, refusals, CoreStatusWriter, EvaluationError, MonitorStatusWriter,
-    PgMonitorEvaluator, StatusChange, StatusWrite, PROBED_MONITOR_TYPES,
+    PgMonitorEvaluator, StatusChange, StatusWrite,
 };
 use ou_monitor::incoming_request::to_millisecond;
 use ou_monitor::maintenance_suppression::{
@@ -26,6 +26,7 @@ use ou_monitor::maintenance_suppression::{
 };
 use ou_monitor::monitor_log::persist_probe_last_monitoring_log;
 use ou_monitor::records::MonitorRecords;
+use ou_monitor_text::monitor_types::is_probed_monitor_type;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::error::Error;
@@ -436,7 +437,7 @@ async fn refuses_checks_node_refuses() -> TestResult {
         refused(evaluator.evaluate_probe_response(&checked, now).await),
         Some(refusals::PROBE_NOT_ASSIGNED)
     );
-    assert!(PROBED_MONITOR_TYPES.contains(&"SSL Certificate"));
+    assert!(is_probed_monitor_type("SSL Certificate"));
     Ok(())
 }
 

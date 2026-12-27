@@ -117,8 +117,8 @@ const CUSTOM_FIELD_TYPE_VALUES: &[&str] = &[
     "MultipleFiles",
 ];
 
-/// Built-in enum values for `TableColumnType::MonitorType` (`ModelSchema.ts`).
-const MONITOR_TYPE_VALUES: &[&str] = &[
+/// Every type a monitor can have (`MonitorType`), in the order the pages list them.
+pub const MONITOR_TYPES: &[&str] = &[
     "Manual",
     "Website",
     "API",
@@ -183,7 +183,7 @@ impl PgColumnDescriptor {
         }
         match self.column_type {
             Some("Custom Field Type") => CUSTOM_FIELD_TYPE_VALUES,
-            Some("Monitor Type") => MONITOR_TYPE_VALUES,
+            Some("Monitor Type") => MONITOR_TYPES,
             Some("Workflow Status") => WORKFLOW_STATUS_VALUES,
             _ => &[],
         }
@@ -265,5 +265,24 @@ impl ChColumnDescriptor {
                 self.column_type,
                 "JSON" | "JSON Array" | "Map(String, String)"
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MONITOR_TYPES;
+
+    #[test]
+    fn every_monitor_type_is_known() {
+        let node = include_str!("../../../../packages/Common/Types/Monitor/MonitorType.ts");
+        let body = node.split("enum MonitorType {").nth(1).unwrap_or_default();
+        let body = body.split("\n}").next().unwrap_or_default();
+        let types: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("\","))
+            .filter_map(|line| line.split_once(" = \""))
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(types, MONITOR_TYPES);
     }
 }

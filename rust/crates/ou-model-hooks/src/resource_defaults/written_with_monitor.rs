@@ -43,7 +43,7 @@ pub(super) async fn write_with_monitor(
         return Ok(());
     };
     let monitor_type = extract_str(create_by.data.get("monitorType")).unwrap_or_default();
-    if is_probable_monitor(&monitor_type) {
+    if is_probed_monitor_type(&monitor_type) {
         let probes = probes_for_new_monitor(ctx, &project_id, &create_by.misc_data_props).await?;
         on_create.rows = probes_of_new_monitor(&project_id, &monitor_id, probes)?;
     }

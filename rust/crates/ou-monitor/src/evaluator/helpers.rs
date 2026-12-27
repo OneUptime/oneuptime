@@ -396,7 +396,7 @@ pub(super) fn end_evaluation(
 fn checked_every_ms(monitor: &CheckedMonitor, now: DateTime<Utc>) -> Option<u64> {
     let monitor_type = monitor.identity.monitor_type.as_str();
     let is_telemetry = is_telemetry_monitor_type(monitor_type);
-    if !is_telemetry && !PROBED_MONITOR_TYPES.contains(&monitor_type) {
+    if !is_telemetry && !is_probed_monitor_type(monitor_type) {
         return None;
     }
     let interval = monitor.monitoring_interval.as_deref();

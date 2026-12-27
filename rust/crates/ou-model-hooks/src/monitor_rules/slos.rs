@@ -24,6 +24,7 @@ use crate::{js, DashboardUrl};
 use ou_db_pg::hooks::and_failed;
 use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_schema_ir::MONITOR_TYPES;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -60,50 +61,6 @@ const LISTED_IN_DETAILS: usize = 50;
 /// rules named it.
 const ADOPTED_RULE_NAME: &str = "Auto-add monitors with labels";
 const ADOPTED_RULE_DESCRIPTION: &str = "Created automatically from the Auto-Add Monitors With Labels setting of this SLO when SLO Monitor Rules were introduced. It attaches every monitor that carries at least one of these labels, exactly as that setting did.";
-
-/// Every type a monitor can have (`MonitorType`).
-const MONITOR_TYPES: [&str; 40] = [
-    "Manual",
-    "Website",
-    "API",
-    "Ping",
-    "Kubernetes",
-    "Docker",
-    "Host",
-    "Podman",
-    "Docker Swarm",
-    "Proxmox",
-    "OpenStack",
-    "VMware",
-    "XCP-ng",
-    "Ceph",
-    "Storage Array",
-    "IoT Device",
-    "IP",
-    "Incoming Request",
-    "Incoming Email",
-    "Port",
-    "Server",
-    "SSL Certificate",
-    "SQL Query",
-    "Database",
-    "Synthetic Monitor",
-    "Custom JavaScript Code",
-    "Logs",
-    "Metrics",
-    "Traces",
-    "Exceptions",
-    "Profiles",
-    "Security Events",
-    "AI / LLM",
-    "Network Device",
-    "DNS",
-    "DNSSEC",
-    "NTP",
-    "Domain",
-    "External Status Page",
-    "Probe Status",
-];
 
 /// The type `value` is, when a monitor can have it (`isMonitorTypeCriteriaValue`).
 pub(super) fn monitor_type(value: Option<&Value>) -> Option<&str> {
@@ -941,20 +898,6 @@ mod tests {
         // One that means nothing fails the rule, though the other is met.
         assert!(!met("Any", &[is_unknown, is_api]));
         assert!(!met("Any", &[]));
-    }
-
-    #[test]
-    fn every_monitor_type_is_known() {
-        let node = include_str!("../../../../../packages/Common/Types/Monitor/MonitorType.ts");
-        let body = node.split("enum MonitorType {").nth(1).unwrap_or_default();
-        let body = body.split("\n}").next().unwrap_or_default();
-        let types: Vec<&str> = body
-            .lines()
-            .filter_map(|line| line.trim().strip_suffix("\","))
-            .filter_map(|line| line.split_once(" = \""))
-            .map(|(_, value)| value)
-            .collect();
-        assert_eq!(types, MONITOR_TYPES);
     }
 
     #[test]

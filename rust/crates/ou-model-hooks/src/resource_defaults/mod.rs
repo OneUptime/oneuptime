@@ -51,7 +51,7 @@ pub(super) use crate::cloud_cost_report::holds_any_of;
 pub(super) use crate::deps::HookCache;
 pub(super) use crate::edit_entries::select_to_tell;
 pub(super) use crate::js;
-pub(super) use crate::monitor_probe::is_probable_monitor;
+pub(super) use crate::monitor_probe::is_probed_monitor_type;
 pub(super) use crate::owed_lines::OwedLines;
 pub(super) use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 pub(super) use crate::private_user_invitations::{
