@@ -814,14 +814,8 @@ pub struct LogLook;
 
 #[async_trait]
 impl LaneLook for LogLook {
-    fn name(&self) -> &'static str {
-        "LogProblemDetector"
-    }
-
     async fn look(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let reads = ClickHouseLogReads {
             pool: ctx.pool,
             clickhouse,

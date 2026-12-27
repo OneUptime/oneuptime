@@ -173,7 +173,7 @@ Var 15:e minut går OneUptime igenom dina undantag efter nya, efter dem som plö
 
 | Fynd | När OneUptime registrerar det | Pull requesten |
 | --- | --- | --- |
-| **Nytt undantag** | Ett undantag som sågs första gången under de senaste 48 timmarna, som har inträffat 3 gånger eller fler och fortfarande inträffar. Under en tjänsts första 24 timmar, när ingen ännu kan säga vilka av dess fel som är nya, krävs 50 eller fler. | Rättar undantaget, eller hanterar det bättre. |
+| **Nytt undantag** | Ett undantag som sågs första gången under de senaste 48 timmarna, som har inträffat 3 gånger eller fler och fortfarande inträffar. Under en tjänsts första 24 timmar, när ingen ännu kan säga vilka av dess fel som är nya, krävs 50 eller fler. Ett undantag som kommer tillbaka efter att OneUptime har stängt dess fynd får ett nytt. | Rättar undantaget, eller hanterar det bättre. |
 | **Topp i undantag** | Ett undantag som sågs första gången för mer än 48 timmar sedan och som har inträffat 10 gånger eller fler under den senaste timmen, med 5 gånger eller mer sin timtakt under de 24 timmarna innan. | Rättar undantaget, eller hanterar det bättre. |
 | **Saknad stack trace** | De undantag som en tjänst registrerade under det senaste dygnet saknar stack trace och har tillsammans inträffat 20 gånger eller fler. | Får tjänsten att registrera en stack trace med varje undantag. |
 

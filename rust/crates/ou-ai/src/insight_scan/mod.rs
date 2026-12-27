@@ -4,10 +4,10 @@
 //! (`enableAiInsights`) or a telemetry lane's insights switch on, runs the detectors each one
 //! has on, files what they find through the store (one row per finding, refreshed while it
 //! stays open, quiet for a while after a person resolves or dismisses it, at most
-//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and has those ask
-//! for attention that hurt somebody and last ([`attention`]); the others are noted. What waits for
-//! a triage then gets one ([`crate::insight_triage`]). Nothing runs while the server has AI
-//! Insights switched off.
+//! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan), ends those whose
+//! problem has stopped ([`over`]) and has those ask for attention that hurt somebody and last
+//! ([`attention`]); the others are noted. What waits for a triage then gets one
+//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]: AI Insights' new and rising
 //! exceptions, trace latency regressions ([`latency`]), error log spikes, regressions right after a
@@ -64,6 +64,7 @@ pub mod looks;
 pub mod metric_drift;
 pub mod metric_insight;
 pub mod metrics;
+pub(crate) mod over;
 pub mod priority_ranker;
 pub mod product_funnel;
 pub mod profiles;
@@ -260,14 +261,13 @@ impl InsightCandidate {
 pub struct DetectorContext<'a> {
     /// The server's database.
     pub pool: &'a PgPool,
-    /// The telemetry database; the detectors that read it find nothing without one.
+    /// The telemetry database; the detectors that read it fail without one.
     pub clickhouse: Option<&'a ClickHouseClient>,
     /// The project scanned.
     pub project_id: Uuid,
     /// The scan's one clock: every window is measured from it.
     pub now: DateTime<Utc>,
-    /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
-    /// without them.
+    /// The Profiler's reads, as OneUptime: the detectors that read profiles fail without them.
     pub telemetry: Option<&'a (dyn crate::code_task::telemetry::TelemetryReads + 'static)>,
     /// The scan's cache, for what a detector keeps between scans (a change already checked);
     /// without one, a detector reads it all again.
@@ -281,6 +281,15 @@ pub struct DetectorContext<'a> {
     pub sensitivity_multiplier: f64,
     /// What an insight tells of only when it is about it.
     pub set_apart: &'a SetApart,
+}
+
+impl<'a> DetectorContext<'a> {
+    /// The telemetry database. A detector that reads it fails without one: that it found nothing
+    /// would say that the problems it found before are gone.
+    fn telemetry_database(&self) -> Result<&'a ClickHouseClient, String> {
+        self.clickhouse
+            .ok_or_else(|| "no telemetry database to read".to_string())
+    }
 }
 
 /// The reads are a service, not data: only what the scan is about is printed.

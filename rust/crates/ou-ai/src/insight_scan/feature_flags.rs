@@ -360,9 +360,7 @@ impl InsightDetector for FeatureFlagRegressionDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let window_end = ctx.now;
         let window_start =
             window_end - ChronoDuration::minutes(FEATURE_FLAG_REGRESSION_WINDOW_MINUTES);
@@ -375,18 +373,9 @@ impl InsightDetector for FeatureFlagRegressionDetector {
             rum: Some(ServiceFilter::every_service()),
             flag_key: None,
         };
-        // A cohort read that fails finds nothing this scan; the next one reads again.
-        let read = match cohorts::read(clickhouse, &request).await {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::debug!(
-                    project_id = %ctx.project_id,
-                    %error,
-                    "AI Insights: FeatureFlagRegressionDetector failed; returning no findings"
-                );
-                return Ok(Vec::new());
-            }
-        };
+        let read = cohorts::read(clickhouse, &request)
+            .await
+            .map_err(|error| error.to_string())?;
         let names = read_service_names(
             ctx.pool,
             ctx.project_id,

@@ -4,8 +4,8 @@
 //! A lane that files several kinds of finding reads the project's telemetry once a scan, for
 //! every kind at once, so the same reads serve them all and an operation is one finding of the
 //! kind that fits it best. The scanner still runs one detector per insight type: each hands back
-//! its own kind of the shared look's findings. The look runs on the first detector's call; a
-//! look that fails finds nothing, and says why in the log.
+//! its own kind of the shared look's findings. The look runs on the first detector's call, and
+//! where it fails, each of them does.
 
 use std::sync::Arc;
 
@@ -17,9 +17,6 @@ use super::{DetectorContext, InsightCandidate, InsightDetector};
 /// What a lane reads a project's telemetry for, once a scan (`lookNow`).
 #[async_trait]
 pub trait LaneLook: Send + Sync + std::fmt::Debug {
-    /// The look's name in the log.
-    fn name(&self) -> &'static str;
-
     /// Every finding of every kind the lane files, for the project now.
     async fn look(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String>;
 }
@@ -28,7 +25,7 @@ pub trait LaneLook: Send + Sync + std::fmt::Debug {
 #[derive(Debug)]
 pub struct SharedLook {
     look: Box<dyn LaneLook>,
-    found: OnceCell<Vec<InsightCandidate>>,
+    found: OnceCell<Result<Vec<InsightCandidate>, String>>,
 }
 
 impl SharedLook {
@@ -40,25 +37,14 @@ impl SharedLook {
         })
     }
 
-    /// The look's findings for this scan: run on the first call, handed to the later ones.
-    /// Never fails: a look that failed finds nothing.
-    pub async fn findings(&self, ctx: &DetectorContext<'_>) -> &[InsightCandidate] {
+    /// The look's findings for this scan, or why it failed: run on the first call, handed to the
+    /// later ones.
+    pub async fn findings(&self, ctx: &DetectorContext<'_>) -> Result<&[InsightCandidate], String> {
         self.found
-            .get_or_init(|| async {
-                match self.look.look(ctx).await {
-                    Ok(found) => found,
-                    Err(error) => {
-                        tracing::error!(
-                            project_id = %ctx.project_id,
-                            look = self.look.name(),
-                            error = %error,
-                            "AI Insights: a lane's look failed; it finds nothing this scan"
-                        );
-                        Vec::new()
-                    }
-                }
-            })
+            .get_or_init(|| self.look.look(ctx))
             .await
+            .as_deref()
+            .map_err(String::clone)
     }
 }
 
@@ -89,7 +75,7 @@ impl InsightDetector for LookKindDetector {
         Ok(self
             .look
             .findings(ctx)
-            .await
+            .await?
             .iter()
             .filter(|candidate| candidate.insight_type == self.insight_type)
             .cloned()
@@ -132,10 +118,6 @@ mod tests {
 
     #[async_trait]
     impl LaneLook for Counting {
-        fn name(&self) -> &'static str {
-            "counting"
-        }
-
         async fn look(&self, _ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
             self.looks.fetch_add(1, Ordering::SeqCst);
             if self.fails {
@@ -146,7 +128,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_kinds_share_one_look_and_a_failed_look_finds_nothing() -> Result<(), String> {
+    async fn the_kinds_share_one_look_and_fail_with_it() -> Result<(), String> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .map_err(|error| error.to_string())?;
@@ -188,14 +170,10 @@ mod tests {
             looks: Arc::clone(&looks),
             fails: true,
         });
-        assert!(LookKindDetector::new("A", &failing)
-            .detect(&ctx)
-            .await?
-            .is_empty());
-        assert!(LookKindDetector::new("B", &failing)
-            .detect(&ctx)
-            .await?
-            .is_empty());
+        for kind in ["A", "B"] {
+            let found = LookKindDetector::new(kind, &failing).detect(&ctx).await;
+            assert_eq!(found.err().as_deref(), Some("ClickHouse is down"), "{kind}");
+        }
         assert_eq!(looks.load(Ordering::SeqCst), 3);
         Ok(())
     }

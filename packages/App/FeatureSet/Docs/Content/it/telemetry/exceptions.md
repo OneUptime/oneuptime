@@ -173,7 +173,7 @@ Ogni 15 minuti OneUptime esamina le vostre eccezioni alla ricerca di quelle nuov
 
 | Rilevamento | Quando OneUptime lo registra | La pull request |
 | --- | --- | --- |
-| **Nuova eccezione** | Un'eccezione vista per la prima volta nelle ultime 48 ore che si è verificata 3 volte o più e si verifica ancora. Nelle prime 24 ore di un servizio, quando nessuno può ancora dire quali dei suoi errori siano nuovi, solo da 50 volte in su. | Corregge l'eccezione, o la gestisce meglio. |
+| **Nuova eccezione** | Un'eccezione vista per la prima volta nelle ultime 48 ore che si è verificata 3 volte o più e si verifica ancora. Nelle prime 24 ore di un servizio, quando nessuno può ancora dire quali dei suoi errori siano nuovi, solo da 50 volte in su. Un'eccezione che ritorna dopo che OneUptime ha chiuso il suo rilevamento ne riceve uno nuovo. | Corregge l'eccezione, o la gestisce meglio. |
 | **Picco di eccezioni** | Un'eccezione vista per la prima volta più di 48 ore fa che si è verificata 10 volte o più nell'ultima ora, a 5 volte o più il suo ritmo orario delle 24 ore precedenti. | Corregge l'eccezione, o la gestisce meglio. |
 | **Stack trace mancante** | Le eccezioni che un servizio ha registrato nell'ultimo giorno non hanno alcuno stack trace e, insieme, si sono verificate 20 volte o più. | Fa sì che il servizio registri uno stack trace con ogni eccezione. |
 

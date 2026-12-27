@@ -263,9 +263,7 @@ impl InsightDetector for ErrorLogSpikeDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Err("no telemetry database to read logs from".to_string());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let recent_start = ctx.now - ChronoDuration::minutes(ERROR_LOG_SPIKE_RECENT_WINDOW_MINUTES);
         let risen = read_risen_lines(clickhouse, ctx, recent_start).await?;
         if risen.is_empty() {

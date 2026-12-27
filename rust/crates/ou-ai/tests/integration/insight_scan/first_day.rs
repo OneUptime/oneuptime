@@ -75,7 +75,7 @@ async fn what_a_service_raises_from_its_first_day_on_is_told_when_it_is_loud() -
 
 /// A job fails every night, and another service failed for two minutes as it started.
 #[tokio::test]
-async fn a_new_exception_is_found_while_it_goes_on_and_again_the_next_night() -> TestResult {
+async fn an_exception_is_found_while_it_goes_on_and_again_every_night() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool, true, false).await?;
     let service_id = seed_service(&pool, project_id, "backup").await?;
@@ -127,9 +127,12 @@ async fn a_new_exception_is_found_while_it_goes_on_and_again_the_next_night() ->
     assert_eq!(scan().await, (0, 0));
     last_failed(0, 6).await?;
     assert_eq!(scan().await, (0, 1));
-    // In the third night it is new no more.
-    last_failed(0, 9).await?;
+    // It is new no more in the third night, and found all the same.
+    last_failed(12, 6).await?;
     assert_eq!(scan().await, (0, 0));
+    last_failed(0, 9).await?;
+    assert_eq!(scan().await, (0, 1));
+    assert_eq!(said(&pool, project_id).await?, says(&[(title, "Medium")]));
     Ok(())
 }
 

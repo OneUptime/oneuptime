@@ -173,7 +173,7 @@ Elke 15 minuten doorzoekt OneUptime uw uitzonderingen op nieuwe, op uitzondering
 
 | Bevinding | Wanneer OneUptime die vastlegt | De pull request |
 | --- | --- | --- |
-| **Nieuwe uitzondering** | Een uitzondering die in de afgelopen 48 uur voor het eerst is gezien, 3 keer of vaker is opgetreden en nog steeds optreedt. In de eerste 24 uur van een service, als nog niemand kan zeggen welke van haar fouten nieuw zijn, pas vanaf 50 keer. | Verhelpt de uitzondering, of handelt haar beter af. |
+| **Nieuwe uitzondering** | Een uitzondering die in de afgelopen 48 uur voor het eerst is gezien, 3 keer of vaker is opgetreden en nog steeds optreedt. In de eerste 24 uur van een service, als nog niemand kan zeggen welke van haar fouten nieuw zijn, pas vanaf 50 keer. Een uitzondering die terugkomt nadat OneUptime haar bevinding heeft gesloten, krijgt een nieuwe. | Verhelpt de uitzondering, of handelt haar beter af. |
 | **Piek in uitzonderingen** | Een uitzondering die meer dan 48 uur geleden voor het eerst is gezien en in het afgelopen uur 10 keer of vaker is opgetreden, met 5 keer of meer haar uurtempo van de 24 uur daarvoor. | Verhelpt de uitzondering, of handelt haar beter af. |
 | **Ontbrekende stack trace** | De uitzonderingen die een service de afgelopen dag vastlegde, hebben geen stacktrace en zijn samen 20 keer of vaker opgetreden. | Laat de service bij elke uitzondering een stacktrace vastleggen. |
 

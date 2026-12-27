@@ -801,25 +801,20 @@ fn rank_regressions(mut qualifying: Vec<Qualifying>) -> Vec<Qualifying> {
     qualifying
 }
 
-/// Reads the apps' vitals, or nothing when they cannot be read.
+/// Reads the apps' vitals.
 async fn read_web_vital_rows(
     clickhouse: &ClickHouseClient,
     project_id: Uuid,
     apps: &[ActiveRumApplication],
     windows: WebVitalWindows,
-) -> Vec<WebVitalWindowRow> {
+) -> Result<Vec<WebVitalWindowRow>, String> {
     let ids: Vec<String> = apps.iter().map(|app| app.object_id.to_string()).collect();
     let statement = web_vitals_statement(project_id, &ids, windows);
-    match clickhouse
+    let rows = clickhouse
         .query_statement_json_values(&statement, &interactive_read_settings())
         .await
-    {
-        Ok(rows) => parse_web_vital_rows(&rows),
-        Err(error) => {
-            tracing::debug!(%project_id, %error, "RumWebVitalsRegressionDetector: could not read the web vital metrics");
-            Vec::new()
-        }
-    }
+        .map_err(|error| error.to_string())?;
+    Ok(parse_web_vital_rows(&rows))
 }
 
 /// Node's `RumWebVitalsRegressionDetector`. Reads the project's RUM applications in Postgres and
@@ -834,10 +829,8 @@ impl InsightDetector for RumWebVitalsRegressionDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
-        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await;
+        let clickhouse = ctx.telemetry_database()?;
+        let apps = load_active_rum_applications(ctx.pool, ctx.project_id).await?;
         if apps.is_empty() {
             return Ok(Vec::new());
         }
@@ -847,7 +840,7 @@ impl InsightDetector for RumWebVitalsRegressionDetector {
             .collect();
         let windows = WebVitalWindows::at(ctx.now);
         let rows = deduplicate_aliases(
-            read_web_vital_rows(clickhouse, ctx.project_id, &apps, windows).await,
+            read_web_vital_rows(clickhouse, ctx.project_id, &apps, windows).await?,
         );
 
         let qualifying: Vec<Qualifying> = rows

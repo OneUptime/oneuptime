@@ -691,9 +691,7 @@ async fn service_activity(
     window: ProfileWindow,
     excluded: &HashSet<String>,
 ) -> Result<Vec<ServiceActivity>, String> {
-    let Some(clickhouse) = ctx.clickhouse else {
-        return Ok(Vec::new());
-    };
+    let clickhouse = ctx.telemetry_database()?;
     // The resource is selected as entityId and entityType, never under the columns' own names:
     // the service filter would read the alias in place of the column.
     let mut statement = Statement::new();
@@ -769,9 +767,7 @@ impl InsightDetector for ProfileHotspotDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(telemetry) = ctx.telemetry else {
-            return Ok(Vec::new());
-        };
+        let telemetry = ctx.telemetry.ok_or("no profiles to read")?;
         let (window, baseline) = insight_windows(ctx.now);
         let excluded = restricted_service_ids(ctx.pool, ctx.project_id).await?;
         let activity = service_activity(ctx, window, &excluded).await?;

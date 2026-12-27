@@ -173,7 +173,7 @@ Alle 15 Minuten durchsucht OneUptime Ihre Ausnahmen nach neuen, nach solchen, di
 
 | Befund | Wann OneUptime ihn anlegt | Der Pull Request |
 | --- | --- | --- |
-| **Neue Ausnahme** | Eine Ausnahme, die in den letzten 48 Stunden zum ersten Mal gesehen wurde, 3 Mal oder öfter aufgetreten ist und weiter auftritt. In den ersten 24 Stunden eines Dienstes, wenn noch niemand sagen kann, welche seiner Fehler neu sind, erst ab 50 Mal. | Behebt die Ausnahme oder behandelt sie besser. |
+| **Neue Ausnahme** | Eine Ausnahme, die in den letzten 48 Stunden zum ersten Mal gesehen wurde, 3 Mal oder öfter aufgetreten ist und weiter auftritt. In den ersten 24 Stunden eines Dienstes, wenn noch niemand sagen kann, welche seiner Fehler neu sind, erst ab 50 Mal. Eine Ausnahme, die zurückkehrt, nachdem OneUptime ihren Befund geschlossen hat, bekommt einen neuen. | Behebt die Ausnahme oder behandelt sie besser. |
 | **Ausnahme-Anstieg** | Eine Ausnahme, die vor mehr als 48 Stunden zum ersten Mal gesehen wurde und in der letzten Stunde 10 Mal oder öfter aufgetreten ist, mit dem 5-Fachen oder mehr ihrer stündlichen Rate in den 24 Stunden davor. | Behebt die Ausnahme oder behandelt sie besser. |
 | **Fehlender Stack-Trace** | Die Ausnahmen, die ein Dienst am letzten Tag aufgezeichnet hat, haben keinen Stack-Trace und sind zusammen 20 Mal oder öfter aufgetreten. | Sorgt dafür, dass der Dienst mit jeder Ausnahme einen Stack-Trace aufzeichnet. |
 

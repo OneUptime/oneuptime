@@ -202,7 +202,7 @@ export default class AIInsight extends BaseModel {
     allowedValues: Object.values(AIInsightStatus),
     title: "Status",
     description:
-      "Lifecycle of the insight. Detected is the defensive initial state — the scanner routes to ActionRequired or FixOpened in the same tick; Resolved and Dismissed are human actions.",
+      "Where the insight stands. Detected is only noted, ActionRequired needs attention and FixOpened has a fix on its way. Resolved and Dismissed are closed: a person closed it, or OneUptime resolved it because it is over.",
     canReadOnRelationQuery: true,
   })
   public status?: AIInsightStatus = undefined;
@@ -663,7 +663,8 @@ export default class AIInsight extends BaseModel {
     required: false,
     type: TableColumnType.Date,
     title: "Human Verdict At",
-    description: "When the human verdict was recorded (or last changed).",
+    description:
+      "When the human verdict was recorded or last changed, or when a person reopened the insight.",
   })
   public humanVerdictAt?: Date = undefined;
 

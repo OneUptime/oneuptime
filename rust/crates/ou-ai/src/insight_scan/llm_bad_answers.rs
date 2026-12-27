@@ -767,9 +767,7 @@ impl InsightDetector for LlmBadAnswerSpikeDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         // Fail closed: the company AI tools' private services are known before a span is read.
         let restricted = restricted_service_ids(ctx.pool, ctx.project_id).await?;
         let excluded = excluded_service_ids(&restricted);

@@ -1463,31 +1463,36 @@ async fn pg_insights_security_cases_and_global_llms() -> TestResult {
         .ok_or("missing insight")?;
     assert_eq!(still_open, reopened);
 
-    // One that is only noted comes in front of people, and waits behind no other one from then on.
-    // Where its closing is undone it stays behind that one.
+    // One that is only noted, or that OneUptime closed, comes in front of people, and waits behind
+    // no other one from then on. Where its closing is undone it stays behind that one.
     let evidence = json!({ "exception": { "exceptionType": "TypeError" } });
     let mut behind_another = evidence.clone();
     behind_another["relatedTo"] = json!(Uuid::new_v4());
-    for (as_noted, status, left) in [
-        (true, "Detected", &behind_another),
-        (false, "ActionRequired", &evidence),
-    ] {
-        sqlx::query(
-            r#"UPDATE "AIInsight"
-               SET "status" = 'Detected', "humanVerdictAt" = NULL, "evidence" = $2
-               WHERE "_id" = $1"#,
-        )
-        .bind(Uuid::parse_str(&insight_id)?)
-        .bind(&behind_another)
-        .execute(&pool)
-        .await?;
-        let brought_forward = store
-            .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted })
-            .await?
-            .ok_or("missing insight")?;
-        assert_eq!(brought_forward.status, status);
-        assert_eq!(brought_forward.human_verdict_at.is_some(), !as_noted);
-        assert_eq!(brought_forward.evidence.as_ref(), Some(left));
+    let mut closed = behind_another.clone();
+    closed["closedBecause"] = json!("NotFound");
+    for (was, held) in [("Detected", &behind_another), ("Resolved", &closed)] {
+        for (as_noted, status, left) in [
+            (true, "Detected", &behind_another),
+            (false, "ActionRequired", &evidence),
+        ] {
+            sqlx::query(
+                r#"UPDATE "AIInsight"
+                   SET "status" = $3, "humanVerdictAt" = NULL, "evidence" = $2
+                   WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::parse_str(&insight_id)?)
+            .bind(held)
+            .bind(was)
+            .execute(&pool)
+            .await?;
+            let brought_forward = store
+                .apply_insight_action(&insight_id, AiInsightAction::Reopen { as_noted })
+                .await?
+                .ok_or("missing insight")?;
+            assert_eq!(brought_forward.status, status, "{was}");
+            assert_eq!(brought_forward.human_verdict_at.is_some(), !as_noted);
+            assert_eq!(brought_forward.evidence.as_ref(), Some(left), "{was}");
+        }
     }
 
     // Resolving an insight with no verdict stamps Confirmed (at, by); resolving a closed one

@@ -840,14 +840,8 @@ pub struct TraceLook;
 
 #[async_trait]
 impl LaneLook for TraceLook {
-    fn name(&self) -> &'static str {
-        "TraceProblemDetector"
-    }
-
     async fn look(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let reads = ClickHouseTraceReads {
             pool: ctx.pool,
             clickhouse,

@@ -292,6 +292,48 @@ describe("an insight that others wait behind", () => {
   });
 });
 
+describe("an insight that OneUptime closed", () => {
+  test.each([
+    [
+      "NotFound",
+      "OneUptime closed this because it had not been found since 12 Mar 2026. This insight is closed as Resolved.",
+    ],
+    [
+      "ExceptionClosed",
+      "OneUptime closed this because its exception was resolved or archived. This insight is closed as Resolved.",
+    ],
+  ] as Array<["NotFound" | "ExceptionClosed", string]>)(
+    "says why (%s), and can be reopened",
+    async (
+      closedBecause: "NotFound" | "ExceptionClosed",
+      sentence: string,
+    ): Promise<void> => {
+      const closed: AIInsight = store(
+        FIRST,
+        "checkout fails",
+        AIInsightStatus.Resolved,
+        {
+          evidence: { closedBecause },
+          lastSeenAt: new Date("2026-03-12T10:00:00Z"),
+        },
+      );
+      await open(FIRST, "checkout fails");
+
+      expect(document.body).toHaveTextContent(sentence);
+      expect(screen.getByRole("button", { name: "Reopen" })).toBeEnabled();
+
+      // A person's answer says it from then on.
+      cleanup();
+      closed.humanVerdict = AIInsightHumanVerdict.Confirmed;
+      await open(FIRST, "checkout fails");
+      expect(document.body).toHaveTextContent(
+        "This insight is closed as Resolved",
+      );
+      expect(document.body).not.toHaveTextContent("OneUptime closed this");
+    },
+  );
+});
+
 test("a link from one insight to another shows nothing of the one before", async () => {
   triageOf = (id: string): JSONObject => {
     return id === FIRST

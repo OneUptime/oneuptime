@@ -173,7 +173,7 @@ A cada 15 minutos o OneUptime procura, nas suas exceções, as novas, as que de 
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
-| **Nova exceção** | Uma exceção vista pela primeira vez nas últimas 48 horas que aconteceu 3 vezes ou mais e continua acontecendo. Nas primeiras 24 horas de um serviço, quando ninguém sabe ainda quais dos erros dele são novos, só a partir de 50 vezes. | Corrige a exceção, ou a trata melhor. |
+| **Nova exceção** | Uma exceção vista pela primeira vez nas últimas 48 horas que aconteceu 3 vezes ou mais e continua acontecendo. Nas primeiras 24 horas de um serviço, quando ninguém sabe ainda quais dos erros dele são novos, só a partir de 50 vezes. Uma exceção que volta depois de o OneUptime fechar a constatação dela recebe uma nova. | Corrige a exceção, ou a trata melhor. |
 | **Pico de exceções** | Uma exceção vista pela primeira vez há mais de 48 horas que aconteceu 10 vezes ou mais na última hora, a 5 vezes ou mais o seu ritmo por hora das 24 horas anteriores. | Corrige a exceção, ou a trata melhor. |
 | **Stack trace ausente** | As exceções que um serviço registrou no último dia não trazem stack trace e, juntas, aconteceram 20 vezes ou mais. | Faz o serviço registrar um stack trace com cada exceção. |
 

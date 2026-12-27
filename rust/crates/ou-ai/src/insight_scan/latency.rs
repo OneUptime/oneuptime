@@ -321,9 +321,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
     }
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
-        let Some(clickhouse) = ctx.clickhouse else {
-            return Ok(Vec::new());
-        };
+        let clickhouse = ctx.telemetry_database()?;
         let reads = ClickHouseTraceReads {
             pool: ctx.pool,
             clickhouse,
@@ -350,8 +348,7 @@ impl InsightDetector for TraceLatencyRegressionDetector {
             .await?;
         // A partial window is wrong data, not less: the next scan decides.
         if recent.is_partial || prior.is_partial {
-            tracing::info!(project_id = %ctx.project_id, "TraceLatencyRegressionDetector: the service latency profile may be partial; the project is skipped this scan");
-            return Ok(Vec::new());
+            return Err("the services' latencies may have been read only in part".to_string());
         }
         let restricted = reads.restricted_service_ids(ctx.project_id).await?;
         let mut candidates = Vec::new();

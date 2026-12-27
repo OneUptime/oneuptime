@@ -173,7 +173,7 @@ Toutes les 15 minutes, OneUptime parcourt vos exceptions à la recherche des nou
 
 | Constat | Quand OneUptime l'enregistre | La pull request |
 | --- | --- | --- |
-| **Nouvelle exception** | Une exception vue pour la première fois au cours des dernières 48 heures, qui s'est produite 3 fois ou plus et se produit encore. Pendant les 24 premières heures d'un service, quand personne ne peut encore dire lesquelles de ses erreurs sont nouvelles, seulement à partir de 50 fois. | Corrige l'exception, ou la gère mieux. |
+| **Nouvelle exception** | Une exception vue pour la première fois au cours des dernières 48 heures, qui s'est produite 3 fois ou plus et se produit encore. Pendant les 24 premières heures d'un service, quand personne ne peut encore dire lesquelles de ses erreurs sont nouvelles, seulement à partir de 50 fois. Une exception qui revient après que OneUptime a clos son constat en reçoit un nouveau. | Corrige l'exception, ou la gère mieux. |
 | **Pic d'exceptions** | Une exception vue pour la première fois il y a plus de 48 heures et qui s'est produite 10 fois ou plus au cours de la dernière heure, à 5 fois ou plus son rythme horaire des 24 heures précédentes. | Corrige l'exception, ou la gère mieux. |
 | **Stack trace manquante** | Les exceptions qu'un service a enregistrées le dernier jour n'ont aucune stack trace et se sont produites, ensemble, 20 fois ou plus. | Fait enregistrer au service une stack trace avec chaque exception. |
 

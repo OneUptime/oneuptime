@@ -6,7 +6,8 @@
  * Every insight is filed as Detected. At the end of each scan the server has
  * those ask for attention that hurt somebody and last (its
  * insight_scan/attention.rs); the rest stays noted. Resolved and Dismissed
- * are human actions (the terminal states).
+ * are the terminal states: a person closed it, or the server resolved what is
+ * over (its insight_scan/over.rs).
  */
 enum AIInsightStatus {
   // Noted: it does not ask for attention, or not yet.
@@ -15,7 +16,7 @@ enum AIInsightStatus {
   ActionRequired = "ActionRequired",
   // An AI fix task was queued for this insight (see fixAiRunId).
   FixOpened = "FixOpened",
-  // A human marked the insight as handled. Terminal.
+  // Handled by a person, or over. Terminal.
   Resolved = "Resolved",
   // A human dismissed the insight as noise/not actionable. Terminal.
   Dismissed = "Dismissed",
@@ -25,9 +26,9 @@ export default AIInsightStatus;
 
 export class AIInsightStatusHelper {
   /*
-   * Terminal = Resolved | Dismissed — the two human end states. The scanner
-   * only refreshes (dedupes into) NON-terminal insights; a terminal insight
-   * is never reopened by a detector.
+   * Terminal = Resolved | Dismissed. The scanner only refreshes (dedupes
+   * into) NON-terminal insights; a terminal insight is never reopened by a
+   * detector.
    */
   public static isTerminalStatus(status: AIInsightStatus): boolean {
     return (
