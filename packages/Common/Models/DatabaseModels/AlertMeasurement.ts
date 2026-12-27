@@ -675,7 +675,7 @@ export default class AlertMeasurement extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Enabled",
     description:
-      "Whether this measurement is computed for new and updated alerts",
+      "Whether alerts are measured by it. While it is off, its numbers are neither on charts nor on the alerts' pages, past ones included. They come back when it is on again.",
     defaultValue: true,
     isDefaultValueColumn: true,
   })

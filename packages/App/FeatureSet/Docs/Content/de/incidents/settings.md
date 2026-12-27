@@ -439,7 +439,7 @@ Ein paar Optionen, die die meisten Messungen nie ändern, sind am Ende des Schri
 - **Diagramm-Zusammenfassung** ist, wie **Diagramm anzeigen** viele Vorfälle zusammenfasst: standardmäßig **Durchschnitt**, oder **Median**, das 90., 95. oder 99. Perzentil, **Längste** oder **Kürzeste**.
 - **Auf Vorfallseiten anzeigen** zeigt die Messung in der Karte **Messungen** auf der Seite jedes Vorfalls (siehe unten). Es ist standardmäßig an; schalten Sie es für eine Messung aus, die Sie nur als Diagramm wollen. Warnungen und geplante Wartung nennen es **Auf Warnungsseiten anzeigen** und **Auf Seiten von Wartungsereignissen anzeigen**.
 
-Beim Bearbeiten einer Messung kommt ein Schalter **Aktiviert** hinzu: Schalten Sie ihn aus, um das Messen von Vorfällen zu beenden. Die bereits aufgezeichneten Zahlen bleiben erhalten.
+Beim Bearbeiten einer Messung kommt ein Schalter **Aktiviert** hinzu: Schalten Sie ihn aus, um das Messen von Vorfällen zu beenden. Die Zahlen der Messung verschwinden aus den Diagrammen und von den Seiten der Vorfälle, auch der früheren, bis Sie ihn wieder einschalten.
 
 ### Was eine Messung meldet
 

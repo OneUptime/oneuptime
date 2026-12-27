@@ -240,7 +240,7 @@ export default class OnCallCalendarFeedUtil {
     "Not attached to any escalation policy, so it will not page anyone.";
 
   public static readonly LEGACY_TIMEZONE_NOTE: string =
-    "schedule has no timezone set (expanded in the server's zone, as paging does)";
+    "schedule has no timezone set (expanded in UTC, as paging does)";
 
   /*
    * ---------------------------------------------------------------------

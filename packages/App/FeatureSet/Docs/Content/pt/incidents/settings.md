@@ -439,7 +439,7 @@ Algumas opções que a maioria das medições nunca muda ficam recolhidas em **M
 - **Resumo do gráfico** é como **Ver gráfico** resume muitos incidentes: **Média** por padrão, ou **Mediana**, o percentil 90, 95 ou 99, **A mais longa** ou **A mais curta**.
 - **Mostrar nas páginas de incidentes** coloca a medição no cartão **Medições** da página de cada incidente (veja abaixo). Vem ativado por padrão; desative-o para uma medição que você só quer em gráfico. Alertas e manutenção programada o chamam de **Mostrar nas páginas de alertas** e **Mostrar nas páginas de eventos de manutenção**.
 
-Editar uma medição acrescenta um interruptor **Habilitado**: desative-o para parar de medir incidentes. Os números já registrados são mantidos.
+Editar uma medição acrescenta um interruptor **Habilitado**: desative-o para parar de medir incidentes. Os números dela saem dos gráficos e das páginas dos incidentes, inclusive dos anteriores, até você ativá-lo de novo.
 
 ### O que uma medição informa
 

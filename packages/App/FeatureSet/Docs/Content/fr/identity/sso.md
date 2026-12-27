@@ -70,7 +70,7 @@ Vous avez besoin de l'autorisation d'ajouter des fournisseurs SSO — **Proprié
    - Saisissez l'**Émetteur** (Entity ID) fourni par votre fournisseur d'identité
    - Collez le **Certificat public** fourni par votre fournisseur d'identité
    - À l'étape **Connexion**, **Équipes** commence par l'équipe des membres de votre projet : les personnes qui se connectent pour la première fois rejoignent ces équipes. Seules les équipes dans lesquelles vous pourriez inviter quelqu'un sont acceptées : une équipe qui donne plus d'accès que vous n'en avez est signalée sous **Équipes**
-   - Tout le reste est prérempli sous **Plus de champs** : la **Méthode de signature** (`RSA-SHA256`), la **Méthode de hachage** (`SHA256`) et une description ("Sign in with" suivi du nom). Ne les modifiez que si votre fournisseur d'identité l'exige
+   - Tout le reste est prérempli sous **Plus de champs** : la **Méthode de signature** (`RSA-SHA256`), la **Méthode de hachage** (`SHA256`) et une description ("Sign in with" suivi du nom). Ces deux méthodes ne sont qu'une note pour vous : chaque réponse indique comment elle est signée, et OneUptime la vérifie avec le certificat
 
 3. **Récupérer les métadonnées SSO d'OneUptime**
    - L'enregistrement ouvre la boîte de dialogue **Configuration SSO**. Vous pouvez la rouvrir avec le bouton **Voir la configuration SSO**
@@ -241,7 +241,7 @@ Le SSO d'OneUptime utilise SAML 2.0 et fonctionne avec tout fournisseur d'identi
 1. Récupérez l'**URL de connexion** (son point de terminaison SSO), l'**Émetteur** (son Entity ID) et le **Certificat public** (son certificat de signature X.509) de votre fournisseur d'identité. Si votre IdP ne les affiche qu'une fois une application créée, créez l'application avec votre adresse OneUptime comme URL provisoires.
 2. Dans OneUptime, créez le fournisseur avec ces valeurs, puis copiez l'**Identifiant (Entity ID)** et la **URL de réponse (URL du service consommateur d'assertions)** depuis la boîte de dialogue **Configuration SSO** (ou **Voir la configuration SSO**).
 3. Dans l'application SAML de votre fournisseur d'identité, définissez l'**Assertion Consumer Service URL / Reply URL** et l'**Entity ID / Audience URI** sur les valeurs d'OneUptime, et le **Name ID Format** sur l'adresse e-mail.
-4. La **Méthode de signature** (`RSA-SHA256`) et la **Méthode de hachage** (`SHA256`) sont déjà définies sous **Plus de champs** ; ne les modifiez que si votre fournisseur d'identité signe autrement
+4. La **Méthode de signature** (`RSA-SHA256`) et la **Méthode de hachage** (`SHA256`) sont déjà définies sous **Plus de champs** ; elles ne sont qu'une note pour vous, car chaque réponse indique comment elle est signée
 5. Activez **Activé** pour le fournisseur, puis testez-le avec le lien de la carte **Lien de connexion SSO**.
 :::
 :::

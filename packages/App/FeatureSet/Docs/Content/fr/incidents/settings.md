@@ -439,7 +439,7 @@ Quelques options que la plupart des mesures ne changent jamais sont repliées so
 - **Résumé du graphique** est la façon dont **Voir le graphique** résume de nombreux incidents : **Moyenne** par défaut, ou **Médiane**, le 90e, 95e ou 99e centile, **La plus longue** ou **La plus courte**.
 - **Afficher sur les pages des incidents** place la mesure dans la carte **Mesures** de la page de chaque incident (voir plus bas). C'est activé par défaut ; désactivez-le pour une mesure que vous ne voulez qu'en graphique. Les alertes et la maintenance planifiée l'appellent **Afficher sur les pages des alertes** et **Afficher sur les pages des événements de maintenance**.
 
-Modifier une mesure ajoute un interrupteur **Activé** : désactivez-le pour cesser de mesurer les incidents. Les nombres déjà enregistrés sont conservés.
+Modifier une mesure ajoute un interrupteur **Activé** : désactivez-le pour cesser de mesurer les incidents. Ses nombres disparaissent des graphiques et des pages des incidents, passés compris, jusqu'à ce que vous le réactiviez.
 
 ### Ce que rapporte une mesure
 
