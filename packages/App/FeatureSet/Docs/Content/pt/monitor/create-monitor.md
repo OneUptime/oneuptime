@@ -104,6 +104,8 @@ Todos os outros tipos, exceto Manual, são criados a partir da etapa **Critério
 
 Um modelo de monitor, e os links que criam um monitor em outras partes do OneUptime (em um gráfico de métricas, um dispositivo de rede ou uma regra de detecção), abrem **Criar monitor** com o tipo escolhido e o resto preenchido. Clique em **Alterar** para escolher outro tipo. O formulário de um modelo usa o mesmo seletor de tipo: veja [Modelos de monitor](/docs/monitor/monitor-templates).
 
+Para criar outro monitor como um que você já tem, clique em **Duplicar** no menu da linha dele em **Monitores**, ou em **Duplicar: Monitor** na página **Configurações** dele. A cópia tem as configurações, as dependências e as sondas do original, cada uma ligada ou desligada como lá. Ela começa com o monitoramento desligado, para não alertar duas vezes pelo mesmo problema. Os proprietários e o vínculo com um modelo ficam no original, assim como o acesso dele aos [segredos do monitor](/docs/monitor/monitor-secrets): escolha também a cópia em cada segredo que as verificações dela usam.
+
 Cada tipo de monitor tem a sua própria página, com as suas configurações, os seus critérios padrão e exemplos. Bons lugares para continuar:
 
 :::cards

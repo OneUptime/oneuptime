@@ -16,13 +16,14 @@ import { listScanRoots, listSourceFiles } from "../../ForeignHiddenRuleGuard";
 
 /*
  * Duplicate on the Settings page of a dashboard, a monitor, an on-call
- * schedule and a workflow: each asks for the copy's name with the model's
- * name column - the one DuplicateModel fills in with "<name> 2"
- * (DuplicateName) - and opens the copy once it is made: the route it is
- * handed, with the copy's id added, is the copy's own page.
+ * schedule and a workflow, and on a form's Duplicate page: each asks for the
+ * copy's name with the model's name column - the one DuplicateModel fills in
+ * with "<name> 2" (DuplicateName) - and opens the copy once it is made: the
+ * route it is handed, with the copy's id added, is the copy's own page.
  *
  * DuplicateModel is replaced here by a stand-in that records what each page
- * hands it; DuplicateModel.test drives the real one.
+ * hands it; DuplicateModel.test drives the real one, and DuplicatePlans.test
+ * has what the copies made by each plan have.
  */
 
 let mockDuplicateProps: Record<string, unknown> | null = null;
@@ -99,18 +100,12 @@ const mockGetItem: MockFunction = getJestMockFunction();
 // A test that needs the project's records answers getList itself.
 const mockGetList: MockFunction = getJestMockFunction();
 
-// What a copy's own records are created with (a schedule's layers).
-const mockCreate: MockFunction = getJestMockFunction();
-
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
     default: {
       getItem: (...args: Array<unknown>): unknown => {
         return mockGetItem(...args);
-      },
-      create: (...args: Array<unknown>): unknown => {
-        return mockCreate(...args);
       },
       getList: async (...args: Array<unknown>): Promise<unknown> => {
         return (
@@ -130,9 +125,12 @@ import DashboardSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Da
 import MonitorSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Monitor/View/Settings";
 import OnCallDutyScheduleSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutySchedule/Settings";
 import WorkflowSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Workflow/View/Settings";
-import FormDuplicate, {
-  prepareFormCopy,
-} from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Duplicate";
+import FormDuplicate from "../../../../App/FeatureSet/Dashboard/src/Pages/Forms/View/Duplicate";
+import DashboardDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/DashboardDuplicatePlan";
+import FormDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/FormDuplicatePlan";
+import MonitorDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/MonitorDuplicatePlan";
+import OnCallDutyScheduleDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/OnCallDutyScheduleDuplicatePlan";
+import WorkflowDuplicatePlan from "../../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import FormsCopy from "../../../../App/FeatureSet/Dashboard/src/Components/FormBuilder/FormsCopy";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
@@ -140,18 +138,17 @@ import RouteMap, {
   RouteUtil,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import { getDuplicateNameColumn } from "../../../UI/Components/DuplicateModel/DuplicateName";
+import {
+  DuplicatePlan,
+  getCopiedColumns,
+} from "../../../UI/Components/DuplicateModel/DuplicatePlan";
 import { ModelField } from "../../../UI/Components/Forms/ModelForm";
-import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import Dashboard from "../../../Models/DatabaseModels/Dashboard";
 import Form from "../../../Models/DatabaseModels/Form";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import { JSONArray } from "../../../Types/JSON";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
-import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
-import OnCallDutyPolicyScheduleLayer from "../../../Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
-import Workflow from "../../../Models/DatabaseModels/Workflow";
 import Route from "../../../Types/API/Route";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
@@ -183,7 +180,8 @@ interface DuplicatePage {
   // Repository-relative.
   file: string;
   Page: React.FunctionComponent<PageComponentProps>;
-  modelType: { new (): BaseModel };
+  // What the copy is made by, from here as from the list.
+  plan: DuplicatePlan<never>;
   // The copy's own page.
   viewPage: PageMap;
   // What the copy is never given, beyond the server-decided columns.
@@ -195,7 +193,7 @@ const PAGES: Array<DuplicatePage> = [
     label: "dashboard",
     file: `${DASHBOARD}/Pages/Dashboards/View/Settings.tsx`,
     Page: DashboardSettings,
-    modelType: Dashboard,
+    plan: DashboardDuplicatePlan as unknown as DuplicatePlan<never>,
     viewPage: PageMap.DASHBOARD_VIEW,
     // Public sharing starts off on a copy: the docs say so.
     neverCopied: [
@@ -209,7 +207,7 @@ const PAGES: Array<DuplicatePage> = [
     label: "monitor",
     file: `${DASHBOARD}/Pages/Monitor/View/Settings.tsx`,
     Page: MonitorSettings,
-    modelType: Monitor,
+    plan: MonitorDuplicatePlan as unknown as DuplicatePlan<never>,
     viewPage: PageMap.MONITOR_VIEW,
     neverCopied: ["incomingRequestSecretKey", "serverMonitorSecretKey"],
   },
@@ -217,7 +215,7 @@ const PAGES: Array<DuplicatePage> = [
     label: "on-call schedule",
     file: `${DASHBOARD}/Pages/OnCallDuty/OnCallDutySchedule/Settings.tsx`,
     Page: OnCallDutyScheduleSettings,
-    modelType: OnCallDutyPolicySchedule,
+    plan: OnCallDutyScheduleDuplicatePlan as unknown as DuplicatePlan<never>,
     viewPage: PageMap.ON_CALL_DUTY_SCHEDULE_VIEW,
     // Its roster is the server's, worked out for the copy's own layers.
     neverCopied: [
@@ -230,7 +228,7 @@ const PAGES: Array<DuplicatePage> = [
     label: "workflow",
     file: `${DASHBOARD}/Pages/Workflow/View/Settings.tsx`,
     Page: WorkflowSettings,
-    modelType: Workflow,
+    plan: WorkflowDuplicatePlan as unknown as DuplicatePlan<never>,
     viewPage: PageMap.WORKFLOW_VIEW,
     // A copy lands disabled, so its trigger does not fire beside the original's.
     neverCopied: ["isEnabled"],
@@ -239,7 +237,7 @@ const PAGES: Array<DuplicatePage> = [
     label: "form",
     file: `${DASHBOARD}/Pages/Forms/View/Duplicate.tsx`,
     Page: FormDuplicate,
-    modelType: Form,
+    plan: FormDuplicatePlan as unknown as DuplicatePlan<never>,
     viewPage: PageMap.FORM_VIEW,
     /*
      * A copy gets a link of its own, which the server mints; it starts
@@ -291,26 +289,23 @@ describe.each(PAGES)(
     test("copies this record", async () => {
       const props: Record<string, unknown> = await renderPage(page);
 
-      expect(props["modelType"]).toBe(page.modelType);
+      expect(props["plan"]).toBe(page.plan);
       expect(props["modelId"]).toBe(RECORD_ID);
     });
 
-    test("asks for the copy's name with the model's name column, so it starts filled in", async () => {
-      const props: Record<string, unknown> = await renderPage(page);
-      const fieldsToChange: Array<ModelField<BaseModel>> = props[
-        "fieldsToChange"
-      ] as Array<ModelField<BaseModel>>;
+    test("asks for the copy's name with the model's name column, so it starts filled in", () => {
+      const { modelType, fields } = page.plan;
 
       expect(
         getDuplicateNameColumn({
-          model: new page.modelType(),
-          fieldsToChange,
+          model: new modelType(),
+          fieldsToChange: fields,
         }),
       ).toBe("name");
 
       // The name comes first: the field the dialog opens on.
-      expect(Object.keys(fieldsToChange[0]?.field || {})).toEqual(["name"]);
-      expect(fieldsToChange[0]?.required).toBe(true);
+      expect(Object.keys(fields[0]?.field || {})).toEqual(["name"]);
+      expect(fields[0]?.required).toBe(true);
     });
 
     test("opens the copy: the route it is handed, with the copy's id, is the copy's own page", async () => {
@@ -334,14 +329,13 @@ describe.each(PAGES)(
       expect(opened.toString()).toContain(PROJECT_ID.toString());
     });
 
-    test("never copies the name, the record's id or what the server decides", async () => {
-      const props: Record<string, unknown> = await renderPage(page);
-      const copied: Array<string> = Object.keys(
-        (props["fieldsToDuplicate"] as Record<string, unknown>) || {},
+    test("never copies the record's id or what the server decides", () => {
+      const copied: Array<string> = getCopiedColumns(
+        page.plan.modelType,
+        page.plan.leftOut,
       );
 
       expect(copied.length).toBeGreaterThan(0);
-      expect(copied).not.toContain("name");
 
       for (const column of copied) {
         expect(column).not.toMatch(SERVER_DECIDED_COLUMN);
@@ -355,17 +349,15 @@ describe.each(PAGES)(
 );
 
 describe("the monitor's Duplicate", () => {
-  test("still asks whether the copy starts with monitoring off, and it does unless told otherwise", async () => {
-    const props: Record<string, unknown> = await renderPage(PAGES[1]!);
-    const fieldsToChange: Array<ModelField<Monitor>> = props[
-      "fieldsToChange"
-    ] as Array<ModelField<Monitor>>;
-
-    const disable: ModelField<Monitor> | undefined = fieldsToChange.find(
-      (field: ModelField<Monitor>): boolean => {
-        return Object.keys(field.field || {})[0] === "disableActiveMonitoring";
-      },
-    );
+  test("still asks whether the copy starts with monitoring off, and it does unless told otherwise", () => {
+    const disable: ModelField<Monitor> | undefined =
+      MonitorDuplicatePlan.fields.find(
+        (field: ModelField<Monitor>): boolean => {
+          return (
+            Object.keys(field.field || {})[0] === "disableActiveMonitoring"
+          );
+        },
+      );
 
     expect(disable).toBeDefined();
     expect(disable?.defaultValue).toBe(true);
@@ -373,124 +365,57 @@ describe("the monitor's Duplicate", () => {
 });
 
 describe("the on-call schedule's Duplicate", () => {
-  const schedulePage: DuplicatePage = PAGES.find(
-    (page: DuplicatePage): boolean => {
-      return page.modelType === OnCallDutyPolicySchedule;
-    },
-  )!;
-
-  afterEach(() => {
-    mockGetList.mockReset();
-    mockCreate.mockReset();
-  });
-
   /*
    * An office-hours schedule's copy is an office-hours schedule (#12654):
    * its layers' hours are told in the same time zone, and it covers only
    * them - not around the clock, with every evening a gap.
    */
-  test("copies when it is meant to have somebody on call: its time zone and its on-call hours", async () => {
-    const props: Record<string, unknown> = await renderPage(schedulePage);
-
+  test("copies when it is meant to have somebody on call: its time zone and its on-call hours", () => {
     expect(
-      Object.keys(props["fieldsToDuplicate"] as Record<string, unknown>).sort(),
+      getCopiedColumns(
+        OnCallDutyScheduleDuplicatePlan.modelType,
+        OnCallDutyScheduleDuplicatePlan.leftOut,
+      ).sort(),
     ).toEqual(
       [
+        "name",
         "description",
         "labels",
-        "projectId",
         "timezone",
         "coversOnlyActiveHours",
       ].sort(),
     );
   });
-
-  test("each layer of the copy keeps its hours and its holidays", async () => {
-    const holidayCalendarId: ObjectID = new ObjectID(
-      "0198c8ec-2a1d-7f0c-9e75-38419416cccc",
-    );
-    const layerId: ObjectID = new ObjectID(
-      "0198c8ec-2a1d-7f0c-9e75-38419416dddd",
-    );
-
-    mockGetList.mockImplementation(
-      async (args: { modelType: unknown; select: Record<string, unknown> }) => {
-        if (args.modelType !== OnCallDutyPolicyScheduleLayer) {
-          return null;
-        }
-
-        // The holidays are read with the layer.
-        expect(args.select["holidayCalendarId"]).toBe(true);
-
-        const layer: OnCallDutyPolicyScheduleLayer =
-          new OnCallDutyPolicyScheduleLayer();
-        layer.id = layerId;
-        layer.name = "Office hours";
-        layer.order = 1;
-        layer.startsAt = new Date("2026-12-07T07:00:00.000Z");
-        layer.handOffTime = new Date("2026-12-07T07:00:00.000Z");
-        layer.holidayCalendarId = holidayCalendarId;
-
-        return { data: [layer], count: 1, skip: 0, limit: 10 };
-      },
-    );
-
-    mockCreate.mockImplementation(async (args: { model: BaseModel }) => {
-      const created: BaseModel = args.model;
-      created.id = new ObjectID("0198c8ec-2a1d-7f0c-9e75-38419416eeee");
-      return { data: created };
-    });
-
-    const props: Record<string, unknown> = await renderPage(schedulePage);
-
-    const copy: OnCallDutyPolicySchedule = new OnCallDutyPolicySchedule();
-    copy.id = COPY_ID;
-    copy.projectId = PROJECT_ID;
-
-    await (
-      props["onDuplicateSuccess"] as (
-        copy: OnCallDutyPolicySchedule,
-      ) => Promise<void>
-    )(copy);
-
-    const createdLayers: Array<OnCallDutyPolicyScheduleLayer> =
-      mockCreate.mock.calls
-        .map((call: Array<unknown>): BaseModel => {
-          return (call[0] as { model: BaseModel }).model;
-        })
-        .filter((model: BaseModel): boolean => {
-          return model instanceof OnCallDutyPolicyScheduleLayer;
-        }) as Array<OnCallDutyPolicyScheduleLayer>;
-
-    expect(createdLayers).toHaveLength(1);
-    expect(createdLayers[0]!.onCallDutyPolicyScheduleId?.toString()).toBe(
-      COPY_ID.toString(),
-    );
-    expect(createdLayers[0]!.holidayCalendarId?.toString()).toBe(
-      holidayCalendarId.toString(),
-    );
-  });
 });
 
 describe("the form's Duplicate", () => {
-  const formPage: DuplicatePage = PAGES.find((page: DuplicatePage): boolean => {
-    return page.modelType === Form;
-  })!;
+  // The copy as it is saved, of an original with the same values.
+  const prepareFormCopy: (copy: Form) => Promise<void> = async (
+    copy: Form,
+  ): Promise<void> => {
+    await FormDuplicatePlan.prepareCopy?.(copy, new Form());
+  };
 
-  test("copies everything a form is built from", async () => {
-    const props: Record<string, unknown> = await renderPage(formPage);
-
+  test("copies everything a form is built from, and who may use it", () => {
     expect(
-      Object.keys(props["fieldsToDuplicate"] as Record<string, unknown>).sort(),
+      getCopiedColumns(
+        FormDuplicatePlan.modelType,
+        FormDuplicatePlan.leftOut,
+      ).sort(),
     ).toEqual(
       [
+        "name",
         "description",
         "targetType",
         "fields",
         "templates",
         "targetSettings",
         "successMessage",
+        "enableFollowUps",
+        "allowSignedInVisitorsToSeeAllRequests",
         "ipWhitelist",
+        "requireSignIn",
+        "requireSsoForLogin",
         "logoFileId",
         "logoAltText",
         "faviconFileId",
@@ -498,12 +423,9 @@ describe("the form's Duplicate", () => {
     );
   });
 
-  test("says what the copy has, and that it starts turned off", async () => {
-    const props: Record<string, unknown> = await renderPage(formPage);
-
-    expect(props["description"]).toBe(FormsCopy.duplicateFormNote);
-    expect(FormsCopy.duplicateFormNote).toContain("starts turned off");
-    expect(props["prepareCopy"]).toBe(prepareFormCopy);
+  test("says what the copy has, and that it starts off", () => {
+    expect(FormDuplicatePlan.description).toBe(FormsCopy.duplicateFormNote);
+    expect(FormsCopy.duplicateFormNote).toContain("starts off");
   });
 
   test("the copy is saved turned off, whatever the original was", async () => {
@@ -919,34 +841,83 @@ describe("the form's Duplicate", () => {
 describe("every Duplicate in the product", () => {
   // A JSX use of the component, generic or not: `<DuplicateModel` + space, `<` or end of line.
   const DUPLICATE_MODEL_JSX: RegExp = /<DuplicateModel[\s<]/;
+  // A list that copies by a plan (ModelTable), and the plans it brings in.
+  const LIST_WITH_PLAN: RegExp = /\bduplicatePlan=\{/;
+  const PLAN_IMPORT: RegExp =
+    /^import (\w+) from "[./]*Utils\/DuplicatePlans\/\1";$/m;
+  // A list that copies through its create form.
+  const LIST_WITH_FORM: RegExp = /\bshowDuplicateButton=/;
+  const LIST_OF_RULES: RegExp = /\/(\w+Rules)\.tsx$/;
 
   const scanRoots: Array<string> = listScanRoots(REPOSITORY_ROOT);
 
-  const filesDrawingDuplicate: Array<string> = scanRoots
+  const pages: Array<{ file: string; source: string }> = scanRoots
     .flatMap((root: string): Array<string> => {
       return listSourceFiles(root);
     })
     .filter((file: string): boolean => {
-      return (
-        file.endsWith(".tsx") &&
-        DUPLICATE_MODEL_JSX.test(fs.readFileSync(file, "utf8"))
-      );
+      return file.endsWith(".tsx");
     })
-    .map((file: string): string => {
-      return path.relative(REPOSITORY_ROOT, file).split(path.sep).join("/");
-    })
-    .sort();
+    .map((file: string): { file: string; source: string } => {
+      return {
+        file: path.relative(REPOSITORY_ROOT, file).split(path.sep).join("/"),
+        source: fs.readFileSync(file, "utf8"),
+      };
+    });
 
-  test("is read: the walk finds the Duplicate cards", () => {
+  const getFilesWith: (pattern: RegExp) => Array<string> = (
+    pattern: RegExp,
+  ): Array<string> => {
+    return pages
+      .filter((page: { source: string }): boolean => {
+        return pattern.test(page.source);
+      })
+      .map((page: { file: string }): string => {
+        return page.file;
+      })
+      .sort();
+  };
+
+  test("is read: the walk finds the Duplicate cards and lists", () => {
     expect(scanRoots.length).toBeGreaterThan(3);
-    expect(filesDrawingDuplicate).toContain(PAGES[0]!.file);
+    expect(getFilesWith(DUPLICATE_MODEL_JSX)).toContain(PAGES[0]!.file);
+    expect(getFilesWith(LIST_WITH_PLAN)).toContain(
+      `${DASHBOARD}/Pages/Dashboards/Dashboards.tsx`,
+    );
   });
 
-  test("is on one of the pages checked above", () => {
-    expect(filesDrawingDuplicate).toEqual(
+  test("on a page of its own is one of those checked above", () => {
+    expect(getFilesWith(DUPLICATE_MODEL_JSX)).toEqual(
       PAGES.map((page: DuplicatePage): string => {
         return page.file;
       }).sort(),
     );
+  });
+
+  // So a copy made in a list is the one made on the record's own page.
+  test("in a list goes by the one plan of its kind of record", () => {
+    const files: Array<string> = getFilesWith(LIST_WITH_PLAN);
+
+    expect(files).toEqual(
+      files.filter((file: string): boolean => {
+        return getFilesWith(PLAN_IMPORT).includes(file);
+      }),
+    );
+  });
+
+  /*
+   * A rule is copied in its create form, which asks for all there is to one:
+   * RuleCopies.test saves the form of each of these lists as it opens. A
+   * record with settings elsewhere, or parts, would lose them there.
+   */
+  test("through a list's create form is a rule's", () => {
+    const files: Array<string> = getFilesWith(LIST_WITH_FORM);
+
+    expect(files.length).toBeGreaterThan(5);
+    expect(
+      files.filter((file: string): boolean => {
+        return !LIST_OF_RULES.test(file);
+      }),
+    ).toEqual([]);
   });
 });

@@ -730,13 +730,9 @@ export const FormsCopy: {
   deleteSubmissionDescription:
     "Its answers and the submitter's name and email are removed. What it created, and its private note, are kept.",
 
-  /*
-   * A custom domain shows one form, so the copy gets none of this form's:
-   * "everything this form has" promised them. At most 150 characters, as
-   * every dialog description (ShortDescriptionsGuard).
-   */
+  // Said on the Duplicate card and in its dialog (FormDuplicatePlan).
   duplicateFormNote:
-    "The copy has everything but this form's custom domains, and a link of its own. It starts turned off: turn it on from its Share page when ready.",
+    "The copy has this form's questions and settings, with a new link, and starts off. Domains, SSO, private users and submissions stay with the original.",
 
   // The picture of a file question on its card.
   inputFile: "Drop a file here or choose one",

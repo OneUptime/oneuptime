@@ -169,7 +169,7 @@ Wil je een workflow pauzeren zonder hem te verwijderen, zet dan **Ingeschakeld**
 - Sleep blokken om ze te verplaatsen. De indeling wordt opgeslagen.
 - Om een lijn te verwijderen sleep je een van de uiteinden van het punt af en laat je het los op een lege plek van het canvas.
 - Om een blok te verwijderen klik je erop en gebruik je **Verwijderen** onderaan het instellingenvenster. Een blok of lijn selecteren en op Backspace drukken verwijdert het ook.
-- Eén blok dupliceren kan niet. **Workflow dupliceren** op de pagina **Instellingen** van de workflow kopieert het geheel. De naam van de kopie is al ingevuld, doorgenummerd voorbij de workflows van het project ("Nightly Sync" wordt gekopieerd als "Nightly Sync 2"), en de kopie opent, uitgeschakeld.
+- Eén blok dupliceren kan niet. **Workflow dupliceren** op de pagina **Instellingen** van de workflow kopieert de workflow, met zijn beschrijving en labels. De variabelen, **Uitvoeren als**, het webhookgeheim en de eigenaren blijven bij het origineel. De naam van de kopie is al ingevuld, doorgenummerd voorbij de workflows van het project ("Nightly Sync" wordt gekopieerd als "Nightly Sync 2"), en de kopie opent, uitgeschakeld.
 - Stapel blokken van boven naar beneden, zodat ze lezen in de richting waarin ze draaien — ingangen zitten aan de bovenrand, uitgangen aan de onderrand, dus de stroom gaat vanzelf naar beneden.
 
 ## Ongedaan maken, opnieuw doen en versiegeschiedenis

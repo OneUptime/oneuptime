@@ -37,6 +37,7 @@ import {
 } from "../../Components/OnCallPolicy/OnCallScheduleCreateForm";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import OnCallDutyScheduleDuplicatePlan from "../../Utils/DuplicatePlans/OnCallDutyScheduleDuplicatePlan";
 import Route from "Common/Types/API/Route";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import React, {
@@ -182,7 +183,7 @@ const OnCallDutyPage: FunctionComponent<
         showViewIdButton={true}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={OnCallDutyScheduleDuplicatePlan}
         isViewable={true}
         bulkActions={{
           buttons: [...labelBulkActions, ...ownerBulkActions],

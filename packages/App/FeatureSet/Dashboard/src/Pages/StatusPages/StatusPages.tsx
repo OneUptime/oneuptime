@@ -20,6 +20,7 @@ import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import StatusPageDuplicatePlan from "../../Utils/DuplicatePlans/StatusPageDuplicatePlan";
 import { getStatusPageCreateFormFields } from "../../Components/StatusPage/StatusPageCreateForm";
 import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelActions";
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
@@ -194,7 +195,7 @@ const StatusPages: FunctionComponent<PageComponentProps> = (): ReactElement => {
         deleteConfirmationWarning={ARCHIVE_INSTEAD_OF_DELETE}
         isEditable={false}
         isCreateable={true}
-        showDuplicateButton={true}
+        duplicatePlan={StatusPageDuplicatePlan}
         bulkActions={{
           buttons: [
             ...labelBulkActions,

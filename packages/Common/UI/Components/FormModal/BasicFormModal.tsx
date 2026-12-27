@@ -60,6 +60,8 @@ export interface ComponentProps<T extends GenericObject> {
    * it shows: its fields wait for it.
    */
   isSubmitting?: boolean | undefined;
+  // The way out waits while that action runs: closing would not stop it (Modal).
+  isCloseDisabled?: boolean | undefined;
   /*
    * Override whether dirty dialogs ask before discarding edits (Modal).
    * Defaults to true.

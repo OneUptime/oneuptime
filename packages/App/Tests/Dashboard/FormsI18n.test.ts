@@ -93,6 +93,8 @@ function listFeatureFiles(relativeDirectory: string): Array<string> {
 const FEATURE_FILES: Array<string> = [
   ...listFeatureFiles("Components/FormBuilder"),
   ...listFeatureFiles("Pages/Forms"),
+  // What a form's copy has, said on its Duplicate page.
+  "Utils/DuplicatePlans/FormDuplicatePlan.ts",
 ];
 
 // The menus' items and the breadcrumbs' last words.

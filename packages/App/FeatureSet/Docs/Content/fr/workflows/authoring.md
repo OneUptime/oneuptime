@@ -169,7 +169,7 @@ Pour mettre un flux de travail en pause sans le supprimer, désactivez **Activé
 - Faites glisser les blocs pour les déplacer. La disposition est enregistrée.
 - Pour supprimer une ligne, faites glisser l'une de ses extrémités hors du point et déposez-la sur une zone vide du canevas.
 - Pour supprimer un bloc, cliquez dessus et utilisez **Supprimer** au bas de sa boîte de dialogue de paramètres. Sélectionner un bloc ou une ligne et appuyer sur Retour arrière le supprime aussi.
-- Impossible de dupliquer un seul bloc. **Dupliquer : Flux de travail** sur la page **Paramètres** du flux de travail copie l'ensemble. Le nom de la copie est prérempli, numéroté au-delà des flux de travail du projet ("Nightly Sync" est copié en "Nightly Sync 2"), et la copie s'ouvre, désactivée.
+- Impossible de dupliquer un seul bloc. **Dupliquer : Flux de travail** sur la page **Paramètres** du flux de travail copie le flux de travail, avec sa description et ses étiquettes. Ses variables, **Exécuter en tant que**, le secret du webhook et les propriétaires restent sur l'original. Le nom de la copie est prérempli, numéroté au-delà des flux de travail du projet ("Nightly Sync" est copié en "Nightly Sync 2"), et la copie s'ouvre, désactivée.
 - Empilez les blocs de haut en bas pour qu'ils se lisent dans le sens où ils s'exécutent — les entrées sont sur le bord supérieur, les sorties sur le bord inférieur, si bien que le flux descend naturellement.
 
 ## Annuler, rétablir et historique des versions

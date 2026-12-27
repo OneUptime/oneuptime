@@ -169,7 +169,7 @@ Um einen Workflow zu pausieren, ohne ihn zu löschen, schalten Sie **Aktiviert**
 - Ziehen Sie Bausteine, um sie zu verschieben. Die Anordnung wird gespeichert.
 - Um eine Linie zu löschen, ziehen Sie eines ihrer Enden vom Punkt weg und lassen es auf einer leeren Stelle der Arbeitsfläche los.
 - Um einen Baustein zu löschen, klicken Sie darauf und verwenden **Löschen** unten in seinem Einstellungsdialog. Einen Baustein oder eine Linie auswählen und Backspace drücken entfernt sie ebenfalls.
-- Einen einzelnen Baustein können Sie nicht duplizieren. **Arbeitsablauf duplizieren** auf der Seite **Einstellungen** des Workflows kopiert das Ganze. Der Name der Kopie ist vorausgefüllt und über die Workflows des Projekts hinaus durchnummeriert ("Nightly Sync" wird zu "Nightly Sync 2"), und die Kopie öffnet sich, deaktiviert.
+- Einen einzelnen Baustein können Sie nicht duplizieren. **Arbeitsablauf duplizieren** auf der Seite **Einstellungen** des Workflows kopiert den Workflow mit seiner Beschreibung und seinen Beschriftungen. Variablen, **Ausführen als**, Webhook-Geheimnis und Eigentümer bleiben beim Original. Der Name der Kopie ist vorausgefüllt und über die Workflows des Projekts hinaus durchnummeriert ("Nightly Sync" wird zu "Nightly Sync 2"), und die Kopie öffnet sich, deaktiviert.
 - Ordnen Sie Bausteine von oben nach unten an, damit sie sich in der Richtung lesen, in der sie laufen – Eingänge sind am oberen Rand, Ausgänge am unteren, sodass der Ablauf ganz natürlich nach unten geht.
 
 ## Rückgängig machen, wiederholen und Versionsverlauf

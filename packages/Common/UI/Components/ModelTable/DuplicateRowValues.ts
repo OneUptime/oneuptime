@@ -32,7 +32,8 @@ import {
  * and the people and teams it adds among them, and what the page itself
  * fills in (a rule's owning teams). Saved as it opens, the copy does what
  * the original does. A record that is more than one form - a policy with its
- * escalation rules - is copied by DuplicateModelModal instead.
+ * escalation rules - is copied by its plan instead
+ * (DuplicateModel/DuplicatePlan).
  */
 
 /**
