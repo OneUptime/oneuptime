@@ -59,41 +59,46 @@ const vmware: Array<string> = getAllVMwareMetrics()
     return !name.startsWith("oneuptime.");
   });
 
+const SERVER_OR_PLUGIN_XCP_SERIES: RegExp = /^xcp_(ng\.|xostor_)/;
+
 /*
  * The server works out "xcp_ng." series itself, and XOSTOR's come from Xen
- * Orchestra's own plugin. The probe adds "xcp_" to the names it holds.
+ * Orchestra's own plugin. The probe writes XAPI-record series with "xcp_" in
+ * full and prefixes "xcp_" onto the RRD names it holds.
  */
 const xcpNg: Array<string> = getAllXcpNgMetrics()
   .map((metric: XcpNgMetricDefinition): string => {
     return metric.metricName;
   })
   .filter((name: string): boolean => {
-    return name.startsWith("xcp_") && !/^xcp_(ng\.|xostor_)/.test(name);
-  })
-  .map((name: string): string => {
-    return name.slice("xcp_".length);
+    return name.startsWith("xcp_") && !SERVER_OR_PLUGIN_XCP_SERIES.test(name);
   });
 
-const READ_BY_A_PROBE: Array<[string, string, Array<string>, Array<string>]> = [
-  ["a vCenter", "vmware", vmware, VMWARE_SERIES_OF_THE_AGENT_ALONE],
-  ["an XCP-ng pool", "xcp_ng", xcpNg, []],
+const READ_BY_A_PROBE: Array<
+  [string, string, Array<string>, Array<string>, string | undefined]
+> = [
+  ["a vCenter", "vmware", vmware, VMWARE_SERIES_OF_THE_AGENT_ALONE, undefined],
+  ["an XCP-ng pool", "xcp_ng", xcpNg, [], "xcp_"],
   [
     "a Dell PowerMax",
     "storage_array/powermax.rs",
     [...Object.values(POWERMAX_METRICS), ...Object.values(POWERMAX_LABELS)],
     [],
+    undefined,
   ],
   [
     "an HPE Nimble or Alletra 5000/6000",
     "storage_array/hpe_nimble.rs",
     [...Object.values(HPE_NIMBLE_METRICS), ...Object.values(HPE_NIMBLE_LABELS)],
     [],
+    undefined,
   ],
   [
     "an HPE 3PAR, Primera or Alletra 9000",
     "storage_array/hpe_wsapi.rs",
     [...Object.values(HPE_WSAPI_METRICS), ...Object.values(HPE_WSAPI_LABELS)],
     [],
+    undefined,
   ],
 ];
 
@@ -105,6 +110,7 @@ describe("the series and labels a probe sends", () => {
       module: string,
       known: Array<string>,
       notSent: Array<string>,
+      dynamicPrefix: string | undefined,
     ) => {
       const probe: string = readRustModuleSource(path.join(PROBE, module));
 
@@ -112,7 +118,15 @@ describe("the series and labels a probe sends", () => {
       expect(
         known
           .filter((name: string): boolean => {
-            return !probe.includes(`"${name}"`);
+            if (probe.includes(`"${name}"`)) {
+              return false;
+            }
+
+            if (dynamicPrefix && name.startsWith(dynamicPrefix)) {
+              return !probe.includes(`"${name.slice(dynamicPrefix.length)}"`);
+            }
+
+            return true;
           })
           .sort(),
       ).toEqual(notSent);
