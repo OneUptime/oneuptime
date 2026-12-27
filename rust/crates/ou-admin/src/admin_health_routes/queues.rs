@@ -11,7 +11,7 @@ use axum::extract::{Extension, Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_jobs::{queue_of, QUEUE_OF_SQL};
+use ou_jobs::{queue_of, JobError, PgJobQueue, QUEUE_OF_SQL};
 use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -373,140 +373,62 @@ pub(crate) async fn handle_get_queue_failures(State(state): State<AdminState>) -
     json_ok(collect_queue_failures(&state).await)
 }
 
-/// Retries dead-letter jobs for `queue_name` and its parts (and optionally a single normalized
-/// `job_name`). Each goes back under the name it was kept under.
-pub(super) async fn retry_queue_dead_letters(
+/// The failed jobs kept of `queue` and its parts, or those of the job `job` alone, by the name
+/// they are counted under.
+async fn failed_jobs_of(
     pool: &PgPool,
-    queue_name: Option<&str>,
-    job_name: Option<&str>,
-) -> Result<u64, sqlx::Error> {
-    if !pg_table_exists(pool, "ou_job_dead_letters").await
-        || !pg_table_exists(pool, "ou_jobs").await
-    {
-        return Ok(0);
+    queue: &str,
+    job: Option<&str>,
+) -> Result<Vec<i64>, sqlx::Error> {
+    if !pg_table_exists(pool, "ou_job_dead_letters").await {
+        return Ok(Vec::new());
     }
-    let mut tx = pool.begin().await?;
-    let rows = match queue_name {
-        Some(q) => {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"
-                SELECT "id", "queue", "payload"
-                FROM "ou_job_dead_letters"
-                WHERE $1 IN ("queue", {QUEUE_OF_SQL})
-                FOR UPDATE
-                "#
-            )))
-            .bind(q)
-            .fetch_all(&mut *tx)
-            .await?
-        }
-        None => {
-            sqlx::query(
-                r#"
-                SELECT "id", "queue", "payload"
-                FROM "ou_job_dead_letters"
-                FOR UPDATE
-                "#,
-            )
-            .fetch_all(&mut *tx)
-            .await?
-        }
-    };
-
-    let mut matched: Vec<(i64, String, Value)> = Vec::new();
-    for row in rows {
-        let id: i64 = row.try_get("id")?;
-        let queue: String = row.try_get("queue")?;
-        let payload: Value = row.try_get("payload")?;
-        if let Some(target_job) = job_name {
-            if job_group_name(&job_name_of(&queue, &payload)) != target_job {
-                continue;
-            }
-        }
-        matched.push((id, queue, payload));
-    }
-
-    if matched.is_empty() {
-        tx.commit().await?;
-        return Ok(0);
-    }
-
-    let ids: Vec<i64> = matched.iter().map(|(id, _, _)| *id).collect();
-    sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "id" = ANY($1)"#)
-        .bind(&ids)
-        .execute(&mut *tx)
-        .await?;
-
-    let mut requeued: u64 = 0;
-    for (_, queue, payload) in matched {
-        sqlx::query(
-            r#"
-            INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "available_at")
-            VALUES ($1, $2, 'queued', 0, NOW())
-            "#,
-        )
-        .bind(queue)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await?;
-        requeued += 1;
-    }
-    tx.commit().await?;
-    Ok(requeued)
+    let kept: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "id", COALESCE(NULLIF("payload"->>'jobName', ''), "queue")
+           FROM "ou_job_dead_letters"
+           WHERE $1 IN ("queue", {QUEUE_OF_SQL})"#
+    )))
+    .bind(queue)
+    .fetch_all(pool)
+    .await?;
+    let is_asked = |name: &str| job.is_none_or(|job| job_group_name(name) == job);
+    Ok(kept
+        .into_iter()
+        .filter(|(_, name)| is_asked(name))
+        .map(|(id, _)| id)
+        .collect())
 }
 
-/// Discards dead-letter jobs for `queue_name` and its parts (and optionally a single normalized
-/// `job_name`).
-async fn discard_queue_dead_letters(
+/// Queues the failed jobs of `queue` and its parts once more, or those of the job `job` alone, each
+/// under the name it was kept under, and says how many.
+pub(super) async fn retry_failed_jobs_of(
     pool: &PgPool,
-    queue_name: &str,
-    job_name: Option<&str>,
+    queue: &str,
+    job: Option<&str>,
+) -> Result<u64, JobError> {
+    let failed = failed_jobs_of(pool, queue, job).await?;
+    let queued = PgJobQueue::new(pool.clone())
+        .retry_dead_letters(&failed)
+        .await?;
+    Ok(u64::try_from(queued.len()).unwrap_or(u64::MAX))
+}
+
+/// Discards the failed jobs of `queue` and its parts, or those of the job `job` alone, and says
+/// how many.
+async fn discard_failed_jobs_of(
+    pool: &PgPool,
+    queue: &str,
+    job: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
-    if !pg_table_exists(pool, "ou_job_dead_letters").await {
+    let failed = failed_jobs_of(pool, queue, job).await?;
+    if failed.is_empty() {
         return Ok(0);
     }
-    let Some(target_job) = job_name else {
-        let res = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"DELETE FROM "ou_job_dead_letters" WHERE $1 IN ("queue", {QUEUE_OF_SQL})"#
-        )))
-        .bind(queue_name)
+    let discarded = sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "id" = ANY($1)"#)
+        .bind(&failed)
         .execute(pool)
         .await?;
-        return Ok(res.rows_affected());
-    };
-
-    let mut tx = pool.begin().await?;
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"
-        SELECT "id", "queue", "payload"
-        FROM "ou_job_dead_letters"
-        WHERE $1 IN ("queue", {QUEUE_OF_SQL})
-        FOR UPDATE
-        "#
-    )))
-    .bind(queue_name)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let mut ids: Vec<i64> = Vec::new();
-    for row in rows {
-        let id: i64 = row.try_get("id")?;
-        let queue: String = row.try_get("queue")?;
-        let payload: Value = row.try_get("payload")?;
-        if job_group_name(&job_name_of(&queue, &payload)) == target_job {
-            ids.push(id);
-        }
-    }
-    if ids.is_empty() {
-        tx.commit().await?;
-        return Ok(0);
-    }
-    let res = sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "id" = ANY($1)"#)
-        .bind(&ids)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(res.rows_affected())
+    Ok(discarded.rows_affected())
 }
 
 /// Writes an `InstanceHealthLog` entry matching Node's `QueueFailedJobsAudit.record`.
@@ -608,7 +530,7 @@ pub(crate) async fn handle_post_queue_failed_jobs_retry(
         Err(msg) => return bad_data(&headers, &msg),
     };
     let count = match state.postgres_pool() {
-        Some(pool) => match retry_queue_dead_letters(pool, Some(queue), job.as_deref()).await {
+        Some(pool) => match retry_failed_jobs_of(pool, queue, job.as_deref()).await {
             Ok(n) => n,
             Err(err) => {
                 tracing::error!(error = %err, queue = %queue, "failed to retry dead-letter jobs");
@@ -650,7 +572,7 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
         Err(msg) => return bad_data(&headers, &msg),
     };
     let count = match state.postgres_pool() {
-        Some(pool) => match discard_queue_dead_letters(pool, queue, job.as_deref()).await {
+        Some(pool) => match discard_failed_jobs_of(pool, queue, job.as_deref()).await {
             Ok(n) => n,
             Err(err) => {
                 tracing::error!(error = %err, queue = %queue, "failed to discard dead-letter jobs");
