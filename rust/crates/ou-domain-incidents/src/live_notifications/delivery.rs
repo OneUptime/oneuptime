@@ -1,6 +1,7 @@
 //! Per-channel on-call page delivery, push notification logging, timeline CAS
 //! updates, timing telemetry, and workspace channel auto-invites.
 
+use super::first_tries::FirstTries;
 use super::on_its_way::OnItsWay;
 use super::test_page_facts::TestPageFacts;
 use super::unusable::UnusableLine;
@@ -1195,15 +1196,15 @@ impl LiveNotificationDispatcher {
     }
 
     /// Tells the feed of the notifications [`Self::write_notifications`] wrote, and sends them
-    /// behind whoever pages.
+    /// behind whoever pages. What tells how that ended.
     pub(super) async fn send_behind(
         &self,
         page: PageToSend,
         notifications: Vec<NotificationToSend>,
-    ) {
+    ) -> FirstTries {
         let ids: Vec<Uuid> = notifications.iter().map(|sent| sent.id).collect();
         self.tell_feed_of(&ids).await;
-        self.send_each(page, notifications);
+        self.send_each(page, notifications)
     }
 
     /// Tells the feed of the notifications, or the lines, that were `written`.
@@ -1213,23 +1214,37 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Sends the notifications behind whoever pages.
-    pub(super) fn send_each(&self, page: PageToSend, notifications: Vec<NotificationToSend>) {
+    /// Sends the notifications behind whoever pages. What tells how that ended.
+    pub(super) fn send_each(
+        &self,
+        page: PageToSend,
+        notifications: Vec<NotificationToSend>,
+    ) -> FirstTries {
         let sending = Arc::new((self.clone(), page));
+        let mut first_tries = FirstTries::default();
         for notification in notifications {
             let sending = Arc::clone(&sending);
             let on_its_way = OnItsWay::start(&self.pool, notification.id);
+            let first_try = first_tries.add(notification.target.channel);
             on_their_way::send(notification.target.channel, async move {
                 let (dispatcher, page) = &*sending;
                 // Boxed, so that one that stands in line takes little room.
-                Box::pin(dispatcher.send_notification(page, &notification)).await;
+                let not_taken = Box::pin(dispatcher.send_notification(page, &notification)).await;
                 drop(on_its_way);
+                // Of most pages nobody asks.
+                let _ = first_try.send(not_taken);
             });
         }
+        first_tries
     }
 
-    /// Sends one notification, and writes what became of it.
-    async fn send_notification(&self, of: &PageToSend, notification: &NotificationToSend) {
+    /// Sends one notification, and writes what became of it. What the log says of one that its
+    /// channel did not take; `None` once it did.
+    async fn send_notification(
+        &self,
+        of: &PageToSend,
+        notification: &NotificationToSend,
+    ) -> Option<String> {
         let timeline_id_str = notification.id.to_string();
         let stored_in_cache = match (self.cache.as_deref(), of.page_start, of.scheduled_send) {
             (Some(cache), Some(start), _) => {
@@ -1241,12 +1256,8 @@ impl LiveNotificationDispatcher {
             _ => false,
         };
         let result = self.deliver_to_method(of, notification).await;
-        let succeeded = result.is_ok();
-        self.write_what_became(of, notification.id, result).await;
-        if !succeeded {
-            self.look_at_level_of(&of.page);
-        }
-        if succeeded {
+        let not_taken = self.write_what_became(of, notification.id, result).await;
+        if not_taken.is_none() {
             self.record_accepted_notification_timing(
                 &of.page,
                 &notification.target,
@@ -1259,12 +1270,14 @@ impl LiveNotificationDispatcher {
                 },
             )
             .await;
-        } else if stored_in_cache {
-            if let Some(cache) = self.cache.as_deref() {
+        } else {
+            self.look_at_level_of(&of.page);
+            if let Some(cache) = self.cache.as_deref().filter(|_| stored_in_cache) {
                 let _ = timing::take_page_start_of(cache, &timeline_id_str).await;
                 let _ = timing::take_due_time_of(cache, &timeline_id_str).await;
             }
         }
+        not_taken
     }
 
     /// Resolves the page start or scheduled send moment active as this notification is created:

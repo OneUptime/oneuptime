@@ -140,13 +140,13 @@ impl SendResultObserver for FeedOfSendResults {
 impl LiveNotificationDispatcher {
     /// Writes what became of the notification `id` of the page `of`, and tells the feed of it.
     /// One that another try may bring out stays "Sending" and says why, but for a test page:
-    /// whoever sends that sees at once what is wrong.
+    /// whoever sends that sees at once what is wrong. What its line says when it did not go out.
     pub(super) async fn write_what_became(
         &self,
         of: &PageToSend,
         id: Uuid,
         result: Result<String, NotSent>,
-    ) {
+    ) -> Option<String> {
         let (status, line) = match result {
             Ok(line) => ("Sent", line),
             Err(not_sent) => match line_while_waiting(&not_sent) {
@@ -155,8 +155,9 @@ impl LiveNotificationDispatcher {
             },
         };
         let before = self.write_result(id, status, &line).await;
+        let not_taken = (status != "Sent").then_some(line);
         let Some(feed) = &self.paging_feed else {
-            return;
+            return not_taken;
         };
         let was_told = of.told_before.contains(&id);
         match before {
@@ -176,6 +177,7 @@ impl LiveNotificationDispatcher {
         if was_told && status == "Sent" {
             feed.notification_went_out_after_all(id).await;
         }
+        not_taken
     }
 
     /// Writes `status` and `line` on the notification `id` while it is still "Sending", also when

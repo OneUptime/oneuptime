@@ -6,6 +6,7 @@
 
 mod calendar;
 mod delivery;
+mod first_tries;
 mod loading;
 mod on_its_way;
 mod page_call;
@@ -50,6 +51,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime};
 #[cfg(test)]
 use delivery::paged_record;
 use delivery::NotificationToSend;
+use first_tries::FirstTries;
 use loading::PagingSwitches;
 use ou_cache::CacheBackend;
 use ou_config::escape::escape_html;
@@ -825,7 +827,9 @@ impl LiveNotificationDispatcher {
                     self.write_notifications(page, &rule.claim, &[], &not_sent)
                         .await?;
                 }
-                self.note_fallback(page, &scope, why, fallback).await?;
+                let nothing_sent = FirstTries::default();
+                self.note_fallback(page, &scope, why, fallback, nothing_sent)
+                    .await?;
                 return Ok(DispatchPageOutcome::NotSent);
             }
             PagePlan::OptedOut => {
@@ -898,13 +902,14 @@ impl LiveNotificationDispatcher {
             }
             has_rules_left = true;
         }
-        self.send_behind(to_send, notifications).await;
+        let first_tries = self.send_behind(to_send, notifications).await;
 
         let noted = if let Some((why, fallback)) = fallback {
             // What it says of the page names the methods that cannot be used: the feed is told
             // of them with it.
             cannot_be_sent.clear();
-            self.note_fallback(page, &scope, why, fallback).await
+            self.note_fallback(page, &scope, why, fallback, first_tries)
+                .await
         } else {
             let status = if has_rules_left {
                 UserOnCallPageStatus::Executing
