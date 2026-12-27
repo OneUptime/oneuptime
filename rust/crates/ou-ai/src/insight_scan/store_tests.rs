@@ -6,6 +6,7 @@ use uuid::Uuid;
 use super::{upsert_candidates, MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN};
 use crate::insight_scan::turns::turn_of;
 use crate::insight_scan::InsightCandidate;
+use crate::store::{AiInsightAction, AiPipelineStore as _, PgAiPipelinesStore};
 
 fn candidate(fp: &str, insight_type: &'static str, severity: &'static str) -> InsightCandidate {
     InsightCandidate {
@@ -212,6 +213,77 @@ async fn a_dismissed_finding_is_filed_again_after_30_days_or_when_it_gets_worse(
             (filed.created.len() == 1, filed.suppressed == 1),
             (is_filed, !is_filed),
             "{closed:?}, then {severity}"
+        );
+    }
+    Ok(())
+}
+
+/// Whoever says that a finding is true may resolve it days later: it is quiet from then on.
+#[tokio::test]
+async fn a_finding_confirmed_days_before_it_was_resolved_stays_quiet_for_a_day(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = project(&pool).await?;
+    let store = PgAiPipelinesStore::new(pool.clone());
+    let found = [candidate("fp", "ErrorLogSpike", "Medium")];
+    let resolved_at = Utc::now();
+    let confirmed_at = resolved_at - Duration::days(3);
+
+    let filed = upsert_candidates(&pool, project_id, &found, confirmed_at).await;
+    let insight = filed.created.first().ok_or("not filed")?.to_string();
+    let confirm = AiInsightAction::Verdict {
+        verdict: "Confirmed".to_string(),
+        user_id: None,
+    };
+    store.apply_insight_action(&insight, confirm).await?;
+    sqlx::query(r#"UPDATE "AIInsight" SET "humanVerdictAt" = $1"#)
+        .bind(confirmed_at)
+        .execute(&pool)
+        .await?;
+    let still_open = upsert_candidates(&pool, project_id, &found, resolved_at).await;
+    assert_eq!(still_open.refreshed, 1);
+    let resolve = AiInsightAction::Resolve { user_id: None };
+    store.apply_insight_action(&insight, resolve).await?;
+
+    for (hours_later, is_filed) in [(0, false), (23, false), (25, true)] {
+        let now = resolved_at + Duration::hours(hours_later);
+        let again = upsert_candidates(&pool, project_id, &found, now).await;
+        assert_eq!(
+            (again.created.len() == 1, again.suppressed == 1),
+            (is_filed, !is_filed),
+            "{hours_later} hours after it was resolved"
+        );
+    }
+    Ok(())
+}
+
+/// Dismissing always writes its own verdict time, so the 30 days count from that verdict.
+#[tokio::test]
+async fn a_dismissed_finding_counts_its_30_days_from_its_verdict(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = project(&pool).await?;
+    let found = [candidate("fp", "ErrorLogSpike", "Medium")];
+    let now = Utc::now();
+
+    let filed = upsert_candidates(&pool, project_id, &found, now).await;
+    let insight_id = *filed.created.first().ok_or("not filed")?;
+    for (days_ago, is_filed) in [(0, false), (29, false), (31, true)] {
+        sqlx::query(
+            r#"UPDATE "AIInsight"
+                  SET "status" = 'Dismissed', "humanVerdict" = 'Dismissed',
+                      "humanVerdictAt" = $2
+                WHERE "_id" = $1"#,
+        )
+        .bind(insight_id)
+        .bind(now - Duration::days(days_ago))
+        .execute(&pool)
+        .await?;
+        let again = upsert_candidates(&pool, project_id, &found, now).await;
+        assert_eq!(
+            (again.created.len() == 1, again.suppressed == 1),
+            (is_filed, !is_filed),
+            "{days_ago} days after dismissal"
         );
     }
     Ok(())
