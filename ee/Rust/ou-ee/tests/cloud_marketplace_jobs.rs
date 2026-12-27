@@ -523,22 +523,23 @@ async fn reports(pool: &PgPool, purchase: Uuid) -> Fallible<Vec<StoredReport>> {
     .bind(purchase)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .iter()
-        .map(|row| StoredReport {
-            id: row.get("_id"),
-            status: row.get("status"),
-            quantity: row.get("quantity"),
-            attempts: row.get("attempts"),
-            period_start: row.get("periodStart"),
-            period_end: row.get("periodEnd"),
-            external_report_id: row.get("externalReportId"),
-            last_error: row.get("lastError"),
-            breakdown: row
-                .get::<Option<Value>, _>("breakdown")
-                .unwrap_or(Value::Null),
+    rows.iter()
+        .map(|row| {
+            Ok(StoredReport {
+                id: row.try_get("_id")?,
+                status: row.try_get("status")?,
+                quantity: row.try_get("quantity")?,
+                attempts: row.try_get("attempts")?,
+                period_start: row.try_get("periodStart")?,
+                period_end: row.try_get("periodEnd")?,
+                external_report_id: row.try_get("externalReportId")?,
+                last_error: row.try_get("lastError")?,
+                breakdown: row
+                    .try_get::<Option<Value>, _>("breakdown")?
+                    .unwrap_or(Value::Null),
+            })
         })
-        .collect())
+        .collect()
 }
 
 async fn only_report(pool: &PgPool, purchase: Uuid) -> Fallible<StoredReport> {
@@ -568,7 +569,7 @@ async fn project_statuses(pool: &PgPool, project: Uuid) -> Fallible<(String, Str
     .bind(project)
     .fetch_one(pool)
     .await?;
-    Ok((row.get(0), row.get(1)))
+    Ok((row.try_get(0)?, row.try_get(1)?))
 }
 
 /// Whole cents of what an hour-priced period costs, as Node adds it up: each
@@ -684,7 +685,10 @@ async fn an_aws_purchase_is_billed_its_last_hour_of_seats_monitors_telemetry_and
             .bind(id)
             .fetch_one(&pool)
             .await?;
-            Ok::<_, sqlx::Error>((row.get::<bool, _>(0), row.get::<Option<Uuid>, _>(1)))
+            Ok::<_, sqlx::Error>((
+                row.try_get::<bool, _>(0)?,
+                row.try_get::<Option<Uuid>, _>(1)?,
+            ))
         }
     };
     assert_eq!(claimed(unbilled).await?, (true, Some(report.id)));
@@ -701,10 +705,10 @@ async fn an_aws_purchase_is_billed_its_last_hour_of_seats_monitors_telemetry_and
     // The purchase is billed up to the report's end, carrying the fraction of a cent.
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?,
         Some(report.period_end)
     );
-    let carried: f64 = row.get("carried");
+    let carried: f64 = row.try_get("carried")?;
     let total = report.breakdown["totalInUSD"].as_f64().unwrap_or_default();
     assert!(
         (carried - (total - units as f64 / 100.0)).abs() < 1e-9,
@@ -718,8 +722,8 @@ async fn an_aws_purchase_is_billed_its_last_hour_of_seats_monitors_telemetry_and
     .bind(project)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(project_row.get::<Option<i32>, _>(0), Some(3));
-    assert_eq!(project_row.get::<Option<i32>, _>(1), Some(2));
+    assert_eq!(project_row.try_get::<Option<i32>, _>(0)?, Some(3));
+    assert_eq!(project_row.try_get::<Option<i32>, _>(1)?, Some(2));
     Ok(())
 }
 
@@ -824,13 +828,15 @@ async fn a_buyer_aws_no_longer_bills_fails_the_report_and_the_purchase_is_read_a
     assert_eq!(seen[1].json(), json!({ "agreementId": AGREEMENT }));
 
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
     assert_eq!(
-        row.get::<Option<String>, _>("externalState").as_deref(),
+        row.try_get::<Option<String>, _>("externalState")?
+            .as_deref(),
         Some("CANCELLED")
     );
     assert_eq!(
-        row.get::<Option<String>, _>("externalOfferId").as_deref(),
+        row.try_get::<Option<String>, _>("externalOfferId")?
+            .as_deref(),
         Some("offer-pay-as-you-go")
     );
     assert_eq!(
@@ -1175,13 +1181,15 @@ async fn a_google_cloud_order_that_ended_is_billed_to_now_and_ends_its_project()
     assert_eq!(report.status, "Reported");
     assert_eq!(report.breakdown["isFinal"], json!(true));
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
     assert_eq!(
-        row.get::<Option<String>, _>("externalState").as_deref(),
+        row.try_get::<Option<String>, _>("externalState")?
+            .as_deref(),
         Some("ENTITLEMENT_CANCELLED")
     );
     assert_eq!(
-        row.get::<Option<String>, _>("externalOfferId").as_deref(),
+        row.try_get::<Option<String>, _>("externalOfferId")?
+            .as_deref(),
         Some(GOOGLE_SERVICE)
     );
     assert_eq!(
@@ -1525,7 +1533,7 @@ async fn telemetry_staged_in_the_trial_is_waived_and_seats_are_free_until_it_end
     // The hour is done with, and the telemetry is never billed.
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?,
         Some(start_of_hour(Utc::now()))
     );
     let claimed: bool = sqlx::query_scalar(
@@ -1646,7 +1654,7 @@ async fn aws_gets_one_report_an_hour_and_the_next_one_waits() -> TestResult {
     assert!(marketplaces.aws.seen().is_empty());
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?,
         Some(half_past)
     );
     Ok(())
@@ -1690,9 +1698,9 @@ async fn a_purchase_of_a_marketplace_not_set_up_here_is_left_as_it_is() -> TestR
     }
     assert!(reports(&pool, purchase).await?.is_empty());
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert_eq!(row.try_get::<String, _>("status")?, "Active");
     assert!(row
-        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastSyncedAt")?
         .is_none());
     Ok(())
 }
@@ -1859,29 +1867,32 @@ async fn a_subscription_microsoft_ended_is_billed_to_now_and_ends_its_project() 
     assert_eq!(report.external_report_id.as_deref(), Some("ue-final"));
 
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
     assert_eq!(
-        row.get::<Option<String>, _>("externalState").as_deref(),
+        row.try_get::<Option<String>, _>("externalState")?
+            .as_deref(),
         Some("Unsubscribed")
     );
     assert_eq!(
-        row.get::<Option<String>, _>("externalOfferId").as_deref(),
+        row.try_get::<Option<String>, _>("externalOfferId")?
+            .as_deref(),
         Some("oneuptime-cloud")
     );
     assert_eq!(
-        row.get::<Option<String>, _>("externalCustomerId")
+        row.try_get::<Option<String>, _>("externalCustomerId")?
             .as_deref(),
         Some("acme-tenant")
     );
     assert_eq!(
-        row.get::<Option<String>, _>("purchaserEmail").as_deref(),
+        row.try_get::<Option<String>, _>("purchaserEmail")?
+            .as_deref(),
         Some("buyer@acme.test")
     );
     assert!(row
-        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastSyncedAt")?
         .is_some());
     let details: Value = row
-        .get::<Option<Value>, _>("details")
+        .try_get::<Option<Value>, _>("details")?
         .unwrap_or(Value::Null);
     assert_eq!(details["termUnit"], json!("P1M"));
     assert_eq!(details["beneficiaryEmail"], json!("ops@acme.test"));
@@ -1949,13 +1960,13 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
     assert_eq!(result.records_processed, 2);
     assert_eq!(marketplaces.aws.seen().len(), 1);
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert_eq!(row.try_get::<String, _>("status")?, "Active");
     assert!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil")
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?
             .is_some_and(|at| at >= before_sync),
         "reinstated purchase should advance usageReportedUntil to now (#16295)"
     );
-    assert_eq!(row.get::<f64, _>("carried"), 0.0);
+    assert_eq!(row.try_get::<f64, _>("carried")?, 0.0);
     assert_eq!(
         project_statuses(&pool, project).await?,
         ("active".to_string(), "active".to_string())
@@ -1995,16 +2006,16 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
     let still_active = purchase_row(&pool, purchase).await?;
     assert_eq!(
         still_active
-            .get::<Option<DateTime<Utc>>, _>("usageReportedUntil")
+            .try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?
             .map(|at| at.timestamp()),
         Some(active_cursor.timestamp())
     );
-    assert!((still_active.get::<f64, _>("carried") - 0.0061).abs() < 1e-6);
+    assert!((still_active.try_get::<f64, _>("carried")? - 0.0061).abs() < 1e-6);
 
     let untouched = purchase_row(&pool, unread).await?;
-    assert_eq!(untouched.get::<String, _>("status"), "Pending");
+    assert_eq!(untouched.try_get::<String, _>("status")?, "Pending");
     assert!(untouched
-        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastSyncedAt")?
         .is_none());
     Ok(())
 }
@@ -2046,7 +2057,7 @@ async fn a_purchase_that_cannot_be_read_back_is_logged_and_the_others_are_read()
         result.summary
     );
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert_eq!(row.try_get::<String, _>("status")?, "Active");
     Ok(())
 }
 
@@ -2063,9 +2074,9 @@ async fn a_purchase_read_back_unchanged_changes_nothing_but_when_it_was_read() -
     let executor = marketplaces.executor(&pool, cloud_env())?;
     run(&executor, "Marketplace:SyncPurchases").await?;
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert_eq!(row.try_get::<String, _>("status")?, "Active");
     assert!(row
-        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastSyncedAt")?
         .is_some());
     assert_eq!(
         project_statuses(&pool, project).await?,
@@ -2081,7 +2092,7 @@ async fn a_purchase_read_back_unchanged_changes_nothing_but_when_it_was_read() -
     marketplaces.aws.answer_json(200, cancelled);
     run(&executor, "Marketplace:SyncPurchases").await?;
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
     assert_eq!(
         project_statuses(&pool, project).await?,
         ("active".to_string(), "active".to_string())
@@ -2209,7 +2220,7 @@ async fn a_purchase_ends_even_when_its_last_usage_cannot_be_billed() -> TestResu
     assert!(!context.report.has_failed());
     assert_eq!(reports(&pool, purchase).await?.len(), 1);
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
 
     // Another one's last report cannot be written.
     let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
@@ -2234,7 +2245,7 @@ async fn a_purchase_ends_even_when_its_last_usage_cannot_be_billed() -> TestResu
     assert!(!context.report.has_failed());
     assert!(reports(&pool, purchase).await?.is_empty());
     let row = purchase_row(&pool, purchase).await?;
-    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(row.try_get::<String, _>("status")?, "Cancelled");
     assert_eq!(
         project_statuses(&pool, project).await?,
         ("canceled".to_string(), "canceled".to_string())
@@ -2277,7 +2288,7 @@ async fn a_buyer_aws_no_longer_bills_stays_as_it_is_until_the_purchase_can_be_re
         assert!(!context.report.has_failed());
         assert_eq!(only_report(&pool, purchase).await?.status, "Failed");
         let row = purchase_row(&pool, purchase).await?;
-        assert_eq!(row.get::<String, _>("status"), "Active");
+        assert_eq!(row.try_get::<String, _>("status")?, "Active");
     }
     Ok(())
 }
@@ -2350,7 +2361,7 @@ async fn a_report_that_cannot_be_written_claims_nothing_and_fails_the_run() -> T
     assert_eq!(charge_report, None);
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?,
         Some(start_of_hour(Utc::now()) - ChronoDuration::hours(1))
     );
     assert!(marketplaces.aws.seen().is_empty());
@@ -2665,7 +2676,7 @@ async fn a_deleted_projects_last_usage_is_billed_and_its_purchase_freed() -> Tes
     );
     let row = purchase_row(&pool, purchase).await?;
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        row.try_get::<Option<DateTime<Utc>>, _>("usageReportedUntil")?,
         Some(report.period_end)
     );
     // Sent after: one record, filed in the hour the report ends in.

@@ -380,18 +380,17 @@ async fn reports(
     .bind(purchase)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|row| {
-            let breakdown: Option<Value> = row.get("breakdown");
-            (
-                row.get("quantity"),
-                row.get("status"),
+            let breakdown: Option<Value> = row.try_get("breakdown")?;
+            Ok((
+                row.try_get("quantity")?,
+                row.try_get("status")?,
                 breakdown.map_or(Value::Null, |breakdown| breakdown["isFinal"].clone()),
-                row.get("externalReportId"),
-            )
+                row.try_get("externalReportId")?,
+            ))
         })
-        .collect())
+        .collect()
 }
 
 /// A project billed through `marketplace`, on a plan with no price and with no monitors, so a

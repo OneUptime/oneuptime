@@ -4,4 +4,6 @@ too-many-lines-threshold = 300
 # (#17559), matching rust/clippy.toml.
 disallowed-methods = [
   { path = "reqwest::ClientBuilder::connect_timeout", reason = "use ou_http_kit::connecting_within", allow-invalid = true },
+  { path = "sqlx::Row::get", reason = "use try_get (#17327)", allow-invalid = true },
+  { path = "sqlx::Row::get_unchecked", reason = "use try_get (#17327)", allow-invalid = true },
 ]
