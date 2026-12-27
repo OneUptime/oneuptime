@@ -202,7 +202,7 @@ Pulsa `?` en cualquier parte del panel para ver todos los atajos, o abre **Ayuda
 
 ### Ir a un producto
 
-Pulsa `g` y luego una letra para ir directamente a un producto. Pulsa la letra en el segundo y medio siguiente a `g`.
+Pulsa `g` y luego una letra para ir directamente a un producto. Pulsa la letra en los 1,5 segundos siguientes a `g`.
 
 | Teclas | Va a |
 | --- | --- |

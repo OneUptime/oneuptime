@@ -90,7 +90,7 @@ Le proposte di proprietari conservano lo stesso di Spiega con l'IA: le righe del
 **Sicurezza dei dati → Impostazioni → OneUptime AI** mostra tutto questo per il tuo progetto:
 
 - **Cosa vede OneUptime AI**: ogni funzionalità, cosa invia e non invia mai, cosa la avvia, il modello su cui viene eseguita e cosa ne viene conservato. Il modello viene indicato a chi può leggere i provider LLM del progetto.
-- **Mostra un esempio**: l'input esatto che **Spiega con l'IA** invierebbe per il tuo problema aperto più rischioso, così come lo invierebbe, con ciò che chiederebbe **Correggi con l'IA**. Il contesto IA del tuo progetto, che viene per primo, è mostrato con la sua lunghezza. Mostra solo un problema che puoi leggere.
+- **Mostra un esempio**: l'input esatto che l'analisi di OneUptime AI invierebbe per il tuo problema aperto più rischioso, nella lingua del tuo progetto, così come lo invierebbe, con ciò che chiederebbe **Correggi con l'IA**. Il contesto IA del tuo progetto, che viene per primo, è mostrato con la sua lunghezza. Mostra solo un problema che puoi leggere.
 
 **Impostazioni del progetto → IA → Provider LLM** rimanda qui, per chi sceglie il modello.
 
@@ -98,7 +98,7 @@ Le proposte di proprietari conservano lo stesso di Spiega con l'IA: le righe del
 
 Ogni funzionalità IA di Sicurezza dei dati viene eseguita sul modello scelto dal tuo progetto:
 
-- **Spiega con l'IA**, i suggerimenti per i campi e i verdetti sui risultati vengono eseguiti sul provider che una regola IA sceglie per il lavoro, altrimenti sul provider LLM predefinito del tuo progetto, altrimenti su quello del server.
+- L'analisi, i suggerimenti per i campi e i verdetti sui risultati vengono eseguiti sul provider che una regola IA sceglie per il lavoro, altrimenti sul provider LLM predefinito del tuo progetto, altrimenti su quello del server.
 - I tipi di dati trovati nei tuoi archivi, **Descrivilo** e **Regole da una frase** vengono eseguiti sul provider LLM predefinito del tuo progetto, altrimenti su quello del server.
 - L'agente di programmazione di **Correggi con l'IA** viene eseguito sul provider che una regola IA sceglie, altrimenti su uno dei provider del tuo progetto, altrimenti su quello del server. Lo stesso vale per l'agente di codice che corregge le fughe di telemetria di un servizio.
 - **Chiedi all'IA** viene eseguito sul provider scelto nella chat, altrimenti su quello predefinito del tuo progetto.
@@ -127,7 +127,7 @@ Nel tuo progetto, **Verdetti confermati** in **Impostazioni del progetto → IA 
 ## Passaggi successivi
 
 :::cards
-- [Integrazioni di Sicurezza dei dati](/docs/data-security/integrations): Cosa fanno Spiega con l'IA e Correggi con l'IA su un problema.
+- [Integrazioni di Sicurezza dei dati](/docs/data-security/integrations): Cosa fanno l'analisi di OneUptime AI e Correggi con l'IA su un problema.
 - [Provider LLM](/docs/ai/llm-provider): Aggiungi il tuo modello, anche uno self-hosted.
 - [Tipi di dati sensibili](/docs/data-security/data-types): Come vengono suggeriti i campi che nessun rilevatore ha saputo collocare, e come vengono giudicati i risultati.
 - [Controlli e problemi di Sicurezza dei dati](/docs/data-security/checks-and-issues): Cosa significa ogni problema, e come correggerlo.

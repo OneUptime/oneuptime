@@ -78,7 +78,7 @@ Altri nomi: **Episodio di incidenti**, **Episodio di avvisi**. Vedi [Episodi](/d
 
 Decide chi viene avvisato per un incidente, un avviso o un episodio, e chi viene dopo se nessuno riconosce. I suoi livelli sono regole di escalation.
 
-Altri nomi: **Reperibilità**, **On-Call Duty Policy**, `OnCallDutyPolicy`. Vedi [Policy di reperibilità](/docs/on-call/policies).
+Altri nomi: **Reperibilità**, **On-Call Duty Policy**, **Reperibile**, `OnCallDutyPolicy`. Vedi [Policy di reperibilità](/docs/on-call/policies).
 
 ### Regola di escalation
 
@@ -312,7 +312,7 @@ Vedi [Esploratore tracce](/docs/telemetry/traces-explorer#tracce-e-span).
 
 Come la tua applicazione spende tempo di CPU e memoria, funzione per funzione, inviato da un profiler che invia i dati all'API compatibile con Pyroscope di OneUptime.
 
-Altri nomi: **Profili di prestazioni**, **Profilazione continua**. Vedi [Profili](/docs/telemetry/profiles).
+Altri nomi: **Profili di prestazioni**, **Profiler**, **Profilazione continua**. Vedi [Profili](/docs/telemetry/profiles).
 
 ### IA / LLM
 

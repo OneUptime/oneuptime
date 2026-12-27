@@ -100,7 +100,7 @@ Klicken Sie auf **Bereinigen**. Ein Dialog sagt, was die Regel tun würde, bevor
 
 ### Auch den Code beheben
 
-Die Regel verbirgt neue Daten, bevor sie gespeichert werden. Bereits gespeicherte Daten bleiben, bis ihre Aufbewahrung endet, also beheben Sie den Code, der sie schreibt: Der Fund nennt den Dienst und das Attribut. **Mit KI beheben** am Problem öffnet einen Pull Request für jedes Leck des Dienstes: siehe [Im Code beheben](#im-code-beheben).
+Die Regel verbirgt neue Daten, bevor sie gespeichert werden. Bereits gespeicherte Daten bleiben, bis ihre Aufbewahrung endet, also beheben Sie den Code, der sie schreibt: Der Fund nennt den Dienst und das Attribut, und auf der Seite des Problems zeigt **Einträge mit diesen Daten anzeigen** die Logzeilen, Spans, Ausnahmen, Sitzungen oder Metrik-Datenpunkte, in denen er gemacht wurde, mit den Daten jeweils hervorgehoben (siehe [Wo die Daten eines Telemetrie-Problems gefunden wurden](/docs/data-security/checks-and-issues#wo-die-daten-eines-telemetrie-problems-gefunden-wurden)). **Mit KI beheben** am Problem öffnet einen Pull Request für jedes Leck des Dienstes: siehe [Im Code beheben](#im-code-beheben).
 :::
 
 Die Regel wird nach dem benannt, was sie verbirgt, etwa „Data Security: Email address in log attributes of checkout“, oder „Data Security: Password or secret in db.password of checkout“ bei einer Regel, die ihr Attribut nennt, und erscheint bei Ihren anderen Bereinigungsregeln (siehe [Drop-Filter und Bereinigungsregeln](/docs/telemetry/drop-filters-and-scrub-rules#sensible-daten-bereinigen)). Es ist die engste Regel, die die Daten des Funds verbirgt, die erste der folgenden, die passt:

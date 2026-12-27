@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-De forbindelser, der er tilbage, er dem under [Hvad der stadig forbinder sig udad](#hvad-der-stadig-forbinder-sig-udad). Deres indstillinger står også i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` til MCP-login og `CLAMAV_HOST` til din egen ClamAV-dæmon.
+De forbindelser, der er tilbage, er dem under [Hvad der stadig forbinder sig udad](#hvad-der-stadig-forbinder-sig-udad). Deres indstillinger står også i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` til MCP-login og `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` eller `CLAMAV_HOST` til ClamAV.
 
 ### Opdatér fra en pakke
 

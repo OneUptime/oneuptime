@@ -90,7 +90,7 @@ Les propositions de propriétaires gardent la même chose qu'Expliquer avec l'IA
 **Sécurité des données → Paramètres → OneUptime AI** montre tout cela pour votre projet :
 
 - **Ce que voit OneUptime AI** : chaque fonctionnalité, ce qu'elle envoie et n'envoie jamais, ce qui la lance, le modèle sur lequel elle s'exécute et ce qui en est conservé. Le modèle est nommé à quiconque peut lire les fournisseurs LLM du projet.
-- **Afficher un exemple** : l'entrée exacte qu'**Expliquer avec l'IA** enverrait pour votre problème ouvert le plus risqué, telle qu'elle l'enverrait, avec ce que **Corriger avec l'IA** demanderait. Le contexte IA de votre projet, qui vient en premier, est montré par sa longueur. Il ne montre qu'un problème que vous pouvez lire.
+- **Afficher un exemple** : l'entrée exacte que l'analyse de OneUptime AI enverrait pour votre problème ouvert le plus risqué, dans la langue de votre projet, telle qu'elle l'enverrait, avec ce que **Corriger avec l'IA** demanderait. Le contexte IA de votre projet, qui vient en premier, est montré par sa longueur. Il ne montre qu'un problème que vous pouvez lire.
 
 **Paramètres du projet → IA → Fournisseurs LLM** y renvoie, pour qui choisit le modèle.
 
@@ -98,7 +98,7 @@ Les propositions de propriétaires gardent la même chose qu'Expliquer avec l'IA
 
 Chaque fonctionnalité IA de Sécurité des données s'exécute sur le modèle choisi par votre projet :
 
-- **Expliquer avec l'IA**, les suggestions de champs et les verdicts sur les détections s'exécutent sur le fournisseur qu'une règle IA choisit pour le travail, sinon sur le fournisseur LLM par défaut de votre projet, sinon sur celui du serveur.
+- L'analyse, les suggestions de champs et les verdicts sur les détections s'exécutent sur le fournisseur qu'une règle IA choisit pour le travail, sinon sur le fournisseur LLM par défaut de votre projet, sinon sur celui du serveur.
 - Les types de données trouvés dans vos magasins de données, **Décrire** et **Règles à partir d'une phrase** s'exécutent sur le fournisseur LLM par défaut de votre projet, sinon sur celui du serveur.
 - L'agent de code de **Corriger avec l'IA** s'exécute sur le fournisseur qu'une règle IA choisit, sinon sur l'un des fournisseurs de votre projet, sinon sur celui du serveur. Il en va de même pour l'agent de code qui corrige les fuites de télémétrie d'un service.
 - **Demander à l'IA** s'exécute sur le fournisseur choisi dans le chat, sinon sur celui par défaut de votre projet.
@@ -127,7 +127,7 @@ Dans votre projet, **Verdicts confirmés** dans **Paramètres du projet → IA �
 ## Prochaines étapes
 
 :::cards
-- [Intégrations de Sécurité des données](/docs/data-security/integrations): Ce que font Expliquer avec l'IA et Corriger avec l'IA sur un problème.
+- [Intégrations de Sécurité des données](/docs/data-security/integrations): Ce que font l'analyse d'OneUptime AI et Corriger avec l'IA sur un problème.
 - [Fournisseurs LLM](/docs/ai/llm-provider): Ajoutez votre propre modèle, y compris un modèle auto-hébergé.
 - [Types de données sensibles](/docs/data-security/data-types): Comment les champs qu'aucun détecteur n'a pu classer sont suggérés, et comment les détections sont jugées.
 - [Contrôles et problèmes de Sécurité des données](/docs/data-security/checks-and-issues): Ce que signifie chaque problème, et comment le corriger.

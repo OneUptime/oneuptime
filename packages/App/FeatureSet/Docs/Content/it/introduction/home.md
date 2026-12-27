@@ -202,7 +202,7 @@ Premi `?` in qualsiasi punto della dashboard per vedere tutte le scorciatoie, op
 
 ### Andare a un prodotto
 
-Premi `g` e poi una lettera per andare direttamente a un prodotto. Premi la lettera entro un secondo e mezzo da `g`.
+Premi `g` e poi una lettera per andare direttamente a un prodotto. Premi la lettera entro 1,5 secondi da `g`.
 
 | Tasti | Va a |
 | --- | --- |

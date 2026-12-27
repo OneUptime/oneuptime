@@ -74,7 +74,7 @@ Når OneUptime gir en post navn for deg, som en monitor laget fra en anbefaling 
 
 ## Produkter
 
-**Prosjektinnstillinger → Grunnleggende → Produkter** velger produktene dette prosjektet viser i Produkter-menyen, på Hjem og i Søks liste. Hvert produkt har en bryter som lagrer når du slår den om: på viser produktet. Brukere, Team og Prosjektinnstillinger vises alltid, og **Vis alle produkter** viser alle igjen.
+**Prosjektinnstillinger → Grunnleggende → Produkter** velger produktene dette prosjektet viser i menyen **Produkter**, på Hjem og i Søks liste. Hvert produkt har en bryter som lagrer når du slår den om: på viser produktet. Brukere, Team og Prosjektinnstillinger vises alltid, og **Vis alle produkter** viser alle igjen.
 
 Et skjult produkt er ikke slått av. Det flyttes til **Flere produkter**, den siste raden i menyen **Produkter**: Søk finner det fortsatt, sidene og API-et virker fortsatt, og dataene fortsetter å komme. Den som har festet det, beholder festet.
 

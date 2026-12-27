@@ -77,12 +77,12 @@ La boîte de dialogue **Créer un flux de travail** propose 13 modèles Dynamics
 
 | Modèle | Ce qu'il fait | Ce qu'il demande |
 | --- | --- | --- |
-| **De OneUptime vers Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an incident is declared | Ouvre un dossier pour chaque nouvel incident, avec une priorité choisie d'après sa gravité et l'ID de l'incident dans la colonne de lien. Les incidents déclarés depuis Dynamics 365, et les incidents privés, sont ignorés. | Les cinq paramètres Dynamics 365, le client des nouveaux dossiers et l'URL de OneUptime |
 | Resolve the Dynamics 365 case when the incident is resolved | Ferme le dossier lié comme **Problem Solved** quand l'incident est résolu, en enregistrant une Case Resolution comme le fait une résolution à la main. Ne rouvre jamais un dossier. | Les cinq paramètres Dynamics 365 |
 | Copy incident private notes to the Dynamics 365 case | Ajoute chaque nouvelle note privée au dossier lié, sous forme de note. | Les cinq paramètres Dynamics 365 |
 | Copy incident public notes to the Dynamics 365 case | Ajoute chaque nouvelle note publique au dossier lié, sous forme de note, pour que les agents puissent dire aux clients ce qu'indique la page de statut. | Les cinq paramètres Dynamics 365 |
-| **De Dynamics 365 vers OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Declare an incident when a Dynamics 365 case is created | Déclare un incident pour chaque nouveau dossier, tenu à l'écart de vos pages de statut, avec une gravité choisie d'après la priorité du dossier, puis écrit l'ID de l'incident dans la colonne de lien du dossier. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les nouveaux dossiers |
 | Resolve the incident when its Dynamics 365 case is resolved | Résout l'incident quand son dossier lié est résolu. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les changements de statut des dossiers |
 | Add Dynamics 365 case notes to the incident as private notes | Copie chaque note qu'un agent ajoute à un dossier lié sur l'incident, en note privée. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les nouvelles notes |
@@ -93,11 +93,11 @@ Les modèles pour les alertes font les mêmes travaux pour les alertes. Il y en 
 
 | Modèle | Ce qu'il fait | Ce qu'il demande |
 | --- | --- | --- |
-| **De OneUptime vers Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an alert is created | Ouvre un dossier pour chaque nouvelle alerte, y compris chaque alerte qu'un moniteur lève. Les alertes créées depuis Dynamics 365, et les alertes privées, sont ignorées. | Les cinq paramètres Dynamics 365, le client des nouveaux dossiers et l'URL de OneUptime |
 | Resolve the Dynamics 365 case when the alert is resolved | Ferme le dossier lié comme **Problem Solved** quand l'alerte est résolue. | Les cinq paramètres Dynamics 365 |
 | Copy alert private notes to the Dynamics 365 case | Ajoute chaque nouvelle note privée au dossier lié, sous forme de note. | Les cinq paramètres Dynamics 365 |
-| **De Dynamics 365 vers OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Create an alert when a Dynamics 365 case is created | Crée une alerte pour chaque nouveau dossier, avec une gravité choisie d'après la priorité du dossier, puis écrit l'ID de l'alerte dans la colonne de lien du dossier. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les nouveaux dossiers |
 | Resolve the alert when its Dynamics 365 case is resolved | Résout l'alerte quand son dossier lié est résolu. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les changements de statut des dossiers |
 | Add Dynamics 365 case notes to the alert as private notes | Copie chaque note qu'un agent ajoute à un dossier lié sur l'alerte, en note privée. | Les cinq paramètres Dynamics 365, et un flux ou un webhook pour les nouvelles notes |

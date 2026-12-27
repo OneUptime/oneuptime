@@ -100,7 +100,7 @@ Klicka på **Rensa**. En dialogruta säger vad regeln skulle göra innan något 
 
 ### Åtgärda koden också
 
-Regeln döljer nya data innan de lagras. Data som redan har lagrats finns kvar tills lagringstiden tar slut, så åtgärda koden som skriver dem: fyndet anger tjänsten och attributet. **Åtgärda med AI** på problemet öppnar en pull request för varje läcka i tjänsten: se [Åtgärda det i koden](#åtgärda-det-i-koden).
+Regeln döljer nya data innan de lagras. Data som redan har lagrats finns kvar tills lagringstiden tar slut, så åtgärda koden som skriver dem: fyndet anger tjänsten och attributet, och på problemets sida visar **Visa posterna de sågs i** de loggrader, spans, undantag, sessioner eller mätdatapunkter som de hittades i, med data markerade i var och en (se [Var data i ett telemetriproblem hittades](/docs/data-security/checks-and-issues#var-data-i-ett-telemetriproblem-hittades)). **Åtgärda med AI** på problemet öppnar en pull request för varje läcka i tjänsten: se [Åtgärda det i koden](#åtgärda-det-i-koden).
 :::
 
 Regeln namnges efter det den döljer, till exempel ”Data Security: Email address in log attributes of checkout”, eller ”Data Security: Password or secret in db.password of checkout” för en regel som namnger sitt attribut, och listas bland dina andra rensningsregler (se [Kasseringsfilter och rensningsregler](/docs/telemetry/drop-filters-and-scrub-rules#rensa-känsliga-data)). Den är den smalaste regel som döljer fyndets data, den första av dessa som passar:

@@ -77,12 +77,12 @@ Der Dialog **Arbeitsablauf erstellen** hat 13 Dynamics-365-Vorlagen, unter **Dyn
 
 | Vorlage | Was sie tut | Was sie abfragt |
 | --- | --- | --- |
-| **Von OneUptime zu Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an incident is declared | Legt für jeden neuen Vorfall einen Fall an, mit einer aus seinem Schweregrad gewählten Priorität und der ID des Vorfalls in der Verknüpfungsspalte. Aus Dynamics 365 gemeldete Vorfälle und private Vorfälle werden übersprungen. | Die fünf Dynamics-365-Einstellungen, der Kunde für neue Fälle und die OneUptime URL |
 | Resolve the Dynamics 365 case when the incident is resolved | Schließt den verknüpften Fall als **Problem Solved**, wenn der Vorfall behoben wird, und zeichnet eine Case Resolution auf, wie es das Lösen von Hand tut. Öffnet nie einen Fall wieder. | Die fünf Dynamics-365-Einstellungen |
 | Copy incident private notes to the Dynamics 365 case | Fügt jede neue private Notiz als Notiz zum verknüpften Fall hinzu. | Die fünf Dynamics-365-Einstellungen |
 | Copy incident public notes to the Dynamics 365 case | Fügt jede neue öffentliche Notiz als Notiz zum verknüpften Fall hinzu, damit Bearbeiter Kunden sagen können, was die Statusseite sagt. | Die fünf Dynamics-365-Einstellungen |
-| **Von Dynamics 365 zu OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Declare an incident when a Dynamics 365 case is created | Meldet für jeden neuen Fall einen Vorfall, von Ihren Statusseiten ferngehalten, mit einem aus der Priorität des Falls gewählten Schweregrad, und schreibt dann die ID des Vorfalls in die Verknüpfungsspalte des Falls. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für neue Fälle |
 | Resolve the incident when its Dynamics 365 case is resolved | Behebt den Vorfall, wenn sein verknüpfter Fall gelöst wird. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für Statusänderungen von Fällen |
 | Add Dynamics 365 case notes to the incident as private notes | Kopiert jede Notiz, die ein Bearbeiter einem verknüpften Fall hinzufügt, als private Notiz in den Vorfall. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für neue Notizen |
@@ -93,11 +93,11 @@ Die Vorlagen für Warnungen erledigen dieselben Aufgaben für Warnungen. Es ist 
 
 | Vorlage | Was sie tut | Was sie abfragt |
 | --- | --- | --- |
-| **Von OneUptime zu Dynamics 365** | | |
+| **OneUptime → Dynamics 365** | | |
 | Create a Dynamics 365 case when an alert is created | Legt für jede neue Warnung einen Fall an, auch für jede, die ein Monitor auslöst. Aus Dynamics 365 angelegte Warnungen und private Warnungen werden übersprungen. | Die fünf Dynamics-365-Einstellungen, der Kunde für neue Fälle und die OneUptime URL |
 | Resolve the Dynamics 365 case when the alert is resolved | Schließt den verknüpften Fall als **Problem Solved**, wenn die Warnung behoben wird. | Die fünf Dynamics-365-Einstellungen |
 | Copy alert private notes to the Dynamics 365 case | Fügt jede neue private Notiz als Notiz zum verknüpften Fall hinzu. | Die fünf Dynamics-365-Einstellungen |
-| **Von Dynamics 365 zu OneUptime** | | |
+| **Dynamics 365 → OneUptime** | | |
 | Create an alert when a Dynamics 365 case is created | Legt für jeden neuen Fall eine Warnung an, mit einem aus der Priorität des Falls gewählten Schweregrad, und schreibt dann die ID der Warnung in die Verknüpfungsspalte des Falls. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für neue Fälle |
 | Resolve the alert when its Dynamics 365 case is resolved | Behebt die Warnung, wenn ihr verknüpfter Fall gelöst wird. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für Statusänderungen von Fällen |
 | Add Dynamics 365 case notes to the alert as private notes | Kopiert jede Notiz, die ein Bearbeiter einem verknüpften Fall hinzufügt, als private Notiz in die Warnung. | Die fünf Dynamics-365-Einstellungen und ein Flow oder Webhook für neue Notizen |

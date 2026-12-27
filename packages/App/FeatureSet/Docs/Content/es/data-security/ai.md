@@ -90,7 +90,7 @@ Las propuestas de propietarios guardan lo mismo que Explicar con IA: las filas d
 **Seguridad de datos → Ajustes → OneUptime AI** muestra todo esto para tu proyecto:
 
 - **Lo que ve OneUptime AI**: cada función, lo que envía y nunca envía, lo que la inicia, el modelo en que se ejecuta y lo que se guarda de ella. El modelo se nombra a quien puede leer los proveedores de LLM del proyecto.
-- **Mostrar un ejemplo**: la entrada exacta que **Explicar con IA** enviaría para tu problema abierto de mayor riesgo, tal como la enviaría, con lo que pediría **Corregir con IA**. El contexto de IA de tu proyecto, que va primero, se muestra por su longitud. Solo muestra un problema que puedes leer.
+- **Mostrar un ejemplo**: la entrada exacta que el análisis de OneUptime AI enviaría para tu problema abierto de mayor riesgo, en el idioma de tu proyecto, tal como la enviaría, con lo que pediría **Corregir con IA**. El contexto de IA de tu proyecto, que va primero, se muestra por su longitud. Solo muestra un problema que puedes leer.
 
 **Ajustes del proyecto → IA → Proveedores de LLM** enlaza a ella, para quien elige el modelo.
 
@@ -98,7 +98,7 @@ Las propuestas de propietarios guardan lo mismo que Explicar con IA: las filas d
 
 Cada función de IA de Seguridad de datos se ejecuta en el modelo que eligió tu proyecto:
 
-- **Explicar con IA**, las sugerencias de campos y los veredictos sobre los hallazgos se ejecutan en el proveedor que elige una regla de IA para el trabajo; si no, en el proveedor de LLM predeterminado de tu proyecto; si no, en el propio del servidor.
+- El análisis, las sugerencias de campos y los veredictos sobre los hallazgos se ejecutan en el proveedor que elige una regla de IA para el trabajo; si no, en el proveedor de LLM predeterminado de tu proyecto; si no, en el propio del servidor.
 - Los tipos de datos encontrados en tus almacenes, **Describirlo** y **Reglas a partir de una frase** se ejecutan en el proveedor LLM predeterminado de tu proyecto, y si no, en el del servidor.
 - El agente de código de **Corregir con IA** se ejecuta en el proveedor que elige una regla de IA; si no, en uno de los proveedores de tu proyecto; si no, en el propio del servidor. También lo hace el agente de código que corrige las fugas de telemetría de un servicio.
 - **Preguntar a la IA** se ejecuta en el proveedor elegido en el chat; si no, en el predeterminado de tu proyecto.
@@ -127,7 +127,7 @@ En tu proyecto, **Veredictos acertados** en **Ajustes del proyecto → IA → Re
 ## Próximos pasos
 
 :::cards
-- [Integraciones de Seguridad de datos](/docs/data-security/integrations): Lo que hacen Explicar con IA y Corregir con IA en un problema.
+- [Integraciones de Seguridad de datos](/docs/data-security/integrations): Lo que hacen el análisis de OneUptime AI y Corregir con IA en un problema.
 - [Proveedores de LLM](/docs/ai/llm-provider): Añade tu propio modelo, incluido uno autoalojado.
 - [Tipos de datos sensibles](/docs/data-security/data-types): Cómo se sugieren los campos que ningún detector pudo ubicar, y cómo se juzgan los hallazgos.
 - [Comprobaciones y problemas de Seguridad de datos](/docs/data-security/checks-and-issues): Qué significa cada problema, y cómo corregirlo.
