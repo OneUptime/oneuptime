@@ -367,6 +367,8 @@ A visualização da conversa lê as mensagens de uma chamada, nesta ordem, de:
 
 Quando o span de uma chamada não tem prompt ou não tem resposta, eles são lidos dos registros de log que carregam os ids de trace e de span da chamada: os mesmos eventos, enviados pelo sinal de logs, com o nome no atributo `event.name` do registro ou no seu campo de nome do evento. Um registro com o id do trace e sem id de span vai para a única chamada ao modelo do trace, ou para a chamada durante a qual foi enviado, e fica de fora quando isso não é uma só chamada. O que o span registra prevalece, então uma chamada registrada das duas formas mostra cada mensagem uma vez.
 
+As mensagens do modelo em `gen_ai.output.messages` que não dizem por que terminaram são os pedaços de uma só resposta e aparecem como uma só. Quando um cliente cortou um prompt ou uma resposta, como o Gemini CLI faz depois de 10.000 caracteres, a conversa mostra as mensagens antes do corte e diz que falta o resto.
+
 ## Solução de problemas
 
 :::details Há contas de provedor conectadas, mas Conversas e Chamadas estão vazias

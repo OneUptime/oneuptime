@@ -35,8 +35,8 @@ pub(super) use ou_db_ch::{
     ParamOptions, QuerySettings, Statement,
 };
 pub(super) use ou_telemetry::llm_calls::{
-    message_text, newest_question, normalize_messages, scalar_to_string,
-    LLM_COMPLETION_EVENT_NAMES, LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
+    message_text, messages_in_json, newest_question, scalar_to_string, LLM_COMPLETION_EVENT_NAMES,
+    LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
 };
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
@@ -333,6 +333,9 @@ pub enum LlmTranscriptStepType {
     /// Model call whose content was not recorded.
     #[serde(rename = "silent_answer")]
     SilentAnswer,
+    /// The rest of the chat history sent with a call: its client cut it off.
+    #[serde(rename = "history_cut_off")]
+    HistoryCutOff,
 }
 
 /// Per-call metadata attached to every transcript step (`LlmTranscriptCallMeta`).
@@ -402,6 +405,8 @@ pub struct LlmTranscriptStep {
     pub tool_arguments: String,
     /// True when reconstructed only from history in a later call.
     pub from_history: bool,
+    /// Whether the end of the message this is the last step of is missing: its client cut it off.
+    pub cut_off: bool,
 }
 
 /// Full conversation transcript (`LlmTranscript`).

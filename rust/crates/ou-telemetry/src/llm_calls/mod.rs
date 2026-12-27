@@ -9,6 +9,7 @@ mod attributes;
 mod call_kind;
 mod claude_model;
 mod conventions;
+mod cut_off_json;
 mod message_parser;
 mod model_reasoning;
 mod providers;
@@ -26,8 +27,7 @@ pub(crate) use conventions::{
 };
 pub(crate) use message_parser::newest_question_of_row;
 pub use message_parser::{
-    message_text, newest_question, normalize_messages, read_call_content,
-    LLM_MESSAGE_MAX_JSON_LENGTH,
+    message_text, messages_in_json, newest_question, read_call_content, LLM_MESSAGE_MAX_JSON_LENGTH,
 };
 pub use model_reasoning::{join_reasoning, ModelReasoning, ModelReasoningReading};
 pub(crate) use providers::llm_provider_of_call;
@@ -36,6 +36,7 @@ pub use providers::{
     llm_provider_stored_values, BEDROCK_HOST_PREFIX, BEDROCK_HOST_SUFFIX,
 };
 
+use ou_config::js::trim;
 use serde::{Deserialize, Serialize};
 
 /// Part kind in a normalized message (`LlmMessagePartType`).
@@ -146,6 +147,9 @@ pub struct LlmMessage {
     pub parts: Vec<LlmMessagePart>,
     /// Lowercased finish reason, when present.
     pub finish_reason: String,
+    /// Whether its end is missing, and with it what came after it: the client cut the text off
+    /// that it is in.
+    pub cut_off: bool,
 }
 
 impl LlmMessage {
@@ -155,6 +159,7 @@ impl LlmMessage {
             name: String::new(),
             parts,
             finish_reason: String::new(),
+            cut_off: false,
         }
     }
 
@@ -173,6 +178,36 @@ impl LlmMessage {
         }
         self
     }
+
+    /// Goes on with the next piece of the same answer, a text where the last piece left it.
+    fn go_on_with(&mut self, piece: Self) {
+        for part in piece.parts {
+            let before = match part.part_type {
+                // A thought in the middle of a text does not end the text.
+                LlmMessagePartType::Text | LlmMessagePartType::Refusal => self
+                    .parts
+                    .iter_mut()
+                    .rfind(|before| before.part_type != LlmMessagePartType::Reasoning),
+                LlmMessagePartType::Reasoning => self.parts.last_mut(),
+                _ => None,
+            };
+            match before.filter(|before| before.part_type == part.part_type) {
+                Some(before) => before.text.push_str(&part.text),
+                None => self.parts.push(part),
+            }
+        }
+        self.finish_reason = piece.finish_reason;
+    }
+
+    /// The message without its blank texts; nothing when it says nothing, not even whose it is.
+    fn without_blank_texts(mut self) -> Option<Self> {
+        self.parts.retain(|part| {
+            part.part_type != LlmMessagePartType::Text || !trim(&part.text).is_empty()
+        });
+        let says_nothing =
+            self.parts.is_empty() && self.role.is_empty() && self.finish_reason.is_empty();
+        (!says_nothing).then_some(self)
+    }
 }
 
 /// Structured tool run info on an `execute_tool` span (`LlmToolRun`).
@@ -186,6 +221,8 @@ pub struct LlmToolRun {
     pub arguments: String,
     /// Tool output result.
     pub result: String,
+    /// Whether the end of the result is missing: the client cut it off.
+    pub cut_off: bool,
 }
 
 /// One evaluation result attached to an answer span (`LlmEvaluationResult`).

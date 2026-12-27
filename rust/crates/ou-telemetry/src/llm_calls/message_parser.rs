@@ -22,8 +22,9 @@ use super::attributes::{
 use super::conventions::{
     IndexedConvention, IndexedStyle, MessagePlaces, ANSWER, ERROR_TYPE_KEYS,
     EVALUATION_RESULT_EVENT_NAME, EVENT_CONTENT_KEY, FINISH_REASON_KEYS,
-    LLM_INFERENCE_DETAILS_EVENT_NAME, PROMPT, RESPONSE_TOOL_CALLS_KEYS, SYSTEM_INSTRUCTIONS_KEYS,
-    TOOL_CALL_ARGUMENTS_KEYS, TOOL_CALL_ID_KEYS, TOOL_CALL_RESULT_KEYS, TOOL_NAME_KEYS,
+    GEMINI_CLI_TOOL_CALL_ID_KEY, LLM_INFERENCE_DETAILS_EVENT_NAME, PROMPT,
+    RESPONSE_TOOL_CALLS_KEYS, SYSTEM_INSTRUCTIONS_KEYS, TOOL_CALL_ARGUMENTS_KEYS,
+    TOOL_CALL_ID_KEYS, TOOL_CALL_RESULT_KEYS, TOOL_NAME_KEYS,
 };
 use super::model_reasoning::ModelReasoning;
 use super::{
@@ -50,6 +51,16 @@ const MAX_FINISH_REASONS: usize = 128;
 
 /// The fields that hold what a message says.
 const CONTENT_FIELDS: [&str; 3] = ["content", "tool_calls", "refusal"];
+/// The roles a message names, as the providers write them.
+const ROLES: [&str; 7] = [
+    "user",
+    "model",
+    "assistant",
+    "system",
+    "developer",
+    "tool",
+    "function",
+];
 
 const MEDIA_PART_TYPES: &[&str] = &[
     "blob",
@@ -98,13 +109,14 @@ pub fn read_call_content(attributes: Option<&Value>, events: &[Value]) -> LlmCal
         events,
         LLM_MESSAGE_MAX_JSON_LENGTH,
     );
+    let input = span.input();
     let answer = span.answer();
     LlmCallContent {
         system_instructions: span.system_instructions(),
-        input: span.input(),
+        tool: span.tool_run(&input, &answer.output),
+        input,
         output: answer.output,
         finish_reasons: answer.finish_reasons,
-        tool: span.tool_run(),
         evaluations: answer.evaluations,
         error_type: answer.error_type,
     }
@@ -293,11 +305,28 @@ impl<'a> SpanReader<'a> {
                 ..Reading::recorded(Vec::new())
             });
         }
-        Some(Reading::recorded(normalize_messages(
-            &value.to_structured(key, self.max_json_length),
-            default_role,
-            self.max_json_length,
-        )))
+        let (mut list, is_cut_off) = value.to_structured_or_cut(key, self.max_json_length);
+        if is_cut_off {
+            complete_last_role(&mut list, default_role);
+        }
+        let mut messages = if key == ANSWER.key {
+            answers_in(&list, default_role, self.max_json_length)
+        } else {
+            normalize_messages(&list, default_role, self.max_json_length)
+        };
+        if is_cut_off {
+            if messages.is_empty() {
+                messages.push(LlmMessage::of(default_role, Vec::new()));
+            }
+            if let Some(last) = messages.last_mut() {
+                // Half the name of a part's type is none that is known: the part is its JSON.
+                last.parts.pop_if(|part| {
+                    part.part_type == LlmMessagePartType::Other && part.text.starts_with('{')
+                });
+                last.cut_off = true;
+            }
+        }
+        Some(Reading::recorded(messages))
     }
 
     /// The messages in the indexed keys of a convention, when the span follows it.
@@ -343,9 +372,14 @@ impl<'a> SpanReader<'a> {
             .chain([&self.attributes])
             .filter_map(|attributes| attributes.first(SYSTEM_INSTRUCTIONS_KEYS))
             .map(|(key, value)| {
-                let text = match value.to_structured(key, self.max_json_length) {
-                    Value::String(text) => text,
-                    list => joined_texts(&parts_of_content(&list, self.max_json_length), "\n\n"),
+                let (value, _) = value.to_structured_or_cut(key, self.max_json_length);
+                let text = match value {
+                    Value::String(text) => text_of_its_json(&text).unwrap_or(text),
+                    list => {
+                        // Gemini has them in a message, or in the parts of one.
+                        let parts = list.get("parts").unwrap_or(&list);
+                        joined_texts(&parts_of_content(parts, self.max_json_length), "\n\n")
+                    }
                 };
                 trim(&text).to_string()
             })
@@ -457,19 +491,45 @@ impl<'a> SpanReader<'a> {
             .collect()
     }
 
-    fn tool_run(&self) -> Option<LlmToolRun> {
+    /// The tool that ran, with what it was asked and what it returned. A client that has no
+    /// attributes for these two, as Gemini CLI, has them in the messages of the span.
+    fn tool_run(&self, input: &[LlmMessage], output: &[LlmMessage]) -> Option<LlmToolRun> {
         let name = self.attributes.first_text(TOOL_NAME_KEYS);
-        let id = self.attributes.first_text(TOOL_CALL_ID_KEYS);
+        let mut id = self.attributes.first_text(TOOL_CALL_ID_KEYS);
+        if id.is_empty() {
+            id = own_call_id(
+                &self.attributes.first_text(&[GEMINI_CLI_TOOL_CALL_ID_KEY]),
+                &name,
+            );
+        }
         if name.is_empty() && id.is_empty() {
             return None;
         }
         let text = |keys: &[&str]| value_to_text(self.attributes.first_structured(keys).as_ref());
-        Some(LlmToolRun {
+        let mut run = LlmToolRun {
             id,
             name,
             arguments: text(TOOL_CALL_ARGUMENTS_KEYS),
             result: text(TOOL_CALL_RESULT_KEYS),
-        })
+            cut_off: false,
+        };
+        if run.arguments.is_empty() {
+            let asked = input.iter().flat_map(|message| &message.parts);
+            run.arguments = asked
+                .filter(|part| part.part_type == LlmMessagePartType::ToolCall)
+                .find_map(|part| part.arguments.clone())
+                .unwrap_or_default();
+        }
+        if run.result.is_empty() {
+            let returned = output.iter().flat_map(|message| &message.parts);
+            run.result = returned
+                .filter(|part| part.part_type == LlmMessagePartType::ToolResult)
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            run.cut_off = output.last().is_some_and(|message| message.cut_off);
+        }
+        Some(run)
     }
 }
 
@@ -534,6 +594,8 @@ fn with_reasoning_apart(message: LlmMessage) -> LlmMessage {
 fn summarize(output: &[LlmMessage], recorded: bool) -> AnswerSummary {
     let mut summary = AnswerSummary {
         recorded,
+        // An answer whose end is missing is not known to say nothing.
+        has_text: output.iter().any(|message| message.cut_off),
         ..AnswerSummary::default()
     };
     for part in output.iter().flat_map(|message| &message.parts) {
@@ -698,17 +760,19 @@ fn part_without_type(object: &Map<String, Value>) -> Option<LlmMessagePart> {
         });
     }
     if let Some(call) = map_in(["functionCall", "function_call"]) {
+        let name = read_text(call, &["name"]);
         return Some(LlmMessagePart::tool_call(
-            read_text(call, &["id"]),
-            read_text(call, &["name"]),
+            own_call_id(&read_text(call, &["id"]), &name),
+            name,
             value_to_text(first_set(call, &["args", "arguments"])),
         ));
     }
     if let Some(response) = map_in(["functionResponse", "function_response"]) {
+        let name = read_text(response, &["name"]);
         return Some(LlmMessagePart::tool_result(
             value_to_text(response.get("response")),
-            read_text(response, &["id"]),
-            read_text(response, &["name"]),
+            own_call_id(&read_text(response, &["id"]), &name),
+            name,
         ));
     }
     let data = ["inlineData", "inline_data", "fileData"].map(|field| object.get(field));
@@ -723,6 +787,17 @@ fn part_without_type(object: &Map<String, Value>) -> Option<LlmMessagePart> {
         Some(Value::String(text)) => Some(LlmMessagePart::text(text)),
         _ => None,
     }
+}
+
+/// The id of a call of the tool `name`. Gemini CLI has the tool's name in front of it where the
+/// model asks for the call and where the tool runs (`read_file__call-1`), and not where a later
+/// call repeats either of them.
+fn own_call_id(id: &str, name: &str) -> String {
+    id.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix("__"))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(id)
+        .to_string()
 }
 
 /// The part an object of a type is. One of a type that is not known keeps its JSON, so nothing a
@@ -891,15 +966,50 @@ fn finish_reason_of(answer: &Map<String, Value>) -> String {
         .to_lowercase()
 }
 
+/// A call of a tool as Gemini CLI writes down what it asks of the tool (`{callId, name, args}`),
+/// and with it what the tool returned once it has run (`{request, response: {responseParts}}`).
+fn message_of_tool_call(object: &Map<String, Value>) -> Option<LlmMessage> {
+    let is_request = |object: &Map<String, Value>| {
+        ["callId", "name", "args"]
+            .iter()
+            .all(|field| object.contains_key(*field))
+    };
+    if is_request(object) {
+        let name = read_text(object, &["name"]);
+        let asked = LlmMessagePart::tool_call(
+            own_call_id(&read_text(object, &["callId"]), &name),
+            name,
+            value_to_text(object.get("args")),
+        );
+        return Some(LlmMessage::of("assistant", vec![asked]));
+    }
+    object
+        .get("request")?
+        .as_object()
+        .filter(|request| is_request(request))?;
+    let returned = object
+        .get("response")
+        .and_then(|response| response.get("responseParts")?.as_array());
+    let parts = returned.into_iter().flatten().filter_map(part_of).collect();
+    Some(LlmMessage::of("tool", parts))
+}
+
 /// One message in any provider's shape; nothing when it carries nothing to show.
 fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> {
-    let object = match raw {
+    match raw {
         Value::String(text) => {
-            return (!text.is_empty()).then(|| LlmMessage::of("", vec![LlmMessagePart::text(text)]))
+            (!text.is_empty()).then(|| LlmMessage::of("", vec![LlmMessagePart::text(text)]))
         }
-        Value::Object(object) => object,
-        _ => return None,
-    };
+        Value::Object(object) => read_message(object, max_json_length).without_blank_texts(),
+        _ => None,
+    }
+}
+
+/// The message an object is, a blank text in it included.
+fn read_message(object: &Map<String, Value>, max_json_length: usize) -> LlmMessage {
+    if let Some(message) = message_of_tool_call(object) {
+        return message;
+    }
     let (object, type_name) = fields_and_type(object);
     let mut role = normalize_role(&read_text(object, &["role", "author", "speaker"]));
     if role.is_empty() && object.contains_key("content") {
@@ -941,17 +1051,13 @@ fn normalize_message(raw: &Value, max_json_length: usize) -> Option<LlmMessage> 
         }
         name.clear();
     }
-    parts.retain(|part| part.part_type != LlmMessagePartType::Text || !trim(&part.text).is_empty());
-    let finish_reason = finish_reason_of(object);
-    if parts.is_empty() && role.is_empty() && finish_reason.is_empty() {
-        return None;
-    }
-    Some(LlmMessage {
+    LlmMessage {
         role,
         name,
         parts,
-        finish_reason,
-    })
+        finish_reason: finish_reason_of(object),
+        cut_off: false,
+    }
 }
 
 /// The items of a list. LangChain has the messages of a prompt, and the answers to it, in a list
@@ -963,14 +1069,106 @@ fn items_of(list: &[Value]) -> impl Iterator<Item = &Value> {
     })
 }
 
+/// The answers in the list of `gen_ai.output.messages`. An answer there says why it ended. What
+/// does not is a piece of one, as Gemini CLI lists the stream of an answer, and the model's next
+/// message goes on with it.
+fn answers_in(list: &Value, default_role: &str, max_json_length: usize) -> Vec<LlmMessage> {
+    let Value::Array(items) = list else {
+        return normalize_messages(list, default_role, max_json_length);
+    };
+    let is_of_the_model = |message: &LlmMessage| {
+        let role = if message.role.is_empty() {
+            default_role
+        } else {
+            &message.role
+        };
+        role == "assistant"
+    };
+    let mut answers: Vec<LlmMessage> = Vec::new();
+    for item in items_of(items) {
+        // A blank text is part of an answer that goes on after it.
+        let message = match item {
+            Value::Object(object) => Some(read_message(object, max_json_length)),
+            other => normalize_message(other, max_json_length),
+        };
+        let Some(message) = message else {
+            continue;
+        };
+        match answers.last_mut() {
+            Some(answer)
+                if answer.finish_reason.is_empty()
+                    && is_of_the_model(answer)
+                    && is_of_the_model(&message) =>
+            {
+                answer.go_on_with(message);
+            }
+            _ => answers.push(message),
+        }
+    }
+    answers
+        .into_iter()
+        .filter_map(LlmMessage::without_blank_texts)
+        .map(|answer| answer.or_role(default_role))
+        .collect()
+}
+
+/// Gives the last message of a list that was cut off the role the cut may have taken from it: the
+/// one it has the beginning of or, in a chat, the one whose turn it is after the message before.
+fn complete_last_role(list: &mut Value, default_role: &str) {
+    let Some((last, before)) = list.as_array_mut().and_then(|items| items.split_last_mut()) else {
+        return;
+    };
+    // The type of an item can say whose it is.
+    let Some(last) = last
+        .as_object_mut()
+        .filter(|last| !last.contains_key("type"))
+    else {
+        return;
+    };
+    let begun = read_text(last, &["role"]);
+    let role = if !begun.is_empty() {
+        ROLES.iter().copied().find(|role| role.starts_with(&begun))
+    } else if default_role == "user" {
+        let role_before = before
+            .last()
+            .and_then(Value::as_object)
+            .map(|message| normalize_role(&read_text(message, &["role"])));
+        match role_before.as_deref() {
+            Some("user" | "tool") => Some("assistant"),
+            Some("assistant") => Some("user"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(role) = role {
+        last.insert("role".into(), role.into());
+    }
+}
+
+/// The text that a text is the JSON of, quotes and all.
+fn text_of_its_json(text: &str) -> Option<String> {
+    let text = trim(text);
+    match text.starts_with('"').then(|| parse_json(text)).flatten()? {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The messages in a text that is the JSON of some, whole or cut off; none in any other text.
+pub fn messages_in_json(text: &str) -> Vec<LlmMessage> {
+    let (list, _) =
+        AttributeValue::Text(text).to_structured_or_cut(PROMPT.key, LLM_MESSAGE_MAX_JSON_LENGTH);
+    match list {
+        Value::String(_) => Vec::new(),
+        list => normalize_messages(&list, "user", LLM_MESSAGE_MAX_JSON_LENGTH),
+    }
+}
+
 /// The messages in any container: a list of them, a provider's response, an object with a list
 /// (OpenInference's `input.value`), one message, or plain text. A message that names no role has
 /// `default_role`.
-pub fn normalize_messages(
-    raw: &Value,
-    default_role: &str,
-    max_json_length: usize,
-) -> Vec<LlmMessage> {
+fn normalize_messages(raw: &Value, default_role: &str, max_json_length: usize) -> Vec<LlmMessage> {
     let text_message = |text: &str| {
         vec![LlmMessage::of(
             default_role,
@@ -1051,6 +1249,7 @@ pub fn normalize_messages(
     if ["role", "content", "parts", "tool_calls"]
         .iter()
         .any(|field| object.contains_key(*field))
+        || message_of_tool_call(object).is_some()
     {
         return message_of(raw).into_iter().collect();
     }
@@ -1609,6 +1808,7 @@ mod tests {
                 name: "add".to_string(),
                 arguments: r#"{"a":2,"b":2}"#.to_string(),
                 result: "4".to_string(),
+                cut_off: false,
             })
         );
         assert_eq!(call.evaluations.len(), 1);

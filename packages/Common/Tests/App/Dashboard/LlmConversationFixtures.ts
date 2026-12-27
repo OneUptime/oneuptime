@@ -211,6 +211,7 @@ export function makeStep(
     toolName: data.toolName ?? "",
     toolArguments: data.toolArguments ?? "",
     fromHistory: data.fromHistory ?? false,
+    cutOff: data.cutOff ?? false,
   };
 }
 

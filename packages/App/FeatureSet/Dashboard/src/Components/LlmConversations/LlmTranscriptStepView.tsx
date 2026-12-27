@@ -50,7 +50,8 @@ import { getReaderNumberLocale } from "Common/Types/DateLanguage";
  *   - a tool the AI asked for, and what the tool returned, as compact cards;
  *   - a search or an embedding as a quiet line;
  *   - a failed call as a red card with its error;
- *   - an answer whose content was not recorded, with how to record it.
+ *   - an answer whose content was not recorded, with how to record it;
+ *   - a line where the app sent only the start of the chat history.
  *
  * The time on each message replays the conversation from that message.
  * Nothing here is a control inside another control: the bubbles are text
@@ -156,6 +157,41 @@ const CodeBlock: FunctionComponent<{
 
 function issuesOf(step: LlmTranscriptStep): Array<LlmAnswerIssue> {
   return LlmAnswerIssueUtil.fromValues(step.call.issues);
+}
+
+// Under what is there of a message of which the app sent only the start.
+const CutOffNote: FunctionComponent<{ step: LlmTranscriptStep }> = (props: {
+  step: LlmTranscriptStep;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  if (!props.step.cutOff) {
+    return <></>;
+  }
+
+  return (
+    <div
+      className="mt-1 text-xs italic text-gray-500"
+      data-testid="llm-step-cut-off"
+    >
+      {translator.translateText(
+        "The rest was cut off before it reached OneUptime.",
+      )}
+    </div>
+  );
+};
+
+/*
+ * Thinking, a file or a tool the AI asked for is an answer without a text,
+ * and not an empty one.
+ */
+function isEmptyAnswer(step: LlmTranscriptStep): boolean {
+  return (
+    !step.text &&
+    step.media.length === 0 &&
+    !step.cutOff &&
+    (!step.reasoning || issuesOf(step).includes(LlmAnswerIssue.Empty))
+  );
 }
 
 /*
@@ -584,13 +620,14 @@ const ToolCard: FunctionComponent<{
         ) : (
           <></>
         )}
-        {!value && !isCall ? (
+        {!value && !isCall && !step.cutOff ? (
           <div className="mt-1 text-xs italic text-gray-500">
             {translator.translateText("The result was not recorded.")}
           </div>
         ) : (
           <></>
         )}
+        <CutOffNote step={step} />
       </div>
     </div>
   );
@@ -704,14 +741,20 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
                   dataTestId="llm-step-text"
                 />
               ) : (
+                <></>
+              )}
+              {isEmptyAnswer(step) ? (
                 <div
                   className="text-sm italic text-gray-500"
                   data-testid="llm-step-empty-answer"
                 >
                   {translator.translateText("The AI returned an empty answer.")}
                 </div>
+              ) : (
+                <></>
               )}
               <MediaList media={step.media} />
+              <CutOffNote step={step} />
               {step.fromHistory ? (
                 <></>
               ) : (
@@ -848,6 +891,24 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
               {step.call.model ? ` · ${step.call.model}` : ""}
               {` · ${formatLlmDuration(step.call.durationMs)}`}
             </span>
+          </div>
+        </div>
+      );
+
+    case LlmTranscriptStepType.HistoryCutOff:
+      return (
+        <div
+          className="flex items-center justify-center"
+          data-testid="llm-step"
+          data-step-type={step.type}
+          data-step-id={step.id}
+        >
+          <div
+            className={`rounded-lg bg-gray-100 px-3 py-1 text-center text-xs text-gray-600 ${currentRing}`}
+          >
+            {translator.translateText(
+              "The chat history was cut off before it reached OneUptime. A message may be missing here.",
+            )}
           </div>
         </div>
       );

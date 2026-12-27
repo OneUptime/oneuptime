@@ -107,6 +107,9 @@ describe("getLlmReplayMarkerTone", () => {
     expect(
       getLlmReplayMarkerTone(makeStep(LlmTranscriptStepType.Instructions)),
     ).toBe("activity");
+    expect(
+      getLlmReplayMarkerTone(makeStep(LlmTranscriptStepType.HistoryCutOff)),
+    ).toBe("activity");
   });
 
   test("a failed call is always a problem", () => {

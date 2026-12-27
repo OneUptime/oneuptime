@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` или `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | Нет | Заголовки каждого экспорта: объект в файле, пары `key=value` или JSON в переменной |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | Добавляет в спаны модель, токены и содержимое |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Добавляет текст промптов в события журнала |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Добавляет текст промптов в события журнала, а при включённом `traces` и текст промптов и ответов в спаны |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | Нет | Записывает телеметрию в файл, чтобы увидеть, что было бы отправлено |
 
 Флаги командной строки важнее переменных `GEMINI_TELEMETRY_*`, те важнее стандартных переменных `OTEL_EXPORTER_OTLP_*`, а те важнее `settings.json`. Gemini CLI читает и `OTEL_EXPORTER_OTLP_HEADERS`, так что заголовок, который вы уже задали для других инструментов, дойдёт и до него.
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | Начатые сеансы |
 | `gemini_cli.lines.changed` | Строки, изменённые агентом |
 
-Его события журнала включают `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` и `gemini_cli.file_operation`. Каждая метрика и каждое событие журнала несёт `session.id`, `installation.id`, `active_approval_mode` и, когда выполнен вход, `user.email`. Спаны несут ID сеанса как `gen_ai.conversation.id`, поэтому весь сеанс Gemini CLI отображается как один разговор в **Разговоры**, сколько бы трассировок он ни занял.
+Его события журнала включают `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` и `gemini_cli.file_operation`. Каждая метрика и каждое событие журнала несёт `session.id`, `installation.id`, `active_approval_mode` и, когда выполнен вход, `user.email`. Спаны несут ID сеанса как `gen_ai.conversation.id`, поэтому весь сеанс Gemini CLI отображается как один разговор в **Разговоры**, сколько бы трассировок он ни занял. При включённом `logPrompts` разговор показывает и то, что было сказано. Gemini CLI отправляет с каждым вызовом только первые 10 000 символов чата, поэтому в длинном сеансе может не хватать более позднего вопроса, и разговор говорит, где. Все вопросы есть в событиях журнала `gemini_cli.user_prompt`.
 
 Это обычные метрики OpenTelemetry: выведите любую из них на график панели или настройте по ней оповещение с помощью [монитора метрик](/docs/monitor/metrics-monitor).
 

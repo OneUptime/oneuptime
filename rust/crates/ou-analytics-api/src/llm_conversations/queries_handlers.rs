@@ -601,89 +601,28 @@ pub(super) fn format_epoch_ms_iso(ms: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub(super) fn extract_partial_json_message_text(raw: &str) -> Option<String> {
-    let search_from = raw
-        .find("\"role\":\"user\"")
-        .or_else(|| raw.find("\"role\": \"user\""))
-        .unwrap_or(0);
-    let slice = raw.get(search_from..)?;
-    for key in ["\"content\"", "\"text\""] {
-        let mut offset = 0usize;
-        while let Some(pos) = slice.get(offset..).and_then(|s| s.find(key)) {
-            let after_key = slice.get(offset + pos + key.len()..)?;
-            let after_ws = after_key.trim_start();
-            if let Some(after_colon) = after_ws.strip_prefix(':') {
-                let after_ws2 = after_colon.trim_start();
-                if let Some(quoted) = after_ws2.strip_prefix('"') {
-                    let mut out = String::new();
-                    let mut chars = quoted.chars();
-                    while let Some(ch) = chars.next() {
-                        if ch == '"' {
-                            break;
-                        }
-                        if ch == '\\' {
-                            match chars.next() {
-                                Some('n') => out.push('\n'),
-                                Some('r') => out.push('\r'),
-                                Some('t') => out.push('\t'),
-                                Some('"') => out.push('"'),
-                                Some('\\') => out.push('\\'),
-                                Some('/') => out.push('/'),
-                                Some(other) => out.push(other),
-                                None => break,
-                            }
-                        } else {
-                            out.push(ch);
-                        }
-                    }
-                    if !out.trim().is_empty() {
-                        return Some(out);
-                    }
-                }
-            }
-            offset += pos + key.len();
-        }
-    }
-    None
-}
-
 /// Cleans a `llmUserMessagePreview` column value into a display title.
 ///
-/// Normally `llmUserMessagePreview` already holds plain user prompt text,
-/// but if an ingest pipeline stored raw serialized `gen_ai.input.messages`
-/// JSON (complete or truncated at 300 chars), this extracts the first user
-/// question cleanly instead of displaying raw JSON in the list UI.
+/// The column holds the question as plain text, or the start of the JSON of
+/// `gen_ai.input.messages` when that could not be read as the call came in.
 pub fn normalize_preview_title(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.starts_with('[') || trimmed.starts_with('{') {
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            let messages = normalize_messages(&parsed, "user", LLM_MESSAGE_MAX_JSON_LENGTH);
-            if let Some(msg) = messages
+    let messages = messages_in_json(trimmed);
+    let title = messages
+        .iter()
+        .find(|message| is_question(message))
+        .or_else(|| {
+            messages
                 .iter()
-                .find(|m| is_question(m))
-                .or_else(|| messages.iter().find(|m| !message_text(m).trim().is_empty()))
-            {
-                let text = message_text(msg);
-                let title = first_line_title(&text, LLM_TRANSCRIPT_TITLE_LENGTH);
-                if !title.is_empty() {
-                    return title;
-                }
-            }
-        } else if trimmed.contains("\"role\"")
-            && (trimmed.contains("\"content\"") || trimmed.contains("\"text\""))
-        {
-            if let Some(extracted) = extract_partial_json_message_text(trimmed) {
-                let title = first_line_title(&extracted, LLM_TRANSCRIPT_TITLE_LENGTH);
-                if !title.is_empty() {
-                    return title;
-                }
-            }
-        }
+                .find(|message| !message_text(message).trim().is_empty())
+        })
+        .map(|message| first_line_title(&message_text(message), LLM_TRANSCRIPT_TITLE_LENGTH))
+        .unwrap_or_default();
+    if title.is_empty() {
+        trimmed.to_string()
+    } else {
+        title
     }
-    trimmed.to_string()
 }
 
 pub(super) fn row_to_list_item(row: &Value) -> Option<LlmConversationListItem> {
@@ -1488,9 +1427,14 @@ mod tests {
         assert_eq!(json_string_array(&row, "arr"), vec!["a", "b"]);
         assert!(!format_epoch_ms_iso(1_700_000_000_000).is_empty());
 
-        let partial = r#"[{"role":"user","content":"Line1\nLine2\r\t\"quoted\"\\\/x"}]"#;
-        let extracted = extract_partial_json_message_text(partial);
-        assert_eq!(extracted.as_deref(), Some("Line1\nLine2\r\t\"quoted\"\\/x"));
-        assert!(extract_partial_json_message_text(r#"{"role":"user","content":"   "}"#).is_none());
+        for list in [
+            r#"[{"role":"user","content":"Line1\nLine2\r\t\"quoted\"\\\/x"}]"#,
+            r#"[{"role":"user","content":"Line1\nLine2\r\t\"quoted\"\\\/x"#,
+            r#"[{"role":"system","content":"Be kind"},{"role":"user","parts":[{"text":"Line1\nLine2\r\t\"quoted\"\\\/x"#,
+        ] {
+            assert_eq!(normalize_preview_title(list), r#"Line1 Line2 "quoted"\/x"#);
+        }
+        let blank = r#"{"role":"user","content":"   "}"#;
+        assert_eq!(normalize_preview_title(blank), blank);
     }
 }

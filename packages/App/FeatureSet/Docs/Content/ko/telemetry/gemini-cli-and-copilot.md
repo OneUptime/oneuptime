@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` 또는 `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | 없음 | 내보낼 때마다 붙는 헤더. 파일에서는 객체, 변수에서는 `key=value` 쌍이나 JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | 모델, 토큰, 페이로드를 스팬에 담음 |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | 프롬프트 텍스트를 로그 이벤트에 담음 |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | 프롬프트 텍스트를 로그 이벤트에 담고, `traces` 가 켜져 있으면 프롬프트와 응답의 텍스트를 스팬에도 담음 |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | 없음 | 대신 텔레메트리를 파일에 써서 무엇이 전송될지 확인 |
 
 명령줄 플래그는 `GEMINI_TELEMETRY_*` 변수보다 우선하고, 이 변수는 표준 `OTEL_EXPORTER_OTLP_*` 변수보다, 표준 변수는 `settings.json` 보다 우선합니다. Gemini CLI는 `OTEL_EXPORTER_OTLP_HEADERS` 도 읽으므로, 다른 도구를 위해 이미 설정한 헤더도 그대로 전달됩니다.
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 시작된 세션 |
 | `gemini_cli.lines.changed` | 에이전트가 변경한 줄 |
 
-로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 메트릭과 로그 이벤트에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. 스팬에는 세션의 ID가 `gen_ai.conversation.id` 로 담기므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다.
+로그 이벤트에는 `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call`, `gemini_cli.file_operation` 이 있습니다. 모든 메트릭과 로그 이벤트에는 `session.id`, `installation.id`, `active_approval_mode`, 그리고 로그인한 경우 `user.email` 이 담깁니다. 스팬에는 세션의 ID가 `gen_ai.conversation.id` 로 담기므로, Gemini CLI 세션 전체가 트레이스가 몇 개이든 **대화** 아래에 하나의 대화로 표시됩니다. `logPrompts` 가 켜져 있으면 대화에 오간 말도 표시됩니다. Gemini CLI는 호출마다 채팅의 처음 10,000자만 보내므로, 긴 세션에서는 나중의 질문이 빠질 수 있고 대화가 그 위치를 알려 줍니다. 모든 질문은 `gemini_cli.user_prompt` 로그 이벤트에 있습니다.
 
 이 메트릭들은 일반적인 OpenTelemetry 메트릭입니다. 어느 것이든 대시보드의 차트로 만들거나 [메트릭 모니터](/docs/monitor/metrics-monitor) 로 경고를 받을 수 있습니다.
 

@@ -367,6 +367,8 @@ Samtalevisningen læser et kalds beskeder fra, i denne rækkefølge:
 
 Når et kalds span ikke rummer nogen prompt eller noget svar, læses det fra de logposter, der bærer kaldets trace- og span-id: de samme hændelser, sendt via logsignalet, navngivet i postens attribut `event.name` eller i dens felt til hændelsesnavnet. En post med tracens id, men uden span-id går til tracens eneste modelkald eller til det kald, den blev sendt under, og udelades, når det ikke er ét kald. Det, spannet registrerer, vinder, så et kald, der er registreret på begge måder, viser hver besked én gang.
 
+Beskeder fra modellen i `gen_ai.output.messages`, som ikke siger, hvorfor de sluttede, er dele af ét svar og vises som ét. Når en klient har skåret en prompt eller et svar af, som Gemini CLI gør efter 10.000 tegn, viser samtalen beskederne før afskæringen og siger, at resten mangler.
+
 ## Fejlfinding
 
 :::details Udbyderkonti er forbundet, men Samtaler og Kald er tomme

@@ -367,6 +367,8 @@ De gespreksweergave leest de berichten van een aanroep, in deze volgorde, uit:
 
 Als de span van een aanroep geen prompt of geen antwoord bevat, wordt het gelezen uit de logrecords die het trace- en span-id van de aanroep dragen: dezelfde events, gestuurd via het logsignaal, met hun naam in het attribuut `event.name` van het record of in het veld voor de eventnaam. Een record met het id van de trace maar zonder span-id hoort bij de enige modelaanroep van de trace, of bij de aanroep waarin het werd gestuurd, en blijft buiten beschouwing als dat niet één aanroep is. Wat de span vastlegt gaat voor, dus een aanroep die op beide manieren is vastgelegd, toont elk bericht één keer.
 
+Berichten van het model in `gen_ai.output.messages` die niet zeggen waarom ze eindigden, zijn de delen van één antwoord en verschijnen als één. Als een client een prompt of een antwoord heeft afgekapt, zoals Gemini CLI doet na 10.000 tekens, toont het gesprek de berichten vóór de afkapping en zegt het dat de rest ontbreekt.
+
 ## Problemen oplossen
 
 :::details Provideraccounts zijn gekoppeld, maar Gesprekken en Aanroepen zijn leeg
