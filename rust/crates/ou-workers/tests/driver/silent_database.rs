@@ -134,10 +134,6 @@ impl WorkerQueueBackend for SilentQueue {
         self.queue.purge_startup_failed_jobs(queue).await
     }
 
-    async fn reclaim_expired_leases(&self, queue: QueueName) -> Result<u64, WorkerError> {
-        self.queue.reclaim_expired_leases(queue).await
-    }
-
     async fn renew_lease(
         &self,
         job_id: i64,

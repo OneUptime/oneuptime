@@ -187,9 +187,6 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
     /// (`AuditLogWrite` NEVER purges failed jobs on startup).
     async fn purge_startup_failed_jobs(&self, queue: QueueName) -> Result<u64, WorkerError>;
 
-    /// Reclaims jobs whose worker lease expired.
-    async fn reclaim_expired_leases(&self, queue: QueueName) -> Result<u64, WorkerError>;
-
     /// Extends the lease `worker_id` holds on claimed job `job_id` to `lease`
     /// from now, as BullMQ renews a running job's lock: `false` once the job
     /// is no longer its own.
@@ -600,13 +597,6 @@ impl WorkerQueueBackend for PgQueueBackend {
         .await
         .map_err(|e| WorkerError::Queue(e.to_string()))?;
         Ok(res.rows_affected())
-    }
-
-    async fn reclaim_expired_leases(&self, queue: QueueName) -> Result<u64, WorkerError> {
-        self.inner
-            .reclaim_expired_leases(queue.as_str())
-            .await
-            .map_err(|e| WorkerError::Queue(e.to_string()))
     }
 
     async fn renew_lease(
@@ -1184,35 +1174,6 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .lock()
             .retain(|row| row.queue != queue.as_str());
         Ok(u64::try_from(removed).unwrap_or(0))
-    }
-
-    async fn reclaim_expired_leases(&self, queue: QueueName) -> Result<u64, WorkerError> {
-        let now = Utc::now();
-        let mut guard = self.jobs.lock();
-        let mut reclaimed = 0u64;
-        for row in guard.values_mut() {
-            if row.queue != queue.as_str() || row.status != InMemoryJobStatus::Running {
-                continue;
-            }
-            let expired = row.lease_expires_at.is_some_and(|exp| exp < now);
-            if !expired {
-                continue;
-            }
-            reclaimed += 1;
-            row.locked_by = None;
-            row.lease_expires_at = None;
-            if row.attempts >= row.max_attempts {
-                row.status = InMemoryJobStatus::DeadLetter;
-                if row.last_error.is_none() {
-                    row.last_error = Some("worker lease expired".to_string());
-                }
-                self.dead_letters.lock().push(row.clone());
-            } else {
-                row.status = InMemoryJobStatus::Queued;
-                row.available_at = now;
-            }
-        }
-        Ok(reclaimed)
     }
 
     async fn renew_lease(

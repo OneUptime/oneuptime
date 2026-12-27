@@ -191,28 +191,27 @@ pub(crate) async fn reclaim_stalled_for_name(
     queue_name: &str,
     max_stalled_count: u32,
 ) -> Result<Vec<StalledJob>, WorkerError> {
-    let (stalled, should_notify) = match sqlx::query(RECLAIM_STALLED_SQL)
-        .bind(queue_name)
-        .bind(i64::from(max_stalled_count))
-        .bind(STALLED_TOO_OFTEN)
-        .fetch_all(pool)
-        .await
-    {
-        Ok(rows) => {
-            let mut stalled = Vec::with_capacity(rows.len());
-            let mut should_notify = false;
-            for row in &rows {
-                stalled.push(stalled_job(row)?);
-                let notify_row: bool = row.try_get("should_notify").map_err(queue_error)?;
-                should_notify |= notify_row;
-            }
-            (stalled, should_notify)
+    let rows = loop {
+        let taken = sqlx::query(RECLAIM_STALLED_SQL)
+            .bind(queue_name)
+            .bind(i64::from(max_stalled_count))
+            .bind(STALLED_TOO_OFTEN)
+            .fetch_all(pool)
+            .await;
+        match taken {
+            // A newer job with the key of one of them was queued since the statement began. Now
+            // it is seen, and the older one is over.
+            Err(err) if is_waiting_dedup_unique_violation(&err) => {}
+            taken => break taken.map_err(queue_error)?,
         }
-        Err(err) if is_waiting_dedup_unique_violation(&err) => {
-            reclaim_stalled_per_row(pool, queue_name, max_stalled_count).await?
-        }
-        Err(err) => return Err(queue_error(err)),
     };
+    let mut stalled = Vec::with_capacity(rows.len());
+    let mut should_notify = false;
+    for row in &rows {
+        stalled.push(stalled_job(row)?);
+        let notify_row: bool = row.try_get("should_notify").map_err(queue_error)?;
+        should_notify |= notify_row;
+    }
     if should_notify {
         let _ = sqlx::query("SELECT pg_notify($1, $2)")
             .bind(JOBS_NOTIFY_CHANNEL)
@@ -221,171 +220,6 @@ pub(crate) async fn reclaim_stalled_for_name(
             .await;
     }
     Ok(stalled)
-}
-
-/// Per-row savepoint fallback used when a concurrent `enqueue()` inserts a
-/// newer `queued` sibling for a `waiting_dedup_key` between `RECLAIM_STALLED_SQL`'s
-/// snapshot and its unique index check. Retires any conflicting row cleanly so
-/// stalled-job recovery never deadlocks on `23505`.
-async fn reclaim_stalled_per_row(
-    pool: &PgPool,
-    queue_name: &str,
-    max_stalled_count: u32,
-) -> Result<(Vec<StalledJob>, bool), WorkerError> {
-    let max_stalls = i64::from(max_stalled_count);
-    let mut tx = pool.begin().await.map_err(queue_error)?;
-    let rows = sqlx::query(
-        r#"SELECT "id", "locked_by", "waiting_dedup_key",
-                  COALESCE(("payload"->>'stalledCounter')::int, 0) + 1 AS "stalls"
-           FROM "ou_jobs"
-           WHERE "queue" = $1 AND "status" = 'running' AND "lease_expires_at" < NOW()
-           ORDER BY "id" DESC
-           FOR UPDATE SKIP LOCKED"#,
-    )
-    .bind(queue_name)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(queue_error)?;
-
-    let mut stalled = Vec::with_capacity(rows.len());
-    let mut should_notify = false;
-
-    for row in rows {
-        let id: i64 = row.try_get("id").map_err(queue_error)?;
-        let locked_by: Option<String> = row.try_get("locked_by").map_err(queue_error)?;
-        let waiting_dedup_key: Option<String> =
-            row.try_get("waiting_dedup_key").map_err(queue_error)?;
-        let stalls: i32 = row.try_get("stalls").map_err(queue_error)?;
-
-        if i64::from(stalls) > max_stalls {
-            let moved = sqlx::query(
-                r#"WITH "moved" AS (
-                       UPDATE "ou_jobs" j
-                       SET "status" = 'dead_letter',
-                           "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
-                                            ELSE j."payload" END,
-                           "last_error" = $3,
-                           "locked_by" = NULL,
-                           "lease_expires_at" = NULL,
-                           "updated_at" = NOW()
-                       WHERE j."id" = $1
-                       RETURNING j."id", j."queue", j."payload", j."attempts", j."last_error",
-                                 j."created_at", j."processed_at", j."stack_trace", j."logs"
-                   ),
-                   "failed" AS (
-                       INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
-                                                          "created_at", "processed_at", "processed_by", "stack_trace", "logs")
-                       SELECT "id", "queue", "payload", "attempts", "last_error",
-                              "created_at", "processed_at", $4, "stack_trace", "logs"
-                       FROM "moved"
-                   )
-                   SELECT "id", COALESCE("payload"->>'jobName', 'unknown') AS "job_name", TRUE AS "failed"
-                   FROM "moved""#,
-            )
-            .bind(id)
-            .bind(stalls)
-            .bind(STALLED_TOO_OFTEN)
-            .bind(locked_by)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(queue_error)?;
-            stalled.push(stalled_job(&moved)?);
-            should_notify |= waiting_dedup_key.is_some();
-            continue;
-        }
-
-        if waiting_dedup_key.is_none() {
-            let moved = sqlx::query(
-                r#"UPDATE "ou_jobs" j
-                   SET "status" = 'queued',
-                       "attempts" = GREATEST(j."attempts" - 1, 0),
-                       "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                        THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
-                                        ELSE j."payload" END,
-                       "available_at" = NOW(),
-                       "locked_by" = NULL,
-                       "lease_expires_at" = NULL,
-                       "updated_at" = NOW()
-                   WHERE j."id" = $1
-                   RETURNING j."id", COALESCE(j."payload"->>'jobName', 'unknown') AS "job_name", FALSE AS "failed""#,
-            )
-            .bind(id)
-            .bind(stalls)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(queue_error)?;
-            stalled.push(stalled_job(&moved)?);
-            should_notify = true;
-            continue;
-        }
-
-        sqlx::query("SAVEPOINT ou_workers_reclaim_stalled_row")
-            .execute(&mut *tx)
-            .await
-            .map_err(queue_error)?;
-        let requeue = sqlx::query(
-            r#"UPDATE "ou_jobs" j
-               SET "status" = 'queued',
-                   "attempts" = GREATEST(j."attempts" - 1, 0),
-                   "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                    THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
-                                    ELSE j."payload" END,
-                   "available_at" = NOW(),
-                   "locked_by" = NULL,
-                   "lease_expires_at" = NULL,
-                   "updated_at" = NOW()
-               WHERE j."id" = $1
-               RETURNING j."id", COALESCE(j."payload"->>'jobName', 'unknown') AS "job_name", FALSE AS "failed""#,
-        )
-        .bind(id)
-        .bind(stalls)
-        .fetch_one(&mut *tx)
-        .await;
-        match requeue {
-            Ok(moved) => {
-                sqlx::query("RELEASE SAVEPOINT ou_workers_reclaim_stalled_row")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(queue_error)?;
-                stalled.push(stalled_job(&moved)?);
-            }
-            Err(err) if is_waiting_dedup_unique_violation(&err) => {
-                sqlx::query("ROLLBACK TO SAVEPOINT ou_workers_reclaim_stalled_row")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(queue_error)?;
-                sqlx::query("RELEASE SAVEPOINT ou_workers_reclaim_stalled_row")
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(queue_error)?;
-                let retired = sqlx::query(
-                    r#"UPDATE "ou_jobs" j
-                       SET "status" = 'completed',
-                           "payload" = CASE WHEN jsonb_typeof(j."payload") = 'object'
-                                            THEN jsonb_set(j."payload", '{stalledCounter}', to_jsonb($2::int4))
-                                            ELSE j."payload" END,
-                           "locked_by" = NULL,
-                           "lease_expires_at" = NULL,
-                           "updated_at" = NOW()
-                       WHERE j."id" = $1
-                       RETURNING j."id", COALESCE(j."payload"->>'jobName', 'unknown') AS "job_name", FALSE AS "failed""#,
-                )
-                .bind(id)
-                .bind(stalls)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(queue_error)?;
-                stalled.push(stalled_job(&retired)?);
-            }
-            Err(err) => return Err(queue_error(err)),
-        }
-        should_notify = true;
-    }
-
-    tx.commit().await.map_err(queue_error)?;
-    stalled.sort_by_key(|job| job.id);
-    Ok((stalled, should_notify))
 }
 
 /// BullMQ's stalled-job check on `ou_jobs` for a typed [`QueueName`].
@@ -476,7 +310,7 @@ mod tests {
     use super::*;
     use crate::queue_backends::{PgQueueBackend, WorkerQueueBackend};
     use ou_jobs::{EnqueueJob, PgJobQueue};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     /// The stalled-job check reads its queue's running jobs from
     /// `idx_ou_jobs_running`, and the next due time its queue's queued jobs
@@ -672,75 +506,56 @@ mod tests {
         assert_eq!(next_claimed.id, hb_2_id);
         backend.ack(hb_2_id, "fresh-worker").await?;
 
-        // 3. Direct test of `reclaim_stalled_per_row` savepoint fallback covering:
-        //    exceeded stalls (dead_letter), plain job (requeued), dedup without sibling (requeued),
-        //    and dedup with existing queued sibling (retired via SAVEPOINT 23505 recovery).
-        let dead_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
-                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
-               VALUES ('PerRowStallQ', '{"jobName":"dead-job","stalledCounter":1}', 'running',
-                       1, 3, 'k-dead', 'w-dead', NOW() - INTERVAL '5s')
-               RETURNING "id""#,
+        // 3. The newer job is queued while the stalled ones are taken back: one that stalled once
+        //    too often, one without a key, one whose key nobody waits with, and its own.
+        let left_running = async |payload: Value, key: Option<&str>| -> Result<i64, sqlx::Error> {
+            sqlx::query_scalar(
+                r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
+                                          "waiting_dedup_key", "locked_by", "lease_expires_at")
+                   VALUES ($1, $2, 'running', 1, 3, $3, 'dead-worker', NOW() - INTERVAL '5s')
+                   RETURNING "id""#,
+            )
+            .bind(queue.as_str())
+            .bind(payload)
+            .bind(key)
+            .fetch_one(&pool)
+            .await
+        };
+        let too_often = json!({ "jobName": "too-often", "stalledCounter": 1 });
+        let ids = vec![
+            left_running(too_often, Some("too-often")).await?,
+            left_running(json!({ "jobName": "without-key" }), None).await?,
+            left_running(json!({ "jobName": "alone" }), Some("alone")).await?,
+            left_running(json!({ "jobName": "overtaken" }), Some("overtaken")).await?,
+        ];
+        let mut newer = EnqueueJob::new(queue.as_str(), json!({ "jobName": "overtaken" }));
+        newer.waiting_dedup_key = Some("overtaken".to_string());
+        let mut queueing = pool.begin().await?;
+        PgJobQueue::enqueue_on(&mut queueing, &newer).await?;
+        let (taken_back, committed) = tokio::join!(backend.reclaim_stalled(queue, 1), async {
+            ou_testkit::until_a_statement_waits(&pool).await?;
+            queueing.commit().await?;
+            Ok::<_, Box<dyn std::error::Error>>(())
+        });
+        committed?;
+        let taken_back = taken_back?;
+        let failed: Vec<i64> = taken_back
+            .iter()
+            .filter(|job| job.failed)
+            .map(|job| job.id)
+            .collect();
+        assert_eq!((taken_back.len(), failed), (4, vec![ids[0]]));
+        // Each stall is counted once.
+        let left: Vec<String> = sqlx::query_scalar(
+            r#"SELECT CONCAT("status", ' ', "payload"->>'stalledCounter')
+               FROM "ou_jobs" WHERE "id" = ANY($1) ORDER BY "id""#,
         )
-        .fetch_one(&pool)
-        .await?;
-        let plain_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
-                                      "locked_by", "lease_expires_at")
-               VALUES ('PerRowStallQ', '{"jobName":"plain-job"}', 'running',
-                       1, 3, 'w-plain', NOW() - INTERVAL '5s')
-               RETURNING "id""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        let free_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
-                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
-               VALUES ('PerRowStallQ', '{"jobName":"free-job"}', 'running',
-                       1, 3, 'k-free', 'w-free', NOW() - INTERVAL '5s')
-               RETURNING "id""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        let sup_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
-                                      "waiting_dedup_key", "locked_by", "lease_expires_at")
-               VALUES ('PerRowStallQ', '{"jobName":"sup-job"}', 'running',
-                       1, 3, 'k-sup', 'w-sup', NOW() - INTERVAL '5s')
-               RETURNING "id""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        let _sup_sibling_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "max_attempts",
-                                      "waiting_dedup_key")
-               VALUES ('PerRowStallQ', '{"jobName":"sup-job","seq":2}', 'queued', 0, 3, 'k-sup')
-               RETURNING "id""#,
-        )
-        .fetch_one(&pool)
-        .await?;
-
-        let (per_row_stalled, should_notify) =
-            reclaim_stalled_per_row(&pool, "PerRowStallQ", 1).await?;
-        assert!(should_notify);
-        assert_eq!(per_row_stalled.len(), 4);
-        assert!(per_row_stalled.iter().any(|j| j.id == dead_id && j.failed));
-        assert!(per_row_stalled.iter().any(|j| j.id == sup_id && !j.failed));
-
-        let per_row_statuses: Vec<(i64, String)> = sqlx::query_as(
-            r#"SELECT "id", "status" FROM "ou_jobs" WHERE "id" = ANY($1) ORDER BY "id""#,
-        )
-        .bind(vec![dead_id, plain_id, free_id, sup_id])
+        .bind(ids)
         .fetch_all(&pool)
         .await?;
         assert_eq!(
-            per_row_statuses,
-            vec![
-                (dead_id, "dead_letter".to_string()),
-                (plain_id, "queued".to_string()),
-                (free_id, "queued".to_string()),
-                (sup_id, "completed".to_string()),
-            ]
+            left,
+            ["dead_letter 2", "queued 1", "queued 1", "completed 1"]
         );
         Ok(())
     }
