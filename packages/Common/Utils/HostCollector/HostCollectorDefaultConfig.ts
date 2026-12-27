@@ -789,6 +789,132 @@ ${WINDOWS_SECURITY_LOG_QUERY.split("\n")
   .join("\n")}
     start_at: end`;
 
+/*
+ * What a domain controller writes when something is wrong with the directory
+ * (#14353): the logs of the directory itself, of DFS Replication, which
+ * copies the group policies from one controller to the next, and of the DNS
+ * server. A receiver for each: one query over all three reads none of them
+ * on a host that lacks one. Their errors and warnings only, as each log
+ * tells everything it does as well.
+ *
+ * People read these lines, and no parser does, so a line is the event's
+ * message, as a line of the journal is on Linux. The message is in the
+ * language of the host: which event it is, and of which log, each line says
+ * in attributes, by the names Winlogbeat has for them.
+ */
+export const WINDOWS_DIRECTORY_CHANNELS: ReadonlyArray<{
+  receiver: string;
+  channel: string;
+}> = [
+  {
+    receiver: "windows_event_log/directory_service",
+    channel: "Directory Service",
+  },
+  {
+    receiver: "windows_event_log/dfs_replication",
+    channel: "DFS Replication",
+  },
+  { receiver: "windows_event_log/dns_server", channel: "DNS Server" },
+];
+
+export const WINDOWS_EVENT_CHANNEL_ATTRIBUTE: string = "winlog.channel";
+export const WINDOWS_EVENT_ID_ATTRIBUTE: string = "winlog.event_id";
+
+const WINDOWS_DIRECTORY_LOG_RECEIVERS: string = `  # The errors and warnings of the directory, of the replication of its
+  # policies and of the DNS server, where the host has them: a domain
+  # controller has all three. Each line is sent as its message, with its log
+  # in winlog.channel and its event in winlog.event_id.
+${WINDOWS_DIRECTORY_CHANNELS.map(
+  (log: { receiver: string; channel: string }): string => {
+    return `  ${log.receiver}:
+    query: |
+      <QueryList>
+        <Query Id="0" Path="${log.channel}">
+          <Select Path="${log.channel}">*[System[(Level=1 or Level=2 or Level=3)]]</Select>
+        </Query>
+      </QueryList>
+    start_at: end
+    ignore_channel_errors: true
+    attributes:
+      ${WINDOWS_EVENT_CHANNEL_ATTRIBUTE}: ${log.channel}
+      ${WINDOWS_EVENT_ID_ATTRIBUTE}: EXPR(string(body.event_id.id))
+    operators:
+      - type: move
+        if: 'body.message != nil and body.message != ""'
+        from: body.message
+        to: body`;
+  },
+).join("\n\n")}`;
+
+/*
+ * The numbers of a domain controller's directory, by the names OpenTelemetry
+ * gives them. Its receiver for them (active_directory_ds) stops the whole
+ * collector on a host that is no domain controller; this one reads the same
+ * counters and logs a warning there. Windows takes the English names of the
+ * counters in every language.
+ */
+export const WINDOWS_DIRECTORY_COUNTERS: ReadonlyArray<{
+  counter: string;
+  metric: string;
+  unit: string;
+  description: string;
+}> = [
+  {
+    counter: "LDAP Client Sessions",
+    metric: "active_directory.ds.ldap.client.session.count",
+    unit: "{sessions}",
+    description: "The number of connected LDAP client sessions.",
+  },
+  {
+    counter: "LDAP Successful Binds/sec",
+    metric: "active_directory.ds.ldap.bind.rate",
+    unit: "{binds}/s",
+    description: "The number of successful LDAP binds per second.",
+  },
+  {
+    counter: "LDAP Bind Time",
+    metric: "active_directory.ds.ldap.bind.last_successful.time",
+    unit: "ms",
+    description: "The time the last successful LDAP bind took.",
+  },
+  {
+    counter: "LDAP Searches/sec",
+    metric: "active_directory.ds.ldap.search.rate",
+    unit: "{searches}/s",
+    description: "The number of LDAP searches per second.",
+  },
+  {
+    counter: "DRA Pending Replication Operations",
+    metric: "active_directory.ds.replication.operation.pending",
+    unit: "{operations}",
+    description: "The number of replication operations that wait.",
+  },
+];
+
+const WINDOWS_DIRECTORY_COUNTERS_RECEIVER: string = `  # The directory's own numbers, on a domain controller. Any other host has no
+  # such counters: it keeps running, and the collector logs a warning.
+  windows_perf_counters/active_directory:
+    collection_interval: 30s
+    metrics:
+${WINDOWS_DIRECTORY_COUNTERS.map(
+  (each: { metric: string; unit: string; description: string }): string => {
+    return `      ${each.metric}:
+        description: ${each.description}
+        unit: "${each.unit}"
+        gauge:`;
+  },
+).join("\n")}
+    perfcounters:
+      - object: DirectoryServices
+        instances: [NTDS]
+        counters:
+${WINDOWS_DIRECTORY_COUNTERS.map(
+  (each: { counter: string; metric: string }): string => {
+    return `          - name: ${each.counter}
+            metric: ${each.metric}`;
+  },
+).join("\n")}`;
+
 const WINDOWS_DEFAULT_CONFIG: string = `# OneUptime's default config for Windows hosts.
 receivers:
 ${HOST_METRICS_RECEIVER}
@@ -806,9 +932,13 @@ ${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}
 
 ${WINDOWS_SECURITY_TOOL_RECEIVERS}
 
+${WINDOWS_DIRECTORY_LOG_RECEIVERS}
+
   # The Services page: the state of every Windows service.
   windows_service:
     collection_interval: 30s
+
+${WINDOWS_DIRECTORY_COUNTERS_RECEIVER}
 
 ${PROCESSORS}
 
@@ -817,7 +947,10 @@ ${EXPORTERS}
 service:
   pipelines:
     metrics:
-      receivers: [host_metrics, windows_service]
+      receivers:
+        - host_metrics
+        - windows_service
+        - windows_perf_counters/active_directory
       processors: ${PIPELINE_PROCESSORS}
       exporters: [otlp_http/oneuptime]
     logs:
@@ -825,11 +958,11 @@ service:
         - windows_event_log/system
         - windows_event_log/application
         - windows_event_log/security
-${WINDOWS_SECURITY_TOOL_CHANNELS.map(
-  (tool: { receiver: string; channel: string }): string => {
-    return `        - ${tool.receiver}`;
-  },
-).join("\n")}
+${[...WINDOWS_SECURITY_TOOL_CHANNELS, ...WINDOWS_DIRECTORY_CHANNELS]
+  .map((log: { receiver: string; channel: string }): string => {
+    return `        - ${log.receiver}`;
+  })
+  .join("\n")}
       processors: ${PIPELINE_PROCESSORS}
       exporters: [otlp_http/oneuptime]
 `;

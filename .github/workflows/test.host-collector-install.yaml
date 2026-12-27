@@ -20,6 +20,10 @@ name: Host Collector Install Test
 #   - one host in the project, running the config it was sent and connected;
 #   - the host's system.* metrics filed for the project.
 #
+# A second job runs the default config for Windows, which only Windows can
+# read whole: a query of its event logs that Windows refuses ends the
+# collector (Tests/Ops/host-collector-windows-default.ps1).
+#
 # Path-filtered, so it must not be a required check: a pull request that does
 # not touch the installer or the host collector's routes never runs it.
 
@@ -40,6 +44,8 @@ on:
       - "packages/App/FeatureSet/Docs/Static/scripts/host-collector/**"
       - "rust/crates/ou-ingest/src/host_collector/**"
       - "rust/crates/ou-ingest/tests/host_collector_install_sends_data.rs"
+      - "packages/Common/Types/HostCollector/HostCollector.ts"
+      - "Tests/Ops/host-collector-windows-default.ps1"
       - ".github/workflows/test.host-collector-install.yaml"
   push:
     branches:
@@ -48,6 +54,8 @@ on:
       - "packages/App/FeatureSet/Docs/Static/scripts/host-collector/**"
       - "rust/crates/ou-ingest/src/host_collector/**"
       - "rust/crates/ou-ingest/tests/host_collector_install_sends_data.rs"
+      - "packages/Common/Types/HostCollector/HostCollector.ts"
+      - "Tests/Ops/host-collector-windows-default.ps1"
       - ".github/workflows/test.host-collector-install.yaml"
   workflow_dispatch:
 
@@ -121,3 +129,14 @@ jobs:
       - name: The collector's logs
         if: failure()
         run: sudo journalctl -u oneuptime-collector --no-pager -n 300 || true
+
+  windows:
+    name: Run the default config for Windows, and see what it sends
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the collector with the config the server sends
+        shell: pwsh
+        run: .\Tests\Ops\host-collector-windows-default.ps1
