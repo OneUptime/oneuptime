@@ -229,7 +229,7 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
 
     // The first collection: every table and the view found, the excluded table left out.
@@ -557,7 +557,7 @@ async fn a_store_is_collected_at_the_address_its_guard_approved_never_by_its_nam
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     let collected = collect_store(&ctx, project_id, store_id).await?;
     let state = store_state(&pool, store_id).await?;
@@ -603,7 +603,7 @@ async fn a_store_that_signs_in_as_the_machine_that_connects_is_refused_unasked()
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
     let state = store_state(&pool, store_id).await?;
@@ -648,7 +648,7 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
     let state = store_state(&pool, store_id).await?;
@@ -741,7 +741,7 @@ async fn a_check_keeps_a_masked_sample_of_its_failing_rows_where_the_project_kee
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     collect_store(&ctx, project_id, store_id)
         .await?
@@ -876,7 +876,7 @@ async fn a_check_shows_values_of_any_type_as_postgresql_writes_them() -> TestRes
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     collect_store(&ctx, project_id, store_id)
         .await?

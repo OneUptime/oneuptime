@@ -4,6 +4,7 @@
 //! skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
 mod bi;
+mod cloud_buckets;
 mod collect_engines;
 mod collection;
 mod connection_guard;

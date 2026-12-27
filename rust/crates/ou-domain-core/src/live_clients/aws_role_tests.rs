@@ -17,7 +17,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const ROLE: &str = "arn:aws:iam::123456789012:role/OneUptimeReadOnly";
 
 /// Whom the role's trust policy lets in.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 enum Trust {
     /// The project, by its external id.
     Project,
@@ -26,6 +26,8 @@ enum Trust {
     Nobody,
     /// AWS asks to slow down.
     Throttled,
+    /// A check is answered with this status and body. The project would be let in.
+    Says(u16, &'static str),
 }
 
 /// AWS's sign-in service, for one role of one project, and the VM its account has.
@@ -69,6 +71,11 @@ impl FakeSts {
                 let slow = "<ErrorResponse><Error><Code>Throttling</Code><Message>Rate exceeded</Message></Error></ErrorResponse>";
                 return (StatusCode::BAD_REQUEST, slow.to_string());
             }
+            Trust::Says(status, said) if !is_the_projects => {
+                let status = StatusCode::from_u16(status).unwrap_or_default();
+                return (status, said.to_string());
+            }
+            Trust::Says(..) => true,
         };
         if !lets_in {
             let denied = "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRole</Message></Error></ErrorResponse>";
@@ -254,5 +261,59 @@ async fn a_test_that_does_not_pass_lets_no_read_in() -> TestResult {
         assert_eq!(answer["failureKind"], kind, "{answer}");
         assert_eq!(connection.read(&reads).await, connection.refusal());
     }
+    Ok(())
+}
+
+/// Only AWS's refusal of another external id is a pass. An answer that says nothing of the role
+/// signs nobody in and is kept for no server: the next read asks again.
+#[tokio::test]
+async fn a_check_that_says_nothing_of_the_role_signs_nobody_in() -> TestResult {
+    let slow = "AWS asked OneUptime to slow down while it checked that the role";
+    let unanswered = "AWS did not answer while OneUptime checked that the role";
+    let unknown = "OneUptime could not check that the role";
+    for (trust, said) in [
+        (Trust::Throttled, slow),
+        (Trust::Says(429, ""), slow),
+        (Trust::Says(500, ""), unanswered),
+        (Trust::Says(503, "<html>"), unanswered),
+        (Trust::Says(200, ""), unanswered),
+        (Trust::Says(200, "<html>"), unanswered),
+        (
+            Trust::Says(200, "<AssumeRoleResponse><Credentials><Acc"),
+            unanswered,
+        ),
+        (Trust::Says(403, "<html>"), unknown),
+        (
+            Trust::Says(400, "<Error><Code>ValidationError</Code></Error>"),
+            unknown,
+        ),
+        (
+            Trust::Says(403, "<Error><Code>InvalidClientTokenId</Code></Error>"),
+            "AWS did not take the credentials this OneUptime signs in to roles with",
+        ),
+    ] {
+        let connection = Connection::new(trust).await?;
+        let server = connection.a_server()?;
+        let refused = connection.read(&server).await.err().unwrap_or_default();
+        assert!(refused.starts_with(said), "{trust:?}: {refused}");
+        let (_, sign_ins) = connection.sts.take_asked();
+        assert_eq!(sign_ins, 0, "{trust:?}");
+        let key = connection.check_key(connection.settings.connection_id);
+        assert_eq!(connection.cache.get(&key).await?, None, "{trust:?}");
+
+        *connection.sts.trust.lock() = Trust::Project;
+        assert_eq!(connection.read(&server).await, Ok(()), "{trust:?}");
+        assert_eq!(connection.sts.take_asked(), (1, 1), "{trust:?}");
+    }
+
+    // Nobody is there to ask.
+    let mut connection = Connection::new(Trust::Project).await?;
+    let nobody = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let base = std::mem::replace(&mut connection.base, format!("http://{nobody}"));
+    let server = connection.a_server()?;
+    let refused = connection.read(&server).await.err().unwrap_or_default();
+    assert!(refused.starts_with(unanswered), "{refused}");
+    connection.base = base;
+    assert_eq!(connection.read(&connection.a_server()?).await, Ok(()));
     Ok(())
 }

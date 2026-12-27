@@ -695,7 +695,11 @@ impl AwsStsClient {
             raw_detail: format!("transport error: {e}"),
         })?;
         let status = resp.status().as_u16();
-        let xml = resp.text().await.unwrap_or_default();
+        let xml = resp.text().await.map_err(|e| StsRequestError {
+            kind: StsFailureKind::Unavailable,
+            code: String::new(),
+            raw_detail: format!("HTTP {status}, and its body could not be read: {e}"),
+        })?;
         if !(200..300).contains(&status) {
             return Err(classify_sts_http_error(status, &xml));
         }
@@ -814,6 +818,9 @@ impl AwsStsClient {
         Ok(())
     }
 
+    /// Asks to sign in to the role with an external id that no project has. Only AWS's refusal
+    /// is a pass; an answer that says nothing of the role is a failure, and is asked again for the
+    /// next email.
     async fn probe_role_external_id(
         &self,
         base: &AwsCredentials,
@@ -832,8 +839,17 @@ impl AwsStsClient {
             encode_uri_component(ROLE_CHECK_SESSION_POLICY),
         );
         match self.send_sts_form(base, sts_region, form_body).await {
-            // Probe session is dropped unread: role accepted a random ExternalId!
-            Ok(_dropped_unread) => Ok(AwsRoleCheckVerdict::TakesAnyExternalId),
+            // A proxy's page, or a part of an answer.
+            Ok(answer) if extract_xml_tag(&answer, "AccessKeyId").is_none() => {
+                let unread = StsRequestError {
+                    kind: StsFailureKind::Unavailable,
+                    code: String::new(),
+                    raw_detail: "the answer held no session and no error".to_owned(),
+                };
+                Err(describe_amazon_ses_role_failure(&unread, role_arn, true))
+            }
+            // The session is dropped: the role accepted a random ExternalId!
+            Ok(_dropped) => Ok(AwsRoleCheckVerdict::TakesAnyExternalId),
             Err(err) if err.code == TRUST_REFUSAL_CODE => {
                 Ok(AwsRoleCheckVerdict::RequiresExternalId)
             }

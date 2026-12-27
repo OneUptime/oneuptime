@@ -324,7 +324,7 @@ mod tests {
     use super::test_helpers::*;
     use super::*;
     use crate::data_security::content_scan::object_store::{
-        sample_object_store, ObjectStoreListPage, ObjectStoreObject, ObjectStoreReader,
+        sample_object_store, Listed, ObjectStoreListPage, ObjectStoreObject, ObjectStoreReader,
     };
     use async_trait::async_trait;
     use chrono::Utc;
@@ -346,9 +346,13 @@ mod tests {
             "s3://synthetic-ner-bucket"
         }
 
+        async fn sign_in(&self) -> Result<(), String> {
+            Ok(())
+        }
+
         async fn list_objects(
             &self,
-            _folder: Option<&str>,
+            _listed: Listed<'_>,
             next_token: Option<&str>,
             _max_keys: usize,
         ) -> Result<ObjectStoreListPage, String> {

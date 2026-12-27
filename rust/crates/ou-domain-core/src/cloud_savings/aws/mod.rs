@@ -1155,9 +1155,10 @@ async fn request_role_session(
 }
 
 /// Signs in to the role with the project's own external id, once a check found that the
-/// role refuses any other (Node's `assumeRole`). What a check found is kept for every server
-/// (`AwsRoleChecks`). A session is kept here, until five minutes before it ends, and is used
-/// only while the role's last check is a pass.
+/// role refuses any other (Node's `assumeRole`). Only AWS's refusal of the other id is a pass:
+/// an answer that says nothing of the role signs in to nothing, and the next read checks again.
+/// What a check found is kept for every server (`AwsRoleChecks`). A session is kept here, until
+/// five minutes before it ends, and is used only while the role's last check is a pass.
 async fn assume_role_with_options(
     clouds: &Clouds,
     settings: &ConnectionSettings,
@@ -1222,6 +1223,11 @@ async fn assume_role_with_options(
         )
         .await;
         match probe {
+            // A proxy's page, or a part of an answer.
+            Ok(answer) if read_tag(&answer, "AccessKeyId").is_empty() => {
+                let unread = CloudError::not_now("its answer held no session and no error");
+                return Err(describe_role_failure(unread, true));
+            }
             Ok(_) => {
                 tracing::warn!(
                     "Cloud savings: role {role_arn} (project {project_id}, connection {}) let this OneUptime sign in with an external id no project has, so it is not used: its trust policy needs the sts:ExternalId condition. The session AWS handed out was dropped unread.",

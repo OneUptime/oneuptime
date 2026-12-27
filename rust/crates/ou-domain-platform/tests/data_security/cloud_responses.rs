@@ -36,7 +36,7 @@ use ou_domain_platform::data_security::content_scan::bigquery::{
     parse_bigquery_target, sample_bigquery_dataset,
 };
 use ou_domain_platform::data_security::content_scan::object_store::{
-    sample_object_store, sample_storage_account, ObjectStoreListPage, ObjectStoreObject,
+    sample_object_store, sample_storage_account, Listed, ObjectStoreListPage, ObjectStoreObject,
     ObjectStoreReader, MAX_STATE_ENTRIES,
 };
 use ou_domain_platform::data_security::content_scan::search_store::sample_search_store;
@@ -1316,9 +1316,13 @@ impl ObjectStoreReader for MockObjReader {
         &self.desc
     }
 
+    async fn sign_in(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn list_objects(
         &self,
-        _folder: Option<&str>,
+        _listed: Listed<'_>,
         _next_token: Option<&str>,
         _max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {

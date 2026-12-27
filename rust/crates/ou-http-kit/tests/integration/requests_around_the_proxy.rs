@@ -4,9 +4,8 @@
 //! client that asks the same rule (`ProxyConfig::proxy_for`), or is listed.
 
 use std::error::Error;
-use std::path::{Path, PathBuf};
 
-use crate::app_clients_trust_process_roots::rust_files;
+use crate::marks_in_sources::{check_all_are_listed, line_of};
 
 /// The crates whose requests are not the server's.
 const NOT_THE_SERVERS: [&str; 5] = [
@@ -93,85 +92,14 @@ const ALLOWED: [(&str, &str); 15] = [
     ),
 ];
 
-/// The first line of the file `text` that goes around the proxy.
-fn goes_around(text: &str) -> Option<usize> {
-    let is_in = |code: &str| AROUND.iter().any(|around| code.contains(around));
-    if !is_in(text) {
-        return None;
-    }
-    let mut before = "";
-    for (at, line) in text.lines().enumerate() {
-        // A file ends with its tests, which reach servers of their own.
-        if before.trim() == "#[cfg(test)]" && line.contains("mod ") && line.ends_with('{') {
-            return None;
-        }
-        // What a comment says is not code.
-        if is_in(line.split("//").next().unwrap_or_default()) {
-            return Some(at + 1);
-        }
-        before = line;
-    }
-    None
-}
-
-/// Whether a file under `src` holds nothing but tests.
-fn is_a_test(file: &Path) -> bool {
-    file.components().any(|part| {
-        let name = part.as_os_str().to_string_lossy();
-        matches!(name.as_ref(), "tests" | "tests.rs") || name.ends_with("_tests.rs")
-    })
-}
-
 #[test]
 fn no_request_goes_around_the_proxy_unlisted() -> Result<(), Box<dyn Error>> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut found = Vec::new();
-    for top in ["crates", "bins", "../ee/Rust"] {
-        let top = workspace.join(top);
-        // The Enterprise crates are not in every checkout.
-        if !top.is_dir() {
-            continue;
-        }
-        for entry in std::fs::read_dir(top)? {
-            let entry = entry?;
-            let src = entry.path().join("src");
-            let is_the_servers = !NOT_THE_SERVERS
-                .iter()
-                .any(|name| entry.file_name() == *name);
-            if !is_the_servers || !src.is_dir() {
-                continue;
-            }
-            let mut files: Vec<PathBuf> = Vec::new();
-            rust_files(&src, &mut files)?;
-            for file in files {
-                let place = file.strip_prefix(&workspace)?;
-                if is_a_test(place) {
-                    continue;
-                }
-                if let Some(line) = goes_around(&std::fs::read_to_string(&file)?) {
-                    found.push((place.to_string_lossy().replace('\\', "/"), line));
-                }
-            }
-        }
-    }
-    found.sort();
-    let is_allowed = |place: &str| ALLOWED.iter().any(|(allowed, _)| *allowed == place);
-    let unlisted: Vec<String> = found
-        .iter()
-        .filter(|(place, _)| !is_allowed(place))
-        .map(|(place, line)| format!("{place}:{line}"))
-        .collect();
-    assert!(
-        unlisted.is_empty(),
-        "requests that go around the outbound proxy: {unlisted:?}. Send them with ou_http_kit::send_pinned_request, or list the file above with why it may."
-    );
-    let gone: Vec<&str> = ALLOWED
-        .iter()
-        .map(|(allowed, _)| *allowed)
-        .filter(|allowed| !found.iter().any(|(place, _)| place == allowed))
-        .collect();
-    assert!(gone.is_empty(), "listed for nothing: {gone:?}");
-    Ok(())
+    check_all_are_listed(
+        &AROUND,
+        &NOT_THE_SERVERS,
+        &ALLOWED,
+        "these requests go around the outbound proxy. Send them with ou_http_kit::send_pinned_request, or list the file above with why it may.",
+    )
 }
 
 #[test]
@@ -194,6 +122,6 @@ fn a_request_around_the_proxy_is_found() {
             Some(5),
         ),
     ] {
-        assert_eq!(goes_around(code), line, "{code}");
+        assert_eq!(line_of(&AROUND, code), line, "{code}");
     }
 }
