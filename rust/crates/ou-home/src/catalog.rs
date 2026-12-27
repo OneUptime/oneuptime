@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::BufReader;
 use std::sync::OnceLock;
 
-/// Deterministic gzipped JSON bundle produced by `Scripts/RustCodegen/ExtractHomeData.js`.
+/// Deterministic gzipped JSON catalog bundle served by `ou-home`.
 const HOME_CATALOG_GZ: &[u8] = include_bytes!("../data/home-catalog.json.gz");
 
 /// Parsed marketing catalog bundle embedded in `ou-home`.
