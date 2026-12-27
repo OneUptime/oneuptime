@@ -306,8 +306,7 @@ mod tests {
         );
         let hundred: Vec<String> = (0..100).map(|n| format!("v{n}")).collect();
         assert_eq!(
-            parse_cloud_tag_allowed_values(Some(&json!(hundred)))
-                .map(|values| values.len()),
+            parse_cloud_tag_allowed_values(Some(&json!(hundred))).map(|values| values.len()),
             Ok(100)
         );
     }
