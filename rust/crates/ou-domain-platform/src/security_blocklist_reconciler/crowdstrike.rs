@@ -801,3 +801,58 @@ pub async fn find_crowdstrike_destinations(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_security_connectors::transport::{HttpRequest, TransportError};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct UnusedTransport;
+
+    #[async_trait]
+    impl ConnectorTransport for UnusedTransport {
+        async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            Err(TransportError::new("unused"))
+        }
+    }
+
+    #[test]
+    fn ioc_failure_formats_rate_limit_scope_hint_and_redacts_secrets() {
+        let client = CrowdStrikeIocClient::new(
+            "us-1",
+            "cid-1".to_string(),
+            "super-secret-cs".to_string(),
+            Arc::new(UnusedTransport),
+        );
+        assert!(client.is_ok(), "{client:?}");
+        let Ok(client) = client else {
+            return;
+        };
+
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "x-ratelimit-retryafter".to_string(),
+            (Utc::now().timestamp() + 30).to_string(),
+        );
+        let throttled = client.ioc_failure(
+            "CrowdStrike Falcon IOC list",
+            &HttpResponse::new(429, "too many", headers),
+            "tok-cs",
+        );
+        assert!(throttled
+            .message
+            .contains("throttled by CrowdStrike Falcon"));
+        assert!(throttled.message.contains("wait"));
+
+        let denied = client.ioc_failure(
+            "CrowdStrike Falcon IOC write",
+            &HttpResponse::new(403, "denied super-secret-cs tok-cs", BTreeMap::new()),
+            "tok-cs",
+        );
+        assert!(denied.message.contains("IOC Management"));
+        assert!(!denied.message.contains("super-secret-cs"));
+        assert!(!denied.message.contains("tok-cs"));
+    }
+}

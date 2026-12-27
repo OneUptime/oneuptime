@@ -688,3 +688,25 @@ impl CloudArmorRuleDetails {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_cloud_armor_user_ip_headers_trims_and_filters_blanks() {
+        assert!(read_cloud_armor_user_ip_headers(&json!({})).is_empty());
+        let policy = json!({
+            "advancedOptionsConfig": {
+                "userIpRequestHeaders": [" X-Forwarded-For ", "", "   ", 42, "CF-Connecting-IP"]
+            }
+        });
+        assert_eq!(
+            read_cloud_armor_user_ip_headers(&policy),
+            vec![
+                "X-Forwarded-For".to_string(),
+                "CF-Connecting-IP".to_string()
+            ]
+        );
+    }
+}

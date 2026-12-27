@@ -1083,6 +1083,32 @@ pub async fn find_crowdsec_destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security_connectors::transport::TransportError;
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct FixedTransport {
+        delete_status: u16,
+        delete_body: String,
+    }
+
+    #[async_trait]
+    impl ConnectorTransport for FixedTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            if request.url.ends_with("/v1/watchers/login") {
+                return Ok(HttpResponse::new(
+                    200,
+                    json!({ "token": "jwt-tok", "expire": "2099-01-01T00:00:00Z" }).to_string(),
+                    BTreeMap::new(),
+                ));
+            }
+            Ok(HttpResponse::new(
+                self.delete_status,
+                self.delete_body.clone(),
+                BTreeMap::new(),
+            ))
+        }
+    }
 
     #[test]
     fn parses_crowdsec_go_durations_and_asns() {
@@ -1091,5 +1117,60 @@ mod tests {
         assert_eq!(parse_go_duration_ms("0s"), Some(0.0));
         assert_eq!(to_crowdsec_as_value("AS64500"), Some("64500".to_string()));
         assert_eq!(from_crowdsec_as_value("64500"), Some("AS64500".to_string()));
+    }
+
+    #[tokio::test]
+    async fn crowdsec_delete_decision_and_error_message_handle_missing_and_invalid_ids() {
+        let tls = CrowdSecTls {
+            ca_certificate: "CA-PEM".to_string(),
+            client_certificate: String::new(),
+            client_key: "PRIVATE-KEY".to_string(),
+        };
+        let debug = format!("{tls:?}");
+        assert!(!debug.contains("PRIVATE-KEY"), "{debug}");
+
+        let json_resp = HttpResponse::new(
+            404,
+            json!({ "message": "decision doesn't exist" }).to_string(),
+            BTreeMap::new(),
+        );
+        assert_eq!(read_error_message(&json_resp), "decision doesn't exist");
+        let plain_resp = HttpResponse::new(500, "plain error", BTreeMap::new());
+        assert_eq!(read_error_message(&plain_resp), "plain error");
+
+        let mk_client = |status: u16, body: &str| {
+            CrowdSecLapiClient::new(
+                "https://lapi.example.com",
+                "machine-1".to_string(),
+                "pass-1".to_string(),
+                CrowdSecTls::default(),
+                Arc::new(FixedTransport {
+                    delete_status: status,
+                    delete_body: body.to_string(),
+                }),
+            )
+        };
+
+        // Invalid / non-numeric ID refused before network call.
+        if let Ok(client) = mk_client(200, "{}") {
+            assert!(client.delete_decision("").await.is_err());
+            assert!(client.delete_decision("abc-1").await.is_err());
+            assert!(client.delete_decision("42").await.is_ok());
+        } else {
+            assert!(mk_client(200, "{}").is_ok());
+        }
+
+        // 404 or 500 with "doesn't exist" / "not found" is treated as already gone (Ok).
+        if let Ok(client) = mk_client(404, r#"{"message":"decision doesn't exist"}"#) {
+            assert!(client.delete_decision("99").await.is_ok());
+        }
+        if let Ok(client) = mk_client(500, "item not found") {
+            assert!(client.delete_decision("99").await.is_ok());
+        }
+        // Other 500 errors propagate as refused.
+        if let Ok(client) = mk_client(500, r#"{"message":"database locked"}"#) {
+            let err = client.delete_decision("99").await;
+            assert!(err.is_err());
+        }
     }
 }
