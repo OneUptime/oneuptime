@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::scope::{extract_api_key_from_headers, CallerContext, ScopeError};
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{gzip_decompress_bounded, ClickHouseClient, ClickHouseConfig};
 use ou_wire::{HEADER_MULTI_TENANT, HEADER_TENANT_ID};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -214,6 +214,28 @@ pub fn smallest_row(path: &str, more: Value) -> Value {
         .collect();
     row.extend(more.as_object().cloned().unwrap_or_default());
     Value::Object(row)
+}
+
+/// What `router` answers the project's owner: an answer as text, a pprof file as what it holds.
+pub async fn read_answer(
+    router: &Router,
+    (method, path, body): (Method, &str, &Value),
+) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
+    let mut request = Request::builder().method(method).uri(path);
+    for (key, value) in owner_headers() {
+        request = request.header(key, value);
+    }
+    let request = request
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))?;
+    let response = router.clone().oneshot(request).await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let bytes = match path.ends_with("/pprof") && status.is_success() {
+        true => gzip_decompress_bounded(&bytes, 1024 * 1024)?,
+        false => bytes.to_vec(),
+    };
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 pub async fn send_json(
