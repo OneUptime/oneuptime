@@ -343,6 +343,17 @@ describe("what an exception accepts", () => {
     expect(result.stale).toEqual([]);
   });
 
+  test("nothing, while the list is empty: every finding fails", () => {
+    const { exceptions, errors } = exceptionsOf([]);
+    const result = V.classify(findings, exceptions, TODAY);
+
+    expect(errors).toEqual([]);
+    expect(result.failing).toHaveLength(3);
+    expect(result.accepted).toEqual([]);
+    expect(result.expired).toEqual([]);
+    expect(result.stale).toEqual([]);
+  });
+
   test("not once it has expired: the finding fails, and says which entry accepted it", () => {
     const { exceptions } = exceptionsOf([
       entry({ ids: ["CVE-2026-0001"], expires: "2026-11-18" }),
