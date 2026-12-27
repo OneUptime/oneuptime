@@ -25,8 +25,7 @@ use crate::code_webhooks::ProductNameSource;
 use crate::governance::ProjectBillingState;
 use crate::llm::{LLMProviderConfig, LlmType};
 use crate::pipelines::{
-    build_app_pipelines_router, build_test_pipelines_router_without_auth,
-    AiFirstResponderHoldReleaser, AiState,
+    build_app_pipelines_router, build_test_pipelines_router_without_auth, AiState,
 };
 use crate::remediation::compute_remediation_plan_fingerprint;
 use crate::store::{
@@ -46,21 +45,6 @@ fn test_provider() -> LLMProviderConfig {
         is_global_provider: false,
         request_timeout_in_seconds: None,
         azure_api_version: None,
-    }
-}
-
-struct MockHoldReleaser(u64);
-
-#[async_trait]
-impl AiFirstResponderHoldReleaser for MockHoldReleaser {
-    async fn release_holds(
-        &self,
-        _project_id: &str,
-        _is_alert: bool,
-        _record_id: &str,
-        _reason: &str,
-    ) -> Result<u64, AiError> {
-        Ok(self.0)
     }
 }
 
@@ -140,7 +124,7 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
         .upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
     let app = build_test_pipelines_router_without_auth(Arc::clone(&state));
 
-    // 1. first_responder_page_now: both IDs, neither ID, fallback without PG/releaser, and custom releaser
+    // 1. Page now: both ids, neither, and a record that holds no page.
     let (st, _, _) = post_json(
         &app,
         "/api/ai-first-responder/page-now",
@@ -171,23 +155,6 @@ async fn covers_in_memory_first_responder_insights_remediation_and_rate_limits()
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["startedRuns"], 0);
     assert_eq!(body["paged"], false);
-
-    let state_releaser = Arc::new(
-        AiState::new(test_provider())
-            .with_store(store.clone())
-            .with_first_responder_hold_releaser(Arc::new(MockHoldReleaser(2))),
-    );
-    let app_releaser = build_test_pipelines_router_without_auth(state_releaser);
-    let (st, body, _) = post_json(
-        &app_releaser,
-        "/api/ai-first-responder/page-now",
-        json!({ "projectId": project_id, "alertId": Uuid::new_v4(), "reason": "Urgent" }),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["startedRuns"], 2);
-    assert_eq!(body["paged"], true);
 
     // 2. AI insight verdict, resolve (including already Resolved/Dismissed), reopen, and triage-run
     let insight_id = Uuid::new_v4().to_string();

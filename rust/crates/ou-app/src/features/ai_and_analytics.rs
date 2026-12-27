@@ -20,7 +20,6 @@ use ou_analytics_api::telemetry_exception_ai::{
 use ou_analytics_api::{analytics_router, AnalyticsApiState, AnalyticsRealtimeEmitter};
 use ou_base_api::AuthResolver;
 use ou_config::{DatastoreConfig, EnvSource, FeatureSet};
-use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
 use ou_db_pg::server_products::ServerProducts;
 use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
 use ou_domain_core::cloud_cost_groups::routes::{
@@ -402,10 +401,6 @@ fn build_ai_pipeline_state(
         ai_core.billing,
         ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
     )
-    .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser {
-        pool: context.datastores.postgres.clone(),
-        run_feed: context.database.on_call_run_feed(),
-    }))
     .with_run_feed(context.database.on_call_run_feed())
     // Test connection and Ask AI reach the projects' own MCP servers, directly or through
     // their Runners (#14466).
@@ -754,51 +749,6 @@ pub(crate) fn read_only_ai_tools(
     )
 }
 
-/// Releases AI first-responder holds in PostgreSQL when a responder clicks
-/// "Page now" (`POST /ai-first-responder/page-now`, `#14463` Finding 6),
-/// setting `aiHoldOutcome = 'Page now pressed'`, scheduling immediate paging,
-/// and posting an incident/alert feed entry.
-struct DomainAiFirstResponderHoldReleaser {
-    pool: sqlx::PgPool,
-    run_feed: OnCallRunFeedRelay,
-}
-
-#[async_trait::async_trait]
-impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHoldReleaser {
-    async fn release_holds(
-        &self,
-        project_id: &str,
-        is_alert: bool,
-        record_id: &str,
-        reason: &str,
-    ) -> Result<u64, ou_ai::AiError> {
-        let project_uuid = uuid::Uuid::parse_str(project_id)
-            .map_err(|_| ou_ai::AiError::BadData(format!("Invalid projectId '{project_id}'")))?;
-        let record_uuid = uuid::Uuid::parse_str(record_id)
-            .map_err(|_| ou_ai::AiError::BadData(format!("Invalid recordId '{record_id}'")))?;
-        let trimmed = reason.trim();
-        let effective_reason = if trimmed.is_empty() {
-            "Page now pressed"
-        } else {
-            trimmed
-        };
-        ou_ai::release_first_responder_holds_in_pg_with_feed(
-            &self.pool,
-            project_uuid,
-            is_alert,
-            record_uuid,
-            effective_reason,
-            chrono::Utc::now(),
-            Some(&self.run_feed),
-        )
-        .await
-        .map_err(ou_ai::AiError::Internal)
-    }
-}
-
-/// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
-/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
-/// tells apart.
 /// Bridges `ou-analytics-api` row creates into the shared `ou-realtime` model-event emitter
 /// so ClickHouse models with `enableRealtimeEventsOn.create` (`ExceptionItemV3`) deliver live
 /// events to dashboard subscribers (#14120).
