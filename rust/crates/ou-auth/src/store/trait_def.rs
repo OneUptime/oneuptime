@@ -12,9 +12,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether this server's email channel is set up and able to send publicly
     /// (`ServerSendingStatus.canSendEmailPublicly`, #13938). An error when that cannot be
     /// read: a sign-up is not taken as proved because nothing could be asked.
-    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
-        Ok(false)
-    }
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError>;
     /// This installation's SAML signing key and its certificate (Node's
     /// `InstanceSamlSigningKeyService.getKeyPair`): the one stored, or one made and stored by
     /// whichever server asks first, so every server signs with the same key. `None` where no
@@ -24,9 +22,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     }
     /// Whether this server's email channel is positively known to be not set up
     /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
-    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
-        Ok(false)
-    }
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError>;
     /// Whether the server awaits its first account: it has neither an
     /// account nor a project (`UserService.isAwaitingFirstAccount`), so the
     /// next account to sign up becomes its admin.
@@ -101,48 +97,26 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn create_user_with_attribution(
         &self,
         user: UserRecord,
-        _attribution: Option<&SignUpAttribution>,
-    ) -> Result<UserRecord, AuthError> {
-        self.upsert_user(user).await
-    }
-    /// Reads the stored visitor attribution for `user_id`, if any (#14045).
-    async fn get_user_attribution(
-        &self,
-        _user_id: &str,
-    ) -> Result<Option<SignUpAttribution>, AuthError> {
-        Ok(None)
-    }
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError>;
     /// Persists the optional company/profile signup columns (`companyName`,
     /// `companyPhoneNumber`, `jobRole`, `companySize`, `referral`) on `User` (`#14490`).
     async fn update_user_signup_profile(
         &self,
-        _user_id: &str,
-        _profile: &SignUpProfile,
-    ) -> Result<(), AuthError> {
-        Ok(())
-    }
-    /// Reads the stored signup profile columns for `user_id`, if any (`#14490`).
-    async fn get_user_signup_profile(
-        &self,
-        _user_id: &str,
-    ) -> Result<Option<SignUpProfile>, AuthError> {
-        Ok(None)
-    }
+        user_id: &str,
+        profile: &SignUpProfile,
+    ) -> Result<(), AuthError>;
     /// Reads `User.newUnverifiedTemporaryEmail` for `user_id`, if a pending email change exists.
     async fn find_user_pending_email_change(
         &self,
-        _user_id: &str,
-    ) -> Result<Option<String>, AuthError> {
-        Ok(None)
-    }
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError>;
     /// Sets or clears `User.newUnverifiedTemporaryEmail` for `user_id`.
     async fn set_user_pending_email_change(
         &self,
-        _user_id: &str,
-        _pending_email: Option<&str>,
-    ) -> Result<(), AuthError> {
-        Ok(())
-    }
+        user_id: &str,
+        pending_email: Option<&str>,
+    ) -> Result<(), AuthError>;
     /// Completes a pending email change when `User.newUnverifiedTemporaryEmail` matches
     /// `new_email` (case-insensitive): moves `email` to `new_email`, clears
     /// `newUnverifiedTemporaryEmail`, sets `isEmailVerified = true`, and returns the account with
@@ -150,11 +124,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// sent to that address end with it. An address another account has is refused.
     async fn confirm_user_email_change(
         &self,
-        _user_id: &str,
-        _new_email: &str,
-    ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
-        Ok(None)
-    }
+        user_id: &str,
+        new_email: &str,
+    ) -> Result<Option<ConfirmedEmailChange>, AuthError>;
     /// [`IdentityStore::confirm_user_email_change`], with the job that `told` gives of the change
     /// queued in the same write: the email that tells the address the account left.
     async fn confirm_user_email_change_and_tell(
@@ -165,11 +137,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         self.confirm_user_email_change(user_id, new_email).await
     }
-    /// Soft-deletes / consumes a used `EmailVerificationToken` row by token string.
     /// Returns `true` when `user_id` has at least one pending (unaccepted) team invitation.
-    async fn has_pending_team_invitation(&self, _user_id: &str) -> Result<bool, AuthError> {
-        Ok(false)
-    }
+    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError>;
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
@@ -198,15 +167,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     async fn create_session_with_options(
         &self,
         input: CreateSessionInput,
-    ) -> Result<UserSessionRecord, AuthError> {
-        self.create_session(
-            &input.user_id,
-            input.is_global_login,
-            input.user_agent,
-            input.ip_address,
-        )
-        .await
-    }
+    ) -> Result<UserSessionRecord, AuthError>;
     /// Finds a session by ID.
     async fn find_session_by_id(
         &self,
@@ -362,28 +323,15 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// up to `limit` rows (`SsoSignInLinksEmail.findProjects`, #13904).
     async fn find_user_sso_projects(
         &self,
-        _user_id: &str,
-        _limit: usize,
-    ) -> Result<Vec<UserSsoProject>, AuthError> {
-        Ok(Vec::new())
-    }
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError>;
     /// Newest pending (else newest accepted) membership with a non-empty project
     /// name for an unclaimed account (`SignUpInvitationUtil.read`, #13904).
     async fn find_sign_up_invitation_details(
         &self,
-        _user_id: &str,
-    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
-        Ok(None)
-    }
-    /// Accepts every pending invitation of `user_id` into `project_id` and
-    /// returns how many memberships were accepted (`acceptForClaimedAccount`, #13904).
-    async fn accept_project_invitations_for_user(
-        &self,
-        _project_id: &str,
-        _user_id: &str,
-    ) -> Result<usize, AuthError> {
-        Ok(0)
-    }
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError>;
 
     /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
     async fn save_email_verification_token(
@@ -464,9 +412,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Finds a single OIDC provider by ID.
     async fn find_oidc_provider(&self, id: &str) -> Result<Option<OidcProviderConfig>, AuthError>;
     /// Optional configured `nameClaimName` on an OIDC provider (`#14488` Finding 16).
-    async fn find_oidc_name_claim(&self, _id: &str) -> Result<Option<String>, AuthError> {
-        Ok(None)
-    }
+    async fn find_oidc_name_claim(&self, id: &str) -> Result<Option<String>, AuthError>;
 
     /// Project SSO Entra objectId binding lookup & atomic bind.
     async fn get_project_sso_binding(
@@ -506,9 +452,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether `user_id` has any non-deleted `TeamMember` row in any project, an invitation not
     /// accepted yet included (`TeamMemberService.countBy({ userId })`): a session of the server's
     /// own provider is of use to somebody invited, who accepts in the Dashboard.
-    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError> {
-        Ok(!self.user_projects(user_id).await?.is_empty())
-    }
+    async fn has_any_membership(&self, user_id: &str) -> Result<bool, AuthError>;
 
     /// Whether `user_id` has ANY non-deleted `TeamMember` row (accepted or pending invitation)
     /// in `project_id` (`#14488` Finding 3).
@@ -516,20 +460,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
-        Ok(self.user_projects(user_id).await?.contains(project_id))
-    }
+    ) -> Result<bool, AuthError>;
 
     /// Accepts all pending `TeamMember` invitations for `user_id` in `project_id` and seeds
     /// default notification settings if any were accepted (`#14488` Finding 3). Returns the
     /// number of accepted rows.
     async fn accept_pending_project_invitations(
         &self,
-        _project_id: &str,
-        _user_id: &str,
-    ) -> Result<usize, AuthError> {
-        Ok(0)
-    }
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError>;
 
     /// Whether single sign-on manages `user`'s sign-in, so their password,
     /// passkeys and two-factor authentication are their identity provider's
@@ -573,19 +513,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         &self,
         kind: PrivateResourceKind,
         resource_id: &str,
-    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
-        Ok(self
-            .find_private_resource(kind, resource_id)
-            .await?
-            .map(|config| PrivateResourceDetails {
-                config,
-                is_archived: false,
-                has_master_password: false,
-                ip_allowlist: Vec::new(),
-                logo_url: None,
-                smtp_config_id: None,
-            }))
-    }
+    ) -> Result<Option<PrivateResourceDetails>, AuthError>;
     async fn find_private_user_by_email(
         &self,
         kind: PrivateResourceKind,
@@ -677,11 +605,8 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         kind: PrivateResourceKind,
         resource_id: &str,
         user_id: &str,
-        _sso_binding: Option<PrivateSsoBinding>,
-    ) -> Result<PrivateSessionRecord, AuthError> {
-        self.create_private_session(kind, resource_id, user_id)
-            .await
-    }
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError>;
     /// Creates a private session that keeps how and from where its person signed in, as the
     /// audit log says it.
     async fn create_private_session_with_options(
@@ -701,13 +626,11 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// (`StatusPagePrivateUserSessionService.doesSignInStillCount`).
     async fn is_private_sign_in_sso_valid(
         &self,
-        _kind: PrivateResourceKind,
-        _resource_id: &str,
-        _sso_binding: Option<&PrivateSsoBinding>,
-        _issued_at: DateTime<Utc>,
-    ) -> Result<bool, AuthError> {
-        Ok(true)
-    }
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        sso_binding: Option<&PrivateSsoBinding>,
+        issued_at: DateTime<Utc>,
+    ) -> Result<bool, AuthError>;
     /// The live private session of `kind` that `refresh_token` names,
     /// expired or not (`findActiveSessionByRefreshToken`), also when a renewal has replaced it as
     /// [`Self::find_live_session_by_refresh_token`] says.

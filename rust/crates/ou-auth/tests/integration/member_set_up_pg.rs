@@ -166,16 +166,14 @@ async fn invite(pool: &PgPool, project: Uuid, person: Uuid) -> TestResult<Uuid> 
 #[derive(Debug, Clone, Copy)]
 enum Way {
     InvitationLink,
-    SignUpWithAnInvitation,
-    InvitationAtSingleSignOn,
+    InvitationsAtSignIn,
     TeamsOfSingleSignOn,
 }
 
 impl Way {
-    const EACH: [Self; 4] = [
+    const EACH: [Self; 3] = [
         Self::InvitationLink,
-        Self::SignUpWithAnInvitation,
-        Self::InvitationAtSingleSignOn,
+        Self::InvitationsAtSignIn,
         Self::TeamsOfSingleSignOn,
     ];
 
@@ -193,12 +191,7 @@ impl Way {
                 let link = invite(pool, project, person).await?.to_string();
                 store.accept_invitation(&link, &user).await
             }
-            Self::SignUpWithAnInvitation => {
-                invite(pool, project, person).await?;
-                let accepted = store.accept_project_invitations_for_user(&id, &user);
-                accepted.await.map(|accepted| assert_eq!(accepted, 1))
-            }
-            Self::InvitationAtSingleSignOn => {
+            Self::InvitationsAtSignIn => {
                 invite(pool, project, person).await?;
                 let accepted = store.accept_pending_project_invitations(&id, &user);
                 accepted.await.map(|accepted| assert_eq!(accepted, 1))
@@ -379,10 +372,20 @@ async fn an_address_verified_later_reaches_them_in_every_project() -> TestResult
     }
 
     // Another address is a new way to reach her, in every project. It is no news of policies.
+    // In one of them she had added it herself, and never entered its code.
     sqlx::query(r#"DELETE FROM "ou_jobs""#)
         .execute(&pool)
         .await?;
     let address = "ann.new@example.com";
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("version", "projectId", "userId", "email", "verificationCode")
+           VALUES (1, $1, $2, $3, '123456')"#,
+    )
+    .bind(globex.id)
+    .bind(ann)
+    .bind(address)
+    .execute(&pool)
+    .await?;
     store
         .set_user_pending_email_change(&user, Some(address))
         .await?;
@@ -392,6 +395,14 @@ async fn an_address_verified_later_reaches_them_in_every_project() -> TestResult
         assert_eq!(has(&pool, project.id, ann).await?, Has { news: 0, ..ALL });
         let rules = all([in_every_severity(address, 0), shifts(address)]);
         assert_eq!(project.rules(ann).await?, rules);
+        let rows: i64 = sqlx::query_scalar(
+            r#"SELECT count(*) FROM "UserEmail" WHERE "projectId" = $1 AND "userId" = $2"#,
+        )
+        .bind(project.id)
+        .bind(ann)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(rows, 1);
     }
     Ok(())
 }

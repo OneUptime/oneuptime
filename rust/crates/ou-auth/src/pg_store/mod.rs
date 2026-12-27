@@ -28,7 +28,7 @@ mod sso_private;
 use helpers::*;
 
 use crate::account_links::hash_link_token;
-use crate::attribution::{SignUpAttribution, UtmAttribution};
+use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::{successor_of_refresh_token, REPLACED_REFRESH_TOKEN_HOURS};
 use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
 use crate::identity_provider_sign_out::OidcSessionSignIn;

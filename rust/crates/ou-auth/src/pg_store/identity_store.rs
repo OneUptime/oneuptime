@@ -336,56 +336,6 @@ impl IdentityStore for PgIdentityStore {
         Ok(user)
     }
 
-    async fn get_user_attribution(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<SignUpAttribution>, AuthError> {
-        let Some(id) = id_of(user_id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"SELECT "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
-               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
-               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution"
-               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let utm = UtmAttribution {
-            utm_source: row.try_get("utmSource").map_err(failed)?,
-            utm_medium: row.try_get("utmMedium").map_err(failed)?,
-            utm_campaign: row.try_get("utmCampaign").map_err(failed)?,
-            utm_term: row.try_get("utmTerm").map_err(failed)?,
-            utm_content: row.try_get("utmContent").map_err(failed)?,
-            utm_url: row.try_get("utmUrl").map_err(failed)?,
-            utm_id: row.try_get("utmId").map_err(failed)?,
-            utm_source_platform: row.try_get("utmSourcePlatform").map_err(failed)?,
-            utm_creative_format: row.try_get("utmCreativeFormat").map_err(failed)?,
-            utm_marketing_tactic: row.try_get("utmMarketingTactic").map_err(failed)?,
-            gad_source: row.try_get("gadSource").map_err(failed)?,
-            gad_campaign_id: row.try_get("gadCampaignId").map_err(failed)?,
-        };
-        let click_ids: Option<Value> = row.try_get("clickIds").map_err(failed)?;
-        let first_touch: Option<Value> = row.try_get("firstTouchAttribution").map_err(failed)?;
-        let attr = SignUpAttribution {
-            utm,
-            click_ids: click_ids.and_then(|v| match v {
-                Value::Object(map) if !map.is_empty() => Some(map),
-                _ => None,
-            }),
-            first_touch: first_touch.and_then(|v| match v {
-                Value::Object(map) if !map.is_empty() => Some(map),
-                _ => None,
-            }),
-        };
-        Ok(attr.has_stored_values().then_some(attr))
-    }
-
     async fn update_user_signup_profile(
         &self,
         user_id: &str,
@@ -417,42 +367,6 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         Ok(())
-    }
-
-    async fn get_user_signup_profile(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<SignUpProfile>, AuthError> {
-        let Some(id) = id_of(user_id) else {
-            return Ok(None);
-        };
-        type ProfileRow = (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let row: Option<ProfileRow> = sqlx::query_as(
-            r#"SELECT "companyName", "companyPhoneNumber", "jobRole", "companySize", "referral"
-               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        let Some((company_name, company_phone_number, job_role, company_size, referral)) = row
-        else {
-            return Ok(None);
-        };
-        let profile = SignUpProfile {
-            company_name,
-            company_phone_number,
-            job_role,
-            company_size,
-            referral,
-        };
-        Ok(profile.has_values().then_some(profile))
     }
 
     async fn find_user_pending_email_change(
@@ -1432,41 +1346,6 @@ impl IdentityStore for PgIdentityStore {
             invitee_name,
             is_accepted,
         }))
-    }
-
-    async fn accept_project_invitations_for_user(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<usize, AuthError> {
-        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(0);
-        };
-        let mut write = self.pool.begin().await.map_err(failed)?;
-        let accepted: Vec<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "TeamMember"
-               SET "hasAcceptedInvitation" = true,
-                   "invitationAcceptedAt" = now(),
-                   "updatedAt" = now(),
-                   "version" = "version" + 1
-               WHERE "userId" = $1 AND "projectId" = $2
-                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
-               RETURNING "_id""#,
-        )
-        .bind(user)
-        .bind(project)
-        .fetch_all(&mut *write)
-        .await
-        .map_err(failed)?;
-        let set_up = accepted_invitations_on(&mut write, project, user, &accepted);
-        set_up.await.map_err(failed)?;
-        write.commit().await.map_err(failed)?;
-        if !accepted.is_empty() {
-            announce_update("TeamMember", &accepted, &ACCEPTED_INVITATION_COLUMNS).await;
-            self.milestones()
-                .note_second_member_joined_in_background(project.to_string());
-        }
-        Ok(accepted.len())
     }
 
     async fn save_email_verification_token(

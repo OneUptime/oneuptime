@@ -14,8 +14,8 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface};
 use ou_auth::account_mail::{
-    AccountMail, AccountMailer, AccountSecurityEvent, AccountSecurityMail, BackupCodeUse,
-    InMemoryAccountMailer, UndeliveredAccountMailer,
+    AccountMail, AccountMailError, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
+    BackupCodeUse, ExtendedAccountMail, InMemoryAccountMailer, UndeliveredAccountMailer,
 };
 use ou_auth::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 use ou_auth::crypto_tokens::{
@@ -665,6 +665,15 @@ struct NeverAnswers;
 #[async_trait]
 impl AccountMailer for NeverAnswers {
     async fn send(&self, _: AccountMail) {
+        std::future::pending().await
+    }
+    async fn try_send(&self, _: AccountMail) -> Result<(), AccountMailError> {
+        std::future::pending().await
+    }
+    async fn is_email_configured(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn send_extended(&self, _: ExtendedAccountMail) {
         std::future::pending().await
     }
     async fn send_asked_from(&self, _: AccountMail, _: RequestOriginEmailVars) {

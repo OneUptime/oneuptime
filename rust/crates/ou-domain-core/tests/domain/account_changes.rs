@@ -3,7 +3,9 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
-use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailer, AccountSecurityMail};
+use ou_auth::account_mail::{
+    AccountMail, AccountMailError, AccountMailer, AccountSecurityMail, ExtendedAccountMail,
+};
 use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_domain_core::{
     AccountChange, CoreDomainConfig, CoreStore, DomainError, UserRecord, UserTotpAuthenticator,
@@ -77,6 +79,8 @@ impl AccountMailer for RefusesLate {
     async fn send_asked_from(&self, _mail: AccountMail, _origin: RequestOriginEmailVars) {}
 
     async fn send_security(&self, _mail: AccountSecurityMail) {}
+
+    async fn send_extended(&self, _mail: ExtendedAccountMail) {}
 
     async fn is_email_configured(&self) -> Option<bool> {
         Some(true)

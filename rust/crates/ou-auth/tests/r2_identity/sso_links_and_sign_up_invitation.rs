@@ -5,7 +5,7 @@
 //! - `POST /api/identity/signup` claiming an unclaimed invited account via
 //!   `miscDataProps.registrationToken` and `miscDataProps.invitationProjectId`
 
-use crate::common::{saml_provider, App, Idp, TestResult, HOST, SECRET};
+use crate::common::{saml_provider, sends_email, App, Idp, TestResult, HOST, SECRET};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
@@ -26,17 +26,6 @@ use ou_security::{ClientIpResolver, InMemoryRateLimitStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
-
-fn smtp_config() -> ServerEmailConfig {
-    ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }
-}
 
 fn unclaimed_user(email: &str) -> UserRecord {
     UserRecord {
@@ -111,7 +100,7 @@ async fn send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alik
     );
 
     // 2. Configure SMTP and seed accounts & projects.
-    app.store.set_server_email_config(Some(smtp_config()));
+    sends_email(&app);
     let (st, _, ans) = app
         .post(
             "/api/identity/send-sso-sign-in-links",
@@ -246,7 +235,7 @@ async fn send_sso_sign_in_links_emails_only_joined_sso_projects_and_answers_alik
 /// its subject, when the links were asked for, and what a device that nobody knows is called.
 async fn sso_sign_in_links_are_emailed_in_the_language_on_the_account() -> TestResult {
     let app = App::new()?;
-    app.store.set_server_email_config(Some(smtp_config()));
+    sends_email(&app);
     let (project, team) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     app.store.seed_project(&project, vec![team.clone()], None);
     app.store.name_project(&project, "Walk Co");

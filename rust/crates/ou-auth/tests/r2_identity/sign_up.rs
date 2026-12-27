@@ -2,7 +2,9 @@
 //! (#13897): every address gets the same answer, and then the email its
 //! case calls for.
 
-use crate::common::{user, App, NoFetcher, TestResult, HOST, SECRET};
+use crate::common::{
+    custom_smtp, sends_email, user, App, NoFetcher, TestResult, HOST, PROJECT, SECRET, TEAM,
+};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -12,7 +14,7 @@ use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
-    IdentityStore,
+    IdentityStore, InvitationRecord,
 };
 use ou_auth::server_sending::{
     SeatLimitChecker, ServerEmailConfig, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
@@ -28,6 +30,7 @@ use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const SERVER: &str = "https://oneuptime.example.com";
 const TOKEN: &str = "6f1e2d3c-4b5a-4c9d-8e7f-0a1b2c3d4e5f";
@@ -35,6 +38,16 @@ const TOKEN: &str = "6f1e2d3c-4b5a-4c9d-8e7f-0a1b2c3d4e5f";
 /// The password the sign-ups here choose, made at run time.
 fn password() -> String {
     ["Sign", "Up", "Password", "7"].join("-")
+}
+
+/// Email settings with which no email has gone out so far.
+fn never_worked() -> ServerEmailConfig {
+    ServerEmailConfig {
+        server_sending_health: Some(json!({
+            "email": { "failingSince": "2026-12-14T10:00:00Z" }
+        })),
+        ..custom_smtp()
+    }
 }
 
 /// The accounts app's registration form for `email`, as Node writes it.
@@ -753,6 +766,60 @@ async fn a_password_the_rule_refuses_makes_no_account() -> TestResult {
     Ok(())
 }
 
+/// While sign-up is turned off, everybody who fills in its form gets the same answer. Somebody
+/// with an invitation they have not answered is emailed the link to their account
+/// (`refuseWhileSignUpIsOff`), and nobody else is sent anything.
+async fn while_sign_up_is_off_only_somebody_invited_is_sent_a_link() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    app.store.set_global_settings(GlobalAuthSettings {
+        disable_signup: true,
+        ..GlobalAuthSettings::default()
+    });
+    app.store
+        .seed_project(PROJECT, vec![TEAM.to_string()], None);
+    for (address, has_password, is_invited) in [
+        ("member@example.com", true, true),
+        ("no-longer-invited@example.com", false, false),
+        ("invited@example.com", false, true),
+    ] {
+        let mut account = user(address, &password())?;
+        if !has_password {
+            account.password_hash = String::new();
+            account.password_salt = None;
+        }
+        app.store.upsert_user(account).await?;
+        if is_invited {
+            app.store.seed_invitation(InvitationRecord {
+                token: Uuid::new_v4().to_string(),
+                email: address.to_string(),
+                project_id: PROJECT.to_string(),
+                team_id: TEAM.to_string(),
+                accepted: false,
+            });
+        }
+    }
+    for address in [
+        "nobody@example.com",
+        "member@example.com",
+        "no-longer-invited@example.com",
+        "invited@example.com",
+    ] {
+        let (status, _, answer) = app.post("/api/identity/signup", sign_up(address)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let turned_off = answer["message"].as_str().unwrap_or_default();
+        assert!(turned_off.starts_with("Sign up is turned off"), "{answer}");
+    }
+    let mail = app.outbox().await?;
+    let sent: Vec<_> = mail
+        .iter()
+        .map(|mail| (mail.kind, mail.to.as_str()))
+        .collect();
+    let link = AccountMailKind::CompleteRegistration;
+    assert_eq!(sent, [(link, "invited@example.com")]);
+    Ok(())
+}
+
 /// While the server requires single sign-on, no account is made with a
 /// password (`SsoRequiredSignIn.assertSignUpAllowed`): the sign-up is
 /// refused before anything else of its form is asked, its password
@@ -786,15 +853,7 @@ async fn while_sso_is_required_no_account_is_made_with_a_password() -> TestResul
 async fn self_hosted_with_configured_email_proves_address_by_email_except_first_admin() -> TestResult
 {
     let app = App::new()?;
-    let smtp = ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    };
-    app.store.set_server_email_config(Some(smtp.clone()));
+    sends_email(&app);
 
     // 1. Very first account signs up immediately as master admin, verified, and gets
     //    the "Your account is ready" welcome email when email can send publicly (#14490).
@@ -840,11 +899,7 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
     assert_eq!(mail[2].kind, AccountMailKind::AccountAlreadyExists);
 
     // 4. When email is failing and never worked, self-hosted falls back to immediate sign-in.
-    let mut failing = smtp;
-    failing.server_sending_health = Some(json!({
-        "email": { "failingSince": "2026-12-14T10:00:00Z" }
-    }));
-    app.store.set_server_email_config(Some(failing));
+    app.store.set_server_email_config(Some(never_worked()));
     let (status, _, third) = app
         .post("/api/identity/signup", sign_up("grace@example.com"))
         .await?;
@@ -904,13 +959,7 @@ async fn a_sign_up_waits_while_the_servers_email_settings_cannot_be_read() -> Te
     let app = App::new()?;
     let admin = user("admin@example.com", "Old-Password-1")?;
     app.store.upsert_user(admin).await?;
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
+    sends_email(&app);
 
     app.store.simulate_server_email_config_outage(true);
     let (status, headers, answer) = app
@@ -940,30 +989,37 @@ async fn a_sign_up_waits_while_the_servers_email_settings_cannot_be_read() -> Te
     Ok(())
 }
 
-/// On a self-hosted server known to have no email set up, signing up with an
-/// unclaimed invited account's address refuses with Node's registration link
-/// message (`REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13938).
-async fn self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message(
-) -> TestResult {
+/// A self-hosted server that does not prove an address by email gives nobody the account of
+/// somebody invited. Where it has no email set up it says that their link cannot be sent
+/// (`REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13938); where what is set up never worked yet,
+/// it sends the link. The account waits for whoever opens it.
+async fn an_invited_account_is_claimed_through_its_emailed_link_alone() -> TestResult {
+    const INVITED: &str = "invited@example.com";
     let app = App::new()?;
-    app.store
-        .set_server_email_config(Some(ServerEmailConfig::default()));
-    let mut invited = user("invited@example.com", &password())?;
+    let mut invited = user(INVITED, &password())?;
     invited.password_hash = String::new();
     invited.password_salt = None;
     app.store.upsert_user(invited).await?;
 
-    let (status, _, answer) = app
-        .post("/api/identity/signup", sign_up("invited@example.com"))
-        .await?;
-    assert_eq!(
-        (status, answer),
+    let refused = message(REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE);
+    let sent = json!({ "_miscData": { "registrationEmailSent": true } });
+    let link = AccountMailKind::CompleteRegistration;
+    for (email, expected, mails) in [
         (
-            StatusCode::BAD_REQUEST,
-            json!({ "message": REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE })
-        )
-    );
-    assert!(app.outbox().await?.is_empty());
+            ServerEmailConfig::default(),
+            (StatusCode::BAD_REQUEST, refused),
+            vec![],
+        ),
+        (never_worked(), (StatusCode::OK, sent), vec![link]),
+    ] {
+        app.store.set_server_email_config(Some(email));
+        let (status, headers, answer) = app.post("/api/identity/signup", sign_up(INVITED)).await?;
+        assert_eq!((status, answer), expected);
+        assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+        let kinds: Vec<_> = app.outbox().await?.iter().map(|mail| mail.kind).collect();
+        assert_eq!(kinds, mails);
+        assert_eq!(app.account(INVITED).await?.password_hash, "");
+    }
     Ok(())
 }
 
@@ -1188,6 +1244,7 @@ ou_auth::twin_tests!(
     self_hosted_with_configured_email_proves_address_by_email_except_first_admin,
     self_hosted_with_email_set_by_environment_proves_address_by_email,
     a_sign_up_waits_while_the_servers_email_settings_cannot_be_read,
-    self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message,
+    an_invited_account_is_claimed_through_its_emailed_link_alone,
+    while_sign_up_is_off_only_somebody_invited_is_sent_a_link,
     enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );

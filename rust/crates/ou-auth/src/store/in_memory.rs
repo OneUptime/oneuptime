@@ -1,6 +1,7 @@
 //! In-memory `IdentityStore` state struct and test/seed helpers.
 
 use super::*;
+use serde_json::json;
 
 // ============================================================================
 // In-Memory Test Store (for Unit & Integration Tests)
@@ -469,6 +470,25 @@ impl InMemoryIdentityStore {
             .private_sessions
             .entry(session_id.to_string())
             .and_modify(|s| s.expires_at = expires_at);
+    }
+
+    /// The columns of `User` that hold something of `user_id`'s sign-up: where they came from, and
+    /// what they said of their company.
+    pub fn kept_of_sign_up(&self, user_id: &str) -> Value {
+        let inner = self.inner.read();
+        let attribution = inner.user_attributions.get(user_id);
+        let parts = [
+            json!(attribution.map(|kept| &kept.utm)),
+            json!({
+                "clickIds": attribution.map(|kept| &kept.click_ids),
+                "firstTouchAttribution": attribution.map(|kept| &kept.first_touch),
+            }),
+            json!(inner.user_signup_profiles.get(user_id)),
+        ];
+        let columns = parts.iter().filter_map(Value::as_object).flatten();
+        let kept = columns.filter(|(_, value)| !value.is_null());
+        kept.map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
     }
 
     /// The accounts whose address became verified, in that order.

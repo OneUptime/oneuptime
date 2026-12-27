@@ -188,13 +188,6 @@ impl IdentityStore for InMemoryIdentityStore {
         insert_account(&mut self.inner.write(), user, attribution)
     }
 
-    async fn get_user_attribution(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<SignUpAttribution>, AuthError> {
-        Ok(self.inner.read().user_attributions.get(user_id).cloned())
-    }
-
     async fn update_user_signup_profile(
         &self,
         user_id: &str,
@@ -212,13 +205,6 @@ impl IdentityStore for InMemoryIdentityStore {
                 .insert(user_id.to_string(), profile.clone());
         }
         Ok(())
-    }
-
-    async fn get_user_signup_profile(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<SignUpProfile>, AuthError> {
-        Ok(self.inner.read().user_signup_profiles.get(user_id).cloned())
     }
 
     async fn find_user_pending_email_change(
@@ -851,40 +837,6 @@ impl IdentityStore for InMemoryIdentityStore {
         }))
     }
 
-    async fn accept_project_invitations_for_user(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<usize, AuthError> {
-        let mut guard = self.inner.write();
-        if guard.is_invitation_accept_down {
-            return Err(AuthError::ServiceUnavailable(
-                "Project invitations could not be accepted.".to_string(),
-            ));
-        }
-        let Some(email) = guard.users.get(user_id).map(|u| u.email.to_lowercase()) else {
-            return Ok(0);
-        };
-        let mut accepted = 0usize;
-        for inv in guard.invitations.values_mut() {
-            if !inv.accepted
-                && inv.project_id.eq_ignore_ascii_case(project_id)
-                && inv.email.to_lowercase() == email
-            {
-                inv.accepted = true;
-                accepted += 1;
-            }
-        }
-        if accepted > 0 {
-            guard
-                .project_members
-                .entry(project_id.to_string())
-                .or_default()
-                .insert(user_id.to_string());
-        }
-        Ok(accepted)
-    }
-
     async fn save_email_verification_token(
         &self,
         record: EmailVerificationTokenRecord,
@@ -1254,6 +1206,11 @@ impl IdentityStore for InMemoryIdentityStore {
         user_id: &str,
     ) -> Result<usize, AuthError> {
         let mut guard = self.inner.write();
+        if guard.is_invitation_accept_down {
+            return Err(AuthError::ServiceUnavailable(
+                "Project invitations could not be accepted.".to_string(),
+            ));
+        }
         let user_email = guard
             .users
             .get(user_id)

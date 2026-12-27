@@ -326,7 +326,10 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_mail::InMemoryAccountMailer;
     use crate::message_limits::{invitation_refusal, INVITATION_NOT_NOW_MESSAGE};
+    use crate::passkeys::InMemoryChallengeStore;
+    use crate::store::InMemoryIdentityStore;
 
     /// The invitation's link is the one a password reset sends: on a status page's or a
     /// dashboard's address, `/reset-password/<token>`; on a form's, the token in its query.
@@ -356,6 +359,33 @@ mod tests {
             ),
             "https://oneuptime.test/accounts/form/key?x=1&resetPasswordToken=a%20b"
         );
+    }
+
+    /// An invitation whose private user could not be created takes nothing from the next: that one
+    /// goes out, though a status page sends an address one an hour and a project ten.
+    #[tokio::test]
+    async fn an_invitation_that_was_not_sent_holds_none_back() -> Result<(), String> {
+        let invitations = IdentityPrivateUserInvitations::new(
+            Arc::new(InMemoryIdentityStore::new()),
+            Arc::new(InMemoryChallengeStore::new()),
+            Arc::new(InMemoryAccountMailer::new()),
+            Arc::new(MessageLimits::default()),
+        );
+        let page = PrivateUserResource::StatusPage;
+        for nth in 1..=11 {
+            let decision = invitations.decide(page, "project-a", "page-a", "ana@acme.test");
+            match decision.await {
+                Ok(InvitationDecision::Send(count)) => {
+                    invitations.give_back(page, "page-a", count).await;
+                }
+                _ => return Err(format!("invitation {nth} was held back")),
+            }
+        }
+        let sent = invitations.decide(page, "project-a", "page-a", "ana@acme.test");
+        assert!(matches!(sent.await, Ok(InvitationDecision::Send(_))));
+        let again = invitations.decide(page, "project-a", "page-a", "ana@acme.test");
+        assert!(matches!(again.await, Ok(InvitationDecision::AlreadySent)));
+        Ok(())
     }
 
     /// A project sends one address ten invitations an hour (`INVITATIONS_PER_CONTACT_IN_PROJECT`);

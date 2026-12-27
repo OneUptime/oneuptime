@@ -4,7 +4,7 @@
 //! - `A4-T1-12`: Dashboard and Form SAML/OIDC provider config validation before redirect
 //! - `A4-T3-21`: Live SSO validity check on `/exchange-login-code` and per-resource IP allowlist wording
 //! - `A4-T8-13 [ou-auth]`: An invited person's sign-up is refused when the sessions cannot be ended or
-//!   the profile cannot be saved, and logs `accept_project_invitations_for_user` errors
+//!   the profile cannot be saved, and logs `accept_pending_project_invitations` errors
 
 use crate::common::{saml_provider, App, Idp, TestResult, HOST, ISSUER, SECRET};
 use async_trait::async_trait;
@@ -804,7 +804,7 @@ async fn an_invited_persons_sign_up_is_done_completely_or_not_at_all() -> TestRe
 ou_auth::twin_tests!(an_invited_persons_sign_up_is_done_completely_or_not_at_all);
 
 /// `A4-T8-13 [ou-auth]`: Signup account claim propagates `update_user_signup_profile` failures
-/// and logs (without failing signup) when `accept_project_invitations_for_user` fails.
+/// and logs (without failing signup) when `accept_pending_project_invitations` fails.
 #[tokio::test]
 async fn signup_account_claim_propagates_profile_error_and_logs_invitation_error() -> TestResult {
     let mem = Arc::new(InMemoryIdentityStore::new());
@@ -874,7 +874,7 @@ async fn signup_account_claim_propagates_profile_error_and_logs_invitation_error
         .await?
         .is_some());
 
-    // Now verify `accept_project_invitations_for_user` error is logged via tracing::error!
+    // Now verify `accept_pending_project_invitations` error is logged via tracing::error!
     // while signup still completes (matching Node's SignUpInvitation.acceptForClaimedAccount).
     let user2_id = Uuid::new_v4().to_string();
     mem.upsert_user(UserRecord {

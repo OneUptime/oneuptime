@@ -4,7 +4,7 @@
 //! back, and let through uncounted while the count cannot be kept. The
 //! mailboxes, keys, settings and words here are what Node's own code gives.
 
-use crate::common::{user, App, Logs, TestResult, HOST, SECRET};
+use crate::common::{sends_email, user, App, Logs, TestResult, HOST, SECRET};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -17,7 +17,6 @@ use ou_auth::message_limits::{
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
 };
-use ou_auth::server_sending::ServerEmailConfig;
 use ou_auth::sign_up_attempt::{self, SignUpAttemptKind};
 use ou_auth::verification_resend::generate_sign_up_resend_token;
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
@@ -886,15 +885,3 @@ ou_auth::twin_tests!(
     a_sign_up_that_makes_no_account_gives_the_address_its_count_back,
     a_sign_up_refused_at_its_create_gives_the_address_its_count_back,
 );
-
-/// A server whose email is set up, so the links it is asked for go out.
-fn sends_email(app: &App) {
-    app.store.set_server_email_config(Some(ServerEmailConfig {
-        email_server_type: Some("Custom SMTP".to_string()),
-        smtp_host: Some("smtp.example.com".to_string()),
-        smtp_port: Some(587),
-        smtp_from_email: Some("noreply@example.com".to_string()),
-        smtp_from_name: Some("OneUptime".to_string()),
-        ..Default::default()
-    }));
-}
