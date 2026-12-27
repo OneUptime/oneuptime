@@ -40,6 +40,7 @@ use ou_openstack::usage_refresh::{
     UsageRowWrite,
 };
 use ou_openstack::waste::{read_waste, WasteRow, WasteRows, WASTE_ROWS_READ};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
@@ -215,12 +216,14 @@ pub async fn run_openstack_refresh_usage(
                 .await;
                 if let Err(error) = checked {
                     tracing::error!("{OPENSTACK_REFRESH_USAGE_JOB}: cloud {}: {error}", cloud.id);
+                    one_failed("OpenStack clouds", &error);
                     run.failed.push(format!("cloud {}: {error}", cloud.id));
                 }
             }
             Ok((_, false)) => run.read_elsewhere += 1,
             Err(error) => {
                 tracing::error!("{OPENSTACK_REFRESH_USAGE_JOB}: cloud {}: {error}", cloud.id);
+                one_failed("OpenStack clouds", &error);
                 run.failed.push(format!("cloud {}: {error}", cloud.id));
             }
         }

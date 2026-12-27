@@ -104,6 +104,9 @@ jobs:
       - name: Check that plain SQL writes start the workflows that wait for them
         run: python3 rust/scripts/check_workflow_writes.py --self-test
 
+      - name: Check that a job tells its run of what it could not do
+        run: python3 rust/scripts/check_failed_runs.py --self-test
+
       - name: Check that a program uses every public item
         run: python3 rust/scripts/check_unused_items.py --self-test
 

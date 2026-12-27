@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_markdown::safe_html_escape;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::JobDomain;
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::support::failed;
@@ -269,11 +270,14 @@ pub async fn check_feeds(pool: &PgPool, now: DateTime<Utc>) -> Result<FeedHealth
         match check_feed(pool, &feed, now).await {
             Ok(true) => summary.told += 1,
             Ok(false) => {}
-            Err(error) => tracing::error!(
-                feed_id = %feed.id,
-                error = %error,
-                "SecurityBlocklistFeedHealth: could not check a feed; the next pass checks it again"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    feed_id = %feed.id,
+                    error = %error,
+                    "SecurityBlocklistFeedHealth: could not check a feed; the next pass checks it again"
+                );
+                one_failed("blocklist feeds", &error);
+            }
         }
     }
     Ok(summary)

@@ -12,6 +12,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry::measurements::{recompute, MeasuredRecord};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -116,11 +117,14 @@ pub async fn run_measurement_backfill(
             };
             match walk.run(deps, record, deadline, &mut worked_out).await {
                 Ok(worked_out) => values += worked_out,
-                Err(error) => tracing::error!(
+                Err(error) => {
+                    tracing::error!(
                     "{MEASUREMENT_BACKFILL_JOB}: {}Measurement {} could not be worked out for its project's records: {error}",
                     record.table(),
                     walk.id
-                ),
+                );
+                    one_failed("measurements", &error);
+                }
             }
         }
     }

@@ -24,6 +24,7 @@
 //! [`crate::executors::upgrade_reports`]): one that cannot be written is
 //! tried again at the next check.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::HashMap;
 use std::future::Future;
 
@@ -135,9 +136,11 @@ pub async fn record_health_findings(
             tracing::error!(
                 "{RECORD_FINDINGS_JOB_NAME}: could not drop the record's oldest rows: {err}"
             );
+            one_failed("records of OneUptime Health", &err);
         }
         if let Err(err) = record_upgrade_reports(deps, Utc::now()).await {
             tracing::error!("{RECORD_FINDINGS_JOB_NAME}: could not write an upgrade report: {err}");
+            one_failed("records of OneUptime Health", &err);
         }
         Ok(recorded)
     })

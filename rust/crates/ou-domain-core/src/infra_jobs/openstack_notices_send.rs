@@ -37,6 +37,7 @@ use ou_notifications::webhook_address::mask_webhook_address_in;
 use ou_openstack::js::iso;
 use ou_openstack::notice_text::{write_notice, NoticeMessage};
 use ou_openstack::project_notice::is_notice_armed;
+use ou_runtime::job_failures::one_failed;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -631,6 +632,7 @@ async fn send_what_is_due(
                     Ok(None) => {}
                     Err(error) => {
                         tracing::error!("Could not send an OpenStack project notice: {error}");
+                        one_failed("OpenStack notices", &error);
                     }
                 }
             }

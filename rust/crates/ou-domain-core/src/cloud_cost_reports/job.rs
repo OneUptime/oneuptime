@@ -12,6 +12,7 @@ use super::run::Run;
 use super::sender::ReportSender;
 use chrono::{DateTime, Utc};
 use ou_model_hooks::report_schedule::{date_value, next_send_after_due};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::begun_notices::{BegunNotice, BegunNoticeKind};
 use ou_workers::execution::JobDeadline;
 use serde_json::Value;
@@ -57,6 +58,7 @@ pub async fn send_due(
                     "Cloud cost report {} could not be sent: {error}",
                     report.about
                 );
+                one_failed("cloud cost reports", &error);
             }
         }
     }
@@ -90,6 +92,7 @@ async fn begin_due(pool: &PgPool, now: DateTime<Utc>) -> Result<(), sqlx::Error>
         }
         if let Err(error) = begin(pool, &report, now).await {
             tracing::error!("Cloud cost report {} could not be sent: {error}", report.id);
+            one_failed("cloud cost reports", &error);
         }
     }
     Ok(())

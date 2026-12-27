@@ -38,6 +38,7 @@ use ou_data_source_reader::secrets::{connection_secrets, sanitize_error_message}
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{CreateBy, DbError, DeleteBy, InteractionProps, PgService, UpdateBy};
+use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::ConnectorTransport;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
@@ -769,9 +770,12 @@ pub async fn sync_all_bi_connections(
             };
             match sync_bi_connection_with_options(reads, *connection, now, true, None).await {
                 Ok(_) => read += 1,
-                Err(error) => tracing::error!(
-                    "Data Observability: reading BI tool {connection} failed: {error}"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "Data Observability: reading BI tool {connection} failed: {error}"
+                    );
+                    one_failed("BI tools", &error);
+                }
             }
         }
         read

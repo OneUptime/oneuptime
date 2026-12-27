@@ -22,6 +22,7 @@ use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, TimeoutOverflowMode,
 };
+use ou_runtime::job_failures::one_failed;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -450,6 +451,7 @@ pub async fn measure_project(
             tracing::error!(
                 "Cloud savings: the changes of project {project_id} could not be read against the bill: {error}"
             );
+            one_failed("projects", &error);
             return 0;
         }
     };
@@ -459,9 +461,12 @@ pub async fn measure_project(
             measure_account(pool, clickhouse, (project_id, *account), changes, now).await;
         match measured {
             Ok(count) => settled += count,
-            Err(error) => tracing::error!(
+            Err(error) => {
+                tracing::error!(
                 "Cloud savings: the changes in account {account} of project {project_id} could not be read against the bill: {error}"
-            ),
+            );
+                one_failed("cloud accounts", &error);
+            }
         }
     }
     settled

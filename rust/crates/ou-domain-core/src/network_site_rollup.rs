@@ -20,6 +20,7 @@ pub(crate) mod alerts;
 use alerts::{next_alert, settle_now, Found, NextAlert};
 use chrono::{DateTime, TimeZone, Utc};
 use ou_db_pg::{AuditEvent, AuditUpdate, DbError, InteractionProps, PgService};
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -1085,6 +1086,7 @@ pub async fn recompute_rollups(
                     tracing::error!(
                         "NetworkSiteService.recomputeRollupsForSitesAndAncestors: could not read the sites above site {site_id}, so it is rolled up without them: {err}"
                     );
+                    one_failed("network sites", &err);
                     Vec::new()
                 }
             }
@@ -1114,6 +1116,7 @@ pub async fn recompute_rollups(
                 tracing::error!(
                     "NetworkSiteService.recomputeRollupsForSitesAndAncestors: rollup failed for site {site_id}: {err}"
                 );
+                one_failed("network sites", &err);
                 run.failed.push(*site_id);
                 mark_rollup_due_now(writer.pool, *site_id).await;
             }

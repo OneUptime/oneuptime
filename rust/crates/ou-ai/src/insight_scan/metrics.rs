@@ -29,6 +29,7 @@
 //! detector: the services whose telemetry holds a company AI tool's private chats are left out.
 //! The lane's four detectors share the look ([`super::lane_look`]).
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -235,6 +236,7 @@ async fn read_part<T>(
         Ok(value) => Some(value),
         Err(error) => {
             tracing::error!(project_id = %project_id, part, error = %error, "MetricProblemDetector: a part of the project's metrics could not be read - continuing without it");
+            one_failed("parts of a project's metrics", &error);
             None
         }
     }

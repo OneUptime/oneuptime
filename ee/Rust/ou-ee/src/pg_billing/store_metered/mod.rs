@@ -19,6 +19,7 @@ use ou_runtime::app_metrics::access::{
     count_billing_metered_report, count_billing_metered_report_pass_started,
     record_billing_metered_report_pass_finished, set_billing_metered_report_pass_projects_left,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
 use ou_telemetry_jobs::telemetry_usage::staging::{UsageCost, UsageStaging};
 use ou_workers::execution::JobDeadline;
@@ -516,6 +517,7 @@ impl PgBillingStore {
                     {
                         let msg = format!("Overdue email failed for {project_id} ({email}): {err}");
                         tracing::error!("{msg}");
+                        one_failed("emails", &err);
                     }
                 }
             }
@@ -917,6 +919,7 @@ impl PgBillingStore {
                 Ok(cid) => cid,
                 Err(err) => {
                     tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: create_customer failed");
+                    one_failed("projects", &err);
                     continue;
                 }
             };
@@ -966,6 +969,7 @@ impl PgBillingStore {
                 }
                 Err(err) => {
                     tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: subscribe_to_plan failed");
+                    one_failed("projects", &err);
                 }
             }
         }

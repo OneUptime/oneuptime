@@ -46,6 +46,7 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_model_hooks::cloud_cost_report::is_project_member;
+use ou_runtime::job_failures::one_failed;
 use ou_schema_ir::find_ch_table;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -213,7 +214,10 @@ pub async fn run_due_hunts(
     for turn in turns {
         match turn {
             Ok(turn) => pass.add(turn),
-            Err(error) => tracing::error!("SecurityHuntScheduler: {error}"),
+            Err(error) => {
+                tracing::error!("SecurityHuntScheduler: {error}");
+                one_failed("projects", &error);
+            }
         }
     }
     Ok(pass)

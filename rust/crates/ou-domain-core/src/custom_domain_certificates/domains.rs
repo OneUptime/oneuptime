@@ -26,6 +26,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, Time
 use ou_admin::custom_domain_renewals::RENEW_LEAD_TIME_MAX_IN_DAYS;
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -997,6 +998,7 @@ impl<'a> Domains<'a> {
                         }
                         Err(err) => {
                             tracing::error!(full_domain = %domain.full_domain, "{err}");
+                            one_failed("domains", &err);
                         }
                     }
                 }
@@ -1022,7 +1024,10 @@ impl<'a> Domains<'a> {
         {
             Ok(ordered) => count.add_orders(&ordered),
             // The order sweep orders them on its next run.
-            Err(err) => tracing::error!("{err}"),
+            Err(err) => {
+                tracing::error!("{err}");
+                one_failed("certificate orders", &err);
+            }
         }
         Ok(count)
     }
@@ -1120,6 +1125,7 @@ impl<'a> Domains<'a> {
                         // One unreachable domain must not end the sweep for the rest.
                         Err(err) => {
                             tracing::error!(full_domain = %domain.full_domain, "{err}");
+                            one_failed("domains", &err);
                         }
                     }
                 }

@@ -27,6 +27,7 @@ use ou_cache::AtomicCacheBackend;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, RecordChange};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::transport::ConnectorTransport;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -195,6 +196,7 @@ pub async fn expire_security_blocks_with_transport(
                 %error,
                 "SecurityBlocklist: failed to reconcile project after expiring blocks"
             );
+            one_failed("blocklists", &error);
         }
     }
     Ok(rows.len() as u64)

@@ -24,6 +24,7 @@ use ou_databases::resolver::{ADDRESS_ATTRIBUTES, PORT_ATTRIBUTES, SYSTEM_ATTRIBU
 use ou_db_ch::ClickHouseClient;
 use ou_markdown::MarkdownText;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 pub(crate) use ou_telemetry::database_servers::DATABASE_SERVER_FEED;
 use ou_telemetry::database_servers::{
     Claim, DatabaseServerRow, DatabaseServerWrites, DiscoverySource, NewDatabaseServer,
@@ -441,9 +442,12 @@ async fn claim_sibling_endpoints(
             Ok(_) => {
                 owners.insert(formatted, database_server_id);
             }
-            Err(error) => tracing::error!(
+            Err(error) => {
+                tracing::error!(
                 "ComputeServiceDependencies: claiming endpoint {formatted} for database {database_server_id} failed: {error}"
-            ),
+            );
+                one_failed("databases", &error);
+            }
         }
     }
 }
@@ -603,7 +607,17 @@ pub async fn discover_database_servers(
     let mut created = 0u64;
     let mut over_budget = 0u64;
     for found in &discovered {
-        match match_database(&writes, project_id, found, &mut owners, settings, budget, now).await {
+        match match_database(
+            &writes,
+            project_id,
+            found,
+            &mut owners,
+            settings,
+            budget,
+            now,
+        )
+        .await
+        {
             Ok(matched) => {
                 over_budget += u64::from(matched.over_budget);
                 created += u64::from(matched.created);
@@ -614,10 +628,13 @@ pub async fn discover_database_servers(
                     }
                 }
             }
-            Err(error) => tracing::error!(
+            Err(error) => {
+                tracing::error!(
                 "ComputeServiceDependencies: database endpoint {} failed for project {project_id}: {error}",
                 found.endpoint.format()
-            ),
+            );
+                one_failed("databases", &error);
+            }
         }
     }
     if over_budget > 0 {

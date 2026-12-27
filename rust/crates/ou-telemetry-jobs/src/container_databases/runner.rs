@@ -1,6 +1,7 @@
 //! Per-parent container database discovery runner and PostgreSQL upsert loop.
 
 use super::*;
+use ou_runtime::job_failures::one_failed;
 
 /// What one run works with.
 pub(super) struct Run<'a> {
@@ -165,10 +166,13 @@ impl Run<'_> {
             {
                 Ok(done) if done.rows_affected() > 0 => self.stats.scaled_to_zero += 1,
                 Ok(_) => {}
-                Err(error) => tracing::error!(
+                Err(error) => {
+                    tracing::error!(
                     "{JOB_NAME}: resetting the instance count of database {id} ({identifier}) failed for {}: {error}",
                     parent_label(parent)
-                ),
+                );
+                    one_failed("databases", &error);
+                }
             }
         }
         Ok(())

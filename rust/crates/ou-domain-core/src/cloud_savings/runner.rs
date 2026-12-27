@@ -17,6 +17,7 @@ use super::starts::{self, KEPT_TRIES_SQL};
 use super::target::Target;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_notifications::email_service::MailService;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -381,7 +382,8 @@ impl Engine {
             match self.advance(id, now).await {
                 Ok(_) => stepped += 1,
                 Err(error) => {
-                    tracing::error!("Cloud savings: action {id} could not be stepped: {error}")
+                    tracing::error!("Cloud savings: action {id} could not be stepped: {error}");
+                    one_failed("cloud savings actions", &error);
                 }
             }
         }

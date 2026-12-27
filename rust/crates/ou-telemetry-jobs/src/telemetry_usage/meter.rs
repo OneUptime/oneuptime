@@ -29,6 +29,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -126,6 +127,7 @@ pub async fn meter_all_projects(
                     tracing::error!(
                         "TelemetryUsage: could not count the {product} usage of project {project_id}; the next run tries again: {error}"
                     );
+                    one_failed("projects", &error);
                 }
             }
         }

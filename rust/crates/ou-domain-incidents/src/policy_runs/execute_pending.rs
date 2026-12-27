@@ -55,6 +55,7 @@ use ou_db_pg::announce_update;
 use ou_db_pg::on_call_run_feed::ON_CALL_RUN_EXECUTION_STARTED_MESSAGE;
 use ou_delivery_ledger::timing::{self, PageStartMoment, ScheduledSendMoment};
 use ou_runtime::app_metrics::notification::{PageStartKind, SendSchedule};
+use ou_runtime::job_failures::one_failed;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -570,6 +571,7 @@ async fn stop_deleted_or_archived_policy_run(
                         error = %err,
                         "Failed to cancel UserOnCallLog rows for deleted-policy run"
                     );
+                    one_failed("on-call runs", &err);
                 }
             }
             tokio::join!(
@@ -585,6 +587,7 @@ async fn stop_deleted_or_archived_policy_run(
         Ok(false) => summary.skipped += 1,
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived/deleted policy run");
+            one_failed("on-call runs", &err);
             summary.failed += 1;
         }
     }
@@ -669,6 +672,7 @@ async fn check_pending_run_record_state(
                 error = %err,
                 "Failed to read record state for pending on-call execution"
             );
+            one_failed("on-call runs", &err);
             summary.failed += 1;
             true
         }
@@ -1019,6 +1023,7 @@ async fn settle_move_on_in_flight(
                 error = %err,
                 "Failed giving back stale on-call move-on claim; leaving in flight for retry"
             );
+            one_failed("on-call runs", &err);
             summary.failed += 1;
             return false;
         }
@@ -1314,6 +1319,7 @@ async fn end_run(
         }
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Could not end an on-call run");
+            one_failed("on-call runs", &err);
             summary.failed += 1;
             true
         }
@@ -1367,6 +1373,7 @@ async fn end_direct_page_if_its_pages_are_over(
                 error = %err,
                 "Failed to read whether a direct page's pages are over; it is read again next minute"
             );
+            one_failed("on-call runs", &err);
             summary.failed += 1;
         }
     }
@@ -1424,6 +1431,7 @@ pub(super) async fn record_advance_outcome(
         }
         Err(err) => {
             tracing::error!(%run_id, error = %err, "Could not move an on-call run on");
+            one_failed("on-call runs", &err);
             let earlier = failed_tries_of(deps.cache, run_id).await;
             let failed = FailedTries::with_one_more(earlier, now, &failed_with(&err));
             let failure_key = run_failure_key(run_id);

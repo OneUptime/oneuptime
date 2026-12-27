@@ -18,6 +18,7 @@ use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -388,6 +389,7 @@ async fn settle_records(deps: &ExecutorDeps, page: Vec<LiveAction>, now: DateTim
         if action.block_id.is_none() {
             if let Err(error) = fail_if_never_made(&deps.pool, &action, now).await {
                 tracing::error!(action = %action.id, %error, "SecurityAutomaticResponseRecorder: could not settle the automatic response record");
+                one_failed("automatic response records", &error);
             }
             continue;
         }
@@ -402,6 +404,7 @@ async fn settle_records(deps: &ExecutorDeps, page: Vec<LiveAction>, now: DateTim
             Ok(count) => held += count,
             Err(error) => {
                 tracing::error!(%project_id, %error, "SecurityAutomaticResponseRecorder: could not read where the project's automatic blocks hold");
+                one_failed("projects", &error);
             }
         }
     }

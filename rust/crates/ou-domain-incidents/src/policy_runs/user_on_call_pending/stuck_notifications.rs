@@ -4,6 +4,7 @@
 
 use super::send_again::TRIED_FOR_HOURS;
 use super::*;
+use ou_runtime::job_failures::one_failed;
 
 /// How long a notification of a test page may say Sending before the stuck check settles it
 /// (`STUCK_NOTIFICATION_AFTER_MINUTES`).
@@ -180,6 +181,7 @@ pub async fn settle_stuck_notifications(
                 tracing::error!(
                     "On-call notification {id}: could not settle it as not sent: {err}"
                 );
+                one_failed("on-call notifications", &err);
             }
         }
     }
@@ -268,6 +270,7 @@ pub async fn run_stuck_notification_check(
         tracing::error!(
             "Stuck on-call notifications: could not settle those written in the last {STUCK_NOTIFICATION_LOOK_BACK_HOURS} hours: {err}"
         );
+        one_failed("on-call notifications", &err);
     }
     let before = settle_notifications_stuck_before_the_check(
         pool,
@@ -279,6 +282,7 @@ pub async fn run_stuck_notification_check(
         tracing::error!(
             "Stuck on-call notifications: could not settle those written more than {STUCK_NOTIFICATION_LOOK_BACK_HOURS} hours ago: {err}"
         );
+        one_failed("on-call notifications", &err);
     }
     Ok(StuckNotificationCheckRun {
         within_the_look_back: within?,

@@ -15,6 +15,7 @@ mod waiting_sessions;
 mod written_metric;
 
 use assigned_exceptions::{send_assigned_exception_notifications, AssignedExceptionNotice};
+use ou_runtime::job_failures::one_failed;
 use pinned_sessions::*;
 pub use product_analytics_and_rum::*;
 pub use recording_rules::*;
@@ -476,6 +477,7 @@ pub(super) async fn retire_former_fingerprints(
                         error = %err,
                         "TelemetryException:RetireFormerFingerprints could not query ClickHouse; keeping project rows for now"
                     );
+                    one_failed("projects", &err);
                     continue;
                 }
             };

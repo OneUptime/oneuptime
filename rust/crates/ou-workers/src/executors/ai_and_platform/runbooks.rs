@@ -8,6 +8,7 @@ use ou_model_hooks::runbook::FiveFieldCron;
 use ou_model_hooks::runbook_execution::{record_run_failed, record_run_started};
 use ou_model_hooks::runbook_run_steps::new_step_executions;
 use ou_model_hooks::runner_job_timeout::{RunnerJobTimeoutKind, TimedOutRunnerJob};
+use ou_runtime::job_failures::one_failed;
 use sqlx::{postgres::PgRow, PgConnection, PgPool, Postgres, Transaction};
 use std::time::Duration;
 
@@ -371,6 +372,7 @@ fn looked_at(runbook_id: Uuid, look: Result<bool, HandlerError>) -> u64 {
                 %error,
                 "Runbook:StartScheduledRuns could not look at a runbook's schedule; the next minute looks at it again"
             );
+            one_failed("runbooks", &error);
             0
         }
     }
@@ -795,6 +797,7 @@ pub(super) async fn timeout_stuck_runbook_executions(
                     error = %err,
                     "Runbook:TimeoutStuckExecutions failed to cancel RunnerJob rows for timed-out execution"
                 );
+                one_failed("runbook runs", &err);
             }
         }
     }

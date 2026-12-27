@@ -25,6 +25,7 @@ use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
     groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -472,6 +473,7 @@ pub async fn run_refresh_handoff_time(
                         error = %err,
                         "Error refreshing current user and handoff time for schedule"
                     );
+                    one_failed("on-call schedules", &err);
                 }
             }
             if i64::try_from(batch.len()).unwrap_or(i64::MAX) < HANDOFF_BATCH_SIZE {

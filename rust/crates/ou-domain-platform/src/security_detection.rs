@@ -28,6 +28,7 @@ use ou_ai::ProjectLlm;
 use ou_config::should_block_private_addresses;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::ConnectorTransport;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -101,6 +102,7 @@ pub async fn remove_expired_watchlist_values(
                     %error,
                     "SecurityWatchlists: could not recount remaining watchlist items"
                 );
+                one_failed("watchlists", &error);
                 continue;
             }
         };
@@ -116,7 +118,7 @@ pub async fn remove_expired_watchlist_values(
                 watchlist_id = %wl_id,
                 %error,
                 "SecurityWatchlists: could not update watchlist valueCount"
-            );
+            ); one_failed("watchlists", &error);
         }
     }
     Ok(deleted_wls.len() as u64)

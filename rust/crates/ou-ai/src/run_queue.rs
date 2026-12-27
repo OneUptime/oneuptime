@@ -17,6 +17,7 @@ mod turns;
 
 pub use turns::{move_up, send_to_workers};
 
+use ou_runtime::job_failures::one_failed;
 use std::future::Future;
 
 use chrono::{DateTime, Duration, Utc};
@@ -322,6 +323,7 @@ pub async fn hand_off_settled_investigation(
                 %covered_alert_id,
                 "AI: could not ask the rules that fix a covered alert: {error}"
             );
+            one_failed("covered alerts", &error);
         }
     }
     asked?.map_err(failed).ok()
@@ -390,6 +392,7 @@ pub async fn process_queued_runs(pool: &PgPool) -> Result<u64, String> {
                 Ok(()) => sent += 1,
                 Err(error) => {
                     tracing::error!(run_id = %run.id, "AI: could not send a queued run to the workers: {error}");
+                    one_failed("AI runs", &error);
                 }
             }
             projects_reached.push(run.project_id);

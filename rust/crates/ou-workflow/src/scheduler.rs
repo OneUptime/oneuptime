@@ -8,6 +8,7 @@
 //! one it had, and the workflow's logs say why: when it is saved, when a variable it names is, and
 //! within a minute where it came about in another way.
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Timelike, Utc};
@@ -207,6 +208,7 @@ impl Tick {
                         %err,
                         "Could not look at a workflow's schedule; the next minute tries again"
                     );
+                    one_failed("workflows", &err);
                     report.failed += 1;
                 }
             }

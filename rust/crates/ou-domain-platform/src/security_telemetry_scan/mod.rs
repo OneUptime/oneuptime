@@ -48,6 +48,7 @@ use crate::security_trusted_proxies::{read_trusted_proxies, PROXIES_NOT_READ};
 use crate::threat_intel::enricher::has_indicators_for_project;
 use chrono::{DateTime, Duration, NaiveTime, Utc};
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::js::js_trim;
 use ou_security::log_parsers::TrustedProxies;
 use ou_security::normalized_event::NormalizedEvent;
@@ -989,6 +990,7 @@ async fn scan_project(
         Err(error) => {
             done.sources_failed += 1;
             tracing::error!(%project_id, %error, "SecurityTelemetryScanner: the project's sources could not be read");
+            one_failed("projects", &error);
             return turn;
         }
     };

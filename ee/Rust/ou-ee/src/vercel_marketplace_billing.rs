@@ -36,6 +36,7 @@ use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::LockRequest;
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::{find_table, DbError, DeleteBy, InteractionProps, PgService};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -1352,6 +1353,7 @@ impl VercelBilling<'_> {
                     "Could not delete project {project_id} of ended Vercel resource {}. {err}",
                     purchase.external_subscription_id
                 );
+                one_failed("projects", &err);
             }
         }
         Ok(())

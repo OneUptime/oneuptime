@@ -17,6 +17,7 @@ use ou_cache::CacheBackend;
 use ou_db_ch::rollup::compute_entity_key;
 use ou_db_pg::inventory_items::written_by_a_person_sql;
 use ou_model_hooks::js;
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry::entity_registry::coarse_last_seen_day;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -278,6 +279,7 @@ pub async fn copy_records(pool: &PgPool, cache: &dyn CacheBackend, deadline: &Jo
                     "The Inventory items of {} could not all be copied: {error}",
                     at.source.table
                 );
+                one_failed("kinds of records", &error);
                 let next = at.next_kind();
                 run.goes_on_at(next).await;
                 next

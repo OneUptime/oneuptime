@@ -34,6 +34,7 @@ use ou_admin::custom_domain_renewals::{
 };
 use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_markdown::safe_html_escape;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::JobDomain;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
@@ -766,7 +767,10 @@ pub async fn run(
                     match write_notice(pool, &row, notice.as_ref()).await {
                         Ok(()) => result.written += 1,
                         // One domain that cannot be written never stops the others.
-                        Err(err) => tracing::error!("CustomDomainCertificateNotices: could not keep the certificate notice of {}: {err}", row.domain),
+                        Err(err) => {
+                            tracing::error!("CustomDomainCertificateNotices: could not keep the certificate notice of {}: {err}", row.domain);
+                            one_failed("domains", &err);
+                        }
                     }
                 }
             }
@@ -783,7 +787,10 @@ pub async fn run(
                 result.emailed_projects += 1;
             }
             // Nothing of it is written, so the next run finds it again.
-            Err(err) => tracing::error!("CustomDomainCertificateNotices: could not have the owners of project {project_id} told: {err}"),
+            Err(err) => {
+                tracing::error!("CustomDomainCertificateNotices: could not have the owners of project {project_id} told: {err}");
+                one_failed("projects", &err);
+            }
         }
     }
     Ok(result)

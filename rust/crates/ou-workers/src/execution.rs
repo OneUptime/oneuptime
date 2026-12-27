@@ -11,6 +11,7 @@ use ou_cache::CacheBackend;
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::cron::CronExpression;
 use ou_runtime::app_metrics::cron as cron_metrics;
+use ou_runtime::job_failures::{heard, Failures};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -244,8 +245,25 @@ impl JobDeadline {
 struct PartialCount {
     what: String,
     failed: u64,
-    done: u64,
+    /// How many were done; `None` when the run told of the failures alone.
+    done: Option<u64>,
     first_error: Option<String>,
+}
+
+impl PartialCount {
+    /// "2 of 5 monitors failed, the first: <error>", or "2 of the monitors failed, ..." where the
+    /// run did not count those that were done.
+    fn describe(&self) -> String {
+        let of = match self.done {
+            Some(done) => self.failed.saturating_add(done).to_string(),
+            None => "the".to_string(),
+        };
+        let failed = format!("{} of {of} {} failed", self.failed, self.what);
+        match &self.first_error {
+            Some(error) => format!("{failed}, the first: {}", describe_error_line(error)),
+            None => failed,
+        }
+    }
 }
 
 /// The parts of a run that failed outright: how many, and the first one's error.
@@ -353,15 +371,27 @@ impl CronRunReport {
                 existing.first_error = error;
             }
             existing.failed = existing.failed.saturating_add(failed);
-            existing.done = existing.done.saturating_add(done);
+            existing.done = Some(existing.done.unwrap_or(0).saturating_add(done));
         } else {
             guard.partials.push(PartialCount {
                 what: what_str,
                 failed,
-                done,
+                done: Some(done),
                 first_error: if failed > 0 { error } else { None },
             });
         }
+    }
+
+    /// Records what the run told of from where it failed ([`ou_runtime::job_failures`]), beside
+    /// what its handler counted.
+    fn told_of(&self, failures: Vec<Failures>) {
+        let told = failures.into_iter().map(|failures| PartialCount {
+            what: failures.what.to_string(),
+            failed: failures.count,
+            done: None,
+            first_error: Some(failures.first_error),
+        });
+        self.inner.lock().partials.extend(told);
     }
 
     /// Keeps what the run did, as its executor says it: how many records,
@@ -388,19 +418,7 @@ impl CronRunReport {
             .partials
             .iter()
             .filter(|p| p.failed > 0)
-            .map(|p| {
-                let total = p.failed.saturating_add(p.done);
-                match &p.first_error {
-                    Some(err) => format!(
-                        "{} of {} {} failed, the first: {}",
-                        p.failed,
-                        total,
-                        p.what,
-                        describe_error_line(err)
-                    ),
-                    None => format!("{} of {} {} failed", p.failed, total, p.what),
-                }
-            })
+            .map(PartialCount::describe)
             .collect();
 
         // "<direct failures>; <each kind of item that failed>", as getFailure joins them.
@@ -1155,15 +1173,19 @@ pub async fn execute_scheduled_job(
         max_attempts: params.max_attempts,
     };
 
-    let raw_result: Result<(), HandlerError> =
-        match tokio::time::timeout(hard_cutoff, run_handler(handler.as_ref(), ctx)).await {
-            Ok(inner) => inner,
-            Err(_) => {
-                let msg = format!("{} was still running past its time limit.", params.job_name);
-                deadline.end(DeadlineReason::Timeout(msg.clone()));
-                Err(HandlerError::Timeout(msg))
-            }
-        };
+    let run = async {
+        let (ended, failures) = heard(run_handler(handler.as_ref(), ctx)).await;
+        report.told_of(failures);
+        ended
+    };
+    let raw_result: Result<(), HandlerError> = match tokio::time::timeout(hard_cutoff, run).await {
+        Ok(inner) => inner,
+        Err(_) => {
+            let msg = format!("{} was still running past its time limit.", params.job_name);
+            deadline.end(DeadlineReason::Timeout(msg.clone()));
+            Err(HandlerError::Timeout(msg))
+        }
+    };
 
     let _ = timer_cancel_tx.send(true);
 

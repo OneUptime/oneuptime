@@ -17,6 +17,7 @@ use chrono::{DateTime, Datelike, Days, NaiveDate, Utc};
 use ou_config::escape::escape_html;
 use ou_db_pg::project_people::owners;
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, JobDomain};
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
@@ -125,6 +126,7 @@ pub async fn run_weekly_readiness_digest(
                 Ok(readiness) => has_somebody_to_name(&readiness),
                 Err(error) => {
                     tracing::warn!(%project_id, %error, "{WEEKLY_READINESS_DIGEST}: a project could not be looked at yet");
+                    one_failed("projects", &error);
                     true
                 }
             };

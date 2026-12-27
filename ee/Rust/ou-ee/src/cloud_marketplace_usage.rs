@@ -27,6 +27,7 @@ use ou_domain_core::projects_served_again::{may_serve_again, read_served_before,
 use ou_runtime::app_metrics::access::{
     count_marketplace_usage_report, MarketplaceUsageReportOutcome,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_workers::execution::JobDeadline;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Map, Value};
@@ -1257,6 +1258,7 @@ impl CloudMarketplaceBilling<'_> {
                 "Marketplace purchase {} could not be read again: {err}",
                 purchase.id
             );
+            one_failed("marketplace purchases", &err);
         }
     }
 }
@@ -1376,6 +1378,7 @@ impl CloudMarketplaceBilling<'_> {
                 tracing::error!(
                     "Project {project_id} could not be given the status of marketplace purchase {purchase_id}, {stored}. {err}"
                 );
+                one_failed("projects", &err);
             }
         }
         Ok(())

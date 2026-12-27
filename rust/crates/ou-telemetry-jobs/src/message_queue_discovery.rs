@@ -37,6 +37,7 @@ use ou_message_queues::text::{js_number, truncate_to_length};
 use ou_model_hooks::resource_rules::{
     apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
 };
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry::inventory::heartbeat::{write_sighting, HeartbeatTarget, MetadataValue};
 use ou_workers::ExecutorDeps;
 use sha2::{Digest, Sha256};
@@ -771,10 +772,13 @@ pub async fn discover_message_queues(
                     creates_refused = true;
                 }
             }
-            Err(error) => tracing::error!(
-                "ComputeServiceDependencies: queue {} failed for project {project_id}: {error}",
-                discovered.identifier
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "ComputeServiceDependencies: queue {} failed for project {project_id}: {error}",
+                    discovered.identifier
+                );
+                one_failed("message queues", &error);
+            }
         }
     }
     if sighted > 0 {

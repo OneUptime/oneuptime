@@ -20,6 +20,7 @@
 
 use crate::service::found_out::{write_found, FoundRow};
 use chrono::{DateTime, Utc};
+use ou_runtime::job_failures::one_failed;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -310,6 +311,7 @@ pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Optio
                         "Data Observability: could not keep the health of {} checks: {error}",
                         batch.len()
                     );
+                    one_failed("data checks", &error);
                     0
                 }
             };
@@ -381,6 +383,7 @@ pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize 
                     "Data Observability: could not keep the health of {} checks: {error}",
                     project_checks.len()
                 );
+                one_failed("data checks", &error);
                 continue;
             }
         };
@@ -416,10 +419,13 @@ pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize 
             };
             match result {
                 Ok(is_written) => written += usize::from(is_written),
-                Err(error) => tracing::error!(
-                    "Data Observability: could not write the health of check {}: {error}",
-                    check.id
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        "Data Observability: could not write the health of check {}: {error}",
+                        check.id
+                    );
+                    one_failed("data checks", &error);
+                }
             }
         }
     }

@@ -24,6 +24,7 @@ use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable, RED_500, YELLOW_500};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::owner_notifications::resolve_project_owner_user_ids;
@@ -712,6 +713,7 @@ pub async fn tell(deps: &ExecutorDeps, delivery: &Delivery, facts: &NoticeFacts)
                         error = %err,
                         "Could not say that this run is telling an owner of {NOTICE_KIND}. They are told by a later run."
                     );
+                    one_failed("notices to owners", &err);
                     continue;
                 }
             }
@@ -724,6 +726,7 @@ pub async fn tell(deps: &ExecutorDeps, delivery: &Delivery, facts: &NoticeFacts)
                 error = %err,
                 "Telling an owner of {NOTICE_KIND} failed"
             );
+            one_failed("notices to owners", &err);
         }
         let is_sent = sent.is_ok();
         if let Some(row_id) = row_id {
@@ -1136,6 +1139,7 @@ async fn resume(deps: &ExecutorDeps, now: DateTime<Utc>) {
                 error = %err,
                 "Could not read the owners a stopped run of {NOTICE_KIND} left to be told"
             );
+            one_failed("notices to owners", &err);
             return;
         }
     };
@@ -1175,6 +1179,7 @@ async fn resume(deps: &ExecutorDeps, now: DateTime<Utc>) {
                 error = %err,
                 "Telling the owners a stopped run left to be told of {NOTICE_KIND} failed. A later run tries again."
             );
+            one_failed("notices to owners", &err);
         }
     }
 }
@@ -1193,13 +1198,16 @@ pub async fn run_warn_expiring_xcp_ng_tokens(
             Ok(true) => told += 1,
             Ok(false) => {}
             // One connection that fails costs only itself: it is read again next hour.
-            Err(err) => tracing::error!(
-                project_id = %connection.project_id,
-                connection_id = %connection.id,
-                error = %err,
-                "Could not warn about the API token of XCP-ng connection {}",
-                connection.id
-            ),
+            Err(err) => {
+                tracing::error!(
+                    project_id = %connection.project_id,
+                    connection_id = %connection.id,
+                    error = %err,
+                    "Could not warn about the API token of XCP-ng connection {}",
+                    connection.id
+                );
+                one_failed("XCP-ng connections", &err);
+            }
         }
     }
     Ok(told)

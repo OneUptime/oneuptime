@@ -12,6 +12,7 @@ use crate::network_import::runner::{self, ImportRunner, RunnerTiming};
 use crate::network_import::store;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -94,6 +95,7 @@ impl DomainJobExecutor for SweepDiscoveryImports {
                 tracing::error!(
                     "Discovery import: could not queue project {project_id} again: {err}"
                 );
+                one_failed("projects", &err);
             }
         }
         Ok(JobExecutionResult {

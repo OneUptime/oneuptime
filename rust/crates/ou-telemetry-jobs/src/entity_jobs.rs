@@ -21,6 +21,7 @@ use crate::service_dependencies::{
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_db_pg::inventory_items::written_by_a_person_sql;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -295,9 +296,12 @@ pub async fn compute_service_dependencies(
 
         match write_dependency_graph(&deps.pool, project_id, &rows, now).await {
             Ok(edges) => written = written.saturating_add(edges),
-            Err(error) => tracing::error!(
-                "ComputeServiceDependencies: failed for project {project_id}: {error}"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "ComputeServiceDependencies: failed for project {project_id}: {error}"
+                );
+                one_failed("projects", &error);
+            }
         }
     }
     rotation.finish(total);
@@ -333,6 +337,7 @@ async fn read_source(
                 "ComputeServiceDependencies: {name} failed for project {}: {error}",
                 window.project_id
             );
+            one_failed("projects", &error);
             Vec::new()
         }
     }
@@ -360,7 +365,8 @@ async fn projects_with_recent_telemetry(
                 .filter_map(|row| Uuid::parse_str(&json_str(row, "projectId")).ok()),
         ),
         Err(error) => {
-            tracing::error!("ComputeServiceDependencies: span project scan failed: {error}")
+            tracing::error!("ComputeServiceDependencies: span project scan failed: {error}");
+            one_failed("projects", &error);
         }
     }
     let metric_sql = format!(
@@ -375,9 +381,12 @@ async fn projects_with_recent_telemetry(
             rows.iter()
                 .filter_map(|row| Uuid::parse_str(&json_str(row, "projectId")).ok()),
         ),
-        Err(error) => tracing::error!(
-            "ComputeServiceDependencies: service graph project scan failed: {error}"
-        ),
+        Err(error) => {
+            tracing::error!(
+                "ComputeServiceDependencies: service graph project scan failed: {error}"
+            );
+            one_failed("projects", &error);
+        }
     }
     // Projects whose brokers report queues: a queue only a collector's broker metrics name
     // would never be discovered in a project no application sends spans to.

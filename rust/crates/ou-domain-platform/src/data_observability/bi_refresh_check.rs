@@ -21,6 +21,7 @@ use crate::data_observability::metric_rows::{
 use crate::data_observability::CheckError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_runtime::job_failures::one_failed;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -191,6 +192,7 @@ pub async fn check_all_bi_refreshes(
                         connection.id
                     );
                     tracing::error!("{error}");
+                    one_failed("BI tools", &error);
                 }
             }
         }

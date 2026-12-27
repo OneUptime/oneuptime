@@ -12,6 +12,7 @@ use super::owners;
 use crate::security_data_hooks::security_automatic_response_policy::MODE_TRIAL_RUN;
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::DashboardUrl;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::ExecutorDeps;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
@@ -248,6 +249,7 @@ async fn pause_running_trials(pool: &PgPool) -> Result<u64, sqlx::Error> {
                 Ok(done) => moved += done.rows_affected(),
                 Err(error) => {
                     tracing::warn!(policy = %id, %error, "SecurityAutomaticResponseTrial: could not hold the policy's trial run while Security Events is off");
+                    one_failed("trial runs", &error);
                 }
             }
         }
@@ -318,6 +320,7 @@ pub async fn finish_due_trials(deps: &ExecutorDeps, now: DateTime<Utc>) -> Resul
             Ok(false) => {}
             Err(error) => {
                 tracing::error!(policy = %trial.id, %error, "SecurityAutomaticResponseTrial: could not finish the policy's trial run");
+                one_failed("trial runs", &error);
             }
         }
     }

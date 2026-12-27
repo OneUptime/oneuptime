@@ -15,6 +15,7 @@ use super::names::{normalize_dns_name, DeviceNameSource};
 use crate::network_naming::{load_context, NamingOutcome};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_runtime::job_failures::one_failed;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -386,12 +387,15 @@ pub(super) async fn improve_names(
                 taken.insert(name.to_lowercase());
                 renamed += 1;
             }
-            Err(err) => tracing::error!(
-                project_id = %scan.project_id,
-                "Auto-import: could not rename network device {} after scan {} found a better name for it: {err}",
-                device.id,
-                scan.id
-            ),
+            Err(err) => {
+                tracing::error!(
+                    project_id = %scan.project_id,
+                    "Auto-import: could not rename network device {} after scan {} found a better name for it: {err}",
+                    device.id,
+                    scan.id
+                );
+                one_failed("network devices", &err);
+            }
         }
     }
     Ok(renamed)

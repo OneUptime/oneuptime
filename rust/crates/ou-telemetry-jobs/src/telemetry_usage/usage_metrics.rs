@@ -20,6 +20,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry::ingest_attribution::counter::{
     delete_usage, list_usage_projects, read_usage, usage_bucket_id, usage_bucket_start, UsageEntry,
     USAGE_BUCKET_MINUTES, USAGE_COUNTER_TTL_SECONDS,
@@ -290,6 +291,7 @@ pub async fn publish_all(
             Ok(projects) => projects,
             Err(error) => {
                 tracing::warn!(%error, "TelemetryIngestAttributionCounter: could not list the projects that counted usage in bucket {bucket_id}");
+                one_failed("usage buckets", &error);
                 summary.stop_reason = "counters-unavailable";
                 return Ok(summary);
             }
@@ -310,6 +312,7 @@ pub async fn publish_all(
                     consecutive_failed = 0;
                 }
                 Ok(None) => {
+                    one_failed("usage buckets", &"the counters could not be read");
                     summary.stop_reason = "counters-unavailable";
                     return Ok(summary);
                 }
@@ -317,6 +320,7 @@ pub async fn publish_all(
                     summary.pages_failed += 1;
                     consecutive_failed += 1;
                     tracing::error!("TelemetryUsageMetrics: could not publish {} project(s)' usage of bucket {bucket_id}; the next sweep tries again: {error}", page.len());
+                    one_failed("usage buckets", &error);
                     if consecutive_failed >= USAGE_SWEEP_MAX_CONSECUTIVE_FAILED_PAGES {
                         summary.stop_reason = "too-many-failed-pages";
                         return Ok(summary);

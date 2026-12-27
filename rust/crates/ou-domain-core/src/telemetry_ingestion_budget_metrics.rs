@@ -29,6 +29,7 @@ use ou_config::js;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::owed_notices::OwedNotice;
 use ou_notifications::handlebars::js_number_to_string;
+use ou_runtime::job_failures::one_failed;
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use ou_telemetry::{
     budget_active_set_key, budget_day_key, compute_budget_day, BudgetDay, BUDGET_TOTAL_SIGNAL_SLUG,
@@ -971,6 +972,17 @@ pub struct SweepSummary {
     pub notices_sent: u64,
 }
 
+impl SweepSummary {
+    /// Ends the sweep where the counters cannot be read: nothing is published of what is unknown.
+    fn stop_without_counters(&mut self) {
+        self.stop_reason = stop::COUNTERS_UNAVAILABLE;
+        one_failed(
+            "pages of budget scopes",
+            &"the budget counters could not be read",
+        );
+    }
+}
+
 /// One page's outcome (`PageResult`).
 struct PageResult {
     counters_available: bool,
@@ -1132,6 +1144,7 @@ impl Sweep<'_> {
                     scope.member.project_id,
                     scope.member.signal_slug
                 );
+                one_failed("notices to owners", &error);
                 continue;
             }
             let now_ms = Utc::now().timestamp_millis();
@@ -1234,7 +1247,7 @@ pub async fn publish_all(
         notices_sent: 0,
     };
     let Some(members) = list_active_members(&*deps.cache, &day.id).await else {
-        summary.stop_reason = stop::COUNTERS_UNAVAILABLE;
+        summary.stop_without_counters();
         return summary;
     };
     let retention = now + ChronoDuration::days(retention_days(&deps.pool).await);
@@ -1262,7 +1275,7 @@ pub async fn publish_all(
         summary.scopes_scanned += u64::try_from(page.len()).unwrap_or(u64::MAX);
         match sweep.publish_page(page).await {
             Ok(result) if !result.counters_available => {
-                summary.stop_reason = stop::COUNTERS_UNAVAILABLE;
+                summary.stop_without_counters();
                 break;
             }
             Ok(result) => {
@@ -1277,6 +1290,7 @@ pub async fn publish_all(
                     "TelemetryIngestionBudgetMetrics: could not publish {} budget scope(s); skipping them this tick: {error}",
                     page.len()
                 );
+                one_failed("pages of budget scopes", &error);
                 if consecutive_failed >= SWEEP_MAX_CONSECUTIVE_FAILED_PAGES {
                     summary.stop_reason = stop::TOO_MANY_FAILED_PAGES;
                     break;

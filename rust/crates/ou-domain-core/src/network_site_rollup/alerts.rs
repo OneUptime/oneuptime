@@ -20,6 +20,7 @@ use ou_db_pg::reads_with_delete::ReadsWithDelete;
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::network_device_status::NETWORK_SITE_ROLLUP_JOB;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::queues::QueueName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -271,9 +272,9 @@ pub(super) async fn settle_now(writer: &SiteRollupWriter<'_>, owed: &[OwedAlert]
             Ok(Settled::HeldBack) => tracing::debug!(
                 "Network site alerting: {owed} waits until this server opens alerts by itself again."
             ),
-            Err(err) => tracing::error!(
+            Err(err) => { tracing::error!(
                 "Network site alerting: {owed} failed, and is tried again within a minute: {err}"
-            ),
+            ); one_failed("network site alerts", &err); }
         }
     }
 }

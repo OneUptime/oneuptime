@@ -40,6 +40,7 @@
 //! Every reader reads the same value before, during and after. Bounded by the run's deadline:
 //! what is left waits for the next run.
 
+use ou_runtime::job_failures::one_failed;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -551,12 +552,13 @@ fn could_not_read(
     error: &sqlx::Error,
 ) -> ColumnPass {
     pass.failed += 1;
+    let error = describe(error, &[]);
     tracing::error!(
-        "{CREDENTIALS_AT_REST_JOB_NAME} ({migration}): failed to read the {} rows' {} to encrypt: {}",
+        "{CREDENTIALS_AT_REST_JOB_NAME} ({migration}): failed to read the {} rows' {} to encrypt: {error}",
         target.kind,
-        target.column,
-        describe(error, &[])
+        target.column
     );
+    one_failed("credentials", &error);
     pass
 }
 
@@ -572,12 +574,13 @@ fn count_write(
         Ok(_) => pass.written += 1,
         Err(error) => {
             pass.failed += 1;
+            let error = describe(&error, plaintexts);
             tracing::error!(
-                "{CREDENTIALS_AT_REST_JOB_NAME} ({migration}): failed to encrypt the {} of {} {id}: {}",
+                "{CREDENTIALS_AT_REST_JOB_NAME} ({migration}): failed to encrypt the {} of {} {id}: {error}",
                 target.column,
-                target.kind,
-                describe(&error, plaintexts)
+                target.kind
             );
+            one_failed("credentials", &error);
         }
     }
 }
@@ -639,22 +642,24 @@ async fn mask_webhook_logs(
         if deadline.is_some_and(JobDeadline::has_passed) {
             return false;
         }
-        let rows: Vec<(Uuid, String, Option<String>)> =
-            match sqlx::query_as(sqlx::AssertSqlSafe(select.as_str()))
-                .bind(since)
-                .bind(after)
-                .fetch_all(pool)
-                .await
-            {
-                Ok(rows) => rows,
-                Err(error) => {
-                    tracing::error!(
-                    "{CREDENTIALS_AT_REST_JOB_NAME}: failed to read the webhook logs to mask: {}",
-                    describe(&error, &[])
+        let rows: Vec<(Uuid, String, Option<String>)> = match sqlx::query_as(sqlx::AssertSqlSafe(
+            select.as_str(),
+        ))
+        .bind(since)
+        .bind(after)
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                let error = describe(&error, &[]);
+                tracing::error!(
+                    "{CREDENTIALS_AT_REST_JOB_NAME}: failed to read the webhook logs to mask: {error}"
                 );
-                    return false;
-                }
-            };
+                one_failed("webhook logs", &error);
+                return false;
+            }
+        };
         let (mut ids, mut urls, mut messages) = (Vec::new(), Vec::new(), Vec::new());
         let (mut were_urls, mut were_messages) = (Vec::new(), Vec::new());
         for (id, url, message) in &rows {
@@ -688,11 +693,12 @@ async fn mask_webhook_logs(
             if let Err(error) = written {
                 // This page stays as it was; the next ones are masked still.
                 are_all_masked = false;
+                let error = describe(&error, &were_urls);
                 tracing::error!(
-                    "{CREDENTIALS_AT_REST_JOB_NAME}: failed to mask {} webhook log(s): {}",
-                    ids.len(),
-                    describe(&error, &were_urls)
+                    "{CREDENTIALS_AT_REST_JOB_NAME}: failed to mask {} webhook log(s): {error}",
+                    ids.len()
                 );
+                one_failed("webhook logs", &error);
             }
         }
         match rows.last().filter(|_| rows.len() >= LOG_PAGE_SIZE) {
@@ -724,10 +730,11 @@ async fn mask_sending_lines(
     .execute(pool)
     .await;
     if let Err(error) = &written {
+        let error = describe(error, &[]);
         tracing::error!(
-            "{CREDENTIALS_AT_REST_JOB_NAME}: failed to mask the on-call logs' webhook addresses: {}",
-            describe(error, &[])
+            "{CREDENTIALS_AT_REST_JOB_NAME}: failed to mask the on-call logs' webhook addresses: {error}"
         );
+        one_failed("on-call logs", &error);
     }
     written.is_ok()
 }

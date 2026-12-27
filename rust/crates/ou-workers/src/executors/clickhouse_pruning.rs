@@ -9,6 +9,7 @@
 //! images and backups fill the same disk, and then keeping less telemetry is no way out
 //! (#13128).
 
+use ou_runtime::job_failures::one_failed;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -698,6 +699,7 @@ pub(super) async fn evaluate_clickhouse_pruning(
         Ok(read) => read,
         Err(err) => {
             tracing::error!(error = %err, "ClickHouse's pruning could not read ClickHouse's disks");
+            one_failed("steps", &err);
             return Ok(0);
         }
     };
@@ -818,6 +820,7 @@ impl PruningRun<'_> {
         match not_freed {
             Err(err) => {
                 tracing::error!(error = %err, "ClickHouse's pruning could not check what ClickHouse has freed");
+                one_failed("steps", &err);
                 let noted = json!({
                     "reclaimReconciliationError": err,
                     "reclaimCheckedAt": now.to_rfc3339(),
@@ -902,6 +905,7 @@ impl PruningRun<'_> {
             Ok(days) => days,
             Err(err) => {
                 tracing::error!(error = %err, "ClickHouse's pruning could not read what telemetry takes");
+                one_failed("steps", &err);
                 let metadata = json!({ "error": err, "worstDisk": fullest });
                 self.log.add(Step::NotRead(&err), ended(metadata)).await?;
                 return Ok(0);
@@ -986,6 +990,7 @@ impl PruningRun<'_> {
             None => (Step::Deleted, FREED_WITHIN),
             Some((partition, err)) => {
                 tracing::error!(error = %err, dropped = count, "ClickHouse refused to delete a day of telemetry");
+                one_failed("steps", &err);
                 noted = with(
                     &noted,
                     json!({

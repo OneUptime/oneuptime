@@ -16,6 +16,7 @@ use crate::data_observability::watched_tables::{
     self, project_ids_to_count, WatchedTableBilling, WatchedTableRoomOf,
 };
 use async_trait::async_trait;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -92,9 +93,12 @@ pub async fn count_watched_tables(
             Ok(Counted::Written) => done.written += 1,
             Ok(Counted::NotReported) => done.not_reported += 1,
             Ok(Counted::Unchanged) => {}
-            Err(error) => tracing::error!(
+            Err(error) => {
+                tracing::error!(
                 "Data Observability: could not count the watched tables of project {project_id}: {error}"
-            ),
+            );
+                one_failed("projects", &error);
+            }
         }
     }
     Ok(done)

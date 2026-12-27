@@ -28,6 +28,7 @@ use ou_db_ch::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::js;
+use ou_runtime::job_failures::one_failed;
 use ou_schema_ir::find_ch_table;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -799,6 +800,7 @@ pub(super) async fn measure_events(
                     piece.0.to_rfc3339(),
                     piece.1.to_rfc3339()
                 );
+                one_failed("SLOs", &err);
                 break;
             }
         }

@@ -10,6 +10,7 @@ use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
 use crate::policy_runs::page_endings::deleted_reason;
 use crate::policy_runs::retries::FailedTries;
 use crate::state::RunningClock;
+use ou_runtime::job_failures::one_failed;
 use std::sync::Arc;
 
 /// Completes a page, and says why; without a `message` it goes on saying what it says.
@@ -199,6 +200,7 @@ async fn answer_merged_page(
         Ok(_) => report.merged_settled = report.merged_settled.saturating_add(1),
         Err(error) => {
             tracing::error!(log_id = %ctx.log_id, %error, "Could not answer a page with the one it was merged into; it is tried again");
+            one_failed("on-call pages", &error);
             report.failed = report.failed.saturating_add(1);
         }
     }
@@ -612,6 +614,7 @@ async fn note_failed_try(
     report: &mut UserOnCallPendingReport,
 ) {
     tracing::error!(log_id = %ctx.log_id, %error, "Could not send what is due of an on-call page; it is tried again");
+    one_failed("on-call pages", &error);
     report.failed = report.failed.saturating_add(1);
     let failed = FailedTries::with_one_more(earlier, ctx.now, &error.to_string());
     let key = failure_key(ctx.log_id);

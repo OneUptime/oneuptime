@@ -41,6 +41,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{count_shift_reminder, ShiftReminderOutcome};
+use ou_runtime::job_failures::one_failed;
 use ou_tz::Tz;
 use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{
@@ -969,6 +970,7 @@ pub async fn run_shift_reminder_sweep(
         if let Err(err) = sweep_project(deps, plan, now, lookback_from, &mut stats).await {
             stats.errors = stats.errors.saturating_add(1);
             tracing::error!(project_id = %plan.project_id, error = %err, "OnCallDutySchedule:SendShiftReminders: failed to sweep a project");
+            one_failed("projects", &err);
         }
     }
 
@@ -1027,6 +1029,7 @@ async fn sweep_project(
         if let Err(err) = sweep_user(deps, user, &mut sweep).await {
             sweep.stats.errors = sweep.stats.errors.saturating_add(1);
             tracing::error!(project_id = %plan.project_id, user_id = %user.user_id, error = %err, "OnCallDutySchedule:SendShiftReminders: failed to remind a person");
+            one_failed("people", &err);
         }
     }
     Ok(())

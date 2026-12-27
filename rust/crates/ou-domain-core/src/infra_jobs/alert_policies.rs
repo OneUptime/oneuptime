@@ -21,6 +21,7 @@ use crate::network_alert_policy_engine::{
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
@@ -134,10 +135,13 @@ pub async fn sweep(
         }
         match engine.sync_policy(*policy_id, run).await {
             Ok(_) => synced += 1,
-            Err(err) => tracing::error!(
-                project_id = %project_id,
-                "NetworkAlertPolicy:ReconcilePolicies - Error syncing policy {policy_id}: {err}"
-            ),
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    "NetworkAlertPolicy:ReconcilePolicies - Error syncing policy {policy_id}: {err}"
+                );
+                one_failed("network alert policies", &err);
+            }
         }
     }
     let runs: Vec<PolicyRunContext> = order

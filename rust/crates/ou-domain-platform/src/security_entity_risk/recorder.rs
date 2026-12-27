@@ -29,6 +29,7 @@ use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
 use ou_markdown::FeedMarkdown;
+use ou_runtime::job_failures::one_failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -914,7 +915,7 @@ impl EntityRisk {
         .fetch_all(&self.deps.pool)
         .await
         .unwrap_or_else(|error| {
-            tracing::error!(error = %error, "SecurityEntityRiskRecorder: the entities due a refresh could not be read");
+            tracing::error!(error = %error, "SecurityEntityRiskRecorder: the entities due a refresh could not be read"); one_failed("security entities", &error);
             Vec::new()
         });
         let mut projects: Vec<Uuid> = Vec::new();
@@ -939,6 +940,7 @@ impl EntityRisk {
             Ok(table) => table,
             Err(error) => {
                 tracing::error!(error = %error, "SecurityEntityRiskRecorder: could not forget the entities whose risk went quiet");
+                one_failed("security entities", &error);
                 return 0;
             }
         };

@@ -10,6 +10,7 @@ use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_notifications::workspace_posted_messages::{
     forget_logged_text, MessageDeletion, MessageNotDeleted,
 };
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -164,11 +165,14 @@ impl CallTranscripts {
             let account_id = account_id.unwrap_or_default();
             match self.remove_for_removed_sign_in(call_id, &account_id).await {
                 Ok(()) => done += 1,
-                Err(error) => tracing::error!(
-                    %call_id,
-                    %error,
-                    "Could not delete what was read through a removed sign-in from an incident call; trying again on the next run"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        %call_id,
+                        %error,
+                        "Could not delete what was read through a removed sign-in from an incident call; trying again on the next run"
+                    );
+                    one_failed("call transcripts", &error);
+                }
             }
         }
         Ok(done)
@@ -296,6 +300,7 @@ impl CallTranscripts {
         for feed_id in feed_ids.filter(|id| Uuid::parse_str(id).is_ok()) {
             if let Err(error) = self.delete_feed_entry(call, feed_id).await {
                 tracing::error!(project_id = %call.project_id, incident_id = %call.incident_id, %error, "Could not delete what OneUptime AI read in a call from the incident's feed");
+                one_failed("feed entries", &error);
             }
         }
         let messages: Vec<WorkspacePostedMessage> = posts

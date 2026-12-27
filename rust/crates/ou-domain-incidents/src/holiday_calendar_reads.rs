@@ -11,6 +11,7 @@ use crate::state::{
     OnCallStore, SystemClock,
 };
 use chrono::{Duration, Utc};
+use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
 use ou_workers::execution::JobDeadline;
 use std::time::{Duration as StdDuration, Instant};
@@ -64,11 +65,14 @@ pub(crate) async fn read_due(
         match read_claimed(store, links, &SystemClock, &calendar).await {
             Ok(is_kept) => read += u64::from(is_kept),
             // It is claimed until its lease is over, and does not keep the others from being read.
-            Err(error) => tracing::error!(
-                calendar_id = %calendar.id,
-                %error,
-                "What a holiday calendar's link gave could not be kept"
-            ),
+            Err(error) => {
+                tracing::error!(
+                    calendar_id = %calendar.id,
+                    %error,
+                    "What a holiday calendar's link gave could not be kept"
+                );
+                one_failed("holiday calendars", &error);
+            }
         }
     }
     Ok(read)

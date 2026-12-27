@@ -10,6 +10,7 @@ use crate::episode_causes::{
 use crate::escalation::TriggeredRecordKind;
 use crate::record_on_call::RecordStateChange;
 use ou_db_pg::PgService;
+use ou_runtime::job_failures::one_failed;
 use sqlx::postgres::PgRow;
 use sqlx::PgPool;
 
@@ -563,6 +564,7 @@ pub async fn auto_resolve_episodes(
                         error = %err,
                         "AutoResolve failed for episode; continuing with remaining episodes"
                     );
+                    one_failed("episodes", &err);
                 }
             }
         }
@@ -764,6 +766,7 @@ pub async fn resolve_inactive_episodes(
                         error = %err,
                         "ResolveInactiveEpisodes failed for episode; continuing"
                     );
+                    one_failed("episodes", &err);
                 }
             }
         }

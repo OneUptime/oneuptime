@@ -11,6 +11,7 @@
 //! - What the project's daily limit kept from starting is caught up on once the limit no
 //!   longer holds ([`catch_up_after_daily_limit`]).
 
+use ou_runtime::job_failures::one_failed;
 use std::future::Future;
 
 use chrono::{DateTime, Duration, Utc};
@@ -1150,6 +1151,7 @@ pub async fn catch_up_after_daily_limit(starter: &InvestigationStarter<'_>) -> R
                 }
                 Err(error) => {
                     tracing::error!(%project_id, "AI: could not catch up on the investigations a project skipped at its daily AI limit: {error}");
+                    one_failed("projects", &error);
                 }
             }
         }

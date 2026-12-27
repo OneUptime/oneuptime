@@ -27,6 +27,7 @@ use ou_model_hooks::probe_flags::put_monitor_flags_right;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -632,5 +633,6 @@ async fn compare_monitor_flags(deps: &ExecutorDeps) {
     };
     if let Err(err) = kept {
         tracing::warn!(error = %err, "Probe:UpdateConnectionStatus: could not keep when the monitors' flags were compared");
+        one_failed("monitors", &err);
     }
 }

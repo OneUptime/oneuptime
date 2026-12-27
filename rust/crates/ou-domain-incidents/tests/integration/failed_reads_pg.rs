@@ -27,6 +27,7 @@ use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_incidents::state::{ManualClock, NotificationDispatcher, OnCallStore};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
+use ou_runtime::job_failures::heard;
 use ou_workers::RecordOnCallPolicyStarter;
 use serde_json::json;
 use sqlx::PgPool;
@@ -353,26 +354,29 @@ async fn the_next_level_is_paged_when_an_outage_ends() -> TestResult {
     Ok(())
 }
 
-/// Runs the job that moves the runs on, as if it were `at`, with what `store` can read.
-async fn job_with(w: &OnCallWorld, store: &Arc<dyn OnCallStore>, at: DateTime<Utc>) -> TestResult {
-    execute_pending_runs(
-        ExecutePendingDeps {
-            pool: &w.pool,
-            cache: w.cache.as_ref(),
-            oncall_store: Arc::clone(store),
-            dispatcher: pager(w),
-            run_message_config: &RunMessageConfig::default(),
-        },
-        at,
-        &|| false,
-    )
-    .await?;
+/// Runs the job that moves the runs on, as if it were `at`, with what `store` can read: how many
+/// of them it tells that it could not move on.
+async fn job_with(
+    w: &OnCallWorld,
+    store: &Arc<dyn OnCallStore>,
+    at: DateTime<Utc>,
+) -> TestResult<u64> {
+    let words = RunMessageConfig::default();
+    let deps = ExecutePendingDeps {
+        pool: &w.pool,
+        cache: w.cache.as_ref(),
+        oncall_store: Arc::clone(store),
+        dispatcher: pager(w),
+        run_message_config: &words,
+    };
+    let (ended, failed) = heard(execute_pending_runs(deps, at, &|| false)).await;
+    ended?;
     on_their_way::finish().await;
-    Ok(())
+    Ok(failed.iter().map(|failed| failed.count).sum())
 }
 
 /// A step of a run that failed is tried again by the job of the next minute, also when that one
-/// comes a moment early, and by none before it.
+/// comes a moment early, and by none before it. Only the job that could not take it tells of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_step_that_failed_is_tried_again_by_the_next_job() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
@@ -383,10 +387,11 @@ async fn a_step_that_failed_is_tried_again_by_the_next_job() -> TestResult {
         w.settle().await;
         let failed_at = Utc::now() + Duration::minutes(6);
         hide(&w, LEVELS).await?;
-        job_with(&w, &away, failed_at).await?;
+        assert_eq!(job_with(&w, &away, failed_at).await?, 1, "{kind:?}");
         show(&w, LEVELS).await?;
 
-        job_with(&w, &away, failed_at + Duration::seconds(20)).await?;
+        let too_early = failed_at + Duration::seconds(20);
+        assert_eq!(job_with(&w, &away, too_early).await?, 0, "{kind:?}");
         assert_eq!(w.people_notified(kind, record).await?, ["Ada"], "{kind:?}");
         let a_moment_early = failed_at + Duration::minutes(1) - Duration::milliseconds(20);
         job_with(&w, &away, a_moment_early).await?;

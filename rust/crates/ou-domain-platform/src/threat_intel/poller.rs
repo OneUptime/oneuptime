@@ -42,6 +42,7 @@ use ou_config::should_block_private_addresses;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::{InteractionProps, PgRow};
 use ou_http_kit::outbound_user_agent;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::js::js_date_parse;
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::transport::GuardedTransport;
@@ -782,7 +783,10 @@ impl ThreatIntelPolls {
         for turn in turns {
             match turn {
                 Ok(turn) => pass.add(turn),
-                Err(error) => tracing::error!("ThreatIntelFeedPoller: {error}"),
+                Err(error) => {
+                    tracing::error!("ThreatIntelFeedPoller: {error}");
+                    one_failed("projects", &error);
+                }
             }
         }
         Ok(pass)

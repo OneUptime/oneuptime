@@ -27,6 +27,7 @@ use ou_db_pg::PgService;
 use ou_jobs::JobError;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::{RED_500, YELLOW_500};
+use ou_runtime::job_failures::one_failed;
 use sqlx::{PgPool, Row};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -924,11 +925,14 @@ pub async fn check_due_cases(
             seen.insert(case.id);
             match check_case(pool, service, &case, now, &mut values_by_project).await {
                 Ok(alerts) => summary.alerts += alerts,
-                Err(error) => tracing::error!(
-                    case_id = %case.id,
-                    error = %error,
-                    "SecurityCaseTargetCheck: could not check the targets of a case"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        case_id = %case.id,
+                        error = %error,
+                        "SecurityCaseTargetCheck: could not check the targets of a case"
+                    );
+                    one_failed("security cases", &error);
+                }
             }
             summary.checked += 1;
         }

@@ -34,6 +34,7 @@ use ou_http_kit::outbound_user_agent;
 use ou_jobs::JobError;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::RED_500;
+use ou_runtime::job_failures::one_failed;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -209,6 +210,7 @@ impl SecurityCaseStepCheckRunner {
                         error = %err,
                         "SecurityCaseStepCheckRunner: could not check the steps of case"
                     );
+                    one_failed("security cases", &err);
                 }
                 checked += 1;
                 if started_at.elapsed().as_millis() > SECURITY_CASE_STEP_CHECK_RUN_BUDGET_MS {

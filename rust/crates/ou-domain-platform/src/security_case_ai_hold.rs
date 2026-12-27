@@ -30,6 +30,7 @@ use ou_db_pg::PgService;
 use ou_jobs::JobError;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{GRAY_500, GREEN_500, INDIGO_500};
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -1522,6 +1523,7 @@ pub async fn review_holds(
                 tracing::error!(
                     "SecurityCaseAiHold: could not review the hold of case {case_id}: {error}"
                 );
+                one_failed("held cases", &error);
             }
         }
     }
@@ -1553,6 +1555,7 @@ pub async fn carry_on_waiting_runs(pool: &PgPool, project_id: Uuid, case_id: Uui
             tracing::error!(
                 "SecurityCaseAiHold: could not read waiting playbook runs for case {case_id}: {error}"
             );
+            one_failed("playbook runs", &error);
             return 0;
         }
     };
@@ -1584,6 +1587,7 @@ pub async fn carry_on_left_runs(pool: &PgPool, now: DateTime<Utc>) -> u64 {
         Ok(ids) => ids,
         Err(error) => {
             tracing::error!("SecurityCaseAiHold: could not read orphaned waiting runs: {error}");
+            one_failed("playbook runs", &error);
             return 0;
         }
     };
@@ -1621,6 +1625,7 @@ async fn queue_runs_again(pool: &PgPool, run_ids: &[Uuid]) -> u64 {
                 tracing::error!(
                     "SecurityCaseAiHold: could not carry on playbook run {run_id}: {error}"
                 );
+                one_failed("playbook runs", &error);
             }
         }
     }

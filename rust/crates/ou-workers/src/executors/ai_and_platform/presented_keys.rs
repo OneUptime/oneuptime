@@ -1,6 +1,7 @@
 //! At-rest encryption and lookup-hash repair for presented keys (`PresentedKeys:ProtectAtRest`).
 
 use super::*;
+use ou_runtime::job_failures::one_failed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PresentedKeyProtection {
@@ -247,6 +248,7 @@ pub(super) async fn protect_target_in_place(
                     error = %err,
                     "PresentedKeys:ProtectAtRest failed to read plaintext key page"
                 );
+                one_failed("keys", &err);
                 return (written, true, false);
             }
         };
@@ -313,6 +315,7 @@ pub(super) async fn protect_target_in_place(
                         error = %err,
                         "PresentedKeys:ProtectAtRest failed to protect presented key row"
                     );
+                    one_failed("keys", &err);
                 }
             }
         }
@@ -410,6 +413,7 @@ pub(super) async fn repair_target_lookup_hashes(
                     error = %err,
                     "PresentedKeys:ProtectAtRest failed to read rows for lookup-hash repair"
                 );
+                one_failed("keys", &err);
                 return (repaired, true, false);
             }
         };
@@ -469,6 +473,7 @@ pub(super) async fn repair_target_lookup_hashes(
                         error = %err,
                         "PresentedKeys:ProtectAtRest failed to repair lookup hash"
                     );
+                    one_failed("keys", &err);
                 }
             }
         }

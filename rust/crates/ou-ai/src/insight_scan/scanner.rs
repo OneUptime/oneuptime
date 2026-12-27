@@ -6,6 +6,7 @@
 //! over several runs, each project once a round. Where a run got to is kept at that moment, not
 //! once the projects it still looks at are done: one of them may take longer than the run has.
 
+use ou_runtime::job_failures::one_failed;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -763,12 +764,15 @@ impl InsightScanner {
                     candidates.extend(found);
                     looked_for.push(insight_type);
                 }
-                Err(error) => tracing::error!(
-                    project_id = %project.id,
-                    insight_type,
-                    error = %error,
-                    "AI Insights: a detector failed; continuing with the others"
-                ),
+                Err(error) => {
+                    tracing::error!(
+                        project_id = %project.id,
+                        insight_type,
+                        error = %error,
+                        "AI Insights: a detector failed; continuing with the others"
+                    );
+                    one_failed("detectors", &error);
+                }
             }
         }
         let looks = Looks { due, looked_for };

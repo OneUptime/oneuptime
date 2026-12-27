@@ -42,6 +42,7 @@ use crate::user_notifications::{
 use chrono::{DateTime, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
+use ou_runtime::job_failures::one_failed;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::cmp::Ordering;
@@ -914,12 +915,15 @@ pub async fn notify_probes_major_release_behind(
         }
         match take_up(deps, &service, &left, server_version, now).await {
             Ok(told) => run.taken_up += told,
-            Err(error) => tracing::error!(
-                project_id = %left.project_id,
-                error = %error,
-                "{PROBE_MAJOR_RELEASE_JOB_NAME}: telling the owners a stopped run left to be told of probe {} failed; a later run tries again",
-                left.probe_id
-            ),
+            Err(error) => {
+                tracing::error!(
+                    project_id = %left.project_id,
+                    error = %error,
+                    "{PROBE_MAJOR_RELEASE_JOB_NAME}: telling the owners a stopped run left to be told of probe {} failed; a later run tries again",
+                    left.probe_id
+                );
+                one_failed("probes", &error);
+            }
         }
     }
     if !run.is_server_release {
@@ -956,6 +960,7 @@ pub async fn notify_probes_major_release_behind(
                     "{PROBE_MAJOR_RELEASE_JOB_NAME}: could not tell the owners of probe {} that it is behind",
                     probe.id
                 );
+                one_failed("probes", &error);
             }
         }
         if is_last {

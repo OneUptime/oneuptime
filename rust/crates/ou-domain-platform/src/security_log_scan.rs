@@ -71,6 +71,7 @@ use ou_db_ch::{
     ParamOptions, QuerySettings, Statement,
 };
 use ou_domain_core::cloud_reads::oneuptime_aws_sessions;
+use ou_runtime::job_failures::one_failed;
 use ou_security::log_parsers::sensitive_file_answers::keep_sensitive_file_outcomes;
 use ou_security::log_parsers::{
     parse_security_log_line, security_log_prefilter, SecurityLogLine, SecurityLogPrefilter,
@@ -682,6 +683,7 @@ async fn scan_project(
         Err(error) => {
             done.sources_failed += 1;
             tracing::error!(%project_id, %error, "SecurityLogScanner: the project's log sources could not be read");
+            one_failed("projects", &error);
             return turn;
         }
     };
