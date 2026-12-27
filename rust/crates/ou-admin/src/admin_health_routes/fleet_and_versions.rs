@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use axum::extract::State;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_log_redaction::scrub_secrets_from_message;
+use ou_db_ch::ClickHouseClient;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row as _;
@@ -18,30 +18,16 @@ use crate::datastore_versions;
 use crate::probe_fleet::{
     self, Autoscaler, FleetProbe, IssueKind, ReplicaDiagnostics, ReplicaIssue,
 };
-use crate::support_bundle_probes::{clip_chars, CH_MESSAGE_MAX_LENGTH};
+use crate::support_bundle_probes::{
+    read_active_merges, read_mutation_counts, read_open_mutations, read_settings,
+};
 use crate::AdminState;
 
-use super::{
-    install_kind_from_state, json_ok, parse_u64_json, pg_table_exists, read_process_fleet,
-};
+use super::{install_kind_from_state, json_ok, pg_table_exists, read_process_fleet};
 
 /// Replicas that have not reported for this long are treated as gone
 /// (`GLOBAL_PROBE_REPLICA_FRESH_FOR_MS = 3 * 60 * 1000`).
 const GLOBAL_PROBE_REPLICA_FRESH_MS: i64 = 3 * 60 * 1000;
-
-/// Scrubs and caps a ClickHouse mutation failure reason (`CH_MESSAGE_MAX_LENGTH = 500`).
-pub(super) fn scrub_mutation_fail_reason(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let scrubbed = scrub_secrets_from_message(trimmed);
-    let cleaned = scrubbed.trim();
-    if cleaned.is_empty() {
-        return None;
-    }
-    Some(clip_chars(cleaned, CH_MESSAGE_MAX_LENGTH))
-}
 
 /// Extracts `valkey_version:` (preferred) or `redis_version:` from Valkey `INFO server`.
 pub(super) fn parse_valkey_server_version(info: &str) -> Option<String> {
@@ -224,152 +210,68 @@ async fn read_live_probe_fleet(state: &AdminState, now: DateTime<Utc>) -> Option
 
 // ---------------------------------------------------------------------------
 // ClickHouse Mutations (`GET /api/admin/health/clickhouse-mutations`)
-// SECURITY: NEVER selects `command` from `system.mutations` (may contain row values).
 // ---------------------------------------------------------------------------
 
-pub(super) async fn collect_clickhouse_mutations(state: &AdminState) -> Value {
-    let unchecked = || {
-        json!({
-            "checked": false,
-            "unfinished": Value::Null,
-            "failed": Value::Null,
-            "mutations": [],
-            "activeMerges": Value::Null,
-            "settings": [],
+/// The settings that say how many queries and inserts ClickHouse runs at once.
+const CLICKHOUSE_INSERT_SETTINGS: [&str; 3] = [
+    "background_pool_size",
+    "max_concurrent_insert_queries",
+    "max_concurrent_queries",
+];
+
+/// `None` when ClickHouse did not say what is on its way: a list that could
+/// not be read is not an empty one.
+async fn clickhouse_mutations(client: &ClickHouseClient) -> Option<Value> {
+    let counts = read_mutation_counts(client).await?;
+    let mutations = read_open_mutations(client).await?;
+    let merges = read_active_merges(client).await?;
+    // An older ClickHouse has no such table: then none is shown.
+    let settings = read_settings(
+        client,
+        "system.server_settings",
+        &CLICKHOUSE_INSERT_SETTINGS,
+    )
+    .await;
+    let mutations: Value = mutations
+        .into_iter()
+        .map(|mutation| {
+            json!({
+                "database": mutation.database,
+                "table": mutation.table,
+                "mutationId": mutation.id,
+                "partsToDo": mutation.parts_to_do,
+                "createdAt": mutation.created_at,
+                "failedAt": mutation.failed_at,
+                "failReason": mutation.fail_reason,
+            })
         })
-    };
-
-    let Some(ch) = state.clickhouse_client() else {
-        return unchecked();
-    };
-    if ch.ping().await.is_err() {
-        return unchecked();
-    }
-
-    #[derive(Deserialize)]
-    struct SummaryRow {
-        #[serde(default)]
-        unfinished: Value,
-        #[serde(default)]
-        failed: Value,
-    }
-
-    #[derive(Deserialize)]
-    struct MutationRow {
-        database: String,
-        table: String,
-        mutation_id: String,
-        #[serde(default)]
-        parts_to_do: Value,
-        #[serde(default)]
-        create_time: Option<String>,
-        #[serde(default)]
-        latest_fail_time: Option<String>,
-        #[serde(default)]
-        latest_fail_reason: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct CountRow {
-        #[serde(default)]
-        cnt: Value,
-    }
-
-    #[derive(Deserialize)]
-    struct SettingRow {
-        name: String,
-        value: String,
-    }
-
-    let summary = ch
-        .query_json_rows::<SummaryRow>(
-            "SELECT countIf(is_done = 0) AS unfinished, countIf(latest_fail_reason != '') AS failed \
-             FROM system.mutations",
-        )
-        .await
-        .ok()
-        .and_then(|rows| rows.into_iter().next());
-
-    let mut mutations_json = Vec::new();
-    let mut fallback_unfinished: u64 = 0;
-    let mut fallback_failed: u64 = 0;
-
-    // Deliberately excludes `command` (may hold customer row literals).
-    if let Ok(rows) = ch
-        .query_json_rows::<MutationRow>(
-            "SELECT database, table, mutation_id, parts_to_do, \
-             toString(create_time) AS create_time, \
-             toString(latest_fail_time) AS latest_fail_time, \
-             latest_fail_reason \
-             FROM system.mutations \
-             WHERE is_done = 0 OR latest_fail_reason != '' \
-             ORDER BY create_time ASC LIMIT 50",
-        )
-        .await
-    {
-        for row in rows {
-            let parts_to_do = parse_u64_json(&row.parts_to_do);
-            let fail_reason = scrub_mutation_fail_reason(row.latest_fail_reason.as_deref());
-            if parts_to_do > 0 {
-                fallback_unfinished += 1;
-            }
-            if fail_reason.is_some() {
-                fallback_failed += 1;
-            }
-            mutations_json.push(json!({
-                "database": row.database,
-                "table": row.table,
-                "mutationId": row.mutation_id,
-                "partsToDo": parts_to_do,
-                "createdAt": row.create_time,
-                "failedAt": row.latest_fail_time.filter(|s| !s.starts_with("1970-01-01")),
-                "failReason": fail_reason,
-            }));
-        }
-    }
-
-    let unfinished = summary
-        .as_ref()
-        .map(|s| parse_u64_json(&s.unfinished))
-        .unwrap_or(fallback_unfinished);
-    let failed = summary
-        .as_ref()
-        .map(|s| parse_u64_json(&s.failed))
-        .unwrap_or(fallback_failed);
-
-    let active_merges = ch
-        .query_json_rows::<CountRow>("SELECT count() AS cnt FROM system.merges")
-        .await
-        .ok()
-        .and_then(|rows| rows.first().map(|r| parse_u64_json(&r.cnt)))
-        .unwrap_or(0);
-
-    let settings_json = ch
-        .query_json_rows::<SettingRow>(
-            "SELECT name, value FROM system.server_settings \
-             WHERE name IN ('background_pool_size', 'max_concurrent_insert_queries', 'max_concurrent_queries') \
-             ORDER BY name ASC",
-        )
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|r| json!({ "name": r.name, "value": r.value }))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    json!({
+        .collect();
+    Some(json!({
         "checked": true,
-        "unfinished": unfinished,
-        "failed": failed,
-        "mutations": mutations_json,
-        "activeMerges": active_merges,
-        "settings": settings_json,
-    })
+        "unfinished": counts.unfinished,
+        "failed": counts.failed,
+        "mutations": mutations,
+        "activeMerges": merges,
+        "settings": settings.unwrap_or_else(|| json!([])),
+    }))
 }
 
 pub(crate) async fn handle_get_clickhouse_mutations(State(state): State<AdminState>) -> Response {
-    json_ok(collect_clickhouse_mutations(&state).await)
+    let read = match state.clickhouse_client() {
+        Some(client) => clickhouse_mutations(client).await,
+        None => None,
+    };
+    let unchecked = || {
+        json!({
+            "checked": false,
+            "unfinished": null,
+            "failed": null,
+            "mutations": [],
+            "activeMerges": null,
+            "settings": [],
+        })
+    };
+    json_ok(read.unwrap_or_else(unchecked))
 }
 
 // ---------------------------------------------------------------------------

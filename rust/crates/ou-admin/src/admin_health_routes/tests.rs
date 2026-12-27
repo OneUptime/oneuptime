@@ -1,4 +1,4 @@
-use super::fleet_and_versions::{parse_valkey_server_version, scrub_mutation_fail_reason};
+use super::fleet_and_versions::parse_valkey_server_version;
 use super::queues::{parse_requested_job_name, scrubbed_first_line, validate_support_queue};
 use super::reports_and_checks::{
     accepts_gzip, build_backup_script_run_record, is_kept_backup_run_newer,
@@ -141,17 +141,7 @@ fn accepts_gzip_respects_rfc_quality_values() {
 
 #[test]
 fn diagnostics_helpers_scrub_secrets_validate_queues_and_parse_versions() {
-    // Secret scrubbing & length caps on mutation reasons and queue failure first lines.
-    let raw_mutation = format!(
-        "Code: 497. Authorization: Bearer sk-secret-123 password=hunter2 {}",
-        "x".repeat(600)
-    );
-    let scrubbed_mut = scrub_mutation_fail_reason(Some(&raw_mutation));
-    let scrubbed_mut = scrubbed_mut.as_deref().unwrap_or("");
-    assert!(!scrubbed_mut.contains("sk-secret-123"));
-    assert!(!scrubbed_mut.contains("hunter2"));
-    assert!(scrubbed_mut.chars().count() <= 500);
-
+    // Secret scrubbing & length caps on queue failure first lines.
     let multiline_err =
         "Failed with Authorization: Bearer top-secret-token and password=mysecret\n  at stack:1";
     let first = scrubbed_first_line(Some(multiline_err));

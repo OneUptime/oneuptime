@@ -214,7 +214,7 @@ pub(crate) async fn req_json(
 }
 
 #[derive(Debug)]
-struct AllEnterpriseFeatures;
+pub(crate) struct AllEnterpriseFeatures;
 
 impl EnterpriseFeatures for AllEnterpriseFeatures {
     fn is_feature_active(&self, _feature: &str) -> bool {
@@ -225,8 +225,8 @@ impl EnterpriseFeatures for AllEnterpriseFeatures {
     }
 }
 
-struct StubSessionConfirmation {
-    allow: AtomicBool,
+pub(crate) struct StubSessionConfirmation {
+    pub(crate) allow: AtomicBool,
 }
 
 #[async_trait]
