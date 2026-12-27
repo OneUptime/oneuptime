@@ -31,7 +31,7 @@ use crate::data_security::ai::engine::{
     match_rules, read_data_types, read_rule_subject, read_rules, read_switches, RuleSubject,
 };
 use crate::data_security::ai::input::effective_sensitivity_of;
-use crate::data_security::ai::plan::{decide_work, Autonomy, Skip, Work};
+use crate::data_security::ai::plan::{decide_work, Autonomy, Skip, Work, WorkRules};
 use ou_ai::ProjectLlm;
 use ou_db_pg::DbError;
 use serde_json::Value;
@@ -281,21 +281,21 @@ async fn try_run(
             ai_skipped: Some(ai_skipped),
             ..started
         },
-        Ok(llm_provider_id) => RunOutcome {
-            drafted: Some(draft_on_its_own(desk, llm, security_case_id, &llm_provider_id).await),
+        Ok(rules) => RunOutcome {
+            drafted: Some(draft_on_its_own(desk, llm, security_case_id, &rules).await),
             ..started
         },
     })
 }
 
 /// `decideAi`: whether OneUptime AI writes the assessment up on its own, as the project's switches
-/// and its Data Security AI rules decide the issue's Analyze work - and the LLM provider a rule
-/// picks (empty for the project's own); else why not.
+/// and its Data Security AI rules decide the issue's Analyze work - and the rules that have it
+/// done; else why not.
 pub async fn decide_ai(
     pool: &PgPool,
     project_id: Uuid,
     issue: RuleSubject<'_>,
-) -> Result<Result<String, RunAiSkip>, DbError> {
+) -> Result<Result<WorkRules, RunAiSkip>, DbError> {
     let switches = read_switches(pool, project_id).await.map_err(db)?;
     if !switches.is_some_and(|switches| switches.are_on()) {
         return Ok(Err(RunAiSkip::AiOff));
@@ -320,7 +320,7 @@ pub async fn decide_ai(
     if plan.work(Work::Analyze).autonomy == Autonomy::Off {
         return Ok(Err(RunAiSkip::AnalyzeOff));
     }
-    Ok(Ok(plan.llm_provider_id))
+    Ok(Ok(plan.rules_of(Work::Analyze)))
 }
 
 #[cfg(test)]

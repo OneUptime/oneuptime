@@ -1211,7 +1211,7 @@ impl CodeTaskApiState {
 
     /// Starts the Code task OneUptime asks on its own for the step `declared` of a fix, in the
     /// repository `repository_id` (`CodeTaskRuns.startForDeclaredCodeChange`): nobody typed it,
-    /// it is linked to the fix, and written with `llm_provider_id` when the rules pick one. Its
+    /// and it is linked to the fix beside `links`, those of the AI rules that let it start. Its
     /// id.
     pub(crate) async fn start_declared_code_change(
         &self,
@@ -1220,9 +1220,13 @@ impl CodeTaskApiState {
         message: &str,
         context: Vec<Value>,
         declared: &DeclaredCodeChangeTaskContext,
-        llm_provider_id: Option<Uuid>,
+        mut links: TurnLinks,
     ) -> Result<Uuid, DbError> {
         let message = read_message(Some(&Value::String(message.to_string())))?;
+        links.auto_remediation_suggestion_id = Some(declared.suggestion_id);
+        links
+            .task_context
+            .insert("declaredCodeChange".to_string(), declared.to_json());
         start_task(
             self,
             project_id,
@@ -1234,15 +1238,7 @@ impl CodeTaskApiState {
                 ai_insight_id: None,
                 holds_to: &[],
                 base_branch: None,
-                links: TurnLinks {
-                    auto_remediation_suggestion_id: Some(declared.suggestion_id),
-                    llm_provider_id,
-                    task_context: Map::from_iter([(
-                        "declaredCodeChange".to_string(),
-                        declared.to_json(),
-                    )]),
-                    ..TurnLinks::default()
-                },
+                links,
             },
         )
         .await

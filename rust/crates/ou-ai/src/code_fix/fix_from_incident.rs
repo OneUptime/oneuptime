@@ -34,6 +34,7 @@ use super::automatic_pull_requests::{
 };
 use super::fix_budget::{budget_refusal, FixLane};
 use super::on_its_way::{find_turn_on_its_way, Problem};
+use super::rule_notes::name_rules;
 use super::start_gate::{
     is_everyones_blocker, keep_allowed, repository_choices, suggestion_blocker, PolicyAsk,
     Refusals, ResolutionFacts,
@@ -832,6 +833,18 @@ pub struct AutoFixDecision {
     pub repositories: CodeRepositoryAllowance,
     /// The LLM provider the rules that open it pick.
     pub llm_provider_id: Option<Uuid>,
+    /// The rules that open it.
+    pub ai_rule_ids: Vec<Uuid>,
+}
+
+impl AutoFixDecision {
+    /// What the context of its run starts with: the repositories that hold it, and the rules
+    /// whose notes its agent reads.
+    pub(crate) fn task_context(&self) -> Map<String, Value> {
+        let mut context = context_of_allowance(&self.repositories);
+        name_rules(&mut context, &self.ai_rule_ids);
+        context
+    }
 }
 
 /// `shouldAutoEnqueueFixTask`: Enable AI, the record's fixing switch and its AI rules, a
@@ -859,6 +872,7 @@ pub(crate) fn automatic_gate(
         reason,
         repositories: EVERY_CODE_REPOSITORY,
         llm_provider_id: None,
+        ai_rule_ids: Vec::new(),
     };
     let Some(project) = input.project else {
         return skip("project not found".to_string());
@@ -889,6 +903,7 @@ pub(crate) fn automatic_gate(
         reason: "passed fixing, rule, repository and dedupe gates".to_string(),
         repositories: decision.repositories,
         llm_provider_id: decision.llm_provider_id,
+        ai_rule_ids: decision.ai_rule_ids,
     }
 }
 
@@ -1019,7 +1034,7 @@ async fn auto_enqueue(
     if !decision.enqueue {
         return Ok(Err(decision.reason));
     }
-    let mut task_context = context_of_allowance(&decision.repositories);
+    let mut task_context = decision.task_context();
     task_context.extend([
         (
             "sourceInvestigationRunId".to_string(),
@@ -1056,7 +1071,7 @@ async fn auto_enqueue(
 }
 
 /// The context of a run held to the repositories `allowance` allows.
-pub(crate) fn context_of_allowance(allowance: &CodeRepositoryAllowance) -> Map<String, Value> {
+fn context_of_allowance(allowance: &CodeRepositoryAllowance) -> Map<String, Value> {
     to_stored_code_repository_ids(allowance)
         .map(|ids| ("allowedCodeRepositoryIds".to_string(), json!(ids)))
         .into_iter()

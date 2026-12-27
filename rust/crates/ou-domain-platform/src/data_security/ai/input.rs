@@ -28,6 +28,7 @@ use crate::data_observability::js::js_string;
 use crate::data_security::checks::check_of;
 use crate::data_security::kinds::{kind_info, name_in_cloud, TELEMETRY_KINDS};
 use chrono::{DateTime, Utc};
+use ou_ai::ai_context::AiContextActivity;
 use ou_ai::llm::LLMMessage;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
 use ou_database_agent::js::{utf16_len, utf16_prefix};
@@ -1636,8 +1637,18 @@ impl Prompt {
 
     /// What the model is sent: the system message, then the data.
     pub fn messages(&self) -> Vec<LLMMessage> {
+        self.messages_after(None)
+    }
+
+    /// What the model is sent by a call that reads the team's `notes`: they stand before the
+    /// instructions, and are the one thing of the system message that the customer wrote.
+    pub fn messages_after(&self, notes: Option<&AiContextActivity>) -> Vec<LLMMessage> {
+        let system = match notes {
+            Some(notes) => notes.with_prompt(&self.instructions),
+            None => self.instructions.clone(),
+        };
         vec![
-            LLMMessage::system(self.instructions.clone()),
+            LLMMessage::system(system),
             LLMMessage::user(self.data.to_json_text()),
         ]
     }

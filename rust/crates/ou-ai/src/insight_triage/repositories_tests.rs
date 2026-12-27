@@ -1,36 +1,39 @@
-//! The code repositories a triage may read (#17975) and the MCP servers it may use (#18772), on
-//! PostgreSQL.
+//! The code repositories a triage may read (#17975), the MCP servers it may use (#18772) and the
+//! rules whose notes it reads (#20588), on PostgreSQL.
 
 use ou_code_host::allowance::{CodeRepositoryAllowance, EVERY_CODE_REPOSITORY};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::allowance_of_triage;
+use crate::ai_context::AiContextRule;
 use crate::ai_rules::InvestigationAllowance;
 use crate::external_mcp::toolkit::McpServerAllowance;
 
 /// An AI rule about the project's `trigger` problems in the services that `services` matches,
-/// naming a code repository and an MCP server: one that investigates them, or that only fixes
-/// them.
+/// naming a code repository and an MCP server, with notes: one that investigates them, or that
+/// only fixes them. As a run reads its notes.
 async fn rule(
     pool: &PgPool,
     project_id: Uuid,
     (trigger, services): (&str, &str),
     investigates: bool,
     (repository, server): (Uuid, Uuid),
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<AiContextRule, sqlx::Error> {
+    let name = format!("{trigger}s of {services}");
+    let ai_context = format!("What {services} depends on.");
+    let id = sqlx::query_scalar(
         r#"WITH rule AS (
                INSERT INTO "AutoRemediationRule" (version, "projectId", name, "triggerEntityType",
-                      "serviceNamePattern", investigates, fixes)
-               VALUES (1, $1, 'A rule', $2, $3, $4, NOT $4) RETURNING "_id"),
+                      "serviceNamePattern", investigates, fixes, "aiContext")
+               VALUES (1, $1, $7, $2, $3, $4, NOT $4, $8) RETURNING "_id"),
              repository AS (
                INSERT INTO "AutoRemediationRuleCodeRepository"
                       ("autoRemediationRuleId", "codeRepositoryId")
                SELECT "_id", $5 FROM rule)
            INSERT INTO "AutoRemediationRuleExternalMcpServer"
                   ("autoRemediationRuleId", "externalMcpServerId")
-           SELECT "_id", $6 FROM rule"#,
+           SELECT "_id", $6 FROM rule RETURNING "autoRemediationRuleId""#,
     )
     .bind(project_id)
     .bind(trigger)
@@ -38,9 +41,15 @@ async fn rule(
     .bind(investigates)
     .bind(repository)
     .bind(server)
-    .execute(pool)
+    .bind(&name)
+    .bind(&ai_context)
+    .fetch_one(pool)
     .await?;
-    Ok(())
+    Ok(AiContextRule {
+        id,
+        name,
+        ai_context,
+    })
 }
 
 async fn switches(
@@ -99,13 +108,7 @@ async fn a_triage_may_use_the_code_repositories_and_mcp_servers_its_products_rul
     let everything = InvestigationAllowance {
         code_repositories: EVERY_CODE_REPOSITORY,
         mcp_servers: McpServerAllowance::Every,
-    };
-    let only_shop = InvestigationAllowance {
-        code_repositories: CodeRepositoryAllowance {
-            is_every_repository: false,
-            repository_ids: vec![shop.0.to_string()],
-        },
-        mcp_servers: McpServerAllowance::Only([shop.1].into()),
+        ai_context_rules: Vec::new(),
     };
     let ai_insights = InvestigationAllowance {
         code_repositories: EVERY_CODE_REPOSITORY,
@@ -135,10 +138,19 @@ async fn a_triage_may_use_the_code_repositories_and_mcp_servers_its_products_rul
     // Rules set up, and none about this service: it is not theirs to investigate.
     rule(&pool, project_id, ("Exception", "search"), true, website).await?;
     assert_eq!(allowed().await, InvestigationAllowance::nothing());
-    // What the matching rules name that investigate it, and not where its fix may open.
-    rule(&pool, project_id, ("Exception", "check"), true, shop).await?;
+    // What the matching rules name that investigate it, with their notes, and not where its fix
+    // may open.
+    let of_check = rule(&pool, project_id, ("Exception", "check"), true, shop).await?;
     rule(&pool, project_id, ("Exception", "checkout"), false, billing).await?;
     rule(&pool, project_id, ("Log", "checkout"), true, billing).await?;
+    let only_shop = InvestigationAllowance {
+        code_repositories: CodeRepositoryAllowance {
+            is_every_repository: false,
+            repository_ids: vec![shop.0.to_string()],
+        },
+        mcp_servers: McpServerAllowance::Only([shop.1].into()),
+        ai_context_rules: vec![of_check],
+    };
     assert_eq!(allowed().await, only_shop);
 
     // AI Insights, which works on it while Exceptions' own AI is off, has no rules.

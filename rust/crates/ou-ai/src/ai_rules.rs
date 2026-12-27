@@ -747,6 +747,10 @@ impl RuleFix {
 /// An AI rule about the problems of one product's telemetry (`TelemetryAiRuleFacts`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TelemetryRule {
+    /// The rule.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
     /// Its project.
     project_id: Uuid,
     /// Whether what it matches is investigated.
@@ -761,6 +765,8 @@ pub struct TelemetryRule {
     pub code_repository_ids: Vec<String>,
     /// The external MCP servers its investigations may use: none for every one.
     pub external_mcp_server_ids: HashSet<Uuid>,
+    /// Its notes for OneUptime AI, when it has any.
+    pub ai_context: Option<String>,
     criteria: Option<Value>,
     service_ids: HashSet<Uuid>,
     service_label_ids: HashSet<Uuid>,
@@ -800,8 +806,12 @@ pub struct TelemetryWork {
     pub investigation_repositories: CodeRepositoryAllowance,
     /// The external MCP servers an investigation may use: the investigating rules'.
     pub mcp_servers: McpServerAllowance,
+    /// The notes an investigation reads after the project's: the investigating rules'.
+    pub investigation_notes: Vec<AiContextRule>,
     /// Where a fix's pull request may open: the fixing rules' repositories.
     pub repositories: CodeRepositoryAllowance,
+    /// The rules that have them fixed, whose notes a fix reads.
+    pub fixing_rule_ids: Vec<Uuid>,
 }
 
 /// The repositories that rules allow together, given what each of them names
@@ -854,8 +864,9 @@ pub async fn telemetry_rules(
     trigger: &str,
 ) -> Result<Vec<TelemetryRule>, sqlx::Error> {
     let sql = format!(
-        r#"SELECT r."investigates", r."fixes", r."executionMode"::text AS "executionMode",
-                  r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
+        r#"SELECT r."_id", r."name", r."investigates", r."fixes",
+                  r."executionMode"::text AS "executionMode",
+                  r."onlyIfOpenAfterMinutes", r."llmProviderId", r."aiContext", r."criteria",
                   r."serviceNamePattern",
                   ARRAY(SELECT "serviceId" FROM "AutoRemediationRuleService"
                          WHERE "autoRemediationRuleId" = r."_id") AS "serviceIds",
@@ -878,7 +889,12 @@ pub async fn telemetry_rules(
             let ids = |column: &str| -> Result<HashSet<Uuid>, sqlx::Error> {
                 Ok(row.try_get::<Vec<Uuid>, _>(column)?.into_iter().collect())
             };
+            let ai_context: Option<String> = row.try_get("aiContext")?;
             Ok(TelemetryRule {
+                id: row.try_get("_id")?,
+                name: row
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
                 project_id,
                 investigates: row.try_get::<Option<bool>, _>("investigates")? == Some(true),
                 fix: RuleFix::of_columns(
@@ -894,6 +910,7 @@ pub async fn telemetry_rules(
                     .map(ToString::to_string)
                     .collect(),
                 external_mcp_server_ids: ids("externalMcpServerIds")?,
+                ai_context: read_ai_context(ai_context.as_deref()).map(str::to_string),
                 criteria: row
                     .try_get::<Option<Value>, _>("criteria")?
                     .filter(|criteria| !criteria.is_null()),
@@ -911,8 +928,8 @@ pub async fn telemetry_rules(
 /// Otherwise the matching rules decide: one that investigates has them investigated, and -
 /// only while the switch is on - those that fix have them fixed, asking first when one of them
 /// asks, or one that may match. An investigation reads the repositories and uses the MCP servers
-/// that the investigating rules name, and a fix opens in the repositories that the fixing ones
-/// name.
+/// that the investigating rules name, with their notes; a fix opens in the repositories that the
+/// fixing ones name, and reads theirs.
 pub fn telemetry_work(
     rules: &[TelemetryRule],
     service: &RuleService,
@@ -930,11 +947,13 @@ pub fn telemetry_work(
             llm_provider_id: None,
             investigation_repositories: EVERY_CODE_REPOSITORY,
             mcp_servers: McpServerAllowance::Every,
+            investigation_notes: Vec::new(),
             repositories: if is_fix_on {
                 EVERY_CODE_REPOSITORY
             } else {
                 NO_CODE_REPOSITORY
             },
+            fixing_rule_ids: Vec::new(),
         });
     }
     let project_id = rules.first().map(|rule| rule.project_id);
@@ -974,7 +993,18 @@ pub fn telemetry_work(
                 .iter()
                 .map(|rule| &rule.external_mcp_server_ids),
         ),
+        investigation_notes: investigating
+            .iter()
+            .filter_map(|rule| {
+                Some(AiContextRule {
+                    id: rule.id,
+                    name: rule.name.clone(),
+                    ai_context: rule.ai_context.clone()?,
+                })
+            })
+            .collect(),
         repositories: repositories_named(fixing.iter().map(|rule| &rule.code_repository_ids)),
+        fixing_rule_ids: fixing.iter().map(|rule| rule.id).collect(),
     })
 }
 
@@ -1225,21 +1255,25 @@ pub async fn mcp_server_allowance(
     }
 }
 
-/// What an investigation may use beside OneUptime's own data, as its AI rules allow.
+/// What an investigation may use beside OneUptime's own data, and the notes it reads, as its AI
+/// rules say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InvestigationAllowance {
     /// The code repositories it may read.
     pub(crate) code_repositories: CodeRepositoryAllowance,
     /// The project's external MCP servers it may use.
     pub(crate) mcp_servers: McpServerAllowance,
+    /// The rules whose AI context it reads after the project's.
+    pub(crate) ai_context_rules: Vec<AiContextRule>,
 }
 
 impl InvestigationAllowance {
-    /// No code repository and no MCP server.
+    /// No code repository, no MCP server and no rule's notes.
     pub(crate) fn nothing() -> Self {
         Self {
             code_repositories: NO_CODE_REPOSITORY,
             mcp_servers: McpServerAllowance::Only(HashSet::new()),
+            ai_context_rules: Vec::new(),
         }
     }
 }
@@ -1869,13 +1903,22 @@ mod tests {
                         McpServerAllowance::Every
                     },
                     investigation_repositories: read,
+                    investigation_notes: Vec::new(),
                     repositories,
+                    fixing_rule_ids: Vec::new(),
                 })
             };
+        // Which rules they are is the next test's.
+        let decided = |rules: &[TelemetryRule], is_fix_on: bool| {
+            telemetry_work(rules, &service, is_fix_on).map(|work| TelemetryWork {
+                fixing_rule_ids: Vec::new(),
+                ..work
+            })
+        };
         // No rule: investigated at once, and fixed without asking anywhere while the switch is
         // on.
         assert_eq!(
-            telemetry_work(&[], &service, true),
+            decided(&[], true),
             work(
                 EVERY_CODE_REPOSITORY,
                 RuleFix::WithoutAsking,
@@ -1883,7 +1926,7 @@ mod tests {
             )
         );
         assert_eq!(
-            telemetry_work(&[], &service, false),
+            decided(&[], false),
             work(EVERY_CODE_REPOSITORY, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
         );
         let rule = |fix: RuleFix, investigates: bool, repositories: &[&str]| TelemetryRule {
@@ -1898,7 +1941,7 @@ mod tests {
             rule(RuleFix::WithoutAsking, false, &["b"]),
         ];
         assert_eq!(
-            telemetry_work(&fixing, &service, true),
+            decided(&fixing, true),
             work(
                 NO_CODE_REPOSITORY,
                 RuleFix::WithoutAsking,
@@ -1911,7 +1954,7 @@ mod tests {
             rule(RuleFix::AskFirst, false, &[]),
         ];
         assert_eq!(
-            telemetry_work(&asking, &service, true),
+            decided(&asking, true),
             work(only(&["a"]), RuleFix::AskFirst, EVERY_CODE_REPOSITORY)
         );
         // An investigation reads what the investigating rules name together, and a fix opens
@@ -1922,12 +1965,12 @@ mod tests {
             rule(RuleFix::WithoutAsking, false, &["c"]),
         ];
         assert_eq!(
-            telemetry_work(&apart, &service, true),
+            decided(&apart, true),
             work(only(&["a", "b"]), RuleFix::WithoutAsking, only(&["c"]))
         );
         // The switch off, the same rules fix nothing.
         assert_eq!(
-            telemetry_work(&fixing, &service, false),
+            decided(&fixing, false),
             work(NO_CODE_REPOSITORY, RuleFix::DoNotFix, NO_CODE_REPOSITORY)
         );
         // Rules set up, none that matches: nothing at all.
@@ -1935,7 +1978,53 @@ mod tests {
             service_ids: HashSet::from([id(2)]),
             ..rule(RuleFix::WithoutAsking, true, &[])
         };
-        assert_eq!(telemetry_work(&[elsewhere], &service, true), None);
+        assert_eq!(decided(&[elsewhere], true), None);
+    }
+
+    #[test]
+    fn a_products_problem_is_worked_on_with_the_notes_of_the_rules_that_have_it_worked_on() {
+        let service = RuleService {
+            id: Some(id(1)),
+            name: "checkout".to_string(),
+            label_ids: HashSet::new(),
+        };
+        let rule = |n: u128, investigates: bool, fix: RuleFix, notes: Option<&str>| TelemetryRule {
+            id: id(n),
+            name: format!("Rule {n}"),
+            investigates,
+            fix,
+            ai_context: notes.map(str::to_string),
+            ..TelemetryRule::default()
+        };
+        let elsewhere = TelemetryRule {
+            service_ids: HashSet::from([id(2)]),
+            ..rule(5, true, RuleFix::WithoutAsking, Some("Not this service."))
+        };
+        let rules = [
+            rule(1, true, RuleFix::DoNotFix, Some("Ask the checkout team.")),
+            rule(2, true, RuleFix::WithoutAsking, None),
+            rule(
+                3,
+                false,
+                RuleFix::WithoutAsking,
+                Some("Fix it in the shop."),
+            ),
+            rule(4, false, RuleFix::DoNotFix, Some("Nothing to do.")),
+            elsewhere,
+        ];
+        let of = |rules: &[TelemetryRule], is_fix_on: bool| {
+            telemetry_work(rules, &service, is_fix_on)
+                .map(|work| (work.investigation_notes, work.fixing_rule_ids))
+        };
+        let notes = vec![AiContextRule {
+            id: id(1),
+            name: "Rule 1".to_string(),
+            ai_context: "Ask the checkout team.".to_string(),
+        }];
+        assert_eq!(of(&rules, true), Some((notes.clone(), vec![id(2), id(3)])));
+        // The switch off, none of them has it fixed.
+        assert_eq!(of(&rules, false), Some((notes, Vec::new())));
+        assert_eq!(of(&[], true), Some((Vec::new(), Vec::new())));
     }
 
     #[test]

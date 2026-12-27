@@ -50,11 +50,13 @@ Schreiben Sie auf, was Sie jemandem erzählen würden, der neu im Team ist:
 
 ## Die eigenen Notizen einer KI-Regel
 
-Eine KI-Regel kann eigene Notizen zu den Vorfällen oder Warnungen haben, die sie erfasst: die Dienste eines Produkts, wem sie gehören, wo ihre Logs liegen. Schreiben Sie sie in das Feld **KI-Kontext** der Regel, unter **Weitere Felder**, nach **LLM-Anbieter**. Eine Regel, die jedes Mal nur ihre Runbooks ausführt, fragt OneUptime AI nichts und hat daher keinen KI-Kontext.
+Eine KI-Regel kann eigene Notizen zu dem haben, was sie erfasst, ob Vorfälle, Warnungen, Telemetrie oder Datensicherheitsprobleme: die Dienste eines Produkts, wem sie gehören, wo ihre Logs liegen. Schreiben Sie sie in das Feld **KI-Kontext** der Regel, unter **Weitere Felder**, nach **LLM-Anbieter**. Eine Regel, die jedes Mal nur ihre Runbooks ausführt, fragt OneUptime AI nichts und hat daher keinen KI-Kontext. Auch eine KI-Regel für Einsparungen hat keinen: OneUptime AI fragt zu einer Einsparung kein Modell.
 
 - Eine Untersuchung liest die Notizen des Projekts, dann die jeder aktivierten KI-Regel, die untersucht und zum Vorfall oder zur Warnung passt, in der Reihenfolge der Regelnamen.
 - Eine Behebung liest die Notizen des Projekts, dann die ihrer eigenen Regel. Eine Behebung über den KI-Agenten auf einem Cluster oder Host liest die jeder passenden Regel, die mit OneUptime AI behebt, in der Reihenfolge der Regelnamen.
 - Das Gespräch zu einem Vorfall oder einer Warnung liest dieselben Notizen wie dessen Untersuchung.
+- Eine Behebung im Code, die eine KI-Regel startet, liest die Notizen des Projekts, dann die der Regeln, die sie gestartet haben. Auch was aus ihr folgt, liest sie: eine Antwort auf einen Review-Kommentar, die Reparatur der Prüfungen ihres Pull Requests und eine zweite Runde.
+- Die Arbeit von OneUptime AI an einem Datensicherheitsproblem liest die Notizen der Regeln, die diese Art von Arbeit einschalten. Eine Analyse liest immer zuerst die Notizen des Projekts. Alles andere, etwa das Schreiben einer Bereinigungsregel oder das Beurteilen von Funden, liest sie nur, wenn eine dieser Regeln eigene Notizen hat.
 
 ## Was ihn liest
 
@@ -62,11 +64,14 @@ Eine KI-Regel kann eigene Notizen zu den Vorfällen oder Warnungen haben, die si
 | --- | --- |
 | Untersuchungen von AI SRE und ihre erneuten Prüfungen, wenn eine neue Warnung aufkommt | Die Notizen des Projekts und die der passenden KI-Regeln |
 | Die Behebungen, die eine KI-Regel startet: ihre Pläne, Befehle und MCP-Server | Die Notizen des Projekts und die der Regel |
+| Die Behebungen im Code, die eine KI-Regel startet, und was aus ihnen folgt | Die Notizen des Projekts und die der Regeln |
 | KI fragen und das Gespräch zu einem Vorfall oder einer Warnung | Die Notizen des Projekts; bei einem Vorfall oder einer Warnung auch die der passenden KI-Regeln |
 | Antworten in Slack und Microsoft Teams | Die Notizen des Projekts |
 | Postmortem-Entwürfe, für Vorfälle und Episoden | Die Notizen des Projekts |
-| Die Triage von AI Insights und von Sicherheitsfällen | Die Notizen des Projekts |
+| Die Triage von AI Insights | Die Notizen des Projekts und die der passenden KI-Regeln |
+| Die Triage von Sicherheitsfällen | Die Notizen des Projekts |
 | Mit KI erklären, bei einem Datensicherheitsproblem | Die Notizen des Projekts |
+| Was eine KI-Regel bei einem Datensicherheitsproblem startet | Die Notizen der passenden KI-Regeln, nach denen des Projekts |
 
 Aufrufe, die nur umformulieren oder bewerten, was sie bekommen, lesen ihn nicht: Entwürfe von Notizen und öffentlichen Notizen, Anrufzusammenfassungen, die Zusammenfassung, Zuversicht und Bewertung einer Untersuchung und der Titel eines Gesprächs. Ebenso wenig die Prompts, die Menschen selbst schreiben, im KI-Schritt eines Workflows oder eines Runbooks.
 
@@ -84,7 +89,7 @@ Die Token-Zahl ist eine Schätzung: die Größe der Notizen in UTF-8-Bytes getei
 
 ## Was ein Lauf gelesen hat
 
-Jeder Lauf hält die Notizen, die er gelesen hat, Wort für Wort fest. Seine Aktivität zeigt **KI-Kontext des Projekts gelesen** oder, wie viele KI-Regeln er außerdem gelesen hat, mit etwa wie vielen Tokens. **Anzeigen** öffnet die Notizen so, wie der Lauf sie gelesen hat: zuerst die des Projekts, dann die jeder Regel unter ihrem Namen, auch nachdem sie geändert wurden. Wurden die Notizen einer Regel wegen der Grenze des Laufs ausgelassen, sagt das ein Warnhinweis.
+Jeder Lauf hält die Notizen, die er gelesen hat, Wort für Wort fest. Seine Aktivität zeigt **KI-Kontext des Projekts gelesen** oder, wie viele KI-Regeln er außerdem gelesen hat, mit etwa wie vielen Tokens. **Anzeigen** öffnet die Notizen so, wie der Lauf sie gelesen hat: zuerst die des Projekts, dann die jeder Regel unter ihrem Namen, auch nachdem sie geändert wurden. Wurden die Notizen einer Regel wegen der Grenze des Laufs ausgelassen, sagt das ein Warnhinweis. Die Arbeit von OneUptime AI an einem Datensicherheitsproblem ist kein eigener Lauf: Die Zeitachse des Problems, seines Datenspeichers oder seines Sicherheitsfalls sagt, welche Notizen sie gelesen hat.
 
 ## Wer ihn ändern kann
 

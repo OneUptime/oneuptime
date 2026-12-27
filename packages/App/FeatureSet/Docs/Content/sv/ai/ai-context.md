@@ -50,11 +50,13 @@ Skriv det du skulle berätta för någon som precis har börjat i teamet:
 
 ## En AI-regels egna anteckningar
 
-En AI-regel kan ha egna anteckningar om de incidenter eller larm den matchar: tjänsterna i en produkt, vem som äger dem, var deras loggar finns. Skriv dem i regelns **AI-kontext** under **Fler fält**, efter **LLM-leverantör**. En regel som bara kör sina runbooks varje gång frågar inte OneUptime AI om något och har därför ingen AI-kontext att skriva.
+En AI-regel kan ha egna anteckningar om det den matchar, vare sig det är incidenter, larm, telemetri eller datasäkerhetsproblem: tjänsterna i en produkt, vem som äger dem, var deras loggar finns. Skriv dem i regelns **AI-kontext** under **Fler fält**, efter **LLM-leverantör**. En regel som bara kör sina runbooks varje gång frågar inte OneUptime AI om något och har därför ingen AI-kontext att skriva. Det har inte heller en AI-regel för besparingar: OneUptime AI frågar ingen modell om en besparing.
 
 - En utredning läser projektets anteckningar och sedan anteckningarna från varje aktiverad AI-regel som utreder och matchar incidenten eller larmet, i ordning efter reglernas namn.
 - En åtgärd läser projektets anteckningar och sedan sin egen regels. En åtgärd genom AI-agenten på ett kluster eller en värd läser anteckningarna från varje matchande regel som åtgärdar med OneUptime AI, i ordning efter reglernas namn.
 - Samtalet om en incident eller ett larm läser samma anteckningar som dess utredning.
+- En åtgärd i koden som en AI-regel startar läser projektets anteckningar och sedan anteckningarna från reglerna som startade den. Det som följer av den läser dem också: ett svar på en granskningskommentar, reparationen av kontrollerna i dess pull request och en andra omgång.
+- OneUptime AI:s arbete med ett datasäkerhetsproblem läser anteckningarna från reglerna som slår på den typen av arbete. En analys läser alltid projektets anteckningar först. Resten, som att skriva en rensningsregel eller bedöma fynd, läser dem bara när en av de reglerna har egna anteckningar.
 
 ## Vad som läser den
 
@@ -62,11 +64,14 @@ En AI-regel kan ha egna anteckningar om de incidenter eller larm den matchar: tj
 | --- | --- |
 | Utredningar från AI SRE, och deras nya kontroller när ett nytt larm öppnas | Projektets anteckningar och anteckningarna från AI-reglerna som matchar |
 | Åtgärderna som en AI-regel startar: deras planer, kommandon och MCP-servrar | Projektets anteckningar och regelns |
+| Åtgärderna i koden som en AI-regel startar, och det som följer av dem | Projektets anteckningar och reglernas |
 | Fråga AI, och samtalet om en incident eller ett larm | Projektets anteckningar; vid en incident eller ett larm även anteckningarna från AI-reglerna som matchar |
 | Svar i Slack och Microsoft Teams | Projektets anteckningar |
 | Utkast till efteranalyser, för incidenter och episoder | Projektets anteckningar |
-| Triage i AI Insights och triage av säkerhetsärenden | Projektets anteckningar |
+| Triage i AI Insights | Projektets anteckningar och anteckningarna från AI-reglerna som matchar |
+| Triage av säkerhetsärenden | Projektets anteckningar |
 | Förklara med AI, på ett datasäkerhetsproblem | Projektets anteckningar |
+| Det som en AI-regel startar på ett datasäkerhetsproblem | Anteckningarna från AI-reglerna som matchar, efter projektets |
 
 Anrop som bara formulerar om eller bedömer det de får läser den inte: utkast till anteckningar och offentliga anteckningar, sammanfattningar av samtal, en utrednings sammanfattning, hur säker den är och dess betyg, och ett samtals titel. Det gör inte heller promptarna som folk skriver själva, i AI-steget i ett arbetsflöde eller en runbook.
 
@@ -84,7 +89,7 @@ Antalet tokens är en uppskattning: anteckningarnas storlek i UTF-8-byte delat m
 
 ## Vad en körning läste
 
-Varje körning sparar ord för ord anteckningarna den läste. Dess aktivitet säger **Läste projektets AI-kontext**, eller hur många AI-reglers anteckningar den också läste, med ungefär hur många tokens det blev. **Visa** öppnar anteckningarna så som körningen läste dem: först projektets, sedan varje regels under dess namn, även efter att de har ändrats. När en regels anteckningar utelämnades på grund av körningens gräns säger ett meddelande det.
+Varje körning sparar ord för ord anteckningarna den läste. Dess aktivitet säger **Läste projektets AI-kontext**, eller hur många AI-reglers anteckningar den också läste, med ungefär hur många tokens det blev. **Visa** öppnar anteckningarna så som körningen läste dem: först projektets, sedan varje regels under dess namn, även efter att de har ändrats. När en regels anteckningar utelämnades på grund av körningens gräns säger ett meddelande det. OneUptime AI:s arbete med ett datasäkerhetsproblem är ingen egen körning: tidslinjen för problemet, dess datalager eller dess säkerhetsärende säger vilka anteckningar det läste.
 
 ## Vem som kan ändra den
 

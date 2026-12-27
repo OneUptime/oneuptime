@@ -50,6 +50,8 @@ export enum DataStoreFeedEventType {
   AiProposalDismissed = "AiProposalDismissed",
   AiChangeUndone = "AiChangeUndone",
   AiChangeFailed = "AiChangeFailed",
+  // Which notes a call about the store read: the project's, and its AI rules'.
+  AiContext = "AiContext",
   /*
    * A fix of one of the store's issues followed to production (#10368), as
    * the issue's timeline says it: verified, merged and not applied, or

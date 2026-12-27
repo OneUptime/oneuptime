@@ -15,6 +15,7 @@ use axum::response::IntoResponse;
 use axum::routing::any;
 use axum::Router;
 use chrono::{Duration, SecondsFormat, Utc};
+use ou_ai::code_fix::rule_notes::StartedByRules;
 use ou_ai::code_task::{ResolvableRepository, CODE_TASK_ASK_REFUSED_MESSAGE};
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
@@ -53,7 +54,7 @@ use ou_domain_platform::data_security::ai::group_proposals::{
 };
 use ou_domain_platform::data_security::ai::input::DataTypeNamer;
 use ou_domain_platform::data_security::ai::owners::actions::Maker;
-use ou_domain_platform::data_security::ai::plan::ProposalKind;
+use ou_domain_platform::data_security::ai::plan::{ProposalKind, WorkRules};
 use ou_domain_platform::data_security::ai::proposals::PlanOutcome;
 use ou_domain_platform::data_security::ai::record_dossier::{
     read_impact_assessment_dossier, read_paperwork_store, read_record_dossier, read_store_flows,
@@ -869,6 +870,7 @@ async fn code_task_repository_selection_and_fix_requests_cover_all_branches() ->
         &[issue_id],
         None,
         Map::new(),
+        &StartedByRules::default(),
         None,
         dummy_msg
     )
@@ -886,7 +888,7 @@ async fn code_task_repository_selection_and_fix_requests_cover_all_branches() ->
         "svc",
         false,
         false,
-        None,
+        &StartedByRules::default(),
         None,
         dummy_msg
     )
@@ -921,6 +923,7 @@ async fn code_task_repository_selection_and_fix_requests_cover_all_branches() ->
         &[issue_id],
         None,
         Map::new(),
+        &StartedByRules::default(),
         None,
         dummy_msg,
     )
@@ -941,7 +944,7 @@ async fn code_task_repository_selection_and_fix_requests_cover_all_branches() ->
         "svc",
         false,
         false,
-        None,
+        &StartedByRules::default(),
         None,
         dummy_msg,
     )
@@ -1650,7 +1653,7 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
             store_service_id: Some(svc_id),
             store_key: None,
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )
@@ -1669,7 +1672,7 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
         store_service_id: Some(svc_id),
         store_key: None,
         namer: &namer,
-        llm_provider_id: "",
+        rules: &WorkRules::default(),
         now,
     };
 
@@ -1759,7 +1762,7 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
             store_service_id: Some(svc_id),
             store_key: None,
             namer: &namer,
-            llm_provider_id: "",
+            rules: &WorkRules::default(),
             now,
         },
     )
@@ -1896,7 +1899,7 @@ async fn ai_scrub_action_and_telemetry_fixes_cover_plan_apply_undo_and_proposals
         let preview = build_telemetry_fix_preview(&sample_plan);
         assert!(preview.contains("…and 2 more"));
         assert!(preview.contains("rotate the secret"));
-        let chg = telemetry_fix_to_change(&sample_plan, Some(&Uuid::new_v4().to_string()));
+        let chg = telemetry_fix_to_change(&sample_plan, &WorkRules::default());
         assert!(chg.title.contains("2 issues"));
         let picked = pick_proposed_plan(
             vec![sample_plan.clone()],

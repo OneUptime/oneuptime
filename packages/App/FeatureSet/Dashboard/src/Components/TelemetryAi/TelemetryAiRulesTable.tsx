@@ -40,6 +40,7 @@ import React, {
   useMemo,
   useRef,
 } from "react";
+import { getRuleAiContextFormField } from "../AI/RuleAiContextField";
 import {
   RuleLlmProviderChoices,
   withRuleLlmProviderSummary,
@@ -665,6 +666,12 @@ const TelemetryAiRulesTable: FunctionComponent<ComponentProps> = (
           getChoices: (): RuleLlmProviderChoices | null => {
             return llmProviderChoicesRef.current;
           },
+        }),
+        // Notes about what the rule matches, for everything it starts.
+        getRuleAiContextFormField<AutoRemediationRule>({
+          stepId: "remediation",
+          collapsibleSection: moreFields,
+          translator,
         }),
         {
           field: { description: true },

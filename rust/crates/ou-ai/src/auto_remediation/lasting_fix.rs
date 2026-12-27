@@ -60,7 +60,7 @@ use crate::code_fix::automatic_pull_requests::{
 };
 use crate::code_fix::fix_from_incident::project_switches;
 use crate::code_fix::telemetry_ai_routing::pull_request_cap;
-use crate::code_task::{CodeTaskApiState, DECLARED_CODE_ROLLED_BACK_MESSAGE};
+use crate::code_task::{CodeTaskApiState, TurnLinks, DECLARED_CODE_ROLLED_BACK_MESSAGE};
 use crate::fix_rules::FixAllowance;
 
 /// The lock a fix's lasting pull request is decided under (`LOCK_NAMESPACE`).
@@ -244,6 +244,8 @@ struct Eligibility {
     may_start: bool,
     reason: String,
     llm_provider_id: Option<Uuid>,
+    /// The AI rules that open it.
+    ai_rule_ids: Vec<Uuid>,
 }
 
 /// `evaluateAutoEnqueueEligibility`: Enable AI, an incident or alert, the automatic pull
@@ -259,6 +261,7 @@ fn eligibility(
         may_start: false,
         reason,
         llm_provider_id: None,
+        ai_rule_ids: Vec::new(),
     };
     if !is_ai_on {
         return refused("AI is disabled for this project.".to_string());
@@ -284,6 +287,7 @@ fn eligibility(
         may_start: true,
         reason: String::new(),
         llm_provider_id: policy.llm_provider_id,
+        ai_rule_ids: policy.ai_rule_ids.clone(),
     }
 }
 
@@ -691,7 +695,7 @@ async fn decide_under_lock(
                 &message,
                 context,
                 &declared,
-                eligibility.llm_provider_id,
+                TurnLinks::of_rules(eligibility.llm_provider_id, &eligibility.ai_rule_ids),
             )
             .await?;
         let lasting = GitOpsLastingFix {

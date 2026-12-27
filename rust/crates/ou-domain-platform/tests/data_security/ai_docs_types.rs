@@ -540,6 +540,110 @@ async fn judge_findings_writes_verdict_caches_by_hash_and_confirms_without_askin
     Ok(())
 }
 
+/// Findings are judged as the rules that match them say: on their LLM provider and after their
+/// notes, which the store's timeline names. Rules without notes read none, the project's neither.
+#[tokio::test]
+async fn findings_are_judged_on_the_provider_and_with_the_notes_of_their_own_rules() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let (store_id, provider) = (Uuid::new_v4(), Uuid::new_v4());
+    let finding = |data_type: &str, category: &str, matches: u32| {
+        format!(
+            r#"INSERT INTO "DataStoreFinding" ("version", "projectId", "dataStoreId",
+                   "findingKey", "dataTypeId", "dataTypeName", "dataCategory", "sensitivity",
+                   "location", "locationKind", "confidence", "valueCount", "matchPercent",
+                   "matchCount", "distinctValues", "testValueCount", "isFreeText", "isNameHinted",
+                   "isFoundByName", "isAiSuggested", "isScrubbed", "isSuppressed", "isConfirmed")
+               VALUES (1, '{{project}}', '{store_id}', '{data_type}:public.visits.payer',
+                   '{data_type}', '{data_type}', '{category}', 'Confidential',
+                   'public.visits.payer', 'Column', 'Low', 100, {matches}, {matches}, 5, 0,
+                   false, false, false, false, false, false, false)"#
+        )
+    };
+    let rule = |category: &str, provider: &str, notes: &str| {
+        format!(
+            r#"INSERT INTO "AutoRemediationRule" ("version", "projectId", "name", "isEnabled",
+                   "triggerEntityType", "dataCategories", "dataSecurityAnalyze",
+                   "dataSecurityContain", "dataSecurityFix", "dataSecurityJudge",
+                   "llmProviderId", "aiContext")
+               VALUES (1, '{{project}}', 'Judge {category}', true, 'DataSecurityIssue',
+                   '["{category}"]', 'Off', 'Off', 'Off', 'Suggest', {provider}, {notes})"#
+        )
+    };
+    h.run(&[
+        r#"UPDATE "Project" SET "enableAi" = true, "enableAutomaticDataSecurityAi" = true,
+               "aiContext" = 'Visitors come from our shops.' WHERE "_id" = '{project}'"#,
+        &format!(
+            r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType")
+               VALUES ('{provider}', 1, '{{project}}', 'Our own', 'our-own', 'OpenAI')"#
+        ),
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "environment", "sensitivity", "isArchived")
+               VALUES ('{store_id}', 1, '{{project}}', 'visits-db', 'pg:visits-db', 'PostgreSQL',
+                   'aws', 'Production', 'Confidential', false)"#
+        ),
+        &finding("email-address", "Contact and identity", 95),
+        &finding("iban", "Financial", 10),
+        &rule(
+            "Contact and identity",
+            &format!("'{provider}'"),
+            "'Addresses here are of test shops.'",
+        ),
+        &rule("Financial", "NULL", "NULL"),
+    ])
+    .await?;
+
+    let llm = ScriptedModel::with_answers(&[(
+        "AI Data Security Finding Verdicts",
+        json!({ "findings": [{ "ref": "F1", "verdict": "NotSensitive", "reason": "Test data." }] }),
+    )]);
+    h.ai_job(
+        "DataSecurity:JudgeFindings",
+        json!({ "projectId": h.project.to_string(), "dataStoreId": store_id.to_string() }),
+        Arc::clone(&llm) as Arc<dyn ProjectLlm>,
+    )
+    .await?;
+
+    let calls = llm.calls();
+    let [contacts, accounts] = &calls[..] else {
+        return Err(format!("one call for each rule was expected: {}", calls.len()).into());
+    };
+    assert_eq!(contacts.llm_provider_id, Some(provider));
+    let system = &contacts.messages[0].content;
+    assert!(
+        system.contains("\nVisitors come from our shops.\n")
+            && system.contains("\nAddresses here are of test shops.\n"),
+        "{system}"
+    );
+    assert_eq!(accounts.llm_provider_id, None);
+    let system = &accounts.messages[0].content;
+    assert!(!system.contains("project_ai_context"), "{system}");
+    let judged = h
+        .read(r#"SELECT "aiVerdict" FROM "DataStoreFinding" WHERE "projectId" = '{project}'"#)
+        .await?;
+    assert_eq!(judged, vec![json!({ "aiVerdict": "NotSensitive" }); 2]);
+
+    let lines = h
+        .read(&format!(
+            r#"SELECT "feedInfoInMarkdown" AS "line" FROM "DataStoreFeed"
+               WHERE "dataStoreId" = '{store_id}' AND "dataStoreFeedEventType" = 'AiContext'"#
+        ))
+        .await?;
+    let [line] = &lines[..] else {
+        return Err(format!("the notes are said once: {lines:?}").into());
+    };
+    let line = line["line"].as_str().unwrap_or_default();
+    assert!(
+        line.starts_with(
+            "**AI Data Security Finding Verdicts:** Read the project's AI context and the AI context of AI rule \"Judge Contact and identity\" (about "
+        ),
+        "{line}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn tune_scans_proposes_turn_off_data_type_and_scan_exclusion_waiting_for_person() -> TestResult
 {

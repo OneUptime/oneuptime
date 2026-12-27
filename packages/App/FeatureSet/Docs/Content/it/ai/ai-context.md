@@ -50,11 +50,13 @@ Scrivi quello che racconteresti a chi è appena entrato nel team:
 
 ## Le note proprie di una regola IA
 
-Una regola IA può avere note proprie sugli incidenti o sugli avvisi a cui corrisponde: i servizi di un prodotto, chi ne è responsabile, dove sono i loro log. Scrivile nel campo **Contesto IA** della regola, in **Altri campi**, dopo **Provider LLM**. Una regola che esegue soltanto i suoi runbook ogni volta non chiede nulla a OneUptime AI, quindi non ha un contesto IA da scrivere.
+Una regola IA può avere note proprie su ciò a cui corrisponde, che siano incidenti, avvisi, telemetria o problemi di sicurezza dei dati: i servizi di un prodotto, chi ne è responsabile, dove sono i loro log. Scrivile nel campo **Contesto IA** della regola, in **Altri campi**, dopo **Provider LLM**. Una regola che esegue soltanto i suoi runbook ogni volta non chiede nulla a OneUptime AI, quindi non ha un contesto IA da scrivere. Non ce l'ha nemmeno una regola IA per i risparmi: OneUptime AI non interroga alcun modello su un risparmio.
 
 - Un'indagine legge le note del progetto, poi quelle di ogni regola IA attiva che indaga e corrisponde all'incidente o all'avviso, nell'ordine dei nomi delle regole.
 - Una correzione legge le note del progetto, poi quelle della propria regola. Una correzione tramite l'agente IA su un cluster o un host legge quelle di ogni regola corrispondente che corregge con OneUptime AI, nell'ordine dei nomi delle regole.
 - La conversazione su un incidente o un avviso legge le stesse note della sua indagine.
+- Una correzione nel codice avviata da una regola IA legge le note del progetto, poi quelle delle regole che l'hanno avviata. Le legge anche ciò che ne segue: una risposta a un commento di revisione, la riparazione dei controlli della sua pull request e un secondo giro.
+- Il lavoro di OneUptime AI su un problema di sicurezza dei dati legge le note delle regole che attivano quel tipo di lavoro. Un'analisi legge sempre per prime le note del progetto. Il resto, come scrivere una regola di pulizia o giudicare i risultati, le legge solo quando una di quelle regole ha note proprie.
 
 ## Cosa lo legge
 
@@ -62,11 +64,14 @@ Una regola IA può avere note proprie sugli incidenti o sugli avvisi a cui corri
 | --- | --- |
 | Le indagini di AI SRE, e i loro nuovi controlli quando si apre un nuovo avviso | Le note del progetto, e quelle delle regole IA che corrispondono |
 | Le correzioni che una regola IA avvia: i loro piani, comandi e server MCP | Le note del progetto, e quelle della regola |
+| Le correzioni nel codice che una regola IA avvia, e ciò che ne segue | Le note del progetto, e quelle delle regole |
 | Chiedi all'IA, e la conversazione su un incidente o un avviso | Le note del progetto; su un incidente o un avviso, anche quelle delle regole IA che corrispondono |
 | Le risposte in Slack e Microsoft Teams | Le note del progetto |
 | Le bozze di post-mortem, per incidenti ed episodi | Le note del progetto |
-| La classificazione in Insight IA e quella dei casi di sicurezza | Le note del progetto |
+| La classificazione in Insight IA | Le note del progetto, e quelle delle regole IA che corrispondono |
+| La classificazione dei casi di sicurezza | Le note del progetto |
 | Spiega con l'IA, su un problema di sicurezza dei dati | Le note del progetto |
+| Ciò che una regola IA avvia su un problema di sicurezza dei dati | Le note delle regole IA che corrispondono, dopo quelle del progetto |
 
 Le chiamate che si limitano a riformulare o giudicare ciò che ricevono non lo leggono: le bozze di note e di note pubbliche, i riepiloghi delle chiamate, il riepilogo, la fiducia e il voto di un'indagine, e il titolo di una conversazione. Nemmeno i prompt che le persone scrivono da sé, nel passaggio IA di un flusso di lavoro o di un runbook.
 
@@ -84,7 +89,7 @@ Il numero di token è una stima: la dimensione delle note in byte UTF-8 divisa p
 
 ## Cosa ha letto un'esecuzione
 
-Ogni esecuzione registra parola per parola le note che ha letto. La sua attività dice **Letto il contesto IA del progetto**, oppure di quante regole IA ha letto anche le note, con all'incirca quanti token erano. **Visualizza** apre le note così come le ha lette l'esecuzione: prima quelle del progetto, poi quelle di ogni regola sotto il suo nome, anche dopo che sono state modificate. Quando le note di una regola sono state lasciate fuori per il limite dell'esecuzione, un messaggio di avvertimento lo dice.
+Ogni esecuzione registra parola per parola le note che ha letto. La sua attività dice **Letto il contesto IA del progetto**, oppure di quante regole IA ha letto anche le note, con all'incirca quanti token erano. **Visualizza** apre le note così come le ha lette l'esecuzione: prima quelle del progetto, poi quelle di ogni regola sotto il suo nome, anche dopo che sono state modificate. Quando le note di una regola sono state lasciate fuori per il limite dell'esecuzione, un messaggio di avvertimento lo dice. Il lavoro di OneUptime AI su un problema di sicurezza dei dati non è un'esecuzione a sé: la cronologia del problema, del suo archivio dati o del suo caso di sicurezza dice quali note ha letto.
 
 ## Chi può modificarlo
 

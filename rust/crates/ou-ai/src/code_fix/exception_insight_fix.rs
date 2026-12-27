@@ -573,7 +573,7 @@ async fn create_exception_task(
             ExceptionFixAsked {
                 ai_insight_id: Some(finding.id),
                 repository_id: asked.repository_id,
-                llm_provider_id: None,
+                ..ExceptionFixAsked::default()
             },
         )
         .await
@@ -747,6 +747,7 @@ async fn start_exception_fix(
                 ai_insight_id: Some(finding.id),
                 repository_id: Some(repository_id),
                 llm_provider_id: work.llm_provider_id,
+                ai_rule_ids: &work.fixing_rule_ids,
             },
         )
         .await;
@@ -799,10 +800,7 @@ async fn start_stack_trace_fix(
             ai_insight_id: Some(finding.id),
             holds_to: &[],
             base_branch: None,
-            links: TurnLinks {
-                llm_provider_id: work.llm_provider_id,
-                ..TurnLinks::default()
-            },
+            links: TurnLinks::of_rules(work.llm_provider_id, &work.fixing_rule_ids),
         },
     )
     .await?;

@@ -12,9 +12,15 @@
 //!   another feature;
 //! - it runs on the provider the AI rule for the work picked, when the project may use it, else
 //!   the project's own, else the server's global one;
+//! - it reads the notes of the AI rules it is made for after the project's ([`ForRules`]), before
+//!   its instructions as every feature of OneUptime AI does, and the timeline of the record it is
+//!   about says which notes it read;
 //! - the project's AI switch, credits and daily limits stop it as they stop every AI call.
 
+use super::analysis::PURPLE_500;
 use super::input::{is_valid_uuid, Prompt};
+use super::plan::WorkRules;
+use ou_ai::ai_context::AiContextActivity;
 use ou_ai::governance::{
     AI_DATA_SECURITY_AUDIT_EVIDENCE_FEATURE, AI_DATA_SECURITY_DATA_TYPE_DESCRIBE_FEATURE,
     AI_DATA_SECURITY_DATA_TYPE_DRAFT_FEATURE, AI_DATA_SECURITY_EXPOSURE_ASSESSMENT_FEATURE,
@@ -27,8 +33,15 @@ use ou_ai::governance::{
     AI_DATA_SECURITY_SCRUB_RULES_FEATURE, AI_DATA_SECURITY_STORE_OWNERS_FEATURE,
 };
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, PgService};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
+use sqlx::PgPool;
 use uuid::Uuid;
+
+/// The kind of a timeline's line that says which notes OneUptime AI read
+/// (`DataSecurityIssueFeedEventType.AiContext`, and the same of a store's and a case's).
+const AI_CONTEXT_EVENT: &str = "AiContext";
 
 /// A Data Security feature that calls a model itself (`DataSecurityAiFeature`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,9 +150,79 @@ pub struct CallRequest<'a> {
     /// The call's own messages and bounds win over a provider's additional parameters: for work
     /// no person started.
     pub protect_request_parameters: bool,
-    /// The LLM provider the AI rule for this work picked, as the rule holds it: an empty or
-    /// unusable pick uses the project's provider.
-    pub rule_picked_provider_id: &'a str,
+    /// The AI rules it is made for: none when a person asks, and for work no rule is about.
+    pub for_rules: Option<ForRules<'a>>,
+}
+
+/// The AI rules a call is made for, and the record whose timeline says which notes it read.
+#[derive(Debug, Clone, Copy)]
+pub struct ForRules<'a> {
+    /// The rules, with the LLM provider they pick: an empty or unusable pick uses the project's.
+    pub rules: &'a WorkRules,
+    /// Whether it reads the project's notes also where no rule has any.
+    pub always_reads_notes: bool,
+    /// The records' service, which writes the timeline.
+    pub service: &'a PgService,
+    /// Where the project's notes are.
+    pub pool: &'a PgPool,
+    /// The timeline.
+    pub feed: FeedTable,
+    /// The record: an issue, a store or a security case.
+    pub record_id: Uuid,
+}
+
+impl<'a> ForRules<'a> {
+    /// Of a call about the record `record_id`, whose timeline is in `feed`.
+    pub fn new(
+        rules: &'a WorkRules,
+        service: &'a PgService,
+        pool: &'a PgPool,
+        feed: FeedTable,
+        record_id: Uuid,
+    ) -> Self {
+        Self {
+            rules,
+            always_reads_notes: false,
+            service,
+            pool,
+            feed,
+            record_id,
+        }
+    }
+
+    /// The project's notes and then the rules', as an AI rule's run reads them. None where no
+    /// rule has any, unless the call always reads the project's: such a call is as it would be
+    /// without a rule.
+    async fn notes(&self, project_id: Uuid) -> Option<AiContextActivity> {
+        if !self.always_reads_notes && !self.rules.have_notes() {
+            return None;
+        }
+        AiContextActivity::read(self.pool, project_id, &self.rules.rules).await
+    }
+
+    /// Says on the record's timeline which notes the call of `feature` read.
+    async fn say_read(&self, project_id: Uuid, feature: Feature, notes: &AiContextActivity) {
+        let line = FeedMarkdown::template(
+            &["**", ":** ", ""],
+            &[
+                MarkdownArg::Text(feature.label()),
+                MarkdownArg::Text(&notes.describe()),
+            ],
+        );
+        create_feed_item(
+            self.service,
+            self.feed,
+            FeedItem {
+                record_id: self.record_id.to_string(),
+                project_id: project_id.to_string(),
+                event_type: AI_CONTEXT_EVENT.to_string(),
+                feed_info_in_markdown: line.into_string(),
+                display_color: Some(PURPLE_500.to_string()),
+                ..FeedItem::default()
+            },
+        )
+        .await;
+    }
 }
 
 /// The provider a rule picked, when it names one (`readLlmProviderId`).
@@ -157,6 +240,8 @@ pub fn picked_provider(picked: &str) -> Option<Uuid> {
 pub struct RunBounds {
     /// The run the call is part of: its AI Logs row then names it.
     pub ai_run_id: Option<Uuid>,
+    /// The LLM provider picked for the run.
+    pub llm_provider_id: Option<Uuid>,
     /// How long one request may take.
     pub request_timeout_in_ms: Option<u64>,
     /// How often a failed request is sent again.
@@ -174,16 +259,23 @@ pub async fn ask_within(
     call: CallRequest<'_>,
     bounds: RunBounds,
 ) -> Result<AiLogResponse, DbError> {
+    let notes = match call.for_rules {
+        Some(for_rules) => for_rules.notes(call.project_id).await,
+        None => None,
+    };
     let mut request = AiLogRequest::new(
         call.project_id,
         call.feature.label(),
-        call.prompt.messages(),
+        call.prompt.messages_after(notes.as_ref()),
     );
     request.user_id = call.user_id;
     request.ai_run_id = bounds.ai_run_id;
     request.request_timeout_in_ms = bounds.request_timeout_in_ms;
     request.request_retries = bounds.request_retries;
-    request.llm_provider_id = picked_provider(call.rule_picked_provider_id);
+    let picked = call.for_rules.map(|by| by.rules.llm_provider_id.as_str());
+    request.llm_provider_id = bounds
+        .llm_provider_id
+        .or_else(|| picked_provider(picked.unwrap_or_default()));
     request.store_content_previews = false;
     request.store_error_details = false;
     request.record_content_in_telemetry = Some(false);
@@ -191,7 +283,13 @@ pub async fn ask_within(
     request.max_tokens = Some(call.max_tokens);
     request.temperature = call.temperature;
     request.protect_request_parameters = call.protect_request_parameters;
-    llm.execute_with_logging(request).await
+    let response = llm.execute_with_logging(request).await?;
+    if let Some((for_rules, notes)) = call.for_rules.zip(notes) {
+        for_rules
+            .say_read(call.project_id, call.feature, &notes)
+            .await;
+    }
+    Ok(response)
 }
 
 #[cfg(test)]

@@ -50,11 +50,13 @@ Write what you would tell a new engineer on the team:
 
 ## An AI rule's own notes
 
-An AI rule can carry notes of its own about the incidents or alerts it matches: one product's services, its owners, where its logs are. Write them in the rule's **AI context**, under **More fields**, after **LLM Provider**. A rule that only runs its runbooks every time asks OneUptime AI nothing, so it has no AI context to write.
+An AI rule can carry notes of its own about what it matches, be it incidents, alerts, telemetry or data security issues: one product's services, its owners, where its logs are. Write them in the rule's **AI context**, under **More fields**, after **LLM Provider**. A rule that only runs its runbooks every time asks OneUptime AI nothing, so it has no AI context to write. An AI rule for savings has none either: OneUptime AI asks no model about a saving.
 
 - An investigation reads the project's notes, then the notes of every enabled AI rule that investigates and matches the incident or alert, in the order of the rules' names.
 - A fix reads the project's notes, then its own rule's. A fix through the AI agent on a cluster or host reads those of every matching rule that fixes with OneUptime AI, in the order of the rules' names.
 - The conversation on an incident or an alert reads the same notes as its investigation.
+- A fix in code that an AI rule starts reads the project's notes, then those of the rules that started it. What follows from it reads them too: an answer to a review comment, the repair of its pull request's checks and a second round.
+- OneUptime AI's work on a data security issue reads the notes of the rules that turn that kind of work on. An analysis always reads the project's notes first. The rest, such as writing a scrub rule or judging findings, reads them only when one of those rules has notes of its own.
 
 ## What reads it
 
@@ -62,11 +64,14 @@ An AI rule can carry notes of its own about the incidents or alerts it matches: 
 | --- | --- |
 | AI SRE investigations, and their checks when a new alert opens | The project's notes, and the matching AI rules' |
 | The fixes an AI rule starts: their plans, commands and MCP servers | The project's notes, and the rule's |
+| The fixes in code an AI rule starts, and what follows from them | The project's notes, and the rules' |
 | Ask AI, and the conversation on an incident or an alert | The project's notes; on an incident or an alert, the matching AI rules' too |
 | Answers in Slack and Microsoft Teams | The project's notes |
 | Postmortem drafts, for incidents and episodes | The project's notes |
-| AI Insights triage and security case triage | The project's notes |
+| AI Insights triage | The project's notes, and the matching AI rules' |
+| Security case triage | The project's notes |
 | Explain with AI, on a data security issue | The project's notes |
+| What an AI rule starts on a data security issue | The matching AI rules' notes, after the project's |
 
 Calls that only reword or judge what they are given do not read it: drafts of notes and public notes, call summaries, an investigation's summary, confidence and grade, and a conversation's title. Neither do the prompts people write themselves, in a workflow's or a runbook's AI step.
 
@@ -84,7 +89,7 @@ The token count is an estimate: the notes' size in UTF-8 bytes divided by 4, rou
 
 ## What a run read
 
-Every run records the notes it read, word for word. Its activity says **Read the project's AI context**, or how many AI rules' notes it read too, with about how many tokens they came to. **View** opens the notes as the run read them: the project's first, then each rule's under its name, even after they have been changed. When a rule's notes were left out for the run's limit, a warning says so.
+Every run records the notes it read, word for word. Its activity says **Read the project's AI context**, or how many AI rules' notes it read too, with about how many tokens they came to. **View** opens the notes as the run read them: the project's first, then each rule's under its name, even after they have been changed. When a rule's notes were left out for the run's limit, a warning says so. OneUptime AI's work on a data security issue is no run of its own: the timeline of the issue, its data store or its security case says which notes it read.
 
 ## Who can change it
 
