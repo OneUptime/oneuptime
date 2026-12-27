@@ -19,10 +19,10 @@ const RESUME_AT_KEY: &str = "resumeAt";
 /// Key of how much of its store the last scan got around.
 const PART_KEY: &str = "part";
 
-/// Longest table/container name stored as a resume marker.
+/// How much of a name a place keeps, in bytes. A longer one is found again by its start.
 const MAX_RESUME_NAME_LENGTH: usize = 512;
 
-/// How much of a store one scan got around: of its tables, indices or containers.
+/// How much of a store one scan got around: of its tables, indices, containers or path patterns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanPart {
     /// How many it went on by; where the names-and-addresses model went on by fewer, those.
@@ -40,7 +40,8 @@ impl ScanPart {
     }
 }
 
-/// Where a store's next content scan goes on, by the name of a table, an index or a container.
+/// Where a store's next content scan goes on, by the name of a table, an index, a container or a
+/// path pattern.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanPlaces {
     /// The first one that the last scan left; none when it read all of them.
@@ -53,6 +54,13 @@ pub struct ScanPlaces {
 
 fn is_place(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_RESUME_NAME_LENGTH
+}
+
+/// What a state keeps of the name of a place.
+fn kept_name(name: &Option<String>) -> Option<&str> {
+    name.as_deref()
+        .map(|name| &name[..name.floor_char_boundary(MAX_RESUME_NAME_LENGTH)])
+        .filter(|name| !name.is_empty())
 }
 
 fn place_in(turn: Option<&Map<String, Value>>) -> Option<String> {
@@ -93,10 +101,10 @@ impl ScanPlaces {
         state.remove(RESUME_AT_KEY);
         state.remove(MODEL_TURN_STATE_KEY);
         state.remove(PART_KEY);
-        if let Some(name) = self.scan.as_ref().filter(|name| is_place(name)) {
+        if let Some(name) = kept_name(&self.scan) {
             state.insert(RESUME_AT_KEY.to_string(), json!(name));
         }
-        if let Some(name) = self.model.as_ref().filter(|name| is_place(name)) {
+        if let Some(name) = kept_name(&self.model) {
             state.insert(
                 MODEL_TURN_STATE_KEY.to_string(),
                 json!({ RESUME_AT_KEY: name }),
@@ -335,7 +343,15 @@ mod tests {
         );
         assert_eq!(ScanPlaces::read(None), ScanPlaces::default());
 
+        // Of a long name as much is kept as finds it again, and never a part of a character.
         let too_long = "x".repeat(MAX_RESUME_NAME_LENGTH + 1);
+        let start = "x".repeat(MAX_RESUME_NAME_LENGTH - 1);
+        let mut state = Map::new();
+        at(Some(&too_long), Some(&format!("{start}é"))).write_to(&mut state);
+        let kept = at(Some(&too_long[1..]), Some(&start));
+        assert_eq!(ScanPlaces::read(Some(&state)), kept);
+        assert_eq!(kept.start_in(&names(&["a", &too_long, "y"])), 1);
+
         for bad in [
             json!({ "resumeAt": 42, "model": "public.orders" }),
             json!({ "resumeAt": "", "model": ["public.orders"] }),
@@ -351,9 +367,6 @@ mod tests {
                 "{bad}"
             );
         }
-        let mut state = Map::new();
-        at(Some(&too_long), Some(&too_long)).write_to(&mut state);
-        assert!(state.is_empty());
     }
 
     #[test]
