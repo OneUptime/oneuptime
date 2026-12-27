@@ -145,9 +145,10 @@ async fn an_insight_names_a_cluster_and_takes_it_for_no_service() -> Outcome {
     let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let project_id = seed_project(&pool, true, false).await?;
     let service = seed_service(&pool, project_id, "checkout").await?;
-    let called = json!({ "name": "checkout" });
-    let cluster = stored(&pool, "ProxmoxCluster", project_id, called).await?;
     let now = Utc::now();
+    let known_since = (now - Duration::days(30)).to_rfc3339();
+    let called = json!({ "name": "checkout", "createdAt": known_since });
+    let cluster = stored(&pool, "ProxmoxCluster", project_id, called).await?;
     let mut logs = Vec::new();
     for (entity_id, fingerprint) in [(service, "fp-service"), (cluster, "fp-cluster")] {
         seed_exception(
@@ -164,9 +165,9 @@ async fn an_insight_names_a_cluster_and_takes_it_for_no_service() -> Outcome {
             },
         )
         .await?;
-        for index in 0..150 {
-            let (body, nothing) = ("the payment failed", json!({}));
-            let at = now - Duration::seconds(10 + index * 10);
+        let ago = (0..150).map(|index| Duration::seconds(10 + index * 10));
+        for ago in ago.chain([Duration::days(2)]) {
+            let (body, nothing, at) = ("the payment failed", json!({}), now - ago);
             logs.push(log_row(
                 project_id, entity_id, "Error", body, "", nothing, at,
             ));

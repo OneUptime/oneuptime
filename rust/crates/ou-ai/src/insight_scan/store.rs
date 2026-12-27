@@ -160,7 +160,7 @@ fn candidate_has_correlatable_metadata(candidate: &InsightCandidate) -> bool {
         return true;
     }
     let ev = Some(&candidate.evidence);
-    for path in [
+    [
         &["featureFlagRegression", "serviceId"][..],
         &["profile", "serviceId"][..],
         &["trace", "serviceId"][..],
@@ -180,21 +180,9 @@ fn candidate_has_correlatable_metadata(candidate: &InsightCandidate) -> bool {
         &["deployRegression", "version"][..],
         &["llmCostRegression", "deployCommitSha"][..],
         &["llmCostRegression", "deployVersion"][..],
-    ] {
-        if json_str_at(ev, path).is_some() {
-            return true;
-        }
-    }
-    ev.and_then(Value::as_object)
-        .and_then(|e| e.get("logSpike"))
-        .and_then(Value::as_object)
-        .and_then(|s| s.get("topServices"))
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("serviceName"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
+    ]
+    .iter()
+    .any(|path| json_str_at(ev, path).is_some())
 }
 
 fn json_str_at<'a>(value: Option<&'a Value>, path: &[&str]) -> Option<&'a str> {

@@ -44,13 +44,6 @@ impl SetApart {
         let id = normalized(id);
         self.ids.contains(&id) || (id.is_empty() && !self.is_empty())
     }
-
-    /// Their ids, lower-cased and in order.
-    pub fn ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.ids.iter().cloned().collect();
-        ids.sort_unstable();
-        ids
-    }
 }
 
 fn normalized(id: &str) -> String {
@@ -69,7 +62,6 @@ mod tests {
         assert!(!nothing.has(""));
 
         let one = SetApart::of([" 5229AAAA-0000-4000-8000-000000000002 ", ""]);
-        assert_eq!(one.ids(), ["5229aaaa-0000-4000-8000-000000000002"]);
         assert!(!one.is_empty());
         assert!(one.has("5229Aaaa-0000-4000-8000-000000000002"));
         assert!(!one.has("5229aaaa-0000-4000-8000-000000000003"));

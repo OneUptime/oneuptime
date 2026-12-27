@@ -599,6 +599,7 @@ mod tests {
             id: Uuid::nil(),
             kind: kind.to_string(),
             name: name.to_string(),
+            known_since: DateTime::UNIX_EPOCH,
         }
     }
 
@@ -663,14 +664,14 @@ mod tests {
             message: "boom",
             place: None,
             first_seen_at: None,
-            lookback_hours: 24,
+            lookback_hours: 48,
             total_occurrence_count: 3,
             group_count: 2,
             own_code: Some(&own_code),
         });
         assert_eq!(
             detail,
-            "**New exception detected**\n\n- Exception: `TypeError: boom`\n- First seen: unknown (within the last 24h)\n- Occurrences so far: 3\n- Raised from 2 distinct stack traces (same exception type and message — counted together as one failure mode)\n\n**Your code in its stack trace**\n\n- `getOrder` at `src/orders.ts:42`"
+            "**New exception detected**\n\n- Exception: `TypeError: boom`\n- First seen: unknown (within the last 48h)\n- Occurrences so far: 3\n- Raised from 2 distinct stack traces (same exception type and message — counted together as one failure mode)\n\n**Your code in its stack trace**\n\n- `getOrder` at `src/orders.ts:42`"
         );
     }
 

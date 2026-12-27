@@ -56,12 +56,11 @@ import RouteMap, { RouteUtil } from "./RouteMap";
  * criteria that opens an incident on the SAME condition the detector used,
  * frozen into a number the person can read and change before saving.
  *
- *   ErrorLogSpike  -> Logs monitor: Error/Fatal lines in the past hour, the
- *                     service when the spike was attributed to one.
+ *   ErrorLogSpike  -> Logs monitor: Error/Fatal lines in the past hour of the
+ *                     service, host or other resource whose lines rose.
  *   ExceptionSpike -> Exceptions monitor: the exception's type (and the stable
  *                     part of its message) in its service, past hour.
- *   NewException   -> Exceptions monitor: the same scope, past 24 hours — the
- *                     detector's own novelty window.
+ *   NewException   -> Exceptions monitor: the same scope, past 24 hours.
  *   MetricDrift    -> Metrics monitor: the metric's hourly average on the
  *                     entity it drifted on, against the drift bar measured
  *                     from the prior week's mean.
@@ -122,26 +121,26 @@ import RouteMap, { RouteUtil } from "./RouteMap";
 export const AI_INSIGHT_MONITOR_QUERY_PARAM: string = "aiInsightId";
 
 /*
- * Detector constants, mirrored because Common/Server is server-only. The
- * Common suite pins every one of them to the detector it copies
- * (Tests/App/Dashboard/AIInsightMonitorPrefillContracts.test.ts): a detector
- * retuned without this file would otherwise seed monitors on the old rule.
+ * The figures the server's detectors find an insight with
+ * (rust/crates/ou-ai/src/insight_scan), so that a monitor made from one
+ * alerts by the same. Tests/Dashboard/AIInsightMonitorPrefill.test.ts holds
+ * them to the server's.
  */
 
-// ErrorLogSpikeDetector: ERROR_LOG_SPIKE_MIN_RECENT_COUNT / _MIN_MULTIPLIER.
+// error_logs.rs: ERROR_LOG_SPIKE_MIN_RECENT_COUNT / _MIN_MULTIPLIER.
 export const ERROR_LOG_SPIKE_MIN_COUNT: number = 100;
 export const ERROR_LOG_SPIKE_MULTIPLIER: number = 3;
-// ErrorLogSpikeDetector.ERROR_LOG_SEVERITIES.
+// error_logs.rs: ERROR_LOG_SEVERITIES.
 export const ERROR_LOG_SPIKE_LOG_SEVERITIES: Array<LogSeverity> = [
   LogSeverity.Error,
   LogSeverity.Fatal,
 ];
 
-// ExceptionSpikeDetector: EXCEPTION_SPIKE_MIN_RECENT_COUNT / _MIN_MULTIPLIER.
+// exceptions.rs: EXCEPTION_SPIKE_MIN_RECENT_COUNT / _MIN_MULTIPLIER.
 export const EXCEPTION_SPIKE_MIN_COUNT: number = 10;
 export const EXCEPTION_SPIKE_MULTIPLIER: number = 5;
 
-// NewExceptionDetector: NEW_EXCEPTION_MIN_OCCURRENCE_COUNT.
+// exceptions.rs: NEW_EXCEPTION_MIN_OCCURRENCE_COUNT.
 export const NEW_EXCEPTION_MIN_COUNT: number = 3;
 
 /*
@@ -159,14 +158,14 @@ export const TRACE_FAILING_OPERATION_MIN_COUNT: number =
 export const LOG_ERROR_PATTERN_MIN_COUNT: number =
   LOG_INSIGHT_MIN_ERROR_PATTERN_COUNT;
 
-// MetricDriftDetector.METRIC_DRIFT_MIN_RELATIVE_CHANGE.
+// metric_drift.rs: METRIC_DRIFT_MIN_RELATIVE_CHANGE.
 export const METRIC_DRIFT_RELATIVE_CHANGE: number = 0.5;
 
 /*
  * Evaluation windows, in seconds for the count monitors. The spike detectors
  * compare one recent HOUR against an hourly baseline, so their monitors count
- * one hour; NewExceptionDetector qualifies a failure mode on its first 24
- * hours. Each is one of the step forms' fixed window options — a prefilled
+ * one hour; a new exception is counted over a day, as few of them come in one
+ * hour. Each is one of the step forms' fixed window options — a prefilled
  * value outside them renders as an empty dropdown and is dropped on the
  * first edit (pinned against the form sources in the App suite).
  */
@@ -264,6 +263,11 @@ export interface AIInsightMetricShape {
 export interface AIInsightMonitorContext {
   // MetricDrift only. Undefined or null when it was not (or could not be) read.
   metricShape?: AIInsightMetricShape | null | undefined;
+  /*
+   * ErrorLogSpike only: the Inventory key of what the insight is about, when
+   * that is no service. Undefined or null when it has none.
+   */
+  entityKey?: string | null | undefined;
 }
 
 /*
@@ -659,111 +663,17 @@ function clampMonitorName(name: string): string {
     : name.trim();
 }
 
-/*
- * The threshold the ErrorLogSpike detector applied, frozen as a count: the
- * project's hourly baseline times the spike multiplier, never below the
- * absolute floor. For a monitor scoped to one service it is lowered to what
- * that service logged during THIS spike when that is less — the project-wide
- * bar is measured on every service together, and a service-scoped monitor
- * that would not have fired on the very spike it was made from would be
- * watching nothing in particular. Never below the floor either way: under it
- * the detector calls an hour routine flakiness, not a spike.
- *
- * `basis` says which of the three set the number, so the description can say
- * why it is what it is without claiming the wrong reason.
- */
-export enum ErrorLogSpikeThresholdBasis {
-  // The detector's own bar for the project (which may itself be the floor).
-  ProjectBar = "ProjectBar",
-  // What the service logged during the spike, under the project's bar.
-  ServiceSpike = "ServiceSpike",
-  // The service logged less than the floor during the spike.
-  Floor = "Floor",
-}
-
-export interface ErrorLogSpikeThreshold {
-  threshold: number;
-  projectBar: number;
-  basis: ErrorLogSpikeThresholdBasis;
-}
-
-export function getErrorLogSpikeThreshold(data: {
-  evidence: LogSpikeInsightEvidence | null;
-  serviceName: string | null;
-  isServiceScoped: boolean;
-}): ErrorLogSpikeThreshold {
+// The ErrorLogSpike detector's bar, frozen as a count of one hour.
+export function getErrorLogSpikeThreshold(
+  evidence: LogSpikeInsightEvidence | null,
+): number {
   const baselineHourlyAverage: number =
-    finiteNumberOrNull(data.evidence?.baselineHourlyAverage) ?? 0;
+    finiteNumberOrNull(evidence?.baselineHourlyAverage) ?? 0;
 
-  const projectBar: number = Math.max(
+  return Math.max(
     ERROR_LOG_SPIKE_MIN_COUNT,
     Math.ceil(ERROR_LOG_SPIKE_MULTIPLIER * Math.max(baselineHourlyAverage, 1)),
   );
-
-  const atProjectBar: ErrorLogSpikeThreshold = {
-    threshold: projectBar,
-    projectBar: projectBar,
-    basis: ErrorLogSpikeThresholdBasis.ProjectBar,
-  };
-
-  if (!data.isServiceScoped || !data.serviceName) {
-    return atProjectBar;
-  }
-
-  const topServices: Array<unknown> = Array.isArray(data.evidence?.topServices)
-    ? (data.evidence?.topServices as Array<unknown>)
-    : [];
-
-  let serviceSpikeCount: number | null = null;
-
-  for (const topService of topServices) {
-    const entry: {
-      serviceName?: unknown;
-      count?: unknown;
-      resourceType?: unknown;
-    } | null = asObject<{
-      serviceName?: unknown;
-      count?: unknown;
-      resourceType?: unknown;
-    }>(topService);
-
-    // A cluster or a host in the list may be called like the service.
-    if (
-      entry &&
-      !entry.resourceType &&
-      entry.serviceName === data.serviceName
-    ) {
-      serviceSpikeCount = finiteNumberOrNull(entry.count);
-      break;
-    }
-  }
-
-  if (serviceSpikeCount === null || serviceSpikeCount >= projectBar) {
-    return atProjectBar;
-  }
-
-  /*
-   * Floored: a count is whole, and a threshold of 412.7 would ask for 413
-   * when the service logged 412 — rounding up would miss the very spike.
-   */
-  const serviceSpikeThreshold: number = Math.floor(serviceSpikeCount);
-
-  if (serviceSpikeThreshold < ERROR_LOG_SPIKE_MIN_COUNT) {
-    return {
-      threshold: ERROR_LOG_SPIKE_MIN_COUNT,
-      projectBar: projectBar,
-      basis:
-        ERROR_LOG_SPIKE_MIN_COUNT < projectBar
-          ? ErrorLogSpikeThresholdBasis.Floor
-          : ErrorLogSpikeThresholdBasis.ProjectBar,
-    };
-  }
-
-  return {
-    threshold: serviceSpikeThreshold,
-    projectBar: projectBar,
-    basis: ErrorLogSpikeThresholdBasis.ServiceSpike,
-  };
 }
 
 // The ExceptionSpike detector's bar, frozen as a count of one hour.
@@ -947,34 +857,36 @@ interface MonitorShape {
   criteria: Omit<CriteriaPairData, "seeds" | "severityLevel">;
 }
 
-function buildErrorLogSpikeMonitor(input: AIInsightMonitorInput): MonitorShape {
-  const evidence: LogSpikeInsightEvidence | null = getLogSpikeEvidence(input);
+function buildErrorLogSpikeMonitor(
+  input: AIInsightMonitorInput,
+  context: AIInsightMonitorContext | undefined,
+): MonitorShape {
   const serviceId: ObjectID | null = getServiceId(input);
   const serviceName: string | null = trimmedOrNull(input.serviceName);
 
   /*
-   * Scoped to the service only when its id is known. A spike in what is no
-   * service - a host, a cluster - stores no service id, and its name is that
-   * resource's, which a service may share. The project-wide monitor is
-   * exactly the scope the detector itself measures.
+   * The detector measures what a service, a host or another resource logs, so
+   * the monitor counts the lines of that one: a service by its id, anything
+   * else by its Inventory key. Lines that name no resource belong to the whole
+   * project, and so does a spike whose resource is not known any more.
    */
-  const isServiceScoped: boolean = Boolean(serviceId && serviceName);
+  const entityKey: string | null = serviceId
+    ? null
+    : trimmedOrNull(context?.entityKey);
+  const isScoped: boolean = Boolean(serviceName && (serviceId || entityKey));
 
-  const threshold: ErrorLogSpikeThreshold = getErrorLogSpikeThreshold({
-    evidence: evidence,
-    serviceName: serviceName,
-    isServiceScoped: isServiceScoped,
-  });
+  const threshold: number = getErrorLogSpikeThreshold(
+    getLogSpikeEvidence(input),
+  );
+  const thresholdText: string = formatCount(threshold);
 
-  const thresholdText: string = formatCount(threshold.threshold);
-
-  const name: string = isServiceScoped
+  const name: string = isScoped
     ? translateTemplate("Error-log spike in {{serviceName}}", {
         serviceName: serviceName!,
       })
     : translateTemplate("Error-log spike across the project");
 
-  const condition: string = isServiceScoped
+  const condition: string = isScoped
     ? translateTemplate(
         "{{serviceName}} logged {{threshold}} or more Error or Fatal lines within an hour.",
         { serviceName: serviceName!, threshold: thresholdText },
@@ -984,37 +896,6 @@ function buildErrorLogSpikeMonitor(input: AIInsightMonitorInput): MonitorShape {
         { threshold: thresholdText },
       );
 
-  let thresholdReason: string;
-
-  switch (threshold.basis) {
-    case ErrorLogSpikeThresholdBasis.ServiceSpike:
-      thresholdReason = translateTemplate(
-        "{{threshold}} is what {{serviceName}} logged during the spike this monitor was created from, below the project's spike bar of {{projectBar}}.",
-        {
-          threshold: thresholdText,
-          serviceName: serviceName!,
-          projectBar: formatCount(threshold.projectBar),
-        },
-      );
-      break;
-    case ErrorLogSpikeThresholdBasis.Floor:
-      thresholdReason = translateTemplate(
-        "{{threshold}} is the fewest Error or Fatal lines in an hour the AI detector ever treats as a spike.",
-        { threshold: thresholdText },
-      );
-      break;
-    case ErrorLogSpikeThresholdBasis.ProjectBar:
-    default:
-      thresholdReason = translateTemplate(
-        "{{threshold}} is the bar the AI detector used: {{multiplier}} times the project's hourly baseline, and never below {{floor}}.",
-        {
-          threshold: thresholdText,
-          multiplier: String(ERROR_LOG_SPIKE_MULTIPLIER),
-          floor: formatCount(ERROR_LOG_SPIKE_MIN_COUNT),
-        },
-      );
-  }
-
   return {
     monitorType: MonitorType.Logs,
     name: name,
@@ -1023,13 +904,21 @@ function buildErrorLogSpikeMonitor(input: AIInsightMonitorInput): MonitorShape {
         "Created from an AI insight that found an error-log spike. Opens an incident when this happens again:",
       ),
       condition,
-      thresholdReason,
+      translateTemplate(
+        "{{threshold}} is the bar the AI detector used: {{multiplier}} times the usual number of these lines in an hour, and never below {{floor}}.",
+        {
+          threshold: thresholdText,
+          multiplier: String(ERROR_LOG_SPIKE_MULTIPLIER),
+          floor: formatCount(ERROR_LOG_SPIKE_MIN_COUNT),
+        },
+      ),
     ].join(" "),
     configureStep: (step: MonitorStep): void => {
       step.setLogMonitor({
         ...MonitorStepLogMonitorUtil.getDefault(),
         severityTexts: [...ERROR_LOG_SPIKE_LOG_SEVERITIES],
-        telemetryServiceIds: isServiceScoped && serviceId ? [serviceId] : [],
+        telemetryServiceIds: isScoped && serviceId ? [serviceId] : [],
+        entityKeys: isScoped && entityKey ? [entityKey] : [],
         lastXSecondsOfLogs: SPIKE_MONITOR_WINDOW_SECONDS,
       });
     },
@@ -1037,7 +926,7 @@ function buildErrorLogSpikeMonitor(input: AIInsightMonitorInput): MonitorShape {
       checkOn: CheckOn.LogCount,
       unhealthyFilterType: FilterType.GreaterThanOrEqualTo,
       healthyFilterType: FilterType.LessThan,
-      threshold: threshold.threshold,
+      threshold: threshold,
       unhealthyName: translateTemplate(
         "{{threshold}} or more Error or Fatal logs in an hour",
         { threshold: thresholdText },
@@ -1516,7 +1405,7 @@ export function buildAIInsightMonitorPrefill(data: {
 
   switch (data.insight.insightType) {
     case AIInsightType.ErrorLogSpike:
-      shape = buildErrorLogSpikeMonitor(data.insight);
+      shape = buildErrorLogSpikeMonitor(data.insight, data.context);
       break;
     case AIInsightType.NewException:
     case AIInsightType.ExceptionSpike:

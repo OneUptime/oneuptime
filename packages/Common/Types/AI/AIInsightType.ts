@@ -7,9 +7,10 @@
  */
 enum AIInsightType {
   /*
-   * A telemetry exception first seen within the last 24 hours that is
-   * already recurring (not resolved, not archived) — a brand-new failure
-   * mode in the code.
+   * A telemetry exception first seen within the last 48 hours that recurs
+   * and still occurs (not resolved, not archived): a new failure mode in the
+   * code. Of a service known for less than a day only a frequent one is
+   * told, as nobody can say yet what is new in it.
    */
   NewException = "NewException",
   /*
@@ -19,9 +20,9 @@ enum AIInsightType {
    */
   ExceptionSpike = "ExceptionSpike",
   /*
-   * The project's Error/Fatal log volume in the last hour spiked well above
-   * its average hourly rate over the prior 24 hours, attributed to the top
-   * contributing services.
+   * A service, a host or another resource wrote far more Error/Fatal lines in
+   * the last hour than its own hourly average of the 24 hours before. Told
+   * once some hours of its logs were seen.
    */
   ErrorLogSpike = "ErrorLogSpike",
   /*

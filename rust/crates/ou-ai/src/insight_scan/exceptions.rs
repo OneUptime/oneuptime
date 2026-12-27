@@ -25,8 +25,14 @@ use super::{
 /// not defects of the code (`NON_ACTIONABLE_ERROR_CLASSES`).
 pub const NON_ACTIONABLE_ERROR_CLASSES: [&str; 2] = ["user-error", "expected-denial"];
 
-/// Only exceptions first seen this recently are new.
-pub const NEW_EXCEPTION_LOOKBACK_HOURS: i64 = 24;
+/// Only exceptions first seen this recently are new: over two days, so that what fails once a
+/// night is found again in its second night. An older one is looked at for spikes.
+pub const NEW_EXCEPTION_LOOKBACK_HOURS: i64 = 48;
+/// A new exception is found while it goes on: it was raised this recently.
+pub const NEW_EXCEPTION_ONGOING_HOURS: i64 = 1;
+/// For this long after a service, a host or another resource became known, nobody can tell which
+/// of its exceptions are new and which it always had: only one that is loud is filed.
+pub const NEW_EXCEPTION_FIRST_DAY_HOURS: i64 = 24;
 /// A group must have been raised this often to count.
 pub const NEW_EXCEPTION_MIN_OCCURRENCE_COUNT: i64 = 3;
 /// A new failure mode this loud is High.
@@ -68,8 +74,17 @@ pub struct ExceptionGroupRow {
     pub occurrence_count: i64,
     /// `firstSeenAt`.
     pub first_seen_at: Option<DateTime<Utc>>,
+    /// `lastSeenAt`.
+    pub last_seen_at: Option<DateTime<Utc>>,
     /// `primaryEntityId`: the service (or host, cluster ...) it was raised in.
     pub primary_entity_id: Option<Uuid>,
+}
+
+impl ExceptionGroupRow {
+    /// What it was raised in, when `places` knows it.
+    fn place<'a>(&self, places: &'a HashMap<Uuid, Place>) -> Option<&'a Place> {
+        places.get(&self.primary_entity_id?)
+    }
 }
 
 fn exception_group_of_row(row: &sqlx::postgres::PgRow) -> Result<ExceptionGroupRow, sqlx::Error> {
@@ -83,6 +98,7 @@ fn exception_group_of_row(row: &sqlx::postgres::PgRow) -> Result<ExceptionGroupR
                 .unwrap_or(0),
         ),
         first_seen_at: row.try_get("firstSeenAt")?,
+        last_seen_at: row.try_get("lastSeenAt")?,
         primary_entity_id: row.try_get("primaryEntityId")?,
     })
 }
@@ -94,18 +110,23 @@ fn non_actionable_error_classes() -> Vec<String> {
         .collect()
 }
 
-/// Whether a new failure mode is filed, and how urgent it is.
-pub fn evaluate_new_exception(occurrence_count: i64) -> Option<&'static str> {
-    if occurrence_count < NEW_EXCEPTION_MIN_OCCURRENCE_COUNT {
-        return None;
+/// Whether a new failure mode is filed, and how urgent it is. Where `place` became known less than
+/// a day before it was first seen, it may be an old one that is only seen for the first time: it
+/// is filed when it is loud.
+pub fn evaluate_new_exception(
+    occurrence_count: i64,
+    first_seen_at: Option<DateTime<Utc>>,
+    place: Option<&Place>,
+) -> Option<&'static str> {
+    if occurrence_count >= NEW_EXCEPTION_HIGH_SEVERITY_OCCURRENCE_COUNT {
+        return Some(SEVERITY_HIGH);
     }
-    Some(
-        if occurrence_count >= NEW_EXCEPTION_HIGH_SEVERITY_OCCURRENCE_COUNT {
-            SEVERITY_HIGH
-        } else {
-            SEVERITY_MEDIUM
-        },
-    )
+    let is_known_for_a_day = |place: &Place| {
+        let first_day = ChronoDuration::hours(NEW_EXCEPTION_FIRST_DAY_HOURS);
+        first_seen_at.is_none_or(|first_seen| first_seen >= place.known_since + first_day)
+    };
+    (occurrence_count >= NEW_EXCEPTION_MIN_OCCURRENCE_COUNT && place.is_none_or(is_known_for_a_day))
+        .then_some(SEVERITY_MEDIUM)
 }
 
 /// One failure mode: the groups sharing a service, a type and a normalized message.
@@ -121,6 +142,8 @@ pub struct NewExceptionFailureMode {
     pub group_count: usize,
     /// Its earliest group's first occurrence.
     pub first_seen_at: Option<DateTime<Utc>>,
+    /// The last occurrence of any of its groups.
+    pub last_seen_at: Option<DateTime<Utc>>,
     /// The representative's message, sanitized.
     pub safe_message: String,
 }
@@ -161,6 +184,7 @@ pub fn bucket_into_failure_modes(groups: &[ExceptionGroupRow]) -> Vec<NewExcepti
                         total_occurrence_count: group.occurrence_count,
                         group_count: 1,
                         first_seen_at: group.first_seen_at,
+                        last_seen_at: group.last_seen_at,
                         safe_message: sanitize_exception_message(
                             group.message.as_deref().unwrap_or_default(),
                         ),
@@ -170,6 +194,7 @@ pub fn bucket_into_failure_modes(groups: &[ExceptionGroupRow]) -> Vec<NewExcepti
             Some(existing) => {
                 existing.total_occurrence_count += group.occurrence_count;
                 existing.group_count += 1;
+                existing.last_seen_at = existing.last_seen_at.max(group.last_seen_at);
                 if let Some(first_seen) = group.first_seen_at {
                     if existing.first_seen_at.is_none_or(|at| first_seen < at) {
                         existing.first_seen_at = Some(first_seen);
@@ -264,9 +289,9 @@ fn iso(at: Option<DateTime<Utc>>) -> Option<String> {
     at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
-/// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`).
-/// Postgres only. What was merged into another exception counts on that one already, so it
-/// is no finding of its own.
+/// A brand-new failure mode that is already recurring (Node's `NewExceptionDetector`), as long as
+/// it goes on. Postgres only. What was merged into another exception counts on that one already,
+/// so it is no finding of its own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewExceptionDetector;
 
@@ -278,9 +303,11 @@ impl InsightDetector for NewExceptionDetector {
 
     async fn detect(&self, ctx: &DetectorContext<'_>) -> Result<Vec<InsightCandidate>, String> {
         let first_seen_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
+        let ongoing_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_ONGOING_HOURS);
+        // Those that go on come first: the others only add to the count of their failure mode.
         let rows = sqlx::query(
             r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
-                      "firstSeenAt", "primaryEntityId"
+                      "firstSeenAt", "lastSeenAt", "primaryEntityId"
                FROM "TelemetryException"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
@@ -291,13 +318,14 @@ impl InsightDetector for NewExceptionDetector {
                  AND "isArchived" = FALSE
                  AND NOT ("errorClass" = ANY($3))
                  AND "occuranceCount" >= $4
-               ORDER BY "occuranceCount" DESC, "firstSeenAt" ASC
-               LIMIT $5"#,
+               ORDER BY ("lastSeenAt" >= $5) IS TRUE DESC, "occuranceCount" DESC, "firstSeenAt" ASC
+               LIMIT $6"#,
         )
         .bind(ctx.project_id)
         .bind(first_seen_since)
         .bind(non_actionable_error_classes())
         .bind(i32::try_from(NEW_EXCEPTION_MIN_OCCURRENCE_COUNT).unwrap_or(i32::MAX))
+        .bind(ongoing_since)
         .bind(NEW_EXCEPTION_GROUP_SCAN_LIMIT)
         .fetch_all(ctx.pool)
         .await
@@ -308,39 +336,39 @@ impl InsightDetector for NewExceptionDetector {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
 
-        let qualifying: Vec<NewExceptionFailureMode> = bucket_into_failure_modes(&groups)
-            .into_iter()
-            .filter(|mode| evaluate_new_exception(mode.total_occurrence_count).is_some())
-            .collect();
-        if qualifying.len() > NEW_EXCEPTION_CANDIDATE_LIMIT {
-            tracing::debug!(
-                project_id = %ctx.project_id,
-                left = qualifying.len() - NEW_EXCEPTION_CANDIDATE_LIMIT,
-                "AI Insights: NewException capped; the rest come back on later scans"
-            );
-        }
-        let emitted: Vec<NewExceptionFailureMode> = qualifying
-            .into_iter()
-            .take(NEW_EXCEPTION_CANDIDATE_LIMIT)
-            .collect();
-
-        let ids: Vec<Uuid> = emitted.iter().map(|mode| mode.representative.id).collect();
-        let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
-        let raised_in: Vec<Uuid> = emitted
+        let mut ongoing = bucket_into_failure_modes(&groups);
+        ongoing.retain(|mode| mode.last_seen_at.is_some_and(|at| at >= ongoing_since));
+        let raised_in: Vec<Uuid> = ongoing
             .iter()
             .filter_map(|mode| mode.representative.primary_entity_id)
             .collect();
         let places = places(ctx.pool, ctx.project_id, &raised_in).await;
+        let mut found: Vec<(NewExceptionFailureMode, &'static str)> = ongoing
+            .into_iter()
+            .filter_map(|mode| {
+                let place = mode.representative.place(&places);
+                let severity =
+                    evaluate_new_exception(mode.total_occurrence_count, mode.first_seen_at, place)?;
+                Some((mode, severity))
+            })
+            .collect();
+        if found.len() > NEW_EXCEPTION_CANDIDATE_LIMIT {
+            tracing::debug!(
+                project_id = %ctx.project_id,
+                left = found.len() - NEW_EXCEPTION_CANDIDATE_LIMIT,
+                "AI Insights: NewException capped; the rest come back on later scans"
+            );
+            found.truncate(NEW_EXCEPTION_CANDIDATE_LIMIT);
+        }
+        let ids: Vec<Uuid> = found
+            .iter()
+            .map(|(mode, _)| mode.representative.id)
+            .collect();
+        let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
 
-        let mut candidates = Vec::with_capacity(emitted.len());
-        for mode in emitted {
-            let Some(severity) = evaluate_new_exception(mode.total_occurrence_count) else {
-                continue;
-            };
-            let place = mode
-                .representative
-                .primary_entity_id
-                .and_then(|id| places.get(&id));
+        let mut candidates = Vec::with_capacity(found.len());
+        for (mode, severity) in found {
+            let place = mode.representative.place(&places);
             let service_id = place.and_then(Place::service_id);
             let label = build_exception_label(
                 mode.representative.exception_type.as_deref(),
@@ -556,7 +584,7 @@ async fn count_occurrences_in_windows(
         .collect())
 }
 
-/// An established exception whose last hour is well above its usual rate (Node's
+/// An exception that is no longer new whose last hour is well above its usual rate (Node's
 /// `ExceptionSpikeDetector`). Counts its occurrences in ClickHouse, with those of the
 /// exceptions merged into it, which are no findings of their own.
 #[derive(Debug, Clone, Copy, Default)]
@@ -572,12 +600,11 @@ impl InsightDetector for ExceptionSpikeDetector {
         let recent_start = ctx.now - ChronoDuration::hours(EXCEPTION_SPIKE_RECENT_WINDOW_HOURS);
         let prior_start =
             recent_start - ChronoDuration::hours(EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS);
-        let established_before =
-            ctx.now - ChronoDuration::hours(EXCEPTION_SPIKE_BASELINE_WINDOW_HOURS);
+        let new_since = ctx.now - ChronoDuration::hours(NEW_EXCEPTION_LOOKBACK_HOURS);
 
         let rows = sqlx::query(
             r#"SELECT "_id", "message", "exceptionType", "fingerprint", "occuranceCount",
-                      "firstSeenAt", "primaryEntityId"
+                      "firstSeenAt", "lastSeenAt", "primaryEntityId"
                FROM "TelemetryException"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
@@ -593,7 +620,7 @@ impl InsightDetector for ExceptionSpikeDetector {
         )
         .bind(ctx.project_id)
         .bind(recent_start)
-        .bind(established_before)
+        .bind(new_since)
         .bind(non_actionable_error_classes())
         .bind(EXCEPTION_SPIKE_CANDIDATE_LIMIT)
         .fetch_all(ctx.pool)
@@ -661,7 +688,7 @@ impl InsightDetector for ExceptionSpikeDetector {
 
         let mut candidates = Vec::with_capacity(spikes.len());
         for (exception, recent, prior, decision) in spikes {
-            let place = exception.primary_entity_id.and_then(|id| places.get(&id));
+            let place = exception.place(&places);
             let service_id = place.and_then(Place::service_id);
             let safe_message =
                 sanitize_exception_message(exception.message.as_deref().unwrap_or_default());
@@ -730,6 +757,8 @@ impl InsightDetector for ExceptionSpikeDetector {
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone;
+
     use super::*;
 
     fn group(id: u128, entity: u128, message: &str, count: i64) -> ExceptionGroupRow {
@@ -740,8 +769,13 @@ mod tests {
             fingerprint: Some(format!("fp-{id}")),
             occurrence_count: count,
             first_seen_at: None,
+            last_seen_at: None,
             primary_entity_id: Some(Uuid::from_u128(entity)),
         }
+    }
+
+    fn at(hour: u32, minute: u32) -> Option<DateTime<Utc>> {
+        Utc.with_ymd_and_hms(2026, 12, 12, hour, minute, 0).single()
     }
 
     #[test]
@@ -763,10 +797,52 @@ mod tests {
     }
 
     #[test]
-    fn a_new_failure_mode_needs_three_occurrences_and_fifty_is_high() {
-        assert_eq!(evaluate_new_exception(2), None);
-        assert_eq!(evaluate_new_exception(3), Some(SEVERITY_MEDIUM));
-        assert_eq!(evaluate_new_exception(50), Some(SEVERITY_HIGH));
+    fn a_failure_mode_goes_on_while_one_of_its_groups_does() {
+        let seen = |id, first_seen_at, last_seen_at| ExceptionGroupRow {
+            first_seen_at,
+            last_seen_at,
+            ..group(id, 9, "no such order", 3)
+        };
+        let modes = bucket_into_failure_modes(&[
+            seen(1, at(9, 0), at(9, 5)),
+            seen(2, at(8, 0), at(11, 30)),
+            seen(3, None, None),
+        ]);
+        assert_eq!(modes.len(), 1);
+        assert_eq!(modes[0].first_seen_at, at(8, 0));
+        assert_eq!(modes[0].last_seen_at, at(11, 30));
+    }
+
+    #[test]
+    fn a_new_failure_mode_needs_a_service_that_is_known_for_a_day_or_fifty_occurrences() {
+        let (medium, high) = (Some(SEVERITY_MEDIUM), Some(SEVERITY_HIGH));
+        let checkout = Place {
+            id: Uuid::from_u128(9),
+            kind: "Service".to_string(),
+            name: "checkout".to_string(),
+            known_since: Utc.with_ymd_and_hms(2026, 12, 11, 10, 0, 0).unwrap(),
+        };
+        for (occurrences, first_seen_at, place, filed) in [
+            // Known for a day, to the minute, as it was first seen.
+            (2, at(10, 0), Some(&checkout), None),
+            (3, at(10, 0), Some(&checkout), medium),
+            (49, at(10, 0), Some(&checkout), medium),
+            (50, at(10, 0), Some(&checkout), high),
+            // First seen on its first day, however long it goes on after that.
+            (3, at(9, 59), Some(&checkout), None),
+            (49, at(9, 59), Some(&checkout), None),
+            (50, at(9, 59), Some(&checkout), high),
+            // Of what nobody knows since when it is there, it is told.
+            (2, at(9, 59), None, None),
+            (3, at(9, 59), None, medium),
+            (3, None, Some(&checkout), medium),
+        ] {
+            assert_eq!(
+                evaluate_new_exception(occurrences, first_seen_at, place),
+                filed,
+                "{occurrences} times, first at {first_seen_at:?}"
+            );
+        }
     }
 
     #[test]

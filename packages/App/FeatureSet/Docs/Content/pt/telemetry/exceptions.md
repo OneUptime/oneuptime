@@ -173,8 +173,8 @@ A cada 15 minutos o OneUptime procura, nas suas exceções, as novas, as que de 
 
 | Constatação | Quando o OneUptime a registra | O pull request |
 | --- | --- | --- |
-| **Nova exceção** | Uma exceção vista pela primeira vez nas últimas 24 horas que já aconteceu 3 vezes ou mais. | Corrige a exceção, ou a trata melhor. |
-| **Pico de exceções** | Uma exceção que aconteceu 10 vezes ou mais na última hora, a 5 vezes ou mais o seu ritmo por hora das 24 horas anteriores. | Corrige a exceção, ou a trata melhor. |
+| **Nova exceção** | Uma exceção vista pela primeira vez nas últimas 48 horas que aconteceu 3 vezes ou mais e continua acontecendo. Nas primeiras 24 horas de um serviço, quando ninguém sabe ainda quais dos erros dele são novos, só a partir de 50 vezes. | Corrige a exceção, ou a trata melhor. |
+| **Pico de exceções** | Uma exceção vista pela primeira vez há mais de 48 horas que aconteceu 10 vezes ou mais na última hora, a 5 vezes ou mais o seu ritmo por hora das 24 horas anteriores. | Corrige a exceção, ou a trata melhor. |
 | **Stack trace ausente** | As exceções que um serviço registrou no último dia não trazem stack trace e, juntas, aconteceram 20 vezes ou mais. | Faz o serviço registrar um stack trace com cada exceção. |
 
 O pull request de uma exceção nova ou em alta é a própria tarefa de IA da exceção, a que a página **Corrigir com IA** dela inicia, e ele espera o OneUptime AI analisar a constatação. Se ele encontra o código culpado (`code-fault`), o pull request o corrige, como faz **Corrigir o código**. Se encontra um erro esperado (`user-error` ou `expected-denial`), o pull request trata melhor o erro, como faz **Tratar melhor o erro**. Qualquer outro veredito não abre nenhum pull request por conta própria. Com **Arquivar exceções esperadas** ativado, uma negação esperada é arquivada em vez disso e não recebe nenhum pull request.
