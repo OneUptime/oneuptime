@@ -7,6 +7,9 @@
  * A call's status is a trailer, which nginx writes to an HTTP/1.1 answer of a
  * known length only where add_trailer says there may be some.
  *
+ * Another Nginx passes a stream of the App's on piece by piece only when it
+ * sees the App's mark, X-Accel-Buffering: no.
+ *
  * With nginx on the PATH (the ingress image's own test job).
  */
 const assert = require("node:assert/strict");
@@ -297,3 +300,54 @@ for (const pools of ["true", "false"]) {
     },
   );
 }
+
+describe("the App's mark of a stream", { skip: nginxSkipReason }, () => {
+  const STREAMS = ["/mcp/events", "/api/telemetry-exception/ai-explanation/1"];
+  const app = http.createServer((request, response) => {
+    response.writeHead(
+      200,
+      STREAMS.includes(request.url) ? { "X-Accel-Buffering": "no" } : {},
+    );
+    response.end();
+  });
+  let nginx;
+
+  before(async () => {
+    nginx = await startNginx(
+      environment({ APP_PORT: String(await listening(app)) }),
+    );
+  });
+
+  after(async () => {
+    await nginx?.stop();
+    await closed(app);
+  });
+
+  for (const [url, mark] of [
+    ...STREAMS.map((stream) => {
+      return [stream, "no"];
+    }),
+    ["/api/status", undefined],
+  ]) {
+    test(`${url} is passed on ${mark ? "with it" : "without one, as the App sent it"}`, async () => {
+      const response = await new Promise((resolve, reject) => {
+        http
+          .get(
+            {
+              host: "127.0.0.1",
+              port: nginx.port,
+              path: url,
+              agent: false,
+              headers: { host: HOST },
+            },
+            resolve,
+          )
+          .on("error", reject);
+      });
+
+      response.resume();
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["x-accel-buffering"], mark);
+    });
+  }
+});
