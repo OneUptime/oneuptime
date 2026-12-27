@@ -278,4 +278,13 @@ diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n";
         assert!(split_files(DIFF, 6).files.len() == 6 && !split_files(DIFF, 6).has_more);
         assert_eq!(split_files("", 5).files.len(), 0);
     }
+
+    #[test]
+    fn unquote_decodes_c_escapes_and_octal_sequences() {
+        assert_eq!(
+            unquote(r#"a\tb\nc\rd\ae\bf\fg\vh\\i\"j"#),
+            "a\tb\nc\rd\x07e\x08f\x0cg\x0bh\\i\"j"
+        );
+        assert_eq!(unquote(r"caf\303\251.rs"), "café.rs");
+    }
 }

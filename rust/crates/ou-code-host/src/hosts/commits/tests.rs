@@ -575,4 +575,14 @@ async fn forgejo_reads_a_commit_with_its_diff_a_files_history_and_its_pull_reque
         .get_pull_request_of_commit("acme", "checkout", SHA_C)
         .await;
     assert_eq!(none, Ok(Vec::new()));
+
+    // A non-object Forgejo commit answer triggers forgejo_bad_answer.
+    let bad = Scripted::new(&[(&format!("/git/commits/{SHA_A}"), 200, json!([]))]);
+    let bad_err = forgejo(&bad)
+        .get_commit_with_patches("acme", "checkout", SHA_A)
+        .await;
+    assert!(matches!(
+        bad_err,
+        Err(err) if err.kind == CodeHostHttpErrorKind::BadResponse && err.message.contains("Forgejo's and Gitea's API")
+    ));
 }

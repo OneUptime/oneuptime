@@ -14,6 +14,7 @@ use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use ou_code_host::ci_status::FixPullRequestCiStatus;
+use ou_code_host::github::app::check_runs::{CheckRunConclusion, CheckRunContent, CheckRunWrite};
 use ou_code_host::github::app::commit_compare::CommitComparison;
 use ou_code_host::github::app::conversation::{ConversationRepository, RepositoryPermission};
 use ou_code_host::github::app::failing_checks::{is_log_address, FailingChecksAsk};
@@ -1549,5 +1550,92 @@ async fn github_oauth_and_app_error_paths_cover_remaining_branches() -> TestResu
         let bad_app = GitHubApp::new("10001", bad_key.to_string()).with_api_base(&base);
         assert!(matches!(bad_app.app_jwt(), Err(GitHubAppError::Key(_))));
     }
+
+    // RepositoryPermission::as_str wire names across all variants.
+    for (perm, wire) in [
+        (RepositoryPermission::None, "none"),
+        (RepositoryPermission::Read, "read"),
+        (RepositoryPermission::Triage, "triage"),
+        (RepositoryPermission::Write, "write"),
+        (RepositoryPermission::Maintain, "maintain"),
+        (RepositoryPermission::Admin, "admin"),
+    ] {
+        assert_eq!(perm.as_str(), wire);
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn write_check_run_exercises_token_minting_status_and_error_paths() -> TestResult {
+    let mode = Arc::new(Mutex::new("ok"));
+    let base = serve_handler(Arc::clone(&mode), |mode, method, path, _query, body| {
+        let current = *mode.lock().unwrap_or_else(PoisonError::into_inner);
+        match (method.as_str(), path.as_str()) {
+            ("POST", "/app/installations/4242/access_tokens") => match current {
+                "404" => json_resp(404, json!({ "message": "Not Found" })),
+                "403" => json_resp(403, json!({ "message": "Forbidden" })),
+                "422_then_ok" => {
+                    if body.get("repositories").is_some() {
+                        json_resp(422, json!({ "message": "Validation Failed" }))
+                    } else {
+                        json_resp(201, json!({ "token": "ghs_checks_by_id" }))
+                    }
+                }
+                "empty_token" => json_resp(201, json!({ "token": "" })),
+                "500" => json_resp(500, json!({ "message": "Server Error" })),
+                _ => json_resp(201, json!({ "token": "ghs_checks_tok" })),
+            },
+            ("GET", "/repos/acme/web") => json_resp(200, json!({ "id": 9876 })),
+            ("POST", "/repos/acme/web/check-runs") => json_resp(
+                201,
+                json!({ "id": 555, "html_url": "https://github.com/acme/web/runs/555" }),
+            ),
+            _ => json_resp(404, json!({})),
+        }
+    })
+    .await?;
+
+    let app = make_app(&base)?;
+    let content = CheckRunContent {
+        name: "OneUptime Review".to_string(),
+        head_sha: "abc123".to_string(),
+        conclusion: CheckRunConclusion::Success,
+        title: "Looks good".to_string(),
+        summary: "No regressions".to_string(),
+        details_url: "https://oneuptime.test/review/1".to_string(),
+        external_id: "rev-1".to_string(),
+    };
+
+    *mode.lock().unwrap_or_else(PoisonError::into_inner) = "404";
+    assert!(matches!(
+        app.write_check_run(repo(), None, None, &content).await,
+        Err(GitHubAppError::InstallationNotFound)
+    ));
+
+    *mode.lock().unwrap_or_else(PoisonError::into_inner) = "403";
+    assert_eq!(
+        app.write_check_run(repo(), None, None, &content).await?,
+        CheckRunWrite::PermissionMissing
+    );
+
+    *mode.lock().unwrap_or_else(PoisonError::into_inner) = "422_then_ok";
+    assert!(matches!(
+        app.write_check_run(repo(), None, None, &content).await?,
+        CheckRunWrite::Written(w) if w.check_run_id == 555
+    ));
+
+    *mode.lock().unwrap_or_else(PoisonError::into_inner) = "empty_token";
+    assert!(matches!(
+        app.write_check_run(repo(), None, None, &content).await,
+        Err(GitHubAppError::Failed(msg)) if msg.contains("no token")
+    ));
+
+    *mode.lock().unwrap_or_else(PoisonError::into_inner) = "500";
+    assert!(matches!(
+        app.write_check_run(repo(), None, None, &content).await,
+        Err(GitHubAppError::Failed(msg)) if msg.contains("refused a token")
+    ));
+
     Ok(())
 }
