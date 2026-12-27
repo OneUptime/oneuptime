@@ -901,23 +901,21 @@ impl PgProbeStore {
     }
 
     /// Attaches a custom [`ProbeAuthCache`] (for tests or shared invalidation hooks).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_auth_cache(mut self, auth_cache: ProbeAuthCache) -> Self {
         self.auth_cache = Some(auth_cache);
         self
     }
 
     /// Attaches a custom [`ProbePendingWorkHints`] store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_pending_work_hints(mut self, hints: ProbePendingWorkHints) -> Self {
         self.pending_work_hints = Some(hints);
         self
     }
 
-    /// Returns a handle to this store's secret cache (for invalidation hooks).
-    pub fn secret_cache(&self) -> &MonitorSecretCache {
-        &self.secret_cache
-    }
-
     /// Returns this store's [`ProbeAuthCache`], if configured.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn auth_cache(&self) -> Option<&ProbeAuthCache> {
         self.auth_cache.as_ref()
     }
@@ -1251,6 +1249,7 @@ impl PgProbeStore {
     /// monitor's schedule (a minute from now when it has none that can be read).
     /// That is written once all is read that the probe gets with them: when
     /// PostgreSQL fails in between, they are still due.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn claim_monitors(
         &self,
         probe_id: &str,

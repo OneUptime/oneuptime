@@ -697,6 +697,7 @@ impl TelemetryMonitorSweepExecutor {
     }
 
     /// Switches between queued fan-out (default: `false`) and inline evaluation (`true`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_inline_execution(mut self, inline: bool) -> Self {
         self.inline = inline;
         self

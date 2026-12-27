@@ -13,6 +13,7 @@
 //!   `subscription_confirmation.rs`, `evidence_redaction.rs`, `grouping.rs`, `receiving_coverage.rs`
 
 use crate::expressions::evaluated;
+use crate::judged::judge_step;
 use crate::promql_monitors::answer_of;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
@@ -34,12 +35,12 @@ use ou_domain_core::{
 };
 use ou_monitor::active_hours::is_criteria_active;
 use ou_monitor::criteria::{
-    judge_certificate_filter, judge_step, judge_step_async, AsyncJudgeContext, JudgedMonitor,
-    StepVerdict, INCOMING_REQUEST,
+    judge_certificate_filter, judge_step_async, AsyncJudgeContext, JudgedMonitor, StepVerdict,
+    INCOMING_REQUEST,
 };
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
-use ou_monitor::evidence_redaction::{hide_secret_values, to_stored_check};
+use ou_monitor::evidence_redaction::to_stored_check;
 use ou_monitor::grouping::{decide_for_matched_criteria, GroupingDecision};
 use ou_monitor::history::{metric_name_for_filter, CriteriaInEffect};
 use ou_monitor::incoming_request_stores::{
@@ -65,9 +66,7 @@ use ou_monitor::probe_agreement::{
     ValkeyProbeVerdictStore,
 };
 use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
-use ou_monitor::probe_extras::{
-    ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingMetrics, ProbeUpdateEffects,
-};
+use ou_monitor::probe_extras::{ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingMetrics};
 use ou_monitor::probe_flow_syslog::{build_network_flow_v1_rows, build_probe_syslog_logs};
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::{
@@ -407,25 +406,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
         let _: i64 = valkey.client().del(key).await.unwrap_or(0);
     }
 
-    // --- probe_extras: Default, ProbeUpdateEffects, ensure_publishing ---
-    let auth_c = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(16)));
-    let _ = format!("{auth_c:?}");
-    let effects = ProbeUpdateEffects::new(auth_c);
-    effects
-        .on_update_success(&pid.to_string(), &obj(json!({ "isGlobalProbe": true })))
-        .await;
-    effects
-        .on_update_success(
-            &pid.to_string(),
-            &obj(json!({ "projectId": pid.to_string() })),
-        )
-        .await;
-    effects
-        .on_update_success(
-            &pid.to_string(),
-            &obj(json!({ "deletedAt": monday_noon.to_rfc3339() })),
-        )
-        .await;
+    // --- probe_extras: ensure_publishing ---
     let sched_m = ProbeSchedulingMetrics::new("replica-1");
     sched_m.ensure_publishing();
 
@@ -459,15 +440,6 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     let _ = get_fields_to_keep(&eg_body);
 
     // --- evidence_redaction extra branches (doubled [REDACTED]], Number, _type/value, plain URL) ---
-    let _ = hide_secret_values(
-        &json!({
-            "bracketed": "prefix [secretval123] suffix",
-            "num": 123456,
-            "wrapped": { "_type": "URL", "value": "https://example.com/secretval123" },
-            "plainUrl": "https://example.com/no-creds"
-        }),
-        &["secretval123".to_string()],
-    );
     let _ = to_stored_check(
         &json!({ "responseBody": "https://plain.example.com/path" }),
         Some("Website"),
@@ -914,13 +886,19 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
             "tables": { "ifTable": { "rows": [{ "index": "1", "ifDescr": "Gi0/1" }] } }
         }
     });
+    // Align the two walks to a 15-minute boundary so `walk_at + 30s` never crosses
+    // interface 2's periodic refresh turn regardless of wall-clock time.
+    let walk_at = Utc
+        .timestamp_opt((now.timestamp() / 900) * 900, 0)
+        .single()
+        .unwrap_or(now);
     let r1 = process_network_device_poll(
         &pool,
         Some(&ch.client),
         &evaluator,
         probe_id,
         walk1.clone(),
-        now,
+        walk_at,
     )
     .await?;
     assert!(r1.interfaces_upserted >= 2);
@@ -935,7 +913,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         &evaluator,
         probe_id,
         walk2,
-        now + ChronoDuration::seconds(30),
+        walk_at + ChronoDuration::seconds(30),
     )
     .await?;
     // Of the other port nothing changed.
@@ -1127,7 +1105,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         .with_pending_work_hints(ProbePendingWorkHints::new(Some(local_cache.clone())));
     assert!(probe_store.has_probe_with_id(&probe_id.to_string()).await?);
     assert!(!probe_store.has_probe_with_id("not-a-uuid").await?);
-    let _ = probe_store.secret_cache();
     assert!(probe_store.auth_cache().is_some());
     let _ = probe_store
         .claim_monitors_for_request(&probe_id.to_string(), 10, None, &json!({}))
@@ -1465,7 +1442,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         }
     }
 
-    // --- 8. Evaluator verdict change + superseded timestamp + ping packetLoss + ProbeUpdateEffects::on_delete_success ---
+    // --- 8. Evaluator verdict change + superseded timestamp + ping packetLoss::on_delete_success ---
     let eval_ref = tel_eval.evaluator();
     // Superseded older timestamp on web_mon -> evaluator/mod.rs:1032-1043
     let _ = eval_ref
@@ -1577,21 +1554,9 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         let _ = evaluated("API", &rx_check, expr, true).await;
     }
 
-    // evidence_redaction doubled `[REDACTED]]` + Number + _type/value + plain scheme
-    let _ = hide_secret_values(
-        &json!({
-            "dbl": "[secretval123]]",
-            "n": 99.5,
-            "typed": { "_type": "Text", "value": "secretval123" },
-            "url": "https://example.com/a"
-        }),
-        &["secretval123".to_string()],
-    );
     for co in ["Swap Usage (in %)", "Disk Usage (in %)"] {
         assert!(metric_name_for_filter(&obj(json!({ "checkOn": co }))).is_some());
     }
-    let effects = ProbeUpdateEffects::new(ProbeAuthCache::new(local_cache.clone()));
-    effects.on_delete_success(&probe_id.to_string()).await;
 
     // metric_formula unexpected char & grouped output
     assert!(evaluate_metric_formula("@", &[], &ZeroFill::default()).is_err());
@@ -1628,7 +1593,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     assert!(d_pend.push("k", "id1", &json!({}), None).await.is_err());
     assert!(d_pend.peek_oldest("h").await.is_err());
     assert!(d_pend.peek_newest("h").await.is_err());
-    assert!(d_pend.get_skipped("h").await.is_err());
     assert!(d_pend.remove("h", "id1").await.is_err());
     assert!(d_pend.remove_through("h", "id1").await.is_err());
     assert!(d_pend.count_failure("h", "id1").await.is_err());
@@ -1674,14 +1638,16 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
             }
         }
     }));
-    let _ = judge_step(
+    let (judged, _) = judge_step(
         JudgedMonitor {
             monitor_type: monitor_type::EXTERNAL_STATUS_PAGE,
             now,
         },
         &esp_step,
         &json!({ "isOnline": false, "probeName": "US-West", "externalStatusPageResponse": { "provider": "Statuspage", "overallStatus": "major" } }),
-    );
+    )
+    .await?;
+    assert!(judged.first_met.is_some(), "{judged:?}");
     let log_writer = ClickHouseMonitorLogWriter::new(ch.client.clone());
     let fence = ProbeLastLogWriteFence::new(
         local_cache.clone(),

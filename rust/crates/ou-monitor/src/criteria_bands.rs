@@ -164,16 +164,15 @@ pub fn band_key(criteria: &Map<String, Value>) -> String {
     serde_json::to_string(&ordered).unwrap_or_default()
 }
 
-/// Returns `true` when `first` and `second` are threshold bands of the exact same
-/// measurement set (`CriteriaBands.areBandsOfOneAnother`).
-pub fn are_bands_of_one_another(first: &Map<String, Value>, second: &Map<String, Value>) -> bool {
-    band_key(first) == band_key(second)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Whether both are bands of the same measurements.
+    fn are_bands_of_one_another(first: &Map<String, Value>, second: &Map<String, Value>) -> bool {
+        band_key(first) == band_key(second)
+    }
 
     fn as_obj(value: Value) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
         match value {

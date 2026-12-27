@@ -63,7 +63,7 @@ use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     CronRunReport, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
-    JobDeadline, NoopBootMigrationHooks,
+    JobDeadline,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -394,9 +394,7 @@ pub(super) async fn worker_of(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     register_telemetry_monitor_evaluation(&runtime, telemetry);
     Ok(runtime)
 }

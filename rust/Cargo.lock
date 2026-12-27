@@ -5201,6 +5201,7 @@ name = "ou-message-queues"
 version = "18.8.0"
 dependencies = [
  "ou-config",
+ "ou-message-queues",
  "serde_json",
 ]
 
@@ -5298,6 +5299,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor",
  "ou-monitor-text",
  "ou-network-events",
  "ou-runtime",
@@ -5331,6 +5333,7 @@ dependencies = [
  "ou-config",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-monitor-text",
  "ou-network-events",
  "percent-encoding",
  "serde",

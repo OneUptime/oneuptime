@@ -499,6 +499,7 @@ fn build_messaging_span_discovery_sql_with_project_expr(
 /// `buildMessagingSpanDiscoverySql`: one row per span kind and value of every attribute the
 /// span resolver reads, folded where it reads no more than a placeholder, with how many
 /// spans, how many failed and when the newest started.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_messaging_span_discovery_sql(window: &DiscoveryWindow) -> String {
     build_messaging_span_discovery_sql_with_project_expr(window, &sql_string(&window.project_id))
 }
@@ -571,6 +572,7 @@ fn build_messaging_metric_discovery_sql_with_project_expr(
 /// `buildMessagingMetricDiscoverySql`: one row per metric name and value of every attribute
 /// the datapoint resolver reads, over the window's curated broker and messaging client
 /// datapoints, with how many and when the newest was taken.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_messaging_metric_discovery_sql(window: &DiscoveryWindow) -> String {
     build_messaging_metric_discovery_sql_with_project_expr(window, &sql_string(&window.project_id))
 }

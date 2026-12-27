@@ -373,6 +373,7 @@ impl PgProbeStore {
     /// out as the probe gets them (`claimMonitorTestsForProbing`, then the
     /// tests read back by id): tests still queued, or claimed over ten
     /// minutes ago without an answer, each locked as it is read.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn claim_monitor_tests(
         &self,
         probe_id: &str,

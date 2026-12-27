@@ -25,9 +25,7 @@ use ou_monitor::ingest_jobs::{
 };
 use ou_monitor::records::{MonitorRecords, RecordsError};
 use ou_monitor::url_in_text::write_probe_response;
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -351,9 +349,7 @@ pub(super) async fn worker(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     register(&runtime, &[job]);
     // The worker works the queue the reports wait in.
     assert!(runtime.driven_queues().contains(&QueueName::MonitorIngest));

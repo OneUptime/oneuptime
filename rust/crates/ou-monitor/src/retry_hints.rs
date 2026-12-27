@@ -59,13 +59,6 @@ pub fn read_ranges(value: Option<&Value>) -> Option<Vec<StatusCodeRange>> {
         .collect()
 }
 
-/// Whether `code` falls in one of `ranges` (`StatusCodeRanges.includes`).
-pub fn ranges_include(ranges: &[StatusCodeRange], code: i64) -> bool {
-    ranges
-        .iter()
-        .any(|range| code >= range[0] && code <= range[1])
-}
-
 /// What a step's criteria tell its probe (`StepRetryHints`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StepRetryHints {
@@ -334,8 +327,6 @@ mod tests {
         assert_eq!(read_ranges(Some(&json!(["x"]))), None);
         assert_eq!(read_ranges(Some(&json!({}))), None);
         assert_eq!(read_ranges(None), None);
-        assert!(ranges_include(&[[400, 402]], 401));
-        assert!(!ranges_include(&[[400, 402]], 403));
     }
 
     #[test]
@@ -621,8 +612,14 @@ mod tests {
             })),
         ]));
         let hints = retry_hints_of(&criteria_step, Some(&json!("online")));
-        assert!(!ranges_include(&hints.healthy_error_status_codes, 418));
-        assert!(ranges_include(&hints.healthy_error_status_codes, 404));
+        let is_healthy = |code| {
+            let ranges = &hints.healthy_error_status_codes;
+            ranges
+                .iter()
+                .any(|[from, to]| (*from..=*to).contains(&code))
+        };
+        assert!(!is_healthy(418));
+        assert!(is_healthy(404));
         assert!(hints.success_can_be_healthy);
     }
 }

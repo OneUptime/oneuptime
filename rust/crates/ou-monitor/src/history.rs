@@ -1319,6 +1319,7 @@ pub struct InMemoryMonitorSeriesReader {
 
 impl InMemoryMonitorSeriesReader {
     /// Creates an empty in-memory series store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new() -> Self {
         Self::default()
     }

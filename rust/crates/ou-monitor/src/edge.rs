@@ -184,6 +184,7 @@ impl EdgeKeys {
 
     /// The same, keeping the values of at most `max_projects` projects'
     /// secrets, each for `keep_for`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_signing_values_kept(self, max_projects: usize, keep_for: Duration) -> Self {
         Self {
             signing_values_keep_for: keep_for,

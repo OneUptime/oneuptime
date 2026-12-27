@@ -335,6 +335,7 @@ impl MonitorKeys {
 
     /// The same, reading the keys' protection at rest again after `every`
     /// rather than after [`PROTECTION_CHECK_TTL`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_protection_check_every(self, every: Duration) -> Self {
         Self {
             protection_check_every: every,

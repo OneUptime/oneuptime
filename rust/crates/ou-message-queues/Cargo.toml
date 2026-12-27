@@ -7,8 +7,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 
 [dev-dependencies]
+ou-message-queues = { path = ".", features = ["testkit"] }
 serde_json.workspace = true

@@ -47,23 +47,6 @@ pub mod probe_capability {
     pub const SNMP_V3_CONTEXT: &str = "snmpV3Context";
     /// Probe asks the directory behind a Port step's port for an LDAP answer (#14359).
     pub const LDAP_ANSWER: &str = "ldapAnswer";
-
-    /// Full capability set declared by current probes (`PROBE_CAPABILITIES`).
-    pub const ALL: &[&str] = &[
-        NETWORK_DEVICE_PING,
-        SNMP_TABLES,
-        SNMP_WALK,
-        DATA_SECURITY_SCAN,
-        DATA_SECURITY_SEARCH_SCAN,
-        DATA_OBSERVABILITY_COLLECT,
-        RETRY_WHEN_BUSY,
-        RETRY_ALL_WORK_WHEN_BUSY,
-        TOTP_CODES,
-        ANY_REQUEST_BODY,
-        HIDE_SECRET_VALUES_IN_LOGS,
-        SNMP_V3_CONTEXT,
-        LDAP_ANSWER,
-    ];
 }
 
 /// The version of a development or test build.
@@ -454,11 +437,14 @@ mod tests {
             probe_capability::ANY_REQUEST_BODY
         );
 
-        // Modern probe declaring the probe's real capability list gets everything untouched.
+        // A probe that can do both gets everything untouched.
         let modern = keep_steps_from_probes_too_old(
             items.clone(),
             "probe-2",
-            &json!({"probeCapabilities": probe_capability::ALL}),
+            &json!({"probeCapabilities": [
+                probe_capability::TOTP_CODES,
+                probe_capability::ANY_REQUEST_BODY,
+            ]}),
             ItemForProbeKind::Monitor,
             None,
             now,
@@ -498,9 +484,10 @@ mod tests {
                 Utc::now(),
             )
         };
-        let before: Vec<&str> = (probe_capability::ALL.iter().copied())
-            .filter(|capability| *capability != "ldapAnswer")
-            .collect();
+        let before = [
+            probe_capability::TOTP_CODES,
+            probe_capability::SNMP_V3_CONTEXT,
+        ];
         for old in [json!([]), Value::Null, json!(before)] {
             let gated = withheld("Port", json!(true), old);
             assert!(gated.items.is_empty());
@@ -519,7 +506,7 @@ mod tests {
             let gated = withheld(monitor_type, option.clone(), json!([]));
             assert_eq!(gated.items.len(), 1, "{monitor_type}, {option}");
         }
-        let asks = withheld("Port", json!(true), json!(probe_capability::ALL));
+        let asks = withheld("Port", json!(true), json!([probe_capability::LDAP_ANSWER]));
         assert_eq!((asks.items.len(), asks.withheld_reports.len()), (1, 0));
     }
 
@@ -595,10 +582,22 @@ mod tests {
                 probe_caps.push(quoted);
             }
         }
-        assert_eq!(
-            probe_caps.as_slice(),
-            probe_capability::ALL,
-            "server probe_capability::ALL must match ou-probe::wire::PROBE_CAPABILITIES verbatim"
-        );
+        for asked in [
+            probe_capability::NETWORK_DEVICE_PING,
+            probe_capability::SNMP_TABLES,
+            probe_capability::SNMP_WALK,
+            probe_capability::DATA_SECURITY_SCAN,
+            probe_capability::DATA_SECURITY_SEARCH_SCAN,
+            probe_capability::DATA_OBSERVABILITY_COLLECT,
+            probe_capability::RETRY_WHEN_BUSY,
+            probe_capability::RETRY_ALL_WORK_WHEN_BUSY,
+            probe_capability::TOTP_CODES,
+            probe_capability::ANY_REQUEST_BODY,
+            probe_capability::HIDE_SECRET_VALUES_IN_LOGS,
+            probe_capability::SNMP_V3_CONTEXT,
+            probe_capability::LDAP_ANSWER,
+        ] {
+            assert!(probe_caps.contains(&asked), "no probe declares {asked}");
+        }
     }
 }

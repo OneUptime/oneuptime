@@ -49,7 +49,6 @@ use ou_monitor::telemetry_monitor::CheckServerOnlineStatusExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -569,9 +568,7 @@ async fn build_worker_runtime(
             InMemoryOwnerProbeRunner::new(),
         ))),
     );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     register(&runtime, jobs_to_register);
     Ok(runtime)
 }

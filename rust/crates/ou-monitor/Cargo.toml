@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
@@ -56,7 +60,12 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-monitor = { path = ".", features = ["testkit"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

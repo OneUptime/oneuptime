@@ -228,6 +228,7 @@ pub mod extra_check_on {
 
 /// Dispatches filter evaluation for all extended monitor types. Returns `Ok(Some(finding))`
 /// when met, `Ok(None)` when not met, or `Err(NotJudged)` for unsupported types (e.g. `Manual`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn judge_extended_filter(
     monitor: JudgedMonitor<'_>,
     response: &Value,

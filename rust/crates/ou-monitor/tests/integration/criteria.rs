@@ -6,12 +6,13 @@
 //! (`processMonitorStep` on a step holding that criteria alone).
 
 use crate::coverage_history_infra_formula::TestClickHouse;
+use crate::judged::judge_step;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_monitor::criteria::{
-    convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_criteria,
-    judge_filter, judge_step, judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged,
-    StepVerdict, REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
+    convert_to_number, format_milliseconds, js_number, judge_certificate_filter, judge_filter,
+    judge_step_async, AsyncJudgeContext, JudgedMonitor, NotJudged, StepVerdict,
+    REQUEST_MONITOR_TYPES, SSL_CERTIFICATE,
 };
 use ou_monitor::history::{
     match_history_filter_key, ClickHouseMonitorSeriesReader, CriteriaInEffect, HourBaseline,
@@ -62,8 +63,8 @@ fn default_step(monitor_type: &str) -> Result<Map<String, Value>, Box<dyn Error>
     Ok(step.clone())
 }
 
-#[test]
-fn judges_checks_as_node_does() -> TestResult {
+#[tokio::test]
+async fn judges_checks_as_node_does() -> TestResult {
     let cases: Vec<Value> = serde_json::from_str(NODE_VERDICTS)?;
     let mut judged = 0;
     for case in &cases {
@@ -75,26 +76,13 @@ fn judges_checks_as_node_does() -> TestResult {
             monitor_type,
             now: node_ran_at()?,
         };
-        let criteria = case["criteriaInstance"]["value"]
-            .as_object()
-            .ok_or("a criteria")?;
         let response = &case["probeResponse"];
         let label = format!(
             "{monitor_type} / {} / {}",
             case["response"], case["criteria"]
         );
 
-        let met = judge_criteria(monitor, response, criteria)?;
-        if label == r#"Website / "online302" / "bodyLacksOk""# {
-            // Node judged no page that answers with nothing. OneUptime does.
-            let lacks = "Response body does not contain ok.";
-            assert_eq!(met.as_deref(), Some(lacks), "{label}");
-            judged += 1;
-            continue;
-        }
-        assert_eq!(met.as_deref(), case["filtersMet"].as_str(), "{label}");
-
-        // The same criteria alone in the monitor's step: Node's root cause.
+        // The criteria alone in the monitor's step.
         let mut step = default_step(monitor_type)?;
         step.insert(
             "monitorCriteria".to_string(),
@@ -102,7 +90,16 @@ fn judges_checks_as_node_does() -> TestResult {
                 "monitorCriteriaInstanceArray": [case["criteriaInstance"].clone()]
             }}),
         );
-        let verdict = judge_step(monitor, &step, response)?;
+        let (verdict, summary) = judge_step(monitor, &step, response).await?;
+        let told = summary.criteria_results.first().filter(|told| told.met);
+        let met = told.map(|told| told.message.as_str());
+        if label == r#"Website / "online302" / "bodyLacksOk""# {
+            // Node judged no page that answers with nothing. OneUptime does.
+            assert_eq!(met, Some("Response body does not contain ok."), "{label}");
+            judged += 1;
+            continue;
+        }
+        assert_eq!(met, case["filtersMet"].as_str(), "{label}");
         let first = verdict.first_met.as_ref();
         assert_eq!(
             first.map(|met| met.root_cause.as_str()),
@@ -120,8 +117,8 @@ fn judges_checks_as_node_does() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn the_first_criteria_met_decides_and_a_later_one_may_set_the_status() -> TestResult {
+#[tokio::test]
+async fn the_first_criteria_met_decides_and_a_later_one_may_set_the_status() -> TestResult {
     let mut step = default_step("Website")?;
     let instance = |value: Value| json!({"_type": "MonitorCriteriaInstance", "value": value});
     step.insert(
@@ -145,7 +142,7 @@ fn the_first_criteria_met_decides_and_a_later_one_may_set_the_status() -> TestRe
         monitor_type: "Website",
         now: Utc::now(),
     };
-    let verdict = judge_step(monitor, &step, &json!({"isOnline": true}))?;
+    let (verdict, _) = judge_step(monitor, &step, &json!({"isOnline": true})).await?;
     let ids =
         |met: Option<&ou_monitor::criteria::MetCriteria>| met.map(|met| met.criteria_id.clone());
     assert_eq!(ids(verdict.first_met.as_ref()), Some("note".to_string()));
@@ -153,75 +150,45 @@ fn the_first_criteria_met_decides_and_a_later_one_may_set_the_status() -> TestRe
     assert_eq!(verdict.met.len(), 1);
 
     // Nothing met: no verdict.
-    let verdict = judge_step(monitor, &step, &json!({"isOnline": false}))?;
+    let (verdict, _) = judge_step(monitor, &step, &json!({"isOnline": false})).await?;
     assert_eq!(verdict, Default::default());
     Ok(())
 }
 
-#[test]
-fn leaves_unjudged_what_node_judges_with_more_than_the_check() {
+#[tokio::test]
+async fn a_criteria_is_judged_in_its_active_hours() -> TestResult {
+    let step = json!({"monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {
+        "id": "mornings",
+        "activeHoursTimezone": "UTC",
+        "activeHours": {"days": [0], "from": "08:00", "to": "09:00"},
+        "filters": [{"checkOn": "Is Online", "filterType": "True"}]
+    }}]}}});
+    let step = step.as_object().ok_or("a step")?;
+    // A Monday (day 0), in its hours and after them.
+    for (minutes, is_met) in [(30, true), (90, false)] {
+        let eight = Utc.with_ymd_and_hms(2026, 12, 14, 8, 0, 0);
+        let monitor = JudgedMonitor {
+            monitor_type: "Website",
+            now: eight.single().ok_or("a time")? + ChronoDuration::minutes(minutes),
+        };
+        let (verdict, _) = judge_step(monitor, step, &json!({"isOnline": true})).await?;
+        assert_eq!(verdict.first_met.is_some(), is_met, "{minutes}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_nobody_checks_is_not_judged() -> TestResult {
+    let step = json!({"monitorCriteria": {"value": {"monitorCriteriaInstanceArray": [{"value": {
+        "filters": [{"checkOn": "Is Online", "filterType": "True"}]
+    }}]}}});
     let monitor = JudgedMonitor {
-        monitor_type: "Website",
-        now: Utc::now(),
-    };
-    let criteria = |filter: Value| {
-        json!({"filters": [filter]})
-            .as_object()
-            .cloned()
-            .unwrap_or_default()
-    };
-    let over_time = criteria(
-        json!({"checkOn": "Response Time (in ms)", "filterType": "Greater Than",
-        "value": 5, "evaluateOverTime": true, "evaluateOverTimeOptions": {"timeValueInMinutes": 5}}),
-    );
-    assert!(matches!(
-        judge_criteria(monitor, &json!({}), &over_time),
-        Err(NotJudged(_))
-    ));
-    let script = criteria(json!({"checkOn": "JavaScript Expression", "value": "true"}));
-    assert!(judge_criteria(monitor, &json!({}), &script).is_err());
-    let other_type = JudgedMonitor {
         monitor_type: "Manual",
         now: Utc::now(),
     };
-    let plain = criteria(json!({"checkOn": "Is Online", "filterType": "True"}));
-    assert!(judge_criteria(other_type, &json!({}), &plain).is_err());
-
-    // Active hours are now evaluated synchronously by `judge_step`: a criteria
-    // outside its active window is skipped cleanly (no `NotJudged` error).
-    let mut step = Map::new();
-    step.insert(
-        "monitorCriteria".to_string(),
-        json!({"value": {"monitorCriteriaInstanceArray": [
-            {"value": {
-                "id": "active-hours-crit",
-                "activeHoursTimezone": "UTC",
-                "activeHours": {"days": [0], "from": "08:00", "to": "09:00"},
-                "filters": [{"checkOn": "Is Online", "filterType": "True"}]
-            }}
-        ]}}),
-    );
-    let active_hours_verdict = judge_step(monitor, &step, &json!({"isOnline": true}));
-    assert!(active_hours_verdict.is_ok());
-    let mut step = Map::new();
-    step.insert(
-        "monitorCriteria".to_string(),
-        json!({"value": {"monitorCriteriaInstanceArray": [{"value": over_time}]}}),
-    );
-    assert!(judge_step(monitor, &step, &json!({})).is_err());
-
-    // A criteria that keeps acting until its own recovery condition is met
-    // (CriteriaRecovery) is judged with what Node stored of it.
-    let mut step = Map::new();
-    step.insert(
-        "monitorCriteria".to_string(),
-        json!({"value": {"monitorCriteriaInstanceArray": [{"value": {
-            "filters": [{"checkOn": "Is Online", "filterType": "False"}],
-            "recoveryFilters": [{"checkOn": "Is Online", "filterType": "True"}]
-        }}]}}),
-    );
-    let held = judge_step(monitor, &step, &json!({"isOnline": true}));
-    assert!(matches!(held, Err(NotJudged(reason)) if reason.contains("recovery condition")));
+    let judged = judge_step(monitor, step.as_object().ok_or("a step")?, &json!({})).await;
+    assert!(matches!(judged, Err(NotJudged(_))), "{judged:?}");
+    Ok(())
 }
 
 #[test]
@@ -800,15 +767,15 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             }
         }),
     );
-    let rx_verdict = judge_step(
+    let (rx_verdict, _) = judge_step(
         monitor,
         &bad_regex_step,
         &json!({ "isOnline": true, "responseBody": "hello" }),
-    )?;
+    )
+    .await?;
     assert!(rx_verdict.first_met.is_none());
 
-    // 2. JavaScript expression with runtime exception & syntax error: sync `judge_step` returns
-    //    NotJudged, and async `judge_step_async` evaluates in sandbox and fails cleanly.
+    // 2. JavaScript expression with runtime exception & syntax error: not met.
     let project_id = Uuid::new_v4();
     let monitor_id = Uuid::new_v4();
     for expr in ["(() => { throw new Error('boom'); })()", "@@@ syntax error"] {
@@ -834,14 +801,6 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
                 }
             }),
         );
-        assert!(matches!(
-            judge_step(
-                monitor,
-                &js_step,
-                &json!({ "isOnline": true, "responseCode": 200 }),
-            ),
-            Err(NotJudged { .. })
-        ));
         let steps_wrapper = json!({
             "_type": "MonitorSteps",
             "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": js_step }] }
@@ -893,7 +852,8 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             }
         }),
     );
-    let unknown_verdict = judge_step(monitor, &unknown_step, &json!({ "isOnline": true }))?;
+    let (unknown_verdict, _) =
+        judge_step(monitor, &unknown_step, &json!({ "isOnline": true })).await?;
     assert!(
         unknown_verdict.first_met.is_none(),
         "unknown checkOn must not false-match: {unknown_verdict:?}"
@@ -940,14 +900,15 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             checked_at: now.timestamp_millis(),
         }])
         .await;
-    let current_verdict = judge_step(
+    let (current_verdict, _) = judge_step(
         JudgedMonitor {
             monitor_type: "Website",
             now,
         },
         &agree_step,
         &json!({ "isOnline": false }),
-    )?;
+    )
+    .await?;
     let probes = vec![
         AssignedProbeRow {
             probe_id: probe_a,

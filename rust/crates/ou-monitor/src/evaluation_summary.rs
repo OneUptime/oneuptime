@@ -14,19 +14,12 @@ use crate::grouping::GroupingNote;
 use crate::incoming_request_stores::BYTES_PER_MEGABYTE;
 use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
-use ou_delivery_ledger::timing::{self as ledger_timing, PageStartMoment};
+use ou_delivery_ledger::timing as ledger_timing;
 use ou_monitor_text::evaluation_sentence::{EvaluationSentence, EvaluationText};
-use ou_runtime::app_metrics::notification::PageStartKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::future::Future;
-
-/// Cache namespace matching Node's `OnCallPageTiming.CACHE_NAMESPACE`.
-pub const PAGE_TIMING_CACHE_NAMESPACE: &str = ledger_timing::PAGE_START_CACHE_NAMESPACE;
-/// Cache TTL in seconds matching Node's `OnCallPageTiming.CACHE_EXPIRES_IN_SECONDS` (6 hours).
-pub const PAGE_TIMING_CACHE_TTL_SECONDS: u64 = ledger_timing::TIMING_CACHE_TTL.as_secs();
 
 /// Single filter evaluation outcome in [`MonitorEvaluationCriteriaResult`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -524,77 +517,8 @@ impl MonitorEvaluationSummary {
     }
 }
 
-/// Where an on-call page's latency clock started (`OnCallPageStart`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OnCallPageStart {
-    #[serde(rename = "monitor_data_received")]
-    CheckReceived,
-    #[serde(rename = "record_created")]
-    RecordCreated,
-    #[serde(rename = "page_started")]
-    PageStarted,
-}
-
-impl From<OnCallPageStart> for PageStartKind {
-    fn from(value: OnCallPageStart) -> Self {
-        match value {
-            OnCallPageStart::CheckReceived => Self::MonitorDataReceived,
-            OnCallPageStart::RecordCreated => Self::RecordCreated,
-            OnCallPageStart::PageStarted => Self::PageStarted,
-        }
-    }
-}
-
-impl From<PageStartKind> for OnCallPageStart {
-    fn from(value: PageStartKind) -> Self {
-        match value {
-            PageStartKind::MonitorDataReceived => Self::CheckReceived,
-            PageStartKind::RecordCreated => Self::RecordCreated,
-            PageStartKind::PageStarted => Self::PageStarted,
-        }
-    }
-}
-
-/// Start moment carried across evaluation & paging (`OnCallPageStartMoment`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OnCallPageStartMoment {
-    pub started_at: DateTime<Utc>,
-    pub start: OnCallPageStart,
-}
-
-impl From<OnCallPageStartMoment> for PageStartMoment {
-    fn from(value: OnCallPageStartMoment) -> Self {
-        Self {
-            started_at: value.started_at,
-            start: value.start.into(),
-        }
-    }
-}
-
-impl From<PageStartMoment> for OnCallPageStartMoment {
-    fn from(value: PageStartMoment) -> Self {
-        Self {
-            started_at: value.started_at,
-            start: value.start.into(),
-        }
-    }
-}
-
-impl OnCallPageStartMoment {
-    /// Serializes to the JSON cache representation Node uses (`OnCallPageTiming.toCacheValue`).
-    pub fn to_cache_value(&self) -> String {
-        PageStartMoment::from(*self).to_cache_value()
-    }
-
-    /// Parses a cached page start (`OnCallPageTiming.fromCacheValue`).
-    pub fn from_cache_value(raw: &str) -> Option<Self> {
-        PageStartMoment::from_cache_value(raw).map(Self::from)
-    }
-}
-
-/// Task-local + cache-backed page timing matching Node's `OnCallPageTiming`, delegating to
-/// [`ou_delivery_ledger::timing`] so monitor ingestion and on-call paging share the exact same
-/// task-local context and Valkey keys.
+/// When the data came in that a monitor was judged on (Node's `OnCallPageTiming`): what is opened
+/// for it is paged from then ([`ou_delivery_ledger::timing`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OnCallPageTiming;
 
@@ -615,54 +539,6 @@ impl OnCallPageTiming {
     ) -> T {
         let clamped = received_at.map(|dt| Self::get_due_moment(Some(dt), now));
         ledger_timing::run_as_monitor_triggered(clamped, fut).await
-    }
-
-    /// Runs `fut` inside an active page start scope (`OnCallPageTiming.runInPageStart`).
-    pub async fn run_in_page_start<T, F: Future<Output = T>>(
-        moment: OnCallPageStartMoment,
-        fut: F,
-    ) -> T {
-        ledger_timing::run_in_page_start(moment.into(), fut).await
-    }
-
-    /// Returns the active check/record start moment if inside one, otherwise a fresh
-    /// `PageStarted` moment clamped to `now` (`OnCallPageTiming.startPage`).
-    pub fn start_page(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> OnCallPageStartMoment {
-        if let Some(received_at) = ledger_timing::current_monitor_data_received_at() {
-            return OnCallPageStartMoment {
-                started_at: received_at,
-                start: OnCallPageStart::CheckReceived,
-            };
-        }
-        ledger_timing::start_page(due_at, now).into()
-    }
-
-    /// Returns the current task's active `PageStart` moment, if any.
-    pub fn current_page_start() -> Option<OnCallPageStartMoment> {
-        ledger_timing::current_page_start().map(OnCallPageStartMoment::from)
-    }
-
-    /// Returns the current task's active monitor check-received moment, if any.
-    pub fn current_record_start() -> Option<OnCallPageStartMoment> {
-        ledger_timing::current_monitor_data_received_at().map(|started_at| OnCallPageStartMoment {
-            started_at,
-            start: OnCallPageStart::CheckReceived,
-        })
-    }
-
-    /// Stores the current page start for `notification_id` in `cache` (best-effort).
-    pub async fn remember_page_start_of(cache: &dyn CacheBackend, notification_id: &str) {
-        ledger_timing::remember_page_start_of(cache, notification_id).await;
-    }
-
-    /// Reads and deletes the stored page start for `notification_id` (best-effort).
-    pub async fn take_page_start_of(
-        cache: &dyn CacheBackend,
-        notification_id: &str,
-    ) -> Option<OnCallPageStartMoment> {
-        ledger_timing::take_page_start_of(cache, notification_id)
-            .await
-            .map(OnCallPageStartMoment::from)
     }
 
     /// Extracts when OneUptime received the monitor data from a monitor check payload
@@ -730,7 +606,6 @@ fn parse_iso_timestamp(value: &Value) -> Option<DateTime<Utc>> {
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
-    use ou_cache::LocalCacheBackend;
 
     /// In the words of Node's `TelemetryJudgedWindow`.
     #[test]
@@ -807,7 +682,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn page_timing_tracks_received_at_and_roundtrips_through_cache() {
+    async fn what_is_opened_for_a_check_is_paged_from_when_its_data_came_in() {
         let now = Utc::now();
         let received = now - ChronoDuration::seconds(15);
         let future = now + ChronoDuration::seconds(60);
@@ -818,29 +693,11 @@ mod tests {
         );
         assert_eq!(OnCallPageTiming::get_due_moment(Some(future), now), now);
 
-        let cache = LocalCacheBackend::new(1024);
-        OnCallPageTiming::run_with_check_received_at(Some(received), now, async {
-            let started = OnCallPageTiming::start_page(None, now);
-            assert_eq!(started.start, OnCallPageStart::CheckReceived);
-            assert_eq!(started.started_at, received);
-
-            OnCallPageTiming::run_in_page_start(started, async {
-                OnCallPageTiming::remember_page_start_of(&cache, "notif-1").await;
-            })
-            .await;
+        let paged_from = OnCallPageTiming::run_with_check_received_at(Some(received), now, async {
+            ledger_timing::current_monitor_data_received_at()
         })
         .await;
-
-        let taken = OnCallPageTiming::take_page_start_of(&cache, "notif-1").await;
-        assert!(taken.is_some());
-        if let Some(m) = taken {
-            assert_eq!(m.start, OnCallPageStart::CheckReceived);
-            assert_eq!(m.started_at.timestamp_millis(), received.timestamp_millis());
-        }
-        // Taken once: deleted afterwards.
-        assert!(OnCallPageTiming::take_page_start_of(&cache, "notif-1")
-            .await
-            .is_none());
+        assert_eq!(paged_from, Some(received));
     }
 
     #[test]

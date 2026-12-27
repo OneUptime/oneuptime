@@ -32,9 +32,7 @@ use ou_monitor::telemetry_monitor::extra_ingest_jobs::INCOMING_EMAIL_INGEST;
 use ou_monitor::telemetry_monitor::IncomingEmailIngestJob;
 use ou_monitor::waiting_messages::WaitingMessages;
 use ou_monitor::waiting_records::WaitingRecords;
-use ou_workers::execution::{
-    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
-};
+use ou_workers::execution::{InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder};
 use ou_workers::executors::monitors::NOT_OPENED_JOB_NAME;
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::{PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -178,9 +176,7 @@ impl World {
                 InMemoryOwnerProbeRunner::new(),
             ))),
         );
-        runtime
-            .boot(true, true, &NoopBootMigrationHooks, &[])
-            .await?;
+        runtime.open_boot_gate(true, true)?;
         register(
             &runtime,
             &[requests.clone(), Arc::new(kept), emails.clone()],

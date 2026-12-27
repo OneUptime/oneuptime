@@ -971,16 +971,7 @@ async fn open(
     };
     Ok(project
         .records
-        .open_for_criteria_with_evidence(
-            kind,
-            opening,
-            &[],
-            &DependencySuppression::default(),
-            None,
-            None,
-            None,
-            None,
-        )
+        .open_for_criteria(kind, opening, &[], &DependencySuppression::default())
         .await)
 }
 

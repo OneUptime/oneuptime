@@ -5,8 +5,8 @@
 //!   `Monitors With Labels`, Text escaping, TOTP attachment, `secretValuesToHide`,
 //!   cross-project isolation), `NetworkDeviceHydration` (site inheritance and SNMPv3
 //!   secret decryption), `ProbeStepGate` (withholding TOTP & array-body steps from
-//!   older probes), `ProbeAuthCache` and `ProbeUpdateEffects`, `ProbePendingWorkHints`
-//!   and `ProbeAliveResponse`, `ProbeSchedulingMetrics` on live Valkey, extended cron
+//!   older probes), `ProbeAuthCache`, `ProbePendingWorkHints` and
+//!   `ProbeSchedulingMetrics` on live Valkey, extended cron
 //!   (`JAN`–`DEC`, `SUN`–`SAT`, `?`, `L`, `FRIL`), and `MonitorEvidenceRedaction`
 //!   selective URL masking.
 //! - **#14050**: Telemetry monitor parity — `query_exceptions`
@@ -48,11 +48,15 @@ use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, SqlxPgExecutor,
 };
+use ou_delivery_ledger::timing::current_monitor_data_received_at;
 use ou_domain_core::probe_valkey::read_hash_all;
 use ou_domain_core::{
     CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
 };
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::resource_defaults::{
+    probe_auth_cache_key, PROBE_AUTH_KEY_HASH_CACHE_TTL, PROBE_AUTH_KEY_REVOKED_SENTINEL,
+};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluation_summary::OnCallPageTiming;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
@@ -63,9 +67,10 @@ use ou_monitor::ingest_jobs::IngestJob;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
 use ou_monitor::probe_extras::{
-    pending_work_feature, ProbeAliveResponse, ProbeAuthCache, ProbePendingWorkHints,
-    ProbeSchedulingMetrics, ProbeUpdateEffects, PROBE_SCHEDULING_METRICS_KEY,
+    pending_work_feature, ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingMetrics,
+    PROBE_SCHEDULING_METRICS_KEY,
 };
+use ou_monitor::probe_step_gate::probe_capability;
 use ou_monitor::probe_store::{PgProbeStore, StoredProbe};
 use ou_monitor::records::{MonitorRecords, RecordKind};
 use ou_monitor::telemetry_monitor::{
@@ -74,7 +79,7 @@ use ou_monitor::telemetry_monitor::{
     TELEMETRY_EVALUATION_QUEUE,
 };
 use ou_workers::execution::JobDeadline;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
 use std::sync::Arc;
@@ -850,7 +855,11 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
             10,
             None,
             &json!({
-                "probeCapabilities": ou_monitor::probe_step_gate::probe_capability::ALL
+                "probeCapabilities": [
+                    probe_capability::TOTP_CODES,
+                    probe_capability::ANY_REQUEST_BODY,
+                    probe_capability::HIDE_SECRET_VALUES_IN_LOGS,
+                ]
             }),
         )
         .await?;
@@ -894,13 +903,12 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
         "https://user:[REDACTED]@api.example.com/cb?api_key=[REDACTED]&region=us#id_token=[REDACTED]&tab=2"
     );
 
-    // 6. Live Valkey ProbeAuthCache + ProbeUpdateEffects + ProbePendingWorkHints + ProbeSchedulingMetrics.
+    // 6. Live Valkey ProbeAuthCache + ProbePendingWorkHints + ProbeSchedulingMetrics.
     if let Some(valkey) = connect_valkey().await {
         let valkey = Arc::new(valkey);
         let shared: Arc<dyn CacheBackend> = valkey.clone();
         let auth_cache = ProbeAuthCache::new(valkey);
         let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
-        let effects = ProbeUpdateEffects::new(auth_cache.clone());
         let replica_id = format!("w3-test-{}", Uuid::new_v4());
         let metrics = ProbeSchedulingMetrics::new(replica_id.clone());
 
@@ -918,11 +926,12 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
             .await
             .is_some());
 
-        let mut changed = Map::new();
-        changed.insert("key".to_string(), json!("rotated-key"));
-        effects
-            .on_update_success(&probe_id.to_string(), &changed)
-            .await;
+        // The probe's key is reset.
+        let note = PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string();
+        let key = probe_auth_cache_key(&fake_probe.id);
+        shared
+            .set(&key, note, PROBE_AUTH_KEY_HASH_CACHE_TTL)
+            .await?;
         assert!(auth_cache
             .get_verified(&probe_id.to_string(), "probe-key-a")
             .await
@@ -938,16 +947,8 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
                 None,
             )
             .await;
-        let alive = ProbeAliveResponse::build(
-            Some(&hints),
-            &probe_id.to_string(),
-            Some("debug".to_string()),
-            None,
-        )
-        .await;
-        let alive_json = alive.to_json_value();
-        assert_eq!(alive_json["pendingWork"]["monitors"], true);
-        assert_eq!(alive_json["raisedLogLevel"], "debug");
+        let pending = hints.get_hints(&probe_id.to_string()).await;
+        assert!(pending.is_some_and(|pending| pending.flags[pending_work_feature::MONITORS]));
 
         metrics.record_slot_wait("monitor-list", 15.0);
         metrics.record_monitors_handed_out(
@@ -2305,11 +2306,11 @@ async fn issues_14141_and_14143_server_monitor_ingest_sweep_each_templates_and_b
 
     let timing_seen =
         OnCallPageTiming::run_with_check_received_at(Some(ingestion_ts), now, async {
-            OnCallPageTiming::current_record_start()
+            current_monitor_data_received_at()
         })
         .await;
     assert_eq!(
-        timing_seen.map(|m| m.started_at.timestamp_millis()),
+        timing_seen.map(|at| at.timestamp_millis()),
         Some(ingestion_ts.timestamp_millis())
     );
 

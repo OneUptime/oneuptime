@@ -470,6 +470,7 @@ pub async fn persist_probe_last_monitoring_log(
 
 /// Persists the latest server monitor payload on `"Monitor"`, stripping agent
 /// credentials and applying `MonitorRecordEvidence.toStoredCheck` redaction.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn persist_server_monitor_response(
     pool: &PgPool,
     monitor_id: Uuid,

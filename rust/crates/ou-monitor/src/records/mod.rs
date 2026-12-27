@@ -39,7 +39,6 @@ use ou_domain_core::openstack_notice_writer::{
 use ou_domain_core::openstack_reach::openstack_scoped_rules::{self, ScopedRulesMatch};
 use ou_domain_core::openstack_reach::AlertContext;
 use ou_jobs::{JobError, PgJobQueue};
-use ou_markdown::OPENSTACK_REACH_HEADING;
 use ou_model_hooks::network_device_owners::{NetworkDeviceOwners, DEVICE_WITH_OWNERS_UNREAD};
 use ou_model_hooks::told_to_others::ToldRecord;
 use ou_workers::monitor_resources::{

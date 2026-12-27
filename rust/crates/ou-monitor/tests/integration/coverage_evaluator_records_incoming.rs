@@ -20,11 +20,11 @@ use ou_monitor::criteria::{MetCriteria, StepVerdict};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationEventType,
-    MonitorEvaluationSummary, OnCallPageTiming, SkippedIncomingRequestsNote,
+    MonitorEvaluationSummary, SkippedIncomingRequestsNote,
 };
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::evidence_redaction::{
-    hide_secret_values, redact_for_persistence, strip_agent_credentials, to_stored_check,
+    redact_for_persistence, strip_agent_credentials, to_stored_check,
 };
 use ou_monitor::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, request_body_object,
@@ -145,21 +145,6 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
     assert!(is_criteria_active(&empty_win, monday_noon));
 
     // --- evidence_redaction ---
-    let secret_payload = json!({
-        "msg": "token=supersecret1234 and supersecret",
-        "arr": ["abc", "supersecret1234"],
-        "nested": { "k": "prefix-supersecret-suffix", "n": 42, "b": true }
-    });
-    let hidden = hide_secret_values(
-        &secret_payload,
-        &[
-            "abc".to_string(),
-            "supersecret".to_string(),
-            "supersecret1234".to_string(),
-        ],
-    );
-    assert!(!hidden.to_string().contains("supersecret"));
-    assert!(hidden["arr"][0] == json!("abc")); // <4 chars not redacted
     let stored = to_stored_check(
         &json!({ "responseBody": "hello", "authorization": "Bearer xyz", "screenshots": ["img"] }),
         Some("API"),
@@ -579,30 +564,6 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
         assert_eq!(ne.events.len(), 1);
     }
     let _ = serde_json::to_value(&sum)?;
-    let timing_res = OnCallPageTiming::run_with_check_received_at(
-        Some(monday_noon - ChronoDuration::seconds(5)),
-        monday_noon,
-        async {
-            let rec_start = OnCallPageTiming::current_record_start();
-            let started = OnCallPageTiming::start_page(None, monday_noon);
-            let encoded = started.to_cache_value();
-            let decoded =
-                ou_monitor::evaluation_summary::OnCallPageStartMoment::from_cache_value(&encoded);
-            assert_eq!(decoded, Some(started));
-            let cache_for_timing = LocalCacheBackend::new(64);
-            let page_start = OnCallPageTiming::run_in_page_start(started, async {
-                OnCallPageTiming::remember_page_start_of(&cache_for_timing, "notif-1").await;
-                OnCallPageTiming::current_page_start()
-            })
-            .await;
-            let taken = OnCallPageTiming::take_page_start_of(&cache_for_timing, "notif-1").await;
-            assert!(taken.is_some());
-            (rec_start, page_start)
-        },
-    )
-    .await;
-    assert!(timing_res.0.is_some_and(|m| m.started_at <= monday_noon));
-    assert!(timing_res.1.is_some_and(|m| m.started_at <= monday_noon));
 
     // --- monitor_log pure & fence ---
     let mut env_map = HashMap::new();

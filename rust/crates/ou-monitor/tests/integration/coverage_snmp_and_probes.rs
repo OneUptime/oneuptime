@@ -18,6 +18,7 @@ use ou_domain_core::{
 };
 use ou_monitor::criteria_types::{extra_check_on, monitor_type};
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::incoming_secrets::monitor_access;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::network_device_hydration::{
     build_snmp_monitor_config, build_snmp_v3_auth, hydrate_network_device_monitors,
@@ -32,8 +33,8 @@ use ou_monitor::network_device_walk::{
     build_walk_metric_points, process_network_device_poll, WalkMetricPointsInput,
 };
 use ou_monitor::probe_extras::{
-    pending_work_feature, ProbeAliveResponse, ProbeAuthCache, ProbePendingWorkHints,
-    ProbeSchedulingLaneState, ProbeSchedulingMetrics, PROBE_AUTH_KEY_REVOKED_SENTINEL,
+    pending_work_feature, ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingLaneState,
+    ProbeSchedulingMetrics,
 };
 use ou_monitor::probe_flow_syslog::{
     build_network_flow_v1_rows, build_probe_syslog_logs, format_ch_datetime, format_ch_datetime64,
@@ -42,9 +43,9 @@ use ou_monitor::probe_flow_syslog::{
 };
 use ou_monitor::probe_secrets::{
     calls_totp_code_function, fill_secrets_in_request_body, load_secrets_for_monitors,
-    monitor_access, populate_secrets_in_monitor_steps, read_totp_secret, referenced_secret_names,
-    request_body_needs_any_body_capability, secret_type, steps_reference_secrets,
-    DecryptedMonitorSecret, MonitorSecretCache,
+    populate_secrets_in_monitor_steps, read_totp_secret, referenced_secret_names,
+    request_body_needs_any_body_capability, steps_reference_secrets, DecryptedMonitorSecret,
+    TOTP_SECRET,
 };
 use ou_monitor::probe_step_gate::{
     build_step_not_run, is_capability_declared, keep_steps_from_probes_too_old, probe_capability,
@@ -496,7 +497,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
             project_id: Uuid::new_v4(),
             name: "Tok".to_string(),
             secret_value: "val-123".to_string(),
-            secret_type: secret_type::TEXT.to_string(),
+            secret_type: "Text".to_string(),
             monitor_access: monitor_access::ALL_MONITORS.to_string(),
         },
         DecryptedMonitorSecret {
@@ -504,7 +505,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
             project_id: Uuid::new_v4(),
             name: "Otp".to_string(),
             secret_value: "JBSWY3DPEHPK3PXP".to_string(),
-            secret_type: secret_type::TOTP.to_string(),
+            secret_type: TOTP_SECRET.to_string(),
             monitor_access: monitor_access::ALL_MONITORS.to_string(),
         },
     ];
@@ -569,11 +570,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         );
     }
 
-    let secret_cache = MonitorSecretCache::new();
-    secret_cache.invalidate_project(Uuid::new_v4());
-    secret_cache.clear();
-
-    // --- probe_extras: ProbeAuthCache, ProbePendingWorkHints, ProbeAliveResponse, ProbeSchedulingMetrics ---
+    // --- probe_extras: ProbeAuthCache, ProbePendingWorkHints, ProbeSchedulingMetrics ---
     let shared_cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
     let auth_cache = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(1024)));
     let _ = format!("{auth_cache:?}");
@@ -594,15 +591,6 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         .get_verified(&stored_probe.id, "wrong-key")
         .await
         .is_none());
-    // Revoke writes sentinel and blocks subsequent put_verified
-    auth_cache.revoke(&stored_probe.id).await;
-    auth_cache.put_verified(&stored_probe, "probe-key-1").await;
-    assert!(auth_cache
-        .get_verified(&stored_probe.id, "probe-key-1")
-        .await
-        .is_none());
-    let _ = PROBE_AUTH_KEY_REVOKED_SENTINEL;
-
     // Pending work hints: local-only & shared-backed
     let local_hints = ProbePendingWorkHints::default();
     let _ = format!("{local_hints:?}");
@@ -631,18 +619,6 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     shared_hints
         .record_poll_outcome(&p1, pending_work_feature::VMWARE, true, Some(now), None)
         .await;
-
-    let alive_resp = ProbeAliveResponse {
-        pending_work: Some(BTreeMap::from([("monitors".to_string(), true)])),
-        pending_work_due_at_ms: Some(BTreeMap::from([(
-            "monitors".to_string(),
-            now.timestamp_millis(),
-        )])),
-        raised_log_level: Some("DEBUG".to_string()),
-        self_monitoring: Some(json!({ "enabled": true })),
-    };
-    let alive_json = alive_resp.to_json_value();
-    assert_eq!(alive_json["raisedLogLevel"], json!("DEBUG"));
 
     let sched = ProbeSchedulingMetrics::new("replica-1").with_publisher(Arc::clone(&shared_cache));
     let _ = format!("{sched:?}");

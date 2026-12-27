@@ -2652,19 +2652,7 @@ async fn grouped_monitor_resolves_many_series_together_and_reads_each_table_once
     );
 
     let none = DependencySuppression::default();
-    for (idx, ((ident, expected_host_id), labels)) in
-        host_ids.iter().zip(fleet_labels.iter()).enumerate()
-    {
-        assert!(
-            records.would_open_for_criteria(
-                RecordKind::Incident,
-                criteria,
-                &[],
-                &none,
-                Some(ident)
-            ),
-            "series {idx} should open incident"
-        );
+    for ((ident, expected_host_id), labels) in host_ids.iter().zip(fleet_labels.iter()) {
         for kind in [RecordKind::Incident, RecordKind::Alert] {
             let opened = records
                 .open_for_criteria_with_series(
@@ -2713,7 +2701,7 @@ async fn grouped_monitor_resolves_many_series_together_and_reads_each_table_once
     let hosts: Vec<Option<&Value>> = newest.map(|one| one.data.get("hosts")).collect();
     assert_eq!(hosts, [None, None]);
 
-    // Verify `would_open_for_criteria` skips an already-open series so no unneeded batch read runs.
+    // Nothing more is opened for a series that has one open.
     let existing_alert = OpenRecord {
         named: NamedRecord {
             id: Uuid::new_v4(),
@@ -2728,13 +2716,18 @@ async fn grouped_monitor_resolves_many_series_together_and_reads_each_table_once
         series_labels: None,
         rolled_up_fingerprints: Vec::new(),
     };
-    assert!(!records.would_open_for_criteria(
-        RecordKind::Alert,
-        criteria,
-        &[existing_alert],
-        &none,
-        Some("fleet-host-01"),
-    ));
+    let opened = records
+        .open_for_criteria_with_series(
+            RecordKind::Alert,
+            opening,
+            &[existing_alert],
+            &none,
+            Some("fleet-host-01"),
+            Some(&fleet_labels[0]),
+            None,
+        )
+        .await;
+    assert!(opened.is_empty(), "{opened:?}");
 
     Ok(())
 }
