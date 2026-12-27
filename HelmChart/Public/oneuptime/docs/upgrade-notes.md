@@ -176,6 +176,15 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   (`nameConstraints`) is held to them whatever way the certificate names the
   datastore: make one that may sign for it. See
   [TLS to a database of yours](databases.md#tls-to-a-database-of-yours).
+- **Unreleased (after 18.7.0)** — **The gateway scales on CPU alone.** With
+  autoscaling on, its pods scaled on memory too, at 80% of what they request.
+  What nginx holds depends on the cores of its node more than on its visitors,
+  so without a `scale` profile, on nodes of 16 cores or more, the gateway ran
+  as many pods as `autoscaling.maxReplicas` allows with nobody to serve. After
+  the upgrade it runs what its traffic needs. To scale it on memory as well, set
+  `nginx.autoscaling.targetMemoryUtilizationPercentage`: the target of the
+  global `autoscaling` block no longer reaches it. See
+  [Scaling the gateway on memory](configuration.md#scaling-the-gateway-on-memory).
 - **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or
   `telemetryWriter.enabled: true`), the app, ingest and worker pods post the

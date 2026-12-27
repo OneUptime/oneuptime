@@ -1,0 +1,135 @@
+# What nginx holds in memory depends on the cores of its node more than on its
+# visitors: 14 MiB, and 7 MiB more for each worker, one per core. On 16 cores
+# that is all of the 128Mi it requests, so a memory target added pods until the
+# maximum with nobody to serve (#18509). The gateway scales on CPU alone unless
+# it is told otherwise, and an amount of memory is a percentage of the request,
+# over 100 where it is more.
+suite: What the gateway's autoscaler measures
+templates:
+  - templates/nginx.yaml
+  - templates/app.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: is CPU alone by default
+    template: templates/nginx.yaml
+    documentSelector: &autoscaler
+      path: kind
+      value: HorizontalPodAutoscaler
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - equal: &cpuAlone
+          path: spec.metrics
+          value:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 80
+
+  - it: is CPU alone when nginx's own block turns it on
+    template: templates/nginx.yaml
+    documentSelector: *autoscaler
+    set:
+      nginx.autoscaling.enabled: true
+    asserts:
+      - equal: *cpuAlone
+
+  - it: is CPU alone under a scale profile
+    template: templates/nginx.yaml
+    documentSelector: *autoscaler
+    set:
+      scale: medium
+    asserts:
+      - equal: *cpuAlone
+
+  - it: is CPU and memory for the other services, as before
+    template: templates/app.yaml
+    documentSelector: *autoscaler
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - equal:
+          path: spec.metrics
+          value:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 80
+            - type: Resource
+              resource:
+                name: memory
+                target:
+                  type: Utilization
+                  averageUtilization: 80
+
+  - it: takes the CPU target of the global block, and not its memory target
+    template: templates/nginx.yaml
+    documentSelector: *autoscaler
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 65
+      autoscaling.targetMemoryUtilizationPercentage: 70
+    asserts:
+      - equal:
+          path: spec.metrics
+          value:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 65
+
+  - it: is 256Mi of the 128Mi it requests at 200, beside its own CPU target
+    template: templates/nginx.yaml
+    documentSelector: *autoscaler
+    set:
+      autoscaling.enabled: true
+      nginx.autoscaling.targetCPUUtilizationPercentage: 85
+      nginx.autoscaling.targetMemoryUtilizationPercentage: 200
+    asserts:
+      - equal:
+          path: spec.metrics
+          value:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: 85
+            - type: Resource
+              resource:
+                name: memory
+                target:
+                  type: Utilization
+                  averageUtilization: 200
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 128Mi
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: is the global block's memory target when nginx's own is taken away
+    template: templates/nginx.yaml
+    documentSelector: *autoscaler
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetMemoryUtilizationPercentage: 70
+      nginx.autoscaling.targetMemoryUtilizationPercentage: null
+    asserts:
+      - contains:
+          path: spec.metrics
+          content:
+            type: Resource
+            resource:
+              name: memory
+              target:
+                type: Utilization
+                averageUtilization: 70
