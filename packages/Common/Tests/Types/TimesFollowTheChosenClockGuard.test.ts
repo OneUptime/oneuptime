@@ -264,13 +264,6 @@ export const ALLOWED_CLOCK_PINS: ReadonlyArray<AllowedClockPin> = [
       "An exception's evidence is written once, at detect time, in UTC, and read by every reader of the insight and by OneUptime AI: one 24-hour clock for all of them.",
   },
   {
-    file: "packages/Common/Types/OnCallDutyPolicy/OnCallCalendarFeedUtil.ts",
-    kind: "literal",
-    detail: "use12HourFormat: false",
-    reason:
-      "An on-call calendar feed's descriptions, read in a calendar app beside the times the app draws on its own clock: one 24-hour shape for every line of every feed, a schedule's feed included, which no one person's clock decides.",
-  },
-  {
     file: "packages/Common/Utils/Dashboard/ClockWidgetFormat.ts",
     kind: "intl",
     detail: "hour12: true",

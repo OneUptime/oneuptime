@@ -1,4 +1,4 @@
-import AnalyticsTableName from "../AnalyticsDatabase/AnalyticsTableName";
+import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 
 /*
  * THE TABLES OF NO ONE PRODUCT, EACH WITH WHY (#7479).

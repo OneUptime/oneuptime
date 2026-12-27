@@ -24,12 +24,29 @@ import {
   QueueJobsSetting,
   getQueueJobsSetting,
 } from "../../../Types/InstanceCapacity/QueueWait";
-import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+
+const RUST_WORKERS_QUEUES_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-workers/src/queues.rs",
+  ),
+  "utf8",
+);
+const CRITICAL_QUEUES_PATTERN: RegExp =
+  /pub const fn is_critical\(self\) -> bool \{[\s\S]*?matches!\(\s*self,([\s\S]*?)\)/;
+const SELF_VARIANT_PATTERN: RegExp = /Self::([A-Z]\w+)/g;
+const CRITICAL_QUEUES_MATCH: RegExpMatchArray | null =
+  RUST_WORKERS_QUEUES_SOURCE.match(CRITICAL_QUEUES_PATTERN);
+const CRITICAL_WORKER_QUEUES: Array<string> = [
+  ...(CRITICAL_QUEUES_MATCH?.[1] || "").matchAll(SELF_VARIANT_PATTERN),
+].map((match: RegExpMatchArray): string => {
+  return match[1] as string;
+});
 
 /*
  * WHO WORKS THE QUEUES ON THE STANDALONE QUICKSTART, IN ITS OWN STEPS

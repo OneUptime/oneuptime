@@ -9,7 +9,7 @@ import {
   getOffProductOfRecordTable,
   getProductsOfRecordTable,
 } from "../../../Types/Product/ProductRecordTables";
-import { TABLES_OF_NO_PRODUCT } from "../../../Types/Product/TablesOfNoProduct";
+import { TABLES_OF_NO_PRODUCT } from "../../Helpers/TablesOfNoProduct";
 import { isSwitchableProduct } from "../../../Types/Product/ServerProducts";
 import { describe, expect, test } from "@jest/globals";
 

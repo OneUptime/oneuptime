@@ -1,12 +1,12 @@
-import { getAllCloudAlertTemplates } from "../CloudAlertTemplates";
-import { CloudProvider } from "../../Cloud/CloudPlatform";
-import FleetAlertPolicyBuilder from "./FleetAlertPolicyBuilder";
-import MonitorRecommendationCatalog from "./MonitorRecommendationCatalog";
+import { getAllCloudAlertTemplates } from "../../Types/Monitor/CloudAlertTemplates";
+import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
+import FleetAlertPolicyBuilder from "../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
+import MonitorRecommendationCatalog from "../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";
 import {
   MonitorRecommendation,
   MonitorRecommendationContext,
   MonitorRecommendationResourceType,
-} from "./MonitorRecommendationTypes";
+} from "../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
 
 /*
  * THE BASELINE ALERTS A FLEET IS OFFERED, FROM THE WHOLE CATALOG.

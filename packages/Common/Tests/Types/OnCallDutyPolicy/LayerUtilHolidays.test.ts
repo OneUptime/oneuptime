@@ -3,14 +3,10 @@ import CalendarEvent from "../../../Types/Calendar/CalendarEvent";
 import EventInterval from "../../../Types/Events/EventInterval";
 import { HolidayDates } from "../../../Types/OnCallDutyPolicy/HolidayCalendar";
 import LayerUtil, { LayerProps } from "../../../Types/OnCallDutyPolicy/Layer";
-import OnCallCalendarFeedUtil, {
-  CoverageEnvelopeResult,
-} from "../../../Types/OnCallDutyPolicy/OnCallCalendarFeedUtil";
 import RestrictionTimes from "../../../Types/OnCallDutyPolicy/RestrictionTimes";
 import ScheduleResolution, {
   NextInRotation,
 } from "../../../Types/OnCallDutyPolicy/ScheduleResolution";
-import { TimeSegment } from "../../../Types/OnCallDutyPolicy/ShiftSeamUtil";
 import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import {
   noRestriction,
@@ -464,37 +460,5 @@ describe("a holiday is the whole day on the schedule's clock", () => {
         resolve({ layers: [{ ...layer, holidays: [] }], ...window }),
       ),
     ).toEqual(before);
-  });
-});
-
-describe("the calendar feed's coverage gaps", () => {
-  test("a layer off on a holiday never meant to cover it: no gap is reported", () => {
-    const envelope: CoverageEnvelopeResult =
-      OnCallCalendarFeedUtil.computeCoverageEnvelope({
-        layers: [
-          officeLayer({ users: [ALICE, BOB], holidays: [CHRISTMAS_DAY] }),
-        ],
-        windowStart: tzInstant("2026-12-21 00:00", COPENHAGEN),
-        windowEnd: tzInstant("2026-12-28 00:00", COPENHAGEN),
-      });
-
-    expect(envelope.segments).toHaveLength(4);
-
-    for (const segment of envelope.segments) {
-      const day: string = moment
-        .tz(segment.start, COPENHAGEN)
-        .format("YYYY-MM-DD");
-
-      expect(day).not.toBe("2026-12-25");
-    }
-
-    expect(
-      envelope.segments.some((segment: TimeSegment): boolean => {
-        return (
-          moment.tz(segment.start, COPENHAGEN).format("YYYY-MM-DD HH:mm") ===
-          "2026-12-24 08:00"
-        );
-      }),
-    ).toBe(true);
   });
 });

@@ -24,7 +24,6 @@ import {
   getWorkflowTemplate,
   getWorkflowTemplates,
 } from "../../../Types/Workflow/Templates";
-import { getWatchedColumns } from "../../../Types/Workflow/WatchedFields";
 import { describe, expect, test } from "@jest/globals";
 
 const TEMPLATE_ID: string = "incident-created-or-updated-forward";
@@ -127,32 +126,13 @@ describe("what it watches", () => {
     }
   });
 
-  test("hears a new state or severity, by the column holding its ID", () => {
-    const heard: Array<string> = getWatchedColumns({
-      listenOn: WATCHED,
-      model: new Incident(),
-    });
-
-    expect(heard).toEqual(
-      expect.arrayContaining([
-        "title",
-        "description",
-        "currentIncidentStateId",
-        "incidentSeverityId",
-      ]),
-    );
-  });
-
   /*
    * OneUptime changes an incident itself after it is created: its Slack
    * channels, whether its owners were told, whether it holds its monitors.
    * None of that is the other system's business, so none of it is watched.
    */
   test("hears none of OneUptime's own bookkeeping on an incident", () => {
-    const heard: Array<string> = getWatchedColumns({
-      listenOn: WATCHED,
-      model: new Incident(),
-    });
+    const heard: Array<string> = Object.keys(WATCHED);
 
     for (const bookkeeping of [
       "postUpdatesToWorkspaceChannels",

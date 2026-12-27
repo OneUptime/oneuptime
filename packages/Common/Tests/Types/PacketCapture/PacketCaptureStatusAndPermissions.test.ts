@@ -4,10 +4,6 @@ import Dictionary from "../../../Types/Dictionary";
 import PacketCaptureEndReason, {
   PacketCaptureEndReasonUtil,
 } from "../../../Types/PacketCapture/PacketCaptureEndReason";
-import {
-  MAX_RUNNING_PACKET_CAPTURE_IDS_PER_REQUEST,
-  PACKET_CAPTURE_PROBE_CONCURRENCY,
-} from "../../../Types/PacketCapture/PacketCaptureJob";
 import { PACKET_CAPTURE_MAX_ACTIVE_PER_PROBE } from "../../../Types/PacketCapture/PacketCaptureLimits";
 import {
   PACKET_CAPTURE_DOWNLOAD_PERMISSIONS,
@@ -26,6 +22,35 @@ import PermissionDescriptions, {
   DescribedPermissionProps,
 } from "../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+
+const RUST_PROBE_WORK: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-ingest/src/probe_work/mod.rs",
+  ),
+  "utf8",
+);
+
+function rustConstNumber(name: string): number {
+  const match: RegExpMatchArray | null = RUST_PROBE_WORK.match(
+    new RegExp(`pub const ${name}:\\s*\\w+\\s*=\\s*(\\d+);`),
+  );
+
+  if (!match) {
+    throw new Error(`Missing Rust constant ${name}`);
+  }
+
+  return Number(match[1]);
+}
+
+const PACKET_CAPTURE_PROBE_CONCURRENCY: number = rustConstNumber(
+  "PACKET_CAPTURE_PROBE_CONCURRENCY",
+);
+const MAX_RUNNING_PACKET_CAPTURE_IDS_PER_REQUEST: number = rustConstNumber(
+  "MAX_RUNNING_PACKET_CAPTURE_IDS",
+);
 
 /*
  * The words a capture's status and end reason are stored as, and who may

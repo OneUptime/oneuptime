@@ -391,7 +391,7 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
   },
   {
     name: "the tables of no product, which only the tests that hold every table to a product read",
-    path: "Types/Product/TablesOfNoProduct.ts",
+    path: "Tests/Helpers/TablesOfNoProduct.ts",
     isLoadedWhenNeeded: false,
   },
   {

@@ -4,16 +4,37 @@ import TemplateVariablesCatalog, {
 } from "../../../../UI/Components/MonitorTemplateVariables/TemplateVariablesCatalog";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import {
-  ExceptionTemplateItem,
-  MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH,
-  MAX_TEMPLATE_EXCEPTIONS,
-} from "../../../../Types/Monitor/ExceptionMonitor/ExceptionTemplateVariables";
-import {
   TemplateVariable as EditorTemplateVariable,
   TemplateVariableGroup as EditorTemplateVariableGroup,
   TemplateVariableGroups,
 } from "../../../../Types/Template/TemplateVariable";
 import { describe, expect, it } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+
+const RUST_NAMED_EXCEPTIONS: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../../rust/crates/ou-monitor/src/records/named_exceptions.rs",
+  ),
+  "utf8",
+);
+
+function rustConstUsize(name: string): number {
+  const match: RegExpMatchArray | null = RUST_NAMED_EXCEPTIONS.match(
+    new RegExp(`const ${name}:\\s*usize\\s*=\\s*([\\d_]+);`),
+  );
+
+  if (!match) {
+    throw new Error(`Missing Rust constant ${name}`);
+  }
+
+  return Number((match[1] as string).replace(/_/g, ""));
+}
+
+const MAX_TEMPLATE_EXCEPTIONS: number = rustConstUsize("MAX_LISTED");
+const MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH: number =
+  rustConstUsize("MAX_MESSAGE_LENGTH");
 
 /*
  * Title of the monitor-identity group that getVariables always emits first,
@@ -1080,7 +1101,7 @@ describe("TemplateVariablesCatalog.getVariables - Incoming Email", () => {
  */
 describe("TemplateVariablesCatalog.getVariables - Exceptions", () => {
   // One exception as the templates get it: every field, so none is missed.
-  const ITEM: ExceptionTemplateItem = {
+  const ITEM: Record<string, string | number> = {
     type: "TypeError",
     message: "Cannot read properties of undefined (reading 'id')",
     stackTrace: "TypeError: ...",

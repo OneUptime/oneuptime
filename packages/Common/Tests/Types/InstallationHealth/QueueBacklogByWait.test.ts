@@ -30,12 +30,28 @@ import {
   INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX,
   InstallationHealthQueueWorkers,
 } from "../../../Types/InstallationHealth/QueueWorkersHealth";
-import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+
+const RUST_WORKERS_QUEUES_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-workers/src/queues.rs",
+  ),
+  "utf8",
+);
+const CRITICAL_QUEUES_MATCH: RegExpMatchArray | null =
+  RUST_WORKERS_QUEUES_SOURCE.match(
+    /pub const fn is_critical\(self\) -> bool \{[\s\S]*?matches!\(\s*self,([\s\S]*?)\)/,
+  );
+const CRITICAL_WORKER_QUEUES: Array<string> = [
+  ...(CRITICAL_QUEUES_MATCH?.[1] || "").matchAll(/Self::([A-Z]\w+)/g),
+].map((match: RegExpMatchArray): string => {
+  return match[1] as string;
+});
 
 /*
  * THE BACKGROUND JOBS, BY HOW LONG THEIR OLDEST JOB HAS WAITED (#12931).
