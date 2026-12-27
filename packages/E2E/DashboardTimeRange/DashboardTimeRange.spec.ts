@@ -45,6 +45,8 @@ interface FixtureSave {
 
 interface FixtureRecord {
   aggregates: Array<FixtureWindow>;
+  // The metrics one look at the fixture's board reads (Fixture/Boards.js).
+  boardMetrics: Array<string>;
   saves?: Array<FixtureSave> | undefined;
   unexpected: Array<string>;
 }
@@ -77,14 +79,6 @@ const DASHBOARDS: Record<"wall" | "plain" | "weekly" | "empty", string> = {
 };
 
 type DashboardKey = keyof typeof DASHBOARDS;
-
-/*
- * The metrics one look at the fixture's board reads: its values, gauges and
- * charts (the product's Metrics Dashboard template). A metric two widgets
- * read over the same window may be asked for once (Metrics.ts coalesces
- * identical reads), so the board is counted by its metrics, not its reads.
- */
-const BOARD_METRICS: number = 11;
 
 const SCREENSHOTS: string = "../../output/playwright/dashboard-time-range-ui";
 
@@ -134,7 +128,11 @@ const record: (page: Page) => Promise<FixtureRecord> = async (
 ): Promise<FixtureRecord> => {
   return page.evaluate((): FixtureRecord => {
     return (
-      window.__dashboardTimeRangeFixture || { aggregates: [], unexpected: [] }
+      window.__dashboardTimeRangeFixture || {
+        aggregates: [],
+        boardMetrics: ["(the page has not started yet)"],
+        unexpected: [],
+      }
     );
   });
 };
@@ -233,22 +231,24 @@ const windowsSince: (
   page: Page,
   from: number,
 ): Promise<Array<number>> => {
+  // The board's metrics that no widget has asked for yet.
   await expect
     .poll(
-      async (): Promise<number> => {
-        const names: Set<string> = new Set(
-          (await record(page)).aggregates
-            .slice(from)
-            .map((window: FixtureWindow): string => {
-              return window.metricName;
-            }),
+      async (): Promise<Array<string>> => {
+        const { aggregates, boardMetrics }: FixtureRecord = await record(page);
+        const read: Set<string> = new Set(
+          aggregates.slice(from).map((window: FixtureWindow): string => {
+            return window.metricName;
+          }),
         );
 
-        return names.size;
+        return boardMetrics.filter((name: string): boolean => {
+          return !read.has(name);
+        });
       },
       { timeout: 30000 },
     )
-    .toBeGreaterThanOrEqual(BOARD_METRICS);
+    .toEqual([]);
 
   let lastCount: number = -1;
 
