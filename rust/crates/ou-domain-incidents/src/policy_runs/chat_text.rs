@@ -472,6 +472,53 @@ pub fn override_removed(policy: &MarkdownText, person: &MarkdownText) -> Markdow
     )
 }
 
+/// An override taken back while another override still covers the person for part of its remaining
+/// window: names who still covers them and until when (or that their turns go to the next person
+/// in the rotation).
+pub fn override_removed_still_covered(
+    line: &OverrideLine<'_>,
+    moment: MomentText<'_>,
+) -> MarkdownText {
+    let until = moment(line.until);
+    let Some(cover) = line.cover.filter(|cover| !cover.is_empty()) else {
+        return md(
+            &[
+                "❌ Removed an override on ",
+                ": ",
+                " is still away until ",
+                ", and their turns go to the next person in the rotation.",
+            ],
+            &[m(line.policy), m(line.person), m(&until)],
+        );
+    };
+    let covers = md(
+        &[
+            "❌ Removed an override on ",
+            ": ",
+            " still covers for ",
+            " until ",
+            "",
+        ],
+        &[m(line.policy), m(cover), m(line.person), m(&until)],
+    );
+    match line.cover_not_joined {
+        None => md(&["", "."], &[m(&covers)]),
+        Some(true) => md(
+            &[
+                "",
+                ", but ",
+                " hasn't joined the project yet, so nobody is paged in place of ",
+                " until they do.",
+            ],
+            &[m(&covers), m(cover), m(line.person)],
+        ),
+        Some(false) => md(
+            &["", ", so nobody is paged in place of ", " until they join."],
+            &[m(&covers), m(line.person)],
+        ),
+    }
+}
+
 /// Somebody, a team or a schedule added to a policy's escalation rules, or taken out of them, as
 /// its channels hear it: who or what, and the policy - not the rule or its order, which the
 /// policy's feed keeps - and `then` after it. Written to follow the name of whoever made the
@@ -702,6 +749,25 @@ mod tests {
         assert_eq!(
             override_removed(&payments(), &ana).as_str(),
             "❌ Removed an override on [Payments](https://x/p): @Ana is paged on their turns again."
+        );
+        assert_eq!(
+            override_removed_still_covered(&line, &clock).as_str(),
+            "❌ Removed an override on [Payments](https://x/p): @Bob still covers for @Ana until 17:00."
+        );
+        assert_eq!(
+            override_removed_still_covered(&OverrideLine { cover: None, ..line }, &clock).as_str(),
+            "❌ Removed an override on [Payments](https://x/p): @Ana is still away until 17:00, and their turns go to the next person in the rotation."
+        );
+        assert_eq!(
+            override_removed_still_covered(
+                &OverrideLine {
+                    cover_not_joined: Some(true),
+                    ..line
+                },
+                &clock
+            )
+            .as_str(),
+            "❌ Removed an override on [Payments](https://x/p): @Bob still covers for @Ana until 17:00, but @Bob hasn't joined the project yet, so nobody is paged in place of @Ana until they do."
         );
     }
 }
