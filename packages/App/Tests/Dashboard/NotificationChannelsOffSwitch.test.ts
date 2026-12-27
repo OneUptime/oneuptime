@@ -399,21 +399,37 @@ describe("no list of a person's methods offers Add while its channel is off", ()
         list === ChannelGatedMethodList.SMS ||
         list === ChannelGatedMethodList.Call;
 
-      expect(source).toContain(
-        isServerGated
-          ? "isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}"
-          : "isCreateable={isAddingOffered(channelState)}",
-      );
       expect(source).not.toContain("isCreateable={true}");
       expect(source).toContain(
         `<NotificationChannelOffPanel list={ChannelGatedMethodList.${list}} state={channelState} />`,
       );
-      // The empty list does not ask for one while it cannot be added.
-      expect(source).toMatch(
-        isServerGated
-          ? /noItemsMessage=\{ isChannelOff \|\| isServerUnableToSend \? getChannelGatedMethodList\(/
-          : /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
-      );
+
+      if (list === ChannelGatedMethodList.IncomingCallNumber) {
+        /*
+         * A person has at most one incoming call number, so adding is offered
+         * only in the empty state and gated on isAddingOffered(channelState).
+         */
+        expect(source).toContain("isCreateable={false}");
+        expect(source).toContain(
+          "const canAdd: boolean = isAddingOffered(channelState);",
+        );
+        expect(source).toContain(
+          "getChannelGatedMethodList( ChannelGatedMethodList.IncomingCallNumber, ).noItemsWhileOff",
+        );
+        expect(source).toContain("actions: canAdd ? [");
+      } else {
+        expect(source).toContain(
+          isServerGated
+            ? "isCreateable={!isServerUnableToSend && isAddingOffered(channelState)}"
+            : "isCreateable={isAddingOffered(channelState)}",
+        );
+        // The empty list does not ask for one while it cannot be added.
+        expect(source).toMatch(
+          isServerGated
+            ? /noItemsMessage=\{ isChannelOff \|\| isServerUnableToSend \? getChannelGatedMethodList\(/
+            : /noItemsMessage=\{ isChannelOff \? getChannelGatedMethodList\(/,
+        );
+      }
 
       if (isServerGated) {
         expect(source).toContain("<ServerCannotSendPanel");
