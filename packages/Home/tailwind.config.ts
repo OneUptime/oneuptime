@@ -119,6 +119,13 @@ export const DynamicClasses: Array<string> = [
   ...ReviewGlowColors.map((color: string): string => {
     return `hover:ring-${color}-200`;
   }),
+  /*
+   * Classes written by OpenTelemetry guides in rust/crates/ou-home/data/home-catalog.json.gz
+   * that no EJS view spells out directly.
+   */
+  "text-[0.85em]",
+  "box-decoration-clone",
+  "decoration-indigo-200",
 ];
 
 /*
@@ -189,6 +196,9 @@ export const BlogMarkdownClasses: Array<string> = [
   "text-gray-400",
   "rounded-xl",
   "shadow-sm",
+  "w-full",
+  "max-h-[32rem]",
+  "bg-black",
   "mt-2",
   "text-gray-500",
   "text-indigo-600",

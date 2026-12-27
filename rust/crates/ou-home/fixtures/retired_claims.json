@@ -1,0 +1,122 @@
+[
+  {
+    "pattern": "99\\.99\\s*%\\s*(?:uptime\\s*)?SLA",
+    "example": "99.99% uptime SLA",
+    "instead": "99.95% uptime target on Enterprise plans (99.9% on paid self-serve plans)."
+  },
+  {
+    "pattern": "99\\.00\\s*%\\s*SLA",
+    "example": "99.00% SLA",
+    "instead": "Best effort, no uptime commitment."
+  },
+  {
+    "pattern": "financial(?:ly)?[- ]backed\\s+(?:reliability\\s+)?guarantee",
+    "example": "financial-backed reliability guarantee",
+    "instead": "Service credits of up to 50% of monthly fees if we miss the target."
+  },
+  {
+    "pattern": "guarantee[ds]?\\s+(?:\\d+[- ])?(?:response|first[- ]response)\\s*times?",
+    "example": "guaranteed response times",
+    "instead": "One-hour first-response target for P1 issues, 24/7."
+  },
+  {
+    "pattern": "guaranteed\\s+1-hour\\s+response",
+    "example": "guaranteed 1-hour response time",
+    "instead": "One-hour P1 first-response target."
+  },
+  {
+    "pattern": "15\\s*minutes?\\s+for\\s+critical",
+    "example": "15 minutes for critical issues",
+    "instead": "One-hour first-response target for P1 issues, 24/7."
+  },
+  {
+    "pattern": "99\\.99%\\s*delivery\\s*guarantee",
+    "example": "99.99% delivery guarantee",
+    "instead": "Redundant delivery across email, SMS, voice, push, and chat, with escalation if an alert is not acknowledged."
+  },
+  {
+    "pattern": "17\\s*%\\s*discount",
+    "example": "Annual plans have a 17% discount",
+    "instead": "Annual billing is discounted; the annual price for each plan is shown in the table above."
+  },
+  {
+    "pattern": "certified\\s+compliant\\s+with",
+    "example": "certified compliant with 21 CFR Part 11",
+    "instead": "Controls that support 21 CFR Part 11, with validation documentation available. Validation of your system is yours to perform."
+  },
+  {
+    "pattern": "\\bnot\\s+open[- ]core\\b",
+    "example": "fully open-source, not open-core",
+    "instead": "Open source under Apache 2.0, with enterprise features in a separately licensed ee/ directory."
+  },
+  {
+    "pattern": "100\\s*%\\s*open[- ]source",
+    "example": "100% open source",
+    "instead": "Open source (Apache 2.0)."
+  },
+  {
+    "pattern": "\\b(?:OneUptime\\s+is|OneUptime\\s+as\\s+an?|we(?:'|’)re|we\\s+are)\\s+(?:fully|completely|entirely|100\\s*%)\\s+open[- ]source",
+    "example": "OneUptime is fully open-source",
+    "instead": "OneUptime is open source (Apache 2.0)."
+  },
+  {
+    "pattern": "\\b(?:entire|whole)\\s+(?:platform|thing)\\s+is\\s+(?:Apache|open[- ]source)",
+    "example": "the entire platform is Apache-2.0 open source",
+    "instead": "The core platform is Apache-2.0 open source."
+  },
+  {
+    "pattern": "\\bself-host(?:s|ed|ing)?\\s+the\\s+(?:entire|whole)\\s+(?:Apache|OneUptime|platform)|\\b(?:entire|whole)\\s+platform\\s+self-hosts\\b",
+    "example": "Self-host the entire Apache 2.0 platform for free",
+    "instead": "Self-host the Apache 2.0 Community Edition for free."
+  },
+  {
+    "pattern": "\\bhardened\\s+(?:enterprise(?:\\s+edition)?\\s+)?(?:container\\s+|docker\\s+)?images\\b",
+    "example": "Hardened Enterprise Edition container images",
+    "instead": "Enterprise Edition images, which add SCIM, audit logs, team compliance, custom roles, IP allowlists, and instance health dashboards."
+  },
+  {
+    "pattern": "\\bnot\\s+feature[- ]limited\\b|\\bno\\s+feature\\s+gates\\b|\\bcommunity\\s+edition\\s+is\\s+the\\s+(?:full\\s+feature\\s+set|complete\\s+product)",
+    "example": "the community edition is not feature-limited",
+    "instead": "The Community Edition includes the whole monitoring, incident, and observability platform."
+  },
+  {
+    "pattern": "\\b(?:self-host(?:ed|ing)?|Apache[- ]2\\.0)\\b[^.]{0,80}\\bwith\\s+the\\s+full\\s+feature\\s+set\\b",
+    "example": "self-hosted on your own infrastructure with the full feature set",
+    "instead": "Self-hosted on your own infrastructure with the full APM and observability feature set."
+  },
+  {
+    "pattern": "\\b(?:both\\s+editions\\s+are|community\\s+and\\s+enterprise\\s+(?:are|run))\\s+the\\s+same\\s+product\\b",
+    "example": "Community and Enterprise run the same product",
+    "instead": "The Enterprise Edition adds enterprise features on top of the same core platform."
+  },
+  {
+    "pattern": "\\b(?:entire|whole|full)\\s+(?:stack|platform)\\b[^.]{0,60}\\b(?:Apache|open\\s+license|permissive\\s+license)",
+    "example": "self-host the entire stack under Apache 2.0",
+    "instead": "Core platform under Apache 2.0; enterprise modules separately licensed."
+  },
+  {
+    "pattern": "\\bfully\\s+self-host(?:able|ed|ing)?(?:\\s+it)?,?\\s+(?:for\\s+free|at\\s+no\\s+(?:license\\s+)?cost)",
+    "example": "fully self-hostable for free",
+    "instead": "The Apache 2.0 Community Edition is free to self-host."
+  },
+  {
+    "pattern": "\\bself-host(?:s|ed|ing)?\\s+the\\s+(?:full|entire|whole|complete)\\s+stack\\b[^.]{0,40}\\b(?:for\\s+free|for\\s+nothing|at\\s+no\\s+(?:license\\s+)?cost)|\\b(?:full|entire|whole|complete)\\s+(?:platform|product)\\b[^.]{0,30}\\b(?:for\\s+free|for\\s+nothing|at\\s+no\\s+(?:license\\s+)?cost)",
+    "example": "self-host the full platform for free",
+    "instead": "Self-host the Apache 2.0 Community Edition for free."
+  },
+  {
+    "pattern": "\\bthe\\s+software\\s+is\\s+(?:open[- ]source\\s+and\\s+free|free\\s+and\\s+open[- ]source)\\b",
+    "example": "The software is open-source and free",
+    "instead": "The Apache 2.0 Community Edition is free to self-host."
+  },
+  {
+    "pattern": "\\b(?:free\\s+(?:to\\s+)?self-host\\w*|self-host\\w*\\s+for\\s+free|free\\s+self-hosting)\\W{1,4}run\\s+the\\s+(?:full|entire|whole|complete)\\s+platform\\b",
+    "example": "Free to self-host: Run the full platform on your own infrastructure.",
+    "instead": "Free to self-host: Run the Apache 2.0 Community Edition on your own infrastructure."
+  },
+  {
+    "pattern": "\\b(?:SCIM|audit\\s+log(?:s|ging)?)\\b[^.]{0,200}\\bremain(?:s|ing)?\\s+open[- ]source\\b|\\b(?:SCIM|audit\\s+log(?:s|ging)?)\\b[^.]{0,200}\\.\\s+Self-host(?:ing|ed)?\\b[^.]{0,40}\\bunder\\s+the\\s+Apache",
+    "example": "supports SCIM provisioning and audit logs while remaining open source",
+    "instead": "The core platform, including SAML and OIDC single sign-on, is open source (Apache 2.0) and self-hostable; SCIM and audit logs are part of the Enterprise Edition, licensed under the OneUptime Enterprise License."
+  }
+]
