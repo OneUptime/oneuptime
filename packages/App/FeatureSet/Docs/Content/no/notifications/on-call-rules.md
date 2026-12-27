@@ -25,7 +25,7 @@ flowchart TB
     ack["Du bekrefter"] -.->|"stopper resten"| third
 ```
 
-De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
+De fleste meldinger kan bekrefte tilkallingen: e-post, SMS og meldinger i WhatsApp, Telegram, Slack, Microsoft Teams og Mattermost har en bekreftelseslenke, og et anrop ber deg trykke 1. Kan du ikke ta en tilkalling, kan du eskalere den fra de samme meldingene, og et anrop ber deg trykke 2: policyen varsler neste nivå med en gang, og du blir ikke varslet om det igjen. Se [Eskaler en varsling](/docs/on-call/escalation-rules#eskaler-en-varsling). Hver tilkalling du får, står under **Brukerinnstillinger → Tilkallinger og anrop → Vaktlogger**, der **Vis tidslinje** viser hver sendte melding og hva som ble av den, slik varslingsloggen sier det: **Levert** for en SMS som operatøren har levert, **Lest** for en WhatsApp-melding du har åpnet, og **Ringer** mens et anrop fortsatt ringer.
 
 ### Hva et anrop sier
 

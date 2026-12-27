@@ -172,7 +172,7 @@ impl ChatReader<'_> {
             let page = self.page("incidents/settings/severity");
             let page = page.map_or_else(String::new, |page| format!(" ({page})"));
             return Err(ChatRefusal::Said(format!(
-                "An incident needs a severity, and this project has no incident severities yet. Add one in {} under Incidents → Settings → Incident Severity{page}, then try again.",
+                "An incident needs a severity, and this project has no incident severities yet. Add one in {} under Incidents → Settings → States & Severities → Incident Severity{page}, then try again.",
                 self.product_name
             )));
         }

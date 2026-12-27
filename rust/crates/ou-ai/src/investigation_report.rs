@@ -1171,9 +1171,9 @@ pub fn not_started_reason(
     };
     let more_settings = format!("{ai_settings_page} → More settings");
     let ai_logs_page = if kind == "alert" {
-        "Alerts → AI → Logs"
+        "Alerts → AI → Activity"
     } else {
-        "Incidents → AI → Logs"
+        "Incidents → AI → Activity"
     };
     let investigate_switch = format!("Investigate new {kind}s");
     let token_limit_name = format!(

@@ -45,7 +45,7 @@ const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
 /// Explanation shown in `ProbeOffline.hbs` for global probes.
 pub const GLOBAL_PROBE_OFFLINE_EMAIL_REASON: &str =
-    "This email is sent to you because you have listed this email as a notification email in the Admin Dashboard. To change this email, please visit the Admin Dashboard > Settings > Email.";
+    "This email is sent to you because you have listed this email as a notification email in the Admin Dashboard. To change this email, please visit Admin Dashboard > Settings > Notifications > Emails.";
 
 /// Explanation shown in `ProbeOffline.hbs` for project-owned custom probes.
 pub const PROJECT_PROBE_OFFLINE_EMAIL_REASON: &str =

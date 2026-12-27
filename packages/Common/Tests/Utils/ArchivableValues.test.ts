@@ -400,7 +400,7 @@ describe("getArchivedValueRefusalSentence", () => {
         names: ["[DONOTUSE] Very critical"],
       }),
     ).toBe(
-      '"[DONOTUSE] Very critical" is an archived incident severity and can\'t be picked. Choose another, or unarchive it in Incidents > Settings > Incident Severity.',
+      '"[DONOTUSE] Very critical" is an archived incident severity and can\'t be picked. Choose another, or unarchive it in Incidents > Settings > States & Severities > Incident Severity.',
     );
   });
 
@@ -433,7 +433,7 @@ describe("getArchivedValueRefusalSentence", () => {
         names: [""],
       }),
     ).toBe(
-      "This incident role is archived and can't be picked. Choose another, or unarchive it in Incidents > Settings > Incident Roles.",
+      "This incident role is archived and can't be picked. Choose another, or unarchive it in Incidents > Settings > Fields & Workflow > Incident Roles.",
     );
   });
 });

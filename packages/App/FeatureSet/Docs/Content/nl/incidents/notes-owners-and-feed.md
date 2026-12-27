@@ -162,7 +162,7 @@ Plaatshouders in een sjabloon — `{{incident.title}}`, `{{incident.state}}`, `{
 > [!IMPORTANT]
 > Lees de ingevulde notitie voordat je een openbare plaatst: `{{incident.affectedStatusPages}}` noemt elke statuspagina die het incident bereikt, en de abonnees van al die pagina's lezen het.
 
-Je beheert ze onder **Incidenten → Instellingen → Notitie-sjablonen** — de kaart heet **Openbare of privénotitiesjablonen voor incidenten** en het formulier is één pagina: **Sjabloonnaam** en **Sjabloonbeschrijving**, allebei verplicht, en dan de tekst. Zolang je er nog geen hebt, zegt het menu **Sjablonen** dat en linkt het daarnaartoe.
+Je beheert ze onder **Incidenten → Instellingen → Sjablonen en notities → Notitie-sjablonen** — de kaart heet **Openbare of privénotitiesjablonen voor incidenten** en het formulier is één pagina: **Sjabloonnaam** en **Sjabloonbeschrijving**, allebei verplicht, en dan de tekst. Zolang je er nog geen hebt, zegt het menu **Sjablonen** dat en linkt het daarnaartoe.
 
 ## Notities plaatsen vanuit Slack of Microsoft Teams
 
@@ -244,7 +244,7 @@ Het eigenlijke bericht dat abonnees krijgen, wordt per statuspagina en per kanaa
 
 ## Goedkeuring van openbare notities
 
-Een project kan zijn openbare notities laten goedkeuren voordat klanten ze lezen, zodat iemand een update, bijvoorbeeld over een beveiligingslek, controleert voordat hij de deur uitgaat. Goedkeuring staat uit tot een Projecteigenaar of Projectbeheerder haar aanzet en kiest wie goedkeurt: in **Incidenten → Instellingen → Goedkeuring van openbare notities** voor incidenten en incidentepisodes, en in **Gepland onderhoud → Instellingen → Goedkeuring van openbare notities** voor onderhoudsgebeurtenissen. Zie [Goedkeuring van openbare notities](/docs/incidents/settings#goedkeuring-van-openbare-notities).
+Een project kan zijn openbare notities laten goedkeuren voordat klanten ze lezen, zodat iemand een update, bijvoorbeeld over een beveiligingslek, controleert voordat hij de deur uitgaat. Goedkeuring staat uit tot een Projecteigenaar of Projectbeheerder haar aanzet en kiest wie goedkeurt: in **Incidenten → Instellingen → Sjablonen en notities → Goedkeuring van openbare notities** voor incidenten en incidentepisodes, en in **Gepland onderhoud → Instellingen → Goedkeuring van openbare notities** voor onderhoudsgebeurtenissen. Zie [Goedkeuring van openbare notities](/docs/incidents/settings#goedkeuring-van-openbare-notities).
 
 Zolang ze aanstaat, zegt de editor dat de notitie wordt gepubliceerd zodra ze is goedgekeurd en noemt hij wie haar goedkeurt, en wordt **Update plaatsen** **Ter goedkeuring versturen**. De notitie wordt opgeslagen met de badge **Wacht op goedkeuring** en toont eronder wie haar kan goedkeuren en, bij meerdere stappen, op welke ze wacht. Tot ze is goedgekeurd, geldt voor een notitie:
 

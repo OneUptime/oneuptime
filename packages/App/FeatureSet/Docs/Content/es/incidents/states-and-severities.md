@@ -82,7 +82,7 @@ Como la interfaz lee los nombres de los estados de forma dinámica, renombrar un
 Todo incidente nuevo empieza en tu estado de creación y espera ahí a que alguien lo reconozca. Cuando declaras uno tú mismo, lo normal es que seas tú quien responde: pasas a ser su Comandante de incidente al declararlo, y reconocerlo es un clic más. Un proyecto puede hacer que esos incidentes empiecen ya reconocidos.
 
 :::steps
-1. Abre **Incidentes → Ajustes → Estado del incidente** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Abre **Incidentes → Ajustes → Estados y gravedades → Estado del incidente** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Bajo la lista de estados, activa **Iniciar como reconocidos los incidentes declarados manualmente**. El interruptor se guarda en cuanto lo cambias.
 :::
 
@@ -106,7 +106,7 @@ Un estado que añades es un paso de tu respuesta que los tres iniciales no nombr
 :::steps
 ### Abrir la lista de estados
 
-Ve a **Incidentes → Ajustes → Estado del incidente**. La tarjeta **Estados de incidente** lista tus estados en su orden, una fila cada uno: un asa para arrastrarlo, su color y su nombre, cómo **Cuenta como** un incidente en él, y su descripción. La frase bajo el título lo dice claramente: los incidentes solo bajan por esta lista.
+Ve a **Incidentes → Ajustes → Estados y gravedades → Estado del incidente**. La tarjeta **Estados de incidente** lista tus estados en su orden, una fila cada uno: un asa para arrastrarlo, su color y su nombre, cómo **Cuenta como** un incidente en él, y su descripción. La frase bajo el título lo dice claramente: los incidentes solo bajan por esta lista.
 
 ### Crear el estado
 
@@ -172,7 +172,7 @@ La gravedad es obligatoria cuando declaras un incidente, y es obligatoria en cad
 
 ## Editar gravedades
 
-Ve a **Incidentes → Ajustes → Gravedad del incidente**. La misma forma que la página de estados: una fila por gravedad, de la más grave a la menos, arrastra una fila para cambiar su rango, **Crear Gravedad del incidente** añade una al final (la menos grave), con **Nombre**, **Descripción** y **Color** en el formulario, y el color ya elegido como en el formulario de estados.
+Ve a **Incidentes → Ajustes → Estados y gravedades → Gravedad del incidente**. La misma forma que la página de estados: una fila por gravedad, de la más grave a la menos, arrastra una fila para cambiar su rango, **Crear Gravedad del incidente** añade una al final (la menos grave), con **Nombre**, **Descripción** y **Color** en el formulario, y el color ya elegido como en el formulario de estados.
 
 El rango importa allí donde OneUptime compara gravedades: un episodio toma la gravedad de su incidente más grave, y los valores Critical y Warning de una recomendación de monitor corresponden a tu primera y tu segunda gravedad.
 

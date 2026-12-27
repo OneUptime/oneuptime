@@ -108,7 +108,7 @@ Flagget **Should be visible on status page?** (`isVisibleOnStatusPage`) er ikke 
 
 ### Detaljer — dine egendefinerte hendelsesfelt
 
-Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved opprettelse** slått på under **Hendelser → Innstillinger → Egendefinerte felt** — eller, når du erklærer fra en mal, når malens **Egendefinerte felt ved opprettelse** spør om et. Det spør om de feltene, i deres **Rekkefølge** — rekkefølgen de er dratt i på den innstillingssiden — med inndataene typen krever: en nedtrekksliste, et tall, en dato, en ja/nei-bryter, lang tekst eller formatert tekst i Markdown-redigeringsverktøyet. Det utelates også for noen som ikke kan lese prosjektets egendefinerte hendelsesfelt: på OneUptime Cloud krever det abonnementet **Growth** eller høyere og en rolle som kan se egendefinerte hendelsesfelt.
+Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved opprettelse** slått på under **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt** — eller, når du erklærer fra en mal, når malens **Egendefinerte felt ved opprettelse** spør om et. Det spør om de feltene, i deres **Rekkefølge** — rekkefølgen de er dratt i på den innstillingssiden — med inndataene typen krever: en nedtrekksliste, et tall, en dato, en ja/nei-bryter, lang tekst eller formatert tekst i Markdown-redigeringsverktøyet. Det utelates også for noen som ikke kan lese prosjektets egendefinerte hendelsesfelt: på OneUptime Cloud krever det abonnementet **Growth** eller høyere og en rolle som kan se egendefinerte hendelsesfelt.
 
 - Et felt som er merket **Påkrevd ved opprettelse**, må fylles ut før du kan erklære. Et påkrevd ja/nei-felt — en bekreftelse for eksempel — må være slått på.
 - En 0 eller en bryter som er slått av, er et svar og lagres som det.
@@ -125,7 +125,7 @@ Dette trinnet vises bare når minst ett egendefinert hendelsesfelt har **Vis ved
 
 Dette er det eneste stedet der en vaktpolicy knyttes direkte til en hendelse. Alvorlighetsgrader har ingen vaktpolicy — alvorlighetsgraden er en etikett, og den påvirker bare tilkalling som *treffkriterium* i en vaktregel. Regler som er satt opp under **Hendelser → Regler → Vaktregler**, legger policyene sine til på toppen av det du velger her; det endelige settet som kjører, er foreningen av begge uten duplikater. En hendelse som erklæres i en senere tilstand, kjører ingen av dem — se [Erklært allerede bekreftet eller løst](#erklært-allerede-bekreftet-eller-løst). I et prosjekt som lar hendelser erklært for hånd starte som bekreftet, starter din som bekreftet nettopp fordi du ikke velger noen policy her, og en linje under feltet sier det så lenge ingen er valgt: velg en for å få personene dens tilkalt.
 
-Selve rollene settes opp under **Hendelser → Innstillinger → Hendelsesroller**. Et nytt prosjekt har én, Hendelsesleder; legg til Responder, Communications Lead eller det prosessen din ellers trenger der. Velger du ingen som Hendelsesleder, blir du det når hendelsen erklæres.
+Selve rollene settes opp under **Hendelser → Innstillinger → Felt og arbeidsflyt → Hendelsesroller**. Et nytt prosjekt har én, Hendelsesleder; legg til Responder, Communications Lead eller det prosessen din ellers trenger der. Velger du ingen som Hendelsesleder, blir du det når hendelsen erklæres.
 
 ### Hvem som eier den
 
@@ -143,7 +143,7 @@ Fortsetter du å erklære den samme typen hendelse — det samme tittelmønstere
 3. Endre det som er annerledes denne gangen, gå deretter gjennom trinnene, og erklær som vanlig.
 :::
 
-Har prosjektet ditt ingen maler ennå, får du i stedet en dialog **Ingen hendelsesmaler** med en knapp **Create Template** som tar deg til **Hendelser → Innstillinger → Hendelsesmaler**.
+Har prosjektet ditt ingen maler ennå, får du i stedet en dialog **Ingen hendelsesmaler** med en knapp **Create Template** som tar deg til **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler**.
 
 Maler bygges med en egen veiviser i fire trinn — **Malinformasjon**, **Hendelsesdetaljer**, **Berørte ressurser**, **Vakt** — pluss trinnene **Egendefinerte felt** og **Egendefinerte felt ved opprettelse** etter **Berørte ressurser** når prosjektet ditt har egendefinerte hendelsesfelt. Malens **Innledende hendelsestilstand**, **Eiere** og **Etiketter** ligger under **Flere felt** på slutten av **Hendelsesdetaljer**. **Berørte ressurser** spør som erklæringsskjemaet gjør — **Monitorer**, deretter **Endre monitorstatus til**, deretter **Andre berørte ressurser**, med **Begrens til disse statussidene** under **Flere felt** — bortsett fra at en mal alltid spør om monitorstatusen: den gjelder også monitorene som velges når en hendelse erklæres fra malen. Dette er feltene:
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["Ingen gruppering,<br/>runbooks, KI,<br/>kanal eller SLA"]
 ```
 
-- **Ved eller etter den bekreftede tilstanden din** — **Bekreftet**, eller enhver tilstand som står under den i **Hendelser → Innstillinger → Hendelsesstatus** — kjører ingen vaktpolicy, så ingen tilkalles. Hendelsen nevner fortsatt policyene sine, dem du valgte og dem vaktregler legger til, og feeden sier hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ SLA-en, hvis en regel gir den en, starter allerede som besvart. Alt annet nedenfor kjører som for enhver ny hendelse.
+- **Ved eller etter den bekreftede tilstanden din** — **Bekreftet**, eller enhver tilstand som står under den i **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus** — kjører ingen vaktpolicy, så ingen tilkalles. Hendelsen nevner fortsatt policyene sine, dem du valgte og dem vaktregler legger til, og feeden sier hvorfor på én linje: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ SLA-en, hvis en regel gir den en, starter allerede som besvart. Alt annet nedenfor kjører som for enhver ny hendelse.
 - **Ved eller etter den løste tilstanden din** — **Løst**, eller enhver tilstand som står under den — er hendelsen over, så i tillegg kjører ingenting som reagerer på en live hendelse:
   - den grupperes ikke i en episode, som kunne tilkalle igjen;
   - ingen runbook-regel og ingen AI-regel handler på den;

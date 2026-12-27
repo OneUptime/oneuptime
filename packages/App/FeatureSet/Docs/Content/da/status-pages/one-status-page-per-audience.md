@@ -86,7 +86,7 @@ Vælgeren viser kun de statussider, personen kan læse, og hændelsesrollerne ka
 
 ### Bestem, hvad hver besked siger
 
-Under **Hændelser → Indstillinger → Brugerdefinerede felter** definerer du de brugerdefinerede hændelsesfelter, dit team svarer på hver gang, for eksempel `Impact` (en rulleliste), `Expected Resolution` (en dato og et klokkeslæt) og `Acknowledgement` (en ja/nej-kontakt). Træk dem i den **Rækkefølge**, du vil have dem spurgt om og vist i, og slå **Vis ved oprettelse** til, så erklæringsformularen spørger om dem, **Påkrævet ved oprettelse**, hvor et svar er et must, og **Medtag i abonnentnotifikationer** for dem, som alle målgrupper må læse. De står så i hver sides standard-e-mail. Se [Brugerdefinerede felter](/docs/incidents/settings#brugerdefinerede-felter).
+Under **Hændelser → Indstillinger → Felter og arbejdsgang → Brugerdefinerede felter** definerer du de brugerdefinerede hændelsesfelter, dit team svarer på hver gang, for eksempel `Impact` (en rulleliste), `Expected Resolution` (en dato og et klokkeslæt) og `Acknowledgement` (en ja/nej-kontakt). Træk dem i den **Rækkefølge**, du vil have dem spurgt om og vist i, og slå **Vis ved oprettelse** til, så erklæringsformularen spørger om dem, **Påkrævet ved oprettelse**, hvor et svar er et must, og **Medtag i abonnentnotifikationer** for dem, som alle målgrupper må læse. De står så i hver sides standard-e-mail. Se [Brugerdefinerede felter](/docs/incidents/settings#brugerdefinerede-felter).
 
 ### Giv hver sides e-mail sin egen branding (valgfrit)
 
@@ -115,7 +115,7 @@ Formularen advarer dig:
 
 Trinnet **Detaljer**, lige efter **Berørte ressourcer**, spørger om de brugerdefinerede hændelsesfelter, der er markeret med **Vis ved oprettelse** (se [Opret en hændelse](/docs/incidents/declaring-incidents)). Svarene går til hver side, hændelsen når: værdier i brugerdefinerede felter hører til hændelsen, ikke til en statusside.
 
-**Opret fra skabelon** udfylder feltet fra skabelonen. En skabelons sider angives på dens trin **Berørte ressourcer**, når du opretter den, og bagefter på dens kort **Statussideomfang** (**Hændelser → Indstillinger → Hændelsesskabeloner**). Som med de andre skabelonfelter vinder en liste, du selv angiver. En skabelons sider udfyldes også for en, der håndterer hændelser og ikke kan læse statussider: den, der satte skabelonen op, valgte dem for alle, der erklærer ud fra den.
+**Opret fra skabelon** udfylder feltet fra skabelonen. En skabelons sider angives på dens trin **Berørte ressourcer**, når du opretter den, og bagefter på dens kort **Statussideomfang** (**Hændelser → Indstillinger → Skabeloner og noter → Hændelsesskabeloner**). Som med de andre skabelonfelter vinder en liste, du selv angiver. En skabelons sider udfyldes også for en, der håndterer hændelser og ikke kan læse statussider: den, der satte skabelonen op, valgte dem for alle, der erklærer ud fra den.
 
 ### Hvem der får besked
 

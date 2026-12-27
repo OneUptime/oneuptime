@@ -162,7 +162,7 @@ I segnaposto di un modello — `{{incident.title}}`, `{{incident.state}}`, `{{in
 > [!IMPORTANT]
 > Rileggete la nota compilata prima di pubblicarne una pubblica: `{{incident.affectedStatusPages}}` nomina ogni pagina di stato che l'incidente raggiunge, e la leggono gli iscritti di tutte.
 
-Li gestite in **Incidenti → Impostazioni → Modelli di note** — la scheda si intitola **Modelli di nota pubblica o privata per gli incidenti** e il suo modulo è di una sola pagina: **Nome del modello** e **Descrizione del modello**, entrambi obbligatori, poi il corpo. Prima che ne abbiate uno, il menu **Modelli** lo dice e rimanda lì.
+Li gestite in **Incidenti → Impostazioni → Modelli e note → Modelli di note** — la scheda si intitola **Modelli di nota pubblica o privata per gli incidenti** e il suo modulo è di una sola pagina: **Nome del modello** e **Descrizione del modello**, entrambi obbligatori, poi il corpo. Prima che ne abbiate uno, il menu **Modelli** lo dice e rimanda lì.
 
 ## Pubblicare note da Slack o Microsoft Teams
 
@@ -244,7 +244,7 @@ Il messaggio che ricevono davvero gli iscritti viene generato da un modello per 
 
 ## Approvazione delle note pubbliche
 
-Un progetto può far approvare le sue note pubbliche prima che i clienti le leggano, così che qualcuno controlli un aggiornamento, per esempio su una violazione di sicurezza, prima che esca. L'approvazione è disattivata finché un Proprietario del progetto o un Amministratore del progetto non la attiva e sceglie chi approva: in **Incidenti → Impostazioni → Approvazione delle note pubbliche** per gli incidenti e gli episodi di incidente, e in **Manutenzione programmata → Impostazioni → Approvazione delle note pubbliche** per gli eventi di manutenzione. Vedete [Approvazione delle note pubbliche](/docs/incidents/settings#approvazione-delle-note-pubbliche).
+Un progetto può far approvare le sue note pubbliche prima che i clienti le leggano, così che qualcuno controlli un aggiornamento, per esempio su una violazione di sicurezza, prima che esca. L'approvazione è disattivata finché un Proprietario del progetto o un Amministratore del progetto non la attiva e sceglie chi approva: in **Incidenti → Impostazioni → Modelli e note → Approvazione delle note pubbliche** per gli incidenti e gli episodi di incidente, e in **Manutenzione programmata → Impostazioni → Approvazione delle note pubbliche** per gli eventi di manutenzione. Vedete [Approvazione delle note pubbliche](/docs/incidents/settings#approvazione-delle-note-pubbliche).
 
 Finché è attiva, l'editor dice che la nota viene pubblicata una volta approvata e nomina chi la approva, e **Pubblica aggiornamento** diventa **Invia per l'approvazione**. La nota viene salvata con il badge **In attesa di approvazione** e mostra sotto chi può approvarla e, se i passaggi sono più d'uno, quale attende. Finché non è approvata, una nota:
 

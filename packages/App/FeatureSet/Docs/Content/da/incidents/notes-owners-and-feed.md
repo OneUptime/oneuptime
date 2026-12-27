@@ -162,7 +162,7 @@ Pladsholdere i en skabelon — `{{incident.title}}`, `{{incident.state}}`, `{{in
 > [!IMPORTANT]
 > Læs den udfyldte note, før du slår en offentlig op: `{{incident.affectedStatusPages}}` nævner hver statusside, hændelsen når, og abonnenterne på dem alle læser den.
 
-Du administrerer dem under **Hændelser → Indstillinger → Noteskabeloner** — kortet hedder **Skabeloner til offentlige eller private noter for hændelser**, og dets formular er én side: **Skabelonnavn** og **Skabelonbeskrivelse**, begge påkrævet, og derefter teksten. Før du har nogen, siger menuen **Skabeloner** det og linker dertil.
+Du administrerer dem under **Hændelser → Indstillinger → Skabeloner og noter → Noteskabeloner** — kortet hedder **Skabeloner til offentlige eller private noter for hændelser**, og dets formular er én side: **Skabelonnavn** og **Skabelonbeskrivelse**, begge påkrævet, og derefter teksten. Før du har nogen, siger menuen **Skabeloner** det og linker dertil.
 
 ## Slå noter op fra Slack eller Microsoft Teams
 
@@ -244,7 +244,7 @@ Den faktiske besked, abonnenterne får, bygges med en skabelon pr. statusside og
 
 ## Godkendelse af offentlige noter
 
-Et projekt kan få sine offentlige noter godkendt, før kunderne læser dem, så nogen tjekker en opdatering, for eksempel om et sikkerhedsbrud, før den går ud. Godkendelse er slået fra, indtil en Projektejer eller Projektadministrator slår den til og vælger, hvem der godkender: under **Hændelser → Indstillinger → Godkendelse af offentlige noter** for hændelser og hændelsesepisoder, og under **Planlagt vedligeholdelse → Indstillinger → Godkendelse af offentlige noter** for vedligeholdelseshændelser. Se [Godkendelse af offentlige noter](/docs/incidents/settings#godkendelse-af-offentlige-noter).
+Et projekt kan få sine offentlige noter godkendt, før kunderne læser dem, så nogen tjekker en opdatering, for eksempel om et sikkerhedsbrud, før den går ud. Godkendelse er slået fra, indtil en Projektejer eller Projektadministrator slår den til og vælger, hvem der godkender: under **Hændelser → Indstillinger → Skabeloner og noter → Godkendelse af offentlige noter** for hændelser og hændelsesepisoder, og under **Planlagt vedligeholdelse → Indstillinger → Godkendelse af offentlige noter** for vedligeholdelseshændelser. Se [Godkendelse af offentlige noter](/docs/incidents/settings#godkendelse-af-offentlige-noter).
 
 Mens den er slået til, siger editoren, at noten offentliggøres, når den er godkendt, og nævner, hvem der godkender den, og **Slå opdatering op** bliver til **Send til godkendelse**. Noten gemmes med mærket **Venter på godkendelse** og viser under det, hvem der kan godkende den, og ved flere trin, hvilket den venter på. Indtil den er godkendt, gælder det for en note, at den:
 

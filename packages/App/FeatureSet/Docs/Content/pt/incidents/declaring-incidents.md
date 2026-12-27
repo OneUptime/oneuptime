@@ -108,7 +108,7 @@ O indicador **Should be visible on status page?** (`isVisibleOnStatusPage`) não
 
 ### Detalhes — seus campos personalizados de incidente
 
-Esta etapa só aparece quando pelo menos um campo personalizado de incidente tem **Mostrar na criação** ativado em **Incidentes → Configurações → Campos personalizados** — ou, quando você declara a partir de um modelo, quando os **Campos personalizados na criação** do modelo pedem um. Ela pede esses campos, na **Ordem** deles — a ordem em que são arrastados nessa página de configurações — com a entrada que o tipo pede: uma lista suspensa, um número, uma data, um interruptor sim/não, texto longo, ou texto formatado no editor Markdown. Ela também é omitida para quem não pode ler os campos personalizados de incidente do projeto: no OneUptime Cloud, é preciso o plano **Growth** ou superior, e uma função que possa ver os campos personalizados de incidente.
+Esta etapa só aparece quando pelo menos um campo personalizado de incidente tem **Mostrar na criação** ativado em **Incidentes → Configurações → Campos e fluxo de trabalho → Campos personalizados** — ou, quando você declara a partir de um modelo, quando os **Campos personalizados na criação** do modelo pedem um. Ela pede esses campos, na **Ordem** deles — a ordem em que são arrastados nessa página de configurações — com a entrada que o tipo pede: uma lista suspensa, um número, uma data, um interruptor sim/não, texto longo, ou texto formatado no editor Markdown. Ela também é omitida para quem não pode ler os campos personalizados de incidente do projeto: no OneUptime Cloud, é preciso o plano **Growth** ou superior, e uma função que possa ver os campos personalizados de incidente.
 
 - Um campo marcado como **Obrigatório na criação** precisa ser preenchido antes que você possa declarar. Um campo sim/não obrigatório — uma confirmação, por exemplo — precisa estar ativado.
 - Um 0 ou um interruptor deixado desativado é uma resposta, e é salvo como tal.
@@ -125,7 +125,7 @@ Esta etapa só aparece quando pelo menos um campo personalizado de incidente tem
 
 Este é o único lugar em que uma política de plantão é anexada diretamente a um incidente. As severidades não carregam política de plantão — a severidade é um rótulo, e só influencia o acionamento como *critério de correspondência* dentro de uma regra de plantão. As regras configuradas em **Incidentes → Regras → Regras de plantão** adicionam suas políticas ao que você escolher aqui; o conjunto final que é executado é a união das duas, sem duplicatas. Um incidente declarado em um estado posterior não executa nenhuma — veja [Declarado já confirmado ou resolvido](#declarado-já-confirmado-ou-resolvido). Em um projeto que faz os incidentes declarados manualmente começarem confirmados, o seu começa confirmado justamente quando você não escolhe nenhuma política aqui, e uma linha abaixo do campo avisa isso enquanto nenhuma estiver escolhida: escolha uma para que as pessoas dela sejam acionadas.
 
-As funções em si são configuradas em **Incidentes → Configurações → Funções de incidente**. Um projeto novo tem uma, Comandante do incidente; adicione ali Respondedor, Responsável pela comunicação ou o que mais seu processo precisar. Se você não escolher ninguém como Comandante do incidente, você se torna ele quando o incidente é declarado.
+As funções em si são configuradas em **Incidentes → Configurações → Campos e fluxo de trabalho → Funções de incidente**. Um projeto novo tem uma, Comandante do incidente; adicione ali Respondedor, Responsável pela comunicação ou o que mais seu processo precisar. Se você não escolher ninguém como Comandante do incidente, você se torna ele quando o incidente é declarado.
 
 ### Quem será o proprietário
 
@@ -143,7 +143,7 @@ Se você vive declarando o mesmo tipo de incidente — o mesmo padrão de títul
 3. Altere o que for diferente desta vez, e então percorra as etapas e declare como de costume.
 :::
 
-Se seu projeto ainda não tem modelos, você recebe em vez disso uma caixa de diálogo **Nenhum modelo de incidente**, com um botão **Create Template** que leva você a **Incidentes → Configurações → Modelos de incidentes**.
+Se seu projeto ainda não tem modelos, você recebe em vez disso uma caixa de diálogo **Nenhum modelo de incidente**, com um botão **Create Template** que leva você a **Incidentes → Configurações → Modelos e notas → Modelos de incidentes**.
 
 Os modelos são criados com seu próprio assistente de quatro etapas — **Informações do modelo**, **Detalhes do incidente**, **Recursos afetados**, **Plantão** — mais as etapas **Campos personalizados** e **Campos personalizados na criação** depois de **Recursos afetados** quando seu projeto tem campos personalizados de incidente. O **Estado Inicial do Incidente**, os **Proprietários** e os **Rótulos** do modelo ficam em **Mais campos** no fim de **Detalhes do incidente**. **Recursos afetados** pergunta como o formulário de declaração — **Monitores**, depois **Alterar status do monitor para**, depois **Outros recursos afetados**, com **Limitar a estas páginas de status** em **Mais campos** — exceto que um modelo sempre pergunta o status do monitor: ele também se aplica aos monitores escolhidos quando um incidente é declarado a partir do modelo. Estes são os campos:
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["Sem agrupamento,<br/>runbooks, IA,<br/>canal nem SLA"]
 ```
 
-- **No seu estado confirmado ou além** — **Confirmado**, ou qualquer estado colocado abaixo dele em **Incidentes → Configurações → Estado do incidente** — nenhuma política de plantão é executada, então ninguém é acionado. O incidente ainda lista suas políticas, as que você escolheu e as que as regras de plantão adicionam, e seu feed diz por quê em uma linha: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Seu SLA, se uma regra lhe der um, já começa como respondido. Todo o resto abaixo é executado como em qualquer incidente novo.
+- **No seu estado confirmado ou além** — **Confirmado**, ou qualquer estado colocado abaixo dele em **Incidentes → Configurações → Estados e gravidades → Estado do incidente** — nenhuma política de plantão é executada, então ninguém é acionado. O incidente ainda lista suas políticas, as que você escolheu e as que as regras de plantão adicionam, e seu feed diz por quê em uma linha: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Seu SLA, se uma regra lhe der um, já começa como respondido. Todo o resto abaixo é executado como em qualquer incidente novo.
 - **No seu estado resolvido ou além** — **Resolvido**, ou qualquer estado colocado abaixo dele — o incidente acabou, então, além disso, nada que responde a um incidente em andamento é executado:
   - ele não é agrupado em um episódio, o que poderia acionar de novo;
   - nenhuma regra de runbook e nenhuma regra de IA age sobre ele;

@@ -86,7 +86,7 @@ O seletor lista apenas as páginas de status que a pessoa pode ler, e as funçõ
 
 ### Decidir o que toda mensagem diz
 
-Em **Incidentes → Configurações → Campos personalizados**, defina os campos personalizados de incidente que sua equipe responde toda vez, por exemplo `Impact` (uma lista suspensa), `Expected Resolution` (uma data e hora) e `Acknowledgement` (um interruptor sim/não). Arraste-os para a **Ordem** em que você quer que sejam perguntados e listados, e ligue **Mostrar na criação** para que o formulário de declaração os peça, **Obrigatório na criação** onde uma resposta é indispensável, e **Incluir nas notificações aos assinantes** para os que todo público pode ler. Eles passam então a estar no e-mail padrão de toda página. Veja [Campos personalizados](/docs/incidents/settings#campos-personalizados).
+Em **Incidentes → Configurações → Campos e fluxo de trabalho → Campos personalizados**, defina os campos personalizados de incidente que sua equipe responde toda vez, por exemplo `Impact` (uma lista suspensa), `Expected Resolution` (uma data e hora) e `Acknowledgement` (um interruptor sim/não). Arraste-os para a **Ordem** em que você quer que sejam perguntados e listados, e ligue **Mostrar na criação** para que o formulário de declaração os peça, **Obrigatório na criação** onde uma resposta é indispensável, e **Incluir nas notificações aos assinantes** para os que todo público pode ler. Eles passam então a estar no e-mail padrão de toda página. Veja [Campos personalizados](/docs/incidents/settings#campos-personalizados).
 
 ### Personalizar o e-mail de cada página (opcional)
 
@@ -115,7 +115,7 @@ O formulário avisa você:
 
 A etapa **Detalhes**, logo depois de **Recursos afetados**, pede os campos personalizados de incidente marcados com **Mostrar na criação** (veja [Declarar um incidente](/docs/incidents/declaring-incidents)). As respostas dela vão para toda página que o incidente alcança: os valores de campos personalizados pertencem ao incidente, não a uma página de status.
 
-**Criar a partir de modelo** preenche o campo a partir do modelo. As páginas de um modelo são definidas na etapa **Recursos afetados** dele quando você o cria, e depois no cartão **Escopo de páginas de status** dele (**Incidentes → Configurações → Modelos de incidentes**). Como nos outros campos do modelo, uma lista que você mesmo define prevalece. As páginas de um modelo são preenchidas mesmo para um responsável que não pode ler páginas de status: quem configurou o modelo as escolheu para todos que declaram a partir dele.
+**Criar a partir de modelo** preenche o campo a partir do modelo. As páginas de um modelo são definidas na etapa **Recursos afetados** dele quando você o cria, e depois no cartão **Escopo de páginas de status** dele (**Incidentes → Configurações → Modelos e notas → Modelos de incidentes**). Como nos outros campos do modelo, uma lista que você mesmo define prevalece. As páginas de um modelo são preenchidas mesmo para um responsável que não pode ler páginas de status: quem configurou o modelo as escolheu para todos que declaram a partir dele.
 
 ### Quem será notificado
 

@@ -85,7 +85,8 @@ export const INCIDENT_SINGLE_MEMBERSHIP: EpisodeSingleMembershipKind = {
   nouns: INCIDENT_NOUNS,
   singularTitle: "Incident",
   rule: "an incident can be in only one episode in this project",
-  settingLocation: "Incidents > Settings > Episode Membership",
+  settingLocation:
+    "Incidents > Settings > Fields & Workflow > Episode Membership",
   inAnotherEpisodeReason: INCIDENT_IN_ANOTHER_EPISODE_REASON,
 };
 
@@ -94,7 +95,8 @@ export const ALERT_SINGLE_MEMBERSHIP: EpisodeSingleMembershipKind = {
   nouns: ALERT_NOUNS,
   singularTitle: "Alert",
   rule: "an alert can be in only one episode in this project",
-  settingLocation: "Alerts > Settings > Episode Membership",
+  settingLocation:
+    "Alerts > Settings > Templates & Fields > Episode Membership",
   inAnotherEpisodeReason: ALERT_IN_ANOTHER_EPISODE_REASON,
 };
 

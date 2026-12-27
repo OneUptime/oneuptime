@@ -91,7 +91,7 @@ Es ist ein Workflow wie jeder andere, Sie können also ändern, was er tut: nur 
 
 ### Schweregrade
 
-Huntress gibt jeder Vorfallsmeldung einen von drei Schweregraden. Die **Vorfallsschweregrad-ID** des Triggers ist der Vorfallsschweregrad, mit dem die Meldung öffnet: der, den seine Einstellung wählt, oder sonst die Rangfolge Ihrer Vorfallsschweregrade, wie **Vorfälle → Einstellungen → Vorfallsschweregrad** sie auflistet:
+Huntress gibt jeder Vorfallsmeldung einen von drei Schweregraden. Die **Vorfallsschweregrad-ID** des Triggers ist der Vorfallsschweregrad, mit dem die Meldung öffnet: der, den seine Einstellung wählt, oder sonst die Rangfolge Ihrer Vorfallsschweregrade, wie **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsschweregrad** sie auflistet:
 
 | Huntress-Schweregrad | Was Huntress damit meint | Einstellung | Vorfallsschweregrad, wenn die Einstellung leer ist |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ Der Workflow wurde gelöscht oder archiviert, sein Trigger ist nicht mehr **Hunt
 :::
 
 :::details Es wurde kein Vorfall geöffnet
-Öffnen Sie die Durchläufe des Workflows und den Durchlauf der Meldung. Ist **Vorfall aus einem anderen Tool** mit `This project has no incident severities to put the incident at.` fehlgeschlagen, legen Sie einen unter **Vorfälle → Einstellungen → Vorfallsschweregrad** an.
+Öffnen Sie die Durchläufe des Workflows und den Durchlauf der Meldung. Ist **Vorfall aus einem anderen Tool** mit `This project has no incident severities to put the incident at.` fehlgeschlagen, legen Sie einen unter **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsschweregrad** an.
 :::
 
 :::details Niemand wurde alarmiert

@@ -37,7 +37,7 @@ In **Incidenti dei membri**, **Rimuovi** su una riga, o sulle righe selezionate 
 
 ## Un solo episodio per incidente
 
-Un incidente può far parte di più episodi contemporaneamente. Perché ogni incidente faccia parte al massimo di un episodio, attivate **Un incidente può far parte di un solo episodio** in **Incidenti → Impostazioni → Appartenenza agli episodi**. Per gli avvisi, l'interruttore è **Un avviso può far parte di un solo episodio**, in **Avvisi → Impostazioni → Appartenenza agli episodi**. Entrambi sono disattivati finché non li attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarli.
+Un incidente può far parte di più episodi contemporaneamente. Perché ogni incidente faccia parte al massimo di un episodio, attivate **Un incidente può far parte di un solo episodio** in **Incidenti → Impostazioni → Campi e flusso di lavoro → Appartenenza agli episodi**. Per gli avvisi, l'interruttore è **Un avviso può far parte di un solo episodio**, in **Avvisi → Impostazioni → Modelli e campi → Appartenenza agli episodi**. Entrambi sono disattivati finché non li attivate, e solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarli.
 
 Finché è attivo, un incidente che fa parte di un episodio non viene aggiunto a nessun altro:
 

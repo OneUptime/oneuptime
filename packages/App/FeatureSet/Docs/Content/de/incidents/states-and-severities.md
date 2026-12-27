@@ -82,7 +82,7 @@ Weil die Oberfläche Statusnamen dynamisch liest, ändert eine Umbenennung, was 
 Jeder neue Vorfall beginnt in Ihrem Erstellungsstatus und wartet dort darauf, bestätigt zu werden. Melden Sie einen selbst, reagieren meist auch Sie darauf: Sie werden schon beim Melden sein Vorfall-Kommandant, und ihn zu bestätigen ist nur ein weiterer Klick. Ein Projekt kann diese Vorfälle stattdessen bestätigt beginnen lassen.
 
 :::steps
-1. Öffnen Sie **Vorfälle → Einstellungen → Vorfallsstatus** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Öffnen Sie **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Schalten Sie unter der Liste der Status **Manuell gemeldete Vorfälle als bestätigt starten** ein. Der Schalter speichert beim Umlegen sofort.
 :::
 
@@ -106,7 +106,7 @@ Ein Status, den Sie anlegen, ist ein Schritt Ihrer Reaktion, den die drei vorang
 :::steps
 ### Die Statusliste öffnen
 
-Gehen Sie zu **Vorfälle → Einstellungen → Vorfallsstatus**. Die Karte **Vorfallsstatus** listet Ihre Status in ihrer Reihenfolge, je eine Zeile: ein Griff zum Ziehen, Farbe und Name, was ein Vorfall darin **Zählt als** und die Beschreibung. Der Satz unter dem Titel sagt es klar: Vorfälle bewegen sich in dieser Liste nur nach unten.
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus**. Die Karte **Vorfallsstatus** listet Ihre Status in ihrer Reihenfolge, je eine Zeile: ein Griff zum Ziehen, Farbe und Name, was ein Vorfall darin **Zählt als** und die Beschreibung. Der Satz unter dem Titel sagt es klar: Vorfälle bewegen sich in dieser Liste nur nach unten.
 
 ### Den Status anlegen
 
@@ -172,7 +172,7 @@ Der Schweregrad ist beim Melden eines Vorfalls Pflicht und ebenso bei jeder Vorf
 
 ## Schweregrade bearbeiten
 
-Gehen Sie zu **Vorfälle → Einstellungen → Vorfallsschweregrad**. Derselbe Aufbau wie die Statusseite – eine Zeile pro Schweregrad, der schwerste zuerst, ziehen Sie eine Zeile, um ihren Rang zu ändern, und **Vorfallsschweregrad erstellen** fügt einen am Ende hinzu (den leichtesten), mit **Name**, **Beschreibung** und **Farbe** im Formular, die Farbe wie im Statusformular schon gewählt.
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsschweregrad**. Derselbe Aufbau wie die Statusseite – eine Zeile pro Schweregrad, der schwerste zuerst, ziehen Sie eine Zeile, um ihren Rang zu ändern, und **Vorfallsschweregrad erstellen** fügt einen am Ende hinzu (den leichtesten), mit **Name**, **Beschreibung** und **Farbe** im Formular, die Farbe wie im Statusformular schon gewählt.
 
 Der Rang zählt überall, wo OneUptime Schweregrade vergleicht: Eine Episode übernimmt den Schweregrad ihres schwersten Vorfalls, und Critical und Warning einer Monitor-Empfehlung entsprechen Ihrem ersten und zweiten Schweregrad.
 

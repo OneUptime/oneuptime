@@ -270,7 +270,7 @@ Alleen de statuspagina's die u kunt zien, krijgen een voorbeeld; de andere worde
 
 #### Aangepaste incidentvelden in meldingen
 
-Aangepaste incidentvelden met **Opnemen in meldingen aan abonnees** aan (onder **Incidenten → Instellingen → Aangepaste velden**) gaan mee met de berichten van het incident — aangemaakt, status gewijzigd, openbare notitie geplaatst of bijgewerkt, en postmortem. Dit werkt op elk abonnement dat aangepaste velden heeft; het vereist geen aangepast sjabloon en geen aangepaste SMTP.
+Aangepaste incidentvelden met **Opnemen in meldingen aan abonnees** aan (onder **Incidenten → Instellingen → Velden en workflow → Aangepaste velden**) gaan mee met de berichten van het incident — aangemaakt, status gewijzigd, openbare notitie geplaatst of bijgewerkt, en postmortem. Dit werkt op elk abonnement dat aangepaste velden heeft; het vereist geen aangepast sjabloon en geen aangepaste SMTP.
 
 - **E-mail** zet ze in het detailvak, onder de eigen rijen van het incident, in de **Volgorde** van de velden. Een veld waarvoor het incident geen waarde heeft, wordt weggelaten. Een ja/nee-veld leest **Ja** of **Nee**, een datum is de gekozen dag (dezelfde dag voor elke ontvanger, waar die ook is, voor een datum die in een tijdzone van UTC−10:59 tot UTC+13 is gekozen), een datum en tijd wordt getoond in de abonneetijdzones van de statuspagina, lange tekst behoudt zijn regels, en rich text wordt opgemaakt getoond, met dezelfde linkregels als notities. De ingesloten afbeeldingen ervan worden zichtbaar gemaakt voor de mensen naar wie het wordt verzonden, wanneer het eerste bericht dat het bevat wordt verzonden.
 - **Slack** en **Microsoft Teams** zetten ze op dezelfde manier, één per regel.

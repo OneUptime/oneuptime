@@ -86,7 +86,7 @@ Velgeren viser bare statussidene personen kan lese, og hendelsesrollene kan ikke
 
 ### Bestem hva hver melding sier
 
-Under **Hendelser → Innstillinger → Egendefinerte felt** definerer du de egendefinerte hendelsesfeltene teamet ditt svarer på hver gang, for eksempel `Impact` (en nedtrekksliste), `Expected Resolution` (en dato og et klokkeslett) og `Acknowledgement` (en ja/nei-bryter). Dra dem i den **Rekkefølge** du vil at de skal spørres om og vises i, og slå på **Vis ved opprettelse** slik at erklæringsskjemaet spør om dem, **Påkrevd ved opprettelse** der et svar er et must, og **Ta med i abonnentvarslinger** for dem som alle målgrupper kan lese. De står da i hver sides standard-e-post. Se [Egendefinerte felt](/docs/incidents/settings#egendefinerte-felt).
+Under **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt** definerer du de egendefinerte hendelsesfeltene teamet ditt svarer på hver gang, for eksempel `Impact` (en nedtrekksliste), `Expected Resolution` (en dato og et klokkeslett) og `Acknowledgement` (en ja/nei-bryter). Dra dem i den **Rekkefølge** du vil at de skal spørres om og vises i, og slå på **Vis ved opprettelse** slik at erklæringsskjemaet spør om dem, **Påkrevd ved opprettelse** der et svar er et must, og **Ta med i abonnentvarslinger** for dem som alle målgrupper kan lese. De står da i hver sides standard-e-post. Se [Egendefinerte felt](/docs/incidents/settings#egendefinerte-felt).
 
 ### Gi hver sides e-post sin egen merkevare (valgfritt)
 
@@ -115,7 +115,7 @@ Skjemaet advarer deg:
 
 Trinnet **Detaljer**, rett etter **Berørte ressurser**, spør om de egendefinerte hendelsesfeltene som er merket med **Vis ved opprettelse** (se [Opprette en hendelse](/docs/incidents/declaring-incidents)). Svarene går til hver side hendelsen når: verdier i egendefinerte felt tilhører hendelsen, ikke en statusside.
 
-**Opprett fra mal** fyller ut feltet fra malen. En mals sider angis på trinnet **Berørte ressurser** når du oppretter den, og etterpå på kortet **Statussideomfang** (**Hendelser → Innstillinger → Hendelsesmaler**). Som med de andre malfeltene vinner en liste du angir selv. En mals sider fylles ut også for en som håndterer hendelser og ikke kan lese statussider: den som satte opp malen, valgte dem for alle som erklærer ut fra den.
+**Opprett fra mal** fyller ut feltet fra malen. En mals sider angis på trinnet **Berørte ressurser** når du oppretter den, og etterpå på kortet **Statussideomfang** (**Hendelser → Innstillinger → Maler og notater → Hendelsesmaler**). Som med de andre malfeltene vinner en liste du angir selv. En mals sider fylles ut også for en som håndterer hendelser og ikke kan lese statussider: den som satte opp malen, valgte dem for alle som erklærer ut fra den.
 
 ### Hvem som blir varslet
 

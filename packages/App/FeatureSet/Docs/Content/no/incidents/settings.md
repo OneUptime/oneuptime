@@ -32,7 +32,7 @@ Brett ut **Regler**, så får du ni sider til: **Grupperingsregler**, **Vaktregl
 En hendelsesmal er et lagret skjelett av en hendelse. I stedet for å skrive den samme tittelen, den samme listen over monitorer og den samme vaktpolicyen på nytt hver gang betalingsklyngen vakler, lagrer du den én gang og erklærer fra den. På OneUptime Cloud krever hendelsesmaler planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Hendelsesmaler** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Hendelsesmaler**.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Hendelsesmaler**.
 2. Klikk på **Opprett Hendelsesmal**. Gi malen et navn på **Malinformasjon**, og fyll deretter ut hendelsen den erklærer, på **Hendelsesdetaljer**: en **Tittel**, en **Hendelsesalvor** og en **Beskrivelse**.
 3. Trykk **Neste** gjennom de valgfrie trinnene — ressursene den berører, de egendefinerte feltene og vaktpolicyene — og fyll ut det hver hendelse av denne typen har felles.
 4. Klikk på **Opprett Hendelsesmal** på det siste trinnet. Fra nå av tilbys malen av **Opprett fra mal** i listen over hendelser.
@@ -56,7 +56,7 @@ Noen raske regler:
 - Alle som kan redigere en mal, kan endre detaljene og de berørte ressursene, **Innledende hendelsestilstand** og **Endre monitorstatus til** inkludert: Prosjekteiere, Prosjektadministratorer og Prosjektmedlemmer, Hendelsesadministratorer og Hendelsesmedlemmer, og en rolle med **Edit Incident Template**.
 - Maler støtter import og eksport i JSON, så du kan flytte en mellom prosjekter.
 - Uten maler sier listen **Ingen hendelsesmaler ennå** med **Opprett Hendelsesmal** rett under.
-- Også uten maler åpner **Opprett fra mal** i listen over hendelser en dialog **Ingen hendelsesmaler** som sier hvor maler lages, og knappen **Create Template** åpner **Hendelser → Innstillinger → Hendelsesmaler**.
+- Også uten maler åpner **Opprett fra mal** i listen over hendelser en dialog **Ingen hendelsesmaler** som sier hvor maler lages, og knappen **Create Template** åpner **Hendelser → Innstillinger → Maler og notater → Hendelsesmaler**.
 
 ### Slik brukes en mal
 
@@ -121,7 +121,7 @@ Et felt som ikke står i listen, følger sine egne innstillinger, som med `Defau
 Notatmaler gir dem som responderer, ferdig tekst til oppdateringer om hendelsen, slik at en oppdatering på statussiden klokken tre om natten ikke skrives fra bunnen av av noen som er halvveis i søvne. På OneUptime Cloud krever notatmaler planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Notatmaler** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Maler for offentlige eller private notater for hendelser** — ett bibliotek dekker begge typer notater.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Notatmaler** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Maler for offentlige eller private notater for hendelser** — ett bibliotek dekker begge typer notater.
 2. Klikk på **Opprett Notatmal for hendelser**, og fyll ut den ene siden: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter selve **Notat**, i Markdown, påkrevd: teksten et notat starter med når malen velges.
 3. Lagre den. Malen tilbys av **Maler** på begge notatsidene, og av **Velg notatmal** i dialogene **Bekreft hendelse** og **Løs hendelse**.
 :::
@@ -161,7 +161,7 @@ Notatmaler dukker opp der du faktisk trenger dem: bekreftelsesdialogene **Bekref
 **Godkjenning av offentlige notater** får offentlige notater på hendelser og hendelsesepisoder godkjent før de publiseres, for oppdateringene som trenger et ekstra par øyne før kundene leser dem. Den er slått av i alle prosjekter til du slår den på.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Godkjenning av offentlige notater** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Godkjenning av offentlige notater** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klikk på **Legg til Godkjenningstrinn** under **Hvem godkjenner**, og velg trinnets **Godkjennere**: personer, team eller begge, der hvem som helst av dem kan godkjenne et notat for trinnet. Et **Navn**, som Juridisk, er valgfritt: notater som venter på trinnet, viser det.
 3. Slå på **Krev godkjenning før offentlige notater publiseres**. Fra da av venter et nytt offentlig notat, i likhet med en redigering av et publisert, til det er godkjent.
 :::
@@ -178,7 +178,7 @@ Bare Prosjekteiere og Prosjektadministratorer kan endre disse innstillingene, og
 
 ## Varslinger til abonnenter
 
-Når noen erklærer en hendelse, starter **Varsle statussideabonnenter** avkrysset, slik at abonnentene på statussiden hører om hendelsen med mindre den som erklærer den, fjerner avkrysningen. Hvis teamet ditt jobber med en hendelse før noen utenfor hører om den, kan du i stedet la boksen starte uten avkrysning: gå til **Hendelser → Innstillinger → Varslinger til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) og slå av **Varsle statussideabonnenter som standard**. Den er slått på i alle prosjekter til du slår den av, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.
+Når noen erklærer en hendelse, starter **Varsle statussideabonnenter** avkrysset, slik at abonnentene på statussiden hører om hendelsen med mindre den som erklærer den, fjerner avkrysningen. Hvis teamet ditt jobber med en hendelse før noen utenfor hører om den, kan du i stedet la boksen starte uten avkrysning: gå til **Hendelser → Innstillinger → Maler og notater → Varslinger til abonnenter** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) og slå av **Varsle statussideabonnenter som standard**. Den er slått på i alle prosjekter til du slår den av, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever.
 
 Så lenge den er slått av, starter boksen uten avkrysning på **Erklær ny hendelse**, enten hendelsen erklæres fra hendelseslisten, en mal, et varsel eller en monitor, og beskrivelsen sier at den ikke er avkrysset som standard i dette prosjektet. Abonnentene får bare beskjed hvis den som erklærer, krysser av. På sammendraget, før du sender, står **Endre til Ja** ved siden av **Nei** og krysser av i boksen uten at du går tilbake til **Berørte ressurser**. Det tilbys ikke for en privat hendelse, som ingen statusside viser. Bryteren endrer bare hvordan boksen starter: hendelsen lagrer hvordan boksen ble latt være, og en hendelse som er erklært uten varsling, forblir stille, slik [Opprette en hendelse](/docs/incidents/declaring-incidents) beskriver.
 
@@ -189,7 +189,7 @@ Hendelsesskjemaene i Slack og Microsoft Teams spør også: boksen deres starter 
 En mal for etteranalyse er skjelettet til rapporten du lager etter en hendelse — overskriftene, oppfordringene, de faste spørsmålene — slik at hver gjennomgang i prosjektet følger samme form. På OneUptime Cloud krever maler for etteranalyse planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Postmortem-maler** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-maler**.
+1. Gå til **Hendelser → Innstillinger → Maler og notater → Postmortem-maler** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-maler**.
 2. Klikk på **Opprett Mal for etteranalyse av hendelser**, og fyll ut den ene siden: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter **Mal for etteranalyse**, selve teksten, i Markdown, påkrevd.
 3. Lagre den. Siden **Etteranalyse** for hver hendelse tilbyr nå **Bruk mal**: i menyen **⋯** på kortet **Etteranalyse**, og i **Begynn med**, under etteranalysen, så lenge den er tom.
 :::
@@ -198,7 +198,7 @@ Du bruker en fra hendelsen, ikke fra innstillingene. Åpne en hendelse, velg **E
 
 ## Statuser for etteranalyse
 
-Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
+Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Maler og notater → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
 
 **Ikke startet**, **Utkast** og **Fullført** er innebygde: OneUptime flytter etteranalyser til dem etter hvert som de skrives og publiseres, så de kan gis nytt navn, men ikke slettes eller arkiveres. Hvor en status står, avgjør om en etteranalyse i den fortsatt mangler, vist under **Teller som**. Se [Etteranalyser](/docs/incidents/postmortems#følg-hvor-langt-hver-etteranalyse-har-kommet).
 
@@ -207,7 +207,7 @@ Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse,
 Med egendefinerte felt bærer du dine egne metadata på hver hendelse — navnet på en intern tjeneste, en referanse til en endringssak, et kundenivå — og stiller de samme spørsmålene hver gang en hendelse erklæres, som påvirkningen og når den forventes løst. På OneUptime Cloud krever egendefinerte felt planen **Growth** eller høyere.
 
 :::steps
-1. Gå til **Hendelser → Innstillinger → Egendefinerte felt** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden heter **Egendefinerte hendelsesfelt** og viser feltene i **Rekkefølge**, hvert bare med **Feltnavn** og **Felttype**.
+1. Gå til **Hendelser → Innstillinger → Felt og arbeidsflyt → Egendefinerte felt** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden heter **Egendefinerte hendelsesfelt** og viser feltene i **Rekkefølge**, hvert bare med **Feltnavn** og **Felttype**.
 2. Klikk på **Opprett Egendefinert felt for hendelser**, og fyll ut **Feltnavn**, **Feltbeskrivelse** og **Felttype** — og, for en nedtrekkslistetype, alternativene, rett under typen.
 3. For å spørre om feltet hver gang en hendelse erklæres åpner du **Flere felt** og slår på **Vis ved opprettelse**, og **Påkrevd ved opprettelse** hvis det må besvares.
 4. Lagre det, og dra deretter raden i grepet dit feltet skal stå. **Rediger** på raden til et felt åpner resten av innstillingene.
@@ -380,7 +380,7 @@ Utelat `sort_order`, så havner et nytt felt nederst i listen. Et tall du gir, b
 
 En måling er tiden mellom to øyeblikk i en hendelse. **Tid til bekreftelse** er tiden fra en hendelse erklæres til noen bekrefter den; **tid til løsning** går fra den erklæres til den er løst. Du setter opp en måling én gang, og OneUptime regner den ut for hver hendelse, også tidligere hendelser, og viser den i et diagram, slik at du kan se om teamet ditt blir raskere.
 
-Gå til **Hendelser → Innstillinger → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og velg **Opprett Incident Measurement**. Hver definisjon har et **navn**, et **startpunkt** og et **sluttpunkt**. Den permanente **nøkkelen** dannes fra navnet mens du skriver det — "Time to Detect" får `time-to-detect` — så det er ingenting å fylle ut. For å velge en egen nøkkel velger du **Rediger** ved siden av den før du oppretter målingen.
+Gå til **Hendelser → Innstillinger → Felt og arbeidsflyt → Målinger** (`/dashboard/{projectId}/incidents/settings/measurements`), og velg **Opprett Incident Measurement**. Hver definisjon har et **navn**, et **startpunkt** og et **sluttpunkt**. Den permanente **nøkkelen** dannes fra navnet mens du skriver det — "Time to Detect" får `time-to-detect` — så det er ingenting å fylle ut. For å velge en egen nøkkel velger du **Rediger** ved siden av den før du oppretter målingen.
 
 ```mermaid title="En måling er tiden mellom to øyeblikk"
 flowchart TB
@@ -389,7 +389,7 @@ flowchart TB
     resolved -->|"Tid til etteranalyse"| postmortem["Etteranalysen blir publisert"]
 ```
 
-Varsler og vedlikeholdshendelser har den samme funksjonen, under **Varsler → Innstillinger → Målinger** og **Planlagt vedlikehold → Innstillinger → Målinger**. Alt nedenfor gjelder for alle tre, hver med sine egne øyeblikk.
+Varsler og vedlikeholdshendelser har den samme funksjonen, under **Varsler → Innstillinger → Maler og felt → Målinger** og **Planlagt vedlikehold → Innstillinger → Målinger**. Alt nedenfor gjelder for alle tre, hver med sine egne øyeblikk.
 
 ### Ferdige målinger
 
@@ -513,14 +513,14 @@ Kommer du fra et verktøy med deklarative definisjoner av målinger, kan de over
 | Time to Mitigate        | **Noe annet**: **Hendelsen blir erklært** → **Hendelsen går over i en tilstand du velger**, en tilstand **Mitigated** du legger til mellom Bekreftet og Løst |
 | Time to Resolve         | Den ferdige **Tid til løsning**                                                                     |
 
-Time to Mitigate trenger en tilstand som ikke finnes som standard. Legg den til under **Hendelser → Innstillinger → Hendelsesstatus** — en ny tilstand legges til rett over den løste tilstanden, og du kan dra den hvor som helst mellom de andre.
+Time to Mitigate trenger en tilstand som ikke finnes som standard. Legg den til under **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus** — en ny tilstand legges til rett over den løste tilstanden, og du kan dra den hvor som helst mellom de andre.
 
 > [!NOTE]
 > **Én ting å vite om historikken.** En måling du oppretter i dag, regnes også ut for tidligere hendelser, i bakgrunnen: verdien på hver hendelse og punktet i diagrammet. Å endre hvor en måling starter eller slutter, eller enheten, regner den ut på nytt for hver hendelse. Vil du beholde de gamle tallene, oppretter du en ny måling i stedet.
 
 ## Hendelsesroller
 
-Hendelsesroller er de navngitte oppgavene du tildeler folk under en respons. Definer dem under **Hendelser → Innstillinger → Hendelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser navnet og beskrivelsen til hver rolle.
+Hendelsesroller er de navngitte oppgavene du tildeler folk under en respons. Definer dem under **Hendelser → Innstillinger → Felt og arbeidsflyt → Hendelsesroller** (`/dashboard/{projectId}/incidents/settings/roles`). Tabellen viser navnet og beskrivelsen til hver rolle.
 
 Et nytt prosjekt starter med én rolle, **Hendelsesleder**, personen som har ansvaret for responsen. OneUptime fyller den ut for deg: erklærer du en hendelse fra dashbordet uten å velge noen til rollen, blir du dens Hendelsesleder, og en hendelse som fortsatt ikke har en, får den første personen som endrer tilstanden, med mindre vedkommende allerede har en annen rolle på den. Hendelsesleder kan få nytt navn, men ikke slettes, og den har alltid én person. **Slett** for den er låst og sier hvorfor.
 
@@ -586,7 +586,7 @@ Varsler og vedlikeholdshendelser har det samme kortet på sidene sine **Nummerer
 
 ## Brytere for tilknyttede varsler
 
-Å knytte varsler til en hendelse endrer aldri i seg selv tilstanden deres. Tre prosjektbrytere, på kortet **Tilknyttede varsler** under **Hendelser → Innstillinger → Tilknyttede varsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), holder hendelsen og de tilknyttede varslene i takt: de to første lar hendelsen ta de tilknyttede varslene med seg, og den tredje lar varslene løse hendelsen:
+Å knytte varsler til en hendelse endrer aldri i seg selv tilstanden deres. Tre prosjektbrytere, på kortet **Tilknyttede varsler** under **Hendelser → Innstillinger → Felt og arbeidsflyt → Tilknyttede varsler** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), holder hendelsen og de tilknyttede varslene i takt: de to første lar hendelsen ta de tilknyttede varslene med seg, og den tredje lar varslene løse hendelsen:
 
 - **Bekreft tilknyttede varsler når hendelsen bekreftes** — å bekrefte hendelsen bekrefter hvert tilknyttet varsel som ikke er bekreftet ennå, noe som stopper vaktens eskaleringer for de varslene.
 - **Løs tilknyttede varsler når hendelsen løses** — å løse hendelsen løser hvert tilknyttet varsel som ikke er løst ennå, unntatt et varsel som fortsatt er knyttet til en annen hendelse som ikke er løst.
@@ -596,7 +596,7 @@ De to første er slått på i nye prosjekter; et prosjekt som ble opprettet før
 
 ## Medlemskap i episoder
 
-En hendelse kan være i flere episoder samtidig. **Hendelser → Innstillinger → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én bryter, **En hendelse kan bare være i én episode**: så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før den er tatt ut av den episoden. Den er slått av til du slår den på, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever. Å slå den på tar ingen hendelse ut av en episode. [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse) beskriver hva hver måte å legge til på gjør så lenge den er slått på.
+En hendelse kan være i flere episoder samtidig. **Hendelser → Innstillinger → Felt og arbeidsflyt → Medlemskap i episoder** (`/dashboard/{projectId}/incidents/settings/episode-membership`) har én bryter, **En hendelse kan bare være i én episode**: så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen, verken fra dashbordet eller via API-et, en arbeidsflyt eller en grupperingsregel, før den er tatt ut av den episoden. Den er slått av til du slår den på, og lagres så snart du slår den om. Bare Prosjekteiere og Prosjektadministratorer kan endre den; for alle andre er bryteren låst og sier hvilken tillatelse den krever. Å slå den på tar ingen hendelse ut av en episode. [Én episode per hendelse](/docs/incidents/episodes#én-episode-per-hendelse) beskriver hva hver måte å legge til på gjør så lenge den er slått på.
 
 ## Vaktpolicy
 

@@ -37,7 +37,7 @@ On **Member Incidents**, **Remove** on a row, or on the selected rows from **Bul
 
 ## One episode per incident
 
-An incident can be in several episodes at once. To keep each incident in one episode at most, turn on **An incident can be in only one episode** in **Incidents → Settings → Episode Membership**. For alerts, the switch is **An alert can be in only one episode**, in **Alerts → Settings → Episode Membership**. Both are off until you turn them on, and only Project Owners and Project Admins can change them.
+An incident can be in several episodes at once. To keep each incident in one episode at most, turn on **An incident can be in only one episode** in **Incidents → Settings → Fields & Workflow → Episode Membership**. For alerts, the switch is **An alert can be in only one episode**, in **Alerts → Settings → Templates & Fields → Episode Membership**. Both are off until you turn them on, and only Project Owners and Project Admins can change them.
 
 While it is on, an incident that is in an episode is not added to another one:
 

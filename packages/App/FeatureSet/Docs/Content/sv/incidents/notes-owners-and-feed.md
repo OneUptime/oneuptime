@@ -162,7 +162,7 @@ Platshållare i en mall — `{{incident.title}}`, `{{incident.state}}`, `{{incid
 > [!IMPORTANT]
 > Läs den ifyllda anteckningen innan du publicerar en offentlig: `{{incident.affectedStatusPages}}` nämner varje statussida som incidenten når, och prenumeranterna på alla av dem läser den.
 
-Du hanterar dem under **Incidenter → Inställningar → Anteckningsmallar** — kortet heter **Mallar för offentliga eller privata anteckningar för incidenter** och dess formulär är en sida: **Mallnamn** och **Mallbeskrivning**, båda obligatoriska, och sedan texten. Innan du har några säger menyn **Mallar** det och länkar dit.
+Du hanterar dem under **Incidenter → Inställningar → Mallar och anteckningar → Anteckningsmallar** — kortet heter **Mallar för offentliga eller privata anteckningar för incidenter** och dess formulär är en sida: **Mallnamn** och **Mallbeskrivning**, båda obligatoriska, och sedan texten. Innan du har några säger menyn **Mallar** det och länkar dit.
 
 ## Publicera anteckningar från Slack eller Microsoft Teams
 
@@ -244,7 +244,7 @@ Det faktiska meddelandet som prenumeranterna får byggs med en mall per statussi
 
 ## Godkännande av offentliga anteckningar
 
-Ett projekt kan låta sina offentliga anteckningar godkännas innan kunderna läser dem, så att någon kontrollerar en uppdatering, till exempel om ett säkerhetsintrång, innan den går ut. Godkännande är avstängt tills en Projektägare eller Projektadministratör slår på det och väljer vem som godkänner: under **Incidenter → Inställningar → Godkännande av offentliga anteckningar** för incidenter och incidentepisoder, och under **Schemalagt underhåll → Inställningar → Godkännande av offentliga anteckningar** för underhållshändelser. Se [Godkännande av offentliga anteckningar](/docs/incidents/settings#godkännande-av-offentliga-anteckningar).
+Ett projekt kan låta sina offentliga anteckningar godkännas innan kunderna läser dem, så att någon kontrollerar en uppdatering, till exempel om ett säkerhetsintrång, innan den går ut. Godkännande är avstängt tills en Projektägare eller Projektadministratör slår på det och väljer vem som godkänner: under **Incidenter → Inställningar → Mallar och anteckningar → Godkännande av offentliga anteckningar** för incidenter och incidentepisoder, och under **Schemalagt underhåll → Inställningar → Godkännande av offentliga anteckningar** för underhållshändelser. Se [Godkännande av offentliga anteckningar](/docs/incidents/settings#godkännande-av-offentliga-anteckningar).
 
 Medan det är påslaget säger redigeraren att anteckningen publiceras när den har godkänts och nämner vem som godkänner den, och **Publicera uppdatering** blir **Skicka för godkännande**. Anteckningen sparas med märket **Väntar på godkännande** och visar under det vem som kan godkänna den och, när det finns flera steg, vilket den väntar på. Tills den har godkänts gäller för en anteckning att den:
 

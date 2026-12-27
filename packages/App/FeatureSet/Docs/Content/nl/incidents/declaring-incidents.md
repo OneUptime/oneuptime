@@ -108,7 +108,7 @@ De vlag **Should be visible on status page?** (`isVisibleOnStatusPage`) staat ni
 
 ### Details — je aangepaste incidentvelden
 
-Deze stap verschijnt alleen als minstens één aangepast incidentveld **Tonen bij aanmaken** aan heeft staan onder **Incidenten → Instellingen → Aangepaste velden** — of, als je vanuit een sjabloon meldt, als de **Aangepaste velden bij aanmaken** van het sjabloon om een veld vragen. Hij vraagt om die velden, in hun **Volgorde** — de volgorde waarin ze op die instellingenpagina zijn gesleept — met de invoer die hun type vraagt: een vervolgkeuzelijst, een getal, een datum, een ja/nee-schakelaar, lange tekst, of opgemaakte tekst in de Markdown-editor. Hij wordt ook weggelaten voor iemand die de aangepaste incidentvelden van het project niet kan lezen: in OneUptime Cloud is daarvoor het abonnement **Growth** of hoger nodig, en een rol die aangepaste incidentvelden kan bekijken.
+Deze stap verschijnt alleen als minstens één aangepast incidentveld **Tonen bij aanmaken** aan heeft staan onder **Incidenten → Instellingen → Velden en workflow → Aangepaste velden** — of, als je vanuit een sjabloon meldt, als de **Aangepaste velden bij aanmaken** van het sjabloon om een veld vragen. Hij vraagt om die velden, in hun **Volgorde** — de volgorde waarin ze op die instellingenpagina zijn gesleept — met de invoer die hun type vraagt: een vervolgkeuzelijst, een getal, een datum, een ja/nee-schakelaar, lange tekst, of opgemaakte tekst in de Markdown-editor. Hij wordt ook weggelaten voor iemand die de aangepaste incidentvelden van het project niet kan lezen: in OneUptime Cloud is daarvoor het abonnement **Growth** of hoger nodig, en een rol die aangepaste incidentvelden kan bekijken.
 
 - Een veld dat als **Verplicht bij aanmaken** is gemarkeerd, moet zijn ingevuld voordat je kunt melden. Een verplichte ja/nee-schakelaar — een bevestiging bijvoorbeeld — moet aanstaan.
 - Een 0 of een schakelaar die uit blijft, is een antwoord, en wordt als zodanig opgeslagen.
@@ -125,7 +125,7 @@ Deze stap verschijnt alleen als minstens één aangepast incidentveld **Tonen bi
 
 Dit is de enige plek waar bereikbaarheidsbeleid rechtstreeks aan een incident wordt gehangen. Ernstniveaus dragen geen bereikbaarheidsbeleid — ernst is een label, en beïnvloedt het oproepen alleen als *criterium* binnen een bereikbaarheidsregel. Regels die zijn ingesteld onder **Incidenten → Regels → Bereikbaarheidsregels** voegen hun beleid toe aan wat je hier kiest; wat uiteindelijk wordt uitgevoerd, is de vereniging van beide, zonder dubbelingen. Een incident dat in een latere status wordt gemeld, voert er geen van uit — zie [Al bevestigd of opgelost gemeld](#al-bevestigd-of-opgelost-gemeld). In een project dat met de hand gemelde incidenten al bevestigd laat beginnen, begint het jouwe bevestigd juist doordat je hier geen beleid kiest, en een regel onder het veld zegt dat zolang er geen is gekozen: kies er een om zijn mensen te laten oproepen.
 
-De rollen zelf stel je in onder **Incidenten → Instellingen → Incidentrollen**. Een nieuw project heeft er één, Incident Commander; voeg daar Responder, Communications Lead of wat je proces verder nodig heeft toe. Kies je niemand als Incident Commander, dan word jij dat wanneer het incident wordt gemeld.
+De rollen zelf stel je in onder **Incidenten → Instellingen → Velden en workflow → Incidentrollen**. Een nieuw project heeft er één, Incident Commander; voeg daar Responder, Communications Lead of wat je proces verder nodig heeft toe. Kies je niemand als Incident Commander, dan word jij dat wanneer het incident wordt gemeld.
 
 ### Wie de eigenaar wordt
 
@@ -143,7 +143,7 @@ Meld je steeds hetzelfde soort incident — hetzelfde titelpatroon, dezelfde ern
 3. Wijzig wat er deze keer anders is, loop dan de stappen door en meld zoals gewoonlijk.
 :::
 
-Heeft je project nog geen sjablonen, dan krijg je in plaats daarvan een dialoogvenster **Geen incidentsjablonen**, met een knop **Create Template** die je naar **Incidenten → Instellingen → Incident-sjablonen** brengt.
+Heeft je project nog geen sjablonen, dan krijg je in plaats daarvan een dialoogvenster **Geen incidentsjablonen**, met een knop **Create Template** die je naar **Incidenten → Instellingen → Sjablonen en notities → Incident-sjablonen** brengt.
 
 Sjablonen worden gebouwd met hun eigen wizard van vier stappen — **Sjablooninformatie**, **Incidentdetails**, **Getroffen middelen**, **Bereikbaarheid** — plus de stappen **Aangepaste velden** en **Aangepaste velden bij aanmaken** na **Getroffen middelen** als je project aangepaste incidentvelden heeft. De **Initiële incidentstatus**, **Eigenaren** en **Labels** van het sjabloon staan onder **Meer velden** aan het eind van **Incidentdetails**. **Getroffen middelen** vraagt zoals het meldformulier — **Monitoren**, dan **Monitorstatus wijzigen naar**, dan **Andere getroffen resources**, met **Beperken tot deze statuspagina's** onder **Meer velden** — behalve dat een sjabloon altijd om de monitorstatus vraagt: die geldt ook voor de monitoren die worden gekozen wanneer een incident vanuit het sjabloon wordt gemeld. Dit zijn de velden:
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["Geen groepering,<br/>runbooks, AI,<br/>kanaal of SLA"]
 ```
 
-- **Bij of voorbij je bevestigde status** — **Bevestigd**, of elke status die eronder staat onder **Incidenten → Instellingen → Status incident** — wordt er geen bereikbaarheidsbeleid uitgevoerd, dus niemand wordt opgeroepen. Het incident noemt nog steeds zijn beleid, het beleid dat je koos en het beleid dat bereikbaarheidsregels toevoegen, en zijn feed zegt in één regel waarom: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Zijn SLA, als een regel het er een geeft, begint al als beantwoord. Al het andere hieronder wordt uitgevoerd zoals voor elk nieuw incident.
+- **Bij of voorbij je bevestigde status** — **Bevestigd**, of elke status die eronder staat onder **Incidenten → Instellingen → Statussen en ernst → Status incident** — wordt er geen bereikbaarheidsbeleid uitgevoerd, dus niemand wordt opgeroepen. Het incident noemt nog steeds zijn beleid, het beleid dat je koos en het beleid dat bereikbaarheidsregels toevoegen, en zijn feed zegt in één regel waarom: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Zijn SLA, als een regel het er een geeft, begint al als beantwoord. Al het andere hieronder wordt uitgevoerd zoals voor elk nieuw incident.
 - **Bij of voorbij je opgeloste status** — **Opgelost**, of elke status die eronder staat — is het incident voorbij, dus bovendien draait niets wat op een live incident reageert:
   - het wordt niet in een episode gegroepeerd, wat opnieuw zou kunnen oproepen;
   - geen runbook-regel en geen AI-regel grijpt erop in;

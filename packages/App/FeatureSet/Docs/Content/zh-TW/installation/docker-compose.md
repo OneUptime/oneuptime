@@ -1931,7 +1931,7 @@ echo "SELECT pg_drop_replication_slot('old_standby');" | sh Scripts/Install/With
 :::
 
 :::details 你需要某個服務的 DEBUG 行
-在 Admin Dashboard 中開啟 **OneUptime 健康狀態 > 診斷記錄**，然後提高某一個服務的日誌層級：應用程式、worker（連同 critical worker）、telemetry writer、全域探測器或全域 Runner。選擇層級和持續時間：15 分鐘、1 小時或 4 小時。不會重新啟動任何東西，因此你正在偵錯的狀況會保持原樣。應用程式、worker 和 telemetry writer 會在 10 秒內以該層級記錄；隨附的探測器和全域 Runner 則從下一次報到起（一分鐘內）開始。時間到了，或你選擇 **立即恢復為 LOG_LEVEL** 時，每個服務都會自行恢復為 `LOG_LEVEL`。**執行個體記錄** 會記錄誰提高了哪個層級，以及何時恢復。DEBUG 行可能含有敏感資料，因此只在需要的期間提高層級。
+在 Admin Dashboard 中開啟 **OneUptime 健康狀態 > 診斷記錄**，然後提高某一個服務的日誌層級：應用程式、worker（連同 critical worker）、telemetry writer、全域探測器或全域 Runner。選擇層級和持續時間：15 分鐘、1 小時或 4 小時。不會重新啟動任何東西，因此你正在偵錯的狀況會保持原樣。應用程式、worker 和 telemetry writer 會在 10 秒內以該層級記錄；隨附的探測器和全域 Runner 則從下一次報到起（一分鐘內）開始。時間到了，或你選擇 **立即恢復為 LOG_LEVEL** 時，每個服務都會自行恢復為 `LOG_LEVEL`。**健康狀態記錄** 會記錄誰提高了哪個層級，以及何時恢復。DEBUG 行可能含有敏感資料，因此只在需要的期間提高層級。
 
 若要讓某個服務保持自己的層級，請在 `config.env` 中設定它的變數，然後執行 `npm start`：`APP_LOG_LEVEL`、`GLOBAL_PROBE_1_LOG_LEVEL`、`GLOBAL_PROBE_2_LOG_LEVEL` 或 `GLOBAL_RUNNER_LOG_LEVEL`，使用 `docker-compose.scale.yml` 時還有 `WORKER_LOG_LEVEL`、`CRITICAL_WORKER_LOG_LEVEL` 和 `TELEMETRY_WRITER_LOG_LEVEL`。留空時，每個服務都依循 `LOG_LEVEL`。
 :::

@@ -162,7 +162,7 @@ Los marcadores de una plantilla —`{{incident.title}}`, `{{incident.state}}`, `
 > [!IMPORTANT]
 > Lee la nota rellenada antes de publicar una pública: `{{incident.affectedStatusPages}}` nombra cada página de estado a la que llega el incidente, y los suscriptores de todas ellas la leen.
 
-Las gestionas en **Incidentes → Ajustes → Plantillas de notas**: la tarjeta se titula **Plantillas de notas públicas o privadas para incidentes** y su formulario es de una sola página: **Nombre de la plantilla** y **Descripción de la plantilla**, ambos obligatorios, y luego el cuerpo. Antes de que tengas alguna, el menú **Plantillas** lo dice y enlaza allí.
+Las gestionas en **Incidentes → Ajustes → Plantillas y notas → Plantillas de notas**: la tarjeta se titula **Plantillas de notas públicas o privadas para incidentes** y su formulario es de una sola página: **Nombre de la plantilla** y **Descripción de la plantilla**, ambos obligatorios, y luego el cuerpo. Antes de que tengas alguna, el menú **Plantillas** lo dice y enlaza allí.
 
 ## Publicar notas desde Slack o Microsoft Teams
 
@@ -244,7 +244,7 @@ El mensaje real que reciben los suscriptores sale de una plantilla por página d
 
 ## Aprobación de notas públicas
 
-Un proyecto puede hacer que sus notas públicas se aprueben antes de que los clientes las lean, para que alguien revise una actualización, por ejemplo sobre una brecha de seguridad, antes de que salga. La aprobación está desactivada hasta que un Propietario del proyecto o un Administrador del proyecto la activa y elige quién aprueba: en **Incidentes → Ajustes → Aprobación de notas públicas** para los incidentes y los episodios de incidente, y en **Mantenimiento programado → Ajustes → Aprobación de notas públicas** para los eventos de mantenimiento. Consulta [Aprobación de notas públicas](/docs/incidents/settings#aprobación-de-notas-públicas).
+Un proyecto puede hacer que sus notas públicas se aprueben antes de que los clientes las lean, para que alguien revise una actualización, por ejemplo sobre una brecha de seguridad, antes de que salga. La aprobación está desactivada hasta que un Propietario del proyecto o un Administrador del proyecto la activa y elige quién aprueba: en **Incidentes → Ajustes → Plantillas y notas → Aprobación de notas públicas** para los incidentes y los episodios de incidente, y en **Mantenimiento programado → Ajustes → Aprobación de notas públicas** para los eventos de mantenimiento. Consulta [Aprobación de notas públicas](/docs/incidents/settings#aprobación-de-notas-públicas).
 
 Mientras está activada, el editor dice que la nota se publica una vez aprobada y nombra a quién la aprueba, y **Publicar actualización** pasa a ser **Enviar para aprobación**. La nota se guarda con la insignia **Esperando aprobación** y muestra debajo quién puede aprobarla y, si hay varios pasos, a cuál espera. Hasta que se aprueba, una nota:
 

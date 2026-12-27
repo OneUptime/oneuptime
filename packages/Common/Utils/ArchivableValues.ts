@@ -89,7 +89,7 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "IncidentState",
     singular: "incident state",
     plural: "incident states",
-    settingsPath: "Incidents > Settings > Incident State",
+    settingsPath: "Incidents > Settings > States & Severities > Incident State",
     protections: [
       {
         column: "isCreatedState",
@@ -115,7 +115,8 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "IncidentSeverity",
     singular: "incident severity",
     plural: "incident severities",
-    settingsPath: "Incidents > Settings > Incident Severity",
+    settingsPath:
+      "Incidents > Settings > States & Severities > Incident Severity",
     protections: [],
     keepsOneLiveReason:
       "Every new incident needs a severity, so keep at least one that is not archived.",
@@ -125,7 +126,7 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "AlertState",
     singular: "alert state",
     plural: "alert states",
-    settingsPath: "Alerts > Settings > Alert State",
+    settingsPath: "Alerts > Settings > States & Severities > Alert State",
     protections: [
       {
         column: "isCreatedState",
@@ -151,7 +152,7 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "AlertSeverity",
     singular: "alert severity",
     plural: "alert severities",
-    settingsPath: "Alerts > Settings > Alert Severity",
+    settingsPath: "Alerts > Settings > States & Severities > Alert Severity",
     protections: [],
     keepsOneLiveReason:
       "Every new alert needs a severity, so keep at least one that is not archived.",
@@ -222,7 +223,7 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "IncidentRole",
     singular: "incident role",
     plural: "incident roles",
-    settingsPath: "Incidents > Settings > Incident Roles",
+    settingsPath: "Incidents > Settings > Fields & Workflow > Incident Roles",
     protections: [
       {
         column: "isPrimaryRole",
@@ -243,7 +244,8 @@ export const ARCHIVABLE_VALUES: Record<
     tableName: "IncidentPostmortemStatus",
     singular: "postmortem status",
     plural: "postmortem statuses",
-    settingsPath: "Incidents > Settings > Postmortem Statuses",
+    settingsPath:
+      "Incidents > Settings > Templates & Notes > Postmortem Statuses",
     protections: [
       {
         column: "isNotStartedStatus",

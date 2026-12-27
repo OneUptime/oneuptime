@@ -65,7 +65,7 @@ Un état que vous ajoutez est une étape que votre équipe traverse et que les t
 :::steps
 ### Ouvrir la liste des états
 
-Allez dans **Alertes → Paramètres → État de l'alerte**. La carte **États d'alerte** liste vos états dans leur ordre. Chaque ligne montre sa couleur et son nom, ce que **Compte comme** une alerte qui s'y trouve, et sa description.
+Allez dans **Alertes → Paramètres → États et gravités → État de l'alerte**. La carte **États d'alerte** liste vos états dans leur ordre. Chaque ligne montre sa couleur et son nom, ce que **Compte comme** une alerte qui s'y trouve, et sa description.
 
 ### Créer l'état
 
@@ -106,7 +106,7 @@ Les incidents commencent avec trois gravités et les alertes avec deux. Quand le
 
 ## Modifier les gravités
 
-Allez dans **Alertes → Paramètres → Gravité de l'alerte**. La carte **Gravités d'alerte** les liste de la plus grave à la moins grave ; faites glisser une ligne pour changer son rang. **Créer : Gravité de l'alerte** en ajoute une en fin de liste, la moins grave, avec les mêmes **Nom**, **Description** et **Couleur** qu'un état.
+Allez dans **Alertes → Paramètres → États et gravités → Gravité de l'alerte**. La carte **Gravités d'alerte** les liste de la plus grave à la moins grave ; faites glisser une ligne pour changer son rang. **Créer : Gravité de l'alerte** en ajoute une en fin de liste, la moins grave, avec les mêmes **Nom**, **Description** et **Couleur** qu'un état.
 
 Le rang décide quelle gravité l'emporte là où OneUptime les compare : la gravité d'un épisode monte jusqu'à celle de l'alerte la plus grave qui le rejoint. Les gravités n'ont ni indicateur ni verrou de suppression : toute gravité peut être supprimée, y compris les deux prédéfinies.
 

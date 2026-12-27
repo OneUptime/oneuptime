@@ -88,8 +88,8 @@ static INCIDENT: SubjectInfo = SubjectInfo {
     note_table: "IncidentInternalNote",
     view: "IncidentView",
     states: INCIDENT_STATE,
-    no_severities: "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities first.",
-    state_settings: "Incidents > Settings > Incident State",
+    no_severities: "No incident severities are configured for this project. Add one in Incidents > Settings > States & Severities > Incident Severity first.",
+    state_settings: "Incidents > Settings > States & Severities > Incident State",
     link_tool: "add_incident_affected_resources",
     create_title: "Create incident: {{title}}",
     acknowledge_title: TitleWords {
@@ -136,8 +136,8 @@ static ALERT: SubjectInfo = SubjectInfo {
     note_table: "AlertInternalNote",
     view: "AlertView",
     states: ALERT_STATE,
-    no_severities: "No alert severities are configured for this project. Add one in Alerts > Settings > Alert Severity first.",
-    state_settings: "Alerts > Settings > Alert State",
+    no_severities: "No alert severities are configured for this project. Add one in Alerts > Settings > States & Severities > Alert Severity first.",
+    state_settings: "Alerts > Settings > States & Severities > Alert State",
     link_tool: "add_alert_affected_resources",
     create_title: "Create alert: {{title}}",
     acknowledge_title: TitleWords {

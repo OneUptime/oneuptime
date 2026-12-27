@@ -86,7 +86,7 @@ Il selettore elenca solo le pagine di stato che la persona può leggere, e i ruo
 
 ### Decidere che cosa dice ogni messaggio
 
-In **Incidenti → Impostazioni → Campi personalizzati**, definite i campi personalizzati degli incidenti a cui il vostro team risponde ogni volta, per esempio `Impact` (un menu a tendina), `Expected Resolution` (una data e ora) e `Acknowledgement` (un interruttore sì/no). Trascinateli nell'**Ordine** in cui volete che vengano chiesti ed elencati, e attivate **Mostra alla creazione** perché il modulo di dichiarazione li chieda, **Obbligatorio alla creazione** dove una risposta è indispensabile, e **Includi nelle notifiche agli iscritti** per quelli che ogni pubblico può leggere. Saranno così nell'email predefinita di ogni pagina. Vedete [Campi personalizzati](/docs/incidents/settings#campi-personalizzati).
+In **Incidenti → Impostazioni → Campi e flusso di lavoro → Campi personalizzati**, definite i campi personalizzati degli incidenti a cui il vostro team risponde ogni volta, per esempio `Impact` (un menu a tendina), `Expected Resolution` (una data e ora) e `Acknowledgement` (un interruttore sì/no). Trascinateli nell'**Ordine** in cui volete che vengano chiesti ed elencati, e attivate **Mostra alla creazione** perché il modulo di dichiarazione li chieda, **Obbligatorio alla creazione** dove una risposta è indispensabile, e **Includi nelle notifiche agli iscritti** per quelli che ogni pubblico può leggere. Saranno così nell'email predefinita di ogni pagina. Vedete [Campi personalizzati](/docs/incidents/settings#campi-personalizzati).
 
 ### Personalizzare l'email di ogni pagina (facoltativo)
 
@@ -115,7 +115,7 @@ Il modulo vi avverte:
 
 Il passo **Dettagli**, subito dopo **Risorse interessate**, chiede i campi personalizzati degli incidenti contrassegnati con **Mostra alla creazione** (vedete [Dichiarare un incidente](/docs/incidents/declaring-incidents)). Le sue risposte vanno a ogni pagina che l'incidente raggiunge: i valori dei campi personalizzati appartengono all'incidente, non a una pagina di stato.
 
-**Crea da modello** compila il campo dal modello. Le pagine di un modello si impostano nel suo passo **Risorse interessate** quando lo create, e poi nella sua scheda **Ambito delle pagine di stato** (**Incidenti → Impostazioni → Modelli di incidenti**). Come per gli altri campi del modello, un elenco che impostate voi prevale. Le pagine di un modello vengono compilate anche per un soccorritore che non può leggere le pagine di stato: chi ha configurato il modello le ha scelte per tutti quelli che dichiarano a partire da esso.
+**Crea da modello** compila il campo dal modello. Le pagine di un modello si impostano nel suo passo **Risorse interessate** quando lo create, e poi nella sua scheda **Ambito delle pagine di stato** (**Incidenti → Impostazioni → Modelli e note → Modelli di incidenti**). Come per gli altri campi del modello, un elenco che impostate voi prevale. Le pagine di un modello vengono compilate anche per un soccorritore che non può leggere le pagine di stato: chi ha configurato il modello le ha scelte per tutti quelli che dichiarano a partire da esso.
 
 ### Chi verrà avvisato
 

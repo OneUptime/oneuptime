@@ -103,7 +103,7 @@ Guardar una versión requiere el rol Propietario del proyecto, Administrador del
 
 ### Aplicar una plantilla
 
-**Aplicar plantilla** aparece en cuanto el proyecto tiene una plantilla de post mortem. Las plantillas se crean en **Incidentes → Ajustes → Plantillas de post mortem**: consulte [Plantillas de post mortem](/docs/incidents/settings#plantillas-de-post-mortem). En OneUptime Cloud, las plantillas requieren el plan Growth.
+**Aplicar plantilla** aparece en cuanto el proyecto tiene una plantilla de post mortem. Las plantillas se crean en **Incidentes → Ajustes → Plantillas y notas → Plantillas de post mortem**: consulte [Plantillas de post mortem](/docs/incidents/settings#plantillas-de-post-mortem). En OneUptime Cloud, las plantillas requieren el plan Growth.
 
 Haga clic en **Aplicar plantilla**, elija una en **Seleccionar plantilla** dentro del diálogo **Aplicar plantilla de análisis post mortem** y haga clic en **Aplicar plantilla**. Si el proyecto solo tiene una plantilla, ya aparece elegida.
 
@@ -196,7 +196,7 @@ Haga clic en el estado, en la página **Post mortem** del incidente o en su fila
 
 ### Adaptar los estados a su proceso
 
-Si su proceso tiene un paso propio, como una revisión, añada un estado para él. Abra **Incidentes → Ajustes → Estados de post mortem**, haga clic en **Crear Estado del post mortem** y dele un nombre, como **En revisión**, un color y una descripción. Un estado nuevo se coloca justo encima de **Completado**; arrastre un estado para cambiar su posición. En OneUptime Cloud, añadir o cambiar un estado requiere el plan **Growth** o superior.
+Si su proceso tiene un paso propio, como una revisión, añada un estado para él. Abra **Incidentes → Ajustes → Plantillas y notas → Estados de post mortem**, haga clic en **Crear Estado del post mortem** y dele un nombre, como **En revisión**, un color y una descripción. Un estado nuevo se coloca justo encima de **Completado**; arrastre un estado para cambiar su posición. En OneUptime Cloud, añadir o cambiar un estado requiere el plan **Growth** o superior.
 
 La posición de un estado decide cómo cuenta, y se muestra en **Cuenta como**: por encima de **Borrador**, **No iniciado**; desde **Borrador** hacia abajo, **En curso**; desde **Completado** hacia abajo, **Hecho**, y ya no queda pendiente. **En revisión**, entre ambos, sigue pendiente; **No necesario**, debajo de **Completado**, no.
 
@@ -290,7 +290,7 @@ Las acciones de seguimiento de un post mortem son registros propios, en `/api/in
 :::
 
 :::details Aplicar plantilla no aparece en la tarjeta
-El proyecto aún no tiene una plantilla de post mortem, o su rol no puede leerlas. Cree una en **Incidentes → Ajustes → Plantillas de post mortem**. En OneUptime Cloud, las plantillas requieren el plan Growth.
+El proyecto aún no tiene una plantilla de post mortem, o su rol no puede leerlas. Cree una en **Incidentes → Ajustes → Plantillas y notas → Plantillas de post mortem**. En OneUptime Cloud, las plantillas requieren el plan Growth.
 :::
 
 :::details Generar con IA indica que la IA está desactivada, o que le falta el permiso

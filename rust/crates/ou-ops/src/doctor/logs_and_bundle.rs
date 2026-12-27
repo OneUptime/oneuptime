@@ -1424,7 +1424,7 @@ pub async fn write_support_bundle(
         ("doctor.json", "OneUptime's own checks".to_string()),
         (
             "bundle.json",
-            "OneUptime's support bundle, as Admin > OneUptime Health > Support downloads it"
+            "OneUptime's support bundle, as Admin Dashboard > OneUptime Health > Support Bundle downloads it"
                 .to_string(),
         ),
         (

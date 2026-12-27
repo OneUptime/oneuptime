@@ -547,7 +547,7 @@ async fn resolve_incident_severity_id(
 
     if severities.is_empty() {
         logs.push(
-            "This project has no incident severities, so Incident Severity ID is empty. Add one under Incidents > Settings > Incident Severity."
+            "This project has no incident severities, so Incident Severity ID is empty. Add one under Incidents > Settings > States & Severities > Incident Severity."
                 .to_string(),
         );
         return String::new();

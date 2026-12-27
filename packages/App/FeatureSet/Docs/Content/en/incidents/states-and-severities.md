@@ -82,7 +82,7 @@ Because the UI reads state names dynamically, renaming a state changes what you 
 Every new incident starts in your created state and waits there to be acknowledged. When you declare one yourself, you are usually the one responding: you become its Incident Commander as you declare it, and acknowledging it is one more click. A project can start those incidents acknowledged instead.
 
 :::steps
-1. Open **Incidents → Settings → Incident State** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Open **Incidents → Settings → States & Severities → Incident State** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Under the list of states, turn on **Start incidents declared by hand acknowledged**. It saves as soon as you flip it.
 :::
 
@@ -106,7 +106,7 @@ A state you add is a step in your response that the seeded three do not name: "I
 :::steps
 ### Open the state list
 
-Go to **Incidents → Settings → Incident State**. The **Incident States** card lists your states in their order, one row each: a grip to drag it by, its color and name, what an incident in it **Counts as**, and its description. The sentence under the title says it plainly: incidents only ever move down this list.
+Go to **Incidents → Settings → States & Severities → Incident State**. The **Incident States** card lists your states in their order, one row each: a grip to drag it by, its color and name, what an incident in it **Counts as**, and its description. The sentence under the title says it plainly: incidents only ever move down this list.
 
 ### Create the state
 
@@ -172,7 +172,7 @@ Severity is required when you declare an incident, and it is required on each in
 
 ## Editing severities
 
-Go to **Incidents → Settings → Incident Severity**. Same shape as the state page — one row per severity, most severe first, drag a row to change its rank, **Create Incident Severity** adds one at the end (the least severe), with **Name**, **Description** and **Color** on the form, the color already picked as on the state form.
+Go to **Incidents → Settings → States & Severities → Incident Severity**. Same shape as the state page — one row per severity, most severe first, drag a row to change its rank, **Create Incident Severity** adds one at the end (the least severe), with **Name**, **Description** and **Color** on the form, the color already picked as on the state form.
 
 The rank matters wherever OneUptime compares severities: an episode takes the severity of its most severe incident, and a monitor recommendation's Critical and Warning map onto your first and second severity.
 

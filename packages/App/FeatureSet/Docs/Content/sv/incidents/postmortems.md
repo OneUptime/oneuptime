@@ -103,7 +103,7 @@ Att spara en version kräver rollen Projektägare, Projektadministratör, Projek
 
 ### Tillämpa en mall
 
-**Tillämpa mall** visas så snart projektet har en mall för efteranalys. Du skapar dem under **Incidenter → Inställningar → Postmortem-mallar**: se [Postmortem-mallar](/docs/incidents/settings#mallar-för-efteranalys). På OneUptime Cloud kräver mallar Growth-planen.
+**Tillämpa mall** visas så snart projektet har en mall för efteranalys. Du skapar dem under **Incidenter → Inställningar → Mallar och anteckningar → Postmortem-mallar**: se [Postmortem-mallar](/docs/incidents/settings#mallar-för-efteranalys). På OneUptime Cloud kräver mallar Growth-planen.
 
 Klicka på **Tillämpa mall**, välj en under **Välj mall** i dialogen **Tillämpa mall för efteranalys** och klicka på **Tillämpa mall**. Har projektet bara en mall är den redan vald.
 
@@ -196,7 +196,7 @@ Klicka på statusen, på incidentens sida **Efteranalys** eller på dess rad i l
 
 ### Skapa egna statusar
 
-Har din process ett eget steg, till exempel en granskning, lägger du till en status för det. Öppna **Incidenter → Inställningar → Efteranalysstatusar**, klicka på **Skapa Efteranalysstatus** och ge den ett namn, till exempel **Under granskning**, en färg och en beskrivning. En ny status hamnar precis ovanför **Slutförd**; dra en status för att ändra var den står. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en status.
+Har din process ett eget steg, till exempel en granskning, lägger du till en status för det. Öppna **Incidenter → Inställningar → Mallar och anteckningar → Efteranalysstatusar**, klicka på **Skapa Efteranalysstatus** och ge den ett namn, till exempel **Under granskning**, en färg och en beskrivning. En ny status hamnar precis ovanför **Slutförd**; dra en status för att ändra var den står. På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra en status.
 
 Var en status står avgör vad den räknas som, vilket visas under **Räknas som**: ovanför **Utkast** som **Inte påbörjad**, från **Utkast** och nedåt som **Pågår**, från **Slutförd** och nedåt som **Klar**, och då saknas den inte längre. **Under granskning**, mellan dem, saknas fortfarande; **Behövs inte**, under **Slutförd**, gör det inte.
 
@@ -290,7 +290,7 @@ Kommentarerna till en efteranalys är egna poster, under `/api/incident-postmort
 :::
 
 :::details Tillämpa mall finns inte på kortet
-Projektet har ännu ingen mall för efteranalys, eller så kan din roll inte läsa dem. Skapa en under **Incidenter → Inställningar → Postmortem-mallar**. På OneUptime Cloud kräver mallar Growth-planen.
+Projektet har ännu ingen mall för efteranalys, eller så kan din roll inte läsa dem. Skapa en under **Incidenter → Inställningar → Mallar och anteckningar → Postmortem-mallar**. På OneUptime Cloud kräver mallar Growth-planen.
 :::
 
 :::details Generate with AI säger att AI är avstängt, eller att du saknar behörighet

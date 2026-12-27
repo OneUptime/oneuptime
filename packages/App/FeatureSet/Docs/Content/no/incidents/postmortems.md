@@ -103,7 +103,7 @@ For å bruke etteranalysen et annet sted åpner du den samme menyen **⋯**: **K
 
 ### Bruk en mal
 
-**Bruk mal** vises så snart prosjektet har en mal for etteranalyse. Du oppretter dem under **Hendelser → Innstillinger → Postmortem-maler**: se [Postmortem-maler](/docs/incidents/settings#maler-for-etteranalyse). På OneUptime Cloud krever maler Growth-planen.
+**Bruk mal** vises så snart prosjektet har en mal for etteranalyse. Du oppretter dem under **Hendelser → Innstillinger → Maler og notater → Postmortem-maler**: se [Postmortem-maler](/docs/incidents/settings#maler-for-etteranalyse). På OneUptime Cloud krever maler Growth-planen.
 
 Klikk på **Bruk mal**, velg en under **Velg mal** i dialogen **Bruk obduksjonsmal**, og klikk på **Bruk mal**. Har prosjektet bare én mal, er den allerede valgt.
 
@@ -196,7 +196,7 @@ Klikk på statusen, på hendelsens side **Etteranalyse** eller i raden dens i li
 
 ### Lag dine egne statuser
 
-Har prosessen din et eget trinn, for eksempel en gjennomgang, legger du til en status for det. Åpne **Hendelser → Innstillinger → Statuser for etteranalyse**, klikk på **Opprett Status for etteranalyse**, og gi den et navn, for eksempel **Til gjennomgang**, en farge og en beskrivelse. En ny status havner rett over **Fullført**; dra en status for å endre plasseringen. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
+Har prosessen din et eget trinn, for eksempel en gjennomgang, legger du til en status for det. Åpne **Hendelser → Innstillinger → Maler og notater → Statuser for etteranalyse**, klikk på **Opprett Status for etteranalyse**, og gi den et navn, for eksempel **Til gjennomgang**, en farge og en beskrivelse. En ny status havner rett over **Fullført**; dra en status for å endre plasseringen. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
 
 Hvor en status står, avgjør hva den teller som, vist under **Teller som**: over **Utkast** som **Ikke startet**, fra **Utkast** og nedover som **Pågår**, fra **Fullført** og nedover som **Ferdig**, og da mangler den ikke lenger. **Til gjennomgang**, mellom dem, mangler fortsatt; **Ikke nødvendig**, under **Fullført**, gjør ikke det.
 
@@ -290,7 +290,7 @@ Handlingspunktene i en etteranalyse er egne poster, under `/api/incident-postmor
 :::
 
 :::details Bruk mal er ikke på kortet
-Prosjektet har ennå ingen mal for etteranalyse, eller rollen din kan ikke lese dem. Opprett en under **Hendelser → Innstillinger → Postmortem-maler**. På OneUptime Cloud krever maler Growth-planen.
+Prosjektet har ennå ingen mal for etteranalyse, eller rollen din kan ikke lese dem. Opprett en under **Hendelser → Innstillinger → Maler og notater → Postmortem-maler**. På OneUptime Cloud krever maler Growth-planen.
 :::
 
 :::details Generate with AI sier at KI er slått av, eller at du mangler tillatelse

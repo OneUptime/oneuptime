@@ -37,7 +37,7 @@ Under **Medlemshendelser** tar **Fjern** på en rad, eller på de valgte radene 
 
 ## Én episode per hendelse
 
-En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Prosjekteiere og Prosjektadministratorer kan endre dem.
+En hendelse kan være i flere episoder samtidig. For å holde hver hendelse i høyst én episode slår du på **En hendelse kan bare være i én episode** under **Hendelser → Innstillinger → Felt og arbeidsflyt → Medlemskap i episoder**. For varsler heter bryteren **Et varsel kan bare være i én episode**, under **Varsler → Innstillinger → Maler og felt → Medlemskap i episoder**. Begge er slått av til du slår dem på, og bare Prosjekteiere og Prosjektadministratorer kan endre dem.
 
 Så lenge den er slått på, blir en hendelse som er i en episode, ikke lagt til i noen annen:
 

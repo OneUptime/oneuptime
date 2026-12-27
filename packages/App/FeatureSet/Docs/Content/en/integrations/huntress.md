@@ -91,7 +91,7 @@ It is a workflow like any other, so you can change what it does: page for critic
 
 ### Severities
 
-Huntress gives every incident report one of three severities. The trigger's **Incident Severity ID** is the incident severity the report opens at: the one its setting picks, or else your incident severities' rank order, as **Incidents → Settings → Incident Severity** lists them:
+Huntress gives every incident report one of three severities. The trigger's **Incident Severity ID** is the incident severity the report opens at: the one its setting picks, or else your incident severities' rank order, as **Incidents → Settings → States & Severities → Incident Severity** lists them:
 
 | Huntress severity | What Huntress means by it | Setting | Incident severity when the setting is empty |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ The workflow was deleted or archived, its trigger is no longer **Huntress Incide
 :::
 
 :::details No incident was opened
-Open the workflow's runs and the run of the report. If **Incident From Another Tool** failed with `This project has no incident severities to put the incident at.`, add one under **Incidents → Settings → Incident Severity**.
+Open the workflow's runs and the run of the report. If **Incident From Another Tool** failed with `This project has no incident severities to put the incident at.`, add one under **Incidents → Settings → States & Severities → Incident Severity**.
 :::
 
 :::details Nobody was paged

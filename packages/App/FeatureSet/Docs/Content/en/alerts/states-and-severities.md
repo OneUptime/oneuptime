@@ -65,7 +65,7 @@ A state you add is a step your team walks through that the seeded three do not n
 :::steps
 ### Open the state list
 
-Go to **Alerts → Settings → Alert State**. The **Alert States** card lists your states in their order. Each row shows its color and name, what an alert in it **Counts as**, and its description.
+Go to **Alerts → Settings → States & Severities → Alert State**. The **Alert States** card lists your states in their order. Each row shows its color and name, what an alert in it **Counts as**, and its description.
 
 ### Create the state
 
@@ -106,7 +106,7 @@ Incidents start with three severities and alerts with two. When a monitor recomm
 
 ## Editing severities
 
-Go to **Alerts → Settings → Alert Severity**. The **Alert Severities** card lists them most severe first; drag a row to change its rank. **Create Alert Severity** adds one at the end of the list, the least severe, with the same **Name**, **Description** and **Color** as a state.
+Go to **Alerts → Settings → States & Severities → Alert Severity**. The **Alert Severities** card lists them most severe first; drag a row to change its rank. **Create Alert Severity** adds one at the end of the list, the least severe, with the same **Name**, **Description** and **Color** as a state.
 
 The rank decides which severity wins where OneUptime compares them: an episode's severity rises to that of the most severe alert that joins it. Severities have no flags and no delete lock: any severity can be deleted, the seeded two included.
 

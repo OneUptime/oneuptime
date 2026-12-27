@@ -270,7 +270,7 @@ Kun de statussider, du kan se, forhåndsvises; de andre tælles. E-mailen vises 
 
 #### Brugerdefinerede hændelsesfelter i notifikationer
 
-Brugerdefinerede hændelsesfelter med **Medtag i abonnentnotifikationer** slået til (under **Hændelser → Indstillinger → Brugerdefinerede felter**) sendes med hændelsens beskeder — oprettet, tilstand ændret, offentlig note offentliggjort eller opdateret, og postmortem. Det virker på alle abonnementer, der har brugerdefinerede felter; det kræver hverken en brugerdefineret skabelon eller brugerdefineret SMTP.
+Brugerdefinerede hændelsesfelter med **Medtag i abonnentnotifikationer** slået til (under **Hændelser → Indstillinger → Felter og arbejdsgang → Brugerdefinerede felter**) sendes med hændelsens beskeder — oprettet, tilstand ændret, offentlig note offentliggjort eller opdateret, og postmortem. Det virker på alle abonnementer, der har brugerdefinerede felter; det kræver hverken en brugerdefineret skabelon eller brugerdefineret SMTP.
 
 - **E-mail** viser dem i detaljeboksen under hændelsens egne rækker, i felternes **Rækkefølge**. Et felt, som hændelsen ikke har en værdi for, udelades. Et ja/nej-felt lyder **Ja** eller **Nej**, en dato er den valgte dag (den samme dag for alle modtagere, uanset hvor de er, for en dato, der er valgt i en hvilken som helst tidszone fra UTC−10:59 til UTC+13), en dato og et klokkeslæt vises i statussidens abonnenttidszoner, lang tekst beholder sine linjer, og rich text vises formateret, med de samme regler for links som noter. Dens indlejrede billeder gøres synlige for dem, den sendes til, når den første besked, der indeholder den, sendes.
 - **Slack** og **Microsoft Teams** viser dem på samme måde, ét pr. linje.

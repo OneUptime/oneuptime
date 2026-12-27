@@ -162,7 +162,7 @@ Platzhalter in einer Vorlage – `{{incident.title}}`, `{{incident.state}}`, `{{
 > [!IMPORTANT]
 > Lesen Sie die gefüllte Notiz, bevor Sie eine öffentliche posten: `{{incident.affectedStatusPages}}` nennt jede Statusseite, die der Vorfall erreicht, und die Abonnenten aller dieser Seiten lesen sie.
 
-Sie verwalten sie unter **Vorfälle → Einstellungen → Notiz-Vorlagen** – die Karte heißt **Vorlagen für öffentliche oder private Notizen für Vorfälle**, und ihr Formular hat eine Seite: **Vorlagenname** und **Vorlagenbeschreibung**, beide Pflicht, dann der Text. Solange Sie noch keine haben, sagt das Menü **Vorlagen** das und verlinkt dorthin.
+Sie verwalten sie unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Notiz-Vorlagen** – die Karte heißt **Vorlagen für öffentliche oder private Notizen für Vorfälle**, und ihr Formular hat eine Seite: **Vorlagenname** und **Vorlagenbeschreibung**, beide Pflicht, dann der Text. Solange Sie noch keine haben, sagt das Menü **Vorlagen** das und verlinkt dorthin.
 
 ## Notizen aus Slack oder Microsoft Teams posten
 
@@ -244,7 +244,7 @@ Die tatsächliche Nachricht an die Abonnenten wird pro Statusseite und pro Kanal
 
 ## Genehmigung öffentlicher Notizen
 
-Ein Projekt kann seine öffentlichen Notizen genehmigen lassen, bevor Kunden sie lesen, damit jemand ein Update, etwa zu einem Sicherheitsvorfall, prüft, bevor es hinausgeht. Die Genehmigung ist aus, bis ein Projektinhaber oder Projektadministrator sie einschaltet und festlegt, wer genehmigt: unter **Vorfälle → Einstellungen → Genehmigung öffentlicher Notizen** für Vorfälle und Vorfall-Episoden und unter **Geplante Wartung → Einstellungen → Genehmigung öffentlicher Notizen** für Wartungsereignisse. Siehe [Genehmigung öffentlicher Notizen](/docs/incidents/settings#genehmigung-öffentlicher-notizen).
+Ein Projekt kann seine öffentlichen Notizen genehmigen lassen, bevor Kunden sie lesen, damit jemand ein Update, etwa zu einem Sicherheitsvorfall, prüft, bevor es hinausgeht. Die Genehmigung ist aus, bis ein Projektinhaber oder Projektadministrator sie einschaltet und festlegt, wer genehmigt: unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Genehmigung öffentlicher Notizen** für Vorfälle und Vorfall-Episoden und unter **Geplante Wartung → Einstellungen → Genehmigung öffentlicher Notizen** für Wartungsereignisse. Siehe [Genehmigung öffentlicher Notizen](/docs/incidents/settings#genehmigung-öffentlicher-notizen).
 
 Solange sie eingeschaltet ist, sagt der Editor, dass die Notiz veröffentlicht wird, sobald sie genehmigt ist, und nennt, wer sie genehmigt; aus **Update veröffentlichen** wird **Zur Genehmigung senden**. Die Notiz wird mit dem Badge **Wartet auf Genehmigung** gespeichert und zeigt darunter, wer sie genehmigen kann, und bei mehreren Schritten, auf welchen sie wartet. Bis sie genehmigt ist, gilt für eine Notiz:
 

@@ -108,7 +108,7 @@ The **Should be visible on status page?** flag (`isVisibleOnStatusPage`) is not 
 
 ### Details — your incident custom fields
 
-This step appears only when at least one incident custom field has **Show on Create** turned on at **Incidents → Settings → Custom Fields** — or, when you declare from a template, when the template's **Custom Fields on Create** asks for one. It asks for those fields, in their **Order** — the order they are dragged into on that settings page — with the input their type calls for — a dropdown, a number, a date, a yes/no switch, long text, or rich text in the Markdown editor. It is also left out for someone who cannot read the project's incident custom fields: on OneUptime Cloud they need the **Growth** plan or above, and a role that can view incident custom fields.
+This step appears only when at least one incident custom field has **Show on Create** turned on at **Incidents → Settings → Fields & Workflow → Custom Fields** — or, when you declare from a template, when the template's **Custom Fields on Create** asks for one. It asks for those fields, in their **Order** — the order they are dragged into on that settings page — with the input their type calls for — a dropdown, a number, a date, a yes/no switch, long text, or rich text in the Markdown editor. It is also left out for someone who cannot read the project's incident custom fields: on OneUptime Cloud they need the **Growth** plan or above, and a role that can view incident custom fields.
 
 - A field marked **Required on Create** must be filled in before you can declare. A required yes/no field — an acknowledgement, say — must be switched on.
 - A 0 or a switch left off is an answer, and is saved as one.
@@ -125,7 +125,7 @@ This step appears only when at least one incident custom field has **Show on Cre
 
 This is the only place an on-call policy is attached to an incident directly. Severities do not carry an on-call policy — severity is a label, and it only influences paging as a *match criterion* inside an on-call rule. Rules configured at **Incidents → Rules → On-Call Rules** add their policies on top of whatever you pick here; the final set that runs is the deduplicated union of both. An incident declared in a later state runs none of them — see [Declared already acknowledged or resolved](#declared-already-acknowledged-or-resolved). In a project that starts incidents declared by hand acknowledged, picking no policy here is what starts yours acknowledged, and a line under the field says so while none is picked: pick one to have its people paged.
 
-Roles themselves are configured at **Incidents → Settings → Incident Roles**. A new project has one, Incident Commander; add Responder, Communications Lead or whatever else your process needs there. If you pick nobody for Incident Commander, you become it when the incident is declared.
+Roles themselves are configured at **Incidents → Settings → Fields & Workflow → Incident Roles**. A new project has one, Incident Commander; add Responder, Communications Lead or whatever else your process needs there. If you pick nobody for Incident Commander, you become it when the incident is declared.
 
 ### Who will own it
 
@@ -143,7 +143,7 @@ If you keep declaring the same shape of incident — the same title pattern, the
 3. Change anything that differs this time, then walk the steps and declare as usual.
 :::
 
-If your project has no templates yet, you get a **No Incident Templates** modal instead, with a **Create Template** button that takes you to **Incidents → Settings → Incident Templates**.
+If your project has no templates yet, you get a **No Incident Templates** modal instead, with a **Create Template** button that takes you to **Incidents → Settings → Templates & Notes → Incident Templates**.
 
 Templates are built with their own four-step wizard — **Template Info**, **Incident Details**, **Resources Affected**, **On-Call** — plus **Custom Fields** and **Custom Fields on Create** steps after **Resources Affected** when your project has incident custom fields. The template's **Initial Incident State**, **Owners** and **Labels** are under **More fields** at the end of **Incident Details**. **Resources Affected** asks as the declare form does — **Monitors**, then **Change Monitor Status to**, then **Other Affected Resources**, with **Limit to these status pages** under **More fields** — except that a template always asks for the monitor status: it also applies to the monitors picked when an incident is declared from the template. These are the fields:
 
@@ -301,7 +301,7 @@ flowchart TB
     over --> quiet["No grouping,<br/>runbooks, AI,<br/>channel or SLA"]
 ```
 
-- **At or past your acknowledged state** — **Acknowledged**, or any state placed below it at **Incidents → Settings → Incident State** — no on-call policy runs, so no one is paged. The incident still lists its policies, the ones you picked and the ones on-call rules add, and its feed says why in one line: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Its SLA, if a rule gives it one, starts already responded to. Everything else below runs as for any new incident.
+- **At or past your acknowledged state** — **Acknowledged**, or any state placed below it at **Incidents → Settings → States & Severities → Incident State** — no on-call policy runs, so no one is paged. The incident still lists its policies, the ones you picked and the ones on-call rules add, and its feed says why in one line: _No one was paged. This incident was created already acknowledged, so its on-call policy **Primary** was not run._ Its SLA, if a rule gives it one, starts already responded to. Everything else below runs as for any new incident.
 - **At or past your resolved state** — **Resolved**, or any state placed below it — the incident is over, so on top of that nothing that answers a live incident runs:
   - it is not grouped into an episode, which could page again;
   - no runbook rule and no AI rule acts on it;

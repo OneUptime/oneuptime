@@ -103,7 +103,7 @@ Salvare una versione richiede il ruolo Proprietario del progetto, Amministratore
 
 ### Applicare un modello
 
-**Applica modello** compare non appena il progetto ha un modello di post-mortem. I modelli si creano in **Incidenti → Impostazioni → Modelli post-mortem**: vedere [Modelli di post-mortem](/docs/incidents/settings#modelli-post-mortem). Su OneUptime Cloud, i modelli richiedono il piano Growth.
+**Applica modello** compare non appena il progetto ha un modello di post-mortem. I modelli si creano in **Incidenti → Impostazioni → Modelli e note → Modelli post-mortem**: vedere [Modelli di post-mortem](/docs/incidents/settings#modelli-post-mortem). Su OneUptime Cloud, i modelli richiedono il piano Growth.
 
 Fate clic su **Applica modello**, sceglietene uno in **Seleziona modello** nel dialogo **Applica modello di analisi post-incidente** e fate clic su **Applica modello**. Se il progetto ha un solo modello, è già selezionato.
 
@@ -196,7 +196,7 @@ Fate clic sullo stato, nella pagina **Post-mortem** dell'incidente o nella sua r
 
 ### Adattare gli stati al vostro processo
 
-Se il vostro processo ha un passaggio suo, come una revisione, aggiungete uno stato apposta. Aprite **Incidenti → Impostazioni → Stati del post-mortem**, fate clic su **Crea: Stato del post-mortem** e dategli un nome, come **In revisione**, un colore e una descrizione. Un nuovo stato va subito sopra **Completato**; trascinate uno stato per cambiarne la posizione. Su OneUptime Cloud, aggiungere o modificare uno stato richiede il piano **Growth** o superiore.
+Se il vostro processo ha un passaggio suo, come una revisione, aggiungete uno stato apposta. Aprite **Incidenti → Impostazioni → Modelli e note → Stati del post-mortem**, fate clic su **Crea: Stato del post-mortem** e dategli un nome, come **In revisione**, un colore e una descrizione. Un nuovo stato va subito sopra **Completato**; trascinate uno stato per cambiarne la posizione. Su OneUptime Cloud, aggiungere o modificare uno stato richiede il piano **Growth** o superiore.
 
 La posizione di uno stato decide come conta, mostrato sotto **Conta come**: sopra **Bozza**, **Non iniziato**; da **Bozza** in giù, **In corso**; da **Completato** in giù, **Fatto**, e non è più da fare. **In revisione**, in mezzo, è ancora da fare; **Non necessario**, sotto **Completato**, no.
 
@@ -290,7 +290,7 @@ Le azioni da intraprendere di un post-mortem sono record a sé, in `/api/inciden
 :::
 
 :::details Applica modello non compare nella scheda
-Il progetto non ha ancora un modello di post-mortem, oppure il vostro ruolo non può leggerli. Createne uno in **Incidenti → Impostazioni → Modelli post-mortem**. Su OneUptime Cloud, i modelli richiedono il piano Growth.
+Il progetto non ha ancora un modello di post-mortem, oppure il vostro ruolo non può leggerli. Createne uno in **Incidenti → Impostazioni → Modelli e note → Modelli post-mortem**. Su OneUptime Cloud, i modelli richiedono il piano Growth.
 :::
 
 :::details Generate with AI dice che l'IA è disattivata, o che vi manca il permesso

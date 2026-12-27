@@ -82,7 +82,7 @@ Comme l'interface lit les noms d'état dynamiquement, renommer un état change c
 Tout nouvel incident démarre dans votre état de création et y attend d'être pris en compte. Quand vous en déclarez un vous-même, c'est en général vous qui intervenez : vous en devenez le Responsable d'incident en le déclarant, et le prendre en compte n'est qu'un clic de plus. Un projet peut plutôt faire démarrer ces incidents déjà pris en compte.
 
 :::steps
-1. Ouvrez **Incidents → Paramètres → État de l'incident** (`/dashboard/{projectId}/incidents/settings/state`).
+1. Ouvrez **Incidents → Paramètres → États et gravités → État de l'incident** (`/dashboard/{projectId}/incidents/settings/state`).
 2. Sous la liste des états, activez **Démarrer les incidents déclarés manuellement à l'état acquitté**. L'interrupteur s'enregistre dès que vous le basculez.
 :::
 
@@ -106,7 +106,7 @@ Un état que vous ajoutez est une étape de votre intervention que les trois ét
 :::steps
 ### Ouvrir la liste des états
 
-Allez dans **Incidents → Paramètres → État de l'incident**. La carte **États d'incident** liste vos états dans leur ordre, une ligne chacun : une poignée pour le faire glisser, sa couleur et son nom, ce que **Compte comme** un incident dans cet état, et sa description. La phrase sous le titre le dit clairement : les incidents ne font jamais que descendre cette liste.
+Allez dans **Incidents → Paramètres → États et gravités → État de l'incident**. La carte **États d'incident** liste vos états dans leur ordre, une ligne chacun : une poignée pour le faire glisser, sa couleur et son nom, ce que **Compte comme** un incident dans cet état, et sa description. La phrase sous le titre le dit clairement : les incidents ne font jamais que descendre cette liste.
 
 ### Créer l'état
 
@@ -172,7 +172,7 @@ La gravité est obligatoire quand vous déclarez un incident, et elle est obliga
 
 ## Modifier les gravités
 
-Allez dans **Incidents → Paramètres → Gravité de l'incident**. Même forme que la page des états — une ligne par gravité, de la plus grave à la moins grave, faites glisser une ligne pour changer son rang, **Créer : Gravité de l'incident** en ajoute une à la fin (la moins grave), avec **Nom**, **Description** et **Couleur** dans le formulaire, la couleur déjà choisie comme dans le formulaire des états.
+Allez dans **Incidents → Paramètres → États et gravités → Gravité de l'incident**. Même forme que la page des états — une ligne par gravité, de la plus grave à la moins grave, faites glisser une ligne pour changer son rang, **Créer : Gravité de l'incident** en ajoute une à la fin (la moins grave), avec **Nom**, **Description** et **Couleur** dans le formulaire, la couleur déjà choisie comme dans le formulaire des états.
 
 Le rang compte partout où OneUptime compare des gravités : un épisode prend la gravité de son incident le plus grave, et les valeurs Critical et Warning d'une recommandation de moniteur correspondent à votre première et à votre deuxième gravité.
 

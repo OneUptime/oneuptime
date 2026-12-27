@@ -32,7 +32,7 @@ Klap **Regels** uit en je krijgt nog negen pagina's: **Groeperingsregels**, **Be
 Een incidentsjabloon is het opgeslagen geraamte van een incident. In plaats van elke keer dat het betalingscluster hapert dezelfde titel, dezelfde lijst met monitoren en hetzelfde bereikbaarheidsbeleid opnieuw te typen, sla je het één keer op en meld je ermee. In OneUptime Cloud vragen incidentsjablonen het abonnement **Growth** of hoger.
 
 :::steps
-1. Ga naar **Incidenten → Instellingen → Incident-sjablonen** (`/dashboard/{projectId}/incidents/settings/templates`). De kaart heet **Incident-sjablonen**.
+1. Ga naar **Incidenten → Instellingen → Sjablonen en notities → Incident-sjablonen** (`/dashboard/{projectId}/incidents/settings/templates`). De kaart heet **Incident-sjablonen**.
 2. Klik op **Incidentsjabloon aanmaken**. Geef het sjabloon een naam op **Sjablooninformatie** en vul daarna op **Incidentdetails** het incident in dat het meldt: een **Titel**, een **Ernst van incident** en een **Beschrijving**.
 3. Druk door de optionele stappen op **Volgende** — de middelen die het treft, de aangepaste velden en het bereikbaarheidsbeleid — en vul in wat elk incident van deze soort gemeen heeft.
 4. Klik op de laatste stap op **Incidentsjabloon aanmaken**. Vanaf nu wordt het sjabloon aangeboden door **Maken op basis van sjabloon** in de incidentenlijst.
@@ -56,7 +56,7 @@ Een paar korte regels:
 - Iedereen die een sjabloon kan bewerken, kan de details en de getroffen middelen ervan wijzigen, **Initiële incidentstatus** en **Monitorstatus wijzigen naar** inbegrepen: Projecteigenaars, Projectbeheerders en Projectleden, Incidentbeheerders en Incidentleden, en een rol met **Edit Incident Template**.
 - Sjablonen ondersteunen import en export in JSON, zodat je er een van het ene project naar het andere kunt verplaatsen.
 - Zonder sjablonen zegt de lijst **Nog geen incidentsjablonen** met **Incidentsjabloon aanmaken** er direct onder.
-- Ook zonder sjablonen opent **Maken op basis van sjabloon** in de incidentenlijst een dialoogvenster **Geen incidentsjablonen** dat zegt waar sjablonen worden gemaakt, en de knop **Create Template** ervan opent **Incidenten → Instellingen → Incident-sjablonen**.
+- Ook zonder sjablonen opent **Maken op basis van sjabloon** in de incidentenlijst een dialoogvenster **Geen incidentsjablonen** dat zegt waar sjablonen worden gemaakt, en de knop **Create Template** ervan opent **Incidenten → Instellingen → Sjablonen en notities → Incident-sjablonen**.
 
 ### Hoe een sjabloon wordt toegepast
 
@@ -121,7 +121,7 @@ Een veld dat niet in de lijst staat, volgt zijn eigen instellingen, zoals bij `D
 Notitiesjablonen geven responders kant-en-klare tekst voor incidentupdates, zodat een update van de statuspagina om drie uur 's nachts niet vanaf nul wordt geschreven door iemand die half slaapt. In OneUptime Cloud vragen notitiesjablonen het abonnement **Growth** of hoger.
 
 :::steps
-1. Ga naar **Incidenten → Instellingen → Notitie-sjablonen** (`/dashboard/{projectId}/incidents/settings/note-templates`). De kaart heet **Openbare of privénotitiesjablonen voor incidenten** — één bibliotheek dient voor beide soorten notities.
+1. Ga naar **Incidenten → Instellingen → Sjablonen en notities → Notitie-sjablonen** (`/dashboard/{projectId}/incidents/settings/note-templates`). De kaart heet **Openbare of privénotitiesjablonen voor incidenten** — één bibliotheek dient voor beide soorten notities.
 2. Klik op **Notitiesjabloon voor incidenten aanmaken** en vul de ene pagina in: **Sjabloonnaam** en **Sjabloonbeschrijving**, allebei verplicht, en dan de **Notitie** zelf, in Markdown, verplicht: de tekst waarmee een notitie begint als het sjabloon wordt gekozen.
 3. Sla het op. Het sjabloon wordt aangeboden door **Sjablonen** op beide notitiepagina's, en door **Selecteer notitiesjabloon** in de dialoogvensters **Incident bevestigen** en **Incident oplossen**.
 :::
@@ -161,7 +161,7 @@ Notitiesjablonen verschijnen waar je ze echt nodig hebt: de bevestigingsdialoogv
 **Goedkeuring van openbare notities** laat openbare notities bij incidenten en incidentepisodes goedkeuren voordat ze worden gepubliceerd, voor de updates die een tweede paar ogen nodig hebben voordat klanten ze lezen. Ze staat in elk project uit tot je haar aanzet.
 
 :::steps
-1. Ga naar **Incidenten → Instellingen → Goedkeuring van openbare notities** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
+1. Ga naar **Incidenten → Instellingen → Sjablonen en notities → Goedkeuring van openbare notities** (`/dashboard/{projectId}/incidents/settings/public-note-approval`).
 2. Klik onder **Wie keurt goed** op **Goedkeuringsstap toevoegen** en kies de **Goedkeurders** van de stap: mensen, teams of allebei, van wie ieder een notitie voor de stap kan goedkeuren. Een **Naam**, zoals Juridisch, is optioneel: notities die op de stap wachten, tonen hem.
 3. Zet **Goedkeuring vereisen voordat openbare notities worden gepubliceerd** aan. Vanaf dan wacht een nieuwe openbare notitie, net als een bewerking van een gepubliceerde, tot ze is goedgekeurd.
 :::
@@ -178,7 +178,7 @@ Alleen Projecteigenaren en Projectbeheerders kunnen deze instellingen wijzigen, 
 
 ## Meldingen aan abonnees
 
-Wanneer iemand een incident meldt, begint **Statuspagina-abonnees op de hoogte stellen** aangevinkt, zodat abonnees van de statuspagina van het incident horen, tenzij degene die het meldt het vakje uitvinkt. Werkt je team aan een incident voordat iemand buiten het team ervan hoort, laat het vakje dan niet aangevinkt beginnen: ga naar **Incidenten → Instellingen → Meldingen aan abonnees** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) en zet **Statuspagina-abonnees standaard op de hoogte stellen** uit. Hij staat in elk project aan tot je hem uitzet, en wordt opgeslagen zodra je hem omzet. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft.
+Wanneer iemand een incident meldt, begint **Statuspagina-abonnees op de hoogte stellen** aangevinkt, zodat abonnees van de statuspagina van het incident horen, tenzij degene die het meldt het vakje uitvinkt. Werkt je team aan een incident voordat iemand buiten het team ervan hoort, laat het vakje dan niet aangevinkt beginnen: ga naar **Incidenten → Instellingen → Sjablonen en notities → Meldingen aan abonnees** (`/dashboard/{projectId}/incidents/settings/subscriber-notifications`) en zet **Statuspagina-abonnees standaard op de hoogte stellen** uit. Hij staat in elk project aan tot je hem uitzet, en wordt opgeslagen zodra je hem omzet. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft.
 
 Zolang hij uitstaat, begint het vakje niet aangevinkt op **Nieuw incident melden**, of het incident nu vanuit de incidentenlijst, een sjabloon, een waarschuwing of een monitor wordt gemeld, en de beschrijving zegt dat het in dit project standaard niet aangevinkt is. Abonnees horen er alleen van als degene die meldt het aanvinkt. Op de samenvatting, voordat je verstuurt, staat naast het **Nee** **Wijzigen in Ja**, dat het vakje aanvinkt zonder terug te gaan naar **Getroffen middelen**. Bij een privé-incident, dat geen statuspagina toont, wordt dat niet aangeboden. De schakelaar verandert alleen hoe het vakje begint: het incident legt vast hoe het vakje is gelaten, en een incident dat zonder melding is gemeld, blijft stil, zoals [Een incident melden](/docs/incidents/declaring-incidents) beschrijft.
 
@@ -189,7 +189,7 @@ De incidentformulieren van Slack en Microsoft Teams vragen het ook: hun vakje be
 Een postmortem-sjabloon is het geraamte van het verslag dat je na een incident maakt — je koppen, je aanwijzingen, je vaste vragen — zodat elke evaluatie in het project dezelfde vorm volgt. In OneUptime Cloud vragen postmortem-sjablonen het abonnement **Growth** of hoger.
 
 :::steps
-1. Ga naar **Incidenten → Instellingen → Postmortem-sjablonen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). De kaart heet **Postmortem-sjablonen**.
+1. Ga naar **Incidenten → Instellingen → Sjablonen en notities → Postmortem-sjablonen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). De kaart heet **Postmortem-sjablonen**.
 2. Klik op **Postmortem-sjabloon voor incidenten aanmaken** en vul de ene pagina in: **Sjabloonnaam** en **Sjabloonbeschrijving**, allebei verplicht, en dan **Postmortem-sjabloon**, de tekst zelf, in Markdown, verplicht.
 3. Sla het op. De pagina **Postmortem** van elk incident biedt nu **Sjabloon toepassen** aan: in het menu **⋯** van de kaart **Postmortem**, en bij **Beginnen met**, onder het postmortem, zolang het leeg is.
 :::
@@ -198,7 +198,7 @@ Je past er een toe vanuit het incident, niet vanuit de instellingen. Open een in
 
 ## Postmortem-statussen
 
-Het postmortem van elk incident staat in een van de postmortem-statussen van het project, zodat **Incidenten → Postmortem-analyses** kan tonen welke postmortems nog openstaan. Bewerk ze onder **Incidenten → Instellingen → Postmortem-statussen** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): een nieuw project heeft **Niet gestart**, **Concept**, **Voltooid** en **Niet nodig**, en je voegt je eigen toe, zoals **Ter beoordeling**, met **Postmortem-status aanmaken**. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
+Het postmortem van elk incident staat in een van de postmortem-statussen van het project, zodat **Incidenten → Postmortem-analyses** kan tonen welke postmortems nog openstaan. Bewerk ze onder **Incidenten → Instellingen → Sjablonen en notities → Postmortem-statussen** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): een nieuw project heeft **Niet gestart**, **Concept**, **Voltooid** en **Niet nodig**, en je voegt je eigen toe, zoals **Ter beoordeling**, met **Postmortem-status aanmaken**. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
 
 **Niet gestart**, **Concept** en **Voltooid** zijn ingebouwd: OneUptime plaatst postmortems erin terwijl ze worden geschreven en gepubliceerd, dus ze kunnen een andere naam krijgen, maar niet worden verwijderd of gearchiveerd. Waar een status staat, bepaalt of een postmortem erin nog openstaat, getoond onder **Telt als**. Zie [Postmortem-analyses](/docs/incidents/postmortems#bijhouden-hoe-ver-elk-postmortem-is).
 
@@ -207,7 +207,7 @@ Het postmortem van elk incident staat in een van de postmortem-statussen van het
 Met aangepaste velden neem je je eigen metadata mee op elk incident — de naam van een interne service, de referentie van een wijzigingsticket, een klantniveau — en stel je elke keer dat een incident wordt gemeld dezelfde vragen, zoals de impact en wanneer het naar verwachting is opgelost. In OneUptime Cloud vragen aangepaste velden het abonnement **Growth** of hoger.
 
 :::steps
-1. Ga naar **Incidenten → Instellingen → Aangepaste velden** (`/dashboard/{projectId}/incidents/settings/custom-fields`). De pagina heet **Aangepaste incidentvelden** en toont de velden in hun **Volgorde**, elk alleen met zijn **Veldnaam** en **Veldtype**.
+1. Ga naar **Incidenten → Instellingen → Velden en workflow → Aangepaste velden** (`/dashboard/{projectId}/incidents/settings/custom-fields`). De pagina heet **Aangepaste incidentvelden** en toont de velden in hun **Volgorde**, elk alleen met zijn **Veldnaam** en **Veldtype**.
 2. Klik op **Aangepast veld voor incidenten aanmaken** en vul de **Veldnaam**, de **Veldbeschrijving** en het **Veldtype** in — en, voor een type vervolgkeuzelijst, de opties, direct onder het type.
 3. Om bij elke melding van een incident om het veld te vragen, open je **Meer velden** en zet je **Tonen bij aanmaken** aan, en **Verplicht bij aanmaken** als het moet worden beantwoord.
 4. Sla het op en sleep de rij daarna aan haar greep naar waar het veld moet staan. **Bewerken** op de rij van een veld opent de rest van de instellingen ervan.
@@ -380,7 +380,7 @@ Laat `sort_order` weg en een nieuw veld komt aan het eind van de lijst. Een geta
 
 Een meting is de tijd tussen twee momenten in een incident. De **tijd tot bevestiging** is de tijd vanaf het moment dat een incident wordt gemeld tot iemand het bevestigt; de **tijd tot oplossing** loopt van het melden tot het oplossen. Je stelt een meting één keer in, en OneUptime berekent haar voor elk incident, ook voor eerdere incidenten, en zet haar in een grafiek, zodat je kunt zien of je team sneller wordt.
 
-Ga naar **Incidenten → Instellingen → Metingen** (`/dashboard/{projectId}/incidents/settings/measurements`) en kies **Incident Measurement aanmaken**. Elke definitie heeft een **naam**, een **beginpunt** en een **eindpunt**. De blijvende **sleutel** wordt gevormd uit de naam terwijl je die typt — "Time to Detect" krijgt `time-to-detect` — dus er is niets in te vullen. Om zelf een sleutel te kiezen, kies je **Bewerken** ernaast voordat je de meting aanmaakt.
+Ga naar **Incidenten → Instellingen → Velden en workflow → Metingen** (`/dashboard/{projectId}/incidents/settings/measurements`) en kies **Incident Measurement aanmaken**. Elke definitie heeft een **naam**, een **beginpunt** en een **eindpunt**. De blijvende **sleutel** wordt gevormd uit de naam terwijl je die typt — "Time to Detect" krijgt `time-to-detect` — dus er is niets in te vullen. Om zelf een sleutel te kiezen, kies je **Bewerken** ernaast voordat je de meting aanmaakt.
 
 ```mermaid title="Een meting is de tijd tussen twee momenten"
 flowchart TB
@@ -389,7 +389,7 @@ flowchart TB
     resolved -->|"Tijd tot postmortem"| postmortem["Het postmortem wordt gepubliceerd"]
 ```
 
-Waarschuwingen en onderhoudsgebeurtenissen hebben dezelfde functie, onder **Waarschuwingen → Instellingen → Metingen** en **Gepland onderhoud → Instellingen → Metingen**. Alles hieronder geldt voor alle drie, elk met zijn eigen momenten.
+Waarschuwingen en onderhoudsgebeurtenissen hebben dezelfde functie, onder **Waarschuwingen → Instellingen → Sjablonen en velden → Metingen** en **Gepland onderhoud → Instellingen → Metingen**. Alles hieronder geldt voor alle drie, elk met zijn eigen momenten.
 
 ### Kant-en-klare metingen
 
@@ -513,14 +513,14 @@ Kom je van een tool met declaratieve definities van metingen, dan zijn ze direct
 | Time to Mitigate        | **Iets anders**: **Het incident wordt gemeld** → **Het incident komt in een status die u kiest**, een status **Mitigated** die je tussen Bevestigd en Opgelost toevoegt |
 | Time to Resolve         | De kant-en-klare **Tijd tot oplossing**                                                             |
 
-Time to Mitigate heeft een status nodig die standaard niet bestaat. Voeg die toe onder **Incidenten → Instellingen → Status incident** — een nieuwe status wordt net boven de opgeloste status toegevoegd, en je kunt hem overal tussen de andere slepen.
+Time to Mitigate heeft een status nodig die standaard niet bestaat. Voeg die toe onder **Incidenten → Instellingen → Statussen en ernst → Status incident** — een nieuwe status wordt net boven de opgeloste status toegevoegd, en je kunt hem overal tussen de andere slepen.
 
 > [!NOTE]
 > **Eén ding om te weten over de geschiedenis.** Een meting die je vandaag aanmaakt, wordt op de achtergrond ook voor eerdere incidenten berekend: de waarde op elk incident en het punt ervan in de grafiek. Wijzigen waar een meting begint of eindigt, of haar eenheid, berekent haar opnieuw voor elk incident. Wil je de oude getallen houden, maak dan in plaats daarvan een nieuwe meting aan.
 
 ## Incidentrollen
 
-Incidentrollen zijn de benoemde taken waaraan je mensen toewijst tijdens een respons. Definieer ze onder **Incidenten → Instellingen → Incidentrollen** (`/dashboard/{projectId}/incidents/settings/roles`). De tabel toont de naam en de beschrijving van elke rol.
+Incidentrollen zijn de benoemde taken waaraan je mensen toewijst tijdens een respons. Definieer ze onder **Incidenten → Instellingen → Velden en workflow → Incidentrollen** (`/dashboard/{projectId}/incidents/settings/roles`). De tabel toont de naam en de beschrijving van elke rol.
 
 Een nieuw project begint met één rol, **Incidentcommandant**, de persoon die de leiding heeft over de respons. OneUptime vult die voor je in: meld je vanuit het dashboard een incident zonder iemand voor de rol te kiezen, dan word jij de Incident Commander ervan, en een incident dat er nog geen heeft, krijgt de eerste persoon die de status ervan wijzigt, tenzij die al een andere rol erop heeft. Incident Commander kan worden hernoemd, maar niet verwijderd, en wordt altijd door één persoon vervuld. Het **Verwijderen** ervan is vergrendeld, en zegt waarom.
 
@@ -586,7 +586,7 @@ Waarschuwingen en onderhoudsgebeurtenissen hebben dezelfde kaart op hun pagina's
 
 ## Schakelaars voor gekoppelde waarschuwingen
 
-Waarschuwingen aan een incident koppelen verandert op zichzelf nooit hun status. Drie projectschakelaars, op de kaart **Gekoppelde waarschuwingen** van **Incidenten → Instellingen → Gekoppelde waarschuwingen** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), houden het incident en zijn gekoppelde waarschuwingen gelijk: de eerste twee laten het incident zijn gekoppelde waarschuwingen meenemen, en de derde laat de waarschuwingen het incident oplossen:
+Waarschuwingen aan een incident koppelen verandert op zichzelf nooit hun status. Drie projectschakelaars, op de kaart **Gekoppelde waarschuwingen** van **Incidenten → Instellingen → Velden en workflow → Gekoppelde waarschuwingen** (`/dashboard/{projectId}/incidents/settings/linked-alerts`), houden het incident en zijn gekoppelde waarschuwingen gelijk: de eerste twee laten het incident zijn gekoppelde waarschuwingen meenemen, en de derde laat de waarschuwingen het incident oplossen:
 
 - **Gekoppelde waarschuwingen bevestigen wanneer het incident wordt bevestigd** — het incident bevestigen bevestigt elke gekoppelde waarschuwing die nog niet bevestigd is, wat de escalaties van de bereikbaarheidsdienst voor die waarschuwingen stopt.
 - **Gekoppelde waarschuwingen oplossen wanneer het incident wordt opgelost** — het incident oplossen lost elke gekoppelde waarschuwing op die nog niet opgelost is, behalve een waarschuwing die nog gekoppeld is aan een ander incident dat niet is opgelost.
@@ -596,7 +596,7 @@ De eerste twee staan aan in nieuwe projecten; een project dat werd aangemaakt vo
 
 ## Lidmaatschap van episodes
 
-Een incident kan tegelijk in meerdere episodes zitten. **Incidenten → Instellingen → Lidmaatschap van episodes** (`/dashboard/{projectId}/incidents/settings/episode-membership`) heeft één schakelaar, **Een incident kan maar in één episode zitten**: zolang hij aanstaat, wordt een incident dat in een episode zit aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat het uit die episode is gehaald. Hij staat uit tot je hem aanzet, en wordt opgeslagen zodra je hem omzet. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft. Aanzetten haalt geen enkel incident uit een episode. [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident) beschrijft wat elke manier van toevoegen doet zolang hij aanstaat.
+Een incident kan tegelijk in meerdere episodes zitten. **Incidenten → Instellingen → Velden en workflow → Lidmaatschap van episodes** (`/dashboard/{projectId}/incidents/settings/episode-membership`) heeft één schakelaar, **Een incident kan maar in één episode zitten**: zolang hij aanstaat, wordt een incident dat in een episode zit aan geen andere toegevoegd, niet vanuit het dashboard en niet via de API, een workflow of een groeperingsregel, totdat het uit die episode is gehaald. Hij staat uit tot je hem aanzet, en wordt opgeslagen zodra je hem omzet. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft. Aanzetten haalt geen enkel incident uit een episode. [Eén episode per incident](/docs/incidents/episodes#eén-episode-per-incident) beschrijft wat elke manier van toevoegen doet zolang hij aanstaat.
 
 ## Bereikbaarheidsbeleid
 

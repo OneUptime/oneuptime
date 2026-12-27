@@ -37,7 +37,7 @@ Unter **Mitglieder-Vorfälle** nimmt **Entfernen** in einer Zeile, oder für die
 
 ## Eine Episode pro Vorfall
 
-Ein Vorfall kann gleichzeitig in mehreren Episoden sein. Damit jeder Vorfall in höchstens einer Episode ist, schalten Sie **Ein Vorfall kann nur in einer Episode sein** unter **Vorfälle → Einstellungen → Episodenzugehörigkeit** ein. Für Warnungen heißt der Schalter **Eine Warnung kann nur in einer Episode sein**, unter **Warnungen → Einstellungen → Episodenzugehörigkeit**. Beide sind aus, bis Sie sie einschalten, und nur Projektinhaber und Projektadministratoren können sie ändern.
+Ein Vorfall kann gleichzeitig in mehreren Episoden sein. Damit jeder Vorfall in höchstens einer Episode ist, schalten Sie **Ein Vorfall kann nur in einer Episode sein** unter **Vorfälle → Einstellungen → Felder & Workflow → Episodenzugehörigkeit** ein. Für Warnungen heißt der Schalter **Eine Warnung kann nur in einer Episode sein**, unter **Warnungen → Einstellungen → Vorlagen & Felder → Episodenzugehörigkeit**. Beide sind aus, bis Sie sie einschalten, und nur Projektinhaber und Projektadministratoren können sie ändern.
 
 Solange er an ist, wird ein Vorfall, der in einer Episode ist, keiner anderen hinzugefügt:
 

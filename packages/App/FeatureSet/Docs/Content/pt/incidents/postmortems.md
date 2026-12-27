@@ -103,7 +103,7 @@ Salvar uma versão exige o papel Proprietário do projeto, Administrador do proj
 
 ### Aplicar um modelo
 
-**Aplicar modelo** aparece assim que o projeto tem um modelo de post-mortem. Os modelos são criados em **Incidentes → Configurações → Modelos de post-mortem**: veja [Modelos de post-mortem](/docs/incidents/settings#modelos-de-post-mortem). No OneUptime Cloud, os modelos exigem o plano Growth.
+**Aplicar modelo** aparece assim que o projeto tem um modelo de post-mortem. Os modelos são criados em **Incidentes → Configurações → Modelos e notas → Modelos de post-mortem**: veja [Modelos de post-mortem](/docs/incidents/settings#modelos-de-post-mortem). No OneUptime Cloud, os modelos exigem o plano Growth.
 
 Clique em **Aplicar modelo**, escolha um em **Selecionar Modelo** no diálogo **Aplicar modelo de post-mortem** e clique em **Aplicar modelo**. Um projeto com um único modelo já o traz selecionado.
 
@@ -196,7 +196,7 @@ Clique no status, na página **Post-mortem** do incidente ou na linha dele na li
 
 ### Adaptar os status ao seu processo
 
-Se o seu processo tem uma etapa própria, como uma revisão, adicione um status para ela. Abra **Incidentes → Configurações → Status de post-mortem**, clique em **Criar: Status do post-mortem** e dê a ele um nome, como **Em revisão**, uma cor e uma descrição. Um status novo entra logo acima de **Concluído**; arraste um status para mudar sua posição. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
+Se o seu processo tem uma etapa própria, como uma revisão, adicione um status para ela. Abra **Incidentes → Configurações → Modelos e notas → Status de post-mortem**, clique em **Criar: Status do post-mortem** e dê a ele um nome, como **Em revisão**, uma cor e uma descrição. Um status novo entra logo acima de **Concluído**; arraste um status para mudar sua posição. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
 
 A posição de um status define como ele conta, mostrado em **Conta como**: acima de **Rascunho**, **Não iniciado**; de **Rascunho** para baixo, **Em andamento**; de **Concluído** para baixo, **Concluído**, e não está mais pendente. **Em revisão**, entre os dois, ainda está pendente; **Não necessário**, abaixo de **Concluído**, não.
 
@@ -290,7 +290,7 @@ As ações de acompanhamento de um post-mortem são registros próprios, em `/ap
 :::
 
 :::details Aplicar modelo não aparece no cartão
-O projeto ainda não tem um modelo de post-mortem, ou o seu papel não pode lê-los. Crie um em **Incidentes → Configurações → Modelos de post-mortem**. No OneUptime Cloud, os modelos exigem o plano Growth.
+O projeto ainda não tem um modelo de post-mortem, ou o seu papel não pode lê-los. Crie um em **Incidentes → Configurações → Modelos e notas → Modelos de post-mortem**. No OneUptime Cloud, os modelos exigem o plano Growth.
 :::
 
 :::details Generate with AI diz que a IA está desligada, ou que falta permissão

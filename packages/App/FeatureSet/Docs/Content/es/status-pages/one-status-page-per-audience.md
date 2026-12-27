@@ -86,7 +86,7 @@ El selector solo lista las páginas de estado que la persona puede leer, y los r
 
 ### Decidir qué dice cada mensaje
 
-En **Incidentes → Ajustes → Campos personalizados**, define los campos personalizados de incidentes que tu equipo responde cada vez, por ejemplo `Impact` (una lista desplegable), `Expected Resolution` (una fecha y hora) y `Acknowledgement` (un interruptor de sí/no). Arrástralos al **Orden** en que quieres que se pregunten y se listen, y activa **Mostrar al crear** para que el formulario de declaración los pida, **Obligatorio al crear** donde una respuesta es imprescindible, e **Incluir en las notificaciones a suscriptores** para los que puede leer cualquier audiencia. Entonces están en el correo predeterminado de cada página. Consulta [Campos personalizados](/docs/incidents/settings#campos-personalizados).
+En **Incidentes → Ajustes → Campos y flujo de trabajo → Campos personalizados**, define los campos personalizados de incidentes que tu equipo responde cada vez, por ejemplo `Impact` (una lista desplegable), `Expected Resolution` (una fecha y hora) y `Acknowledgement` (un interruptor de sí/no). Arrástralos al **Orden** en que quieres que se pregunten y se listen, y activa **Mostrar al crear** para que el formulario de declaración los pida, **Obligatorio al crear** donde una respuesta es imprescindible, e **Incluir en las notificaciones a suscriptores** para los que puede leer cualquier audiencia. Entonces están en el correo predeterminado de cada página. Consulta [Campos personalizados](/docs/incidents/settings#campos-personalizados).
 
 ### Dar marca al correo de cada página (opcional)
 
@@ -115,7 +115,7 @@ El formulario te avisa:
 
 El paso **Detalles**, justo después de **Recursos afectados**, pide los campos personalizados de incidentes marcados con **Mostrar al crear** (consulta [Declarar un incidente](/docs/incidents/declaring-incidents)). Sus respuestas van a todas las páginas a las que llega el incidente: los valores de los campos personalizados pertenecen al incidente, no a una página de estado.
 
-**Crear desde plantilla** rellena el campo a partir de la plantilla. Las páginas de una plantilla se definen en su paso **Recursos afectados** al crearla, y después en su tarjeta **Alcance de páginas de estado** (**Incidentes → Ajustes → Plantillas de incidente**). Como con los demás campos de la plantilla, una lista que defines tú prevalece. Las páginas de una plantilla se rellenan incluso para un responsable que no puede leer páginas de estado: quien configuró la plantilla las eligió para todos los que declaran a partir de ella.
+**Crear desde plantilla** rellena el campo a partir de la plantilla. Las páginas de una plantilla se definen en su paso **Recursos afectados** al crearla, y después en su tarjeta **Alcance de páginas de estado** (**Incidentes → Ajustes → Plantillas y notas → Plantillas de incidente**). Como con los demás campos de la plantilla, una lista que defines tú prevalece. Las páginas de una plantilla se rellenan incluso para un responsable que no puede leer páginas de estado: quien configuró la plantilla las eligió para todos los que declaran a partir de ella.
 
 ### Quién recibirá aviso
 

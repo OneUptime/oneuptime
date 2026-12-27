@@ -133,7 +133,7 @@ Questa distinzione conta più di quanto sembri:
 > [!NOTE]
 > Il primo stato predefinito si chiama **Identificato**, anche se diverse descrizioni nel prodotto lo chiamano ancora stato di creazione («created»). Se cercate «Created» nell'elenco degli stati del vostro progetto, è la riga chiamata **Identificato**.
 
-Potete aggiungere i vostri stati in **Incidenti → Impostazioni → Stato incidente**. Un nuovo stato viene aggiunto appena sopra lo stato risolto, e riordinate le righe trascinandole; la colonna **Conta come** mostra come conta un incidente in ciascuno stato — non riconosciuto, riconosciuto o risolto. I tre stati contrassegnati portano l'etichetta **Integrato**: mantengono il loro ordine e non possono essere eliminati, ma potete rinominarli, ricolorarli e spostarli, ed è per questo che l'interfaccia legge i nomi degli stati in modo dinamico.
+Potete aggiungere i vostri stati in **Incidenti → Impostazioni → Stati e gravità → Stato incidente**. Un nuovo stato viene aggiunto appena sopra lo stato risolto, e riordinate le righe trascinandole; la colonna **Conta come** mostra come conta un incidente in ciascuno stato — non riconosciuto, riconosciuto o risolto. I tre stati contrassegnati portano l'etichetta **Integrato**: mantengono il loro ordine e non possono essere eliminati, ma potete rinominarli, ricolorarli e spostarli, ed è per questo che l'interfaccia legge i nomi degli stati in modo dinamico.
 
 L'ordine viene applicato, non è estetico: un incidente non può passare a uno stato che viene prima del suo stato attuale nell'ordine. Tutti i dettagli si trovano in [Stati e gravità degli incidenti](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Ogni nuovo progetto riceve anche tre gravità:
 
 Le gravità hanno `name`, `description`, `color` e `order`, e nient'altro. Non ci sono flag, e nessun percorso del codice tratta «Incidente critico» diversamente da qualsiasi altra riga. La gravità è il modo in cui le persone fanno il triage, ed è disponibile come criterio di corrispondenza quando scrivete regole di reperibilità — ma scegliere una gravità non avvisa, da sola, nessuno.
 
-Modificate o aggiungete gravità in **Incidenti → Impostazioni → Gravità incidente**. Le descrizioni predefinite complete si trovano in [Stati e gravità degli incidenti](/docs/incidents/states-and-severities).
+Modificate o aggiungete gravità in **Incidenti → Impostazioni → Stati e gravità → Gravità incidente**. Le descrizioni predefinite complete si trovano in [Stati e gravità degli incidenti](/docs/incidents/states-and-severities).
 
 ## Dove si trovano gli incidenti nella dashboard
 

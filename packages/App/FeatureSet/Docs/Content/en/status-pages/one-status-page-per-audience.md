@@ -86,7 +86,7 @@ The picker lists only the status pages the person can read, and the incident rol
 
 ### Decide what every message says
 
-At **Incidents → Settings → Custom Fields**, define the incident custom fields your team answers every time, for example `Impact` (a dropdown), `Expected Resolution` (a date and time) and `Acknowledgement` (a yes/no switch). Drag them into the **Order** you want them asked and listed in, and turn on **Show on Create** so the declare form asks for them, **Required on Create** where an answer is a must, and **Include in Subscriber Notifications** for the ones every audience may read. Those are then in the default email of every page. See [Custom fields](/docs/incidents/settings#custom-fields).
+At **Incidents → Settings → Fields & Workflow → Custom Fields**, define the incident custom fields your team answers every time, for example `Impact` (a dropdown), `Expected Resolution` (a date and time) and `Acknowledgement` (a yes/no switch). Drag them into the **Order** you want them asked and listed in, and turn on **Show on Create** so the declare form asks for them, **Required on Create** where an answer is a must, and **Include in Subscriber Notifications** for the ones every audience may read. Those are then in the default email of every page. See [Custom fields](/docs/incidents/settings#custom-fields).
 
 ### Brand each page's email (optional)
 
@@ -115,7 +115,7 @@ The form warns you:
 
 The **Details** step, right after **Resources Affected**, asks for the incident custom fields marked **Show on Create** (see [Declaring Incidents](/docs/incidents/declaring-incidents)). Its answers go to every page the incident reaches: custom field values belong to the incident, not to a status page.
 
-**Create from Template** fills the field from the template. A template's pages are set on its **Resources Affected** step when you create it, and on its **Status Page Scope** card afterwards (**Incidents → Settings → Incident Templates**). As with the other template fields, a list you set yourself wins. A template's pages are filled in even for a responder who cannot read status pages: whoever set up the template chose them for everyone who declares from it.
+**Create from Template** fills the field from the template. A template's pages are set on its **Resources Affected** step when you create it, and on its **Status Page Scope** card afterwards (**Incidents → Settings → Templates & Notes → Incident Templates**). As with the other template fields, a list you set yourself wins. A template's pages are filled in even for a responder who cannot read status pages: whoever set up the template chose them for everyone who declares from it.
 
 ### Who will be notified
 

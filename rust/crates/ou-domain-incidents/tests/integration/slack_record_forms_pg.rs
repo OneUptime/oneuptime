@@ -640,7 +640,7 @@ async fn custom_fields_are_filled_in() -> TestResult {
     let pressed = chat.presses("U0ADA", OPS, &edit, false);
     assert_eq!(
         said(&chat.answer_to(pressed).await?),
-        "This project has no incident custom fields yet. Add them in OneUptime under Incidents → Settings → Custom Fields."
+        "This project has no incident custom fields yet. Add them in OneUptime under Incidents → Settings → Fields &amp; Workflow → Custom Fields."
     );
     for (name, kind) in [
         ("Customer", "Text"),

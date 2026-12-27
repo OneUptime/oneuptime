@@ -86,7 +86,7 @@ De kiezer toont alleen de statuspagina's die de persoon kan lezen, en de inciden
 
 ### Bepalen wat elk bericht zegt
 
-Definieer onder **Incidenten → Instellingen → Aangepaste velden** de aangepaste incidentvelden die uw team elke keer invult, bijvoorbeeld `Impact` (een keuzelijst), `Expected Resolution` (een datum en tijd) en `Acknowledgement` (een ja/nee-schakelaar). Sleep ze in de **Volgorde** waarin u ze gevraagd en vermeld wilt hebben, en zet **Tonen bij aanmaken** aan zodat het meldformulier erom vraagt, **Verplicht bij aanmaken** waar een antwoord onmisbaar is, en **Opnemen in meldingen aan abonnees** voor de velden die elke doelgroep mag lezen. Die staan dan in de standaard-e-mail van elke pagina. Zie [Aangepaste velden](/docs/incidents/settings#aangepaste-velden).
+Definieer onder **Incidenten → Instellingen → Velden en workflow → Aangepaste velden** de aangepaste incidentvelden die uw team elke keer invult, bijvoorbeeld `Impact` (een keuzelijst), `Expected Resolution` (een datum en tijd) en `Acknowledgement` (een ja/nee-schakelaar). Sleep ze in de **Volgorde** waarin u ze gevraagd en vermeld wilt hebben, en zet **Tonen bij aanmaken** aan zodat het meldformulier erom vraagt, **Verplicht bij aanmaken** waar een antwoord onmisbaar is, en **Opnemen in meldingen aan abonnees** voor de velden die elke doelgroep mag lezen. Die staan dan in de standaard-e-mail van elke pagina. Zie [Aangepaste velden](/docs/incidents/settings#aangepaste-velden).
 
 ### De e-mail van elke pagina een eigen huisstijl geven (optioneel)
 
@@ -115,7 +115,7 @@ Het formulier waarschuwt u:
 
 De stap **Details**, direct na **Getroffen middelen**, vraagt naar de aangepaste incidentvelden die zijn gemarkeerd met **Tonen bij aanmaken** (zie [Een incident melden](/docs/incidents/declaring-incidents)). De antwoorden gaan naar elke pagina die het incident bereikt: waarden van aangepaste velden horen bij het incident, niet bij een statuspagina.
 
-**Maken op basis van sjabloon** vult het veld in vanuit het sjabloon. De pagina's van een sjabloon worden ingesteld in de stap **Getroffen middelen** wanneer u het maakt, en daarna op de kaart **Bereik van statuspagina's** ervan (**Incidenten → Instellingen → Incident-sjablonen**). Net als bij de andere sjabloonvelden wint een lijst die u zelf instelt. De pagina's van een sjabloon worden ook ingevuld voor een responder die geen statuspagina's kan lezen: wie het sjabloon heeft ingericht, heeft ze gekozen voor iedereen die ermee meldt.
+**Maken op basis van sjabloon** vult het veld in vanuit het sjabloon. De pagina's van een sjabloon worden ingesteld in de stap **Getroffen middelen** wanneer u het maakt, en daarna op de kaart **Bereik van statuspagina's** ervan (**Incidenten → Instellingen → Sjablonen en notities → Incident-sjablonen**). Net als bij de andere sjabloonvelden wint een lijst die u zelf instelt. De pagina's van een sjabloon worden ook ingevuld voor een responder die geen statuspagina's kan lezen: wie het sjabloon heeft ingericht, heeft ze gekozen voor iedereen die ermee meldt.
 
 ### Wie er bericht krijgt
 

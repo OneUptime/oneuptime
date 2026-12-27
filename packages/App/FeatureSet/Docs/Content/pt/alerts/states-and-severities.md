@@ -65,7 +65,7 @@ Um estado que você adiciona é uma etapa pela qual sua equipe passa e que os tr
 :::steps
 ### Abrir a lista de estados
 
-Vá para **Alertas → Configurações → Estado do alerta**. O cartão **Estados do alerta** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
+Vá para **Alertas → Configurações → Estados e gravidades → Estado do alerta**. O cartão **Estados do alerta** lista seus estados na ordem deles. Cada linha mostra sua cor e seu nome, como **Conta como** um alerta que está nele, e sua descrição.
 
 ### Criar o estado
 
@@ -106,7 +106,7 @@ Os incidentes começam com três gravidades e os alertas com duas. Quando o mode
 
 ## Editar as gravidades
 
-Vá para **Alertas → Configurações → Severidade do alerta**. O cartão **Severidades dos alertas** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
+Vá para **Alertas → Configurações → Estados e gravidades → Severidade do alerta**. O cartão **Severidades dos alertas** as lista da mais grave para a menos grave; arraste uma linha para mudar sua posição. **Criar: Severidade do alerta** adiciona uma no fim da lista, a menos grave, com os mesmos **Nome**, **Descrição** e **Cor** de um estado.
 
 A posição decide qual gravidade prevalece onde o OneUptime as compara: a gravidade de um episódio sobe até a do alerta mais grave que entra nele. As gravidades não têm sinalizadores nem bloqueio de exclusão: qualquer gravidade pode ser excluída, inclusive as duas predefinidas.
 

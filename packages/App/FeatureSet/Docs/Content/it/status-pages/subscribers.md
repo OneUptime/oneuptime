@@ -270,7 +270,7 @@ Vengono mostrate in anteprima solo le pagine di stato che potete vedere; le altr
 
 #### Campi personalizzati degli incidenti nelle notifiche
 
-I campi personalizzati degli incidenti con **Includi nelle notifiche agli iscritti** attivo (in **Incidenti → Impostazioni → Campi personalizzati**) partono con i messaggi dell'incidente: creato, cambio di stato, nota pubblica pubblicata o aggiornata, e post-mortem. Funziona su ogni piano che ha i campi personalizzati; non richiede né un modello personalizzato né un SMTP personalizzato.
+I campi personalizzati degli incidenti con **Includi nelle notifiche agli iscritti** attivo (in **Incidenti → Impostazioni → Campi e flusso di lavoro → Campi personalizzati**) partono con i messaggi dell'incidente: creato, cambio di stato, nota pubblica pubblicata o aggiornata, e post-mortem. Funziona su ogni piano che ha i campi personalizzati; non richiede né un modello personalizzato né un SMTP personalizzato.
 
 - **E-mail** li elenca nel riquadro dei dettagli, sotto le righe proprie dell'incidente, nell'**Ordine** dei campi. Un campo per cui l'incidente non ha valore viene omesso. Un campo sì/no dice **Sì** o **No**, una data è il giorno scelto (lo stesso giorno per ogni destinatario, ovunque si trovi, per una data scelta in qualsiasi fuso orario da UTC−10:59 a UTC+13), una data e ora è mostrata nei fusi orari degli iscritti della pagina di stato, il testo lungo mantiene le sue righe, e il rich text è mostrato formattato, con le stesse regole per i link delle note. Le sue immagini incorporate vengono rese visibili alle persone a cui viene inviato, quando parte il primo messaggio che lo contiene.
 - **Slack** e **Microsoft Teams** li elencano allo stesso modo, uno per riga.

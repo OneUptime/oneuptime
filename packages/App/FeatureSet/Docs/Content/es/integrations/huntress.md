@@ -91,7 +91,7 @@ Es un flujo de trabajo como cualquier otro, así que puedes cambiar lo que hace:
 
 ### Gravedades
 
-Huntress da a cada informe de incidente una de tres gravedades. La **ID de la gravedad del incidente** del disparador es la gravedad de incidente con la que se abre el informe: la que elige su ajuste o, si no, el orden de tus gravedades de incidente, tal como las lista **Incidentes → Ajustes → Gravedad del incidente**:
+Huntress da a cada informe de incidente una de tres gravedades. La **ID de la gravedad del incidente** del disparador es la gravedad de incidente con la que se abre el informe: la que elige su ajuste o, si no, el orden de tus gravedades de incidente, tal como las lista **Incidentes → Ajustes → Estados y gravedades → Gravedad del incidente**:
 
 | Gravedad en Huntress | Qué quiere decir Huntress | Ajuste | Gravedad de incidente cuando el ajuste está vacío |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ El flujo de trabajo se eliminó o se archivó, su disparador ya no es **Informe 
 :::
 
 :::details No se abrió ningún incidente
-Abre las ejecuciones del flujo de trabajo y la ejecución del informe. Si **Incidente desde otra herramienta** falló con `This project has no incident severities to put the incident at.`, añade una en **Incidentes → Ajustes → Gravedad del incidente**.
+Abre las ejecuciones del flujo de trabajo y la ejecución del informe. Si **Incidente desde otra herramienta** falló con `This project has no incident severities to put the incident at.`, añade una en **Incidentes → Ajustes → Estados y gravedades → Gravedad del incidente**.
 :::
 
 :::details No se avisó a nadie

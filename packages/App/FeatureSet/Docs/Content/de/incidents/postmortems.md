@@ -103,7 +103,7 @@ Eine Version zu speichern erfordert die Rolle Projektinhaber, Projektadministrat
 
 ### Eine Vorlage anwenden
 
-**Vorlage anwenden** erscheint, sobald das Projekt eine Postmortem-Vorlage hat. Vorlagen legen Sie unter **Vorfälle → Einstellungen → Postmortem-Vorlagen** an: siehe [Postmortem-Vorlagen](/docs/incidents/settings#postmortem-vorlagen). In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
+**Vorlage anwenden** erscheint, sobald das Projekt eine Postmortem-Vorlage hat. Vorlagen legen Sie unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Vorlagen** an: siehe [Postmortem-Vorlagen](/docs/incidents/settings#postmortem-vorlagen). In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
 
 Klicken Sie auf **Vorlage anwenden**, wählen Sie im Dialog **Postmortem-Vorlage anwenden** unter **Vorlage auswählen** eine aus und klicken Sie auf **Vorlage anwenden**. Hat das Projekt nur eine Vorlage, ist sie bereits ausgewählt.
 
@@ -196,7 +196,7 @@ Klicken Sie auf den Status, auf der Seite **Postmortem** des Vorfalls oder in se
 
 ### Eigene Status anlegen
 
-Hat Ihr Prozess einen eigenen Schritt, etwa eine Prüfung, legen Sie einen Status dafür an. Öffnen Sie **Vorfälle → Einstellungen → Postmortem-Status**, klicken Sie auf **Postmortem-Status erstellen** und geben Sie ihm einen Namen, etwa **In Prüfung**, eine Farbe und eine Beschreibung. Ein neuer Status kommt direkt über **Abgeschlossen**; ziehen Sie einen Status, um seine Position zu ändern. In OneUptime Cloud braucht das Hinzufügen oder Ändern eines Status den Plan **Growth** oder höher.
+Hat Ihr Prozess einen eigenen Schritt, etwa eine Prüfung, legen Sie einen Status dafür an. Öffnen Sie **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Status**, klicken Sie auf **Postmortem-Status erstellen** und geben Sie ihm einen Namen, etwa **In Prüfung**, eine Farbe und eine Beschreibung. Ein neuer Status kommt direkt über **Abgeschlossen**; ziehen Sie einen Status, um seine Position zu ändern. In OneUptime Cloud braucht das Hinzufügen oder Ändern eines Status den Plan **Growth** oder höher.
 
 Die Position eines Status bestimmt, als was er zählt, angezeigt unter **Zählt als**: über **Entwurf** als **Nicht gestartet**, ab **Entwurf** abwärts als **Läuft gerade**, ab **Abgeschlossen** abwärts als **Fertig**, und dann steht er nicht mehr aus. **In Prüfung**, dazwischen, steht noch aus; **Nicht erforderlich**, unter **Abgeschlossen**, nicht.
 
@@ -290,7 +290,7 @@ Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-p
 :::
 
 :::details Vorlage anwenden fehlt auf der Karte
-Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht lesen. Legen Sie eine unter **Vorfälle → Einstellungen → Postmortem-Vorlagen** an. In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
+Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht lesen. Legen Sie eine unter **Vorfälle → Einstellungen → Vorlagen & Notizen → Postmortem-Vorlagen** an. In OneUptime Cloud erfordern Vorlagen den Growth-Plan.
 :::
 
 :::details Mit KI generieren meldet, dass KI aus ist oder Ihnen die Berechtigung fehlt

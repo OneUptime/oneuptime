@@ -270,7 +270,7 @@ Bara statussidorna du kan se förhandsgranskas; de andra räknas. E-postmeddelan
 
 #### Anpassade incidentfält i aviseringar
 
-Anpassade incidentfält med **Ta med i aviseringar till prenumeranter** på (under **Incidenter → Inställningar → Anpassade fält**) skickas med incidentens meddelanden — skapad, tillstånd ändrat, offentlig anteckning publicerad eller uppdaterad, och efteranalys. Det fungerar på alla abonnemang som har anpassade fält; det kräver varken en anpassad mall eller anpassad SMTP.
+Anpassade incidentfält med **Ta med i aviseringar till prenumeranter** på (under **Incidenter → Inställningar → Fält och arbetsflöde → Anpassade fält**) skickas med incidentens meddelanden — skapad, tillstånd ändrat, offentlig anteckning publicerad eller uppdaterad, och efteranalys. Det fungerar på alla abonnemang som har anpassade fält; det kräver varken en anpassad mall eller anpassad SMTP.
 
 - **E-post** listar dem i detaljrutan, under incidentens egna rader, i fältens **Ordning**. Ett fält som incidenten inte har något värde för utelämnas. Ett ja/nej-fält lyder **Ja** eller **Nej**, ett datum är den dag som valdes (samma dag för varje mottagare, var hen än befinner sig, för ett datum som valts i vilken tidszon som helst från UTC−10:59 till UTC+13), ett datum och en tid visas i statussidans tidszoner för prenumeranter, lång text behåller sina rader, och rich text visas formaterad, med samma regler för länkar som anteckningar. Dess inbäddade bilder görs synliga för de personer den skickas till, när det första meddelandet som innehåller den skickas.
 - **Slack** och **Microsoft Teams** listar dem på samma sätt, ett per rad.

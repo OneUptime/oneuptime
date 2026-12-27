@@ -133,7 +133,7 @@ That distinction matters more than it sounds:
 > [!NOTE]
 > The first seeded state is named **Identified**, even though several descriptions inside the product still call it the created state. If you are looking for "Created" in your project's state list, it is the row named **Identified**.
 
-You can add your own states at **Incidents → Settings → Incident State**. A new state is added just above the resolved state, and you drag the rows to reorder them; the **Counts as** column shows what an incident in each state counts as — not acknowledged, acknowledged or resolved. The three flagged states are tagged **Built-in**: they keep their order and cannot be deleted, but you can rename, recolor and move them, which is why the UI reads state names dynamically.
+You can add your own states at **Incidents → Settings → States & Severities → Incident State**. A new state is added just above the resolved state, and you drag the rows to reorder them; the **Counts as** column shows what an incident in each state counts as — not acknowledged, acknowledged or resolved. The three flagged states are tagged **Built-in**: they keep their order and cannot be deleted, but you can rename, recolor and move them, which is why the UI reads state names dynamically.
 
 Order is enforced, not cosmetic: an incident cannot move to a state that sits earlier in the order than its current one. Full detail lives in [Incident States & Severities](/docs/incidents/states-and-severities).
 
@@ -149,7 +149,7 @@ Every new project also gets three severities:
 
 Severities have `name`, `description`, `color` and `order` and nothing else. There are no flags, and no code path treats "Critical Incident" differently from any other row. Severity is how humans triage, and it is available as a match criterion when you write on-call rules — but choosing a severity does not, on its own, page anyone.
 
-Edit or add severities at **Incidents → Settings → Incident Severity**. The full seeded descriptions are in [Incident States & Severities](/docs/incidents/states-and-severities).
+Edit or add severities at **Incidents → Settings → States & Severities → Incident Severity**. The full seeded descriptions are in [Incident States & Severities](/docs/incidents/states-and-severities).
 
 ## Where incidents live in the dashboard
 

@@ -212,7 +212,7 @@ impl FormAbout<'_> {
         let product = self.forms.product_name;
         let Some(first) = roles.first() else {
             return Err(ChatRefusal::Said(format!(
-                "This project has no incident roles you can assign. Add one in {product} under Incidents → Settings → Incident Roles, or ask a Project Admin for access to them."
+                "This project has no incident roles you can assign. Add one in {product} under Incidents → Settings → Fields & Workflow → Incident Roles, or ask a Project Admin for access to them."
             )));
         };
         let role = Asks::One {

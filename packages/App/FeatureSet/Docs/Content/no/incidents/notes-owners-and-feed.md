@@ -162,7 +162,7 @@ Plassholdere i en mal — `{{incident.title}}`, `{{incident.state}}`, `{{inciden
 > [!IMPORTANT]
 > Les det utfylte notatet før du publiserer et offentlig: `{{incident.affectedStatusPages}}` nevner hver statusside hendelsen når, og abonnentene på alle sammen leser det.
 
-Du administrerer dem under **Hendelser → Innstillinger → Notatmaler** — kortet heter **Maler for offentlige eller private notater for hendelser**, og skjemaet er én side: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter teksten. Før du har noen, sier menyen **Maler** det og lenker dit.
+Du administrerer dem under **Hendelser → Innstillinger → Maler og notater → Notatmaler** — kortet heter **Maler for offentlige eller private notater for hendelser**, og skjemaet er én side: **Malnavn** og **Malbeskrivelse**, begge påkrevd, og deretter teksten. Før du har noen, sier menyen **Maler** det og lenker dit.
 
 ## Publiser notater fra Slack eller Microsoft Teams
 
@@ -244,7 +244,7 @@ Den faktiske meldingen abonnentene får, bygges med en mal per statusside og per
 
 ## Godkjenning av offentlige notater
 
-Et prosjekt kan få de offentlige notatene sine godkjent før kundene leser dem, slik at noen sjekker en oppdatering, for eksempel om et sikkerhetsbrudd, før den går ut. Godkjenning er slått av til en Prosjekteier eller Prosjektadministrator slår den på og velger hvem som godkjenner: under **Hendelser → Innstillinger → Godkjenning av offentlige notater** for hendelser og hendelsesepisoder, og under **Planlagt vedlikehold → Innstillinger → Godkjenning av offentlige notater** for vedlikeholdshendelser. Se [Godkjenning av offentlige notater](/docs/incidents/settings#godkjenning-av-offentlige-notater).
+Et prosjekt kan få de offentlige notatene sine godkjent før kundene leser dem, slik at noen sjekker en oppdatering, for eksempel om et sikkerhetsbrudd, før den går ut. Godkjenning er slått av til en Prosjekteier eller Prosjektadministrator slår den på og velger hvem som godkjenner: under **Hendelser → Innstillinger → Maler og notater → Godkjenning av offentlige notater** for hendelser og hendelsesepisoder, og under **Planlagt vedlikehold → Innstillinger → Godkjenning av offentlige notater** for vedlikeholdshendelser. Se [Godkjenning av offentlige notater](/docs/incidents/settings#godkjenning-av-offentlige-notater).
 
 Mens den er slått på, sier redigeringsverktøyet at notatet publiseres når det er godkjent, og nevner hvem som godkjenner det, og **Publiser oppdatering** blir til **Send til godkjenning**. Notatet lagres med merket **Venter på godkjenning** og viser under det hvem som kan godkjenne det, og ved flere trinn hvilket det venter på. Til det er godkjent, gjelder dette for et notat:
 
