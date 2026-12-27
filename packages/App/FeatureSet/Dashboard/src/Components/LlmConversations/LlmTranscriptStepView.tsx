@@ -159,13 +159,13 @@ function issuesOf(step: LlmTranscriptStep): Array<LlmAnswerIssue> {
   return LlmAnswerIssueUtil.fromValues(step.call.issues);
 }
 
-// Under what is there of a message of which the app sent only the start.
-const CutOffNote: FunctionComponent<{ step: LlmTranscriptStep }> = (props: {
-  step: LlmTranscriptStep;
-}): ReactElement => {
+// Under what is there of a text of which the app sent only the start.
+export const CutOffNote: FunctionComponent<{
+  isCutOff: boolean | undefined;
+}> = (props: { isCutOff: boolean | undefined }): ReactElement => {
   const translator: Translator = useTranslator();
 
-  if (!props.step.cutOff) {
+  if (!props.isCutOff) {
     return <></>;
   }
 
@@ -655,7 +655,7 @@ const ToolCard: FunctionComponent<{
         ) : (
           <></>
         )}
-        <CutOffNote step={step} />
+        <CutOffNote isCutOff={step.cutOff} />
       </div>
     </div>
   );
@@ -783,7 +783,7 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
                 <></>
               )}
               <MediaList media={step.media} />
-              <CutOffNote step={step} />
+              <CutOffNote isCutOff={step.cutOff} />
               {step.fromHistory ? (
                 <></>
               ) : (
@@ -958,6 +958,7 @@ const LlmTranscriptStepView: FunctionComponent<ComponentProps> = (
             <div className="mt-2 whitespace-pre-wrap break-words rounded-md bg-gray-50 px-3 py-2 text-gray-700 ring-1 ring-inset ring-gray-200">
               {truncateLlmText(step.text, 20_000)}
             </div>
+            <CutOffNote isCutOff={step.cutOff} />
           </details>
           <div className="h-px flex-1 bg-gray-200" />
         </div>
