@@ -271,10 +271,7 @@ impl StatusPageReportPeriod {
                 self.number_of_days,
                 &dates,
             );
-            (
-                write_digits(&name, language),
-                write_digits(&dates, language),
-            )
+            (name, dates)
         };
         StatusPageReportPeriodTexts {
             period_name,

@@ -744,9 +744,8 @@ impl SetupAction for ApplySetupHealthFix {
                 monitors,
             } => {
                 let language = read_setup_records_language(ctx).await;
-                let translator = ServerTranslator::for_reader(
-                    language.as_deref().and_then(to_supported_language),
-                );
+                let translator =
+                    ServerTranslator::plain(language.as_deref().and_then(to_supported_language));
                 let monitor_ids: Vec<String> =
                     monitors.iter().map(|(id, _)| id.to_string()).collect();
                 let monitor_suffix = monitors

@@ -101,7 +101,7 @@ fn pure_health_fix_helpers_cover_channels_rules_titles_and_permissions() {
     assert!(rule_already_covers_policy(&scoped, &pol, &[mon]));
 
     // catch_all_rule_name empty & long policy truncation
-    let tr = ServerTranslator::for_reader(to_supported_language("en"));
+    let tr = ServerTranslator::plain(to_supported_language("en"));
     assert!(!catch_all_rule_name(tr, "Page {{policy}}", "").is_empty());
     let long = catch_all_rule_name(tr, "Page {{policy}}", &"LongPolicyName ".repeat(20));
     assert!(long.chars().count() <= RULE_NAME_MAX_LENGTH);
@@ -257,6 +257,32 @@ async fn apply_setup_health_fix_covers_turn_on_channel_and_create_on_call_rules_
         .map_err(|e| format!("{e:?}"))?;
     assert!(created.card.is_some());
     assert!(action.check(&mon_rule_args, &ctx).await.is_some());
+
+    // Rules for everything are named in the person's language. Their names are the team's to edit:
+    // they hold the policy's name as it is.
+    let arabic = SetupActionContext {
+        language: Some("ar"),
+        ..ctx
+    };
+    let every_rule_args = Map::from_iter([
+        ("fix".to_string(), json!("create_on_call_rule")),
+        ("target".to_string(), json!("both")),
+    ]);
+    action
+        .execute(&every_rule_args, &arabic)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    for (table, name) in [
+        ("IncidentOnCallRule", "استدعاء Primary On-Call لكل حادثة"),
+        ("AlertOnCallRule", "استدعاء Primary On-Call لكل تنبيه"),
+    ] {
+        let names = format!(r#"SELECT "name" FROM "{table}" WHERE "projectId" = $1"#);
+        let named: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(names))
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+        assert!(named.iter().any(|found| found == name), "{named:?}");
+    }
 
     Ok(())
 }

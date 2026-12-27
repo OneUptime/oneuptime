@@ -550,7 +550,7 @@ impl PolicyHooks {
             }
         }
 
-        let translator = ServerTranslator::for_reader(language);
+        let translator = ServerTranslator::plain(language);
         let specs = [
             (
                 "IncidentOnCallRule",
@@ -1642,7 +1642,7 @@ mod tests {
 
         // Long policy name truncates cleanly to <= 100 chars with ellipsis.
         let long_name = "A".repeat(120);
-        let en_translator = ServerTranslator::for_reader(Some("en"));
+        let en_translator = ServerTranslator::plain(Some("en"));
         let built = build_catch_all_rule_name(
             en_translator,
             "Page {{policy}} for every incident",
@@ -1655,14 +1655,14 @@ mod tests {
         let policy_id = Uuid::new_v4().to_string();
         let mut create_data = Map::new();
         create_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-        create_data.insert("name".to_string(), json!("Primary On-Call"));
+        create_data.insert("name".to_string(), json!("Primary (EU)"));
         let mut create_by = CreateBy::new(create_data.clone(), InteractionProps::root());
         create_by
             .misc_data_props
             .insert("pageForEveryNewIncidentAndAlert".to_string(), json!(true));
         create_by
             .misc_data_props
-            .insert("everyNewEventRulesLanguage".to_string(), json!("fr"));
+            .insert("everyNewEventRulesLanguage".to_string(), json!("ar"));
         let mut on_create = PolicyHooks {
             postgres: None,
             feeds: RecordFeeds::default(),
@@ -1685,6 +1685,9 @@ mod tests {
         assert_eq!(alert_rules.len(), 1);
         assert_eq!(inc_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
         assert_eq!(alert_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
+        // Their names are the team's to edit: they hold the policy's name as it is.
+        assert_eq!(inc_rules[0]["name"], "استدعاء Primary (EU) لكل حادثة");
+        assert_eq!(alert_rules[0]["name"], "استدعاء Primary (EU) لكل تنبيه");
         Ok(())
     }
 

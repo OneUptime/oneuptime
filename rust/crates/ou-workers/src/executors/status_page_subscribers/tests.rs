@@ -1023,6 +1023,12 @@ fn report_period_and_dst_safe_schedule_match_node() -> Result<(), Box<dyn std::e
             "die letzten 7 Tage",
             "7 Tage (25. Juli 2026 – 1. Aug. 2026)",
         ),
+        (
+            &rolling,
+            "fa",
+            "۷ روز گذشته",
+            "۷ روز (۲۵ ژوئیه ۲۰۲۶ تا ۱ اوت ۲۰۲۶)",
+        ),
         (&period, "de", "Juli 2026", "1. Juli 2026 – 31. Juli 2026"),
         (&period, "ja", "2026年7月", "2026年7月1日～2026年7月31日"),
         (
