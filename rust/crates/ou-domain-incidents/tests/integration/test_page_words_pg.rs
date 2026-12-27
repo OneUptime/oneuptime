@@ -16,11 +16,12 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
 use axum::{Json, Router};
+use ou_config::EnvSource;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::on_their_way;
 use ou_notifications::messaging_push::{ExpoPushClient, TelegramClient, WhatsAppClient};
 use ou_notifications::slack::SlackClient;
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -55,15 +56,14 @@ impl Services {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("http://{}", listener.local_addr()?);
         tokio::spawn(async move { axum::serve(listener, app).await });
+        let entra = FakeMicrosoft::start().await?;
         let live = LiveNotificationDispatcher::clone(&world.live)
+            .with_env(EnvSource::from_pairs(FakeMicrosoft::settings()))
             .with_twilio_base_url(address.clone())
             .with_telegram_client(TelegramClient::new(address.clone()))
             .with_whatsapp_client(WhatsAppClient::new(address.clone()))
             .with_slack_client(SlackClient::new(address.clone(), false))
-            .with_teams_client(MicrosoftTeamsClient::new(
-                MicrosoftTeamsCloud::Commercial,
-                false,
-            ))
+            .with_teams_client(entra.client())
             .with_expo_push_client(ExpoPushClient::new(
                 format!("{address}/push"),
                 address.clone(),

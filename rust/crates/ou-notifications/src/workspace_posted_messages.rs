@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::teams::TeamsError;
 use crate::workspace_bot_posts::{
     chat_of, encode, matrix_server, mattermost_server, WorkspaceBotPosts,
 };
@@ -151,7 +152,7 @@ impl WorkspaceBotPosts {
         message: &WorkspacePostedMessage,
     ) -> Result<(), String> {
         if !self.has_teams_app() {
-            return Err("Microsoft Teams App Client ID not configured".to_string());
+            return Err(TeamsError::NoApp.to_string());
         }
         let (conversation_id, service_url) = if message.is_chat {
             let Some(chat) = chat_of(&auth.misc_data, &message.channel_id) else {

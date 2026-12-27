@@ -386,15 +386,7 @@ impl WorkspaceBotPosts {
 
     /// The Bot Framework token of this deployment's bot.
     pub(crate) async fn bot_token(&self) -> Result<String, TeamsError> {
-        let app = &self.teams_app;
-        let text = |value: &Option<String>| value.as_deref().unwrap_or_default().trim().to_string();
-        self.teams
-            .get_bot_access_token(
-                app.bot_tenant(),
-                &text(&app.client_id),
-                &text(&app.client_secret),
-            )
-            .await
+        self.teams.get_bot_access_token(&self.teams_app).await
     }
 
     /// What a Teams post needs of the connection, or why it cannot be made
@@ -410,8 +402,8 @@ impl WorkspaceBotPosts {
         if !has(Some(&auth.workspace_project_id)) {
             return Err("Tenant ID not found in Microsoft Teams integration".to_string());
         }
-        if !has(self.teams_app.client_id.as_deref()) {
-            return Err("Microsoft Teams App Client ID not configured".to_string());
+        if !self.has_teams_app() {
+            return Err(TeamsError::NoApp.to_string());
         }
         Ok(())
     }

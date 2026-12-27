@@ -7,7 +7,7 @@
 //! - `workspace_messaging` (`LiveWorkspaceMessaging`: `render_playbook_approval`,
 //!   `post_playbook_approval`, `refresh_playbook_approvals` across AI/AutomaticResponse/Person/
 //!   Playbook sources & SecurityDetection/ThreatIntel/NotOwnAddress evidence,
-//!   `channel_messages`, `teams_bot_token`)
+//!   `channel_messages`)
 //! - `record_channels::{card_lines, live, record, invite, rule_test}` (Incident with roles > 8,
 //!   team & user owners, single/private/multiple linked alerts, AlertIncidentRule, live message
 //!   updates, `is_gone` repost & `is_thread_gone` fallback, `refresh_kept_message_blocks`)
@@ -1059,7 +1059,7 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         "expected chat.update on refresh_playbook_approvals"
     );
 
-    // 3) `channel_messages` & `teams_bot_token` fallback
+    // 3) `channel_messages`
     let msgs = engine
         .channel_messages(
             &project_id.to_string(),
@@ -1079,11 +1079,6 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
         dummy_auth.teams_service_url().as_deref(),
         Some("https://smba.trafficmanager.net/teams/")
     );
-    assert_eq!(
-        engine.teams_bot_token(&dummy_auth).await.as_deref(),
-        Some("fallback-bot-tok")
-    );
-
     Ok(())
 }
 

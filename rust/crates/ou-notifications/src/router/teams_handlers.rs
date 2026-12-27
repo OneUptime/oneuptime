@@ -32,7 +32,7 @@ use crate::public_note_approval::{
 use crate::remediation_approval::{build_remediation_approval_card, is_remediation_action};
 use crate::router::{answers, header_str, json_error, NotificationRouterState};
 use crate::teams::chats::{self, ChatPeople, ChatTopic, HeardChat};
-use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use crate::workflow_approval::{is_workflow_approval_action, WorkflowApprovalChatPress};
 use crate::workspace_app_health::MicrosoftTeamsIncomingOutcome;
 use crate::workspace_app_outcomes::{self};
@@ -240,24 +240,19 @@ async fn card_of_press(
     Ok(message.answer_card(&ChatAnswer::plain(&why)))
 }
 
-/// The token the bot posts with: the one the Bot Framework gives the server's Teams app, signed
-/// in at the app's own tenant as Node's single-tenant bot was (`getBotAuthenticationOptions`),
-/// else the server's.
+/// The token the bot posts with: the one the Bot Framework gives the server's Teams app, else the
+/// server's.
 async fn teams_reply_token(
     state: &NotificationRouterState,
     teams: &MicrosoftTeamsClient,
 ) -> Option<String> {
-    if let Some((client_id, client_secret)) = state.teams_app.client() {
-        match teams
-            .get_bot_access_token(state.teams_app.bot_tenant(), client_id, client_secret)
-            .await
-        {
-            Ok(token) => return Some(token),
-            Err(error) => tracing::warn!(
-                error = %error,
-                "The Microsoft Teams bot could not sign in to answer a press of a card's button."
-            ),
-        }
+    match teams.get_bot_access_token(&state.teams_app).await {
+        Ok(token) => return Some(token),
+        Err(TeamsError::NoApp) => {}
+        Err(error) => tracing::warn!(
+            error = %error,
+            "The Microsoft Teams bot could not sign in to answer a press of a card's button."
+        ),
     }
     state
         .teams_bot_token

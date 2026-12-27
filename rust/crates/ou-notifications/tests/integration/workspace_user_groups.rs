@@ -37,6 +37,8 @@ const SECRET: &str = "user-groups-test-secret";
 const SLACK_TEAM: &str = "T0ACME";
 const SLACK_TOKEN: &str = "xoxb-acme-bot";
 const TENANT: &str = "11111111-2222-4333-8444-555555555555";
+/// The organization the server's app is registered in, which is not the project's.
+const APP_TENANT: &str = "99999999-2222-4333-8444-555555555555";
 const TEAM: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const THREAD: &str = "19:payments@thread.tacv2";
 const GRAPH_SCOPE: &str = "https://graph.microsoft.com/.default";
@@ -493,7 +495,7 @@ async fn world() -> TestResult<Option<World>> {
             TeamsAppCredentials {
                 client_id: Some("app-client-id".into()),
                 client_secret: Some("app-client-secret".into()),
-                tenant_id: Some(TENANT.into()),
+                tenant_id: Some(APP_TENANT.into()),
             },
         );
     Ok(Some(World {
@@ -1264,6 +1266,14 @@ async fn a_teams_tag_holds_whoever_is_on_call_asked_of_graph_as_node_asks() -> T
         assert!(graph_token_asks[0]
             .form
             .contains(&("grant_type".into(), "client_credentials".into())));
+        let bot_scope = "https://api.botframework.com/.default";
+        let bot_token_asks: Vec<&str> = ms
+            .calls
+            .iter()
+            .filter(|call| call.form.contains(&("scope".into(), bot_scope.into())))
+            .map(|call| call.path.as_str())
+            .collect();
+        assert_eq!(bot_token_asks, [format!("/{APP_TENANT}/oauth2/v2.0/token")]);
         let roster_reads: Vec<&MsCall> = ms
             .calls
             .iter()

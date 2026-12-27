@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::router_support::{router, send};
+use crate::teams_client::app_of;
 use async_trait::async_trait;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
@@ -114,12 +115,8 @@ async fn the_teams_client_tells_each_bot_token_request_it_makes_and_never_a_kept
     client.retry_max_attempts = 0;
 
     // A token Entra gave: told. The same token again, kept: not told.
-    client
-        .get_bot_access_token("tenant", "app", "secret")
-        .await?;
-    client
-        .get_bot_access_token("tenant", "app", "secret")
-        .await?;
+    client.get_bot_access_token(&app_of("tenant")).await?;
+    client.get_bot_access_token(&app_of("tenant")).await?;
     // A Graph token says nothing of the bot.
     client
         .get_graph_access_token("tenant", "app", "secret")
@@ -140,9 +137,7 @@ async fn the_teams_client_tells_each_bot_token_request_it_makes_and_never_a_kept
             "error_codes": [7000222],
         }),
     ));
-    let refused = client
-        .get_bot_access_token("tenant-2", "app", "expired")
-        .await;
+    let refused = client.get_bot_access_token(&app_of("tenant-2")).await;
     assert!(refused.is_err());
     let told = collected.after(2).await;
     assert_eq!(told.len(), 2);
@@ -161,9 +156,7 @@ async fn the_teams_client_tells_each_bot_token_request_it_makes_and_never_a_kept
         StatusCode::SERVICE_UNAVAILABLE,
         json!({ "error": "temporarily_unavailable" }),
     ));
-    let unavailable = client
-        .get_bot_access_token("tenant-3", "app", "other")
-        .await;
+    let unavailable = client.get_bot_access_token(&app_of("tenant-3")).await;
     assert!(unavailable.is_err());
     let told = collected.after(3).await;
     assert!(matches!(

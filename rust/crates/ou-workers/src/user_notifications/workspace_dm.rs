@@ -23,6 +23,7 @@ use ou_notifications::workspace_refusal::{
     project_not_connected_line, slack_family, with_detail, workspace_display_name,
     MICROSOFT_TEAMS_REFUSALS,
 };
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runtime::job_places::WaitsOutside;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
@@ -417,40 +418,16 @@ impl ChannelDispatcher {
         let auth = self
             .project_connection(project_id, WorkspaceType::MicrosoftTeams)
             .await?;
-        let misc = &auth.misc_data;
-        let stored_url = misc.get("serviceUrl").and_then(Value::as_str);
-        let service_url = trusted_service_url(&self.teams_client, stored_url)
-            .map_err(|error| not_sent_to_teams(&error, describe_teams_error(&error)))?;
-        let tenant_id = misc
-            .get("tenantId")
-            .or_else(|| misc.get("microsoftTeamsTenantId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        // The server's app, by the names its settings give it.
-        let app_id = self
-            .env
-            .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
-            .or_else(|| {
-                misc.get("botId")
-                    .or_else(|| misc.get("appId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
-        let app_secret = self.env.get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_SECRET");
-
-        // Fetch a real Bot Framework access token when app credentials + tenantId
-        // are configured (Node `MicrosoftTeams.getBotAccessToken`), falling back
-        // to decrypted `authToken` for direct-token / mock test setups.
-        let bot_token = match (tenant_id, app_id.as_deref(), app_secret.as_deref()) {
-            (Some(tid), Some(cid), Some(csec)) => self
-                .teams_client
-                .get_bot_access_token(tid, cid, csec)
-                .outside()
-                .await
-                .map_err(|error| not_sent_to_teams(&error, describe_teams_error(&error)))?,
-            _ => auth.auth_token.clone(),
-        };
+        let not_ready = |error: TeamsError| not_sent_to_teams(&error, describe_teams_error(&error));
+        let stored_url = auth.misc_data.get("serviceUrl").and_then(Value::as_str);
+        let service_url = trusted_service_url(&self.teams_client, stored_url).map_err(not_ready)?;
+        let app = TeamsAppCredentials::from_settings(|name| self.env.get_non_empty(name));
+        let bot_token = self
+            .teams_client
+            .get_bot_access_token(&app)
+            .outside()
+            .await
+            .map_err(not_ready)?;
         let refused =
             |error: TeamsError| not_sent_to_teams(&error, teams_refusal(&error, &bot_token));
 
@@ -488,27 +465,20 @@ impl ChannelDispatcher {
             None
         };
 
-        let conv_id = if let Some(conv) = captured_conv_id {
-            conv
-        } else if let (Some(tid), Some(bid)) = (tenant_id, app_id.as_deref()) {
-            let bot_member_id = if bid.starts_with("28:") {
-                bid.to_owned()
-            } else {
-                format!("28:{bid}")
-            };
-            self.teams_client
+        let conv_id = match captured_conv_id {
+            Some(conversation) => conversation,
+            None => self
+                .teams_client
                 .create_personal_conversation(
                     Some(&service_url),
+                    &app,
                     &bot_token,
-                    &bot_member_id,
                     target_channel_or_user,
-                    tid,
+                    &auth.workspace_project_id,
                 )
                 .outside()
                 .await
-                .map_err(refused)?
-        } else {
-            target_channel_or_user.to_owned()
+                .map_err(refused)?,
         };
 
         match dm_blocks {

@@ -235,6 +235,7 @@ impl TeamsError {
     pub const fn another_try(&self) -> AnotherTry {
         match self {
             Self::InvalidCloud(_)
+            | Self::NoApp
             | Self::UntrustedServiceUrl(_)
             | Self::UntrustedWebhookUrl(_)
             | Self::UntrustedGraphNextLink(_)
@@ -395,6 +396,7 @@ mod tests {
                 Soon,
             ),
             (TeamsError::TokenExchange(why.clone()).another_try(), Never),
+            (TeamsError::NoApp.another_try(), Never),
             (EmailError::Transport(why.clone()).another_try(), Soon),
             (EmailError::Unanswered(why.clone()).another_try(), Seldom),
             (

@@ -27,6 +27,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+use crate::teams_client::app_of;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const TINY_PNG_B64: &str =
@@ -594,12 +596,8 @@ async fn teams_four_cloud_table_ssrf_jwks_rs256_and_card_retry_ladder() -> TestR
     // 5. MicrosoftTeamsClient token caching + proactive card image-strip & 413 ladder + webhook
     let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
     teams.sign_in_origin_override = Some(base.clone());
-    let bot_tok = teams
-        .get_bot_access_token("tenant-1", "app-1", "sec-1")
-        .await?;
-    let bot_tok2 = teams
-        .get_bot_access_token("tenant-1", "app-1", "sec-1")
-        .await?;
+    let bot_tok = teams.get_bot_access_token(&app_of("tenant-1")).await?;
+    let bot_tok2 = teams.get_bot_access_token(&app_of("tenant-1")).await?;
     assert_eq!(bot_tok, "ms-access-tok");
     assert_eq!(bot_tok2, "ms-access-tok");
     let graph_tok = teams

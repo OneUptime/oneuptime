@@ -29,6 +29,7 @@ use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::chat_answers::ChatAnswer;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
 use ou_notifications::voice_sms::provider_error_text;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
@@ -68,9 +69,6 @@ const ANY_ORGANIZATION: &str = "organizations";
 /// Longer than any domain name can be (`MAX_TENANT_LENGTH`).
 const MAX_TENANT_LENGTH: usize = 253;
 
-/// Where a bot signs in whose app names no tenant of its own.
-const BOT_FRAMEWORK_TENANT: &str = "botframework.com";
-
 /// How many pages of teams one read follows (`MICROSOFT_TEAMS_MAX_PAGES`).
 const MAX_PAGES: usize = 500;
 
@@ -91,13 +89,9 @@ const CLIENT_ID_NOT_SET: &str = "Microsoft Teams App Client ID is not set";
 /// The server's Microsoft Teams app and where Microsoft is.
 #[derive(Debug, Clone)]
 pub struct TeamsConnectApp {
-    /// `MICROSOFT_TEAMS_APP_CLIENT_ID`.
-    pub client_id: Option<String>,
-    /// `MICROSOFT_TEAMS_APP_CLIENT_SECRET`.
-    pub client_secret: Option<String>,
-    /// `MICROSOFT_TEAMS_APP_TENANT_ID`: the tenant the app is registered in,
-    /// where a person of a project not connected yet signs in.
-    pub app_tenant_id: Option<String>,
+    /// The app itself. A person of a project not connected yet signs in to
+    /// its tenant.
+    pub credentials: TeamsAppCredentials,
     /// `MICROSOFT_TEAMS_CLOUD`: whose sign-in issues the ID tokens, and whose
     /// Graph the scopes name.
     pub cloud: MicrosoftTeamsCloud,
@@ -127,9 +121,7 @@ impl TeamsConnectApp {
     fn for_cloud(cloud: MicrosoftTeamsCloud) -> Self {
         let hosts = cloud.hosts();
         Self {
-            client_id: None,
-            client_secret: None,
-            app_tenant_id: None,
+            credentials: TeamsAppCredentials::default(),
             cloud,
             unknown_cloud: None,
             sign_in_origin: hosts.sign_in_origin.trim_end_matches('/').to_owned(),
@@ -145,16 +137,8 @@ impl TeamsConnectApp {
     pub fn from_env(env: &EnvSource) -> Self {
         let (cloud, unknown_cloud) =
             MicrosoftTeamsCloud::of_setting(env.get("MICROSOFT_TEAMS_CLOUD"));
-        let read = |name: &str| {
-            env.get(name)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
         Self {
-            client_id: read("MICROSOFT_TEAMS_APP_CLIENT_ID"),
-            client_secret: read("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
-            app_tenant_id: read("MICROSOFT_TEAMS_APP_TENANT_ID"),
+            credentials: TeamsAppCredentials::from_settings(|name| env.get_non_empty(name)),
             app_version: env
                 .get("APP_VERSION")
                 .filter(|version| !version.is_empty())
@@ -177,12 +161,6 @@ impl TeamsConnectApp {
         }
         client.unknown_cloud = self.unknown_cloud.clone();
         client
-    }
-
-    /// The client ID and secret, which a connection cannot be finished
-    /// without (`getAppCredentials`).
-    fn credentials(&self) -> Option<(&str, &str)> {
-        Some((self.client_id.as_deref()?, self.client_secret.as_deref()?))
     }
 
     /// A delegated or application permission on this cloud's Graph
@@ -333,7 +311,7 @@ pub fn verified_tenant_of_id_token(
             could_not_finish("The admin consent sign-in did not identify a Microsoft 365 tenant.")
         })?
         .to_ascii_lowercase();
-    let app_id = app.client_id.as_deref().unwrap_or_default();
+    let app_id = app.credentials.client_id.as_deref().unwrap_or_default();
     if !claims
         .get("aud")
         .and_then(Value::as_str)
@@ -593,7 +571,8 @@ async fn app_token(
     what: &str,
 ) -> Result<(String, chrono::DateTime<Utc>), Refusal> {
     let (client_id, client_secret) = app
-        .credentials()
+        .credentials
+        .client()
         .ok_or_else(|| refused(ConnectCallbackError::NotConfigured, "no app credentials"))?;
     let scope = app.graph_scope(".default");
     let answer = token_request(
@@ -713,7 +692,7 @@ pub(crate) async fn admin_consent_url(
         Ok(ids) => ids,
         Err(answer) => return answer,
     };
-    let Some(client_id) = app.client_id.as_deref() else {
+    let Some(client_id) = app.credentials.client_id.as_deref() else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
     };
     // A project bound to an organization consents for that one again.
@@ -799,7 +778,7 @@ async fn finish_admin_consent(
     record: &WorkspaceOAuthStateRecord,
 ) -> Result<Response, Refusal> {
     let app = &state.teams_connect;
-    if app.credentials().is_none() {
+    if app.credentials.client().is_none() {
         return Err(refused(
             ConnectCallbackError::NotConfigured,
             "MICROSOFT_TEAMS_APP_CLIENT_ID or MICROSOFT_TEAMS_APP_CLIENT_SECRET is not set.",
@@ -868,7 +847,7 @@ async fn continue_with_sign_in(
     )
     .await
     .map_err(could_not_finish)?;
-    let client_id = app.client_id.as_deref().unwrap_or_default();
+    let client_id = app.credentials.client_id.as_deref().unwrap_or_default();
     let redirect_uri = admin_consent_redirect_uri(state);
     let scopes = app.admin_consent_sign_in_scopes();
     let nonce = created.oidc_nonce.clone().unwrap_or_default();
@@ -901,7 +880,8 @@ async fn complete_admin_consent(
 ) -> Result<Response, Refusal> {
     let app = &state.teams_connect;
     let (client_id, client_secret) = app
-        .credentials()
+        .credentials
+        .client()
         .ok_or_else(|| refused(ConnectCallbackError::NotConfigured, "no app credentials"))?;
     let (Some(code), Some(pinned_tenant), Some(nonce)) = (
         query.get("code").filter(|code| !code.is_empty()),
@@ -1057,7 +1037,7 @@ pub(crate) async fn sign_in_url(
         Ok(ids) => ids,
         Err(answer) => return answer,
     };
-    let Some(client_id) = app.client_id.as_deref() else {
+    let Some(client_id) = app.credentials.client_id.as_deref() else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_SET);
     };
     let payload = if let Some(raw_token) = query.get(CONNECT_REQUEST_QUERY_PARAM) {
@@ -1091,7 +1071,10 @@ pub(crate) async fn sign_in_url(
         },
         None => None,
     };
-    let tenant = sign_in_tenant(project_tenant.as_deref(), app.app_tenant_id.as_deref());
+    let tenant = sign_in_tenant(
+        project_tenant.as_deref(),
+        app.credentials.tenant_id.as_deref(),
+    );
     let authority = match app.authority_url(tenant.as_deref()) {
         Ok(authority) => authority,
         Err(refusal) => return json_error_response(StatusCode::BAD_REQUEST, refusal.reason),
@@ -1164,7 +1147,7 @@ async fn finish_user_sign_in(
     record: &WorkspaceOAuthStateRecord,
 ) -> Result<Response, Refusal> {
     let app = &state.teams_connect;
-    let (client_id, client_secret) = app.credentials().ok_or_else(|| {
+    let (client_id, client_secret) = app.credentials.client().ok_or_else(|| {
         refused(
             ConnectCallbackError::NotConfigured,
             "MICROSOFT_TEAMS_APP_CLIENT_ID or MICROSOFT_TEAMS_APP_CLIENT_SECRET is not set.",
@@ -1346,14 +1329,10 @@ async fn answer_where_pressed(
     place: &WorkspaceConnectRequestTeamsPlace,
     answer: &ChatAnswer,
 ) -> bool {
-    let Some((client_id, client_secret)) = app.credentials() else {
-        return false;
-    };
     let teams = app.client();
     let sent = async {
-        let tenant = app.app_tenant_id.as_deref().unwrap_or(BOT_FRAMEWORK_TENANT);
-        let token = teams.get_bot_access_token(tenant, client_id, client_secret);
-        answer.post_in_teams(&teams, &token.await?, place).await
+        let token = teams.get_bot_access_token(&app.credentials).await?;
+        answer.post_in_teams(&teams, &token, place).await
     }
     .await;
     if let Err(error) = &sent {
@@ -1486,7 +1465,7 @@ mod tests {
         let _default_client = default_app.client();
 
         let mut custom_app = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
-        custom_app.client_id = Some("app-cid".to_string());
+        custom_app.credentials.client_id = Some("app-cid".to_string());
         custom_app.sign_in_origin = "http://127.0.0.1:9999".to_string();
         custom_app.graph_origin = "http://127.0.0.1:9999".to_string();
         let custom_client = custom_app.client();
@@ -1679,8 +1658,11 @@ mod tests {
         });
 
         let mut app = TeamsConnectApp::for_cloud(MicrosoftTeamsCloud::Commercial);
-        app.client_id = Some("cid".to_string());
-        app.client_secret = Some("sec".to_string());
+        app.credentials = TeamsAppCredentials {
+            client_id: Some("cid".to_string()),
+            client_secret: Some("sec".to_string()),
+            tenant_id: None,
+        };
         app.sign_in_origin = origin.clone();
         app.graph_origin = origin.clone();
         app.ssrf_policy = ou_http_kit::ssrf::SsrfPolicy {

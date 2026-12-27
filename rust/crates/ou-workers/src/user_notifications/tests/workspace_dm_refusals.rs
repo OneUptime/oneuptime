@@ -14,6 +14,8 @@ use ou_http_kit::testing::TestError;
 use ou_notifications::another_try::AnotherTry;
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_SIGN_IN};
+use ou_notifications::teams::signed_bot::BOT_APP_ID;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -113,6 +115,7 @@ impl OnCall {
         let mut env = EnvSource::new();
         env.set("MICROSOFT_TEAMS_APP_CLIENT_ID", "made-up-app");
         env.set("MICROSOFT_TEAMS_APP_CLIENT_SECRET", "made-up-secret");
+        env.set("MICROSOFT_TEAMS_APP_TENANT_ID", "tenant-of-the-app");
         let mut slack = SlackClient::new(chat, false);
         slack.retry_max_attempts = 0;
         let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
@@ -271,7 +274,7 @@ async fn a_page_microsoft_teams_refuses_says_why_and_who_can_fix_it() -> TestRes
         .connects("MicrosoftTeams", BOT_TOKEN, connection)
         .await?;
 
-    let sign_in = "/tenant-1/oauth2/v2.0/token";
+    let sign_in = "/tenant-of-the-app/oauth2/v2.0/token";
     let chat = "/v3/conversations";
     let post = "/v3/conversations/dm-1/activities";
     let refused = |status: u16, code: &str, message: &str| {
@@ -312,6 +315,75 @@ async fn a_page_microsoft_teams_refuses_says_why_and_who_can_fix_it() -> TestRes
         told,
         "Again: Microsoft Teams could not be reached: the connection was refused."
     );
+    Ok(())
+}
+
+/// The bot signs in where the server's app is registered, whichever organization the project is
+/// connected to, and writes to the person in theirs (#20817).
+#[tokio::test]
+async fn the_bot_of_the_servers_app_writes_to_people_of_another_organization() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let on_call = OnCall::new(&pool).await?;
+    let microsoft = FakeMicrosoft::start().await?;
+    let connection = json!({ "serviceUrl": microsoft.address(), "tenantId": "W1" });
+    on_call
+        .connects("MicrosoftTeams", "graph-token", connection)
+        .await?;
+    let on_a_server_set_to = |settings: &EnvSource| {
+        ChannelDispatcher::new(pool.clone(), None, settings, false, "https://ou.test")
+            .with_teams_client(microsoft.client())
+    };
+
+    let server = on_a_server_set_to(&EnvSource::from_pairs(FakeMicrosoft::settings()));
+    let about = NotificationAbout {
+        project_id: Some(on_call.project),
+        user_id: Some(on_call.person),
+        ..NotificationAbout::default()
+    };
+    let sent = server
+        .send_workspace_dm(
+            "MicrosoftTeams",
+            ACCOUNT,
+            "Page",
+            "Checkout is down",
+            &about,
+        )
+        .await;
+    assert!(sent.sent, "{}", sent.status_message);
+    let opened = microsoft.chats_opened();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["bot"]["id"], json!(format!("28:{BOT_APP_ID}")));
+    assert_eq!(opened[0]["members"], json!([{ "id": ACCOUNT }]));
+    assert_eq!(opened[0]["channelData"]["tenant"]["id"], json!("W1"));
+    assert_eq!(microsoft.posted_in("a:chat-with-person-1").len(), 1);
+
+    // To somebody who wrote to the bot before, in the chat they wrote in.
+    let account = json!({
+        "userId": on_call.person, "workspaceType": "MicrosoftTeams", "workspaceUserId": ACCOUNT,
+        "authToken": "graph-token", "miscData": { "personalConversationId": "a:kept" },
+    });
+    let project = on_call.project.to_string();
+    seed_row(&pool, &project, "WorkspaceUserAuthToken", account).await?;
+    let sent = server
+        .send_workspace_dm(
+            "MicrosoftTeams",
+            ACCOUNT,
+            "Page",
+            "Checkout is down",
+            &about,
+        )
+        .await;
+    assert!(sent.sent, "{}", sent.status_message);
+    assert_eq!(microsoft.posted_in("a:kept").len(), 1);
+    assert_eq!(microsoft.chats_opened().len(), 1);
+    assert_eq!(microsoft.sign_ins(), [BOT_SIGN_IN]);
+
+    let without_an_app = on_a_server_set_to(&EnvSource::new());
+    let told = on_call
+        .told_by(&without_an_app, "MicrosoftTeams", ACCOUNT)
+        .await?;
+    assert_eq!(told, "This server's Microsoft Teams app is not set up. Set MICROSOFT_TEAMS_APP_CLIENT_ID and MICROSOFT_TEAMS_APP_CLIENT_SECRET.");
+    assert_eq!(microsoft.posted_in("a:kept").len(), 1);
     Ok(())
 }
 

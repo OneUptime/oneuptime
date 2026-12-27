@@ -24,6 +24,7 @@ use ou_notifications::public_note_approval::{
     PublicNoteApprovalValue, PublicNoteKind, PublicNotePress, PublicNotePressed,
     APPROVE_PUBLIC_NOTE, UNVERIFIED_PUBLIC_NOTE_APPROVAL_MESSAGE, VIEW_REJECT_PUBLIC_NOTE,
 };
+use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_SIGN_IN};
 use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     sign_mattermost_action_context, MattermostAction, MattermostSignedActions,
@@ -424,10 +425,6 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
             }),
         )
         .route(
-            "/{tenant}/oauth2/v2.0/token",
-            post(|| async { Json(json!({ "access_token": "ms-token-1", "expires_in": 3600 })) }),
-        )
-        .route(
             "/v1.0/groups",
             get(|| async {
                 Json(json!({ "value": [{ "id": "t1", "displayName": "Ops Team" }] }))
@@ -465,10 +462,6 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
                     ),
                 }
             }),
-        )
-        .route(
-            "/v3/conversations/{conv_id}/activities",
-            post(|| async { Json(json!({ "id": "act-99" })) }),
         )
         .route(
             "/oauth/token",
@@ -594,10 +587,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".into())],
         ..SsrfPolicy::default()
     };
+    let microsoft = FakeMicrosoft::start().await?;
     let teams_app = TeamsConnectApp {
-        client_id: Some("teams-cid".into()),
-        client_secret: Some("teams-csec".into()),
-        sign_in_origin: mock_base.clone(),
+        credentials: FakeMicrosoft::app(),
+        sign_in_origin: microsoft.address().to_owned(),
         graph_origin: mock_base.clone(),
         ssrf_policy: loopback_policy.clone(),
         ..TeamsConnectApp::default()
@@ -761,7 +754,7 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     // plus permission-denied and failed group chats -> verify array serialization, Graph refresh,
     // and strict chat/channel ownership checks (#16568).
     let teams_misc = json!({
-        "serviceUrl": mock_base,
+        "serviceUrl": microsoft.address(),
         "installedTeams": {
             "t1": { "id": "t1", "graphTeamId": "t1", "name": "Ops Team" }
         },
@@ -854,7 +847,11 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["activityId"], json!("act-99"));
+    assert_eq!(j["activityId"], json!("activity-1"));
+    assert_eq!(microsoft.posted_in("chat-1").len(), 1);
+    // The bot signs in where the server's app is, not where the project is.
+    let signed_in = microsoft.sign_ins();
+    assert_eq!(signed_in.last().map(String::as_str), Some(BOT_SIGN_IN));
     let (st, _, _) = call_route(
         &app,
         Method::POST,
@@ -874,7 +871,10 @@ async fn live_pg_workspace_routes_cover_slack_teams_matrix_mattermost_and_video_
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{j}");
-    assert_eq!(j["activityId"], json!("act-99"));
+    assert_eq!(j["activityId"], json!("activity-2"));
+    assert_eq!(microsoft.posted_in("19:chan1").len(), 1);
+    let signed_in = microsoft.sign_ins();
+    assert_eq!(signed_in.last().map(String::as_str), Some(BOT_SIGN_IN));
     let (st, _, _) = call_route(
         &app,
         Method::POST,

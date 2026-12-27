@@ -47,6 +47,8 @@ mod channel_message_tests;
 pub mod chats;
 mod client;
 #[cfg(any(test, feature = "testkit"))]
+pub mod fake_microsoft;
+#[cfg(any(test, feature = "testkit"))]
 pub mod signed_bot;
 pub(crate) mod time_zone;
 pub(crate) mod typed_text;
@@ -85,6 +87,11 @@ pub enum TeamsError {
         "MICROSOFT_TEAMS_CLOUD is \"{0}\", which names no Microsoft cloud. Set it to gcc, gcc-high or dod, or leave it unset for the commercial cloud."
     )]
     InvalidCloud(String),
+    /// The server has no Microsoft Teams app, so no bot that could sign in.
+    #[error(
+        "This server's Microsoft Teams app is not set up. Set MICROSOFT_TEAMS_APP_CLIENT_ID and MICROSOFT_TEAMS_APP_CLIENT_SECRET."
+    )]
+    NoApp,
     /// Stored or presented Bot Framework `serviceUrl` is not a trusted Microsoft Teams host.
     #[error("untrusted Microsoft Teams serviceUrl '{0}'")]
     UntrustedServiceUrl(String),

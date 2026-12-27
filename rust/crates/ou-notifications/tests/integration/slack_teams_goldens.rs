@@ -30,6 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+use crate::teams_client::app_of;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
@@ -351,8 +353,7 @@ async fn teams_client_retries_on_429_and_502_and_deduplicates_concurrent_token_r
     for _ in 0..8 {
         let c = client.clone();
         handles.push(tokio::spawn(async move {
-            c.get_bot_access_token("tenant-sf", "client-sf", "secret-sf")
-                .await
+            c.get_bot_access_token(&app_of("tenant-1")).await
         }));
     }
     for handle in handles {

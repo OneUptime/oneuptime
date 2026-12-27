@@ -1,6 +1,7 @@
 use super::*;
 use crate::no_answer::{message_not_reached, not_reached};
 use crate::tries::{Failure, Tries, WayOut};
+use crate::workspace_user_groups::teams::TeamsAppCredentials;
 use reqwest::{RequestBuilder, Response};
 
 /// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
@@ -543,15 +544,20 @@ impl MicrosoftTeamsClient {
         Ok(token)
     }
 
-    /// Exchanges a single-tenant Bot Framework access token (`<= 300s` expiry refresh buffer).
+    /// The token `app`'s bot writes with, whichever organization it writes to: asked of Entra ID
+    /// again five minutes before it runs out.
+    ///
+    /// The bot signs in where its app is registered, not at the tenant of who reads the message:
+    /// Microsoft gives a single-tenant bot its token there alone
+    /// (<https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-authentication>).
     pub async fn get_bot_access_token(
         &self,
-        tenant_id: &str,
-        client_id: &str,
-        client_secret: &str,
+        app: &TeamsAppCredentials,
     ) -> Result<String, TeamsError> {
+        self.check_cloud()?;
+        let (client_id, client_secret) = app.client().ok_or(TeamsError::NoApp)?;
         self.exchange_oauth_token(
-            tenant_id,
+            app.bot_tenant(),
             client_id,
             client_secret,
             self.cloud.hosts().bot_oauth_scope,
@@ -1020,20 +1026,22 @@ impl MicrosoftTeamsClient {
         result
     }
 
-    /// Opens (or retrieves) a 1:1 personal Bot Framework conversation with `user_id`
-    /// (`POST {serviceUrl}/v3/conversations`, `#14450` Finding 3).
+    /// Opens (or retrieves) the chat of `app`'s bot with `user_id`, a person of the organization
+    /// `tenant_id` (`POST {serviceUrl}/v3/conversations`, `#14450` Finding 3).
     pub async fn create_personal_conversation(
         &self,
         service_url: Option<&str>,
+        app: &TeamsAppCredentials,
         bot_token: &str,
-        bot_id: &str,
         user_id: &str,
         tenant_id: &str,
     ) -> Result<String, TeamsError> {
+        let (client_id, _) = app.client().ok_or(TeamsError::NoApp)?;
         let resolved = self.resolve_service_url(service_url)?;
         let url = format!("{}/v3/conversations", resolved.trim_end_matches('/'));
         let body = json!({
-            "bot": { "id": bot_id },
+            // What Teams calls a bot's account.
+            "bot": { "id": format!("28:{client_id}") },
             "members": [{ "id": user_id }],
             "channelData": {
                 "tenant": { "id": tenant_id }

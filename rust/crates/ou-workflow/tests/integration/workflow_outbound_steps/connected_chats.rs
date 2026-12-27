@@ -4,6 +4,7 @@
 use super::*;
 use crate::workflow_approvals::StaticWorkspaceAuth;
 use ou_notifications::messaging_push::TelegramClient;
+use ou_notifications::teams::fake_microsoft::FakeMicrosoft;
 use ou_notifications::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,6 +41,11 @@ async fn a_connected_chat_that_takes_no_message_leaves_the_run_its_time() -> Tes
         "text": "Deploy finished",
     });
     let busy = Some(StatusCode::TOO_MANY_REQUESTS);
+    // Its bot signs in here, and waits as long as the server's own.
+    let microsoft = FakeMicrosoft::start().await?;
+    let mut teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
+    teams.sign_in_origin_override = Some(microsoft.address().to_owned());
+    let teams = Arc::new(teams);
     for (answer, timeout_ms, component_id, args, reason) in [
         (busy, 60_000, SLACK_STEP, &in_slack, "Slack asked OneUptime to slow down. Wait a minute, then try again. Slack said: http_429."),
         (busy, 60_000, teams_step, &in_teams, "Microsoft Teams API failed: Microsoft Teams API returned HTTP 429: slow down"),
@@ -48,10 +54,10 @@ async fn a_connected_chat_that_takes_no_message_leaves_the_run_its_time() -> Tes
         (None, 3_000, "telegram-send-message-to-chat", &in_telegram, "Telegram did not answer before the run's time was up. The message may have been sent all the same."),
     ] {
         let (address, asked) = unwilling_chat(answer).await?;
-        let teams = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
         let backend = on_this_machine()
             .with_slack_client(Arc::new(SlackClient::new(&address, false)))
-            .with_teams_client(Arc::new(teams))
+            .with_teams_client(Arc::clone(&teams))
+            .with_teams_app(FakeMicrosoft::app())
             .with_telegram_client(Arc::new(TelegramClient::new(&address)))
             .with_workspace_auth_loader(Arc::new(StaticWorkspaceAuth { base_url: address }));
         let run = run_step_on(backend, Some(timeout_ms), component_id, args.clone()).await?;

@@ -1,14 +1,14 @@
 //! A project and its Microsoft 365 organization, for tests of what people write to the bot in
 //! Microsoft Teams and press on its cards. Microsoft Teams is a local server that answers as it
 //! does, and signs what it delivers; the incidents, alerts, schedules and pages are the server's
-//! own.
+//! own. The server's app is registered in another organization than theirs.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::State as Shared;
-use axum::http::{Method, Request, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode, Uri};
 use axum::{Json, Router};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
@@ -17,10 +17,9 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::chat_ai::ChatAiAnswerer;
 use ou_notifications::on_call_pages::OnCallPagesRelay;
 use ou_notifications::router::{notification_router, NotificationRouterState};
+use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_TOKEN};
 use ou_notifications::teams::signed_bot::{SignedBot, BOT_APP_ID};
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
-use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -165,30 +164,34 @@ fn activity_id(index: usize) -> String {
     format!("activity-{index}")
 }
 
-/// Answers as the Bot Framework and Microsoft's sign-in do.
+/// Answers as the Bot Framework does, to the bot of the server's app and to nobody else.
 async fn answer(
     Shared(microsoft): Shared<Microsoft>,
     method: Method,
     uri: Uri,
+    headers: HeaderMap,
     body: Bytes,
-) -> Json<Value> {
+) -> (StatusCode, Json<Value>) {
     let path = [("%3A", ":"), ("%3B", ";"), ("%3D", "="), ("%40", "@")]
         .into_iter()
         .fold(uri.path().to_string(), |path, (encoded, character)| {
             path.replace(encoded, character)
         });
+    let token = headers.get(header::AUTHORIZATION);
+    let is_the_bot = token.is_some_and(|token| token == format!("Bearer {BOT_TOKEN}").as_str());
+    if path.starts_with("/v3/") && !is_the_bot {
+        return (StatusCode::UNAUTHORIZED, Json(json!({})));
+    }
     let mut asked = microsoft.0.lock();
     let id = activity_id(asked.len());
-    let answer = if path.ends_with("/oauth2/v2.0/token") {
-        json!({ "access_token": "the-token", "expires_in": 3599 })
-    } else if let Some((_, member)) = path.split_once("/members/") {
+    let answer = if let Some((_, member)) = path.split_once("/members/") {
         member_of_the_team(member)
     } else {
         json!({ "id": id })
     };
     let body = serde_json::from_slice(&body).unwrap_or_default();
     asked.push(Asked { method, path, body });
-    Json(answer)
+    (StatusCode::OK, Json(answer))
 }
 
 /// Who somebody is, as the team's roster says. Cat's account is connected to nobody: her email
@@ -265,6 +268,8 @@ pub(crate) fn buttons(card: &Value) -> Vec<&str> {
 pub(crate) struct Teams {
     pub(crate) on_call: OnCallWorld,
     pub(crate) microsoft: Microsoft,
+    /// Where the server's app signs in.
+    pub(crate) entra: FakeMicrosoft,
     /// What the installation's servers share.
     pub(crate) cache: Arc<LocalCacheBackend>,
     bot: SignedBot,
@@ -292,14 +297,10 @@ impl Teams {
         let address = format!("http://{}", listener.local_addr()?);
         let server = Router::new().fallback(answer).with_state(microsoft.clone());
         tokio::spawn(async move { axum::serve(listener, server).await });
-        let mut client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-        client.sign_in_origin_override = Some(address.clone());
+        let entra = FakeMicrosoft::start().await?;
+        let mut client = entra.client();
         client.graph_origin_override = Some(address.clone());
-        let teams_app = TeamsAppCredentials {
-            client_id: Some(BOT_APP_ID.to_string()),
-            client_secret: Some("the-secret".to_string()),
-            tenant_id: Some(ORGANIZATION.to_string()),
-        };
+        let teams_app = FakeMicrosoft::app();
 
         let (pool, service) = (on_call.pool.clone(), Arc::clone(&on_call.service));
         let messaging = LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), SERVER)
@@ -342,6 +343,7 @@ impl Teams {
         let teams = Self {
             on_call,
             microsoft,
+            entra,
             cache,
             bot,
             address,
