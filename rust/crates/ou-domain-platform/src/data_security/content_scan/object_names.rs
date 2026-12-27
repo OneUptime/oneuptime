@@ -3,7 +3,7 @@
 //! until all that stand before it are listed, a scan that goes on looks into the folders as well.
 
 use super::object_store::{
-    describe_error, unread_extension_format, ObjectStoreListPage, ObjectStoreObject,
+    describe_error, unread_extension_format, Listed, ObjectStoreListPage, ObjectStoreObject,
     ObjectStoreReader, LIST_PAGE_SIZE,
 };
 use chrono::{DateTime, Utc};
@@ -223,7 +223,8 @@ impl NameList<'_> {
         let answer = if left.is_zero() {
             None
         } else {
-            let page = reader.list_objects(folder, token, max_keys);
+            let listed = folder.map_or(Listed::Under(""), Listed::In);
+            let page = reader.list_objects(listed, token, max_keys);
             tokio::time::timeout(left, page).await.ok()
         };
         match answer {

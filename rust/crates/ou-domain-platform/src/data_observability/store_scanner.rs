@@ -16,6 +16,7 @@ use crate::data_observability::watched_tables::{
     self, project_ids_to_count, WatchedTableBilling, WatchedTableRoomOf,
 };
 use async_trait::async_trait;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -184,8 +185,10 @@ pub(crate) fn metric_rows_writer(deps: &ExecutorDeps) -> Option<ClickHouseMetric
 
 /// The collection of one store, with what the executor's deps reach: ClickHouse for its
 /// metric rows, the egress guard the server keeps, the key its connection string is kept with.
+/// A bucket is read through `clouds`.
 pub async fn collect_store_with_deps(
     deps: &ExecutorDeps,
+    clouds: Option<&Clouds>,
     watched_tables: &dyn WatchedTableRoom,
     project_id: Uuid,
     store_id: Uuid,
@@ -217,7 +220,7 @@ pub async fn collect_store_with_deps(
         encryption_secret: deps.service.encryption_secret(),
         previous_encryption_secret: previous_secret.as_deref(),
         transport: Some(job_bi_transport(deps)),
-        env: Some(&deps.env),
+        clouds,
     };
     collect_store(&ctx, project_id, store_id).await
 }
@@ -230,6 +233,8 @@ pub async fn collect_store_with_deps(
 #[derive(Debug)]
 pub struct DataStoreScannerExecutor {
     deps: ExecutorDeps,
+    /// What signs in to the customers' clouds, and keeps their sessions from job to job.
+    clouds: Option<Arc<Clouds>>,
     /// What the install charges for watched tables.
     watched_tables: WatchedTableBilling,
     /// What tells the payment provider of their cost, where a server's billing has one.
@@ -248,8 +253,12 @@ impl DataStoreScannerExecutor {
         deps: ExecutorDeps,
         watched_tables: WatchedTableBilling,
     ) -> Self {
+        let clouds = Clouds::new(Arc::clone(&deps.env), Some(Arc::clone(&deps.cache)))
+            .ok()
+            .map(Arc::new);
         Self {
             deps,
+            clouds,
             watched_tables,
             cost_report: None,
         }
@@ -318,9 +327,11 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     pool: self.deps.pool.clone(),
                     billing: self.watched_tables.clone(),
                 };
-                let collected = collect_store_with_deps(&self.deps, &room, project_id, store_id)
-                    .await
-                    .map_err(HandlerError::Failed)?;
+                let clouds = self.clouds.as_deref();
+                let collected =
+                    collect_store_with_deps(&self.deps, clouds, &room, project_id, store_id)
+                        .await
+                        .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: collected
                         .map_or(0, |r| u64::try_from(r.created + r.updated).unwrap_or(0)),

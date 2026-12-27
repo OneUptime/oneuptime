@@ -12,7 +12,10 @@ use ou_cache::LocalCacheBackend;
 use ou_notifications::aws_credentials::{
     AwsChainOptions, AwsDefaultCredentialChain, AwsEnvironment,
 };
-use ou_notifications::aws_sts::{AwsStsClient, AMAZON_SES_ROLE_SIGN_IN_NOT_PERMITTED};
+use ou_notifications::aws_sts::{
+    AwsStsClient, AMAZON_SES_ROLE_CHECK_FAILED, AMAZON_SES_ROLE_CHECK_RATE_LIMITED,
+    AMAZON_SES_ROLE_CHECK_UNANSWERED, AMAZON_SES_ROLE_SIGN_IN_NOT_PERMITTED,
+};
 use ou_notifications::credentials_checks::CredentialsCheckOutcome;
 use ou_notifications::email_service::{EmailSendError, MailTransports, ProviderMailTransports};
 use ou_notifications::email_settings::{
@@ -43,6 +46,8 @@ struct Aws {
     ended: Mutex<(Vec<String>, &'static str)>,
     /// It gives out no session of the project's role.
     is_role_gone: Mutex<bool>,
+    /// What it answers the check of the project's role, when not that it needs its external id.
+    says_of_role: Mutex<Option<(u16, &'static str)>>,
     /// The session that each request to send was signed with.
     asked_with: Mutex<Vec<String>>,
 }
@@ -74,7 +79,12 @@ impl Aws {
         if asked.contains("Action=AssumeRole") {
             let project = project_config("Amazon SNS", json!({}), &json!({})).project_id;
             let external_id = aws_ses_external_id_for_project(&project);
-            if *self.is_role_gone.lock() || !asked.contains(&external_id) {
+            let is_check = !asked.contains(&external_id);
+            if let Some((status, said)) = self.says_of_role.lock().filter(|_| is_check) {
+                let status = StatusCode::from_u16(status).unwrap_or_default();
+                return (status, said.to_owned());
+            }
+            if *self.is_role_gone.lock() || is_check {
                 return (StatusCode::FORBIDDEN, NOT_AUTHORIZED.to_owned());
             }
             let name = self.give("project");
@@ -334,6 +344,43 @@ async fn a_role_that_is_gone_could_not_be_signed_in_to() -> TestResult {
             "{way:?}: {words}"
         );
         assert_eq!(oneuptime.aws.asked_with.lock().len(), 2, "{way:?}");
+    }
+    Ok(())
+}
+
+/// Only AWS's refusal of another external id lets a project's role be used. While its answer says
+/// nothing of the role, nothing is sent as it, and the next message checks again.
+#[tokio::test]
+async fn a_check_that_says_nothing_of_a_role_sends_nothing_as_it() -> TestResult {
+    let slow_down =
+        "<ErrorResponse><Error><Code>Throttling</Code><Message>slow</Message></Error></ErrorResponse>";
+    for (status, said, words) in [
+        (400, slow_down, AMAZON_SES_ROLE_CHECK_RATE_LIMITED),
+        (429, "", AMAZON_SES_ROLE_CHECK_RATE_LIMITED),
+        (500, "", AMAZON_SES_ROLE_CHECK_UNANSWERED),
+        (503, "<html>", AMAZON_SES_ROLE_CHECK_UNANSWERED),
+        (200, "", AMAZON_SES_ROLE_CHECK_UNANSWERED),
+        (200, "<html>", AMAZON_SES_ROLE_CHECK_UNANSWERED),
+        (403, "<html>", AMAZON_SES_ROLE_CHECK_FAILED),
+    ] {
+        for way in [Way::Email, Way::Sms, Way::Call, Way::SmsOverSns] {
+            let name = format!("{way:?}, HTTP {status} {said}");
+            let oneuptime = OneUptime::new().await?;
+            *oneuptime.aws.says_of_role.lock() = Some((status, said));
+            let refused = oneuptime.send(way, SignIn::ProjectsRole).await;
+            let refused = refused.err().unwrap_or_default();
+            let expected = if way == Way::Email {
+                words.to_owned()
+            } else {
+                words.replace("email", "message")
+            };
+            assert!(refused.ends_with(&expected), "{name}: {refused}");
+            assert!(oneuptime.aws.asked_with.lock().is_empty(), "{name}");
+
+            *oneuptime.aws.says_of_role.lock() = None;
+            let sent = oneuptime.send(way, SignIn::ProjectsRole).await;
+            assert_eq!(sent, Ok(()), "{name}");
+        }
     }
     Ok(())
 }

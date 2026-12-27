@@ -798,17 +798,22 @@ async fn store_scanner_and_table_usage_executors_cover_all_job_paths() -> TestRe
     deps_trial_refused.trial_gate = Arc::new(RefusingTrialGate);
     assert!(collect_store_with_deps(
         &deps_trial_refused,
+        None,
         &NoWatchedTableLimit,
         project_id,
         store_id
     )
     .await?
     .is_none());
-    assert!(
-        collect_store_with_deps(&deps_no_ch, &NoWatchedTableLimit, project_id, store_id)
-            .await
-            .is_err()
-    );
+    assert!(collect_store_with_deps(
+        &deps_no_ch,
+        None,
+        &NoWatchedTableLimit,
+        project_id,
+        store_id
+    )
+    .await
+    .is_err());
 
     // register_watched_table_jobs + DataStoreScannerExecutor dispatch paths.
     let mut registry =
@@ -1229,7 +1234,7 @@ async fn table_health_ingest_restored_many_column_changes_partial_lineage_spend_
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
     assert!(format!("{col_ctx:?}").contains("CollectionContext"));
 

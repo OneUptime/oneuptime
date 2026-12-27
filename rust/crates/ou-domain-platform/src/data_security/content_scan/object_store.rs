@@ -26,7 +26,7 @@ use ou_data_classifier::unplaced_fields::{
 use ou_data_classifier::FieldClassification;
 use ou_database_agent::js::utf16_prefix;
 use ou_database_agent::rows::js_date_parse;
-use ou_domain_core::cloud_savings::aws::{error_code, send_aws_rest, sign_in};
+use ou_domain_core::cloud_savings::aws::{error_code, send_aws_rest, sign_in, AwsCall};
 use ou_domain_core::cloud_savings::azure::{is_guid, is_tenant, send_azure_http, sign_in_for};
 use ou_domain_core::cloud_savings::cloud::{ConnectionSettings, Endpoints, URI_COMPONENT};
 use ou_domain_core::cloud_savings::clouds::Clouds;
@@ -144,18 +144,30 @@ pub struct ObjectStoreListPage {
     pub archived: Vec<String>,
 }
 
+/// Which of a store's objects a list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed<'a> {
+    /// Those whose names begin with this, in all folders: "" is every object of the store.
+    Under(&'a str),
+    /// What stands in this folder itself: "" is the store, above all of its folders.
+    In(&'a str),
+}
+
 /// Abstract read-only cloud object store reader (`ObjectStoreReader`).
 #[async_trait]
 pub trait ObjectStoreReader: Send + Sync {
     /// Display name for warnings (`s3://bucket`, `gs://bucket`, `https://acct.blob.../container`).
     fn description(&self) -> &str;
 
-    /// Lists by name, up to `max_keys` from `next_token` on, the objects of all folders, or what
-    /// stands in one `folder` itself: "" is the store, above all of them. A token for the objects of
-    /// all folders is good for a later scan too.
+    /// Signs in to the cloud, which each request does by itself too: what is wrong with the
+    /// connection, before the first of many.
+    async fn sign_in(&self) -> Result<(), String>;
+
+    /// Lists by name, up to `max_keys` from `next_token` on, the objects `listed` names. A token
+    /// for the objects under a name is good for a later scan too.
     async fn list_objects(
         &self,
-        folder: Option<&str>,
+        listed: Listed<'_>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String>;
@@ -1096,6 +1108,14 @@ impl AwsS3ObjectStoreReader {
             description,
         })
     }
+
+    /// What its requests are signed with.
+    async fn call(&self) -> Result<AwsCall, String> {
+        let account = &self.account_number;
+        sign_in(&self.clouds, &self.settings, &self.region, account)
+            .await
+            .map_err(|e| e.message)
+    }
 }
 
 fn decode_s3_url_key(raw: &str) -> String {
@@ -1118,20 +1138,17 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
         &self.description
     }
 
+    async fn sign_in(&self) -> Result<(), String> {
+        self.call().await.map(drop)
+    }
+
     async fn list_objects(
         &self,
-        folder: Option<&str>,
+        listed: Listed<'_>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
-        let call = sign_in(
-            &self.clouds,
-            &self.settings,
-            &self.region,
-            &self.account_number,
-        )
-        .await
-        .map_err(|e| e.message)?;
+        let call = self.call().await?;
         let capped = max_keys.clamp(1, LIST_PAGE_SIZE).to_string();
         let mut query: Vec<(&str, &str)> = vec![
             ("list-type", "2"),
@@ -1139,12 +1156,16 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
             ("encoding-type", "url"),
         ];
         let token = next_token.filter(|token| !token.is_empty());
-        if let Some(folder) = folder {
-            query.extend([("delimiter", "/"), ("prefix", folder)]);
-            query.extend(token.map(|token| ("continuation-token", token)));
-        } else {
-            // S3 does not say how long a token of its own is good for: a name always is.
-            query.extend(token.map(|name| ("start-after", name)));
+        match listed {
+            Listed::In(folder) => {
+                query.extend([("delimiter", "/"), ("prefix", folder)]);
+                query.extend(token.map(|token| ("continuation-token", token)));
+            }
+            Listed::Under(start) => {
+                query.extend((!start.is_empty()).then_some(("prefix", start)));
+                // S3 does not say how long a token of its own is good for: a name always is.
+                query.extend(token.map(|name| ("start-after", name)));
+            }
         }
         let path = format!("/{}", self.bucket);
         let answer = send_aws_rest(
@@ -1203,10 +1224,9 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
             .map(|item| name(read_child(item, "Prefix")))
             .collect();
         let is_truncated = read_tag(&xml, "IsTruncated").eq_ignore_ascii_case("true");
-        let next = if folder.is_some() {
-            read_tag(&xml, "NextContinuationToken")
-        } else {
-            last
+        let next = match listed {
+            Listed::In(_) => read_tag(&xml, "NextContinuationToken"),
+            Listed::Under(_) => last,
         };
         Ok(ObjectStoreListPage {
             objects,
@@ -1227,14 +1247,7 @@ impl ObjectStoreReader for AwsS3ObjectStoreReader {
                 "The object \"{prefix}\" has a \".\" or \"..\" in its key and is not read."
             ));
         }
-        let call = sign_in(
-            &self.clouds,
-            &self.settings,
-            &self.region,
-            &self.account_number,
-        )
-        .await
-        .map_err(|e| e.message)?;
+        let call = self.call().await?;
         let range = format!("bytes=0-{}", limit - 1);
         let path = format!("/{}/{}", self.bucket, key);
         match send_aws_rest(
@@ -1325,10 +1338,18 @@ fn validate_azure_settings(settings: &ConnectionSettings) -> Result<(bool, Strin
     Ok((us_gov, secret))
 }
 
-/// What asks Azure and Google for what stands in one folder itself.
-fn folder_query(folder: &str) -> String {
-    let folder = utf8_percent_encode(folder, URI_COMPONENT);
-    format!("&delimiter=%2F&prefix={folder}")
+/// What asks Azure and Google for `listed` alone.
+fn listed_query(listed: Listed<'_>) -> String {
+    match listed {
+        Listed::Under("") => String::new(),
+        Listed::Under(start) => {
+            format!("&prefix={}", utf8_percent_encode(start, URI_COMPONENT))
+        }
+        Listed::In(folder) => {
+            let folder = utf8_percent_encode(folder, URI_COMPONENT);
+            format!("&delimiter=%2F&prefix={folder}")
+        }
+    }
 }
 
 fn encode_blob_path(key: &str) -> String {
@@ -1425,6 +1446,13 @@ impl AzureBlobObjectStoreReader {
             description,
         })
     }
+
+    async fn token(&self) -> Result<String, String> {
+        let scope = Endpoints::azure_storage_scope();
+        sign_in_for(&self.clouds, &self.settings, self.us_gov, scope)
+            .await
+            .map_err(|e| e.message)
+    }
 }
 
 #[async_trait]
@@ -1433,28 +1461,23 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
         &self.description
     }
 
+    async fn sign_in(&self) -> Result<(), String> {
+        self.token().await.map(drop)
+    }
+
     async fn list_objects(
         &self,
-        folder: Option<&str>,
+        listed: Listed<'_>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
-        let token = sign_in_for(
-            &self.clouds,
-            &self.settings,
-            self.us_gov,
-            Endpoints::azure_storage_scope(),
-        )
-        .await
-        .map_err(|e| e.message)?;
+        let token = self.token().await?;
         let max_results = max_keys.clamp(1, BLOB_LIST_MAX_RESULTS);
         let mut url = format!(
             "{}?restype=container&comp=list&maxresults={max_results}",
             self.container_url
         );
-        if let Some(folder) = folder {
-            url.push_str(&folder_query(folder));
-        }
+        url.push_str(&listed_query(listed));
         if let Some(marker) = next_token.filter(|m| !m.is_empty()) {
             url.push_str(&format!(
                 "&marker={}",
@@ -1516,14 +1539,7 @@ impl ObjectStoreReader for AzureBlobObjectStoreReader {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let token = sign_in_for(
-            &self.clouds,
-            &self.settings,
-            self.us_gov,
-            Endpoints::azure_storage_scope(),
-        )
-        .await
-        .map_err(|e| e.message)?;
+        let token = self.token().await?;
         let url = format!("{}/{}", self.container_url, encode_blob_path(key));
         let range = format!("bytes=0-{}", limit - 1);
         match send_azure_http(
@@ -1583,6 +1599,13 @@ impl GcsObjectStoreReader {
             description,
         })
     }
+
+    async fn token(&self) -> Result<String, String> {
+        let key = read_key(&self.settings).map_err(|e| e.message)?;
+        sign_in_with_scope(&self.clouds, &self.settings, &key, GCS_READ_SCOPE)
+            .await
+            .map_err(|e| e.message)
+    }
 }
 
 #[async_trait]
@@ -1591,16 +1614,17 @@ impl ObjectStoreReader for GcsObjectStoreReader {
         &self.description
     }
 
+    async fn sign_in(&self) -> Result<(), String> {
+        self.token().await.map(drop)
+    }
+
     async fn list_objects(
         &self,
-        folder: Option<&str>,
+        listed: Listed<'_>,
         next_token: Option<&str>,
         max_keys: usize,
     ) -> Result<ObjectStoreListPage, String> {
-        let key = read_key(&self.settings).map_err(|e| e.message)?;
-        let token = sign_in_with_scope(&self.clouds, &self.settings, &key, GCS_READ_SCOPE)
-            .await
-            .map_err(|e| e.message)?;
+        let token = self.token().await?;
         let max_results = max_keys.clamp(1, GCS_LIST_MAX_RESULTS);
         let mut url = format!(
             "{}/o?maxResults={max_results}&fields={}",
@@ -1610,9 +1634,7 @@ impl ObjectStoreReader for GcsObjectStoreReader {
                 URI_COMPONENT
             )
         );
-        if let Some(folder) = folder {
-            url.push_str(&folder_query(folder));
-        }
+        url.push_str(&listed_query(listed));
         if let Some(page_token) = next_token.filter(|t| !t.is_empty()) {
             url.push_str(&format!(
                 "&pageToken={}",
@@ -1699,10 +1721,7 @@ impl ObjectStoreReader for GcsObjectStoreReader {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let gcp_key = read_key(&self.settings).map_err(|e| e.message)?;
-        let token = sign_in_with_scope(&self.clouds, &self.settings, &gcp_key, GCS_READ_SCOPE)
-            .await
-            .map_err(|e| e.message)?;
+        let token = self.token().await?;
         let url = format!(
             "{}/o/{}?alt=media",
             self.bucket_url,
@@ -1898,9 +1917,13 @@ mod tests {
             &self.desc
         }
 
+        async fn sign_in(&self) -> Result<(), String> {
+            Ok(())
+        }
+
         async fn list_objects(
             &self,
-            _folder: Option<&str>,
+            _listed: Listed<'_>,
             next_token: Option<&str>,
             _max_keys: usize,
         ) -> Result<ObjectStoreListPage, String> {
@@ -2614,16 +2637,18 @@ mod tests {
             "111122223333",
         )?;
         assert_eq!(s3.description(), "s3://valid-bucket");
-        let p1 = s3.list_objects(None, None, 100).await?;
+        let p1 = s3.list_objects(Listed::Under(""), None, 100).await?;
         assert_eq!(p1.objects.len(), 1);
         assert_eq!(p1.objects[0].key, "dir/a b c.csv");
         // The list goes on after its last name, which any later scan can do too.
         assert_eq!(p1.archived, ["dir/cold.csv"]);
         assert_eq!(p1.next_token.as_deref(), Some("dir/cold.csv"));
-        let p2 = s3.list_objects(None, p1.next_token.as_deref(), 100).await?;
+        let p2 = s3
+            .list_objects(Listed::Under(""), p1.next_token.as_deref(), 100)
+            .await?;
         assert_eq!(p2.objects[0].key, "plain.csv");
         assert!(p2.next_token.is_none() && p2.folders.is_empty());
-        let folder = Some("dir/a+b c/");
+        let folder = Listed::In("dir/a+b c/");
         let f1 = s3.list_objects(folder, None, 100).await?;
         assert_eq!(f1.objects[0].key, "dir/a+b c/1.csv");
         assert_eq!(f1.folders, ["dir/a+b c/x 1/"]);
@@ -2648,11 +2673,11 @@ mod tests {
         let az =
             AzureBlobObjectStoreReader::new(clouds.clone(), az_settings, "acmedata01", "ctr1")?;
         assert!(az.description().ends_with("/ctr1"));
-        let ap1 = az.list_objects(None, None, 100).await?;
+        let ap1 = az.list_objects(Listed::Under(""), None, 100).await?;
         assert_eq!(ap1.objects.len(), 1);
         assert_eq!(ap1.objects[0].key, "a/b.csv");
         assert_eq!(ap1.next_token.as_deref(), Some("bm2"));
-        let ap2 = az.list_objects(None, Some("bm2"), 100).await?;
+        let ap2 = az.list_objects(Listed::Under(""), Some("bm2"), 100).await?;
         assert!(ap2.next_token.is_none() && ap2.folders.is_empty());
         let inside = az.list_objects(folder, None, 100).await?;
         assert_eq!(inside.objects[0].key, "dir/a+b c/1.csv");
@@ -2671,12 +2696,12 @@ mod tests {
         assert!(GcsObjectStoreReader::new(clouds.clone(), gcp_settings.clone(), "BAD").is_err());
         let gcs = GcsObjectStoreReader::new(clouds, gcp_settings, "demo-bucket")?;
         assert_eq!(gcs.description(), "gs://demo-bucket");
-        let gp1 = gcs.list_objects(None, None, 100).await?;
+        let gp1 = gcs.list_objects(Listed::Under(""), None, 100).await?;
         assert_eq!(gp1.objects.len(), 1);
         assert_eq!(gp1.objects[0].key, "first.csv");
         assert_eq!(gp1.objects[0].size_in_bytes, 42);
         assert_eq!(gp1.next_token.as_deref(), Some("p2"));
-        let gp2 = gcs.list_objects(None, Some("p2"), 100).await?;
+        let gp2 = gcs.list_objects(Listed::Under(""), Some("p2"), 100).await?;
         assert_eq!(gp2.objects[0].size_in_bytes, 7);
         assert!(gp2.folders.is_empty());
         let inside = gcs.list_objects(folder, None, 100).await?;
@@ -3007,17 +3032,24 @@ mod tests {
             "s3://bucket"
         }
 
+        async fn sign_in(&self) -> Result<(), String> {
+            Ok(())
+        }
+
         async fn list_objects(
             &self,
-            folder: Option<&str>,
+            listed: Listed<'_>,
             next_token: Option<&str>,
             max_keys: usize,
         ) -> Result<ObjectStoreListPage, String> {
+            let (within, folder) = match listed {
+                Listed::Under(start) => (start, None),
+                Listed::In(folder) => (folder, Some(folder)),
+            };
             if next_token.is_some() && self.is_forgetful.swap(false, Ordering::Relaxed) {
                 return Err("InvalidArgument".to_string());
             }
             let after = next_token.unwrap_or_default();
-            let within = folder.unwrap_or_default();
             let mut page = ObjectStoreListPage::default();
             let mut last = "";
             for (key, held) in &self.files {

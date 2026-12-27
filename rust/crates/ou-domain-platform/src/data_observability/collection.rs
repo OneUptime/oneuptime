@@ -24,8 +24,7 @@ use crate::data_observability::engines::oracle::{read_oracle_connection, read_or
 use crate::data_observability::metric_rows::MetricRowsWriter;
 use crate::data_observability::skipped_tables::read_skipped_tables;
 use crate::data_observability::storage_paths::{
-    collect_storage_paths, is_object_store_kind, open_cloud_object_store_reader,
-    read_watched_paths, CloudObjectStoreRequest,
+    collect_storage_paths, is_object_store_kind, read_watched_paths, CloudStore,
 };
 use crate::data_observability::table_health::{
     collect_table_health_with_transport, default_collector_transport,
@@ -34,18 +33,20 @@ use crate::data_observability::table_health::{
 use crate::data_observability::table_health_ingest::{
     record_failure, record_snapshot, IngestContext, TableHealthIngestResult, WatchedTableRoom,
 };
+use crate::data_security::kinds::name_in_cloud;
+use crate::data_security::response::NO_CLOUDS_ON_THIS_SERVER;
 use crate::security_data_hooks::common::worker_job;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hickory_resolver::Resolver;
 use ou_cache::CacheBackend;
-use ou_config::EnvSource;
 use ou_crypto::decrypt_with_rotation;
 use ou_data_source_reader::dataverse::read_dataverse_connection;
 use ou_data_source_reader::sql_server::SqlServerTarget;
 use ou_db_pg::data_store_kinds::{collector_engine_of_kind, DATA_OBSERVABILITY_KINDS};
 use ou_db_pg::PgService;
 use ou_domain_core::cloud_savings::cloud::ConnectionSettings;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
@@ -845,18 +846,18 @@ pub struct CollectionContext<'a> {
     pub encryption_secret: &'a str,
     /// The previous encryption key, while a rotation is under way.
     pub previous_encryption_secret: Option<&'a str>,
-    /// Outbound HTTP transport for HTTP engines and cloud bucket readers (`GuardedTransport` in prod,
-    /// `FakeApi` in tests). When `None`, defaults to [`default_collector_transport`].
+    /// Outbound HTTP transport for HTTP engines (`GuardedTransport` in prod, `FakeApi` in tests).
+    /// When `None`, defaults to [`default_collector_transport`].
     pub transport: Option<Arc<dyn ConnectorTransport>>,
-    /// Environment source for server-side AWS Cloud Connect credentials when assuming IAM roles.
-    pub env: Option<&'a EnvSource>,
+    /// What signs in to the customers' clouds, whose buckets are read.
+    pub clouds: Option<&'a Clouds>,
 }
 
 impl std::fmt::Debug for CollectionContext<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CollectionContext")
             .field("has_transport", &self.transport.is_some())
-            .field("has_env", &self.env.is_some())
+            .field("has_clouds", &self.clouds.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -909,11 +910,22 @@ struct WatchedPathStore<'a> {
     project_id: Uuid,
     store_id: Uuid,
     store_name: &'a str,
+    name_in_cloud: &'a str,
     kind: &'a str,
     cloud_connection_id: Option<Uuid>,
     cloud_account_number: Option<&'a str>,
     region: Option<&'a str>,
     watched_paths_raw: Option<&'a str>,
+}
+
+/// Says on the store why nothing of it was read.
+async fn not_collected(
+    ctx: &CollectionContext<'_>,
+    store_id: Uuid,
+    why: &str,
+) -> Result<Option<TableHealthIngestResult>, String> {
+    let recorded = record_failure(ctx.pool, store_id, why).await;
+    recorded.map(|()| None).map_err(|e| e.to_string())
 }
 
 async fn collect_watched_paths(
@@ -929,38 +941,27 @@ async fn collect_watched_paths(
         None => None,
     };
     let Some(settings) = settings else {
-        record_failure(
-            ctx.pool,
-            store.store_id,
-            "This bucket's cloud connection is off or gone.",
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        return Ok(None);
+        let why = "This bucket's cloud connection is off or gone.";
+        return not_collected(ctx, store.store_id, why).await;
     };
-    let transport = ctx
-        .transport
-        .clone()
-        .unwrap_or_else(default_collector_transport);
-    let mut snapshot = collect_storage_paths(
-        Some(store.kind),
-        store.store_name,
-        &paths,
-        |container| {
-            open_cloud_object_store_reader(CloudObjectStoreRequest {
-                kind: store.kind,
-                settings: &settings,
-                store_name: store.store_name,
-                container,
-                region: store.region,
-                account_number: store.cloud_account_number,
-                transport: Arc::clone(&transport),
-                env: ctx.env,
-            })
-        },
-        Utc::now(),
-    )
-    .await;
+    let Some(clouds) = ctx.clouds else {
+        return not_collected(ctx, store.store_id, NO_CLOUDS_ON_THIS_SERVER).await;
+    };
+    let cloud_store = CloudStore {
+        clouds,
+        settings: &settings,
+        kind: store.kind,
+        name: store.name_in_cloud,
+        region: store.region.unwrap_or_default(),
+        account_number: store.cloud_account_number.unwrap_or_default(),
+    };
+    let open = |container: &str| cloud_store.open(container);
+    let (kind, name) = (Some(store.kind), store.name_in_cloud);
+    let collected = collect_storage_paths(kind, name, &paths, open, Utc::now()).await;
+    let mut snapshot = match collected {
+        Ok(snapshot) => snapshot,
+        Err(refusal) => return not_collected(ctx, store.store_id, &refusal).await,
+    };
     let ingest_store = IngestStore {
         id: store.store_id,
         project_id: store.project_id,
@@ -982,7 +983,7 @@ async fn read_cloud_big_query_connection(
     project_id: Uuid,
     cloud_connection_id: Option<Uuid>,
     cloud_account_number: Option<&str>,
-    store_name: &str,
+    dataset: &str,
     region: Option<&str>,
 ) -> Result<Option<String>, String> {
     let (Some(conn_id), Some(gcp_project)) = (
@@ -993,7 +994,7 @@ async fn read_cloud_big_query_connection(
     ) else {
         return Ok(None);
     };
-    if store_name.trim().is_empty() {
+    if dataset.trim().is_empty() {
         return Ok(None);
     }
     let Some(settings) = load_cloud_connection_settings(ctx, project_id, conn_id).await? else {
@@ -1013,7 +1014,7 @@ async fn read_cloud_big_query_connection(
     Ok(Some(build_bigquery_connection_string(
         &BigQueryConnection {
             project_id: gcp_project.to_string(),
-            dataset: store_name.to_string(),
+            dataset: dataset.to_string(),
             location: region
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1033,7 +1034,7 @@ pub async fn collect_store(
     let Some(row) = sqlx::query(
         r#"SELECT "_id", "name", "kind", "connectionString", "scanExclusions", "scanProbeId",
                   "tableHealthDatabaseServerId", "isTableHealthEnabled", "isArchived",
-                  "cloudConnectionId", "cloudAccountNumber", "region",
+                  "cloudConnectionId", "cloudAccountNumber", "providerResourceId", "region",
                   "tableHealthCollectedAt", "tableHealthSkippedTables",
                   "watchedPaths", "watchedTables"
            FROM "DataStore"
@@ -1067,6 +1068,10 @@ pub async fn collect_store(
     let cloud_connection_id: Option<Uuid> = row.try_get("cloudConnectionId").map_err(read)?;
     let cloud_account_number: Option<String> = row.try_get("cloudAccountNumber").map_err(read)?;
     let region: Option<String> = row.try_get("region").map_err(read)?;
+    let cloud_id: Option<String> = row.try_get("providerResourceId").map_err(read)?;
+    // By its id: people may call the store something else.
+    let asked_for = name_in_cloud(&kind, cloud_id.as_deref().unwrap_or_default());
+    let asked_for = asked_for.unwrap_or(&name);
 
     if is_object_store_kind(Some(&kind)) {
         let watched_paths: Option<String> = row.try_get("watchedPaths").map_err(read)?;
@@ -1076,6 +1081,7 @@ pub async fn collect_store(
                 project_id,
                 store_id: data_store_id,
                 store_name: &name,
+                name_in_cloud: asked_for,
                 kind: &kind,
                 cloud_connection_id,
                 cloud_account_number: cloud_account_number.as_deref(),
@@ -1105,7 +1111,7 @@ pub async fn collect_store(
                 project_id,
                 cloud_connection_id,
                 cloud_account_number.as_deref(),
-                &name,
+                asked_for,
                 region.as_deref(),
             )
             .await?
@@ -1118,10 +1124,7 @@ pub async fn collect_store(
         } else {
             NO_CONNECTION_STRING
         };
-        record_failure(ctx.pool, data_store_id, error)
-            .await
-            .map_err(read)?;
-        return Ok(None);
+        return not_collected(ctx, data_store_id, error).await;
     };
 
     // The store's checks that are due run in the same session.

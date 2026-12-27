@@ -1271,7 +1271,11 @@ async fn aws_coverage_push_all_error_retry_and_dispatch_paths() -> AnyResult {
     }
     // Role probe returns 200 -> cached TakesAnyExternalId, second call hits cache
     let rset_open = role_settings("us-east-1");
-    mock.push(StatusCode::OK, vec![], "<AssumeRoleResponse/>");
+    mock.push(
+        StatusCode::OK,
+        vec![],
+        "<AssumeRoleResponse><AccessKeyId>ASIA0</AccessKeyId></AssumeRoleResponse>",
+    );
     assert!(sign_in(&clouds, &rset_open, "us-east-1", "123456789012")
         .await
         .is_err());

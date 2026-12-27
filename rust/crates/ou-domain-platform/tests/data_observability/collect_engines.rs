@@ -1,8 +1,7 @@
 //! End-to-end collection integration tests for all remaining Data Observability database engines
 //! (Snowflake, BigQuery, ClickHouse, Databricks, Amazon Athena, Microsoft Dataverse, AWS Redshift,
-//! SQL Server, Oracle, MongoDB) and cloud buckets' watched paths (AWS S3, GCS, Azure Blob)
-//! through `collect_store` and `claim_and_queue_due_stores` against real PostgreSQL (and real
-//! ClickHouse where available).
+//! SQL Server, Oracle, MongoDB) through `collect_store` and `claim_and_queue_due_stores` against
+//! real PostgreSQL (and real ClickHouse where available).
 
 use crate::support::{database, project, RecordingWriter, TestResult};
 use async_trait::async_trait;
@@ -33,10 +32,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const SECRET: &str = "data-observability-engines-secret-0123456789";
+pub(crate) const SECRET: &str = "data-observability-engines-secret-0123456789";
 
 #[derive(Debug)]
-struct ThisMachine;
+pub(crate) struct ThisMachine;
 
 #[async_trait]
 impl DatabaseHostGuard for ThisMachine {
@@ -49,7 +48,7 @@ impl DatabaseHostGuard for ThisMachine {
     }
 }
 
-fn pg_service(pool: &PgPool) -> PgService {
+pub(crate) fn pg_service(pool: &PgPool) -> PgService {
     PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -60,7 +59,7 @@ fn pg_service(pool: &PgPool) -> PgService {
     )
 }
 
-fn generate_test_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) fn generate_test_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
     let pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa key generation failed")?;
     let der = pair.as_der().map_err(|_| "rsa pkcs8 encoding failed")?;
     let b64 = BASE64.encode(der.as_ref());
@@ -69,7 +68,7 @@ fn generate_test_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
     ))
 }
 
-async fn insert_store(
+pub(crate) async fn insert_store(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
@@ -93,7 +92,7 @@ async fn insert_store(
     Ok(id)
 }
 
-async fn insert_cloud_connection(
+pub(crate) async fn insert_cloud_connection(
     pool: &PgPool,
     project_id: Uuid,
     provider: &str,
@@ -144,7 +143,7 @@ async fn insert_check(
     Ok(id)
 }
 
-async fn asset_row(
+pub(crate) async fn asset_row(
     pool: &PgPool,
     store_id: Uuid,
     key: &str,
@@ -442,7 +441,7 @@ async fn snowflake_store_collects_tables_views_column_lineage_spend_and_busy_che
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
 
     // First collection discovers tables, views, column lineage, and warehouse spend.
@@ -627,10 +626,11 @@ async fn bigquery_store_collects_via_cloud_connection_cross_dataset_lineage_and_
     .await?;
 
     // Store B (downstream dataset analytics_ds): connectionString IS NULL, uses CloudConnection!
+    // People call it something else than Google does.
     let store_b = insert_store(
         &pool,
         project_id,
-        "analytics_ds",
+        "Our analytics",
         "Google BigQuery Dataset",
         None,
     )
@@ -639,6 +639,8 @@ async fn bigquery_store_collects_via_cloud_connection_cross_dataset_lineage_and_
         r#"UPDATE "DataStore"
            SET "cloudConnectionId" = $2,
                "cloudAccountNumber" = 'acme-proj',
+               "providerResourceId" =
+                   '//bigquery.googleapis.com/projects/acme-proj/datasets/analytics_ds',
                "region" = 'US'
            WHERE "_id" = $1"#,
     )
@@ -799,7 +801,7 @@ async fn bigquery_store_collects_via_cloud_connection_cross_dataset_lineage_and_
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
 
     let res = collect_store(&ctx, project_id, store_b)
@@ -974,7 +976,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
     let collected = collect_store(&mock_ctx, project_id, mock_store)
         .await?
@@ -1059,7 +1061,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
             encryption_secret: SECRET,
             previous_encryption_secret: None,
             transport: Some(real_transport),
-            env: None,
+            clouds: None,
         };
         let live_res = collect_store(&live_ctx, project_id, live_store)
             .await?
@@ -1264,7 +1266,7 @@ async fn databricks_store_collects_unity_catalog_lineage_and_polled_checks() -> 
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
 
     let res = collect_store(&ctx, project_id, store_id)
@@ -1463,7 +1465,7 @@ async fn athena_store_collects_glue_iceberg_tables_presto_view_lineage_and_check
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
 
     let res = collect_store(&ctx, project_id, store_id)
@@ -1651,7 +1653,7 @@ async fn dataverse_store_collects_persists_skipped_tables_and_forgets_unwatched_
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: Some(mock),
-        env: None,
+        clouds: None,
     };
 
     let first = collect_store(&ctx, project_id, store_id)
@@ -1699,262 +1701,6 @@ async fn dataverse_store_collects_persists_skipped_tables_and_forgets_unwatched_
         .await?
         .ok_or("second Dataverse collection failed")?;
     assert_eq!(contact_count_calls.load(Ordering::SeqCst), calls_before);
-    Ok(())
-}
-
-#[tokio::test]
-async fn cloud_buckets_watched_paths_collect_s3_gcs_azure_and_refuse_disabled_connection(
-) -> TestResult {
-    let Some((_db, pool)) = database().await? else {
-        return Ok(());
-    };
-    ou_jobs::PgJobQueue::new(pool.clone())
-        .ensure_schema()
-        .await?;
-    let project_id = Uuid::new_v4();
-    project(&pool, project_id).await?;
-    let service = pg_service(&pool);
-    let writer = RecordingWriter::default();
-
-    // 1) AWS S3 Bucket
-    let aws_conn = insert_cloud_connection(
-        &pool,
-        project_id,
-        "aws",
-        json!({}),
-        json!({
-            "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
-            "secretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-        }),
-        true,
-    )
-    .await?;
-    let s3_store = insert_store(&pool, project_id, "acme-lake", "AWS S3 Bucket", None).await?;
-    sqlx::query(
-        r#"UPDATE "DataStore"
-           SET "cloudConnectionId" = $2, region = 'us-east-1', "watchedPaths" = 'exports/'
-           WHERE "_id" = $1"#,
-    )
-    .bind(s3_store)
-    .bind(aws_conn)
-    .execute(&pool)
-    .await?;
-
-    // 2) Google Cloud Storage Bucket
-    let gcp_pem = generate_test_rsa_pkcs8_pem()?;
-    let gcp_sa = json!({
-        "type": "service_account",
-        "project_id": "acme-gcp",
-        "client_email": "storage@acme-gcp.iam.gserviceaccount.com",
-        "private_key": gcp_pem,
-        "token_uri": "https://oauth2.googleapis.com/token"
-    })
-    .to_string();
-    let gcp_conn = insert_cloud_connection(
-        &pool,
-        project_id,
-        "gcp",
-        json!({}),
-        json!({ "serviceAccountJson": gcp_sa }),
-        true,
-    )
-    .await?;
-    let gcs_store = insert_store(
-        &pool,
-        project_id,
-        "acme-gcs-bucket",
-        "Google Cloud Storage Bucket",
-        None,
-    )
-    .await?;
-    sqlx::query(
-        r#"UPDATE "DataStore" SET "cloudConnectionId" = $2, "watchedPaths" = 'raw/' WHERE "_id" = $1"#,
-    )
-    .bind(gcs_store)
-    .bind(gcp_conn)
-    .execute(&pool)
-    .await?;
-
-    // 3) Azure Storage Account
-    let az_conn = insert_cloud_connection(
-        &pool,
-        project_id,
-        "azure",
-        json!({
-            "tenantId": "contoso.onmicrosoft.com",
-            "clientId": "11111111-2222-3333-4444-555555555555"
-        }),
-        json!({ "clientSecret": "az-secret" }),
-        true,
-    )
-    .await?;
-    let az_store =
-        insert_store(&pool, project_id, "acmelake", "Azure Storage Account", None).await?;
-    sqlx::query(
-        r#"UPDATE "DataStore" SET "cloudConnectionId" = $2, "watchedPaths" = 'landing/daily/' WHERE "_id" = $1"#,
-    )
-    .bind(az_store)
-    .bind(az_conn)
-    .execute(&pool)
-    .await?;
-
-    // claim_and_queue_due_stores claims all 3 buckets!
-    let claimed = claim_and_queue_due_stores(&pool, &|| false).await?;
-    assert_eq!(claimed, 3);
-
-    let s3_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<ListBucketResult>
-  <IsTruncated>false</IsTruncated>
-  <Contents>
-    <Key>exports/orders.parquet</Key>
-    <LastModified>2026-06-01T11:50:00.000Z</LastModified>
-    <ETag>"etag-1"</ETag>
-    <Size>4096</Size>
-    <StorageClass>STANDARD</StorageClass>
-  </Contents>
-  <Contents>
-    <Key>exports/cold.parquet</Key>
-    <LastModified>2026-06-01T11:59:00.000Z</LastModified>
-    <ETag>"etag-2"</ETag>
-    <Size>9999</Size>
-    <StorageClass>GLACIER</StorageClass>
-  </Contents>
-</ListBucketResult>"#;
-    let azure_xml = r#"<?xml version="1.0" encoding="utf-8"?>
-<EnumerationResults>
-  <Blobs>
-    <Blob>
-      <Name>daily</Name>
-      <Properties><ResourceType>directory</ResourceType><Content-Length>0</Content-Length></Properties>
-    </Blob>
-    <Blob>
-      <Name>daily/part-0.csv</Name>
-      <Properties>
-        <Last-Modified>Mon, 01 Jun 2026 11:55:00 GMT</Last-Modified>
-        <Content-Length>2048</Content-Length>
-        <Etag>0x8D</Etag>
-      </Properties>
-    </Blob>
-  </Blobs>
-  <NextMarker />
-</EnumerationResults>"#;
-
-    let mock: Arc<dyn ConnectorTransport> = FakeApi::new(move |req, _before| {
-        if req.url.contains("s3.us-east-1.amazonaws.com") {
-            return Ok(HttpResponse::new(200, s3_xml, BTreeMap::new()));
-        }
-        if req.url.contains("oauth2.googleapis.com/token") {
-            return Ok(answer(
-                200,
-                &json!({ "access_token": "gcs-tok", "expires_in": 3600 }),
-            ));
-        }
-        if req
-            .url
-            .contains("storage.googleapis.com/storage/v1/b/acme-gcs-bucket/o")
-        {
-            return Ok(answer(
-                200,
-                &json!({
-                    "items": [
-                        {
-                            "name": "raw/events.json",
-                            "size": "1536",
-                            "updated": "2026-06-01T11:45:00.000Z",
-                            "etag": "gcs-etag-1"
-                        }
-                    ]
-                }),
-            ));
-        }
-        if req.url.contains("login.microsoftonline.com") {
-            return Ok(answer(
-                200,
-                &json!({ "access_token": "az-tok", "expires_in": 3600 }),
-            ));
-        }
-        if req.url.contains("acmelake.blob.core.windows.net/landing") {
-            return Ok(HttpResponse::new(200, azure_xml, BTreeMap::new()));
-        }
-        Ok(answer(404, &json!({ "error": req.url })))
-    });
-
-    let ctx = CollectionContext {
-        pool: &pool,
-        service: &service,
-        cache: &LocalCacheBackend::new(16),
-        writer: &writer,
-        watched_tables: &NoWatchedTableLimit,
-        guard: &ThisMachine,
-        encryption_secret: SECRET,
-        previous_encryption_secret: None,
-        transport: Some(mock),
-        env: None,
-    };
-
-    // S3 bucket
-    let s3_res = collect_store(&ctx, project_id, s3_store)
-        .await?
-        .ok_or("S3 bucket was not collected")?;
-    assert_eq!(s3_res.created, 1);
-    let s3_asset = asset_row(&pool, s3_store, "acme-lake.exports/").await?;
-    assert_eq!(s3_asset.try_get::<String, _>("assetKind")?, "Storage Path");
-    assert_eq!(s3_asset.try_get::<Option<i64>, _>("rowCount")?, Some(1));
-    assert_eq!(
-        s3_asset.try_get::<Option<i64>, _>("sizeInBytes")?,
-        Some(4096)
-    );
-
-    // GCS bucket
-    let gcs_res = collect_store(&ctx, project_id, gcs_store)
-        .await?
-        .ok_or("GCS bucket was not collected")?;
-    assert_eq!(gcs_res.created, 1);
-    let gcs_asset = asset_row(&pool, gcs_store, "acme-gcs-bucket.raw/").await?;
-    assert_eq!(gcs_asset.try_get::<String, _>("assetKind")?, "Storage Path");
-    assert_eq!(
-        gcs_asset.try_get::<Option<i64>, _>("sizeInBytes")?,
-        Some(1536)
-    );
-
-    // Azure Blob bucket
-    let az_res = collect_store(&ctx, project_id, az_store)
-        .await?
-        .ok_or("Azure bucket was not collected")?;
-    assert_eq!(az_res.created, 1);
-    let az_asset = asset_row(&pool, az_store, "landing.daily/").await?;
-    assert_eq!(az_asset.try_get::<String, _>("assetKind")?, "Storage Path");
-    assert_eq!(
-        az_asset.try_get::<Option<i64>, _>("sizeInBytes")?,
-        Some(2048)
-    );
-
-    // Storage collections never write lineage rows and always write metric rows.
-    let lineage_count: i64 =
-        sqlx::query_scalar(r#"SELECT count(*) FROM "DataAssetLineage" WHERE "projectId" = $1"#)
-            .bind(project_id)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(lineage_count, 0);
-    assert!(!writer.rows().is_empty());
-
-    // Disabled CloudConnection refuses collection with the exact Node message.
-    sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = false WHERE "_id" = $1"#)
-        .bind(aws_conn)
-        .execute(&pool)
-        .await?;
-    assert!(collect_store(&ctx, project_id, s3_store).await?.is_none());
-    let (status, msg): (Option<String>, Option<String>) = sqlx::query_as(
-        r#"SELECT "tableHealthStatus", "tableHealthMessage" FROM "DataStore" WHERE "_id" = $1"#,
-    )
-    .bind(s3_store)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(status.as_deref(), Some("Failed"));
-    assert_eq!(
-        msg.as_deref(),
-        Some("This bucket's cloud connection is off or gone.")
-    );
     Ok(())
 }
 
@@ -2014,7 +1760,7 @@ async fn redshift_store_collects_over_wire_protocol_with_view_lineage_and_checks
         encryption_secret: SECRET,
         previous_encryption_secret: None,
         transport: None,
-        env: None,
+        clouds: None,
     };
 
     let res = collect_store(&ctx, project_id, store_id)
