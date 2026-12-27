@@ -1344,8 +1344,14 @@ async fn da05_exception_merge_unmerge_merge_split_enforce_write_rbac_labels_and_
         metric: "cpu.usage",
         entity_id: Some(SVC_A),
     };
-    let _ = ou_analytics_api::metric_baseline::hour_baseline(&ch_client, metric_of, Utc::now(), 14)
-        .await;
+    let _ = ou_analytics_api::metric_baseline::hour_baseline(
+        &ch_client,
+        metric_of,
+        ou_analytics_api::metric_baseline::MetricNumbers::Samples,
+        Utc::now(),
+        14,
+    )
+    .await;
     let _ = ou_analytics_api::metric_baseline::coverage(&ch_client, metric_of).await;
     let b_flat = ou_analytics_api::metric_baseline::HourBaseline {
         sample_count: 10.0,

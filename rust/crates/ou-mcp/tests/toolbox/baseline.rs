@@ -1,22 +1,27 @@
 //! Whether a metric is normal for its hour of the week, judged by its earlier weeks: of the whole
 //! project for whoever reads all of it, and of a service of theirs for whoever does not.
 
+use std::error::Error;
+
 use chrono::{DateTime, Duration, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::harness::{
     insert, iso, lines, mcp, metric_point, seed, TestResult, BILLING, CHECKOUT, PAYMENTS,
     PROJECT_A, PROJECT_B,
 };
 
+/// The start of an hour that is over.
+fn hour_that_is_over() -> Result<DateTime<Utc>, &'static str> {
+    DateTime::from_timestamp((Utc::now().timestamp() / 3600 - 1) * 3600, 0).ok_or("hour")
+}
+
 #[tokio::test]
 async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     seed(&pool).await?;
-    // Half past an hour that is over.
-    let hour = DateTime::<Utc>::from_timestamp((Utc::now().timestamp() / 3600 - 1) * 3600, 0)
-        .ok_or("hour")?;
+    let hour = hour_that_is_over()?;
     let judged = hour + Duration::minutes(30);
     let mut points = Vec::new();
     for week in 1..=2 {
@@ -174,5 +179,121 @@ async fn a_metric_is_judged_by_its_earlier_weeks_at_the_same_hour() -> TestResul
             (400, why.to_owned())
         );
     }
+    Ok(())
+}
+
+/// A histogram says how many requests there were in a minute and how long they took together, or
+/// both since its service was started. It is judged by how long one took, however many there were
+/// and however many minutes had none. The total of a counter that only grows is not judged at all.
+#[tokio::test]
+async fn a_histogram_is_judged_by_what_it_measured_and_a_running_total_is_not() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    let hour = hour_that_is_over()?;
+    let judged = hour + Duration::minutes(30);
+    let started = hour - Duration::weeks(4);
+    let mut points = Vec::new();
+    let mut add = |metric: &str, at, value: f64, columns: Value| {
+        let mut point = metric_point(PROJECT_A, CHECKOUT, metric, at, value, json!({}));
+        if let (Some(point), Value::Object(columns)) = (point.as_object_mut(), columns) {
+            point.extend(columns);
+        }
+        points.push(point);
+    };
+    // The payments take sixteen times as long this week as in those before.
+    for (name, slower) in [("checkout", 1.0), ("payment", 16.0)] {
+        for temporality in ["Delta", "Cumulative"] {
+            let (mut count, mut sum) = (0, 0.0);
+            for (week, requests, times) in [(2, 10, 1.0), (1, 10, 1.0), (0, 500, slower)] {
+                for minute in 0..30 {
+                    if temporality == "Delta" {
+                        (count, sum) = (0, 0.0);
+                    }
+                    // A quarter, a half and three quarters of a second in turn.
+                    if minute % 2 == 0 {
+                        count += requests;
+                        sum += f64::from(requests) * times * 0.25 * f64::from(1 + minute % 3);
+                    }
+                    add(
+                        &format!("{name}.duration.{}", temporality.to_lowercase()),
+                        hour - Duration::weeks(week) + Duration::minutes(minute.into()),
+                        sum,
+                        json!({
+                            "metricPointType": "Histogram", "aggregationTemporality": temporality,
+                            "startTimeUnixNano": started.timestamp_nanos_opt(),
+                            "count": count, "sum": sum,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+    for (week, orders) in [(2, 100), (1, 200), (0, 300)] {
+        for minute in 0..30 {
+            add(
+                "checkout.orders",
+                hour - Duration::weeks(week) + Duration::minutes(minute.into()),
+                f64::from(orders + minute),
+                json!({
+                    "metricPointType": "Sum", "aggregationTemporality": "Cumulative",
+                    "isMonotonic": true, "startTimeUnixNano": started.timestamp_nanos_opt(),
+                }),
+            );
+        }
+    }
+    insert(&client, "MetricItemV3", &points).await?;
+    let mcp = mcp(&pool, client, "")?;
+    let judge = async |metric: &str, at: DateTime<Utc>| -> Result<String, Box<dyn Error>> {
+        let arguments = json!({ "metricName": metric, "atTime": iso(at) });
+        let member = &mcp.keys.member_a;
+        let answer = mcp.read(member, "baseline_anomaly", arguments).await?;
+        Ok(lines(&answer).join("\n"))
+    };
+
+    // Of a running total nobody knows what the first minute of an hour measured.
+    for (metric, verdict, average, minutes) in [
+        ("checkout.duration.delta", "normal", "0.5", 30),
+        ("checkout.duration.cumulative", "normal", "0.5", 28),
+        (
+            "payment.duration.delta",
+            "ANOMALOUS \u{2014} above",
+            "8",
+            30,
+        ),
+        (
+            "payment.duration.cumulative",
+            "ANOMALOUS \u{2014} above",
+            "8",
+            28,
+        ),
+    ] {
+        let said = judge(metric, judged).await?;
+        for words in [
+            format!("verdict={verdict}"),
+            format!("currentValue={average} (avg over the last 15 min)"),
+            "baselineMedian=0.5".to_owned(),
+            format!("baselineSampleCount={minutes}"),
+        ] {
+            assert!(said.contains(&words), "no {words:?} of {metric} in {said}");
+        }
+    }
+
+    // A week ago there was one earlier week alone, and these points are all that tells of it.
+    let said = judge("checkout.duration.delta", judged - Duration::weeks(1)).await?;
+    for words in [
+        "verdict=insufficient baseline data",
+        "15 earlier sample(s)",
+        "A histogram is judged by its own data points",
+    ] {
+        assert!(said.contains(words), "no {words:?} in {said}");
+    }
+
+    let said = judge("checkout.orders", judged).await?;
+    assert!(
+        said.contains("verdict=cannot judge \u{2014} the metric is a counter that only grows"),
+        "{said}"
+    );
+    assert!(!said.contains("expectedRange"), "{said}");
     Ok(())
 }
