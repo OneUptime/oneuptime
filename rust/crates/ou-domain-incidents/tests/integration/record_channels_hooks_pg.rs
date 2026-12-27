@@ -21,13 +21,14 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
-use ou_db_pg::props::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval, PlaybookApprovalRendered,
-    WorkspaceAccount, WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceEventType,
-    WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany,
-    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, RECORD_FOLLOW_UP_QUEUE,
+    record_created_follow_up_key, ChannelMembersNotAdded, OnCallRunReader, PlaybookApproval,
+    PlaybookApprovalRendered, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspaceMessagingRelay,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::SqlxPgExecutor;
 use ou_db_pg::{CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig};
@@ -2305,6 +2306,113 @@ async fn an_on_call_policy_made_by_a_person_matches_a_rule_on_its_creator_owner_
             .iter()
             .any(|call| call["users"].as_str().unwrap_or_default().contains("U_ANA")),
         "creator should be invited as owner: {invites:?}"
+    );
+    Ok(())
+}
+
+/// Regression for an Owned-scoped creator creating an `OnCallDutyPolicy`: `make_creator_owner_or_undo`
+/// inserts `OnCallDutyPolicyOwnerUser` right after the INSERT (before `on_create_success`). Because
+/// `PolicyHooks::on_create_permitted` writes the held `RecordCreatedFollowUp` job with the INSERT,
+/// the creator-owner workspace message waits in `ou_jobs.payload->'held'` until `"On-Call Policy Created"`
+/// is posted first.
+#[tokio::test]
+async fn an_on_call_policy_made_by_an_owned_scoped_creator_holds_owner_message_until_created_card(
+) -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    let ana = world.person("ana", "U_ANA").await?;
+    world
+        .rule_for(
+            "On-Call Duty Policy",
+            "Slack",
+            json!({
+                "shouldCreateNewChannel": true,
+                "shouldInviteOwnersToNewChannel": true,
+            }),
+        )
+        .await?;
+
+    let mut props = InteractionProps::for_user(ana.to_string(), Some(world.project.to_string()));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        world.project.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember").with_scope(PermissionScope::Owned)
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let table = find_table("OnCallDutyPolicy").ok_or("no OnCallDutyPolicy table")?;
+    let created = world
+        .service
+        .create_with(
+            table,
+            CreateBy::new(
+                json!({
+                    "projectId": world.project,
+                    "name": "Owned scoped policy",
+                    "description": "Created by owned-scoped Ana"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+                props,
+            ),
+        )
+        .await?;
+    let policy = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("no id")?
+        .to_string();
+
+    // The creator's owner row was written before on_create_success, and its workspace message
+    // must have been held in the RecordCreatedFollowUp job created with the INSERT.
+    let key = record_created_follow_up_key(&WorkspaceRecord::new(
+        world.project.to_string(),
+        WorkspaceEventType::OnCallDutyPolicy,
+        &policy,
+    ))
+    .ok_or("no follow-up key")?;
+    let held_count: i32 = sqlx::query_scalar(
+        r#"SELECT COALESCE(jsonb_array_length("payload"->'held'), 0)
+           FROM "ou_jobs"
+           WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" IN ('queued', 'running')"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .fetch_one(&world.pool)
+    .await?;
+    assert!(
+        held_count >= 1,
+        "creator-owner message must be held in ou_jobs before follow-up runs (held_count={held_count})"
+    );
+    assert!(
+        world.sent("chat.postMessage").is_empty(),
+        "nothing may be posted before On-Call Policy Created"
+    );
+
+    world.run_follow_up(&policy).await?;
+    let posts = world.sent_soon("chat.postMessage", 2).await;
+    assert!(
+        posts.len() >= 2,
+        "expected Created card and held owner post: {posts:?}"
+    );
+    let first = words(&posts[0]);
+    assert!(
+        first.contains("On-Call Policy Created") && first.contains("Owned scoped policy"),
+        "On-Call Policy Created must be posted first: {first}"
+    );
+    assert!(
+        posts[1..]
+            .iter()
+            .map(words)
+            .any(|text| text.contains("owner")),
+        "held owner message must follow On-Call Policy Created: {posts:?}"
     );
     Ok(())
 }
