@@ -8,12 +8,10 @@ use crate::support::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_workers::catalog::{
-    all_jobs, find_job_spec, DomainExecutorRegistry, JobDomain, JobKind, UnportedJob,
-    CORE_JOB_COUNT,
+    all_jobs, find_job_spec, DomainExecutorRegistry, JobDomain, JobKind, CORE_JOB_COUNT,
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{JobDeadline, ProcessRegistry, UnknownJobAction};
-use ou_workers::not_ported::not_ported_job;
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -26,8 +24,8 @@ use std::time::Duration;
 
 const PORTED: &str = "ScheduledMaintenance:ChangeStateToOngoing";
 
-/// A server with an executor for one job: the others are listed as unported,
-/// once, and neither scheduled nor registered; its one job is.
+/// A server with an executor for one job: the others are listed, once, and
+/// neither scheduled nor registered; its one job is.
 #[tokio::test]
 async fn a_server_schedules_only_the_jobs_it_has_executors_for() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
@@ -37,15 +35,9 @@ async fn a_server_schedules_only_the_jobs_it_has_executors_for() -> TestResult {
     let report = runtime.init_catalog(registry).await?;
 
     assert_eq!(report.catalog.catalog_jobs_registered, 1);
-    assert_eq!(report.catalog.unported.len(), CORE_JOB_COUNT - 1);
-    assert_eq!(runtime.unported_jobs(), report.catalog.unported);
-    assert!(report.catalog.unported.contains(&UnportedJob {
-        job_name: OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
-        queue: QueueName::Worker,
-        schedule: Some("* * * * *"),
-        issue: None,
-        missing: None,
-    }));
+    let others = &report.catalog.without_executor;
+    assert_eq!(others.len(), CORE_JOB_COUNT - 1);
+    assert!(others.contains(&OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME));
     assert_eq!(
         runtime
             .dictionary()
@@ -59,18 +51,9 @@ async fn a_server_schedules_only_the_jobs_it_has_executors_for() -> TestResult {
         .get_handler(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME)
         .is_none());
 
-    let info = runtime.runtime_info();
     assert_eq!(
-        info["queuesWorked"],
-        json!(["Worker", "WorkerCritical", "WorkerNotifications"])
-    );
-    assert_eq!(
-        info["unportedJobs"].as_array().map(Vec::len),
-        Some(CORE_JOB_COUNT - 1)
-    );
-    assert_eq!(
-        info["unportedJobs"][0],
-        serde_json::to_value(&report.catalog.unported[0])?
+        runtime.runtime_info(),
+        json!({ "queuesWorked": ["Worker", "WorkerCritical", "WorkerNotifications"] })
     );
 
     runtime
@@ -98,16 +81,11 @@ async fn queued_names(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
         .await
 }
 
-/// A job of the catalog with no executor here, queued once, that the
-/// register of jobs not ported does not name.
-fn unported_one_off() -> Result<&'static str, &'static str> {
+/// A job of the catalog that is queued once.
+fn one_off_job() -> Result<&'static str, &'static str> {
     all_jobs(false)
         .into_iter()
-        .find(|spec| {
-            spec.kind == JobKind::OneOff
-                && spec.queue == QueueName::Worker
-                && not_ported_job(spec.name).is_none()
-        })
+        .find(|spec| spec.kind == JobKind::OneOff && spec.queue == QueueName::Worker)
         .map(|spec| spec.name)
         .ok_or("a one-off job on Worker")
 }
@@ -130,13 +108,13 @@ async fn row(pool: &PgPool, id: i64) -> Result<(String, i32, f64), sqlx::Error> 
 
 /// A queued job this server has no executor for is not done: it goes back
 /// for a worker that can run it, its try given back, and one that waited 30
-/// minutes fails with what is missing, its payload kept.
+/// minutes fails saying so, its payload kept.
 #[tokio::test]
 async fn a_queued_job_with_no_executor_waits_then_fails_and_is_never_done() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
     let runtime = runtime_on(&pool, config("worker-a", &[]));
     booted(&runtime, DomainExecutorRegistry::ported_only()).await?;
-    let job_name = unported_one_off()?;
+    let job_name = one_off_job()?;
 
     let waiting = runtime
         .enqueue_named_job(NamedJobRequest::one_off(
@@ -170,7 +148,7 @@ async fn a_queued_job_with_no_executor_waits_then_fails_and_is_never_done() -> T
     let why: String = dead.try_get("last_error")?;
     assert!(
         why.starts_with(&format!(
-            "no Rust executor for {job_name}. No worker ran a job named \"{job_name}\" within 30 minutes of it falling due. This worker runs OneUptime 18.7.0"
+            "No worker ran a job named \"{job_name}\" within 30 minutes of it falling due. This worker runs OneUptime 18.7.0"
         )),
         "{why}"
     );
@@ -273,9 +251,8 @@ async fn owner_dispatch_queues_only_the_owner_jobs_that_run_here() -> TestResult
     let report = runtime.init_catalog(registry).await?;
     assert!(!report
         .catalog
-        .unported
-        .iter()
-        .any(|job| job.job_name == OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME));
+        .without_executor
+        .contains(&OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME));
     runtime
         .boot(
             true,

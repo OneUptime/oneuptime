@@ -16,9 +16,6 @@
 //! `/api/runtime-info`. So is what a mounted router still keeps in this
 //! process or stands in for (the scheduled runs' history, the incidents
 //! routes' notification dispatcher and AI provider), with what replaces it.
-//! What this server does less of than Node did, job by job, route by route
-//! and table by table, is in the log and at `/api/runtime-info` too, with
-//! the issue that tracks each gap ([`not_ported`]).
 
 // The background jobs' futures hold those of every crate below, deeper than rustc looks unasked.
 #![recursion_limit = "256"]
@@ -66,7 +63,6 @@ pub mod mail;
 pub mod mcp_docs;
 pub mod milestones;
 mod new_accounts;
-pub mod not_ported;
 pub mod own_telemetry;
 pub mod platform;
 pub mod probes;

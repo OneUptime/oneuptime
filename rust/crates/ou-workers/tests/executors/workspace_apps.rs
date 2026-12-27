@@ -1,27 +1,15 @@
 //! `MicrosoftTeams:CheckApp` and `Telegram:PollUpdates` (#14510), run as the
-//! worker runs them: both are in the catalog and run (neither is in the
-//! not-ported register any more), and each asks nothing of Microsoft Entra
-//! ID or Telegram while the server is not set up for it - a Teams app not
-//! wholly configured is not checked and nothing is written; polling off
-//! fetches nothing. Their effects against fakes of Entra and Telegram are
-//! tested in `ou-notifications` (`microsoft_teams_app_check`,
-//! `telegram_polling`), on the functions these jobs call.
+//! worker runs them: each asks nothing of Microsoft Entra ID or Telegram
+//! while the server is not set up for it - a Teams app not wholly configured
+//! is not checked and nothing is written; polling off fetches nothing. Their
+//! effects against fakes of Entra and Telegram are tested in
+//! `ou-notifications` (`microsoft_teams_app_check`, `telegram_polling`), on
+//! the functions these jobs call.
 
 use crate::fixtures::{deps, run_job, TestResult};
 use ou_config::EnvSource;
 use ou_workers::execution::JobDeadline;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use uuid::Uuid;
-
-#[test]
-fn both_jobs_are_ported() {
-    for job in ["MicrosoftTeams:CheckApp", "Telegram:PollUpdates"] {
-        assert!(
-            NOT_PORTED_JOBS.iter().all(|entry| entry.job != job),
-            "{job} is still in the not-ported register"
-        );
-    }
-}
 
 #[tokio::test]
 async fn a_teams_app_not_wholly_set_up_is_not_checked() -> TestResult {

@@ -202,25 +202,6 @@ fn the_image_s_files_are_where_node_keeps_them() {
     );
 }
 
-/// The jobs `/api/runtime-info` says are not run here; an entry without the
-/// issue that tracks its port is named `<job> (no issue)`.
-fn unported_job_names(info: &Value) -> std::collections::BTreeSet<String> {
-    info["unportedJobs"]
-        .as_array()
-        .map(|jobs| {
-            jobs.iter()
-                .map(|job| {
-                    let name = job["jobName"].as_str().unwrap_or("?");
-                    match job["issue"].as_u64() {
-                        Some(_) => name.to_string(),
-                        None => format!("{name} (no issue)"),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn names(list: &Value, key: &str) -> Vec<String> {
     list[key]
         .as_array()
@@ -394,13 +375,7 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
             .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")),
         "unexpected notMounted entry: {not_mounted_entries:?}"
     );
-    // Every core worker job but those the not-ported register says are not run, and all
-    // background queue consumers, are registered; those not run are named with their issue.
-    assert_eq!(
-        unported_job_names(&info),
-        crate::not_ported::not_run_core_jobs(),
-        "{info}"
-    );
+    // All background queue consumers are registered.
     for queue_name in [
         "MarketingEvent",
         "AuditLogWrite",
@@ -1628,8 +1603,8 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     })
     .await?;
 
-    // Inspect /api/runtime-info, as a master admin: ZERO core routers unmounted, no unported
-    // core job but those the not-ported register says are not run, all 6 consumers worked.
+    // Inspect /api/runtime-info, as a master admin: ZERO core routers unmounted, all 6
+    // consumers worked.
     let admin = master_admin_cookie(&pool, &env).await?;
     let info = get(router, "/api/runtime-info", &[("cookie", admin.as_str())])
         .await?
@@ -1647,11 +1622,6 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert!(not_mounted_entries[0]["lacks"]
         .as_str()
         .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")));
-    assert_eq!(
-        unported_job_names(&info),
-        crate::not_ported::not_run_core_jobs(),
-        "{info}"
-    );
     for queue_name in [
         "MarketingEvent",
         "AuditLogWrite",

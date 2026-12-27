@@ -11,17 +11,16 @@
 //! hands it on: as no one, and, where that is refused, again as the owner of
 //! a project. A route the server has no handler for answers "Page not
 //! found"; one whose handler only says that this server does not serve it
-//! yet answers so, or `ou_app::not_ported`'s register says it does. Either
-//! fails the test unless `NOT_SERVED_YET` names the route with the issue
-//! that tracks it (or `ENTERPRISE_EDITION`, for what only the Enterprise
-//! Edition's module serves). An entry of a list that is served now, or that
-//! no client calls any more, fails it too: the lists only shrink.
+//! yet answers so. Either fails the test unless `NOT_SERVED_YET` names the
+//! route with the issue that tracks it (or `ENTERPRISE_EDITION`, for what
+//! only the Enterprise Edition's module serves). An entry of a list that is
+//! served now, or that no client calls any more, fails it too: the lists
+//! only shrink.
 //!
-//! What it cannot see: a handler the register does not name that refuses a
-//! request's empty body before it says that it does not serve the route; and
-//! a route whose method the client's sources do not show (`ANY`), when a
-//! route of the same path's model takes one of the methods it is tried with
-//! (`PUT /api/<model>/:id`).
+//! What it cannot see: a handler that refuses a request's empty body before
+//! it says that it does not serve the route; and a route whose method the
+//! client's sources do not show (`ANY`), when a route of the same path's
+//! model takes one of the methods it is tried with (`PUT /api/<model>/:id`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -51,10 +50,8 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 
 /// The routes the clients call that this server does not serve yet, as
 /// `client_routes.json` writes them (`ANY`: the client's sources do not say
-/// which method it sends), each with the issue that tracks it: for a route
-/// that answers that it is not served, the issue `ou_app::not_ported`'s
-/// register gives its refusal. A route that is served, or that no client
-/// calls, leaves the list.
+/// which method it sends), each with the issue that tracks it. A route that
+/// is served, or that no client calls, leaves the list.
 // One route a line: the list shrinks a line at a time.
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[];

@@ -2,9 +2,6 @@
 //!
 //! Owns all **23** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
 //! registers PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
-//! Several still do less than Node's `ee/Server/*/Jobs` did: the Community
-//! server's `ou_workers::not_ported` register names them with what is missing
-//! (#14512).
 
 use crate::backup_scheduler::BackupScheduler;
 use crate::billing::{BillingProvider, BillingService};

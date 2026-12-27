@@ -24,7 +24,6 @@ use ou_telemetry_jobs::merge_back_splits::{
 };
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::ExecutorDeps;
 use serde_json::json;
 use sqlx::PgPool;
@@ -863,9 +862,6 @@ async fn the_job_merges_back_a_duplicate_from_postgres_and_clickhouse_once() -> 
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse_with(&["ExceptionItemV3"]).await?);
     let deps = deps(&pool).with_clickhouse(clickhouse.clone());
-    assert!(NOT_PORTED_JOBS
-        .iter()
-        .all(|entry| entry.job != MERGE_BACK_SPLITS_JOB_NAME));
     mid_sweep(&pool).await?;
 
     let project = project_row(&pool).await?;

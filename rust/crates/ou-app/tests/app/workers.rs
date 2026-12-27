@@ -13,7 +13,9 @@ use ou_admin::scheduled_jobs::scheduled_job_findings;
 use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
+use ou_app::workers::{
+    self, requeue_waiting_workflows_on_boot, BackgroundJobs, ServerProductsGate,
+};
 use ou_cache::CacheBackend;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
@@ -22,7 +24,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::StartupGate;
-use ou_workers::catalog::find_job_spec;
+use ou_workers::catalog::{core_job_catalog, find_job_spec};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
@@ -43,6 +45,13 @@ use crate::support::{
     Services, TestResult, LIMIT,
 };
 use crate::without_valkey::{booted, health_that_finds, server};
+
+/// The jobs of the catalog that this server has no executor for.
+fn jobs_nothing_runs(jobs: &BackgroundJobs) -> Vec<&'static str> {
+    let dictionary = jobs.runtime.dictionary();
+    let catalog = core_job_catalog().iter().map(|spec| spec.name);
+    catalog.filter(|name| !dictionary.has(name)).collect()
+}
 
 #[tokio::test]
 async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() -> TestResult {
@@ -65,22 +74,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             .is_some_and(|queues| !queues.is_empty()),
         "{info}"
     );
-    // No core job is unported but those the not-ported register says are not run, each
-    // named with its issue.
-    let unported: std::collections::BTreeSet<String> = jobs
-        .runtime
-        .unported_jobs()
-        .iter()
-        .map(|job| job.job_name.to_string())
-        .collect();
-    assert_eq!(unported, crate::not_ported::not_run_core_jobs(), "{info}");
-    assert!(
-        jobs.runtime
-            .unported_jobs()
-            .iter()
-            .all(|job| job.issue.is_some() && job.missing.is_some()),
-        "{info}"
-    );
+    assert_eq!(jobs_nothing_runs(&jobs), Vec::<&str>::new());
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
     // expiry, the discovered devices' age-out, the telemetry retention sweeps, the monitor
     // heartbeat sweep, the answers to GitHub threads and the revocation of the tokens code
@@ -102,26 +96,11 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             .iter()
             .map(|kind| kind.job_name),
     );
-    for ported in ported {
-        assert!(
-            !jobs
-                .runtime
-                .unported_jobs()
-                .iter()
-                .any(|job| job.job_name == ported),
-            "{ported}: {info}"
-        );
-    }
     // So do the custom domains' fifteen certificate jobs (#14509).
-    for ported in ou_domain_core::custom_domain_certificates::jobs::job_names() {
-        assert!(
-            !jobs
-                .runtime
-                .unported_jobs()
-                .iter()
-                .any(|job| job.job_name == ported),
-            "{ported}: {info}"
-        );
+    let certificates = ou_domain_core::custom_domain_certificates::jobs::job_names();
+    ported.extend(certificates.iter().map(String::as_str));
+    for job in ported {
+        assert!(jobs.runtime.dictionary().has(job), "{job}");
     }
     // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 5
     // background consumer queues are worked via also_work and registered.
@@ -160,17 +139,13 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{handler_name} handler must be registered"
         );
     }
-    // The ServerAlerts:Standby BasicCron timer, outside the queue subsystem, is
-    // scheduled exactly when the not-ported register lets it run.
-    assert_eq!(
-        jobs.runtime
-            .basic_cron()
-            .job_names()
+    // The ServerAlerts:Standby BasicCron timer, outside the queue subsystem, is scheduled.
+    let timers = jobs.runtime.basic_cron().job_names();
+    assert!(
+        timers
             .iter()
             .any(|name| name == ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
-        !ou_workers::not_ported::is_not_run(ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
-        "{:?}",
-        jobs.runtime.basic_cron().job_names()
+        "{timers:?}"
     );
     assert!(!jobs.driver.is_finished());
 
@@ -565,17 +540,7 @@ async fn workers_start_with_all_351_core_jobs_and_5_queue_consumers_without_valk
     workers::ensure_queue(&comp.datastores.postgres).await?;
     let jobs = workers::start(&comp).await?;
     let info = jobs.runtime.runtime_info();
-    let unported: std::collections::BTreeSet<String> = jobs
-        .runtime
-        .unported_jobs()
-        .iter()
-        .map(|job| job.job_name.to_string())
-        .collect();
-    assert_eq!(
-        unported,
-        crate::not_ported::not_run_core_jobs(),
-        "no core job is unported in single-node mode but those not ported: {info}"
-    );
+    assert_eq!(jobs_nothing_runs(&jobs), Vec::<&str>::new());
     for queue_name in [
         "MarketingEvent",
         "AuditLogWrite",

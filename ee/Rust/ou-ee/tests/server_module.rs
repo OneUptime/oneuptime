@@ -56,7 +56,6 @@ use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -344,18 +343,10 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     assert_eq!(enterprise_job_catalog().len(), 23);
     // Beside them, the three jobs that tell people what they are owed.
     assert_eq!(executors.extra_jobs().len(), 26);
-    // Each is registered, and runs unless the not-ported register says it is
-    // not run (#14546): then it is neither scheduled nor taken.
     for spec in enterprise_job_catalog() {
         assert!(
-            executors.has_executor(spec),
-            "Enterprise job {} was not registered",
-            spec.name
-        );
-        assert_eq!(
             executors.runs(spec),
-            !is_not_run(spec.name),
-            "Enterprise job {} runs unless it is not ported",
+            "Enterprise job {} was not registered",
             spec.name
         );
     }

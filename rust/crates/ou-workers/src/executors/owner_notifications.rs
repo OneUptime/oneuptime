@@ -5,8 +5,7 @@
 //! ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 //!
 //! Registering [`JobDomain::OwnerNotifications`] activates the owner
-//! notification jobs in [`DomainExecutorRegistry`] but those
-//! `crate::not_ported` says are not run, which in turn activates
+//! notification jobs in [`DomainExecutorRegistry`], which in turn activates
 //! `OwnerNotifications:Dispatch` during `WorkerRuntime::init_catalog`.
 //!
 //! What a record's events tell its owners - created, a state changed, a note posted, members

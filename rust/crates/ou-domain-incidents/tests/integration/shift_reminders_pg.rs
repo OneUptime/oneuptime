@@ -30,7 +30,6 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_runtime::app_metrics::notification::ON_CALL_SHIFT_REMINDERS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::executors::support::ExecutorDeps;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
@@ -560,16 +559,12 @@ async fn each_person_is_reminded_once_of_each_shift_they_hold_within_their_lead(
     let (twilio, texts) = start_twilio().await?;
     let cache = LocalCacheBackend::new(1_000);
 
-    // The job runs on the server, partly no longer.
+    // The job runs on the server.
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, &deps);
     ou_domain_incidents::register_executors(&mut registry, &deps);
     let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
     assert!(registry.runs(spec), "{JOB} runs on the server");
-    assert!(
-        NOT_PORTED_JOBS.iter().all(|entry| entry.job != JOB),
-        "{JOB} is no longer in the register"
-    );
 
     assert_eq!(sweep_at(&deps, &twilio, &cache, now).await?, 2);
     let when = format_instant(starts, "Europe/Berlin", false);

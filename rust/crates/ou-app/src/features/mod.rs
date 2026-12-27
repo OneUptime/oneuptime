@@ -1520,9 +1520,7 @@ fn mount_with(context: &Context<'_>, shared: Option<Arc<SharedWiring>>) -> (Rout
 }
 
 /// `/api/runtime-info`: the role, its feature sets, and what they mounted
-/// (empty lists, and `mounted: false`, until the boot has mounted them),
-/// and what this server does less of than Node did (`notPorted`, with the
-/// issue that tracks each gap).
+/// (empty lists, and `mounted: false`, until the boot has mounted them).
 ///
 /// Answered to master admins only, with the check the Admin Dashboard's health
 /// API makes (a master admin's session or the Master API key), as Node told
@@ -1555,7 +1553,6 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
                 body["routesMounted"] = json!(mounts.is_some());
                 body["role"] = json!(role);
                 body["features"] = json!(features);
-                body["notPorted"] = crate::not_ported::to_json();
                 Json(body).into_response()
             }
         }),

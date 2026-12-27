@@ -10,8 +10,6 @@ use ou_app::database::{register_model_hooks, workflow_hook_deps};
 use ou_config::EnvSource;
 use ou_db_pg::PgHookRegistry;
 use ou_model_hooks::ModelHookDeps;
-use ou_workers::catalog::core_job_catalog;
-use ou_workers::not_ported::is_not_run;
 
 use crate::support::{unreachable_pool, TestResult};
 
@@ -277,10 +275,9 @@ pub fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> TestResult {
 }
 
 /// The string literals in the sources of the crates beside this one that
-/// say what a route was asked is not served, but those of the register.
+/// say what a route was asked is not served.
 fn refusals_in_the_source() -> TestResult<BTreeSet<String>> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let register = here.join("src").join("not_ported.rs").canonicalize()?;
     let mut files = Vec::new();
     for entry in std::fs::read_dir(here.join(".."))? {
         let source = entry?.path().join("src");
@@ -290,9 +287,6 @@ fn refusals_in_the_source() -> TestResult<BTreeSet<String>> {
     }
     let mut refusals = BTreeSet::new();
     for file in files {
-        if file.canonicalize()? == register {
-            continue;
-        }
         let text = std::fs::read_to_string(&file)?;
         for (at, _) in text.match_indices(REFUSAL) {
             let start = text[..at].rfind('"').map_or(0, |quote| quote + 1);
@@ -300,17 +294,6 @@ fn refusals_in_the_source() -> TestResult<BTreeSet<String>> {
         }
     }
     Ok(refusals)
-}
-
-/// The core jobs the jobs' register says are not run: those the server
-/// neither schedules nor takes.
-pub fn not_run_core_jobs() -> BTreeSet<String> {
-    core_job_catalog()
-        .iter()
-        .map(|spec| spec.name)
-        .filter(|name| is_not_run(name))
-        .map(str::to_string)
-        .collect()
 }
 
 #[test]

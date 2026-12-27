@@ -63,7 +63,6 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
@@ -402,10 +401,6 @@ async fn a_layer_change_made_through_the_api_tells_catch_ups_and_reassigned_shif
     let seeded = seed(&pool, &deps).await?;
     mailbox.take().await;
     let job = "OnCallDutySchedule:TellLayerChanges";
-    assert!(
-        NOT_PORTED_JOBS.iter().all(|entry| entry.job != job),
-        "{job} is no longer in the register"
-    );
 
     // Through the API, Cy takes Bob's place in the rotation: the change waits until quiet.
     let store = PgOnCallStore::new(pool.clone(), String::new(), None);

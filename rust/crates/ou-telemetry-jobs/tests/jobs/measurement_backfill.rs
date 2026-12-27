@@ -7,7 +7,6 @@ use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -72,9 +71,6 @@ async fn measurements_are_worked_out_for_the_records_a_project_has() -> TestResu
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse_with(&["MutableMetricItem"]).await?);
     let deps = deps(&pool).with_clickhouse(clickhouse.clone());
-    assert!(NOT_PORTED_JOBS
-        .iter()
-        .all(|entry| entry.job != MEASUREMENT_BACKFILL_JOB));
 
     let project = row(&pool, "Project", json!({ "name": "Acme", "slug": "acme" })).await?;
     let severity = json!({
