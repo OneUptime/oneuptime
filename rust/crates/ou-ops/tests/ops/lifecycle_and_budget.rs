@@ -468,7 +468,9 @@ async fn rollback_covers_all_guards_restore_checkout_pinning_and_errors() -> Tes
         .await,
         1
     );
-    assert!(t.said().contains("docker compose up -d failed"));
+    assert!(t
+        .said()
+        .contains("The release did not start as it should (exit 1)"));
 
     let mut t = Terminal::default();
     assert_eq!(

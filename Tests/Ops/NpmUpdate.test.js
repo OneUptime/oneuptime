@@ -4130,13 +4130,15 @@ describe("npm run update", () => {
       expect(compose("pull")).toEqual([`docker compose pull | ${kept}`]);
       /*
        * npm start's preflight, the services it starts, for the containers
-       * of those it no longer does (#13069) and, once OneUptime is up, for
-       * its Valkey's (#18704), then the images the compose files name, for
-       * the removal of old ones (#12845).
+       * of those it no longer does (#13069), the app it may start beside the
+       * one that serves (#20787) and, once OneUptime is up, for its Valkey's
+       * (#18704), then the images the compose files name, for the removal of
+       * old ones (#12845).
        */
       expect(compose("config")).toEqual([
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
+        `docker compose config app | ${kept}`,
         `docker compose config --format json | ${kept}`,
         `docker compose config --format json | ${kept}`,
       ]);

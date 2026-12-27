@@ -40,7 +40,7 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT_PATH = "./Scripts/Install/PointCnameRecordsAtHost.js";
 const STEP = `node ${SCRIPT_PATH}`;
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ";
 // A step of the start script, as `node ./Scripts/Install/<file>` names it.
 const INSTALL_STEP_IN_SCRIPT =
   /(?:node|sh) \.\/(Scripts\/Install\/[\w.-]+\.(?:js|sh))/g;

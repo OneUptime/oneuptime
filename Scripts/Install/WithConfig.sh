@@ -215,8 +215,11 @@ add_after_base() {
 }
 
 # Whether the command is one Compose reads COMPOSE_FILE for: docker compose
-# with no -f before its command.
+# with no -f before its command, or a script that is given one (StartBeside.sh).
 reads_compose_file() {
+    if [ "${1:-}" = "sh" ] && [ "$#" -gt 2 ]; then
+        shift 2
+    fi
     if [ "${1:-}" != "docker" ] || [ "${2:-}" != "compose" ]; then
         return 1
     fi

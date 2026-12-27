@@ -1277,7 +1277,7 @@ describe("wiring", () => {
     // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       rest[0].startsWith(
-        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ",
       ),
     ).toBe(true);
     expect(start.split(SCRIPT_PATH)).toHaveLength(2);
@@ -1300,17 +1300,23 @@ describe("wiring", () => {
     }
   });
 
-  /*
-   * What npm start asks Docker once Compose has started everything: the app
-   * container, by Compose and then by the label Compose gives this folder's
-   * containers, whose release it records (Scripts/Install/RunningVersion.js).
-   */
   // npm start stops the containers of services config.env turns off (StopTurnedOffServices.js, #13069).
   const STOP_TURNED_OFF_SERVICES_CALLS = [
     "compose config --format json",
     'ps --all --no-trunc --filter label=com.docker.compose.project=oneuptime --filter label=com.docker.compose.oneoff=False --format {{.ID}} {{.Label "com.docker.compose.service"}}',
   ];
 
+  // Where no app was ever started, Compose starts everything at once (StartBeside.sh, #20787).
+  const START_CALLS = [
+    "compose ps --all --quiet app",
+    "compose up --remove-orphans -d",
+  ];
+
+  /*
+   * What npm start asks Docker once Compose has started everything: the app
+   * container, by Compose and then by the label Compose gives this folder's
+   * containers, whose release it records (Scripts/Install/RunningVersion.js).
+   */
   const RECORD_RUNNING_VERSION_CALLS = [
     "compose ps --all --quiet app",
     expect.stringMatching(
@@ -1461,7 +1467,7 @@ describe("wiring", () => {
         COMPOSE_CONFIG_COMMAND.join(" "),
         volumeListCommand("oneuptime_postgres").join(" "),
         ...STOP_TURNED_OFF_SERVICES_CALLS,
-        "compose up --remove-orphans -d",
+        ...START_CALLS,
         // npm start records the release the app container runs (RunningVersion.js).
         ...RECORD_RUNNING_VERSION_CALLS,
         "status-check",
@@ -1503,7 +1509,7 @@ describe("wiring", () => {
     expect(result.encryptionSecret).toBe(PLACEHOLDER);
     expect(result.calls).toEqual([
       ...STOP_TURNED_OFF_SERVICES_CALLS,
-      "compose up --remove-orphans -d",
+      ...START_CALLS,
       ...RECORD_RUNNING_VERSION_CALLS,
       "status-check",
       ...STOP_TURNED_OFF_SERVICES_CALLS,

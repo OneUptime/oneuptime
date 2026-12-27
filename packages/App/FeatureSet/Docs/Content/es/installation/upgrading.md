@@ -57,7 +57,7 @@ Las versiones menores también traen cambios incompatibles: [Cambios incompatibl
 git checkout release
 npm run update
 ```
-`npm run update` añade los ajustes nuevos a su `config.env` sin cambiar los suyos, cada uno bajo el comentario de `config.example.env` que lo explica, y muestra sus nombres. Descarga las imágenes nuevas y reinicia OneUptime. También actualiza los archivos de esta carpeta, una vez que ha comprobado la versión que se ejecuta: cuando la actualización se saltaría una versión principal, se detiene antes de cambiar nada y muestra el comando para cada versión principal, una tras otra. Cuando la descarga falla, lo dice debajo del error de Docker: la versión que se ejecutaba sigue en marcha, y los archivos de esta carpeta y `config.env` son ya los de la nueva versión. Cuando Docker pueda descargar las imágenes, vuelva a ejecutar `npm run update`.
+`npm run update` añade los ajustes nuevos a su `config.env` sin cambiar los suyos, cada uno bajo el comentario de `config.example.env` que lo explica, y muestra sus nombres. Descarga las imágenes nuevas e inicia la nueva versión. La que está en marcha sigue sirviendo hasta que la nueva está lista. También actualiza los archivos de esta carpeta, una vez que ha comprobado la versión que se ejecuta: cuando la actualización se saltaría una versión principal, se detiene antes de cambiar nada y muestra el comando para cada versión principal, una tras otra. Cuando la descarga falla, lo dice debajo del error de Docker: la versión que se ejecutaba sigue en marcha, y los archivos de esta carpeta y `config.env` son ya los de la nueva versión. Cuando Docker pueda descargar las imágenes, vuelva a ejecutar `npm run update`.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ Una nueva versión pone su base de datos al día con migraciones. Cuando una fal
 
 :::tabs
 @tab Docker Compose
-La aplicación ejecuta las migraciones al arrancar. Lea su registro y después reinicie OneUptime:
+`npm start` ejecuta las migraciones antes de que arranque la nueva versión. Si una falla, se detiene con el error, y la versión que se ejecutaba antes sigue sirviendo: corrija lo que indica el error y vuelva a ejecutar `npm start`. Si antes no respondía nada, la aplicación las ejecuta al arrancar. Lea su registro y después reinicie OneUptime:
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ En Docker Compose, `npm run upgrade` ejecuta toda la actualización, paso a paso
 2. **Hace una copia de seguridad de PostgreSQL**: con las copias de seguridad de la Enterprise Edition configuradas, la aplicación en marcha hace la copia, como en [La copia de seguridad hecha antes de una actualización](#la-copia-de-seguridad-hecha-antes-de-una-actualización); si no, se ejecuta `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` omite la copia de seguridad.
 3. **Pasa esta carpeta a la nueva versión**, como hace `npm run update`, y descarga las imágenes nuevas, o las carga desde el paquete de la versión que nombra `ONEUPTIME_UPDATE_BUNDLE`.
 4. **Aplica las migraciones de la nueva versión** en un contenedor propio, mientras la versión en marcha sigue sirviendo, también las páginas de estado.
-5. **Inicia la nueva versión.** La aplicación se reinicia primero, sin ninguna migración pendiente. Hasta que responde, el ingress sirve las páginas de estado desde su caché. Después, `npm start` comprueba lo que se inició.
+5. **Inicia la nueva versión junto a la que está en marcha.** En cuanto la nueva está lista, toma el relevo, la antigua se detiene y `npm start` comprueba lo que se inició. Entre medias, OneUptime no responde durante unos dos segundos, mientras Docker reemplaza el ingress. Si la nueva versión no llega a estar lista, la antigua sigue sirviendo, y la actualización se detiene y dice por qué.
 6. **Vuelve a ejecutar `npm run doctor`**, dice qué llegó y qué se fue desde la actualización, y cómo volver atrás (`npm run rollback`) cuando llegó algo que arreglar con la nueva versión.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, y `docker compose pull` seguido de `npm start`, siguen funcionando. Con ellos, la aplicación aplica las migraciones al arrancar, y las páginas de estado no responden hasta que lo ha hecho.
+`npm run update`, y `docker compose pull` seguido de `npm start`, siguen funcionando e inician la nueva versión de la misma manera. La segunda aplicación necesita 512 MB de memoria libre durante un minuto aproximadamente. Si hay menos, `npm start` lo dice, la versión antigua se detiene primero y OneUptime no responde hasta que la nueva está lista.
 
 ### El informe de la actualización
 
@@ -281,7 +281,7 @@ Volver a la versión que ejecutaba antes de una actualización devuelve el códi
 npm run rollback
 ```
 
-`npm run rollback` vuelve a la versión que se ejecutaba antes de esta, que registran `npm start` y `npm run update`. Para volver a otra versión, nómbrela, como en `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Hace checkout de la etiqueta de la versión y define `APP_TAG` en `config.env` con ella, con el prefijo `enterprise-` en la Enterprise Edition, y después descarga las imágenes de la versión y las arranca con los propios archivos de Compose de la versión. Antes de cambiar nada, lee las migraciones de esquema desde esa versión: cuando una de ellas elimina o cambia algo que usa la versión, no cambia nada y nombra la copia de seguridad más reciente que hizo la versión. Como `npm run update`, comprueba lo que necesita la descarga antes de cambiar nada, y `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` omite estas comprobaciones. Cuando no se pueden descargar las imágenes de la versión anterior, lo dice debajo del error de Docker: la versión que se ejecutaba sigue en marcha, y los archivos de esta carpeta y `config.env` son ya los de la versión anterior. Cuando Docker pueda descargar las imágenes, vuelva a ejecutar `npm run rollback`, o `npm start` cuando la versión anterior no tenga `npm run rollback`.
+`npm run rollback` vuelve a la versión que se ejecutaba antes de esta, que registran `npm start` y `npm run update`. Tras una actualización cuya versión no arrancó, vuelve a la que se ejecutaba hasta entonces. Para volver a otra versión, nómbrela, como en `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Hace checkout de la etiqueta de la versión y define `APP_TAG` en `config.env` con ella, con el prefijo `enterprise-` en la Enterprise Edition, y después descarga las imágenes de la versión y las arranca con los propios archivos de Compose de la versión. Antes de cambiar nada, lee las migraciones de esquema desde esa versión: cuando una de ellas elimina o cambia algo que usa la versión, no cambia nada y nombra la copia de seguridad más reciente que hizo la versión. Como `npm run update`, comprueba lo que necesita la descarga antes de cambiar nada, y `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` omite estas comprobaciones. Cuando no se pueden descargar las imágenes de la versión anterior, lo dice debajo del error de Docker: la versión que se ejecutaba sigue en marcha, y los archivos de esta carpeta y `config.env` son ya los de la versión anterior. Cuando Docker pueda descargar las imágenes, vuelva a ejecutar `npm run rollback`, o `npm start` cuando la versión anterior no tenga `npm run rollback`.
 
 Para volver con una copia de seguridad que hizo la versión anterior, nombre la copia:
 
@@ -332,7 +332,7 @@ Una actualización sin migraciones que ejecutar no hace ninguna. Cuando la copia
 
 :::tabs
 @tab Docker Compose
-`npm run update` hace que se haga la copia de seguridad antes de cambiar nada, mientras la aplicación en marcha sigue sirviendo, e informa de cómo va cada 30 segundos. La nueva versión encuentra esa copia al arrancar, y migra de inmediato. Sin él, como con `docker compose pull` y `npm start`, no hay ninguna versión en marcha que haga la copia cuando arranca la nueva: espera tres minutos a que haya una, después migra sin ella, y lo indica en su registro.
+`npm run update` hace que se haga la copia de seguridad antes de cambiar nada, mientras la aplicación en marcha sigue sirviendo, e informa de cómo va cada 30 segundos. La nueva versión encuentra esa copia al arrancar, y migra de inmediato. Con `docker compose pull` y `npm start`, las migraciones de la nueva versión esperan la copia, que hace la versión en marcha. Si no hay ninguna en marcha, la esperan tres minutos, después siguen sin ella y lo indican.
 @tab Kubernetes
 El Job de migración espera a la copia de seguridad, que hacen los pods de la versión en marcha. Con `migrate.hook: true`, el Job es un hook previo a la actualización, así que `helm upgrade` también espera a la copia: dele un `--timeout` que lo permita. El `activeDeadlineSeconds` del Job, cuando define uno, se alarga con `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` actualiza una vez sin la copia de seguridad.
 :::

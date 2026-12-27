@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並重新啟動 OneUptime。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。
+`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並啟動新版本。在新版本就緒之前，正在執行的版本會繼續提供服務。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ kubectl get pods -n <namespace>
 
 :::tabs
 @tab Docker Compose
-應用程式會在啟動時執行遷移。請閱讀它的記錄，然後重新啟動 OneUptime：
+`npm start` 會在新版本啟動之前執行遷移。如果有遷移失敗，它會顯示錯誤並停止，先前執行的版本會繼續提供服務：請修正錯誤指出的問題，然後再次執行 `npm start`。如果先前沒有任何版本在回應，應用程式會在啟動時執行遷移。請閱讀它的記錄，然後重新啟動 OneUptime：
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ helm upgrade <release> oneuptime/oneuptime -n <namespace> --version <chart versi
 2. **它備份 PostgreSQL**：設定了 Enterprise Edition 的備份時，由正在執行的應用程式建立備份，如 [升級前建立的備份](#升級前建立的備份) 所述；否則會執行 `npm run backup`。`ONEUPTIME_SKIP_BACKUP=true` 會略過備份。
 3. **它把這個資料夾移到新版本**，與 `npm run update` 的做法相同，並拉取新映像檔，或從 `ONEUPTIME_UPDATE_BUNDLE` 指定的發行套件載入它們。
 4. **它套用新版本的遷移**，在它們自己的容器中執行，同時正在執行的版本仍持續提供服務，包括狀態頁面。
-5. **它啟動新版本。** 應用程式會先重新啟動，此時已沒有遷移要執行。在它回應之前，ingress 會從快取提供狀態頁面。接著 `npm start` 會檢查啟動了哪些服務。
+5. **它會在正在執行的版本旁邊啟動新版本。** 新版本就緒後會接手服務，舊版本隨後停止，接著 `npm start` 會檢查啟動了哪些服務。其間 Docker 替換 ingress 時，OneUptime 約有兩秒鐘不回應。如果新版本未能就緒，舊版本會繼續提供服務，升級會停止並說明原因。
 6. **它再次執行 `npm run doctor`**，說明升級後出現了哪些問題、哪些問題已消失，以及當新版本帶來需要修正的問題時，如何回到原來的版本（`npm run rollback`）。
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`，以及先執行 `docker compose pull` 再執行 `npm start`，仍然可以使用。使用它們時，應用程式會在啟動時套用遷移，而在套用完成之前，狀態頁面不會回應。
+`npm run update`，以及先執行 `docker compose pull` 再執行 `npm start`，仍然可以使用，並以同樣的方式啟動新版本。第二個應用程式需要 512 MB 可用記憶體，持續約一分鐘。如果可用記憶體不足，`npm start` 會說明這一點，舊版本會先停止，在新版本就緒之前 OneUptime 不會回應。
 
 ### 升級報告
 
@@ -281,7 +281,7 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 npm run rollback
 ```
 
-`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述遷移：當其中某個遷移刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。與 `npm run update` 一樣，它在變更任何內容之前會檢查拉取映像檔所需的條件，`ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` 會跳過這些檢查。無法拉取較舊版本的映像檔時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是較舊版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run rollback`；若較舊版本沒有 `npm run rollback`，則執行 `npm start`。
+`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。如果某次更新的版本未能啟動，它會回到在此之前一直執行的版本。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述遷移：當其中某個遷移刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。與 `npm run update` 一樣，它在變更任何內容之前會檢查拉取映像檔所需的條件，`ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` 會跳過這些檢查。無法拉取較舊版本的映像檔時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是較舊版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run rollback`；若較舊版本沒有 `npm run rollback`，則執行 `npm start`。
 
 若要回到較舊版本建立的備份，請指定該備份：
 
@@ -332,7 +332,7 @@ helm rollback my-oneuptime
 
 :::tabs
 @tab Docker Compose
-`npm run update` 會在變更任何內容之前先讓備份建立，此時正在執行的應用程式仍持續提供服務，並每 30 秒說明一次進度。新版本啟動時會找到這份備份，並立即進行遷移。沒有這份備份時（例如使用 `docker compose pull` 和 `npm start` 時），新版本啟動時並沒有正在執行的版本來建立備份：它會等待三分鐘，然後在沒有備份的情況下進行遷移，並在日誌中說明這一點。
+`npm run update` 會在變更任何內容之前先讓備份建立，此時正在執行的應用程式仍持續提供服務，並每 30 秒說明一次進度。新版本啟動時會找到這份備份，並立即進行遷移。使用 `docker compose pull` 和 `npm start` 時，新版本的遷移會等待由正在執行的版本建立的備份。如果沒有正在執行的版本，它們會等待三分鐘，然後在沒有備份的情況下繼續，並說明這一點。
 @tab Kubernetes
 遷移 Job 會等待備份，而備份由正在執行的版本的 Pod 建立。使用 `migrate.hook: true` 時，Job 是 pre-upgrade hook，因此 `helm upgrade` 也會等待備份：請給它足夠的 `--timeout`。若您設定了 Job 的 `activeDeadlineSeconds`，它會再延長 `migrate.preUpgradeBackup.timeoutMinutes`（60）分鐘。`migrate.preUpgradeBackup.skip: true` 會讓某一次升級不建立備份。
 :::

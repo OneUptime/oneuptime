@@ -161,6 +161,12 @@ real_ip_header proxy_protocol;
 ## the App picks the frontend by host. A file the App sends as brotli or gzip
 ## says Vary: Accept-Encoding, and nginx keeps one copy for each
 ## Accept-Encoding a browser sends. A file nobody reads for a week is dropped.
+##
+## An update of a Docker Compose install starts the new release beside the old
+## one, and for a moment the App's name is both (Scripts/Install/StartBeside.sh,
+## #20787). A page of the one may then ask the other for its files, so a file
+## that one App does not have is asked of the next (http_404) before the
+## browser is told so.
 proxy_cache_path /var/cache/nginx/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;
 
 ## Ingest access logging switch.
@@ -484,6 +490,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).
@@ -523,6 +530,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).
@@ -1190,6 +1198,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).
@@ -1223,6 +1232,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).
@@ -2707,6 +2717,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).
@@ -2754,6 +2765,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_cache_key "$host$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        proxy_next_upstream error timeout http_404;
         add_header X-Cache-Status $upstream_cache_status always;
         # A kept answer names the request it answers, not the one that
         # filled the cache (#12828).

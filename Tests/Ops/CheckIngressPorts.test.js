@@ -518,7 +518,7 @@ describe("npm start runs it", () => {
     // Compose starts next, with config.env's settings (WithConfig.sh), and the doctor when it fails (DoctorOnFailure.sh).
     expect(
       commands[at + 1].startsWith(
-        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ",
       ),
     ).toBe(true);
     expect(ROOT_PACKAGE.scripts.update.split(" && ")).toContain(

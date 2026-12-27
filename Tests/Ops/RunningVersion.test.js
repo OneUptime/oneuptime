@@ -526,7 +526,7 @@ describe("what npm start records", () => {
     const steps = ROOT_PACKAGE.scripts.start.split(" && ");
     const up = steps.findIndex((step) => {
       return step.startsWith(
-        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ",
+        "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ",
       );
     });
 

@@ -57,7 +57,7 @@ Også mindre versjoner har endringer som ikke er bakoverkompatible: [Endringer s
 git checkout release
 npm run update
 ```
-`npm run update` legger nye innstillinger til i `config.env` uten å endre dine, hver under kommentaren fra `config.example.env` som forklarer den, og skriver ut navnene deres. Den henter de nye imagene og starter OneUptime på nytt. Den oppdaterer også filene i denne mappen når den har sjekket versjonen som kjører: Når oppdateringen ville hoppe over en hovedversjon, stopper den før den endrer noe, og skriver ut kommandoen for hver hovedversjon etter tur. Når hentingen feiler, sier den det under feilen fra Docker: Utgivelsen som kjørte, kjører fortsatt, og filene i denne mappen og `config.env` hører nå til den nye utgivelsen. Når Docker kan hente imagene, kjører du `npm run update` på nytt.
+`npm run update` legger nye innstillinger til i `config.env` uten å endre dine, hver under kommentaren fra `config.example.env` som forklarer den, og skriver ut navnene deres. Den henter de nye imagene og starter den nye utgivelsen. Den som kjører, fortsetter å svare til den nye er klar. Den oppdaterer også filene i denne mappen når den har sjekket versjonen som kjører: Når oppdateringen ville hoppe over en hovedversjon, stopper den før den endrer noe, og skriver ut kommandoen for hver hovedversjon etter tur. Når hentingen feiler, sier den det under feilen fra Docker: Utgivelsen som kjørte, kjører fortsatt, og filene i denne mappen og `config.env` hører nå til den nye utgivelsen. Når Docker kan hente imagene, kjører du `npm run update` på nytt.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ En ny versjon oppdaterer databasen din med migreringer. Når en av dem feiler, e
 
 :::tabs
 @tab Docker Compose
-Appen kjører migreringene når den starter. Les loggen dens, og start deretter OneUptime på nytt:
+`npm start` kjører migreringene før den nye versjonen starter. Når en av dem feiler, stopper den med feilen, og versjonen som kjørte før, fortsetter å svare: Rett det feilen nevner, og kjør deretter `npm start` på nytt. Når ingenting svarte før, kjører appen dem når den starter. Les loggen dens, og start deretter OneUptime på nytt:
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ På Docker Compose kjører `npm run upgrade` hele oppgraderingen, ett trinn om g
 2. **Den tar sikkerhetskopi av PostgreSQL**: med sikkerhetskopiene i Enterprise Edition satt opp tar appen som kjører, sikkerhetskopien, som i [Sikkerhetskopien som tas før en oppgradering](#sikkerhetskopien-som-tas-før-en-oppgradering); ellers kjører `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` hopper over sikkerhetskopien.
 3. **Den flytter denne mappen til den nye versjonen**, slik `npm run update` gjør, og henter de nye imagene, eller laster dem fra utgivelsespakken `ONEUPTIME_UPDATE_BUNDLE` angir.
 4. **Den tar i bruk migreringene til den nye versjonen** i en egen container, mens versjonen som kjører, fortsatt svarer, også på statussidene.
-5. **Den starter den nye versjonen.** Appen starter på nytt først, uten noen migrering igjen å kjøre. Til den svarer, leverer ingressen statussidene fra hurtigbufferen sin. Deretter sjekker `npm start` det som startet.
+5. **Den starter den nye versjonen ved siden av den som kjører.** Når den nye er klar, tar den over, den gamle stopper, og `npm start` sjekker det som startet. Underveis svarer ikke OneUptime i omtrent to sekunder, mens Docker bytter ut ingressen. Hvis den nye versjonen ikke blir klar, fortsetter den gamle å svare, og oppgraderingen stopper og sier hvorfor.
 6. **Den kjører `npm run doctor` på nytt**, sier hva som kom og hva som forsvant siden oppgraderingen, og hvordan du går tilbake (`npm run rollback`) når noe som må rettes, kom med den nye versjonen.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, og `docker compose pull` etterfulgt av `npm start`, fungerer fortsatt. Med dem tar appen i bruk migreringene når den starter, og statussidene svarer ikke før den har gjort det.
+`npm run update`, og `docker compose pull` etterfulgt av `npm start`, fungerer fortsatt og starter den nye versjonen på samme måte. Den andre appen trenger 512 MB ledig minne i omtrent ett minutt. Er det mindre ledig, sier `npm start` det, den gamle versjonen stopper først, og OneUptime svarer ikke før den nye er klar.
 
 ### Oppgraderingsrapporten
 
@@ -281,7 +281,7 @@ På den stabile kanalen tilbyr [oppdateringssjekken](/docs/self-hosted/update-ch
 npm run rollback
 ```
 
-`npm run rollback` går tilbake til utgivelsen som kjørte før denne, som `npm start` og `npm run update` registrerer. For å gå tilbake til en annen utgivelse nevner du den, som i `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Den sjekker ut utgivelsens tagg og setter `APP_TAG` i `config.env` til den, med prefikset `enterprise-` på Enterprise Edition, og henter deretter utgivelsens images og starter dem med utgivelsens egne compose-filer. Før den endrer noe, leser den skjemamigreringene siden den utgivelsen: Når en av dem fjerner eller endrer noe utgivelsen bruker, endrer den ingenting, og nevner den nyeste sikkerhetskopien utgivelsen laget. Som `npm run update` sjekker den hva hentingen trenger før den endrer noe, og `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` hopper over de sjekkene. Når imagene til den eldre utgivelsen ikke kan hentes, sier den det under feilen fra Docker: Utgivelsen som kjørte, kjører fortsatt, og filene i denne mappen og `config.env` hører nå til den eldre utgivelsen. Når Docker kan hente dem, kjører du `npm run rollback` på nytt, eller `npm start` når den eldre utgivelsen ikke har `npm run rollback`.
+`npm run rollback` går tilbake til utgivelsen som kjørte før denne, som `npm start` og `npm run update` registrerer. Etter en oppdatering der utgivelsen ikke startet, går den tilbake til den som kjørte til da. For å gå tilbake til en annen utgivelse nevner du den, som i `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Den sjekker ut utgivelsens tagg og setter `APP_TAG` i `config.env` til den, med prefikset `enterprise-` på Enterprise Edition, og henter deretter utgivelsens images og starter dem med utgivelsens egne compose-filer. Før den endrer noe, leser den skjemamigreringene siden den utgivelsen: Når en av dem fjerner eller endrer noe utgivelsen bruker, endrer den ingenting, og nevner den nyeste sikkerhetskopien utgivelsen laget. Som `npm run update` sjekker den hva hentingen trenger før den endrer noe, og `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` hopper over de sjekkene. Når imagene til den eldre utgivelsen ikke kan hentes, sier den det under feilen fra Docker: Utgivelsen som kjørte, kjører fortsatt, og filene i denne mappen og `config.env` hører nå til den eldre utgivelsen. Når Docker kan hente dem, kjører du `npm run rollback` på nytt, eller `npm start` når den eldre utgivelsen ikke har `npm run rollback`.
 
 For å gå tilbake på en sikkerhetskopi den eldre utgivelsen laget, nevner du sikkerhetskopien:
 
@@ -332,7 +332,7 @@ En oppgradering uten migreringer å kjøre tar ingen. Når sikkerhetskopien feil
 
 :::tabs
 @tab Docker Compose
-`npm run update` får sikkerhetskopien tatt før den endrer noe, mens appen som kjører, fortsatt svarer, og sier hvordan det går hvert 30. sekund. Den nye utgivelsen finner den sikkerhetskopien når den starter, og migrerer med en gang. Uten den, som med `docker compose pull` og `npm start`, kjører ingen utgivelse som kan ta sikkerhetskopien når den nye starter: Den venter tre minutter på en, migrerer deretter uten, og sier det i loggen sin.
+`npm run update` får sikkerhetskopien tatt før den endrer noe, mens appen som kjører, fortsatt svarer, og sier hvordan det går hvert 30. sekund. Den nye utgivelsen finner den sikkerhetskopien når den starter, og migrerer med en gang. Med `docker compose pull` og `npm start` venter den nye utgivelsens migreringer på sikkerhetskopien, som utgivelsen som kjører, tar. Kjører ingen, venter de tre minutter på en, fortsetter deretter uten, og sier det.
 @tab Kubernetes
 Migrerings-Jobben venter på sikkerhetskopien, som podene til releasen som kjører, tar. Med `migrate.hook: true` er Jobben en pre-upgrade-hook, så `helm upgrade` venter også på sikkerhetskopien: Gi den en `--timeout` som gir rom for det. Jobbens `activeDeadlineSeconds`, når du setter en, forlenges med `migrate.preUpgradeBackup.timeoutMinutes` (60). `migrate.preUpgradeBackup.skip: true` oppgraderer én gang uten sikkerhetskopien.
 :::
