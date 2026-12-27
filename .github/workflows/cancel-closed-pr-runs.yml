@@ -78,6 +78,7 @@ jobs:
           - OpenStack E2E
           - Ops Config Test
           - Probe SQL Server Kerberos Test
+          - Proxy Recipes Test
           - Rust Test
           - Script Engine
           - SDK Test

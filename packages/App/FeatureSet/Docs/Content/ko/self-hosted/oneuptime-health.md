@@ -1031,7 +1031,7 @@ OneUptime의 gateway는 WebSocket을 전달합니다. 직접 운영하는 인그
 - **HTTPS.** TLS를 종료하는 프록시는 `X-Forwarded-Proto: https`를 보내야 합니다. 그렇지 않으면 OneUptime이 `http://` 링크를 만들고, 로그인 쿠키를 HTTPS에만 두지 않습니다. Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`.
 - **WebSocket.** 실시간 업데이트는 `/realtime/`에서 WebSocket을 엽니다. WebSocket이 없으면 페이지는 롱 폴링으로 전환하는데, 이는 더 느리고 각 페이지의 요청이 같은 앱 서버에 도달해야 합니다. Nginx: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, `proxy_set_header Connection "upgrade";`. Cloudflare: **Network** 아래의 **WebSockets**.
 - **50 MB 요청.** OneUptime은 첨부 파일, 프로브의 스크린샷, 텔레메트리 배치처럼 최대 50 MB의 요청을 받습니다. Nginx는 따로 설정하지 않으면 1 MB가 넘는 요청을 거부합니다: `client_max_body_size 50M;`. ingress-nginx: 어노테이션 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`.
-- **gRPC 기반 OTLP.** 익스포터가 이 주소로 gRPC 기반 OTLP를 보내지 않는다면 바꿀 것이 없습니다. 보낸다면 [자체 프록시를 통해](/docs/installation/docker-compose#자체-프록시를-통해)에 나온 대로, 프록시가 HTTP/2를 사용하고 `/opentelemetry.proto.collector.`를 포트 4317로 전달해야 합니다.
+- **gRPC 기반 OTLP.** 익스포터가 이 주소로 gRPC 기반 OTLP를 보내지 않는다면 바꿀 것이 없습니다. 보낸다면 프록시가 HTTP/2를 사용하고 [자체 프록시를 통해](/docs/installation/docker-compose#자체-프록시를-통해)에 나온 대로 설정되어 있어야 합니다.
 
 OneUptime은 프록시의 응답, 곧 `Server`와 `Via` 헤더와 오류 페이지로 프록시를 알아봅니다. Nginx, ingress-nginx, Apache, Caddy, Traefik, HAProxy, Cloudflare, 그리고 AWS와 Google Cloud의 로드 밸런서는 각각 고유한 줄을 받으며, 그 밖의 프록시는 흔히 쓰이는 프록시들의 줄을 받습니다. 검사는 프록시를 거쳐 약 55 MB를 보내며, OneUptime은 그중 아무것도 보관하지 않습니다. `localhost`처럼 서버 자체를 가리키는 `HOST`는 검사하지 않습니다.
 

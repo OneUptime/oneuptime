@@ -1031,7 +1031,7 @@ OneUptime のゲートウェイは WebSocket を渡します。独自の ingress
 - **HTTPS。** TLS を終端するプロキシは `X-Forwarded-Proto: https` を送る必要があります。送らないと、OneUptime は `http://` のリンクを作り、サインイン用の Cookie を HTTPS 上に保ちません。Nginx: `proxy_set_header X-Forwarded-Proto $scheme;`。
 - **WebSocket。** ライブ更新は `/realtime/` で WebSocket を開きます。WebSocket がないと、ページはロングポーリングに切り替わります。これは遅く、各ページのリクエストが同じ App サーバーに届く必要があります。Nginx: `proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;`、`proxy_set_header Connection "upgrade";`。Cloudflare: **Network** の **WebSockets**。
 - **50 MB のリクエスト。** OneUptime は最大 50 MB のリクエストを受け付けます: 添付ファイル、プローブのスクリーンショット、テレメトリのバッチです。Nginx は、指定しない限り 1 MB を超えるものを拒否します: `client_max_body_size 50M;`。ingress-nginx: アノテーション `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
-- **gRPC 経由の OTLP。** エクスポーターがこのアドレスに gRPC で OTLP を送らない限り、変更するものはありません。送る場合は、 [独自のプロキシを通して](/docs/installation/docker-compose#独自のプロキシを通して) のとおり、プロキシが HTTP/2 を話し、`/opentelemetry.proto.collector.` をポート 4317 に渡す必要があります。
+- **gRPC 経由の OTLP。** エクスポーターがこのアドレスに gRPC で OTLP を送らない限り、変更するものはありません。送る場合は、プロキシが HTTP/2 を話し、[独自のプロキシを通して](/docs/installation/docker-compose#独自のプロキシを通して) のとおりに設定されている必要があります。
 
 OneUptime は応答からプロキシを見分けます: `Server` と `Via` ヘッダー、そしてエラーページです。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare、AWS と Google Cloud のロードバランサーには、それぞれ専用の行が示されます。それ以外のプロキシには、よく使われるものの行が示されます。このチェックはプロキシを通して約 55 MB を送りますが、OneUptime は何も保存しません。`localhost` など、サーバー自身の `HOST` はチェックしません。
 

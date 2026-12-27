@@ -1031,7 +1031,7 @@ OneUptime 的网关会转发 WebSocket。如果位于你自己的 ingress 控制
 - **HTTPS。** 终止 TLS 的代理必须发送 `X-Forwarded-Proto: https`，否则 OneUptime 会写出 `http://` 链接，并且不会在 HTTPS 上保留登录 Cookie。Nginx：`proxy_set_header X-Forwarded-Proto $scheme;`。
 - **WebSocket。** 实时更新会在 `/realtime/` 上打开一个 WebSocket。没有 WebSocket 时，页面会回退到长轮询，它更慢，并且需要每个页面的请求都到达同一台 App 服务器。Nginx：`proxy_http_version 1.1;`、`proxy_set_header Upgrade $http_upgrade;` 和 `proxy_set_header Connection "upgrade";`。Cloudflare：**Network** 下的 **WebSockets**。
 - **50 MB 的请求。** OneUptime 接受最大 50 MB 的请求：附件、探测器的截图、遥测数据批次。除非另行配置，Nginx 会拒绝超过 1 MB 的请求：`client_max_body_size 50M;`。ingress-nginx：注解 `nginx.ingress.kubernetes.io/proxy-body-size: 50m`。
-- **基于 gRPC 的 OTLP。** 除非导出器通过 gRPC 向此地址发送 OTLP，否则无需更改。如果是这样，代理必须使用 HTTP/2，并把 `/opentelemetry.proto.collector.` 转发到端口 4317，如[经由你自己的代理](/docs/installation/docker-compose#经由你自己的代理)所示。
+- **基于 gRPC 的 OTLP。** 除非导出器通过 gRPC 向此地址发送 OTLP，否则无需更改。如果是这样，代理必须使用 HTTP/2，并按[经由你自己的代理](/docs/installation/docker-compose#经由你自己的代理)所述进行配置。
 
 OneUptime 通过代理的响应识别它：它的 `Server` 和 `Via` 标头，以及它的错误页面。Nginx、ingress-nginx、Apache、Caddy、Traefik、HAProxy、Cloudflare，以及 AWS 和 Google Cloud 的负载均衡器，各有专门的那一行；其他代理则给出常见代理的那几行。该检查会经由代理发送约 55 MB 的数据，OneUptime 不会保留其中任何内容。服务器自身的 `HOST`（例如 `localhost`）不会被检查。
 
