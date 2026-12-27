@@ -116,7 +116,7 @@ fn renders_as_node(
 /// text they are (`plainText=`, `plainInfo=`, `textWithLinksHtml`), so names with `<` or `&` are
 /// shown whole (#20904). Reverted to Node's HTML slots, every template still renders byte for byte
 /// as Node's fixture.
-const NOW_AS_TEXT: [(&str, &[&str]); 58] = [
+const NOW_AS_TEXT: [(&str, &[&str]); 57] = [
     (
         "AIAgentConnectionStatusChange.hbs",
         &[
@@ -177,10 +177,6 @@ const NOW_AS_TEXT: [(&str, &[&str]); 58] = [
     (
         "IncidentEpisodeOwnerStateChanged.hbs",
         &["previousStateDurationText", "episodeTitle"],
-    ),
-    (
-        "IncidentMemberAdded.hbs",
-        &["incidentRole", "incidentTitle"],
     ),
     ("IncidentOwnerAdded.hbs", &["incidentTitle"]),
     ("IncidentOwnerNotePosted.hbs", &["incidentTitle"]),
@@ -491,7 +487,23 @@ fn rendered_as_node_slots(envelope: &Value) -> Result<RenderedEmail, Box<dyn std
 }
 
 /// The templates that say something else than Node's, and why. None of their renders is Node's.
-const WRITTEN_ANEW: [(&str, &str); 4] = [
+const WRITTEN_ANEW: [(&str, &str); 9] = [
+    (
+        "AcknowledgeAlert.hbs",
+        "It no longer promises alert status updates to a paged responder, and its escalate note promises only that this policy will not page them again.",
+    ),
+    (
+        "AcknowledgeAlertEpisode.hbs",
+        "It no longer promises alert episode status updates to a paged responder, and its escalate note promises only that this policy will not page them again.",
+    ),
+    (
+        "AcknowledgeIncident.hbs",
+        "It no longer promises incident status updates to a paged responder, and its escalate note promises only that this policy will not page them again.",
+    ),
+    (
+        "AcknowledgeIncidentEpisode.hbs",
+        "It no longer promises incident episode status updates to a paged responder, and its escalate note promises only that this policy will not page them again.",
+    ),
     (
         "CloudBudgetThresholdPassed.hbs",
         "It says when its budget raises an alert, and that one was raised. Node's promised one at 100% of every budget, and denied any.",
@@ -499,6 +511,10 @@ const WRITTEN_ANEW: [(&str, &str); 4] = [
     (
         "EnterpriseLicenseExpiryReminder.hbs",
         "It names everything that stops with the license. Node's named three things, and said that on-call was not affected.",
+    ),
+    (
+        "IncidentMemberAdded.hbs",
+        "It no longer promises incident status updates to a member assigned a role.",
     ),
     (
         "SloOwnerStatusChanged.hbs",
@@ -574,15 +590,7 @@ fn every_template_renders_as_nodes() -> TestResult {
 /// ("24\u{a0}Stunden"), writes the decimals of a count and a `tNumber` the language's way
 /// ("1.234,5"), and sets no number apart with isolates in a right-to-left sentence. These
 /// renders, and no others, still differ from Node's.
-const DIFFER_IN_GERMAN_AND_ARABIC: [&str; 36] = [
-    "AcknowledgeAlert.hbs rich [ar]",
-    "AcknowledgeAlert.hbs rtl [ar]",
-    "AcknowledgeAlertEpisode.hbs rich [ar]",
-    "AcknowledgeAlertEpisode.hbs rtl [ar]",
-    "AcknowledgeIncident.hbs rich [ar]",
-    "AcknowledgeIncident.hbs rtl [ar]",
-    "AcknowledgeIncidentEpisode.hbs rich [ar]",
-    "AcknowledgeIncidentEpisode.hbs rtl [ar]",
+const DIFFER_IN_GERMAN_AND_ARABIC: [&str; 28] = [
     "ConfirmEmailChange.hbs empty [ar]",
     "ConfirmEmailChange.hbs empty [de]",
     "ConfirmEmailChange.hbs plain [ar]",
@@ -777,5 +785,118 @@ fn a_cut_text_links_to_what_the_email_is_about() -> TestResult {
     assert!(email
         .body
         .contains("<a href=\"https://example.com/incidents/1\" style=\"color:#64748b;\">"));
+    Ok(())
+}
+
+#[test]
+fn page_and_role_emails_promise_no_status_updates_and_escalate_only_this_policy() -> TestResult {
+    let settings = EmailRenderSettings::default();
+    let page_templates = [
+        ("AcknowledgeIncident.hbs", "incident"),
+        ("AcknowledgeAlert.hbs", "alert"),
+        ("AcknowledgeIncidentEpisode.hbs", "incident episode"),
+        ("AcknowledgeAlertEpisode.hbs", "alert episode"),
+    ];
+    for (template, noun) in page_templates {
+        let vars: serde_json::Map<String, Value> = serde_json::from_value(serde_json::json!({
+            "passOnLink": "https://oneuptime.example.com/escalate/1",
+            "acknowledgeIncidentLink": "https://oneuptime.example.com/ack/1",
+            "acknowledgeAlertLink": "https://oneuptime.example.com/ack/1",
+            "acknowledgeIncidentEpisodeLink": "https://oneuptime.example.com/ack/1",
+            "acknowledgeAlertEpisodeLink": "https://oneuptime.example.com/ack/1",
+        }))?;
+        let english = render_email(
+            &EmailEnvelope {
+                template_type: Some(template.to_string()),
+                vars: vars.clone(),
+                ..EmailEnvelope::default()
+            },
+            &settings,
+            true,
+        )?;
+        assert!(
+            !english
+                .body
+                .contains("You will be notified when the status of this"),
+            "{template} still promises status updates"
+        );
+        assert!(
+            english.body.contains(&format!(
+                "Can&#x27;t take it? Escalate it, and this policy will not page you again for this {noun}."
+            )) || english.body.contains(&format!(
+                "Can't take it? Escalate it, and this policy will not page you again for this {noun}."
+            )),
+            "{template} did not scope escalate promise to this policy: {}",
+            english.body
+        );
+        assert!(
+            !english.body.contains("and you will not be paged again"),
+            "{template} still carries old escalate promise"
+        );
+        for lang in ["de", "fr", "es", "ar", "ja"] {
+            let localized = render_email(
+                &EmailEnvelope {
+                    template_type: Some(template.to_string()),
+                    vars: vars.clone(),
+                    language: Some(lang.to_string()),
+                    ..EmailEnvelope::default()
+                },
+                &settings,
+                true,
+            )?;
+            assert!(
+                !localized
+                    .body
+                    .contains("You will be notified when the status of this"),
+                "{template} [{lang}] still contains English status promise"
+            );
+            assert!(
+                !localized
+                    .body
+                    .contains("this policy will not page you again"),
+                "{template} [{lang}] left escalate line untranslated"
+            );
+            assert!(
+                !localized.body.contains("Sie werden benachrichtigt, wenn"),
+                "{template} [{lang}] still promises status updates in German"
+            );
+        }
+    }
+
+    let member = render_email(
+        &EmailEnvelope {
+            template_type: Some("IncidentMemberAdded.hbs".to_string()),
+            vars: serde_json::from_value(serde_json::json!({
+                "incidentNumber": "#42",
+                "incidentTitle": "Checkout down",
+                "incidentRole": "Commander",
+                "incidentViewLink": "https://oneuptime.example.com/incidents/42",
+            }))?,
+            ..EmailEnvelope::default()
+        },
+        &settings,
+        true,
+    )?;
+    assert!(
+        !member
+            .body
+            .contains("You will be notified when the status of this incident changes."),
+        "IncidentMemberAdded.hbs still promises status updates"
+    );
+    assert!(member
+        .body
+        .contains("https://oneuptime.example.com/incidents/42"));
+
+    let owner = render_email(
+        &EmailEnvelope {
+            template_type: Some("IncidentOwnerAdded.hbs".to_string()),
+            ..EmailEnvelope::default()
+        },
+        &settings,
+        true,
+    )?;
+    assert!(owner
+        .body
+        .contains("You will be notified when the status of this incident changes."));
     Ok(())
 }

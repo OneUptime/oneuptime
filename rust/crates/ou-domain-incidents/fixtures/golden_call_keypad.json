@@ -2066,19 +2066,19 @@
     "voice": null,
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": null,
     "refusal": "AlreadyPassedOn",
     "noun": "alert episode",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": null,
     "refusal": "AlreadyPassedOn",
     "noun": "page",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": null,
@@ -2144,7 +2144,7 @@
     "voice": "Polly.Joanna-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Polly.Joanna-Neural",
@@ -2174,7 +2174,7 @@
     "voice": "Polly.Matthew-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Polly.Matthew-Neural",
@@ -2204,7 +2204,7 @@
     "voice": "Polly.Amy-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Polly.Amy-Neural",
@@ -2234,7 +2234,7 @@
     "voice": "Polly.Brian-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Polly.Brian-Neural",
@@ -2264,7 +2264,7 @@
     "voice": "Google.en-US-Neural2-F",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Google.en-US-Neural2-F",
@@ -2294,7 +2294,7 @@
     "voice": "Google.en-US-Neural2-J",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "You escalated it already, so you will not be paged again for it. Good bye."
+    "sentence": "You escalated it already, so this policy will not page you again for it. Good bye."
    },
    {
     "voice": "Google.en-US-Neural2-J",
@@ -2336,19 +2336,19 @@
     "voice": "Polly.Vicki-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+    "sentence": "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut. Auf Wiederhören."
    },
    {
     "voice": "Polly.Vicki-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "alert episode",
-    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+    "sentence": "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut. Auf Wiederhören."
    },
    {
     "voice": "Polly.Vicki-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "page",
-    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+    "sentence": "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut. Auf Wiederhören."
    },
    {
     "voice": "Polly.Vicki-Neural",
@@ -2414,7 +2414,7 @@
     "voice": "Polly.Daniel-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Sie haben es bereits eskaliert, daher werden Sie dazu nicht mehr alarmiert. Auf Wiederhören."
+    "sentence": "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut. Auf Wiederhören."
    },
    {
     "voice": "Polly.Daniel-Neural",
@@ -2444,7 +2444,7 @@
     "voice": "Polly.Lea-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Vous l'avez déjà escaladé, vous ne serez donc plus alerté à ce sujet. Au revoir."
+    "sentence": "Vous l'avez déjà escaladé, cette politique ne vous alertera donc plus à ce sujet. Au revoir."
    },
    {
     "voice": "Polly.Lea-Neural",
@@ -2474,7 +2474,7 @@
     "voice": "Polly.Remi-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Vous l'avez déjà escaladé, vous ne serez donc plus alerté à ce sujet. Au revoir."
+    "sentence": "Vous l'avez déjà escaladé, cette politique ne vous alertera donc plus à ce sujet. Au revoir."
    },
    {
     "voice": "Polly.Remi-Neural",
@@ -2504,7 +2504,7 @@
     "voice": "Polly.Lucia-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Ya lo escalaste, así que no te volverán a avisar de esto. Adiós."
+    "sentence": "Ya lo escalaste, así que esta política no te volverá a avisar por esto. Adiós."
    },
    {
     "voice": "Polly.Lucia-Neural",
@@ -2534,7 +2534,7 @@
     "voice": "Polly.Sergio-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Ya lo escalaste, así que no te volverán a avisar de esto. Adiós."
+    "sentence": "Ya lo escalaste, así que esta política no te volverá a avisar por esto. Adiós."
    },
    {
     "voice": "Polly.Sergio-Neural",
@@ -2564,7 +2564,7 @@
     "voice": "Polly.Bianca-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "L'hai già escalato, quindi non verrai più avvisato al riguardo. Arrivederci."
+    "sentence": "L'hai già escalato, quindi questa policy non ti avviserà più al riguardo. Arrivederci."
    },
    {
     "voice": "Polly.Bianca-Neural",
@@ -2594,7 +2594,7 @@
     "voice": "Polly.Adriano-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "L'hai già escalato, quindi non verrai più avvisato al riguardo. Arrivederci."
+    "sentence": "L'hai già escalato, quindi questa policy non ti avviserà più al riguardo. Arrivederci."
    },
    {
     "voice": "Polly.Adriano-Neural",
@@ -2624,7 +2624,7 @@
     "voice": "Polly.Camila-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Você já escalonou, então não será mais acionado sobre isso. Até logo."
+    "sentence": "Você já escalonou, então esta política não acionará você novamente sobre isso. Até logo."
    },
    {
     "voice": "Polly.Camila-Neural",
@@ -2654,7 +2654,7 @@
     "voice": "Polly.Thiago-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Você já escalonou, então não será mais acionado sobre isso. Até logo."
+    "sentence": "Você já escalonou, então esta política não acionará você novamente sobre isso. Até logo."
    },
    {
     "voice": "Polly.Thiago-Neural",
@@ -2684,7 +2684,7 @@
     "voice": "Polly.Laura-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "U heeft het al geëscaleerd, dus u wordt er niet meer over opgeroepen. Tot ziens."
+    "sentence": "U heeft het al geëscaleerd, dus dit beleid roept u er niet opnieuw voor op. Tot ziens."
    },
    {
     "voice": "Polly.Laura-Neural",
@@ -2714,7 +2714,7 @@
     "voice": "Google.nl-NL-Wavenet-G",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "U heeft het al geëscaleerd, dus u wordt er niet meer over opgeroepen. Tot ziens."
+    "sentence": "U heeft het al geëscaleerd, dus dit beleid roept u er niet opnieuw voor op. Tot ziens."
    },
    {
     "voice": "Google.nl-NL-Wavenet-G",
@@ -2744,7 +2744,7 @@
     "voice": "Polly.Sofie-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har allerede eskaleret den, så du bliver ikke tilkaldt om den igen. Farvel."
+    "sentence": "Du har allerede eskaleret den, så denne politik tilkalder dig ikke om den igen. Farvel."
    },
    {
     "voice": "Polly.Sofie-Neural",
@@ -2774,7 +2774,7 @@
     "voice": "Google.da-DK-Wavenet-G",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har allerede eskaleret den, så du bliver ikke tilkaldt om den igen. Farvel."
+    "sentence": "Du har allerede eskaleret den, så denne politik tilkalder dig ikke om den igen. Farvel."
    },
    {
     "voice": "Google.da-DK-Wavenet-G",
@@ -2804,7 +2804,7 @@
     "voice": "Polly.Ida-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har allerede eskalert det, så du blir ikke varslet om det igjen. Ha det bra."
+    "sentence": "Du har allerede eskalert det, så denne policyen varsler deg ikke om det igjen. Ha det bra."
    },
    {
     "voice": "Polly.Ida-Neural",
@@ -2834,7 +2834,7 @@
     "voice": "Google.nb-NO-Wavenet-G",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har allerede eskalert det, så du blir ikke varslet om det igjen. Ha det bra."
+    "sentence": "Du har allerede eskalert det, så denne policyen varsler deg ikke om det igjen. Ha det bra."
    },
    {
     "voice": "Google.nb-NO-Wavenet-G",
@@ -2864,7 +2864,7 @@
     "voice": "Polly.Elin-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har redan eskalerat det, så du larmas inte om det igen. Hej då."
+    "sentence": "Du har redan eskalerat det, så den här policyn larmar dig inte om det igen. Hej då."
    },
    {
     "voice": "Polly.Elin-Neural",
@@ -2894,7 +2894,7 @@
     "voice": "Google.sv-SE-Wavenet-G",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Du har redan eskalerat det, så du larmas inte om det igen. Hej då."
+    "sentence": "Du har redan eskalerat det, så den här policyn larmar dig inte om det igen. Hej då."
    },
    {
     "voice": "Google.sv-SE-Wavenet-G",
@@ -2924,7 +2924,7 @@
     "voice": "Google.ru-RU-Wavenet-A",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Вы уже эскалировали это, поэтому вас больше не будут об этом оповещать. До свидания."
+    "sentence": "Вы уже эскалировали это, поэтому эта политика больше не будет оповещать вас об этом. До свидания."
    },
    {
     "voice": "Google.ru-RU-Wavenet-A",
@@ -2954,7 +2954,7 @@
     "voice": "Google.ru-RU-Wavenet-B",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "Вы уже эскалировали это, поэтому вас больше не будут об этом оповещать. До свидания."
+    "sentence": "Вы уже эскалировали это, поэтому эта политика больше не будет оповещать вас об этом. До свидания."
    },
    {
     "voice": "Google.ru-RU-Wavenet-B",
@@ -2984,7 +2984,7 @@
     "voice": "Polly.Kazuha-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "すでにエスカレーションしたため、この件で再び呼び出されることはありません。 失礼いたします。"
+    "sentence": "すでにエスカレーションしたため、この件でこのポリシーから再び呼び出されることはありません。 失礼いたします。"
    },
    {
     "voice": "Polly.Kazuha-Neural",
@@ -3014,7 +3014,7 @@
     "voice": "Polly.Takumi-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "すでにエスカレーションしたため、この件で再び呼び出されることはありません。 失礼いたします。"
+    "sentence": "すでにエスカレーションしたため、この件でこのポリシーから再び呼び出されることはありません。 失礼いたします。"
    },
    {
     "voice": "Polly.Takumi-Neural",
@@ -3044,7 +3044,7 @@
     "voice": "Polly.Seoyeon-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "이미 에스컬레이션했으므로 이 건으로 다시 알림을 받지 않습니다. 안녕히 계세요."
+    "sentence": "이미 에스컬레이션했으므로 이 정책은 이 건으로 다시 알림을 보내지 않습니다. 안녕히 계세요."
    },
    {
     "voice": "Polly.Seoyeon-Neural",
@@ -3074,7 +3074,7 @@
     "voice": "Google.ko-KR-Neural2-C",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "이미 에스컬레이션했으므로 이 건으로 다시 알림을 받지 않습니다. 안녕히 계세요."
+    "sentence": "이미 에스컬레이션했으므로 이 정책은 이 건으로 다시 알림을 보내지 않습니다. 안녕히 계세요."
    },
    {
     "voice": "Google.ko-KR-Neural2-C",
@@ -3104,7 +3104,7 @@
     "voice": "Polly.Zhiyu-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "您已经升级过，因此不会再因此收到通知。 再见。"
+    "sentence": "您已经升级过，因此此策略不会再因此通知您。 再见。"
    },
    {
     "voice": "Polly.Zhiyu-Neural",
@@ -3134,7 +3134,7 @@
     "voice": "Google.cmn-CN-Wavenet-B",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "您已经升级过，因此不会再因此收到通知。 再见。"
+    "sentence": "您已经升级过，因此此策略不会再因此通知您。 再见。"
    },
    {
     "voice": "Google.cmn-CN-Wavenet-B",
@@ -3164,7 +3164,7 @@
     "voice": "Google.cmn-TW-Wavenet-A",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "您已經升級過，因此不會再因此收到通知。 再見。"
+    "sentence": "您已經升級過，因此此策略不會再因此通知您。 再見。"
    },
    {
     "voice": "Google.cmn-TW-Wavenet-A",
@@ -3194,7 +3194,7 @@
     "voice": "Google.cmn-TW-Wavenet-B",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "您已經升級過，因此不會再因此收到通知。 再見。"
+    "sentence": "您已經升級過，因此此策略不會再因此通知您。 再見。"
    },
    {
     "voice": "Google.cmn-TW-Wavenet-B",
@@ -3224,7 +3224,7 @@
     "voice": "Polly.Kajal-Neural",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए आपको इसके बारे में फिर से सूचित नहीं किया जाएगा। नमस्ते।"
+    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए यह नीति आपको इसके बारे में फिर से सूचित नहीं करेगी। नमस्ते।"
    },
    {
     "voice": "Polly.Kajal-Neural",
@@ -3254,7 +3254,7 @@
     "voice": "Google.hi-IN-Neural2-B",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए आपको इसके बारे में फिर से सूचित नहीं किया जाएगा। नमस्ते।"
+    "sentence": "आप इसे पहले ही एस्केलेट कर चुके हैं, इसलिए यह नीति आपको इसके बारे में फिर से सूचित नहीं करेगी। नमस्ते।"
    },
    {
     "voice": "Google.hi-IN-Neural2-B",
@@ -3284,7 +3284,7 @@
     "voice": "Google.ar-XA-Wavenet-A",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "لقد صعّدته بالفعل، لذا لن تُستدعى مرة أخرى بشأنه. مع السلامة."
+    "sentence": "لقد صعّدته بالفعل، لذا لن تستدعيك هذه السياسة مرة أخرى بشأنه. مع السلامة."
    },
    {
     "voice": "Google.ar-XA-Wavenet-A",
@@ -3314,7 +3314,7 @@
     "voice": "Google.ar-XA-Wavenet-B",
     "refusal": "AlreadyPassedOn",
     "noun": "incident",
-    "sentence": "لقد صعّدته بالفعل، لذا لن تُستدعى مرة أخرى بشأنه. مع السلامة."
+    "sentence": "لقد صعّدته بالفعل، لذا لن تستدعيك هذه السياسة مرة أخرى بشأنه. مع السلامة."
    },
    {
     "voice": "Google.ar-XA-Wavenet-B",

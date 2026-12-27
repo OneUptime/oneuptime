@@ -676,7 +676,7 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
         assert_eq!(
             call_says(&w, &member.id, &query, &["2"]).await?,
             said(
-                "You escalated it already, so you will not be paged again for it. Good bye.",
+                "You escalated it already, so this policy will not page you again for it. Good bye.",
                 None
             )
         );
@@ -693,6 +693,13 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
         call_says(&w, &member.id, &query, &["2"]).await?,
         said(
             "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt Stufe 2 von 2: Sam Lee. Auf Wiederhören.",
+            Some(("Polly.Vicki-Neural", "de-DE"))
+        )
+    );
+    assert_eq!(
+        call_says(&w, &member.id, &query, &["2"]).await?,
+        said(
+            "Sie haben es bereits eskaliert, daher alarmiert diese Richtlinie Sie dazu nicht erneut. Auf Wiederhören.",
             Some(("Polly.Vicki-Neural", "de-DE"))
         )
     );
@@ -903,10 +910,19 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.as_str().ok_or("not a page")?.contains(&format!(
+    let page_html = page.as_str().ok_or("not a page")?;
+    assert!(page_html.contains(&format!(
         "<form method=\"POST\" action=\"/api/user-notification-log-timeline/pass-on/{}\"",
         member.id
     )));
+    assert!(
+        page_html.contains("This policy will not page you again for this incident."),
+        "{page_html}"
+    );
+    assert!(
+        !page_html.contains("You will not be paged again"),
+        "{page_html}"
+    );
     // Without it, the page draws no button and the press escalates nothing.
     let (status, page) = w
         .get(
@@ -947,6 +963,14 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     assert_eq!(status, StatusCode::OK, "{body}");
     let body_html = body.as_str().ok_or("expected HTML confirmation")?;
     assert!(body_html.contains("Incident escalated"), "{body_html}");
+    assert!(
+        body_html.contains("This policy will not page you again for this incident."),
+        "{body_html}"
+    );
+    assert!(
+        !body_html.contains("You will not be paged again"),
+        "{body_html}"
+    );
     assert_eq!(
         w.run(&run.id)
             .await?

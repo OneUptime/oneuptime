@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "您没有足够的权限编辑{{itemName}}的{{columnName}}。您需要以下权限之一：{{permissions}}。",
   "You don't have permission to create these. Ask a Project Admin for access.": "您无权创建这些内容。请向项目管理员申请访问权限。",
   "You don't have permission to read: {{types}}.": "您没有读取以下内容的权限：{{types}}。",
-  "You escalated it already, so you will not be paged again for it.": "您已经升级过，因此不会再因此收到通知。",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "你收到此报告，是因为它在 {{project}} 中发送给了你或你所在的团队。可在通知设置中关闭云成本报告。",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "你收到此部分，是因为你的团队在 {{project}} 中拥有 {{name}} 成本组。可在通知设置中关闭云成本报告。",
   "You go off-call": "您结束值班",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "您将不再有已验证的通知方式，因此在您添加之前无法呼叫您。",
   "You will have to verify your email again if you change it": "如果您更改电子邮件，则必须重新验证它",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "使用密码登录时将不再要求第二步验证。你的身份验证器应用和安全密钥仍会保留。",
-  "You will not be paged again for this alert.": "您将不会再因此警报收到通知。",
-  "You will not be paged again for this episode.": "您将不会再因此片段收到通知。",
-  "You will not be paged again for this incident.": "您将不会再因此事件收到通知。",
   "You won't be asked again for {{count}} minutes.": "{{count}} 分钟内不会再次要求您确认。",
   "You won't be asked again for {{count}} minutes._one": "{{count}} 分钟内不会再次要求您确认。",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "您现在将在 Telegram 中接收 OneUptime 通知。您可以在“用户设置 → 通知设置”下管理事件级别的开关。",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 位订阅者未收到报告：{{problem}}。",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} 位订阅者未收到报告：{{problem}}。",
   "It would have left {{count}} addresses alone past the hourly limit.": "超过每小时上限后，它将不对 {{count}} 个地址采取措施。",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "超过每小时上限后，它将不对 {{count}} 个地址采取措施。"
+  "It would have left {{count}} addresses alone past the hourly limit._one": "超过每小时上限后，它将不对 {{count}} 个地址采取措施。",
+  "This policy will not page you again for this alert.": "此策略将不会再因此警报通知您。",
+  "This policy will not page you again for this episode.": "此策略将不会再因此片段通知您。",
+  "This policy will not page you again for this incident.": "此策略将不会再因此事件通知您。",
+  "You escalated it already, so this policy will not page you again for it.": "您已经升级过，因此此策略不会再因此通知您。"
 }

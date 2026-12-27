@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "{{itemName}}의 {{columnName}}을(를) 편집할 권한이 없습니다. 다음 권한 중 하나가 필요합니다: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "이 항목을 만들 권한이 없습니다. 프로젝트 관리자에게 액세스 권한을 요청하세요.",
   "You don't have permission to read: {{types}}.": "다음을 읽을 권한이 없습니다: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "이미 에스컬레이션했으므로 이 건으로 다시 알림을 받지 않습니다.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "{{project}}에서 나 또는 내가 속한 팀에 발송되기 때문에 이 보고서를 받습니다. 알림 설정에서 클라우드 비용 보고서를 끌 수 있습니다.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "{{project}}에서 내 팀이 {{name}} 비용 그룹을 소유하기 때문에 이 섹션을 받습니다. 알림 설정에서 클라우드 비용 보고서를 끌 수 있습니다.",
   "You go off-call": "온콜 종료",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "인증된 알림 방법이 남지 않으므로 새로 추가할 때까지 호출을 받을 수 없습니다.",
   "You will have to verify your email again if you change it": "이메일을 변경하면 다시 인증해야 합니다",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "비밀번호로 로그인할 때 더 이상 두 번째 단계를 요청하지 않습니다. 인증 앱과 보안 키는 저장된 상태로 유지됩니다.",
-  "You will not be paged again for this alert.": "이 경고로 다시 호출되지 않습니다.",
-  "You will not be paged again for this episode.": "이 에피소드로 다시 알림을 받지 않습니다.",
-  "You will not be paged again for this incident.": "이 인시던트로 다시 알림을 받지 않습니다.",
   "You won't be asked again for {{count}} minutes.": "{{count}}분 동안은 다시 확인을 요청하지 않습니다.",
   "You won't be asked again for {{count}} minutes._one": "{{count}}분 동안은 다시 확인을 요청하지 않습니다.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "이제 Telegram에서 OneUptime 알림을 받게 됩니다. 사용자 설정 → 알림 설정에서 이벤트 수준 토글을 관리할 수 있습니다.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "구독자 1명이 보고서를 받지 못했습니다: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "구독자 {{count}}명이 보고서를 받지 못했습니다: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "시간당 한도를 초과한 주소 {{count}}개는 그대로 두었을 것입니다.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "시간당 한도를 초과한 주소 {{count}}개는 그대로 두었을 것입니다."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "시간당 한도를 초과한 주소 {{count}}개는 그대로 두었을 것입니다.",
+  "This policy will not page you again for this alert.": "이 정책은 이 경고로 다시 호출하지 않습니다.",
+  "This policy will not page you again for this episode.": "이 정책은 이 에피소드로 다시 알림을 보내지 않습니다.",
+  "This policy will not page you again for this incident.": "이 정책은 이 인시던트로 다시 알림을 보내지 않습니다.",
+  "You escalated it already, so this policy will not page you again for it.": "이미 에스컬레이션했으므로 이 정책은 이 건으로 다시 알림을 보내지 않습니다."
 }

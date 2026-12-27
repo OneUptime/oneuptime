@@ -731,7 +731,7 @@ impl PassOnRefusal {
                 "It is already acknowledged, so there is nothing to escalate."
             }
             Self::AlreadyPassedOn => {
-                "You escalated it already, so you will not be paged again for it."
+                "You escalated it already, so this policy will not page you again for it."
             }
             Self::PageOver => "This page is over: the on-call policy has stopped paging.",
             Self::NotPaged => "You are not being paged about this right now.",

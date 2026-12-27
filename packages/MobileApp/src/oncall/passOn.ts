@@ -69,7 +69,7 @@ export interface PassOnRecordText {
 const EPISODE_TEXT: PassOnRecordText = {
   question: "Escalate Episode?",
   doneTitle: "Episode escalated",
-  notPagedAgain: "You will not be paged again for this episode.",
+  notPagedAgain: "This policy will not page you again for this episode.",
 };
 
 export const PASS_ON_RECORD_TEXT: Readonly<
@@ -78,12 +78,12 @@ export const PASS_ON_RECORD_TEXT: Readonly<
   incident: {
     question: "Escalate Incident?",
     doneTitle: "Incident escalated",
-    notPagedAgain: "You will not be paged again for this incident.",
+    notPagedAgain: "This policy will not page you again for this incident.",
   },
   alert: {
     question: "Escalate Alert?",
     doneTitle: "Alert escalated",
-    notPagedAgain: "You will not be paged again for this alert.",
+    notPagedAgain: "This policy will not page you again for this alert.",
   },
   "incident-episode": EPISODE_TEXT,
   "alert-episode": EPISODE_TEXT,

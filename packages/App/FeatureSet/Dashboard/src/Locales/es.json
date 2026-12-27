@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "No tienes permisos suficientes para editar {{columnName}} en {{itemName}}. Necesitas uno de los siguientes permisos: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "No tienes permiso para crearlos. Pide acceso a un Administrador del proyecto.",
   "You don't have permission to read: {{types}}.": "No tienes permiso para leer: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "Ya lo escalaste, así que no te volverán a avisar de esto.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Recibes este informe porque se te envía a ti, o a un equipo del que formas parte, en {{project}}. Desactiva los informes de costos de nube en tus ajustes de notificaciones.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Recibes esta sección porque tu equipo es dueño del grupo de costos {{name}} en {{project}}. Desactiva los informes de costos de nube en tus ajustes de notificaciones.",
   "You go off-call": "Sales de la guardia",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "No te quedará ningún método de notificación verificado, así que nada podrá avisarte hasta que añadas uno.",
   "You will have to verify your email again if you change it": "Tendrás que volver a verificar tu correo electrónico si lo cambias",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "Ya no se le pedirá un segundo paso al iniciar sesión con contraseña. Sus aplicaciones de autenticación y claves de seguridad siguen guardadas.",
-  "You will not be paged again for this alert.": "No te volverán a avisar de esta alerta.",
-  "You will not be paged again for this episode.": "No te volverán a avisar de este episodio.",
-  "You will not be paged again for this incident.": "No te volverán a avisar de este incidente.",
   "You won't be asked again for {{count}} minutes.": "No se te volverá a pedir durante {{count}} minutos.",
   "You won't be asked again for {{count}} minutes._one": "No se te volverá a pedir durante {{count}} minuto.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Ahora recibirás notificaciones de OneUptime en Telegram. Puedes gestionar las opciones de cada evento en Ajustes de usuario → Ajustes de notificaciones.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 suscriptor no recibió el informe: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} suscriptores no recibieron el informe: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Habría dejado {{count}} direcciones sin cambios tras el límite por hora.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Habría dejado {{count}} dirección sin cambios tras el límite por hora."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Habría dejado {{count}} dirección sin cambios tras el límite por hora.",
+  "This policy will not page you again for this alert.": "Esta política no te volverá a avisar por esta alerta.",
+  "This policy will not page you again for this episode.": "Esta política no te volverá a avisar por este episodio.",
+  "This policy will not page you again for this incident.": "Esta política no te volverá a avisar por este incidente.",
+  "You escalated it already, so this policy will not page you again for it.": "Ya lo escalaste, así que esta política no te volverá a avisar por esto."
 }

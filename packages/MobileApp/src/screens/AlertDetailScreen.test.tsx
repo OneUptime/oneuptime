@@ -1565,7 +1565,7 @@ describe("Paged again, and answering a page from its push", () => {
     await waitFor(() => {
       return expect(alertSpy).toHaveBeenCalledWith(
         "Escalate Alert?",
-        `${PAGE.sentence}\n\nYou will not be paged again for this alert.`,
+        `${PAGE.sentence}\n\nThis policy will not page you again for this alert.`,
         expect.any(Array),
       );
     });

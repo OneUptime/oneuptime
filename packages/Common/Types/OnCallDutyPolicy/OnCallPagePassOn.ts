@@ -736,7 +736,7 @@ export function getOnCallPassOnRefusalSentence(
         : `${record} is already acknowledged, so there is nothing to escalate.`;
     }
     case OnCallPassOnRefusal.AlreadyPassedOn:
-      return "You escalated it already, so you will not be paged again for it.";
+      return "You escalated it already, so this policy will not page you again for it.";
     case OnCallPassOnRefusal.PageOver:
       return "This page is over: the on-call policy has stopped paging.";
     case OnCallPassOnRefusal.InvalidLink:
@@ -952,8 +952,8 @@ export function getOnCallPageNotPagedAgainSentence(
   const noun: string = (recordNoun || "").trim().toLowerCase();
 
   return noun
-    ? `You will not be paged again for this ${noun}.`
-    : "You will not be paged again for it.";
+    ? `This policy will not page you again for this ${noun}.`
+    : "This policy will not page you again for it.";
 }
 
 /*

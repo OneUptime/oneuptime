@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "Non hai autorizzazioni sufficienti per modificare {{columnName}} su {{itemName}}. Ti serve una delle seguenti autorizzazioni: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "Non hai l'autorizzazione per crearli. Chiedi l'accesso a un Amministratore del progetto.",
   "You don't have permission to read: {{types}}.": "Non hai l'autorizzazione per leggere: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "L'hai già escalato, quindi non verrai più avvisato al riguardo.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "Ricevi questo report perché è inviato a te, o a un team di cui fai parte, in {{project}}. Disattiva i report dei costi cloud nelle impostazioni di notifica.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "Ricevi questa sezione perché il tuo team è proprietario del gruppo di costi {{name}} in {{project}}. Disattiva i report dei costi cloud nelle impostazioni di notifica.",
   "You go off-call": "Termini la reperibilità",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "Non avrai più alcun metodo di notifica verificato, quindi nulla potrà avvisarti finché non ne aggiungi uno.",
   "You will have to verify your email again if you change it": "Dovrai verificare nuovamente la tua email se la modifichi",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "Non ti verrà più chiesto un secondo passaggio quando accedi con la password. Le tue app di autenticazione e chiavi di sicurezza restano salvate.",
-  "You will not be paged again for this alert.": "Non riceverai più notifiche per questo avviso.",
-  "You will not be paged again for this episode.": "Non riceverai più notifiche per questo episodio.",
-  "You will not be paged again for this incident.": "Non riceverai più notifiche per questo incidente.",
   "You won't be asked again for {{count}} minutes.": "Non ti verrà chiesto di nuovo per {{count}} minuti.",
   "You won't be asked again for {{count}} minutes._one": "Non ti verrà chiesto di nuovo per {{count}} minuto.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "Ora riceverai le notifiche di OneUptime su Telegram. Puoi gestire le impostazioni a livello di evento in Impostazioni utente → Impostazioni notifiche.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 iscritto non ha ricevuto il report: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} iscritti non hanno ricevuto il report: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Avrebbe lasciato {{count}} indirizzi invariati oltre il limite orario.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Avrebbe lasciato {{count}} indirizzo invariato oltre il limite orario."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Avrebbe lasciato {{count}} indirizzo invariato oltre il limite orario.",
+  "This policy will not page you again for this alert.": "Questa policy non ti avviserà più per questo avviso.",
+  "This policy will not page you again for this episode.": "Questa policy non ti avviserà più per questo episodio.",
+  "This policy will not page you again for this incident.": "Questa policy non ti avviserà più per questo incidente.",
+  "You escalated it already, so this policy will not page you again for it.": "L'hai già escalato, quindi questa policy non ti avviserà più al riguardo."
 }

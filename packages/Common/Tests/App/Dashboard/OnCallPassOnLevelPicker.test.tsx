@@ -344,7 +344,7 @@ describe("the words where a level is picked", () => {
         executionLogId: RUN_ID,
       },
       {
-        text: "You will not be paged again for this incident.",
+        text: "This policy will not page you again for this incident.",
         isWarning: false,
       },
     ]);
@@ -607,7 +607,7 @@ describe("in a record's header", () => {
 
     expect(dialogLines()).toEqual([
       "This will immediately page Platform leads (Level 2 of 4), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
   });
 
@@ -692,7 +692,7 @@ describe("in a record's header", () => {
 
     expect(dialogLines()).toEqual([
       "This will immediately page DBA leads (Level 3 of 4), without waiting. It skips Platform leads (Level 2 of 4).",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     expect(screen.getByLabelText("DBA leads (Level 3 of 4)")).toBeChecked();
   });
@@ -716,7 +716,7 @@ describe("in a record's header", () => {
     );
     expect(dialogLines()).toEqual([
       "The policy is now paging DBA leads (Level 3 of 4): Carl Diaz.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
     // The answer asks nothing.
     expect(screen.queryByRole("radiogroup")).toBeNull();
@@ -757,7 +757,7 @@ describe("in a record's header", () => {
     expect(screen.queryByTestId("pass-on-levels")).toBeNull();
     expect(dialogLines()).toEqual([
       "This will immediately page Platform leads (Level 2 of 4), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
   });
 
@@ -931,7 +931,7 @@ describe("in a record's header", () => {
     expect(dialogLines()).toEqual([
       "This will immediately page Platform leads (Level 2 of 4), without waiting.",
       "This will immediately page DBA leads (Level 3 of 4), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
 
     // A pick changes its own policy's sentence, under it.
@@ -971,7 +971,7 @@ describe("in a record's header", () => {
     expect(dialogLines()).toEqual([
       "This will immediately page Platform leads (Level 2 of 4), without waiting.",
       "Database: This will immediately page DBA leads (Level 3 of 4), without waiting.",
-      "You will not be paged again for this incident.",
+      "This policy will not page you again for this incident.",
     ]);
   });
 

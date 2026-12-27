@@ -61787,7 +61787,6 @@
   "You don't have enough permissions to edit {{columnName}} on {{itemName}}. You need one of the following permissions: {{permissions}}.": "U hebt onvoldoende rechten om {{columnName}} te bewerken voor {{itemName}}. U hebt een van de volgende rechten nodig: {{permissions}}.",
   "You don't have permission to create these. Ask a Project Admin for access.": "U hebt geen toestemming om deze te maken. Vraag een Projectbeheerder om toegang.",
   "You don't have permission to read: {{types}}.": "Je hebt geen toestemming om dit te lezen: {{types}}.",
-  "You escalated it already, so you will not be paged again for it.": "U heeft het al geëscaleerd, dus u wordt er niet meer over opgeroepen.",
   "You get this report because it is sent to you, or to a team you are on, in {{project}}. Turn cloud cost reports off in your notification settings.": "U krijgt dit rapport omdat het in {{project}} naar u wordt gestuurd, of naar een team waarin u zit. Zet cloudkostenrapporten uit in uw meldingsinstellingen.",
   "You get this section because your team owns the {{name}} cost group in {{project}}. Turn cloud cost reports off in your notification settings.": "U krijgt dit deel omdat uw team eigenaar is van de kostengroep {{name}} in {{project}}. Zet cloudkostenrapporten uit in uw meldingsinstellingen.",
   "You go off-call": "U gaat uit bereikbaarheid",
@@ -61884,9 +61883,6 @@
   "You will have no verified notification method left, so nothing will be able to page you until you add one.": "Je hebt dan geen geverifieerde meldingsmethode meer, dus niets kan je oproepen tot je er een toevoegt.",
   "You will have to verify your email again if you change it": "U moet uw e-mailadres opnieuw verifiëren als u het wijzigt",
   "You will no longer be asked for a second step when signing in with a password. Your authenticator apps and security keys stay saved.": "U wordt niet meer om een tweede stap gevraagd bij het inloggen met een wachtwoord. Uw authenticator-apps en beveiligingssleutels blijven bewaard.",
-  "You will not be paged again for this alert.": "U wordt niet meer opgeroepen voor deze waarschuwing.",
-  "You will not be paged again for this episode.": "U wordt niet meer opgeroepen voor deze episode.",
-  "You will not be paged again for this incident.": "U wordt niet meer opgeroepen voor dit incident.",
   "You won't be asked again for {{count}} minutes.": "Dit wordt u de komende {{count}} minuten niet opnieuw gevraagd.",
   "You won't be asked again for {{count}} minutes._one": "Dit wordt u de komende {{count}} minuut niet opnieuw gevraagd.",
   "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.": "U ontvangt nu OneUptime-meldingen in Telegram. U kunt schakelaars op gebeurtenisniveau beheren onder Gebruikersinstellingen → Meldingsinstellingen.",
@@ -70568,5 +70564,9 @@
   "1 subscriber did not receive the report: {{problem}}.": "1 abonnee heeft het rapport niet ontvangen: {{problem}}.",
   "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnees hebben het rapport niet ontvangen: {{problem}}.",
   "It would have left {{count}} addresses alone past the hourly limit.": "Het zou {{count}} adressen ongemoeid hebben gelaten na de uurlimiet.",
-  "It would have left {{count}} addresses alone past the hourly limit._one": "Het zou {{count}} adres ongemoeid hebben gelaten na de uurlimiet."
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Het zou {{count}} adres ongemoeid hebben gelaten na de uurlimiet.",
+  "This policy will not page you again for this alert.": "Dit beleid roept u niet opnieuw op voor deze waarschuwing.",
+  "This policy will not page you again for this episode.": "Dit beleid roept u niet opnieuw op voor deze episode.",
+  "This policy will not page you again for this incident.": "Dit beleid roept u niet opnieuw op voor dit incident.",
+  "You escalated it already, so this policy will not page you again for it.": "U heeft het al geëscaleerd, dus dit beleid roept u er niet opnieuw voor op."
 }
