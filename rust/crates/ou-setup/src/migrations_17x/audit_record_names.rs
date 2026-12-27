@@ -224,16 +224,11 @@ pub(crate) fn withhold_audit_record_name_in_sentence(sentence: &str) -> String {
 
 fn strip_code_span(quoted_sample: &str) -> Option<&str> {
     let backticks = quoted_sample.bytes().take_while(|&b| b == b'`').count();
-    if backticks == 0 || quoted_sample.len() < backticks * 2 {
+    let (fence, fenced) = quoted_sample.split_at(backticks);
+    if fence.is_empty() {
         return None;
     }
-    if !quoted_sample[quoted_sample.len() - backticks..]
-        .bytes()
-        .all(|b| b == b'`')
-    {
-        return None;
-    }
-    let middle = &quoted_sample[backticks..quoted_sample.len() - backticks];
+    let middle = fenced.strip_suffix(fence)?;
     if let Some(stripped) = middle.strip_prefix(' ').and_then(|s| s.strip_suffix(' ')) {
         Some(stripped)
     } else {
@@ -871,6 +866,33 @@ mod tests {
                 .get("attributes")
                 .and_then(Value::as_object)
                 .is_some_and(|a| !a.contains_key(ATTR_RESOURCE_NAME)));
+        }
+    }
+
+    #[test]
+    fn a_sample_event_that_opens_a_code_span_and_never_closes_it_is_reworded_as_plain_text() {
+        for (line, reworded) in [
+            (
+                "Sample event: `alice@example.com created the API key \"prod\"",
+                "Sample event: `alice@example.com created an API key",
+            ),
+            // Cut off in the middle, or a message whose own last letter is not of ASCII.
+            (
+                "Sample event: `alice@example.com created the API key…",
+                "Sample event: `alice@example.com created the API key…",
+            ),
+            (
+                "Sample event: ```sudo``` von Zoë",
+                "Sample event: ```sudo``` von Zoë",
+            ),
+            ("Sample event: `", "Sample event: `"),
+            ("Sample event: ``", "Sample event: ``"),
+        ] {
+            assert_eq!(
+                withhold_audit_record_names_in_sample_lines(line),
+                reworded,
+                "{line}"
+            );
         }
     }
 

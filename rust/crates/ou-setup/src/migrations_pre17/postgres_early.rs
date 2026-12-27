@@ -1258,9 +1258,12 @@ pub(crate) fn next_subscriber_notification_before_event(
             continue;
         }
         let candidate = match interval_type {
-            "Hour" => starts_at.checked_sub_signed(ChronoDuration::hours(count_i64)),
-            "Day" => starts_at.checked_sub_signed(ChronoDuration::days(count_i64)),
-            "Week" => starts_at.checked_sub_signed(ChronoDuration::weeks(count_i64)),
+            "Hour" => ChronoDuration::try_hours(count_i64)
+                .and_then(|before| starts_at.checked_sub_signed(before)),
+            "Day" => ChronoDuration::try_days(count_i64)
+                .and_then(|before| starts_at.checked_sub_signed(before)),
+            "Week" => ChronoDuration::try_weeks(count_i64)
+                .and_then(|before| starts_at.checked_sub_signed(before)),
             "Month" => u32::try_from(count_i64).ok().and_then(|m| {
                 let d =
                     NaiveDate::from_ymd_opt(starts_at.year(), starts_at.month(), starts_at.day())?
@@ -1823,6 +1826,19 @@ mod tests {
         ]);
         let next = next_subscriber_notification_before_event(starts_at, Some(&intervals), now);
         assert_eq!(next, Utc.with_ymd_and_hms(2026, 6, 2, 10, 0, 0).single());
+
+        // Longer ago than any date: that one is left out, and the others are read as they are.
+        for unit in ["Hour", "Day", "Week", "Month", "Year"] {
+            let with_one_too_long = json!([
+                { "_type": "Recurring", "value": { "intervalType": unit, "intervalCount": i64::MAX } },
+                { "_type": "Recurring", "value": { "intervalType": "Hour", "intervalCount": 2 } }
+            ]);
+            assert_eq!(
+                next_subscriber_notification_before_event(starts_at, Some(&with_one_too_long), now),
+                Utc.with_ymd_and_hms(2026, 6, 3, 8, 0, 0).single(),
+                "{unit}"
+            );
+        }
         Ok(())
     }
 }

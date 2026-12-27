@@ -200,8 +200,8 @@ pub enum OccurrenceVerdict {
 }
 
 /// Why a run stopped where it did: a read of PostgreSQL failed, or a page did not move on. It
-/// names the table and the rows: a data migration that fails stops the upgrade, and this is all a
-/// person has to go by.
+/// names the table and the rows, as this is all a person has to go by. The next run goes on from
+/// there, the upgrade's too: it leaves the rest to the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepError(pub String);
 
