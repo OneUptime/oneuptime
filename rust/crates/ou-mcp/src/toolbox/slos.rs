@@ -1188,4 +1188,126 @@ mod tests {
             "{note}"
         );
     }
+
+    #[test]
+    fn operator_words_slo_row_and_card_cover_metric_request_and_visibility_branches() {
+        for (op, words) in [
+            ("Equals", Some("is")),
+            ("NotEquals", Some("is not")),
+            ("Contains", Some("contains")),
+            ("DoesNotContain", Some("does not contain")),
+            ("StartsWith", Some("starts with")),
+            ("EndsWith", Some("ends with")),
+            ("MatchesPattern", Some("matches pattern")),
+            ("DoesNotMatchPattern", Some("does not match pattern")),
+            ("HasAnyOf", Some("has any of")),
+            ("HasAllOf", Some("has all of")),
+            ("HasNoneOf", Some("has none of")),
+            ("Unknown", None),
+        ] {
+            assert_eq!(operator_words(op), words, "{op}");
+        }
+
+        // Request Latency SLO row populates request counts and frozen deployment timestamp.
+        let req_slo = object(json!({
+            "_id": "slo-1",
+            "name": "API Latency",
+            "description": "p95 under 200ms",
+            "isEnabled": true,
+            "isArchived": false,
+            "sliType": "Request Latency",
+            "targetPercentage": 99.9,
+            "windowType": "Calendar Month",
+            "sloStatus": "Healthy",
+            "currentSliPercentage": 99.95,
+            "errorBudgetRemainingPercentage": 50.0,
+            "currentBurnRate": 0.5,
+            "latencyThresholdInMilliseconds": 200,
+            "requestFilter": { "service": "api" },
+            "goodEventCount": 995,
+            "totalEventCount": 1000,
+            "errorBudgetRemainingEvents": 5,
+            "errorBudgetTotalEvents": 10,
+            "deploymentsAllowed": false,
+            "deploymentsFrozenAt": "2026-06-01T12:00:00Z",
+            "services": [{ "name": "api" }],
+            "monitors": [{ "name": "health" }],
+        }));
+        let req_row = slo_row(&req_slo);
+        assert!(req_row
+            .iter()
+            .any(|(k, v)| *k == "latencyThresholdInMilliseconds" && *v == json!(200)));
+        assert!(req_row
+            .iter()
+            .any(|(k, v)| *k == "goodRequestCount" && *v == json!(995.0)));
+        assert!(req_row
+            .iter()
+            .any(|(k, v)| *k == "deploymentsAllowed" && *v == json!(false)));
+        assert!(req_row
+            .iter()
+            .any(|(k, v)| *k == "deploymentsFrozenAt" && !v.is_null()));
+
+        // Metric SLO row leaves request-specific fields null.
+        let metric_slo = object(json!({
+            "_id": "slo-2",
+            "name": "Queue Depth",
+            "isEnabled": false,
+            "sliType": "Metric",
+            "targetPercentage": 99.0,
+            "windowType": "Rolling",
+            "windowDays": 14,
+            "latencyThresholdInMilliseconds": 200,
+            "deploymentsAllowed": true,
+        }));
+        let metric_row = slo_row(&metric_slo);
+        assert!(metric_row
+            .iter()
+            .any(|(k, v)| *k == "latencyThresholdInMilliseconds" && v.is_null()));
+        assert!(metric_row
+            .iter()
+            .any(|(k, v)| *k == "requestFilter" && v.is_null()));
+
+        // Card renders all monitor-rule, tier, status, window, and deployment variants.
+        let enabled_rule = object(json!({ "isEnabled": true }));
+        let disabled_rule = object(json!({ "isEnabled": false }));
+        let rules_all = [enabled_rule, disabled_rule];
+        let tier_row = object(json!({ "name": "Warning" }));
+        let c1 = card(
+            &req_slo,
+            "API Latency",
+            &Rules {
+                monitor: Some(&rules_all),
+                burn_rate: Some(&[]),
+                tiers: Some(std::slice::from_ref(&tier_row)),
+            },
+        );
+        assert_eq!(c1.heading, "API Latency");
+        assert!(!c1.facts.is_empty());
+
+        let c2 = card(
+            &metric_slo,
+            "Queue Depth",
+            &Rules {
+                monitor: None,
+                burn_rate: None,
+                tiers: None,
+            },
+        );
+        assert_eq!(c2.heading, "Queue Depth");
+
+        let archived = object(json!({
+            "isArchived": true,
+            "currentErrorBudgetPolicyTierName": "Freeze",
+        }));
+        let c3 = card(
+            &archived,
+            "Old SLO",
+            &Rules {
+                monitor: Some(&[]),
+                burn_rate: Some(&[]),
+                tiers: Some(&[]),
+            },
+        );
+        assert_eq!(c3.heading, "Old SLO");
+    }
 }

@@ -1247,3 +1247,75 @@ async fn whoever_may_not_read_a_record_is_not_told_of_it() -> TestResult {
     assert_eq!(fields(&pages, "name"), ["Internal"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_status_page_with_more_than_fifty_resources_counts_all_non_archived_ones() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let pool = &server.pool;
+    let now = Utc::now();
+    seed_pages(pool).await?;
+    let page = id("Shop status");
+    let up = operational(pool).await?;
+    let live = make(
+        pool,
+        "Monitor",
+        PROJECT_A,
+        monitor("Live API", &up, Some(now)),
+    )
+    .await?;
+    let gone = make(
+        pool,
+        "Monitor",
+        PROJECT_A,
+        and(
+            monitor("Archived API", &up, Some(now)),
+            json!({ "isArchived": true }),
+        ),
+    )
+    .await?;
+
+    // 52 live + 2 archived = 54 (>= MAX_RESOURCES=50), triggering count_as_oneuptime subtraction.
+    for order in 1..=52 {
+        make(
+            pool,
+            "StatusPageResource",
+            PROJECT_A,
+            json!({
+                "statusPageId": page,
+                "displayName": format!("Svc {order}"),
+                "monitorId": live,
+                "order": order,
+            }),
+        )
+        .await?;
+    }
+    for order in 53..=54 {
+        make(
+            pool,
+            "StatusPageResource",
+            PROJECT_A,
+            json!({
+                "statusPageId": page,
+                "displayName": format!("Old {order}"),
+                "monitorId": gone,
+                "order": order,
+            }),
+        )
+        .await?;
+    }
+
+    let props = person(vec![UserPermission::allow("ProjectOwner")]);
+    let told = server
+        .told(
+            &props,
+            "query_status_pages",
+            json!({ "statusPageId": page }),
+        )
+        .await?;
+    assert_eq!(fields(&told, "resourceCount"), ["52"], "{told}");
+    assert!(
+        told.contains("first 50 of the 52 resources on this page."),
+        "{told}"
+    );
+    Ok(())
+}

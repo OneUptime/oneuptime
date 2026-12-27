@@ -231,3 +231,28 @@ pub(crate) fn js_trim(text: &str) -> &str {
 pub(crate) fn encode_uri_component(text: &str) -> String {
     utf8_percent_encode(text, URI_COMPONENT).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_base_api::InMemoryAuthResolver;
+
+    #[tokio::test]
+    async fn resolve_caller_refuses_missing_credentials_with_401() {
+        let auth = InMemoryAuthResolver::new("caller-test");
+        let family = ToolFamily {
+            tools: "closed-loop MCP tools",
+            subject: "Closed-loop MCP tools",
+            makes_changes: true,
+        };
+        let err = resolve_caller(&auth, &ToolExecutionContext::default(), family)
+            .await
+            .err();
+        assert_eq!(err.as_ref().and_then(|e| e.status_code), Some(401));
+        assert!(
+            err.as_ref()
+                .is_some_and(|e| e.message.contains("API key or OAuth sign-in is required")),
+            "{err:?}"
+        );
+    }
+}
