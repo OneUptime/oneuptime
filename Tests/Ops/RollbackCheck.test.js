@@ -238,12 +238,7 @@ describe("what the migrations of the releases before 18.8 take away (typeorm_mig
 
       return [
         migration.name,
-        contractChangesOf({
-          up: statementsOf(sql),
-          down: [],
-          marker: null,
-          markerProblem: null,
-        }),
+        contractChangesOf({ up: statementsOf(sql), down: [] }),
       ];
     }),
   );

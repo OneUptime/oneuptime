@@ -69,9 +69,6 @@
 
 const CONTRACT_MARKER = /\bcontract:\s*unused since\s+v?(\d+\.\d+\.\d+)\b/gi;
 
-// A comment line that starts as a marker does, to say so when one names no release.
-const CONTRACT_MARKER_ATTEMPT = /(?:^|\n)[\s*]*contract\s*:/i;
-
 const MIGRATION_FILE = /^(\d{13})-.+\.ts$/;
 
 const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
@@ -95,32 +92,6 @@ const compareVersions = (a, b) => {
   }
 
   return 0;
-};
-
-/*
- * The first release that can follow `version`: its next patch. What a change
- * on main stops using is used by the release main is at (VERSION) and by no
- * release after it, so it is unused since this one.
- */
-const nextRelease = (version) => {
-  const numbers = versionNumbers(version);
-
-  return numbers ? `${numbers[0]}.${numbers[1]}.${numbers[2] + 1}` : null;
-};
-
-/*
- * The first major version whose migrations may drop what is unused since
- * `version`: the one after it if `version` is the first release of its major
- * (17.0.0: 18), else the one after that (18.3.1: 20).
- */
-const firstMajorThatMayDrop = (version) => {
-  const numbers = versionNumbers(version);
-
-  if (!numbers) {
-    return null;
-  }
-
-  return numbers[1] === 0 && numbers[2] === 0 ? numbers[0] + 1 : numbers[0] + 2;
 };
 
 // ---------------------------------------------------------------------------
@@ -478,11 +449,10 @@ const statementsOf = (literals) => {
 };
 
 /*
- * A migration's source, read: { up, down, marker, markerProblem }. up and
- * down are their statements, a line each; up is everything in the file but
- * down(). marker is the release a contract marker names (the latest, if
- * there are more), or null; markerProblem says what is wrong with the
- * markers, or is null.
+ * A migration's source, read: { up, down, marker }. up and down are their
+ * statements, a line each; up is everything in the file but down(). marker
+ * is the release a contract marker names (the latest, if there are more), or
+ * null.
  */
 const readMigration = (source) => {
   const scanned = scanSource(source);
@@ -499,45 +469,23 @@ const readMigration = (source) => {
     (inDown(literal.start) ? downLiterals : upLiterals).push(literal.text);
   }
 
-  const named = [];
-  let unnamed = null;
+  const releases = [];
 
   for (const comment of scanned.comments) {
-    let found = false;
     let match;
 
     CONTRACT_MARKER.lastIndex = 0;
     while ((match = CONTRACT_MARKER.exec(comment.text)) !== null) {
-      found = true;
-      named.push(match[1]);
-    }
-
-    if (!found && !unnamed && CONTRACT_MARKER_ATTEMPT.test(comment.text)) {
-      unnamed = comment.text
-        .replace(/\s+/g, " ")
-        .replace(/^[\s*]+/, "")
-        .trim();
+      releases.push(match[1]);
     }
   }
 
-  const releases = named
-    .filter((version, index) => {
-      return named.indexOf(version) === index;
-    })
-    .sort(compareVersions);
-  let markerProblem = null;
-
-  if (releases.length > 1) {
-    markerProblem = `has contract markers that name ${releases.join(" and ")}: write one, the release since which nothing uses anything it drops.`;
-  } else if (releases.length === 0 && unnamed) {
-    markerProblem = `has a comment that reads like a contract marker but names no release ("${unnamed.slice(0, 120)}"): write it as // contract: unused since <version>.`;
-  }
+  releases.sort(compareVersions);
 
   return {
     up: statementsOf(upLiterals),
     down: statementsOf(downLiterals),
     marker: releases.length > 0 ? releases[releases.length - 1] : null,
-    markerProblem: markerProblem,
   };
 };
 
@@ -642,13 +590,12 @@ const typeChangesOf = (clauses) => {
 };
 
 /*
- * Each statement of up() that changes a table, read: [{ statement, table,
- * create, dropTables, adds, drops, renames, renamedTo, types }].
+ * Each statement of up() that changes a table, read: [{ table, create,
+ * dropTables, adds, drops, renames, renamedTo, types }].
  */
 const tableChangesOf = (statements) => {
   return statements.map((statement) => {
     const read = {
-      statement: statement,
       table: null,
       create: null,
       dropTables: [],
@@ -779,7 +726,7 @@ const typeBefore = (down, table, column) => {
 
 /*
  * What a migration's up() does that the release before cannot run on: [{
- * kind, table, column, statement, says }], kind one of "drops a column",
+ * kind, table, column, says }], kind one of "drops a column",
  * "recreates a column", "drops a table", "renames a column", "renames a
  * table" and "changes a column's type". `migration` is what readMigration
  * returns, or a source.
@@ -817,13 +764,12 @@ const contractChangesOf = (migration) => {
       created.has(table) || (column !== null && added.has(key(table, column)))
     );
   };
-  const flag = (kind, table, column, statement, says) => {
+  const flag = (kind, table, column, says) => {
     if (!isNew(table, column)) {
       changes.push({
         kind: kind,
         table: table,
         column: column,
-        statement: statement,
         says: says,
       });
     }
@@ -831,13 +777,7 @@ const contractChangesOf = (migration) => {
 
   statements.forEach((change, index) => {
     for (const table of change.dropTables) {
-      flag(
-        "drops a table",
-        table,
-        null,
-        change.statement,
-        `drops the table "${table}"`,
-      );
+      flag("drops a table", table, null, `drops the table "${table}"`);
     }
 
     if (!change.table) {
@@ -852,7 +792,6 @@ const contractChangesOf = (migration) => {
           "recreates a column",
           table,
           column,
-          change.statement,
           `drops the column "${column}" of "${table}" and adds it back, which empties it`,
         );
       } else {
@@ -860,7 +799,6 @@ const contractChangesOf = (migration) => {
           "drops a column",
           table,
           column,
-          change.statement,
           `drops the column "${column}" of "${table}"`,
         );
       }
@@ -873,7 +811,6 @@ const contractChangesOf = (migration) => {
         "renames a column",
         table,
         rename.column,
-        change.statement,
         `renames the column "${rename.column}" of "${table}" to "${unquoted(rename.to)}"`,
       );
     }
@@ -883,7 +820,6 @@ const contractChangesOf = (migration) => {
         "renames a table",
         table,
         null,
-        change.statement,
         `renames the table "${table}" to "${change.renamedTo}"`,
       );
     }
@@ -899,7 +835,6 @@ const contractChangesOf = (migration) => {
         "changes a column's type",
         table,
         type.column,
-        change.statement,
         `changes the type of the column "${type.column}" of "${table}"${from ? ` from ${from}` : ""} to ${type.to}`,
       );
     }
@@ -915,61 +850,7 @@ const contractChangesOf = (migration) => {
 };
 
 // ---------------------------------------------------------------------------
-// The rule, for a new migration and for a rollback.
-
-/*
- * What is wrong with a new migration under the rule when it ships in a
- * release of `releaseVersion` (the VERSION the repository is at): [] when
- * nothing is. Each problem is a sentence that says what to do instead.
- */
-const contractProblemsOf = (source, releaseVersion) => {
-  const read = readMigration(source);
-  const problems = [];
-
-  if (read.markerProblem) {
-    problems.push(read.markerProblem);
-  }
-
-  if (read.marker) {
-    const release = versionNumbers(releaseVersion);
-    const major = firstMajorThatMayDrop(read.marker);
-
-    if (!release) {
-      problems.push(
-        `has a contract marker, unused since ${read.marker}, and which release it ships in cannot be told: VERSION is "${releaseVersion}", not a release.`,
-      );
-    } else if (release[0] < major) {
-      problems.push(
-        `drops what is unused since ${read.marker}, but it ships in ${release[0]}.x (VERSION is ${releaseVersion}). Every release of ${release[0] - 1}.x may upgrade straight to it and runs on its schema during the rollout, so it may drop only what nothing has used since ${release[0] - 1}.0.0. Keep it until ${major}.x, and drop it then.`,
-      );
-    }
-
-    return problems;
-  }
-
-  for (const change of contractChangesOf(read)) {
-    problems.push(
-      `${change.says}, and the release before runs on this schema - during a Helm rollout, and after a rollback - with what it had. ${INSTEAD[change.kind]} A migration that drops what no release uses any more is marked // contract: unused since <the first release that no longer uses it> (Docs/migrations/README.md, "The release before keeps working"). The statement: ${change.statement}`,
-    );
-  }
-
-  return problems;
-};
-
-// What to do instead, for each kind of change.
-const INSTEAD = {
-  "drops a column":
-    "Keep the column, nullable or with a default, and drop it in a later major version.",
-  "recreates a column":
-    "Change its type in place (ALTER COLUMN ... TYPE) where the release before reads and writes the new type - a longer character varying, or text - or add a column of the new type, and drop this one in a later major version.",
-  "drops a table": "Keep the table, and drop it in a later major version.",
-  "renames a column":
-    "Add the column under its new name, have this release write both, and drop the old one in a later major version.",
-  "renames a table":
-    "Keep the table under its name until a later major version.",
-  "changes a column's type":
-    "Add a column of the new type, have this release write both, and drop this one in a later major version.",
-};
+// The rule, for a rollback.
 
 /*
  * Why OneUptime `version` cannot run on the schema a migration leaves, or
@@ -992,30 +873,10 @@ const whyItBreaks = (source, version) => {
   return changes.length > 0 ? `it ${changes[0].says}` : null;
 };
 
-// The number of a migration's file name (1809185210000-Drop....ts), or null.
-const migrationNumberOf = (fileName) => {
-  const match = MIGRATION_FILE.exec(
-    String(fileName || "")
-      .split("/")
-      .pop(),
-  );
-
-  return match ? Number(match[1]) : null;
-};
-
 module.exports = {
   MIGRATION_FILE,
-  versionNumbers,
   compareVersions,
-  nextRelease,
-  firstMajorThatMayDrop,
-  scanSource,
   statementsOf,
-  readMigration,
-  unquoted,
-  tableChangesOf,
   contractChangesOf,
-  contractProblemsOf,
   whyItBreaks,
-  migrationNumberOf,
 };

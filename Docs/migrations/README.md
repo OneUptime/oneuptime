@@ -56,6 +56,8 @@ The release before a migration runs on the schema the migration leaves. During a
 - **A changed type is a new column too**, unless the previous release reads and writes the new type identically (for example, widening `character varying` or changing it to `text`).
 - **A table** stays when its model is removed and is dropped in a later major version ([Dropping a table](#dropping-a-table)).
 
+Each pull request holds every migration to this (`no_migration_takes_away_what_the_release_before_uses` in [`rollback_check.rs`](../../rust/crates/ou-ops/tests/ops/rollback_check.rs)). One that drops, renames or retypes a column or a table that it did not make itself is refused, unless its marker names the first release of the previous major version or an earlier one. `oneuptime rollback` reads migrations with the same code. That code does not know a wider text as harmless yet: the first migration that widens a column teaches it.
+
 Each release is verified end-to-end by `test-previous-release-on-new-schema` ([`release.yml`](../../.github/workflows/release.yml)), which runs the previous release's smoke suite against a database migrated by the new release ([RELEASING.md](../../RELEASING.md#when-the-release-run-fails)).
 
 ### Indexes and foreign keys on existing tables
