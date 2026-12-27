@@ -1530,6 +1530,77 @@ async fn the_card_says_on_which_status_pages_an_incident_episode_shows() -> Test
     Ok(())
 }
 
+/// A workflow that waits for a change of a monitor is listed where a change of the status starts
+/// it: where it watches no field, or the status among others, whatever its fields are set to and
+/// though they are stored as text.
+#[tokio::test]
+async fn the_card_lists_a_workflow_where_a_change_of_the_status_starts_it() -> TestResult {
+    let shop = ou_testkit::or_skip!(Shop::new().await?);
+    let watching = [
+        ("nothing", json!({}), true),
+        ("no field", json!({ "listen-on": {} }), true),
+        (
+            "the status",
+            json!({ "listen-on": { "currentMonitorStatusId": true } }),
+            true,
+        ),
+        (
+            "the status by its name",
+            json!({ "listen-on": { "currentMonitorStatus": true } }),
+            true,
+        ),
+        (
+            "the status, set to false",
+            json!({ "listen-on": { "name": true, "currentMonitorStatusId": false } }),
+            true,
+        ),
+        (
+            "the status, as text",
+            json!({ "listen-on": r#"{"currentMonitorStatusId":true}"# }),
+            true,
+        ),
+        ("the name", json!({ "listen-on": { "name": true } }), false),
+        (
+            "the name, set to false",
+            json!({ "listen-on": { "name": false } }),
+            false,
+        ),
+        (
+            "the name, as text",
+            json!({ "listen-on": r#"{"name":true}"# }),
+            false,
+        ),
+    ];
+    for (name, arguments, _) in &watching {
+        sqlx::query(
+            r#"INSERT INTO "Workflow" ("version", "projectId", "name", "slug", "isEnabled",
+                   "isArchived", "triggerId", "triggerArguments")
+               VALUES (1, $1, $2, $2, TRUE, FALSE, 'monitor-on-update', $3)"#,
+        )
+        .bind(PROJECT)
+        .bind(name)
+        .bind(arguments)
+        .execute(&shop.site.world.pool)
+        .await?;
+    }
+
+    let owner = shop.site.with(ADA, "ProjectOwner")?;
+    let card = shop.site.card(&owner, shop.monitor).await?;
+    let listed: Vec<&str> = card["workflows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|workflow| workflow["name"].as_str())
+        .collect();
+    let started: Vec<&str> = watching
+        .iter()
+        .filter(|(_, _, starts)| *starts)
+        .map(|(name, ..)| *name)
+        .collect();
+    assert_eq!(listed, started);
+    Ok(())
+}
+
 /// A new episode starts the workflows that wait for one of its kind, and the card lists them beside
 /// those of the incident or alert that opens it: none for an episode that a privacy rule for
 /// episodes makes private, and those of one that is not though a private record opens it. Of that

@@ -29,6 +29,7 @@ use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::WorkspaceEventType;
 use ou_model_hooks::service_references::monitor_depends_on_sql;
 use ou_notifications::ComingRecord;
+use ou_workflow::record_events::hears_of_change;
 use sqlx::{PgPool, Row};
 
 const MAX_CARD_ROWS: i64 = 10_000;
@@ -99,7 +100,7 @@ pub(super) struct LoadedWorkflow {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) trigger_id: String,
-    pub(super) trigger_arguments: Value,
+    pub(super) trigger_arguments: Map<String, Value>,
 }
 
 /// A status page with the monitor on it.
@@ -1082,24 +1083,12 @@ async fn read_enabled_workflows(
             id,
             name: name.unwrap_or_default(),
             trigger_id: trigger_id.unwrap_or_default(),
-            trigger_arguments: trigger_arguments.unwrap_or(Value::Null),
+            trigger_arguments: match trigger_arguments {
+                Some(Value::Object(arguments)) => arguments,
+                _ => Map::new(),
+            },
         })
         .collect())
-}
-
-fn workflow_watches_monitor_status(args: &Value) -> bool {
-    let Some(listen_on) = args.get("listen-on").and_then(Value::as_object) else {
-        return true;
-    };
-    let watched: Vec<&str> = listen_on
-        .iter()
-        .filter(|(_, v)| v.as_bool() == Some(true))
-        .map(|(k, _)| k.as_str())
-        .collect();
-    watched.is_empty()
-        || watched
-            .iter()
-            .any(|k| *k == "currentMonitorStatusId" || *k == "currentMonitorStatus")
 }
 
 /// What the opening of `event` starts workflows by: itself, and the episode it is grouped into,
@@ -1133,13 +1122,17 @@ fn match_triggered_workflows(
             starting.extend(shown.flat_map(workflow_triggers_of));
         }
     }
+    let monitors = find_table("Monitor");
     workflows
         .iter()
         .filter_map(|workflow| {
             let trigger_id = workflow.trigger_id.as_str();
             let (_, trigger) = WORKFLOW_TRIGGERS.iter().find(|(id, _)| *id == trigger_id)?;
+            let arguments = &workflow.trigger_arguments;
             let hears_of_it = !trigger_id.starts_with("monitor-on-")
-                || workflow_watches_monitor_status(&workflow.trigger_arguments);
+                || monitors.is_some_and(|table| {
+                    hears_of_change(arguments, table, "currentMonitorStatusId")
+                });
             if !hears_of_it || !starting.contains(trigger) {
                 return None;
             }
