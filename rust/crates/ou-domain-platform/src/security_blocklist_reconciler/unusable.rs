@@ -96,3 +96,41 @@ impl DestinationAdapter for UnusableDestination {
         Err(self.why.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unusable_destination_reports_reason_and_endpoint_enforcement_scope() {
+        let id = Uuid::new_v4();
+        let defender = UnusableDestination::new(
+            provider_name::MICROSOFT_DEFENDER,
+            id,
+            "Defender".to_string(),
+            "missing tenant ID".to_string(),
+        );
+        assert_eq!(defender.key(), format!("MicrosoftDefender:{id}"));
+        assert_eq!(defender.provider(), provider_name::MICROSOFT_DEFENDER);
+        assert_eq!(defender.name(), "Defender");
+        assert_eq!(defender.connection_id(), Some(id));
+        assert!(defender.enforces_on_every_machine());
+
+        let cloudflare = UnusableDestination::new(
+            provider_name::CLOUDFLARE,
+            id,
+            "Cloudflare".to_string(),
+            "bad token".to_string(),
+        );
+        assert!(!cloudflare.enforces_on_every_machine());
+        assert!(matches!(
+            cloudflare.supports(IndicatorType::IpAddress, Action::Block, "198.51.100.1"),
+            SupportVerdict::Unsupported { ref reason, .. } if reason == "bad token"
+        ));
+        assert!(cloudflare.prepare().await.is_err());
+        assert!(cloudflare.capacity().await.is_err());
+        assert!(cloudflare.read_back().await.is_err());
+        assert!(cloudflare.apply(&[]).await.is_err());
+        assert!(cloudflare.remove(&[]).await.is_err());
+    }
+}

@@ -789,10 +789,68 @@ pub(crate) fn decrypt_secrets_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security_connectors::transport::{HttpRequest, TransportError};
+    use std::collections::BTreeMap;
+
+    #[derive(Debug)]
+    struct UnusedTransport;
+
+    #[async_trait]
+    impl ConnectorTransport for UnusedTransport {
+        async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            Err(TransportError::new("unused"))
+        }
+    }
 
     #[test]
     fn to_defender_address_expands_ipv6_to_eight_groups() {
         assert_eq!(to_defender_address("203.0.113.7"), "203.0.113.7");
         assert_eq!(to_defender_address("2001:db8::1"), "2001:db8:0:0:0:0:0:1");
+    }
+
+    #[test]
+    fn indicator_failure_handles_429_disabled_feature_auth_hint_and_redacts_secrets() {
+        let client = DefenderEndpointClient::new(
+            "11111111-1111-4111-8111-111111111111".to_string(),
+            "22222222-2222-4222-8222-222222222222".to_string(),
+            "super-secret-def".to_string(),
+            "public",
+            Arc::new(UnusedTransport),
+        );
+        assert!(client.is_ok(), "{client:?}");
+        let Ok(client) = client else {
+            return;
+        };
+
+        let mut headers = BTreeMap::new();
+        headers.insert("retry-after".to_string(), "45".to_string());
+        let throttled = client.indicator_failure(
+            "Microsoft Defender indicator list",
+            &HttpResponse::new(429, "slow down", headers),
+            "tok-def",
+        );
+        assert!(throttled.message.contains("100 calls a minute"));
+        assert!(throttled.message.contains("wait"));
+
+        let disabled = client.indicator_failure(
+            "Microsoft Defender indicator write",
+            &HttpResponse::new(
+                400,
+                json!({ "error": { "code": "DisabledFeature", "message": "feature off" } })
+                    .to_string(),
+                BTreeMap::new(),
+            ),
+            "tok-def",
+        );
+        assert!(disabled.message.contains("Custom network indicators"));
+
+        let denied = client.indicator_failure(
+            "Microsoft Defender indicator write",
+            &HttpResponse::new(403, "forbidden super-secret-def tok-def", BTreeMap::new()),
+            "tok-def",
+        );
+        assert!(denied.message.contains("Ti.ReadWrite.All"));
+        assert!(!denied.message.contains("super-secret-def"));
+        assert!(!denied.message.contains("tok-def"));
     }
 }
