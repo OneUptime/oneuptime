@@ -36,7 +36,7 @@ flowchart TB
 - **Einstellungen**: **Eigentümerregeln**, **Beschriftungsregeln** und der projektweite Schalter **Sitzungswiedergabe**.
 - **Erweitert**: **Archiviert**, die Anwendungen, die Sie archiviert haben.
 
-Das Seitenmenü einer Anwendung gliedert ihre Seiten so; **Entwickler** und **Erweitert** sind anfangs eingeklappt:
+Das Seitenmenü einer Anwendung gliedert ihre Seiten so. Nur **Grundlegend** und **Observability** sind anfangs geöffnet. Jeder andere Abschnitt ist anfangs eingeklappt und öffnet sich von selbst, sobald Sie auf einer seiner Seiten sind:
 
 | Abschnitt | Seiten |
 | --- | --- |

@@ -36,7 +36,7 @@ flowchart TB
 - **Indstillinger**: **Ejerregler**, **Etiketregler** og projektets fælles **Sessionsafspilning**-kontakt.
 - **Avanceret**: **Arkiveret**, de applikationer, du har arkiveret.
 
-En applikations egen sidemenu grupperer dens sider sådan; **Udvikler** og **Avanceret** er foldet sammen fra start:
+En applikations egen sidemenu grupperer dens sider sådan. Kun **Grundlæggende** og **Observabilitet** er åbne fra start. Alle andre sektioner er foldet sammen fra start, og en sektion åbner af sig selv, når du er på en af dens sider:
 
 | Sektion | Sider |
 | --- | --- |

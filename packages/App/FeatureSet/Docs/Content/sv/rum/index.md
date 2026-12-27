@@ -36,7 +36,7 @@ flowchart TB
 - **Inställningar**: **Ägarregler**, **Etikettregler** och projektets gemensamma **Sessionsuppspelning**-reglage.
 - **Avancerad**: **Arkiverad**, de applikationer du har arkiverat.
 
-En applikations egen sidomeny grupperar dess sidor så här; **Utvecklare** och **Avancerad** är hopfällda från början:
+En applikations egen sidomeny grupperar dess sidor så här. Bara **Grundläggande** och **Observerbarhet** är öppna från början. Alla andra avsnitt är hopfällda från början, och ett avsnitt öppnas av sig självt när du är på en av dess sidor:
 
 | Avsnitt | Sidor |
 | --- | --- |

@@ -36,7 +36,7 @@ Ouvrez **Produits → Ressources → Surveillance des utilisateurs réels**. **T
 - **Paramètres** : **Règles de propriétaire**, **Règles d'étiquettes** et l'interrupteur **Relecture de session** de tout le projet.
 - **Avancé** : **Archivé**, les applications que vous avez archivées.
 
-Le menu latéral d'une application regroupe ses pages ainsi ; **Développeurs** et **Avancé** sont repliés au départ :
+Le menu latéral d'une application regroupe ses pages ainsi. Seules **Basique** et **Observabilité** sont ouvertes au départ. Toutes les autres sections sont repliées au départ, et une section s'ouvre d'elle-même dès que vous êtes sur l'une de ses pages :
 
 | Section | Pages |
 | --- | --- |

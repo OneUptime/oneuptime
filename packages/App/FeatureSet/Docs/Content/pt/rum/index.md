@@ -36,7 +36,7 @@ Abra **Produtos → Recursos → Monitoramento de Usuários Reais**. **Todos os 
 - **Configurações**: **Regras de proprietário**, **Regras de Rótulos** e a chave **Reprodução de sessões** de todo o projeto.
 - **Avançado**: **Arquivado**, as aplicações que você arquivou.
 
-O menu lateral de uma aplicação agrupa as páginas dela assim; **Desenvolvedores** e **Avançado** começam recolhidas:
+O menu lateral de uma aplicação agrupa as páginas dela assim. Apenas **Básico** e **Observabilidade** começam abertas. Todas as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela:
 
 | Seção | Páginas |
 | --- | --- |
