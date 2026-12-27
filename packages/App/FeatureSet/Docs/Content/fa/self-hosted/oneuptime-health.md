@@ -1097,7 +1097,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
 kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 ```
 
-بگذارید Let's Encrypt به پورت ۸۰ متعادل‌کنندهٔ بار خوشه برسد، و پروکسی جلوی OneUptime `/.well-known/acme-challenge/` را عبور دهد. بگذارید پادهای OneUptime از راه HTTPS به `acme-v02.api.letsencrypt.org` برسند.
+بگذارید Let's Encrypt به پورت ۸۰ متعادل‌کننده بار خوشه برسد، و پروکسی جلوی OneUptime `/.well-known/acme-challenge/` را عبور دهد. بگذارید پادهای OneUptime از راه HTTPS به `acme-v02.api.letsencrypt.org` برسند.
 :::
 
 نیازی به راه‌اندازی دوباره نیست: OneUptime خودش دوباره تلاش می‌کند، حداکثر شش ساعت پس از آخرین تلاش. **شبکه و دامنه‌ها** دامنه‌های سفارشی‌ای را که هنوز تمدید نمی‌شوند بر اساس علت می‌شمارد.
