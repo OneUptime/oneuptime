@@ -8,8 +8,8 @@ use super::search_sampler::{
     format_search_http_error, group_indices, is_backing_index, is_search_field_excluded,
     is_search_group_excluded, matches_glob, plaintext_url_of, read_access_control,
     read_data_streams, read_listed_indices, read_search_connection, read_search_engine,
-    read_total_hits, sample_search_store, search_get, to_index_pattern, SearchAccessControl,
-    SearchGetError,
+    read_total_hits, sample_search_store_with_policy, search_get, to_index_pattern,
+    SearchAccessControl, SearchGetError,
 };
 use super::sql_sampler::{
     mysql_ro_query, quote_mysql_identifier, quote_postgres_identifier, quote_sql_server_identifier,
@@ -33,6 +33,22 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn sample_search_store(
+    kind: &str,
+    connection_string: &str,
+    options: &CompiledScanOptions,
+    trusted_cas: &TrustedCas,
+) -> Result<ContentScanResult, String> {
+    sample_search_store_with_policy(
+        kind,
+        connection_string,
+        options,
+        trusted_cas,
+        &loopback_search_ssrf_policy(),
+    )
+    .await
+}
 
 const TDS_INT: [u8; 2] = [0x26, 4];
 const TDS_NVARCHAR: [u8; 8] = [0xe7, 200, 0, 0x09, 0x04, 0xd0, 0x00, 0x34];

@@ -281,10 +281,11 @@ async fn scans_mock_elasticsearch_with_get_only_posture_and_classification() -> 
         "findNamesAndAddresses": false
     });
 
-    let report = scan_store(
+    let report = scan_store_with_policy(
         &work,
         &|k| (k == "SEARCH_URL").then(|| search_url.clone()),
         &TrustedCas::default(),
+        &loopback_search_ssrf_policy(),
     )
     .await
     .ok_or("expected report")?;
@@ -500,7 +501,7 @@ async fn search_sampler_refuses_http_redirects_without_following() -> TestResult
     let redirect_addr = serve(redirect_app).await?;
 
     let es_url = format!("http://elastic:SearchSecretPw1@{redirect_addr}");
-    let report = scan_store(
+    let report = scan_store_with_policy(
         &json!({
             "dataStoreId": STORE_ID,
             "kind": "Elasticsearch",
@@ -511,6 +512,7 @@ async fn search_sampler_refuses_http_redirects_without_following() -> TestResult
         }),
         &|k| (k == "ES_REDIRECT_URL").then(|| es_url.clone()),
         &TrustedCas::default(),
+        &loopback_search_ssrf_policy(),
     )
     .await
     .ok_or("expected scan report")?;
@@ -665,11 +667,12 @@ async fn search_sampler_runs_synthetic_onnx_model_for_free_text_names_and_addres
     let work = read_probe_store_work(&raw_work).ok_or("expected parsed work")?;
     let model = build_synthetic_probe_model_context()?;
 
-    let report = scan_parsed_store_with_model(
+    let report = scan_parsed_store_with_model_and_policy(
         &work,
         &|k| (k == "SEARCH_NER_URL").then(|| search_url.clone()),
         &TrustedCas::default(),
         Some(model),
+        &loopback_search_ssrf_policy(),
     )
     .await;
 
@@ -745,11 +748,12 @@ async fn sql_sampler_runs_synthetic_onnx_model_on_real_postgres() -> TestResult 
     let work = read_probe_store_work(&raw_work).ok_or("expected parsed work")?;
     let model = build_synthetic_probe_model_context()?;
 
-    let report = scan_parsed_store_with_model(
+    let report = scan_parsed_store_with_model_and_policy(
         &work,
         &|k| (k == "PG_NER_URL").then(|| pg_url.clone()),
         &TrustedCas::default(),
         Some(model),
+        &probe_search_ssrf_policy(),
     )
     .await;
 
@@ -789,5 +793,87 @@ async fn sql_sampler_runs_synthetic_onnx_model_on_real_postgres() -> TestResult 
     assert!(!serialized.contains("14 Calle Mayor"));
     assert!(!serialized.contains("Alice Vance"));
     assert!(!serialized.contains("22 Avenida Prado"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_sampler_blocks_loopback_metadata_and_forbidden_targets_while_allowing_private_lan(
+) -> TestResult {
+    let sentinel_hits = Arc::new(AtomicUsize::new(0));
+    let sentinel_hits_bg = Arc::clone(&sentinel_hits);
+    let sentinel_app = Router::new().fallback(move || {
+        let hits = Arc::clone(&sentinel_hits_bg);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::OK, "{}")
+        }
+    });
+    let sentinel_addr = serve(sentinel_app).await?;
+    let loopback_url = format!("http://{sentinel_addr}");
+
+    // Production `scan_store` must refuse loopback targets before sending any request.
+    let report = scan_store(
+        &json!({
+            "dataStoreId": STORE_ID,
+            "kind": "Elasticsearch",
+            "engine": "search",
+            "probeConnectionVariable": "SEARCH_SSRF_URL",
+            "fingerprintKey": "project-fp-key",
+            "findNamesAndAddresses": false
+        }),
+        &|k| (k == "SEARCH_SSRF_URL").then(|| loopback_url.clone()),
+        &TrustedCas::default(),
+    )
+    .await
+    .ok_or("expected scan report")?;
+    let err = report.error.as_deref().ok_or("expected SSRF refusal")?;
+    assert!(
+        err.contains("SSRF policy") || err.contains("disallowed"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        sentinel_hits.load(Ordering::SeqCst),
+        0,
+        "loopback search target must never be contacted"
+    );
+
+    let policy = probe_search_ssrf_policy();
+    for forbidden in [
+        "http://127.0.0.1:9200",
+        "http://[::1]:9200",
+        "http://localhost:9200",
+        "http://localhost..:9200",
+        "http://169.254.169.254:80",
+        "http://168.63.129.16:80",
+        "http://192.0.0.192:80",
+        "http://100.100.100.200:80",
+        "http://[fd00:ec2::254]:80",
+        "http://[fd00:ec2::253]:80",
+        "http://[fd20:ce::254]:80",
+        "http://[::ffff:169.254.169.254]:80",
+        "http://[64:ff9b::169.254.169.254]:80",
+        "http://[2002:a9fe:a9fe::1]:80",
+        "http://metadata.google.internal:80",
+        "http://custom.google.internal:80",
+        "http://0.0.0.0:9200",
+    ] {
+        let parsed = Url::parse(forbidden)?;
+        assert!(
+            resolve_and_pin_search_host(&parsed, &policy).await.is_err(),
+            "expected SSRF refusal for {forbidden}"
+        );
+    }
+
+    // Customer-network private LAN search clusters remain allowed on probes.
+    for allowed in [
+        "https://10.20.30.40:9200",
+        "https://172.16.5.9:9200",
+        "https://192.168.1.50:9200",
+        "https://[fd12:3456::10]:9200",
+    ] {
+        let parsed = Url::parse(allowed)?;
+        let ips = resolve_and_pin_search_host(&parsed, &policy).await?;
+        assert_eq!(ips.len(), 1, "expected pinned IP for {allowed}");
+    }
     Ok(())
 }
