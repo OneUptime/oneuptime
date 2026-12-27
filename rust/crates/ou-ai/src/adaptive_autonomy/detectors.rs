@@ -2,11 +2,9 @@
 //! half of Node's `Utils/AI/AdaptiveAutonomyPolicy.ts`).
 //!
 //! A detector whose findings people keep dismissing is held to a higher bar, and one whose
-//! findings nearly all are is silent for two weeks; both ease off as the noise does. A finding
-//! dismissed again and again is silenced alone. Fewer than 20 verdicts of the last 30 days
-//! raise no bar.
-
-use std::collections::HashMap;
+//! findings nearly all are is silent for two weeks; both ease off as the noise does. Fewer than 20
+//! verdicts of the last 30 days raise no bar. How long one finding stays quiet after a dismissal is
+//! the scan's to say ([`crate::insight_scan::store::DISMISSED_COOLDOWN_DAYS`]).
 
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::js;
@@ -64,10 +62,6 @@ const STEP: f64 = 0.25;
 const LOWERED_A_DAY: f64 = 0.05;
 /// How long a silenced detector stays so with nothing new to judge it by.
 const SILENCED_DAYS: f64 = 14.0;
-/// How many times one finding has to be dismissed to be silenced alone.
-const MIN_DISMISSALS_OF_ONE: usize = 5;
-/// The most findings silenced alone.
-const MAX_SILENCED_FINDINGS: usize = 50;
 
 /// A person's verdict on an insight.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +70,6 @@ pub struct Verdict {
     pub is_dismissed: bool,
     /// When.
     pub at: DateTime<Utc>,
-    /// Which finding it was of: the same one is filed again under the same.
-    pub fingerprint: Option<String>,
 }
 
 /// What was done with a detector (`DetectorNoiseTuningAction`).
@@ -125,8 +117,6 @@ pub struct DetectorTuning {
     pub bar: f64,
     /// Whether it files nothing.
     pub is_silenced: bool,
-    /// The findings it files no more.
-    pub silenced_findings: Vec<String>,
     /// The share of its insights people dismissed.
     pub dismissed_share: Option<f64>,
     /// How many they judged.
@@ -153,15 +143,6 @@ impl DetectorTuning {
                 .and_then(Value::as_f64)
                 .map_or(LOWEST_BAR, held_bar),
             is_silenced: kept.get("suppressed") == Some(&Value::Bool(true)),
-            silenced_findings: kept
-                .get("suppressedFingerprints")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|fingerprint| !fingerprint.trim().is_empty())
-                .map(str::to_string)
-                .collect(),
             dismissed_share: kept.get("dismissRate").and_then(Value::as_f64),
             verdicts: kept
                 .get("verdictCount")
@@ -179,7 +160,6 @@ impl DetectorTuning {
         json!({
             "sensitivityMultiplier": js::number_value(self.bar),
             "suppressed": self.is_silenced,
-            "suppressedFingerprints": self.silenced_findings,
             "dismissRate": self.dismissed_share.map(js::number_value),
             "verdictCount": self.verdicts,
             "lastEvaluatedAt": self.evaluated_at.map(iso_time),
@@ -191,10 +171,7 @@ impl DetectorTuning {
 
     /// Whether it is that of a detector nobody judged: the one a detector has with none kept.
     pub fn is_default(&self) -> bool {
-        self.bar == LOWEST_BAR
-            && !self.is_silenced
-            && self.silenced_findings.is_empty()
-            && self.verdicts == 0
+        self.bar == LOWEST_BAR && !self.is_silenced && self.verdicts == 0
     }
 }
 
@@ -223,37 +200,6 @@ fn days_between(from: Option<DateTime<Utc>>, to: DateTime<Utc>) -> f64 {
     from.map_or(0.0, |from| {
         ((to - from).num_milliseconds() as f64 / 86_400_000.0).max(0.0)
     })
-}
-
-/// The findings people dismissed again and again, the most dismissed first.
-fn noisy_findings(verdicts: &[&Verdict]) -> Vec<String> {
-    let mut by_finding: HashMap<&str, (usize, usize)> = HashMap::new();
-    for verdict in verdicts {
-        let Some(finding) = verdict.fingerprint.as_deref().map(str::trim) else {
-            continue;
-        };
-        if finding.is_empty() {
-            continue;
-        }
-        let (dismissed, judged) = by_finding.entry(finding).or_default();
-        *judged += 1;
-        *dismissed += usize::from(verdict.is_dismissed);
-    }
-    let mut noisy: Vec<(&str, usize)> = by_finding
-        .into_iter()
-        .filter(|(_, (dismissed, judged))| {
-            *dismissed >= MIN_DISMISSALS_OF_ONE && *dismissed as f64 / *judged as f64 >= SILENCED_AT
-        })
-        .map(|(finding, (dismissed, _))| (finding, dismissed))
-        .collect();
-    noisy.sort_by(|(a, dismissed_a), (b, dismissed_b)| {
-        dismissed_b.cmp(dismissed_a).then_with(|| a.cmp(b))
-    });
-    noisy
-        .into_iter()
-        .take(MAX_SILENCED_FINDINGS)
-        .map(|(finding, _)| finding.to_string())
-        .collect()
 }
 
 /// Tunes a detector tuned as `before` by people's `verdicts` on what it filed, at `now`
@@ -353,15 +299,11 @@ pub fn tune(before: Option<&DetectorTuning>, verdicts: &[Verdict], now: DateTime
             (was.bar, false, action)
         }
     };
-    let silenced_findings = noisy_findings(&verdicts);
-    let has_changed = bar != was.bar
-        || is_silenced != was.is_silenced
-        || silenced_findings != was.silenced_findings;
+    let has_changed = bar != was.bar || is_silenced != was.is_silenced;
     Tuned {
         tuning: DetectorTuning {
             bar,
             is_silenced,
-            silenced_findings,
             dismissed_share: share,
             verdicts: verdicts.len(),
             evaluated_at: Some(now),
@@ -386,7 +328,6 @@ pub fn audit_note(
         is_silenced,
         dismissed_share,
         verdicts,
-        silenced_findings,
         ..
     } = &tuned.tuning;
     let share = dismissed_share.map_or_else(
@@ -395,9 +336,8 @@ pub fn audit_note(
     );
     let dismissed = js::round(dismissed_share.unwrap_or_default() * *verdicts as f64);
     format!(
-        "Adaptive Autonomy detector tuning for {detector} (project {project_id}): action={}, multiplier={was:.2}x->{bar:.2}x, suppressed={is_silenced}, dismissRate={share} ({dismissed}/{verdicts} over {LOOKBACK_DAYS}d), suppressedFingerprints={}.",
-        tuned.action.as_str(),
-        silenced_findings.len()
+        "Adaptive Autonomy detector tuning for {detector} (project {project_id}): action={}, multiplier={was:.2}x->{bar:.2}x, suppressed={is_silenced}, dismissRate={share} ({dismissed}/{verdicts} over {LOOKBACK_DAYS}d).",
+        tuned.action.as_str()
     )
 }
 
@@ -409,13 +349,12 @@ mod tests {
         DateTime::from_timestamp(1_797_494_700, 0).unwrap_or_default()
     }
 
-    /// `dismissed` and `confirmed` verdicts, each on a finding of its own, given a day ago.
+    /// `dismissed` and `confirmed` verdicts, given a day ago.
     fn verdicts(dismissed: usize, confirmed: usize) -> Vec<Verdict> {
         (0..dismissed + confirmed)
             .map(|index| Verdict {
                 is_dismissed: index < dismissed,
                 at: now() - Duration::days(1),
-                fingerprint: Some(format!("finding-{index}")),
             })
             .collect()
     }
@@ -514,29 +453,6 @@ mod tests {
     }
 
     #[test]
-    fn one_finding_dismissed_again_and_again_is_silenced_alone() {
-        let mut all = verdicts(0, 14);
-        for (finding, times) in [("b", 5), ("a", 5), ("c", 6), ("d", 4)] {
-            for _ in 0..times {
-                all.push(Verdict {
-                    is_dismissed: true,
-                    at: now(),
-                    fingerprint: Some(finding.to_string()),
-                });
-            }
-        }
-        // Confirmed once: 5 in 6 is under 85%.
-        all.push(Verdict {
-            is_dismissed: false,
-            at: now(),
-            fingerprint: Some("b".to_string()),
-        });
-        let tuned = tune(None, &all, now());
-        assert_eq!(tuned.tuning.silenced_findings, ["c", "a"]);
-        assert!(tuned.has_changed);
-    }
-
-    #[test]
     fn a_tuning_is_read_back_as_it_was_kept() {
         let tuned = tuned(Some(&at_bar(2.0)), 14, 6);
         let kept = tuned.tuning.to_json(tuned.action);
@@ -550,5 +466,17 @@ mod tests {
             Some((3.0, false))
         );
         assert_eq!(DetectorTuning::parse(&json!("2")), None);
+    }
+
+    #[test]
+    fn a_tuning_kept_with_findings_silenced_alone_is_read_without_them() {
+        let kept = tuned(None, 14, 6).tuning.to_json(TuningAction::Raised);
+        assert_eq!(kept.get("suppressedFingerprints"), None);
+        let mut kept_before = kept.clone();
+        kept_before["suppressedFingerprints"] = json!(["new-exception:checkout"]);
+        assert_eq!(
+            DetectorTuning::parse(&kept_before),
+            DetectorTuning::parse(&kept)
+        );
     }
 }

@@ -722,7 +722,6 @@ impl InsightScanner {
             cache: self.look_claims.as_deref(),
             kept: self.cache.as_deref(),
             sensitivity_multiplier: LOWEST_BAR,
-            suppressed_fingerprints: &[],
             set_apart: &set_apart,
         };
         let kept = self.cache.as_deref().map(Kept);
@@ -743,21 +742,12 @@ impl InsightScanner {
                 );
                 continue;
             }
-            let silenced: &[String] = tuning
-                .as_ref()
-                .map_or(&[], |tuning| tuning.silenced_findings.as_slice());
             let tuned = DetectorContext {
-                sensitivity_multiplier: tuning.as_ref().map_or(LOWEST_BAR, |tuning| tuning.bar),
-                suppressed_fingerprints: silenced,
+                sensitivity_multiplier: tuning.map_or(LOWEST_BAR, |tuning| tuning.bar),
                 ..ctx
             };
             match detector.detect(&tuned).await {
-                // A finding people silenced is not filed again.
-                Ok(found) => candidates.extend(
-                    found
-                        .into_iter()
-                        .filter(|candidate| !silenced.contains(&candidate.fingerprint)),
-                ),
+                Ok(found) => candidates.extend(found),
                 Err(error) => tracing::error!(
                     project_id = %project.id,
                     insight_type = detector.insight_type(),
