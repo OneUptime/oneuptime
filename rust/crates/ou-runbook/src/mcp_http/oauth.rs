@@ -244,3 +244,22 @@ fn js_number_of(text: &str) -> f64 {
         false => f64::NAN,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_token_debug_redacts_access_token() {
+        let token = CachedToken {
+            access_token: "super-secret-oauth-access-token".to_string(),
+            expires_at: Instant::now(),
+        };
+        let rendered = format!("{token:?}");
+        assert!(
+            !rendered.contains("super-secret-oauth-access-token"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("access_token_set: true"), "{rendered}");
+    }
+}

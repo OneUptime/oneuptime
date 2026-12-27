@@ -199,3 +199,96 @@ async fn an_agent_that_is_gone_gives_its_place_up() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn ai_agent_registration_caps_and_stale_resource_reclaim_are_enforced() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool);
+    let project = server.project().await?;
+
+    // 1. Hourly cap (30) on KubernetesAiAgent refuses the 31st registration with agent_cap_reached.
+    for i in 0..30 {
+        let cid = Uuid::new_v4();
+        let cname = format!("k8s-cap-{i}");
+        sqlx::query(
+            r#"INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier")
+               VALUES ($1, 1, $2, $3, $3, $3)"#,
+        )
+        .bind(cid)
+        .bind(project.id)
+        .bind(&cname)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "KubernetesAiAgent" (_id, version, "projectId", "kubernetesClusterId", "keyHash", "connectionStatus", "createdAt", "lastAliveAt")
+               VALUES (gen_random_uuid(), 1, $1, $2, 'k', 'connected', now(), now())"#,
+        )
+        .bind(project.id)
+        .bind(cid)
+        .execute(&pool)
+        .await?;
+    }
+    let (status, _, body) = server
+        .post(
+            "/kubernetes-ai-agent-ingest/register",
+            &project,
+            &json!({ "clusterName": "k8s-cap-overflow" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["reason"], "agent_cap_reached", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("in the last hour"),
+        "{body}"
+    );
+
+    // 2. Total cap (250) on ResourceAiAgent reclaims a stale agent (>7 days silent) to make room,
+    //    then refuses once all 250 agents are recently active.
+    let old_created = Utc::now() - Duration::days(10);
+    let stale_alive = Utc::now() - Duration::days(8);
+    let fresh_alive = Utc::now() - Duration::hours(12);
+    for i in 0..250 {
+        let alive = if i == 0 { stale_alive } else { fresh_alive };
+        let ident = format!("docker-cap-{i}");
+        sqlx::query(
+            r#"INSERT INTO "ResourceAiAgent" (_id, version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "keyHash", "connectionStatus", "createdAt", "lastAliveAt")
+               VALUES (gen_random_uuid(), 1, $1, 'DockerHost', gen_random_uuid(), $2, 'k', 'connected', $3, $4)"#,
+        )
+        .bind(project.id)
+        .bind(&ident)
+        .bind(old_created)
+        .bind(alive)
+        .execute(&pool)
+        .await?;
+    }
+    let (reclaimed_status, _, reclaimed_body) = server
+        .post(
+            "/resource-ai-agent-ingest/register",
+            &project,
+            &json!({ "resourceType": "DockerHost", "resourceIdentifier": "docker-cap-reclaim" }),
+        )
+        .await?;
+    assert_eq!(reclaimed_status, StatusCode::OK, "{reclaimed_body}");
+
+    // Now all 250 ResourceAiAgents are fresh -> 251st is refused at total cap.
+    let (cap_status, _, cap_body) = server
+        .post(
+            "/resource-ai-agent-ingest/register",
+            &project,
+            &json!({ "resourceType": "DockerHost", "resourceIdentifier": "docker-cap-overflow" }),
+        )
+        .await?;
+    assert_eq!(cap_status, StatusCode::FORBIDDEN, "{cap_body}");
+    assert_eq!(cap_body["reason"], "agent_cap_reached", "{cap_body}");
+    assert!(
+        cap_body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already has 250"),
+        "{cap_body}"
+    );
+    Ok(())
+}

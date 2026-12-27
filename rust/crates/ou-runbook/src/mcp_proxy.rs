@@ -1245,6 +1245,16 @@ mod debug_redaction_tests {
         ] {
             assert!(!printed.contains(secret), "leaked {secret}: {printed}");
         }
+
+        let stdio = StdioSpec {
+            command: "npx".into(),
+            args: vec!["server".into()],
+            working_directory: Some("/app".into()),
+            env: vec![("API_TOKEN".into(), "stdio-env-secret-888".into())],
+        };
+        let stdio_printed = format!("{stdio:?}");
+        assert!(stdio_printed.contains("[REDACTED]"));
+        assert!(!stdio_printed.contains("stdio-env-secret-888"));
         Ok(())
     }
 }
