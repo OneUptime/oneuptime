@@ -86,7 +86,7 @@ remote write 1.0 與 2.0 都可以接受，並且與所有傳送端的傳送方�
 
 - **名稱與標籤保持不變。** `http_requests_total{job="checkout", code="500"}` 會成為帶有屬性 `job` 與 `code` 的指標 `http_requests_total`，因此從 Grafana 移過來的查詢也能找到它。
 - **job 就是服務。** 依照 OpenTelemetry 對 Prometheus 的對應規則，每個 `job` 成為一個服務，每個 `instance` 成為該服務的執行個體。
-- **類型會保留。** 計數器，以及直方圖的區間與計數，都是累積總和，因此它們的速率能正確繪製成圖表。類型來自傳送端附帶的中繼資料；沒有中繼資料時，名稱以 `_total` 結尾的是計數器，帶有 `le` 標籤的 `_bucket` 是直方圖的區間。
+- **類型會保留。** 計數器，以及直方圖的區間與計數，都是累積總和，因此它們的速率能正確繪製成圖表。類型來自傳送端附帶的中繼資料；沒有中繼資料時，名稱以 `_total` 結尾的是計數器，帶有 `le` 標籤的 `_bucket` 是直方圖的區間。 Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
 - **傳統直方圖可以繪製百分位數。** 傳統直方圖保留其 `_bucket`、`_count` 與 `_sum` 序列。在[指標瀏覽器](/docs/telemetry/metrics-explorer)中以 P50 到 P99 繪製其 `_bucket` 指標，或用[指標監控](/docs/monitor/metrics-monitor)監視它，區間從一次抓取到下一次抓取的增長量會作為一個直方圖讀取，無論每個區間是透過哪個請求抵達。在 [PromQL](/docs/telemetry/promql) 中，`histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))` 的結果與 Prometheus 中相同。
 - **原生直方圖** 會變成指數直方圖，具有自訂區間的原生直方圖會變成直方圖。
 - **exemplar 連結到追蹤。** 帶有 `trace_id`（或 `traceID`）標籤的 exemplar 會將它的資料點連結到該追蹤與 span：在指標的圖表上點選它的點，即可檢視該追蹤或它的日誌。它的值與其他標籤不會保留，資料點透過另一個請求抵達的 exemplar 也不會保留。

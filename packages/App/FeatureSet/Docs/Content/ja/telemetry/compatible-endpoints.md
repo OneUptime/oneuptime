@@ -86,7 +86,7 @@ remote write 1.0 と 2.0 のどちらも受け付けます。どの送信元も�
 
 - **名前とラベルはそのまま残ります。** `http_requests_total{job="checkout", code="500"}` は、属性 `job` と `code` を持つメトリクス `http_requests_total` になるため、Grafana から移したクエリでも見つかります。
 - **ジョブがサービスになります。** OpenTelemetry が定める Prometheus の対応付けルールのとおり、各 `job` はサービスに、各 `instance` はそのサービスインスタンスになります。
-- **型は保持されます。** カウンター、およびヒストグラムのバケットとカウントは累積和になるため、レートが正しくグラフに描かれます。型は送信元が含めるメタデータから決まります。メタデータがない場合、名前が `_total` で終わるものはカウンター、`le` ラベルを持つ `_bucket` はヒストグラムのバケットになります。
+- **型は保持されます。** カウンター、およびヒストグラムのバケットとカウントは累積和になるため、レートが正しくグラフに描かれます。型は送信元が含めるメタデータから決まります。メタデータがない場合、名前が `_total` で終わるものはカウンター、`le` ラベルを持つ `_bucket` はヒストグラムのバケットになります。 Remote write 1.0 sends the metadata about once a minute, apart from the samples, and OneUptime remembers it: a counter whose name doesn't end in `_total` can be a gauge for its first minute.
 - **クラシックヒストグラムはパーセンタイルをグラフにできます。** クラシックヒストグラムは `_bucket`、`_count`、`_sum` の系列のまま保持されます。[メトリクスエクスプローラー](/docs/telemetry/metrics-explorer) でその `_bucket` メトリクスを P50 から P99 でグラフにするか、[メトリクス モニター](/docs/monitor/metrics-monitor)で監視すると、各バケットがどのリクエストで届いたかにかかわらず、あるスクレイプから次のスクレイプまでにバケットが増えた分が 1 つのヒストグラムとして読み取られます。[PromQL](/docs/telemetry/promql) では、`histogram_quantile(0.95, sum by (le) (rate(<name>_bucket[5m])))` が Prometheus と同じ値を返します。
 - **ネイティブヒストグラム** は指数ヒストグラムになり、カスタムバケットを持つネイティブヒストグラムはヒストグラムになります。
 - **エグザンプラーはトレースにリンクします。** `trace_id`（または `traceID`）ラベルを持つエグザンプラーは、そのデータポイントをそのトレースとスパンに結び付けます。メトリクスのグラフでその点をクリックすると、トレースやそのログを表示できます。エグザンプラーの値とそのほかのラベルは保持されず、データポイントが別のリクエストで届いたエグザンプラーも保持されません。

@@ -11,12 +11,18 @@ use ou_telemetry::otlp_codec::{
     OtlpMetricsRequest, OtlpResource, ResourceMetrics, ScopeMetrics,
 };
 use ou_telemetry::unpacked::{attributes_bytes, Unpacked, UnpackedTooLarge};
+use prometheus_types::KnownTypes;
+pub use prometheus_types::PrometheusTypes;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
+use std::sync::Arc;
+
+mod prometheus_types;
 
 /// Why Prometheus Remote Write refuses samples or native histograms (`PrometheusRefusalReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrometheusRefusal {
+pub(crate) enum PrometheusRefusal {
     /// Series has no `__name__` label.
     MissingName,
     /// Series has a label without a name or an out-of-range v2 symbol reference.
@@ -43,15 +49,15 @@ impl PrometheusRefusal {
 /// Decoded Prometheus Remote Write 1.0 or 2.0 request as a typed `OtlpMetricsRequest`
 /// plus exact accepted/refused counters matching Prometheus Remote Write 2.0 headers.
 #[derive(Debug, Default)]
-pub struct DecodedPrometheusWrite {
+pub(crate) struct DecodedPrometheusWrite {
     /// Translated OTLP metrics request ready for `ingest_otlp_metrics`.
-    pub request: OtlpMetricsRequest,
+    pub(crate) request: OtlpMetricsRequest,
     /// Accepted scalar samples (including NaN staleness markers & `_created`).
-    pub samples_written: usize,
+    pub(crate) samples_written: usize,
     /// Accepted native histograms.
-    pub histograms_written: usize,
+    pub(crate) histograms_written: usize,
     /// Accepted exemplars linked to samples.
-    pub exemplars_written: usize,
+    pub(crate) exemplars_written: usize,
     /// Refused items by `(reason, is_histogram)` in first-seen order.
     refused: Vec<(PrometheusRefusal, bool, usize)>,
 }
@@ -77,7 +83,7 @@ impl DecodedPrometheusWrite {
     }
 
     /// Plain-text description of partial-write refusals (HTTP 400), or `None` when none refused.
-    pub fn refusal_text(&self) -> Option<String> {
+    pub(crate) fn refusal_text(&self) -> Option<String> {
         if self.refused.is_empty() {
             return None;
         }
@@ -103,10 +109,11 @@ impl DecodedPrometheusWrite {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum PromMetricKind {
     Counter,
     Gauge,
+    GaugeHistogram,
     Histogram,
     Summary,
 }
@@ -162,7 +169,7 @@ struct RawPromSeries {
 
 /// Whether a request with this `Content-Type` is remote write 2.0, not 1.0, which names its
 /// message or none. `None` for a message that is not read (Node's `versionOf`).
-pub fn is_prometheus_v2(content_type: &str) -> Option<bool> {
+pub(crate) fn is_prometheus_v2(content_type: &str) -> Option<bool> {
     let proto = content_type.split(';').skip(1).find_map(|parameter| {
         let (name, value) = parameter.split_once('=')?;
         let is_proto = name.trim().eq_ignore_ascii_case("proto");
@@ -175,30 +182,56 @@ pub fn is_prometheus_v2(content_type: &str) -> Option<bool> {
     }
 }
 
-/// Decodes Prometheus Remote Write 1.0 or 2.0 protobuf bytes into a typed [`DecodedPrometheusWrite`].
-pub fn decode_prometheus_remote_write(
-    proto_bytes: &[u8],
+/// A remote write request as it came.
+#[derive(Debug)]
+pub(crate) struct PrometheusRequest {
     is_v2: bool,
-) -> Result<DecodedPrometheusWrite, WireCodecError> {
-    let mut unpacked = Unpacked::default();
-    let (series_list, family_meta) = if is_v2 {
-        read_prometheus_v2_wire(proto_bytes, &mut unpacked)?
-    } else {
-        read_prometheus_v1_wire(proto_bytes)?
-    };
-    Ok(translate_prometheus_series(
-        series_list,
-        &family_meta,
-        &mut unpacked,
-    )?)
+    series: Vec<RawPromSeries>,
+    /// What 1.0 says of families of metrics; 2.0 says it with each series.
+    families: Vec<(String, PromMetadata)>,
+    unpacked: Unpacked,
 }
 
-fn read_prometheus_v1_wire(
-    proto_bytes: &[u8],
-) -> Result<(Vec<RawPromSeries>, HashMap<String, PromMetadata>), WireCodecError> {
+impl PrometheusRequest {
+    /// Reads the protobuf bytes of a request in version 1.0 or 2.0.
+    pub(crate) fn read(proto_bytes: &[u8], is_v2: bool) -> Result<Self, WireCodecError> {
+        let mut unpacked = Unpacked::default();
+        let (series, families) = if is_v2 {
+            let series = read_prometheus_v2_wire(proto_bytes, &mut unpacked)?;
+            (series, Vec::new())
+        } else {
+            read_prometheus_v1_wire(proto_bytes)?
+        };
+        Ok(Self {
+            is_v2,
+            series,
+            families,
+            unpacked,
+        })
+    }
+
+    /// The request's series as OTLP metrics. In version 1.0 their types are mostly those that the
+    /// project's requests before it brought, which are in `types`; this one's are kept there too.
+    pub(crate) async fn into_metrics(
+        self,
+        types: &PrometheusTypes,
+        project_id: &str,
+    ) -> Result<DecodedPrometheusWrite, WireCodecError> {
+        let known = if self.is_v2 {
+            Arc::default()
+        } else {
+            types.known_with(project_id, &self.families).await
+        };
+        Ok(translate_prometheus_series(self, &known)?)
+    }
+}
+
+type SeriesAndFamilies = (Vec<RawPromSeries>, Vec<(String, PromMetadata)>);
+
+fn read_prometheus_v1_wire(proto_bytes: &[u8]) -> Result<SeriesAndFamilies, WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
     let mut series_list = Vec::new();
-    let mut family_meta: HashMap<String, PromMetadata> = HashMap::new();
+    let mut families = Vec::new();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
@@ -299,20 +332,20 @@ fn read_prometheus_v1_wire(
                     }
                 }
                 if !family.is_empty() {
-                    family_meta.insert(family, PromMetadata { kind, help, unit });
+                    families.push((family, PromMetadata { kind, help, unit }));
                 }
             }
             _ => reader.skip_field(wt)?,
         }
     }
 
-    Ok((series_list, family_meta))
+    Ok((series_list, families))
 }
 
 fn read_prometheus_v2_wire(
     proto_bytes: &[u8],
     unpacked: &mut Unpacked,
-) -> Result<(Vec<RawPromSeries>, HashMap<String, PromMetadata>), WireCodecError> {
+) -> Result<Vec<RawPromSeries>, WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
     let mut symbols: Vec<String> = Vec::new();
     let mut series = Vec::new();
@@ -457,7 +490,7 @@ fn read_prometheus_v2_wire(
         series_list.push(s);
     }
 
-    Ok((series_list, HashMap::new()))
+    Ok(series_list)
 }
 
 fn read_prometheus_histogram(mut r: ProtoReader<'_>) -> Result<RawPromHistogram, WireCodecError> {
@@ -514,7 +547,8 @@ fn read_prom_bucket_span(mut r: ProtoReader<'_>) -> Result<RawPromBucketSpan, Wi
 fn prom_metric_kind_from_wire(code: u64) -> Option<PromMetricKind> {
     match code {
         1 => Some(PromMetricKind::Counter),
-        2 | 4 | 6 | 7 => Some(PromMetricKind::Gauge),
+        2 | 6 | 7 => Some(PromMetricKind::Gauge),
+        4 => Some(PromMetricKind::GaugeHistogram),
         3 => Some(PromMetricKind::Histogram),
         5 => Some(PromMetricKind::Summary),
         _ => None,
@@ -559,18 +593,16 @@ fn start_unix_nano(start_ms: i64, ms: i64) -> u64 {
     }
 }
 
-/// What the sender says of a series: with the series itself (2.0), or of its name or of the
-/// family its name belongs to, as `http_requests` for `http_requests_total` (1.0).
-fn prom_metadata<'a>(
-    own: Option<&'a PromMetadata>,
-    name: &str,
-    families: &'a HashMap<String, PromMetadata>,
-) -> Option<&'a PromMetadata> {
-    const SUFFIXES: [&str; 8] = [
-        "_total", "_bucket", "_count", "_sum", "_created", "_gcount", "_gsum", "_info",
-    ];
-    own.or_else(|| families.get(name)).or_else(|| {
-        SUFFIXES
+/// What the names of metrics have after that of their family.
+const FAMILY_SUFFIXES: [&str; 8] = [
+    "_total", "_bucket", "_count", "_sum", "_created", "_gcount", "_gsum", "_info",
+];
+
+/// What `families` has for the metric `name`: under its name, or under that of the family it
+/// belongs to, as `http_requests` for `http_requests_total`.
+fn of_family<'a, T>(name: &str, families: &'a HashMap<String, T>) -> Option<&'a T> {
+    families.get(name).or_else(|| {
+        FAMILY_SUFFIXES
             .iter()
             .filter_map(|suffix| name.strip_suffix(suffix))
             .find_map(|family| families.get(family))
@@ -578,7 +610,7 @@ fn prom_metadata<'a>(
 }
 
 /// The histograms and summaries of a request, by what comes in it: a bucket, a quantile, or a
-/// count and its sum. Prometheus sends the types of 1.0 in requests of their own.
+/// count and its sum. It is for a sender that says no types.
 fn histograms_and_summaries(entries: &[RawPromSeries]) -> HashSet<String> {
     let mut families = HashSet::new();
     let (mut counts, mut sums) = (HashSet::new(), HashSet::new());
@@ -619,7 +651,7 @@ fn prom_shape(
             .is_some_and(|family| families.contains(family))
     };
     Some(match kind {
-        Some(PromMetricKind::Gauge) => PromShape::Gauge,
+        Some(PromMetricKind::Gauge | PromMetricKind::GaugeHistogram) => PromShape::Gauge,
         Some(_) if name.ends_with("_created") => return None,
         Some(PromMetricKind::Counter) => COUNT,
         Some(PromMetricKind::Histogram | PromMetricKind::Summary) if name.ends_with("_sum") => SUM,
@@ -865,10 +897,12 @@ fn exemplar_of_a_trace(exemplar: RawPromExemplar) -> Option<OtlpExemplar> {
 }
 
 fn translate_prometheus_series(
-    mut entries: Vec<RawPromSeries>,
-    family_meta: &HashMap<String, PromMetadata>,
-    unpacked: &mut Unpacked,
+    request: PrometheusRequest,
+    known: &KnownTypes,
 ) -> Result<DecodedPrometheusWrite, UnpackedTooLarge> {
+    let mut entries = request.series;
+    let mut unpacked = request.unpacked;
+    let said: HashMap<String, PromMetadata> = request.families.into_iter().collect();
     let mut out = DecodedPrometheusWrite::default();
     let families = histograms_and_summaries(&entries);
     // Only an exemplar looks for the other entries of its series.
@@ -888,12 +922,15 @@ fn translate_prometheus_series(
             continue;
         };
 
-        let meta = prom_metadata(series.metadata.as_ref(), metric_name, family_meta);
+        let own = series.metadata.as_ref();
+        let meta = own.or_else(|| of_family(metric_name, &said));
         let label = |name: &str| {
             let found = series.labels.iter().find(|(label, _)| label == name);
             found.map(|(_, value)| value.clone())
         };
-        let kind = meta.and_then(|meta| meta.kind);
+        let kind = meta
+            .and_then(|meta| meta.kind)
+            .or_else(|| known.kind_of(metric_name));
         let shape = prom_shape(metric_name, label("le").is_some(), kind, &families);
         let resource = (
             label("job").unwrap_or_default(),
@@ -1008,6 +1045,15 @@ fn translate_prometheus_series(
 mod tests {
     use super::*;
     use crate::wire::ProtoWriter;
+
+    /// A request as metrics, of whose types nothing is known.
+    fn decoded(proto_bytes: &[u8], is_v2: bool) -> Result<DecodedPrometheusWrite, WireCodecError> {
+        let request = PrometheusRequest::read(proto_bytes, is_v2)?;
+        Ok(translate_prometheus_series(
+            request,
+            &KnownTypes::default(),
+        )?)
+    }
 
     fn zigzag64(v: i64) -> u64 {
         ((v << 1) ^ (v >> 63)) as u64
@@ -1172,7 +1218,7 @@ mod tests {
             req.write_bytes_field(3, &m.into_bytes());
         }
 
-        let decoded = decode_prometheus_remote_write(&req.into_bytes(), false).ok();
+        let decoded = decoded(&req.into_bytes(), false).ok();
         assert!(decoded.is_some());
         if let Some(d) = decoded {
             assert_eq!(d.samples_written, 3);
@@ -1257,7 +1303,7 @@ mod tests {
         bad_oob.write_bytes_field(2, &s_oob.into_bytes());
         req.write_bytes_field(5, &bad_oob.into_bytes());
 
-        let decoded = decode_prometheus_remote_write(&req.into_bytes(), true).ok();
+        let decoded = decoded(&req.into_bytes(), true).ok();
         assert!(decoded.is_some());
         if let Some(d) = decoded {
             assert_eq!(d.samples_written, 1);
