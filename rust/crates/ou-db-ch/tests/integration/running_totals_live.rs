@@ -479,6 +479,44 @@ async fn what_is_sent_point_by_point_is_added_up_as_it_is() -> TestResult {
     Ok(())
 }
 
+/// Some senders also send a point where nothing was measured: here of a route nobody asked for,
+/// and of both routes in the last five minutes. It is no request that took 0 seconds.
+#[tokio::test]
+async fn a_point_that_measured_nothing_is_no_measurement_of_0() -> TestResult {
+    let (_db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["MetricItemV3"]).await?);
+    for sent in [Sent::Explicit, Sent::Exponential] {
+        for (route, times) in [("/pay", 10), ("/cart", 0)] {
+            let points = [(0, times), (6, 0)].map(|(minute, times)| Point {
+                at: 60 * minute + 10,
+                began: Some(60 * minute - 50),
+                temporality: "Delta",
+                attributes: json!({ "route": route }),
+                holds: match times {
+                    0 => &[],
+                    _ => &[(3.0, 10)],
+                },
+            });
+            insert(&client, sent, &points).await?;
+        }
+        let [_, slow] = sent.fast_and_slow();
+        for (aggregation, of_all, of_halves) in [
+            (AggregationType::Count, 10.0, vec![10.0, 0.0]),
+            (AggregationType::Sum, 30.0, vec![30.0, 0.0]),
+            (AggregationType::Avg, 3.0, vec![3.0]),
+            (AggregationType::Min, 3.0, vec![3.0]),
+            (AggregationType::Max, 3.0, vec![3.0]),
+            (AggregationType::P95, slow, vec![slow]),
+        ] {
+            let (whole, halves) = whole_and_halves(&client, sent, aggregation).await?;
+            let halves: Vec<f64> = halves.into_iter().map(|(_, value)| value).collect();
+            let case = format!("{aggregation:?} of {sent:?}: {whole:?} {halves:?}");
+            assert!(close(&whole, &[of_all]), "{case}");
+            assert!(close(&halves, &of_halves), "{case}");
+        }
+    }
+    Ok(())
+}
+
 /// 950 queries returned nothing and 50 returned 8 rows. An exponential histogram counts the first
 /// in a bucket of their own, and what is below 0 in others.
 #[tokio::test]
