@@ -765,6 +765,7 @@ pub async fn lift_one(
         );
     }
 
+    // At most one active row per reach (Edge and Everywhere).
     let found = match deps
         .service
         .find_by(
@@ -773,7 +774,7 @@ pub async fn lift_one(
             Some(&select(&["_id", "value", "state", "expiresAt"])),
             None,
             0,
-            1,
+            2,
             &InteractionProps::root(),
             false,
         )
@@ -790,12 +791,20 @@ pub async fn lift_one(
     };
 
     let now = Utc::now();
-    let block = found.into_iter().next().filter(|row| {
-        let expires = row.get("expiresAt").filter(|v| !v.is_null()).map(date_of);
-        is_in_force(text_of(row, "state"), expires, now)
-    });
+    let active_ids: Vec<Option<Uuid>> = found
+        .into_iter()
+        .filter(|row| {
+            let expires = row.get("expiresAt").filter(|v| !v.is_null()).map(date_of);
+            is_in_force(text_of(row, "state"), expires, now)
+        })
+        .map(|row| {
+            row.get("_id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+        })
+        .collect();
 
-    let Some(block_row) = block else {
+    if active_ids.is_empty() {
         match find_covering_block_row(&deps.service, &project_str, &read, Reach::Edge, now).await {
             Ok(Some(covering)) => {
                 if let Some(by) = text_of(&covering, "value").filter(|by| *by != read.value) {
@@ -822,19 +831,16 @@ pub async fn lift_one(
             detail: "not blocked".to_string(),
             protected_by: None,
         };
-    };
+    }
 
-    let Some(block_id) = block_row
-        .get("_id")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-    else {
+    let block_ids: Vec<Uuid> = active_ids.into_iter().flatten().collect();
+    if block_ids.is_empty() {
         return TargetOutcome {
             state: TargetState::NotFound,
             detail: "not on the blocklist".to_string(),
             protected_by: None,
         };
-    };
+    }
 
     let mut update = object([("state", json!(STATE_LIFTED))]);
     if let Some(reason) = reason.map(js::trim).filter(|r| !r.is_empty()) {
@@ -844,31 +850,39 @@ pub async fn lift_one(
         );
     }
 
-    match deps
-        .service
-        .update_one_by_id(block_table, block_id, update, None, props)
-        .await
-    {
-        Ok(_) => TargetOutcome {
+    let mut lifted_any = false;
+    for block_id in block_ids {
+        match deps
+            .service
+            .update_one_by_id(block_table, block_id, update.clone(), None, props)
+            .await
+        {
+            Ok(_) => lifted_any = true,
+            Err(DbError::BadData(msg))
+                if msg.contains("has expired, so it cannot be changed.")
+                    || msg.contains("was lifted, so it cannot be changed.") => {}
+            Err(error) => {
+                return TargetOutcome {
+                    state: TargetState::Failed,
+                    detail: error.to_string(),
+                    protected_by: None,
+                };
+            }
+        }
+    }
+
+    if lifted_any {
+        TargetOutcome {
             state: TargetState::Done,
             detail: "lifted".to_string(),
             protected_by: None,
-        },
-        Err(DbError::BadData(msg))
-            if msg.contains("has expired, so it cannot be changed.")
-                || msg.contains("was lifted, so it cannot be changed.") =>
-        {
-            TargetOutcome {
-                state: TargetState::AlreadyDone,
-                detail: "not blocked".to_string(),
-                protected_by: None,
-            }
         }
-        Err(error) => TargetOutcome {
-            state: TargetState::Failed,
-            detail: error.to_string(),
+    } else {
+        TargetOutcome {
+            state: TargetState::AlreadyDone,
+            detail: "not blocked".to_string(),
             protected_by: None,
-        },
+        }
     }
 }
 
