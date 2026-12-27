@@ -107,8 +107,8 @@ pub(super) async fn first_responder_page_now(
                 "Send one of incidentId or alertId.".to_string(),
             ));
         }
-        (Some(i), None) => (false, i),
-        (None, Some(a)) => (true, a),
+        (Some(i), None) => (false, i.trim()),
+        (None, Some(a)) => (true, a.trim()),
         (None, None) => {
             return Err(AiError::BadData(
                 "Send one of incidentId or alertId.".to_string(),
@@ -125,7 +125,7 @@ pub(super) async fn first_responder_page_now(
                 Signal::Incident(id)
             }
         };
-        let Ok(id) = Uuid::parse_str(subject_id.trim()) else {
+        let Ok(id) = Uuid::parse_str(subject_id) else {
             return Err(AiError::BadData(signal_of(Uuid::nil()).not_found()));
         };
         viewer.assert_may_page_now(signal_of(id)).await?;
@@ -139,45 +139,26 @@ pub(super) async fn first_responder_page_now(
     };
     let reason = format!("{} pressed Page now.", name.as_deref().unwrap_or("Someone"));
 
-    if let Some(releaser) = &state.first_responder_hold_releaser {
-        let started_runs = releaser
-            .release_holds(&project_id, is_alert, subject_id, &reason)
-            .await?;
-        return Ok(Json(json!({
-            "startedRuns": started_runs,
-            "subjectId": subject_id,
-            "paged": started_runs > 0,
-            "holdReleased": started_runs > 0
-        })));
-    }
-    if let (Some(pool), Ok(project_uuid), Ok(subject_uuid)) = (
-        state.pipeline_store.pg_pool(),
-        Uuid::parse_str(&project_id),
-        Uuid::parse_str(subject_id),
-    ) {
-        let started_runs = release_first_responder_holds_in_pg_with_feed(
+    let ids = (Uuid::parse_str(&project_id), Uuid::parse_str(subject_id));
+    let started_runs = match (state.pipeline_store.pg_pool(), ids) {
+        (Some(pool), (Ok(project), Ok(subject))) => release_first_responder_holds_in_pg_with_feed(
             pool,
-            project_uuid,
+            project,
             is_alert,
-            subject_uuid,
+            subject,
             &reason,
             Utc::now(),
             Some(&state.run_feed),
         )
         .await
-        .map_err(AiError::Internal)?;
-        return Ok(Json(json!({
-            "startedRuns": started_runs,
-            "subjectId": subject_id,
-            "paged": started_runs > 0,
-            "holdReleased": started_runs > 0
-        })));
-    }
+        .map_err(AiError::Internal)?,
+        _ => 0,
+    };
     Ok(Json(json!({
-        "startedRuns": 0,
+        "startedRuns": started_runs,
         "subjectId": subject_id,
-        "paged": false,
-        "holdReleased": false
+        "paged": started_runs > 0,
+        "holdReleased": started_runs > 0
     })))
 }
 

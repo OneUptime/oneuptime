@@ -23,8 +23,8 @@ use crate::governance::AutoRechargeCharger;
 use crate::llm::{LLMProviderConfig, LLMUsage, LlmType};
 use crate::notifications::RecordingAiNotificationSender;
 use crate::pipelines::domain::{
-    opt_str, AiFirstResponderHoldReleaser, AiState, AutoMergeEligibilityGate,
-    ClosedLoopEventNotification, ClosedLoopEventPublisher, LiveAiBillingCharger,
+    opt_str, AiState, AutoMergeEligibilityGate, ClosedLoopEventNotification,
+    ClosedLoopEventPublisher, LiveAiBillingCharger,
 };
 use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use crate::store::memory::{InMemoryAiStore, InMemoryProject};
@@ -228,22 +228,6 @@ impl ClosedLoopEventPublisher for StubPublisher {
 }
 
 #[derive(Debug)]
-struct StubReleaser;
-
-#[async_trait]
-impl AiFirstResponderHoldReleaser for StubReleaser {
-    async fn release_holds(
-        &self,
-        _project_id: &str,
-        _is_alert: bool,
-        _record_id: &str,
-        _reason: &str,
-    ) -> Result<u64, AiError> {
-        Ok(1)
-    }
-}
-
-#[derive(Debug)]
 struct StubPrOpened;
 
 #[async_trait]
@@ -368,7 +352,6 @@ async fn ai_state_builders_live_charger_gate_and_usage_logging() -> TestResult {
         .with_dashboard_url("https://oneuptime.example/dashboard")
         .with_plan_limits(crate::setup_actions::plan_limits::PlanLimits::default())
         .with_closed_loop_publisher(Arc::new(StubPublisher))
-        .with_first_responder_hold_releaser(Arc::new(StubReleaser))
         .with_run_feed(OnCallRunFeedRelay::default())
         .with_pull_request_opened(Arc::new(StubPrOpened))
         .with_connection_tokens_kept_off_global_runners(true)

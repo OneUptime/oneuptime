@@ -492,21 +492,6 @@ pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
     async fn publish(&self, event: ClosedLoopEventNotification);
 }
 
-/// Hook wired in `ou-app` so `POST /ai-first-responder/page-now` releases live
-/// AI first-responder holds on `OnCallDutyPolicyExecutionLog` (`#14416`).
-#[async_trait::async_trait]
-pub trait AiFirstResponderHoldReleaser: Send + Sync {
-    /// Releases waiting AI-held policy executions for `(project_id, is_alert, record_id)`
-    /// and returns the number of runs scheduled to page immediately.
-    async fn release_holds(
-        &self,
-        project_id: &str,
-        is_alert: bool,
-        record_id: &str,
-        reason: &str,
-    ) -> Result<u64, AiError>;
-}
-
 /// Shared application state for `ou-ai` HTTP pipelines.
 #[derive(Clone)]
 pub struct AiState {
@@ -551,8 +536,6 @@ pub struct AiState {
     pub(super) plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
     pub(super) closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
-    /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
-    pub(super) first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
     /// Relays on-call policy runs created or released by AI routes into the record's feed (`#15932`).
     pub(super) run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay,
     /// Optional read-only ClickHouse query client used by telemetry AI tools.
@@ -799,7 +782,6 @@ impl AiState {
             workspace_messaging: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
-            first_responder_hold_releaser: None,
             run_feed: ou_db_pg::on_call_run_feed::OnCallRunFeedRelay::default(),
             clickhouse_client: None,
             project_llm: None,
@@ -1156,16 +1138,6 @@ impl AiState {
         publisher: Arc<dyn ClosedLoopEventPublisher>,
     ) -> Self {
         self.closed_loop_publisher = Some(publisher);
-        self
-    }
-
-    /// Attaches an [`AiFirstResponderHoldReleaser`] so `POST /ai-first-responder/page-now`
-    /// releases waiting AI-held on-call runs instead of returning a stub response (`#14416`).
-    pub fn with_first_responder_hold_releaser(
-        mut self,
-        releaser: Arc<dyn AiFirstResponderHoldReleaser>,
-    ) -> Self {
-        self.first_responder_hold_releaser = Some(releaser);
         self
     }
 
