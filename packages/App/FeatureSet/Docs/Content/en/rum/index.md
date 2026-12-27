@@ -36,7 +36,7 @@ Open **Products → Resources → Real User Monitoring**. **All Applications** l
 - **Settings**: **Owner Rules**, **Label Rules** and the project-wide **Session Replay** switch.
 - **Advanced**: **Archived**, the applications you archived.
 
-An application's own side menu groups its pages like this; **Developer** and **Advanced** start folded:
+An application's own side menu groups its pages like this. Only **Basic** and **Observability** start open. Every other section starts folded, and opens by itself whenever you are on one of its pages:
 
 | Section | Pages |
 | --- | --- |

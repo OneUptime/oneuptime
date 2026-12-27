@@ -36,7 +36,7 @@ flowchart TB
 - **Innstillinger**: **Eierregler**, **Etikettregler** og prosjektets felles **Øktavspilling**-bryter.
 - **Avansert**: **Arkivert**, applikasjonene du har arkivert.
 
-Sidemenyen til en applikasjon grupperer sidene slik; **Utvikler** og **Avansert** er lukket fra start:
+Sidemenyen til en applikasjon grupperer sidene slik. Bare **Grunnleggende** og **Observerbarhet** er åpne fra start. Alle andre seksjoner er lukket fra start, og en seksjon åpner seg selv når du er på en av sidene i den:
 
 | Seksjon | Sider |
 | --- | --- |
