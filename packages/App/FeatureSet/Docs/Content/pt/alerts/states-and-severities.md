@@ -48,7 +48,7 @@ Todo projeto novo começa com três estados de alerta, nesta ordem:
 | **Confirmado**   | `2`     | `isAcknowledgedState` | `#ffbf53` | Alguém está cuidando, e os acionamentos param.    |
 | **Resolvido**    | `3`     | `isResolvedState`     | `#2ab57d` | O alerta terminou e não conta mais como ativo.    |
 
-Os três estados com sinalizador têm a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm a ordem, criação antes de confirmação antes de resolução, e não podem ser excluídos: o **Excluir** deles fica bloqueado e explica o motivo.
+Os três estados com sinalizador têm a etiqueta **Integrado** na página de configurações. Você pode renomeá-los, mudar a cor e arrastá-los, mas eles mantêm a ordem, criação antes de confirmação antes de resolução, e não podem ser excluídos: o **Excluir** deles fica bloqueado e explica o motivo. Eles também mantêm seus sinalizadores: uma alteração enviada pela API, pelo Terraform ou por um workflow que tiraria um sinalizador, ou o daria a um segundo estado, é recusada, com o motivo.
 
 ## O que cada sinalizador faz
 

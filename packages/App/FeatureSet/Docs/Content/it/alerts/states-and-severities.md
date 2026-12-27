@@ -48,7 +48,7 @@ Ogni nuovo progetto parte con tre stati di avviso, in quest'ordine:
 | **Riconosciuto** | `2`     | `isAcknowledgedState` | `#ffbf53` | Qualcuno se ne sta occupando, e le chiamate si fermano. |
 | **Risolto**      | `3`     | `isResolvedState`     | `#2ab57d` | L'avviso è concluso e non conta più come attivo.  |
 
-I tre stati con flag portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine, creazione prima di riconoscimento prima di risoluzione, e non possono essere eliminati: il loro **Elimina** resta bloccato e ne spiega il motivo.
+I tre stati con flag portano l'etichetta **Integrato** nella pagina delle impostazioni. Potete rinominarli, ricolorarli e trascinarli, ma mantengono il loro ordine, creazione prima di riconoscimento prima di risoluzione, e non possono essere eliminati: il loro **Elimina** resta bloccato e ne spiega il motivo. Mantengono anche i loro flag: una modifica inviata tramite l'API, Terraform o un flusso di lavoro che toglierebbe un flag, o lo darebbe a un secondo stato, viene rifiutata, spiegando il perché.
 
 ## Che cosa fa ogni flag
 

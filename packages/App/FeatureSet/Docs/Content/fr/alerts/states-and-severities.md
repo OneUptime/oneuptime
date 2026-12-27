@@ -48,7 +48,7 @@ Chaque nouveau projet commence avec trois états d'alerte, dans cet ordre :
 | **Pris en compte** | `2`     | `isAcknowledgedState` | `#ffbf53` | Quelqu'un s'en occupe, et les appels s'arrêtent.  |
 | **Résolu**         | `3`     | `isResolvedState`     | `#2ab57d` | L'alerte est terminée et ne compte plus comme active. |
 
-Les trois états à indicateur portent la mention **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre, création avant prise en compte avant résolution, et ne peuvent pas être supprimés : leur bouton **Supprimer** reste verrouillé et explique pourquoi.
+Les trois états à indicateur portent la mention **Intégré** sur la page des paramètres. Vous pouvez les renommer, les recolorer et les déplacer, mais ils gardent leur ordre, création avant prise en compte avant résolution, et ne peuvent pas être supprimés : leur bouton **Supprimer** reste verrouillé et explique pourquoi. Ils gardent aussi leurs indicateurs : un changement envoyé par l'API, Terraform ou un flux de travail qui retirerait un indicateur, ou le donnerait à un second état, est refusé, avec la raison.
 
 ## Ce que fait chaque indicateur
 

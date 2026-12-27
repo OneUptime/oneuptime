@@ -50,7 +50,7 @@ Cada proyecto nuevo empieza con cuatro estados de mantenimiento, en este orden:
 | **Finalizado** | `3`    | `isEndedState`     | `#4a4a4a` | La ventana ha terminado, y las comprobaciones se reanudan.     |
 | **Completado** | `4`    | `isResolvedState`  | `#2ab57d` | Alguien aprobó el trabajo, y los recordatorios a los propietarios paran. |
 
-Los cuatro estados marcados llevan la etiqueta **Predefinido** en la página de ajustes. Puedes cambiarles el nombre, el color y arrastrarlos, pero mantienen su orden y no se pueden eliminar: su **Eliminar** sigue bloqueado y dice por qué.
+Los cuatro estados marcados llevan la etiqueta **Predefinido** en la página de ajustes. Puedes cambiarles el nombre, el color y arrastrarlos, pero mantienen su orden y no se pueden eliminar: su **Eliminar** sigue bloqueado y dice por qué. También conservan sus indicadores: un cambio enviado por la API, Terraform o un flujo de trabajo que quitaría un indicador, o se lo daría a un segundo estado, se rechaza, explicando por qué.
 
 **Finalizado** y **Completado** están ambos terminados. La diferencia es quién mueve el evento: OneUptime lo pasa a **Finalizado** en su **Termina en**, y una persona, un botón de chat o la API lo pasa a **Completado** una vez revisado el trabajo.
 

@@ -50,7 +50,7 @@ Hvert nyt projekt starter med fire vedligeholdelsestilstande, i denne rækkeføl
 | **Afsluttet** | `3`     | `isEndedState`     | `#4a4a4a` | Vinduet er ovre, og kontrollerne genoptages.                   |
 | **Fuldført**  | `4`     | `isResolvedState`  | `#2ab57d` | Nogen har godkendt arbejdet, og påmindelserne til ejerne stopper. |
 
-De fire markerede tilstande bærer mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem en anden farve og trække i dem, men de beholder deres rækkefølge og kan ikke slettes: deres **Slet** forbliver låst og siger hvorfor.
+De fire markerede tilstande bærer mærket **Indbygget** på indstillingssiden. Du kan omdøbe dem, give dem en anden farve og trække i dem, men de beholder deres rækkefølge og kan ikke slettes: deres **Slet** forbliver låst og siger hvorfor. De beholder også deres flag: En ændring sendt gennem API'et, Terraform eller en arbejdsgang, der ville fjerne et flag eller give det til endnu en tilstand, afvises med en begrundelse.
 
 **Afsluttet** og **Fuldført** er begge overstået. Forskellen er, hvem der flytter begivenheden: OneUptime flytter den til **Afsluttet** ved dens **Slutter den**, og en person, en chatknap eller API'et flytter den til **Fuldført**, når arbejdet er kontrolleret.
 

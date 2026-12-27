@@ -352,7 +352,8 @@ export default class MonitorStatus extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Is Operational State",
-    description: "Is this monitor in operational state?",
+    description:
+      "Does a monitor in this status count as up? New monitors start in the first such status. A project has one or more: the last can't be deleted, and none can be archived.",
     defaultValue: false,
   })
   public isOperationalState?: boolean = undefined;
@@ -386,7 +387,8 @@ export default class MonitorStatus extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Is Offline State",
-    description: "Is this monitor in offline state?",
+    description:
+      "Does a monitor in this status count as down? A project has one or more: the last can't be deleted, and none can be archived.",
     defaultValue: false,
   })
   public isOfflineState?: boolean = undefined;

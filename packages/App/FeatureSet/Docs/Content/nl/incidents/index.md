@@ -122,7 +122,7 @@ stateDiagram-v2
 | **Bevestigd**    | 2        | Geel (`#ffbf53`)   | Iemand heeft het incident opgepakt en werkt eraan.                        |
 | **Opgelost**     | 3        | Groen (`#2ab57d`)  | Het incident is voorbij. Oplossen is wat het van je statuspagina haalt.   |
 
-De namen zijn alleen labels — wat het gedrag echt bepaalt, zijn drie booleans op de statusrij: `isCreatedState`, `isAcknowledgedState` en `isResolvedState`. Per project hoort maar één status elke vlag te dragen.
+De namen zijn alleen labels — wat het gedrag echt bepaalt, zijn drie booleans op de statusrij: `isCreatedState`, `isAcknowledgedState` en `isResolvedState`. Een project heeft één status met elke vlag.
 
 Dat onderscheid doet er meer toe dan het lijkt:
 

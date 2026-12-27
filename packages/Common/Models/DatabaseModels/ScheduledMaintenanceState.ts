@@ -348,7 +348,8 @@ export default class ScheduledMaintenanceState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Scheduled State",
-    description: "Is this state a scheduled state?",
+    description:
+      "Is it the state new maintenance events start in? A project has one, and it can't be deleted or archived.",
     defaultValue: false,
   })
   public isScheduledState?: boolean = undefined;
@@ -382,7 +383,8 @@ export default class ScheduledMaintenanceState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Ongoing State",
-    description: "Is this state a ongoing state?",
+    description:
+      "Is it the state an event moves to when its maintenance starts? A project has one, and it can't be deleted or archived.",
     defaultValue: false,
   })
   public isOngoingState?: boolean = undefined;
@@ -416,7 +418,8 @@ export default class ScheduledMaintenanceState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Ended State",
-    description: "Is this state a ended state?",
+    description:
+      "Is it the state an event moves to when its maintenance ends? A project has one, and it can't be deleted or archived.",
     defaultValue: false,
   })
   public isEndedState?: boolean = undefined;
@@ -450,7 +453,8 @@ export default class ScheduledMaintenanceState extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     title: "Resolved State",
-    description: "Is this state a resolved state?",
+    description:
+      "Is it the state completing an event moves it to? From it down, an event counts as completed. A project has one, and it can't be deleted or archived.",
     defaultValue: false,
   })
   public isResolvedState?: boolean = undefined;

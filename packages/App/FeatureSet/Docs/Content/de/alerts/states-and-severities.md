@@ -48,7 +48,7 @@ Jedes neue Projekt beginnt mit drei Warnungsstatus, in dieser Reihenfolge:
 | **Bestätigt**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Jemand kümmert sich darum, und die Alarmierung endet. |
 | **Behoben**      | `3`     | `isResolvedState`     | `#2ab57d` | Die Warnung ist vorbei und zählt nicht mehr als aktiv. |
 
-Die drei Status mit Flag tragen auf der Einstellungsseite die Markierung **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge, erstellt vor bestätigt vor behoben, und sie lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum.
+Die drei Status mit Flag tragen auf der Einstellungsseite die Markierung **Vordefiniert**. Sie können sie umbenennen, umfärben und verschieben, aber sie behalten ihre Reihenfolge, erstellt vor bestätigt vor behoben, und sie lassen sich nicht löschen: Ihr **Löschen** bleibt gesperrt und sagt, warum. Auch ihre Flags behalten sie: Eine Änderung über die API, Terraform oder einen Workflow, die ein Flag entfernen oder es einem zweiten Status geben würde, wird mit Begründung abgelehnt.
 
 ## Was jedes Flag bewirkt
 

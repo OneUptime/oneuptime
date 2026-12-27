@@ -4,12 +4,12 @@
 //!
 //! The five services run the same two shared guards (`ou_model_hooks`'s `state_order_guard`
 //! and `archivable_value_guard`), in the same order, and differ only in their words and in
-//! which guards hold their updates, moves and deletes:
+//! what their lists hold:
 //!
 //! - a state or a postmortem status keeps its list's built-in rows in order, and a project
 //!   always has one of each;
-//! - a severity has no built-in rows: an update of one is held to the archivable rules
-//!   alone, and a delete of one pauses the team compliance rules it leaves with no severity
+//! - a severity has no built-in rows, so the archivable rules alone hold a write of one, and a
+//!   delete of one pauses the team compliance rules it leaves with no severity
 //!   (`TeamComplianceSettingService.getRulesScopedToAnyOf` and
 //!   `pauseRulesLeftWithoutSeverities`).
 
@@ -105,8 +105,6 @@ struct ListService {
     values: &'static ArchivableValueDefinition,
     /// What a delete that names no row is refused with, unless it is OneUptime's.
     delete_names_no_row: &'static str,
-    /// Whether its updates, moves and deletes are held to the list's built-in order.
-    keeps_order: bool,
     /// For a severity, the team compliance rules its deletes pause.
     compliance: Option<ComplianceScope>,
 }
@@ -117,7 +115,6 @@ const SERVICES: [ListService; 5] = [
         list: &state_order::INCIDENT_STATE,
         values: &archivable_values::INCIDENT_STATE,
         delete_names_no_row: "_id should be present when deleting incident states. Please try the delete with objectId",
-        keeps_order: true,
         compliance: None,
     },
     ListService {
@@ -125,7 +122,6 @@ const SERVICES: [ListService; 5] = [
         list: &state_order::ALERT_STATE,
         values: &archivable_values::ALERT_STATE,
         delete_names_no_row: "_id should be present when deleting alert states. Please try the delete with objectId",
-        keeps_order: true,
         compliance: None,
     },
     ListService {
@@ -133,7 +129,6 @@ const SERVICES: [ListService; 5] = [
         list: &state_order::INCIDENT_POSTMORTEM_STATUS,
         values: &archivable_values::INCIDENT_POSTMORTEM_STATUS,
         delete_names_no_row: "_id should be present when deleting postmortem statuses. Please try the delete with objectId",
-        keeps_order: true,
         compliance: None,
     },
     ListService {
@@ -141,7 +136,6 @@ const SERVICES: [ListService; 5] = [
         list: &state_order::INCIDENT_SEVERITY,
         values: &archivable_values::INCIDENT_SEVERITY,
         delete_names_no_row: "_id should be present when deleting incident severities. Please try the delete with objectId",
-        keeps_order: false,
         compliance: Some(INCIDENT_RULES),
     },
     ListService {
@@ -149,7 +143,6 @@ const SERVICES: [ListService; 5] = [
         list: &state_order::ALERT_SEVERITY,
         values: &archivable_values::ALERT_SEVERITY,
         delete_names_no_row: "_id should be present when deleting alert severities. Please try the delete with objectId",
-        keeps_order: false,
         compliance: Some(ALERT_RULES),
     },
 ];
@@ -171,8 +164,8 @@ struct ListHooks {
 #[async_trait]
 impl ModelHooks for ListHooks {
     /// A row created without a place goes where its list wants a new one, and a signed-in
-    /// create that would put the built-in rows out of order, or archive a value OneUptime
-    /// relies on, is refused.
+    /// create that would be the second row of a built-in kind, put the built-in rows out of
+    /// order, or archive a value OneUptime relies on, is refused.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -211,16 +204,14 @@ impl ModelHooks for ListHooks {
         Ok(created)
     }
 
-    /// A state or a postmortem status keeps its built-in rows in order; every value keeps the
-    /// archivable rules.
+    /// The states and the postmortem statuses keep one row of each built-in kind, in order;
+    /// every value keeps the archivable rules.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if self.service.keeps_order {
-            state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
-        }
+        state_order_guard::before_update(ctx, self.service.list, &mut update_by).await?;
         archivable_value_guard::before_update(ctx, self.service.values, &mut update_by).await?;
         Ok(OnUpdate::new(update_by))
     }
@@ -233,10 +224,7 @@ impl ModelHooks for ListHooks {
         changed_rows: &[MovedRow],
         props: &InteractionProps,
     ) -> Result<(), DbError> {
-        if self.service.keeps_order {
-            state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await?;
-        }
-        Ok(())
+        state_order_guard::before_move(ctx, self.service.list, changed_rows, props).await
     }
 
     /// A delete names its row, unless it is OneUptime's. A project keeps one row of each
@@ -250,9 +238,7 @@ impl ModelHooks for ListHooks {
         if js::is_falsy(delete_by.query.get("_id")) && !delete_by.props.is_root {
             return refuse(self.service.delete_names_no_row);
         }
-        if self.service.keeps_order {
-            state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
-        }
+        state_order_guard::before_delete(ctx, self.service.list, &mut delete_by).await?;
         let Some(scope) = self.service.compliance else {
             return Ok(OnDelete::new(delete_by));
         };

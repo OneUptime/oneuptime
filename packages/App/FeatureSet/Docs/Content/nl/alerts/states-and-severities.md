@@ -48,7 +48,7 @@ Elk nieuw project begint met drie waarschuwingsstatussen, in deze volgorde:
 | **Bevestigd**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Iemand is ermee bezig, en het oproepen stopt.     |
 | **Opgelost**     | `3`     | `isResolvedState`     | `#2ab57d` | De waarschuwing is voorbij en telt niet meer als actief. |
 
-De drie statussen met een vlag hebben het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde, aangemaakt voor bevestigd voor opgelost, en ze kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld en zegt waarom.
+De drie statussen met een vlag hebben het label **Ingebouwd** op de instellingenpagina. Je kunt ze hernoemen, een andere kleur geven en verslepen, maar ze houden hun volgorde, aangemaakt voor bevestigd voor opgelost, en ze kunnen niet worden verwijderd: hun **Verwijderen** blijft vergrendeld en zegt waarom. Ook hun vlaggen houden ze: een wijziging via de API, Terraform of een workflow die een vlag zou weghalen, of hem aan een tweede status zou geven, wordt geweigerd, met de reden.
 
 ## Wat elke vlag doet
 

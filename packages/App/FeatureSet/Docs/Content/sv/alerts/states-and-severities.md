@@ -48,7 +48,7 @@ Varje nytt projekt börjar med tre larmtillstånd, i den här ordningen:
 | **Bekräftad**    | `2`     | `isAcknowledgedState` | `#ffbf53` | Någon tar hand om det, och larmningen upphör.   |
 | **Löst**         | `3`     | `isResolvedState`     | `#2ab57d` | Larmet är över och räknas inte längre som aktivt. |
 
-De tre flaggade tillstånden har taggen **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en annan färg och dra dem, men de behåller sin ordning, skapat före bekräftat före löst, och de kan inte tas bort: Deras **Ta bort** förblir låst och säger varför.
+De tre flaggade tillstånden har taggen **Inbyggd** på inställningssidan. Du kan byta namn på dem, ge dem en annan färg och dra dem, men de behåller sin ordning, skapat före bekräftat före löst, och de kan inte tas bort: Deras **Ta bort** förblir låst och säger varför. De behåller även sina flaggor: en ändring som skickas genom API:t, Terraform eller ett arbetsflöde och som skulle ta bort en flagga, eller ge den till ett andra tillstånd, avvisas med orsaken.
 
 ## Vad varje flagga gör
 
