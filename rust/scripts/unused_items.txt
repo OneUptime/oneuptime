@@ -990,9 +990,6 @@ rust/crates/ou-db-pg/src/rbac/engine_columns_write.rs
 rust/crates/ou-db-pg/src/rbac/engine_query.rs
   RbacEngine::column_permissions - leftover
 
-rust/crates/ou-db-pg/src/rbac/mod.rs
-  RbacQueryResult::withholding_of - leftover
-
 rust/crates/ou-db-pg/src/read_audience.rs
   ReadAudience::is_narrowed - leftover
 
@@ -1216,9 +1213,6 @@ rust/crates/ou-domain-core/src/network_inventory/mod.rs
   ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE - leftover
   DISCOVERY_IMPORT_NOT_SERVED_MESSAGE - leftover
 
-rust/crates/ou-domain-core/src/network_parity/discovery_scan_hooks.rs
-  NetworkDiscoveryScanHooks::with_cache - leftover
-
 rust/crates/ou-domain-core/src/network_parity/hooks.rs
   register_network_hooks - leftover
 
@@ -1440,10 +1434,6 @@ rust/crates/ou-domain-platform/src/data_observability/engines/mod.rs
 
 rust/crates/ou-domain-platform/src/data_observability/engines/snowflake.rs
   get_public_key_fingerprint - leftover
-
-rust/crates/ou-domain-platform/src/data_observability/lineage/readable.rs
-  Named - leftover
-  NamedReadable - leftover
 
 rust/crates/ou-domain-platform/src/data_observability/pipeline_schedule_check.rs
   CHECK_PIPELINE_SCHEDULES - leftover
@@ -2656,9 +2646,6 @@ rust/crates/ou-monitor/src/probe_store.rs
 rust/crates/ou-monitor/src/probe_store/tests_and_scheduling.rs
   PgProbeStore::claim_monitor_tests - leftover
 
-rust/crates/ou-monitor/src/records/mod.rs
-  MonitorRecordResources::is_series_resolved - leftover
-
 rust/crates/ou-monitor/src/records/store.rs
   MonitorRecords::open_for_criteria - leftover
   MonitorRecords::open_for_criteria_with_evidence - leftover
@@ -2781,24 +2768,6 @@ rust/crates/ou-notifications/src/rules/mod.rs
   validate_membership_and_method_owner - leftover
   validate_repeat_for_channel - leftover
 
-rust/crates/ou-notifications/src/rules/restrictions_workspace.rs
-  ConditionField - leftover
-  DailyRestrictionWindow - leftover
-  DayOfWeek - leftover
-  FilterMatchMode - leftover
-  PlannedWorkspaceAction - leftover
-  RestrictionTimes - leftover
-  RestrictionTimesJson - leftover
-  RestrictionType - leftover
-  RuleCondition - leftover
-  WeeklyRestrictionWindow - leftover
-  WorkspaceEventContext - leftover
-  WorkspaceEventKind - leftover
-  WorkspaceNotificationRule - leftover
-  WorkspaceNotificationRuleEngine - leftover
-  WorkspaceResourceType - leftover
-  does_condition_match - leftover
-
 rust/crates/ou-notifications/src/slack/client.rs
   SlackClient::conversations_create - leftover
   SlackClient::conversations_invite - leftover
@@ -2832,11 +2801,6 @@ rust/crates/ou-notifications/src/teams/mod.rs
 
 rust/crates/ou-notifications/src/teams_message_markdown.rs
   to_markdown - leftover
-
-rust/crates/ou-notifications/src/tzif.rs
-  is_known_iana_timezone - leftover
-  to_local_wall_clock - leftover
-  utc_offset_seconds - leftover
 
 rust/crates/ou-notifications/src/video_calls/hooks.rs
   VideoCallCreateHooks::with_endpoints - leftover
