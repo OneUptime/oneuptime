@@ -1766,6 +1766,24 @@ impl World {
         Ok(())
     }
 
+    /// Has `change` made to the schedules as each stop begins, as if somebody made it just then.
+    async fn on_each_stop(&self, change: &str) -> TestResult {
+        for sql in [
+            format!(
+                r#"CREATE OR REPLACE FUNCTION change_schedules() RETURNS trigger LANGUAGE plpgsql
+                   AS $$ BEGIN {change}; RETURN NULL; END $$"#
+            ),
+            r#"CREATE OR REPLACE TRIGGER change_schedules AFTER INSERT ON "CloudSavingsAction"
+               FOR EACH ROW EXECUTE FUNCTION change_schedules()"#
+                .to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn run_schedules(&self, time: &str) -> TestResult {
         self.engine.run_all_schedules(at(time), None).await?;
         Ok(())
@@ -1898,6 +1916,46 @@ async fn a_schedule_switched_on_while_it_is_run_is_run_again() -> TestResult {
     assert_eq!(w.last_run_at(schedule).await?, None);
     w.run_schedules("2026-12-16T19:10:00Z").await?;
     assert_eq!(w.stops_asked(), [DEV_BOX]);
+    Ok(())
+}
+
+/// A schedule that is switched off or deleted while it stops its machines, or before its turn in
+/// that run came, stops no further one. What it stopped is started again: in its working hours,
+/// or at once when it was deleted (#20685).
+#[tokio::test]
+async fn a_schedule_switched_off_while_it_is_run_stops_no_more() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, _account) = aws_world(pool).await?;
+    let boxes = [DEV_BOX, LAB_BOX];
+    for id in boxes {
+        w.instance(id, "office-hours", "running").await?;
+        w.schedule(true, None).await?;
+    }
+    let running = || {
+        boxes
+            .map(|id| w.state_of(id))
+            .iter()
+            .flatten()
+            .filter(|state| *state == "running")
+            .count()
+    };
+    w.on_each_stop(
+        r#"UPDATE "CloudOffHoursSchedule" SET "isEnabled" = FALSE, "version" = "version" + 1"#,
+    )
+    .await?;
+    w.run_schedules("2026-12-16T20:00:00Z").await?;
+    assert_eq!(running(), 1);
+    w.run_schedules("2026-12-17T08:00:00Z").await?;
+    assert_eq!(running(), 2);
+
+    w.on_each_stop(r#"DELETE FROM "CloudOffHoursSchedule""#)
+        .await?;
+    sqlx::query(r#"UPDATE "CloudOffHoursSchedule" SET "isEnabled" = TRUE"#)
+        .execute(&w.pool)
+        .await?;
+    w.run_schedules("2026-12-17T20:00:00Z").await?;
+    assert_eq!(w.stops_asked().len(), 2);
+    assert_eq!(running(), 2);
     Ok(())
 }
 

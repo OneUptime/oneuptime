@@ -68,6 +68,7 @@ export const TAG_PICKS: string = translationKey("Tagged {{tag}}");
 export const RUNNING_UNTIL: string = translationKey("Running until {{time}}");
 export const STOPPED_UNTIL: string = translationKey("Stopped until {{time}}");
 export const NOT_RUN_YET: string = translationKey("Not run yet");
+export const TURNED_OFF: string = translationKey("Turned off");
 export const RUNNING: string = translationKey("Running");
 export const STOPPED: string = translationKey("Stopped");
 export const HOURS_SAVED: PluralTemplate = {
@@ -123,6 +124,25 @@ export function getWorkingDaysText(
   }
 
   return ordered.map(short).join(", ");
+}
+
+/*
+ * Whether all that is left to say of a schedule is that it is turned off. What
+ * it stopped before that stays stopped until its working hours begin, and until
+ * then its row goes on saying so.
+ */
+function isOnlyTurnedOff(schedule: CloudOffHoursSchedule, now: Date): boolean {
+  if (schedule.isEnabled !== false) {
+    return false;
+  }
+
+  const summary: JSONObject = schedule.lastRunSummary || {};
+  const isStillStopped: boolean =
+    Boolean(schedule.lastRunAt) &&
+    summary["runningNow"] === false &&
+    new Date(String(summary["nextChangeAt"])).getTime() > now.getTime();
+
+  return !isStillStopped;
 }
 
 /*
@@ -309,6 +329,14 @@ const CloudSchedules: FunctionComponent<
             getElement: (item: CloudOffHoursSchedule): ReactElement => {
               const summary: JSONObject = (item.lastRunSummary ||
                 {}) as JSONObject;
+
+              if (isOnlyTurnedOff(item, OneUptimeDate.getCurrentDate())) {
+                return (
+                  <span className="text-sm text-gray-500">
+                    {translator.translateText(TURNED_OFF)}
+                  </span>
+                );
+              }
 
               if (!item.lastRunAt) {
                 return (
