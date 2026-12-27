@@ -384,7 +384,8 @@ export default class NetworkSnmpCredentialProfile extends BaseModel {
     required: false,
     type: TableColumnType.Number,
     title: "SNMP Port",
-    description: "UDP port used for SNMP polling",
+    description:
+      "UDP port used for SNMP polling by devices that are polled with this profile and have no port of their own.",
     example: "161",
   })
   public snmpPort?: number = undefined;

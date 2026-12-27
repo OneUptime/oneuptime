@@ -58,6 +58,13 @@ export interface SnmpConfigFormFieldOptions {
   communityStringDescription?: string | undefined;
 
   /*
+   * The port caption differs by context too: a port typed on a device wins
+   * over the port of whatever credential profile it is polled with, while a
+   * profile's port is only for the devices that have none of their own.
+   */
+  portDescription?: string | undefined;
+
+  /*
    * Form step these fields belong to. Every SNMP field lands on the same step
    * — credentials are one decision, and splitting the v3 reveal chain across
    * steps would strand the auth/priv fields on a step the user has already
@@ -257,8 +264,11 @@ export const SNMP_V3_CONTEXT_FIELD_TITLE: string = "SNMP v3 Context";
 export function getNetworkDeviceSnmpFormFields(
   options?: SnmpConfigFormFieldOptions,
 ): Fields<SnmpDeviceConfigModelFields> {
-  const shared: Fields<SnmpDeviceConfigModelFields> =
-    getSnmpConfigFormFields(options);
+  const shared: Fields<SnmpDeviceConfigModelFields> = getSnmpConfigFormFields({
+    ...options,
+    portDescription:
+      "UDP port the agent listens on. Defaults to 161, and wins over the port of the credential profile the device is polled with.",
+  });
 
   const contextField: Field<SnmpDeviceConfigModelFields> = {
     field: {
@@ -428,7 +438,9 @@ export function getSnmpConfigFormFields(
       fieldType: FormFieldSchemaType.Number,
       required: false,
       placeholder: "161",
-      description: "UDP port the agent listens on. Defaults to 161.",
+      description:
+        options?.portDescription ??
+        "UDP port the agent listens on. Defaults to 161.",
       customValidation: validateSnmpPort,
     },
   ];

@@ -264,6 +264,8 @@ The **Devices** page shows a banner when the project holds devices on the bound-
 
 An agent can answer several devices at one address, each in its own SNMPv3 context: a Brocade chassis with Virtual Fabrics answers each logical switch in the context `VF:` and its fabric ID. Add one device per logical switch at that address, with SNMP v3, and set each one's **SNMP v3 Context** on its **Settings** page; a device with no context is polled in the agent's default one. The context is the device's, not its credentials', so it holds whichever credential profile the device uses.
 
+The port is decided the same way: a port typed on the device is polled whichever credentials it uses, and a device without a port of its own is polled on the port of the profile that gives its credentials, or on 161 when neither has one. Both port fields start at 161, so a port that is set and is not 161 is read as typed.
+
 A probe from before SNMPv3 contexts would poll the default context in its place, so until it is updated it only pings such a device. Each SNMPv3 trap names its context too, and is raised on the device polled in that context only; a trap in a context no device is polled in is logged as unmatched.
 
 ## Site Monitoring Defaults

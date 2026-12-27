@@ -30,6 +30,11 @@ const MAX_SNMP_USER_NAME_LENGTH: usize = 32;
 /// How long a probe waits for one answer of a device, which has no setting for it.
 const SNMP_REQUEST_TIMEOUT_IN_MS: u32 = 5_000;
 
+/// The UDP port SNMP answers on when neither a device nor the credentials it is read with
+/// name one. Both port columns start here, so a port that is set and is not this is read as
+/// one typed on the device.
+const SNMP_DEFAULT_PORT: i32 = 161;
+
 /// The version of SNMP as every probe reads it: `1`, `2c` or `3` (`SnmpVersionUtil.parse`). The
 /// columns hold `V1`, `V2c` or `V3`, and a probe of release 18 takes those for `2c`: it would
 /// poll an SNMPv3 device in clear text, with the community `public`.
@@ -258,7 +263,10 @@ pub fn build_snmp_monitor_config(
     snmp_v3_context_name: Option<&str>,
 ) -> Value {
     let version = snmp_version_for_probes(carrier.snmp_version.as_deref());
-    let port = carrier.snmp_port.filter(|&p| p > 0).unwrap_or(161);
+    let port = carrier
+        .snmp_port
+        .filter(|&p| p > 0)
+        .unwrap_or(SNMP_DEFAULT_PORT);
 
     let mut config = Map::new();
     config.insert("hostname".to_string(), Value::String(hostname.to_string()));
@@ -438,8 +446,22 @@ impl InheritedSnmpCredentials {
 
     /// The credentials `device` is read with, or `None` when neither it nor what it inherits
     /// from has any that are usable (`resolveSnmpCredentials`).
+    ///
+    /// The walk is finished with the device's own UDP port: a port typed on the device is
+    /// walked on whichever credentials it is read with, and a device with none of its own is
+    /// walked on the port of the profile that gives the credentials, and 161 without one
+    /// (#20657). Both port columns start at 161 and a device can be saved without a port of
+    /// its own, so a port that is set and is not 161 is read as typed.
     pub fn credentials_of(&self, device: &SnmpDevice) -> Option<SnmpCredentialCarrier> {
-        self.all_credentials_of(device).first().copied().cloned()
+        let mut credentials = self.all_credentials_of(device).first().copied().cloned()?;
+        if let Some(port) = device
+            .own_credentials
+            .snmp_port
+            .filter(|&port| port > 0 && port != SNMP_DEFAULT_PORT)
+        {
+            credentials.snmp_port = Some(port);
+        }
+        Some(credentials)
     }
 
     /// Every usable credential of `device`, in the order a poll prefers them: its own, those of
@@ -826,5 +848,100 @@ mod tests {
             read_with(&none, Some(foreign_profile), Some(site)).as_deref(),
             Some("site")
         );
+    }
+
+    #[test]
+    fn a_port_typed_on_the_device_is_used_whichever_credentials_it_is_read_with() {
+        let with_port = |text: &str, port: Option<i32>| SnmpCredentialCarrier {
+            snmp_version: Some("V2c".to_string()),
+            snmp_community_string: Some(text.to_string()),
+            snmp_port: port,
+            ..SnmpCredentialCarrier::default()
+        };
+        let project = Uuid::new_v4();
+        let [profile, site_profile] = [Uuid::new_v4(), Uuid::new_v4()];
+        let site = Uuid::new_v4();
+        let inherited = InheritedSnmpCredentials {
+            profiles: HashMap::from([
+                (profile, (project, with_port("profile", Some(1161)))),
+                (site_profile, (project, with_port("site", Some(3161)))),
+            ]),
+            site_profiles: HashMap::from([(site, site_profile)]),
+        };
+        let device = |own: SnmpCredentialCarrier,
+                      port: Option<i32>,
+                      profile: Option<Uuid>,
+                      site: Option<Uuid>| SnmpDevice {
+            id: Uuid::new_v4(),
+            project_id: project,
+            hostname: "10.0.0.1".to_string(),
+            snmp_v3_context_name: None,
+            own_credentials: SnmpCredentialCarrier {
+                snmp_port: port,
+                ..own
+            },
+            site_id: site,
+            credential_profile_id: profile,
+        };
+
+        // Credentials of its own: on the port typed on the device, and on 161 without one.
+        let walked = inherited
+            .credentials_of(&device(
+                with_port("own", Some(2161)),
+                Some(2161),
+                None,
+                None,
+            ))
+            .unwrap_or_else(|| panic!("credentials_of should resolve"));
+        assert_eq!(walked.snmp_community_string.as_deref(), Some("own"));
+        assert_eq!(walked.snmp_port, Some(2161));
+        let walked = inherited
+            .credentials_of(&device(with_port("own", None), None, None, None))
+            .unwrap_or_else(|| panic!("credentials_of should resolve"));
+        assert_eq!(walked.snmp_community_string.as_deref(), Some("own"));
+        assert_eq!(walked.snmp_port, None);
+
+        // A profile gives the credentials: the port typed on the device wins over the
+        // profile's, and without a port of its own the device is read on the profile's port.
+        for (profile, site, community, profile_port) in [
+            (Some(profile), None, "profile", 1161),
+            (None, Some(site), "site", 3161),
+        ] {
+            let walked = inherited
+                .credentials_of(&device(
+                    SnmpCredentialCarrier::default(),
+                    Some(2161),
+                    profile,
+                    site,
+                ))
+                .unwrap_or_else(|| panic!("credentials_of should resolve"));
+            assert_eq!(walked.snmp_community_string.as_deref(), Some(community));
+            assert_eq!(walked.snmp_port, Some(2161));
+            let walked = inherited
+                .credentials_of(&device(
+                    SnmpCredentialCarrier::default(),
+                    None,
+                    profile,
+                    site,
+                ))
+                .unwrap_or_else(|| panic!("credentials_of should resolve"));
+            assert_eq!(walked.snmp_community_string.as_deref(), Some(community));
+            assert_eq!(walked.snmp_port, Some(profile_port));
+        }
+
+        // A port left at the 161 both columns start at is not one of the device's, and a
+        // port of 0 is no port at all: the profile's port is used for both.
+        for device_port in [Some(161), Some(0)] {
+            let walked = inherited
+                .credentials_of(&device(
+                    SnmpCredentialCarrier::default(),
+                    device_port,
+                    Some(profile),
+                    None,
+                ))
+                .unwrap_or_else(|| panic!("credentials_of should resolve"));
+            assert_eq!(walked.snmp_community_string.as_deref(), Some("profile"));
+            assert_eq!(walked.snmp_port, Some(1161));
+        }
     }
 }

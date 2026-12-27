@@ -23,7 +23,7 @@ use ou_security::telemetry_signals::probe_flow::{
 use ou_security::telemetry_signals::probe_job::{
     canonical_network_address, device_poll_target, discovery_scan_range,
     is_discovery_scan_in_window, monitor_targets, ProbeJob, ProbeJobDiscoveryScan,
-    PROBE_JOB_MONITOR_TYPES,
+    PROBE_JOB_MONITOR_TYPES, SNMP_PORT,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -297,6 +297,25 @@ pub async fn read_sources(
     ProbeSources::new(probes, global_probe_ids)
 }
 
+/// The UDP port a network device is polled on, the way [`device_poll_target`] expects it from
+/// a probe: a port typed on the device, else the port of the profile that gives the
+/// credentials, the profile the device names before the one its site does, and `None` to be
+/// told the agent's default [`SNMP_PORT`] (#20657). Both port columns start at 161 and a
+/// device can be saved without a port of its own, so a port that is set and is not 161 is read
+/// as typed. Which profile the walk ends up with is only known to the secrets that open its
+/// credentials, and a device expected on a port it is not polled on is reported as anyone's,
+/// never set aside.
+fn device_poll_port(
+    device_port: Option<i64>,
+    profile_port: Option<i64>,
+    site_profile_port: Option<i64>,
+) -> Option<i64> {
+    let set = |port: Option<i64>| port.filter(|&port| port > 0);
+    device_port
+        .filter(|&port| port > 0 && port != SNMP_PORT)
+        .or_else(|| set(profile_port).or_else(|| set(site_profile_port)))
+}
+
 /// What probes are set to do in a project (`ProbeJobReader.read`).
 async fn read_job(
     pool: &PgPool,
@@ -309,11 +328,20 @@ async fn read_job(
         return Ok(job);
     }
     let devices = sqlx::query(
-        r#"SELECT "hostname", "snmpPort"::bigint AS "snmpPort" FROM "NetworkDevice"
-           WHERE "projectId" = $1 AND "probeId" = ANY($2) AND "isPollingEnabled" = true
-             AND "hostname" IS NOT NULL AND "deletedAt" IS NULL
-             AND COALESCE("monitoringMethod", 'Probe') <> 'Monitor'
-           LIMIT $3"#,
+        r#"SELECT d."hostname" AS "hostname", d."snmpPort"::bigint AS "snmpPort",
+                  dp."snmpPort"::bigint AS "profileSnmpPort",
+                  sp."snmpPort"::bigint AS "siteProfileSnmpPort"
+             FROM "NetworkDevice" d
+             LEFT JOIN "NetworkSnmpCredentialProfile" dp
+               ON dp."_id" = d."snmpCredentialProfileId" AND dp."deletedAt" IS NULL
+             LEFT JOIN "NetworkSite" ns
+               ON ns."_id" = d."siteId" AND ns."deletedAt" IS NULL
+             LEFT JOIN "NetworkSnmpCredentialProfile" sp
+               ON sp."_id" = ns."snmpCredentialProfileId" AND sp."deletedAt" IS NULL
+            WHERE d."projectId" = $1 AND d."probeId" = ANY($2) AND d."isPollingEnabled" = true
+              AND d."hostname" IS NOT NULL AND d."deletedAt" IS NULL
+              AND COALESCE(d."monitoringMethod", 'Probe') <> 'Monitor'
+            LIMIT $3"#,
     )
     .bind(project_id)
     .bind(probe_ids)
@@ -322,7 +350,11 @@ async fn read_job(
     .await?;
     for device in &devices {
         let hostname: Option<String> = device.try_get("hostname").ok().flatten();
-        let port: Option<i64> = device.try_get("snmpPort").ok().flatten();
+        let port = device_poll_port(
+            device.try_get("snmpPort").ok().flatten(),
+            device.try_get("profileSnmpPort").ok().flatten(),
+            device.try_get("siteProfileSnmpPort").ok().flatten(),
+        );
         if let Some(target) = device_poll_target(hostname.as_deref(), port) {
             job.add_target(&target);
         }
@@ -734,6 +766,21 @@ mod tests {
             ])
         );
         assert_eq!(oneuptime_cloud(" "), None);
+    }
+
+    #[test]
+    fn a_probe_is_expected_on_the_port_the_device_is_polled_on() {
+        // A port typed on the device wins. The 161 both columns start at is not one of the
+        // device's, and neither is a port of 0: the profile's port is used, the device's own
+        // profile before the one its site does, and nothing to be told the default.
+        let on_device = |port: Option<i64>| device_poll_port(port, Some(1161), Some(3161));
+        assert_eq!(on_device(Some(2161)), Some(2161));
+        assert_eq!(on_device(Some(161)), Some(1161));
+        assert_eq!(on_device(Some(0)), Some(1161));
+        assert_eq!(on_device(None), Some(1161));
+        assert_eq!(device_poll_port(None, None, Some(3161)), Some(3161));
+        assert_eq!(device_poll_port(None, Some(161), None), Some(161));
+        assert_eq!(device_poll_port(None, None, None), None);
     }
 
     #[test]
