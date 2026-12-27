@@ -944,3 +944,99 @@ fn whatever_arrives_nothing_panics() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn maps_every_known_action_and_failed_step_word() {
+    for (action, expected) in [
+        ("create", "created"),
+        ("delete", "deleted"),
+        ("update", "updated"),
+        ("power_on", "started"),
+        ("power_off", "stopped"),
+        ("shutdown", "shut down"),
+        ("reboot", "rebooted"),
+        ("rebuild", "rebuilt"),
+        ("resize", "resized"),
+        ("migrate", "migrated"),
+        ("live_migration", "live migrated"),
+        ("resize_finish", "resize finished"),
+        ("resize_prep", "resize prepared"),
+        ("resize_confirm", "resize confirmed"),
+        ("resize_revert", "resize reverted"),
+        ("live_migration_pre", "live migration prepared"),
+        ("live_migration_rollback", "live migration rolled back"),
+        ("live_migration_abort", "live migration aborted"),
+        ("live_migration_post", "live migrated"),
+        (
+            "live_migration_post_dest",
+            "live migration finished on its destination",
+        ),
+        (
+            "live_migration_force_complete",
+            "live migration forced to complete",
+        ),
+        ("evacuate", "evacuated"),
+        ("pause", "paused"),
+        ("unpause", "unpaused"),
+        ("suspend", "suspended"),
+        ("resume", "resumed"),
+        ("shelve", "shelved"),
+        ("shelve_offload", "shelved and offloaded"),
+        ("unshelve", "unshelved"),
+        ("rescue", "rescued"),
+        ("unrescue", "unrescued"),
+        ("soft_delete", "soft deleted"),
+        ("restore", "restored"),
+        ("lock", "locked"),
+        ("unlock", "unlocked"),
+        ("snapshot", "snapshotted"),
+        ("volume_attach", "volume attached"),
+        ("volume_detach", "volume detached"),
+        ("volume_swap", "volume swapped"),
+        ("interface_attach", "interface attached"),
+        ("interface_detach", "interface detached"),
+        ("trigger_crash_dump", "crash dump triggered"),
+        ("attach", "attached"),
+        ("detach", "detached"),
+        ("extend", "extended"),
+        ("retype", "retyped"),
+        ("activate", "activated"),
+        ("deactivate", "deactivated"),
+        ("reactivate", "reactivated"),
+        ("upload", "uploaded"),
+        ("add_host", "host added"),
+        ("remove_host", "host removed"),
+        ("update_metadata", "metadata updated"),
+        ("update_prop", "properties updated"),
+    ] {
+        assert_eq!(action_word(action), Some(expected), "action={action}");
+    }
+    assert_eq!(action_word("unknown_action"), None);
+
+    for (step, expected) in [
+        ("build_instances", "build"),
+        ("migrate_server", "migration"),
+        ("rebuild_server", "rebuild"),
+        ("unshelve_instance", "unshelve"),
+        ("select_destinations", "scheduling"),
+        ("create_volume", "create"),
+        ("live_migration", "live migration"),
+        ("live_migration_pre", "live migration"),
+        ("live_migration_post", "live migration"),
+        ("power_off", "stop"),
+        ("power_on", "start"),
+        ("volume_attach", "volume attach"),
+        ("volume_detach", "volume detach"),
+        ("interface_attach", "interface attach"),
+        ("interface_detach", "interface detach"),
+        ("resize_prep", "resize"),
+        ("resize_finish", "resize"),
+        ("resize_confirm", "resize confirm"),
+        ("resize_revert", "resize revert"),
+        ("shelve_offload", "shelve"),
+        ("soft_delete", "delete"),
+    ] {
+        assert_eq!(failed_step_word(step), Some(expected), "step={step}");
+    }
+    assert_eq!(failed_step_word("unknown_step"), None);
+}

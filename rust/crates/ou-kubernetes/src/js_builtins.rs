@@ -860,4 +860,22 @@ mod tests {
         sort_code_units(&mut texts);
         assert_eq!(texts, ["Web", "api", "web"]);
     }
+
+    #[test]
+    fn js_record_tracks_len_and_rejects_non_object_json() {
+        let mut record: JsRecord<i32> = JsRecord::new();
+        assert_eq!(record.len(), 0);
+        assert!(record.is_empty());
+        record.set("a", 1);
+        record.set("b", 2);
+        record.set("a", 3);
+        assert_eq!(record.len(), 2);
+        assert_eq!(record.get("a"), Some(&3));
+
+        let err = serde_json::from_str::<JsRecord<i32>>("[1, 2]").err();
+        assert!(
+            err.is_some_and(|e| e.to_string().contains("an object")),
+            "non-object JSON must report expecting an object"
+        );
+    }
 }

@@ -758,3 +758,39 @@ fn number(row: &Value, column: &str) -> Result<u64, Trouble> {
         .or_else(|| value.and_then(Value::as_str)?.parse().ok())
         .ok_or_else(|| Trouble::Here(format!("ClickHouse answered no {column}: {row}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_formats_short_and_truncated_project_lists() {
+        assert_eq!(names(&[]), "");
+        let two = [Uuid::nil(), Uuid::from_u128(1)];
+        assert_eq!(names(&two), format!("{}, {}", two[0], two[1]));
+
+        let many: Vec<Uuid> = (0..(PROJECTS_NAMED + 3))
+            .map(|n| Uuid::from_u128(n as u128))
+            .collect();
+        let text = names(&many);
+        assert!(text.ends_with(" and 3 more"), "{text}");
+        assert!(text.contains(&many[PROJECTS_NAMED - 1].to_string()));
+        assert!(!text.contains(&many[PROJECTS_NAMED].to_string()));
+    }
+
+    #[test]
+    fn trouble_classifies_sqlx_and_clickhouse_errors() {
+        assert!(matches!(
+            Trouble::from(sqlx::Error::RowNotFound),
+            Trouble::Everywhere(_)
+        ));
+        assert!(matches!(
+            Trouble::from(ClickHouseError::Away("down".to_string())),
+            Trouble::Everywhere(_)
+        ));
+        assert!(matches!(
+            Trouble::from(ClickHouseError::Http("bad query".to_string())),
+            Trouble::Here(_)
+        ));
+    }
+}

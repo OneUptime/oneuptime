@@ -26,15 +26,6 @@ pub enum StorageUsageLevel {
 }
 
 impl StorageUsageLevel {
-    /// As Node's enum writes it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Normal => "normal",
-            Self::Warning => "warning",
-            Self::Critical => "critical",
-        }
-    }
-
     /// `LEVEL_RANK`: how bad it is, Normal 0 to Critical 2.
     pub fn rank(self) -> u8 {
         match self {
