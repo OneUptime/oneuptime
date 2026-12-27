@@ -104,7 +104,11 @@ async fn notes_are_filed_when_written_and_roles_go_to_members_once() -> TestResu
     let mut root_in_project = InteractionProps::root();
     root_in_project.tenant_id = Some(PROJECT.to_string());
     let full = json!({"incidentId": INCIDENT, "userId": USER_A, "incidentRoleId": ROLE});
-    for column in ["incidentId", "userId", "incidentRoleId"] {
+    for (column, title) in [
+        ("incidentId", "Incident ID"),
+        ("userId", "User ID"),
+        ("incidentRoleId", "Incident Role ID"),
+    ] {
         let mut data = row(full.clone());
         data.remove(column);
         assert_eq!(
@@ -112,7 +116,9 @@ async fn notes_are_filed_when_written_and_roles_go_to_members_once() -> TestResu
                 .create(members, data, &root_in_project, vec![])
                 .await
                 .map(drop),
-            refused(&format!("{column} is required"))
+            refused(&format!(
+                "{column} is required. Fill in {title}, then try again."
+            ))
         );
     }
 

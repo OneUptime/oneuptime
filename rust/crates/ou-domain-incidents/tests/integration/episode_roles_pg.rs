@@ -7,7 +7,8 @@
 //! Reassign or a move is refused as Node refused it; and whoever holds the role now is told of it
 //! and invited to the incident's channels. On an episode: a role given, handed on, moved or taken
 //! off is the same on each of its incidents, and the roles a grouping rule gives on the episode it
-//! opens are given the same way. A role that takes one person has one at a time on each of them.
+//! opens are given the same way. On each of them a role goes only to somebody who has joined the
+//! project, and one that takes one person has one at a time.
 
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
@@ -19,15 +20,15 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{
     DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission, UserType,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, ALREADY_HOLDS_EPISODE_ROLE_MESSAGE,
     ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_EPISODE_ROLE_MESSAGE,
     ALREADY_HOLDS_TARGET_ROLE_MESSAGE, EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE,
-    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
-    REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE,
-    ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
+    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_EPISODE_ROLE_MESSAGE,
+    NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
+    REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE, ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
 };
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
@@ -66,6 +67,9 @@ where
 const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const ADA: &str = "a0000000-0000-4000-8000-000000000001";
 const BO: &str = "a0000000-0000-4000-8000-000000000002";
+/// Cy and Dee are in no project until a test adds them.
+const CY: &str = "a0000000-0000-4000-8000-000000000003";
+const DEE: &str = "a0000000-0000-4000-8000-000000000004";
 const TEAM: &str = "33333333-3333-4333-8333-333333333333";
 const RESPONDER: &str = "44444444-4444-4444-8444-444444444441";
 const COMMANDER: &str = "44444444-4444-4444-8444-444444444442";
@@ -163,6 +167,24 @@ async fn execute(pool: &PgPool, sql: &str) -> TestResult {
     Ok(())
 }
 
+/// Makes `name` a user, who is in no project yet.
+async fn add_user(pool: &PgPool, user: &str, name: &str) -> TestResult {
+    execute(
+        pool,
+        &format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{user}', 1, '{name}', '{name}@example.com', '{name}')"),
+    )
+    .await
+}
+
+/// Puts `user` in the project's team, of which they are a member once they `joined`.
+async fn add_to_project(pool: &PgPool, user: &str, joined: bool) -> TestResult {
+    execute(
+        pool,
+        &format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{user}', {joined})"),
+    )
+    .await
+}
+
 /// The project, its members Ada and Bo, its roles, and an episode of two incidents.
 async fn seed(pool: &PgPool) -> TestResult {
     let mut statements = vec![
@@ -174,16 +196,16 @@ async fn seed(pool: &PgPool) -> TestResult {
         format!("INSERT INTO \"IncidentSeverity\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{SEVERITY}', 1, '{PROJECT}', 'Sev 1', 'sev-1', '#ff0000', 1)"),
         format!("INSERT INTO \"IncidentEpisode\" (_id, version, \"projectId\", title, \"currentIncidentStateId\") VALUES ('{EPISODE}', 1, '{PROJECT}', 'Checkout down', '{STATE}')"),
     ];
-    for (user, name) in [(ADA, "Ada"), (BO, "Bo")] {
-        statements.push(format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{user}', 1, '{name}', '{name}@example.com', '{name}')"));
-        statements.push(format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{user}', true)"));
-    }
     for (incident, slug, number) in [(FIRST, "first", 1), (SECOND, "second", 2)] {
         statements.push(format!("INSERT INTO \"Incident\" (_id, version, \"projectId\", title, slug, \"currentIncidentStateId\", \"incidentSeverityId\", \"incidentNumber\") VALUES ('{incident}', 1, '{PROJECT}', 'Checkout {slug}', '{slug}', '{STATE}', '{SEVERITY}', {number})"));
         statements.push(format!("INSERT INTO \"IncidentEpisodeMember\" (version, \"projectId\", \"incidentEpisodeId\", \"incidentId\") VALUES (1, '{PROJECT}', '{EPISODE}', '{incident}')"));
     }
     for sql in statements {
         execute(pool, &sql).await?;
+    }
+    for (user, name) in [(ADA, "Ada"), (BO, "Bo")] {
+        add_user(pool, user, name).await?;
+        add_to_project(pool, user, true).await?;
     }
     Ok(())
 }
@@ -602,21 +624,19 @@ async fn a_grouping_rule_s_roles_reaching_its_episode() -> TestResult {
         return Ok(());
     };
     seed(&pool).await?;
-    // Cy has left the project, and the rule names them still.
-    let cy = "a0000000-0000-4000-8000-000000000003";
-    execute(
-        &pool,
-        &format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{cy}', 1, 'Cy', 'cy@example.com', 'cy')"),
-    )
-    .await?;
+    // The rule names Cy, who has left the project, and Dee, who has not accepted the invitation.
+    add_user(&pool, CY, "Cy").await?;
+    add_user(&pool, DEE, "Dee").await?;
+    add_to_project(&pool, DEE, false).await?;
     sqlx::query(
         r#"INSERT INTO "IncidentGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled", "episodeMemberRoleAssignments")
            VALUES ('88888888-8888-4888-8888-888888888888', 1, $1::uuid, 'Everything', 1, TRUE, $2)"#,
     )
     .bind(PROJECT)
     .bind(json!([
+        {"userId": CY, "incidentRoleId": RESPONDER},
+        {"userId": DEE, "incidentRoleId": RESPONDER},
         {"userId": ADA, "incidentRoleId": RESPONDER},
-        {"userId": cy, "incidentRoleId": RESPONDER},
         {"userId": BO},
     ]))
     .execute(&pool)
@@ -891,14 +911,6 @@ async fn a_change_of_an_incident_s_role_is_refused_as_node_refused_it() -> TestR
         return Ok(());
     };
     seed(&pool).await?;
-    // Cy was invited to the project, and has not accepted.
-    let cy = "a0000000-0000-4000-8000-000000000003";
-    for sql in [
-        format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{cy}', 1, 'Cy', 'cy@example.com', 'cy')"),
-        format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{cy}', false)"),
-    ] {
-        execute(&pool, &sql).await?;
-    }
     let recorder = Arc::new(Recorder::default());
     let service = service(&pool, &recorder)?;
     let adas = give_on_incident(&service, ADA, RESPONDER, &bo()).await?;
@@ -911,11 +923,6 @@ async fn a_change_of_an_incident_s_role_is_refused_as_node_refused_it() -> TestR
     for (query, data, refusal) in [
         (&its, json!({"userId": null}), ROLE_HOLDER_REQUIRED_MESSAGE),
         (&its, json!({"incidentRoleId": null}), ROLE_REQUIRED_MESSAGE),
-        (
-            &its,
-            json!({"userId": cy}),
-            NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
-        ),
         (
             &its,
             json!({"userId": BO}),
@@ -1031,18 +1038,15 @@ async fn only_the_hook_says_what_an_update_of_an_incident_s_role_changes() -> Te
     Ok(())
 }
 
-const CY: &str = "a0000000-0000-4000-8000-000000000003";
-
 /// Makes the project's Incident Commander, and Cy a member of it.
 async fn add_lead_and_cy(pool: &PgPool) -> TestResult {
-    for sql in [
-        format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"isPrimaryRole\") VALUES ('{LEAD}', 1, '{PROJECT}', 'Incident Commander', 'incident-commander', '#000000', true)"),
-        format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{CY}', 1, 'Cy', 'cy@example.com', 'cy')"),
-        format!("INSERT INTO \"TeamMember\" (version, \"projectId\", \"teamId\", \"userId\", \"hasAcceptedInvitation\") VALUES (1, '{PROJECT}', '{TEAM}', '{CY}', true)"),
-    ] {
-        execute(pool, &sql).await?;
-    }
-    Ok(())
+    execute(
+        pool,
+        &format!("INSERT INTO \"IncidentRole\" (_id, version, \"projectId\", name, slug, color, \"isPrimaryRole\") VALUES ('{LEAD}', 1, '{PROJECT}', 'Incident Commander', 'incident-commander', '#000000', true)"),
+    )
+    .await?;
+    add_user(pool, CY, "Cy").await?;
+    add_to_project(pool, CY, true).await
 }
 
 /// Who holds which role on which incident, as rows are compared.
@@ -1211,7 +1215,7 @@ async fn a_role_for_one_person_has_one_when_many_are_given_it_at_once() -> TestR
 }
 
 #[test]
-fn a_monitor_and_a_grouping_rule_give_a_role_for_one_person_to_the_first_they_name() -> TestResult {
+fn a_monitor_and_a_grouping_rule_give_a_role_for_one_person_to_the_first_member() -> TestResult {
     on_a_deep_stack(roles_for_one_person_from_a_monitor_and_a_grouping_rule)
 }
 
@@ -1234,7 +1238,11 @@ async fn roles_for_one_person_from_a_monitor_and_a_grouping_rule() -> TestResult
         let id = created.record.get("_id").and_then(Value::as_str);
         Ok(id.ok_or("no id")?.to_string())
     };
-    let shared = |role: &str, key: &str| [ADA, BO].map(|user| json!({"userId": user, key: role}));
+    // Dee, whom both name first, has not accepted her invitation.
+    add_user(&pool, DEE, "Dee").await?;
+    add_to_project(&pool, DEE, false).await?;
+    let shared =
+        |role: &str, key: &str| [DEE, ADA, BO].map(|user| json!({"userId": user, key: role}));
 
     let of_monitor = |key: &str| [shared(LEAD, key), shared(RESPONDER, key)].concat();
     let incident = open(json!({
@@ -1277,5 +1285,109 @@ async fn roles_for_one_person_from_a_monitor_and_a_grouping_rule() -> TestResult
         without_by(incident_roles(&pool).await?),
         held(expected.map(|(person, role)| (incident, person, role)))
     );
+    Ok(())
+}
+
+/// A role on an incident or an episode goes only to somebody who has joined the project. One whose
+/// invitation still waits is neither given one nor handed one, and nor is a stranger, whoever asks
+/// for it and by whichever name of the person. Whoever accepts is given it, and an episode's
+/// incidents have it then too.
+#[tokio::test]
+async fn a_role_goes_only_to_somebody_who_has_joined_the_project() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    // Cy was invited. Dee is nobody the project knows.
+    add_user(&pool, CY, "Cy").await?;
+    add_to_project(&pool, CY, false).await?;
+    add_user(&pool, DEE, "Dee").await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    let api_key = InteractionProps {
+        user_type: UserType::Api,
+        user_id: None,
+        api_key_id: Some(TEAM.to_string()),
+        ..bo()
+    };
+    let workflow = InteractionProps {
+        user_type: UserType::Workflow,
+        user_id: None,
+        workflow_id: Some(TEAM.to_string()),
+        ..bo()
+    };
+    let callers = [
+        ("Bo", bo()),
+        ("an API key", api_key),
+        ("a workflow", workflow),
+        ("OneUptime", InteractionProps::root()),
+    ];
+    for (table_name, column, record, refusal) in [
+        (
+            "IncidentMember",
+            "incidentId",
+            FIRST,
+            NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+        ),
+        (
+            "IncidentEpisodeRoleMember",
+            "incidentEpisodeId",
+            EPISODE,
+            NOT_A_PROJECT_MEMBER_EPISODE_ROLE_MESSAGE,
+        ),
+    ] {
+        let members = table(table_name)?;
+        let role_of = |person: Value| {
+            let mut row = obj(person);
+            row.extend(obj(
+                json!({"projectId": PROJECT, column: record, "incidentRoleId": RESPONDER}),
+            ));
+            row
+        };
+        let adas = role_of(json!({"userId": ADA}));
+        let adas = service.create(members, adas, &bo(), Vec::new()).await?;
+        let refused = DbError::BadData(refusal.to_string());
+        for (caller, props) in &callers {
+            for named in [
+                json!({"userId": CY}),
+                json!({"user": {"_id": CY}}),
+                json!({"userId": DEE}),
+                json!({"user": {"_id": DEE}}),
+            ] {
+                let row = role_of(named.clone());
+                let given = service.create(members, row, props, Vec::new()).await;
+                let said = format!("{table_name}, {named}, asked by {caller}");
+                assert_eq!(given.map(drop), Err(refused.clone()), "given: {said}");
+                let its = obj(json!({"_id": adas.record["_id"]}));
+                let change = UpdateBy::new(its, obj(named), props.clone());
+                let handed_on = service.update_by(members, change).await;
+                assert_eq!(handed_on, Err(refused.clone()), "handed on: {said}");
+            }
+        }
+    }
+    let on_episode = async || -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentEpisodeRoleMember"
+               WHERE "deletedAt" IS NULL ORDER BY 1, 2"#,
+        )
+        .fetch_all(&pool)
+        .await?)
+    };
+    let responder = |person: &str| (person.to_string(), RESPONDER.to_string());
+    assert_eq!(on_episode().await?, [responder(ADA)]);
+    assert_eq!(
+        without_by(incident_roles(&pool).await?),
+        on_both(ADA, RESPONDER)
+    );
+
+    execute(
+        &pool,
+        &format!(
+            r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = TRUE WHERE "userId" = '{CY}'"#
+        ),
+    )
+    .await?;
+    give_role(&service, CY, RESPONDER).await?;
+    assert_eq!(on_episode().await?, [responder(ADA), responder(CY)]);
+    let mut both = [on_both(ADA, RESPONDER), on_both(CY, RESPONDER)].concat();
+    both.sort();
+    assert_eq!(without_by(incident_roles(&pool).await?), both);
     Ok(())
 }

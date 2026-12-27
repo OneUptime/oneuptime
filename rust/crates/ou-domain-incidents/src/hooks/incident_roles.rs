@@ -19,15 +19,12 @@ use super::roles::{
     check_role_change, check_role_given, invite_holder, is_same_id, refresh_topic, role_is_written,
     RoleChange, RoleTable,
 };
-use super::{
-    columns, find_rows, id_of, is_project_member, object, project_of, refuse, IncidentsHookDeps,
-};
+use super::{columns, find_rows, id_of, object, refuse, IncidentsHookDeps};
 use async_trait::async_trait;
-use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessagingRelay, WorkspaceRecord};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    CarryForward, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, ProjectReferenceWrite, UpdateBy,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::card_facts;
@@ -69,10 +66,9 @@ pub(super) static INCIDENT_ROLES: RoleTable = RoleTable {
     record: "incident",
     tells_holder: true,
     already_given: "This user is already assigned to this role for this incident",
+    not_a_member: NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
     holder_required: ROLE_HOLDER_REQUIRED_MESSAGE,
     reassign_one_at_a_time: REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE,
-    // The check every update makes of a person takes one whose invitation still waits.
-    not_a_member: Some(NOT_A_PROJECT_MEMBER_ROLE_MESSAGE),
     already_holds: ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE,
     role_required: ROLE_REQUIRED_MESSAGE,
     move_one_at_a_time: MOVE_ONE_ROLE_AT_A_TIME_MESSAGE,
@@ -110,14 +106,6 @@ struct IncidentRoleHooks {
 #[derive(Debug)]
 struct RolesToRemove {
     rows: Vec<PgRow>,
-}
-
-/// The id `data` holds under `column`, refused as Node refuses a create without it.
-fn required_id(data: &PgRow, column: &str) -> Result<String, DbError> {
-    match data.get(column).and_then(read_id) {
-        Some(id) => Ok(id),
-        None => refuse(format!("{column} is required")),
-    }
 }
 
 /// The incident, as its channels know it.
@@ -352,25 +340,10 @@ fn log_unsaid(incident_id: &str, said: Result<(), DbError>) {
 
 #[async_trait]
 impl ModelHooks for IncidentRoleHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let data = &create_by.data;
-        required_id(data, "incidentId")?;
-        let user_id = required_id(data, "userId")?;
-        required_id(data, "incidentRoleId")?;
-
-        // Only a member of the project can hold a role on its incidents. The automatic
-        // paths (commander auto-assignment, monitor criteria, episode roles) skip a person
-        // who left before getting here; this is the backstop.
-        if let Some(project_id) = project_of(data, create_by.props.tenant_id.as_deref()) {
-            if !is_project_member(ctx, &project_id, &user_id).await? {
-                return refuse(NOT_A_PROJECT_MEMBER_ROLE_MESSAGE);
-            }
-        }
-        Ok(OnCreate::new(create_by))
+    /// Whom a role goes to is left to its own checks ([`check_role_given`],
+    /// [`check_role_change`]): the general one takes somebody whose invitation still waits.
+    fn relations_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
+        vec!["user"]
     }
 
     async fn on_create_permitted(
