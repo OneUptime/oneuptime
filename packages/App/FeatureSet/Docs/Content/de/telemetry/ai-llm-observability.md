@@ -367,6 +367,8 @@ Die Unterhaltungsansicht liest die Nachrichten eines Aufrufs aus, in dieser Reih
 
 Hält der Span eines Aufrufs keinen Prompt oder keine Antwort, wird das aus den Log-Einträgen gelesen, die die Trace- und Span-ID des Aufrufs tragen: dieselben Ereignisse, über das Log-Signal gesendet, benannt im Attribut `event.name` des Eintrags oder in seinem Feld für den Ereignisnamen. Ein Eintrag mit der ID des Traces, aber ohne Span-ID gehört zum einzigen Modellaufruf des Traces oder zu dem Aufruf, während dessen er gesendet wurde, und bleibt außen vor, wenn das nicht genau ein Aufruf ist. Was der Span aufzeichnet, hat Vorrang, sodass ein auf beide Arten aufgezeichneter Aufruf jede Nachricht einmal zeigt.
 
+Nachrichten des Modells in `gen_ai.output.messages`, die nicht sagen, warum sie endeten, sind Teile einer Antwort und erscheinen als eine. Hat ein Client einen Prompt oder eine Antwort abgeschnitten, wie Gemini CLI nach 10.000 Zeichen, zeigt die Unterhaltung die Nachrichten vor dem Schnitt und sagt, dass der Rest fehlt.
+
 ## Fehlerbehebung
 
 :::details Anbieterkonten sind verbunden, aber Unterhaltungen und Aufrufe sind leer

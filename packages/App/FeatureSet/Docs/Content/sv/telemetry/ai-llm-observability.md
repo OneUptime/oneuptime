@@ -367,6 +367,8 @@ Konversationsvyn läser ett anrops meddelanden från, i denna ordning:
 
 När ett anrops span inte har någon prompt eller inget svar läses det från de loggposter som bär anropets trace- och span-id: samma händelser, skickade via loggsignalen, namngivna i postens attribut `event.name` eller i dess fält för händelsenamnet. En post med tracens id men utan span-id hör till tracens enda modellanrop, eller till anropet den skickades under, och lämnas utanför när det inte är ett anrop. Det spannet registrerar vinner, så ett anrop som registrerats på båda sätten visar varje meddelande en gång.
 
+Meddelanden från modellen i `gen_ai.output.messages` som inte säger varför de slutade är delar av ett och samma svar och visas som ett. När en klient har klippt av en prompt eller ett svar, som Gemini CLI gör efter 10 000 tecken, visar konversationen meddelandena före avklippningen och säger att resten saknas.
+
 ## Felsökning
 
 :::details Leverantörskonton är anslutna, men Konversationer och Anrop är tomma

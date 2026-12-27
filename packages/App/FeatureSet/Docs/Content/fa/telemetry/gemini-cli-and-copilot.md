@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` یا `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | ندارد | هدرهای هر صادرات: در فایل یک شیء، در متغیر جفت‌های `key=value` یا JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | مدل، توکن‌ها و محتوا را روی spanها می‌گذارد |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | متن پرامپت را در رویدادهای لاگ می‌گذارد |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | متن پرامپت‌ها را در رویدادهای لاگ و، وقتی `traces` روشن باشد، متن پرامپت‌ها و پاسخ‌ها را روی spanها می‌گذارد |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | ندارد | به‌جای آن تله‌متری را در فایلی می‌نویسد، تا ببینید چه فرستاده می‌شد |
 
 پرچم‌های خط فرمان بر متغیرهای `GEMINI_TELEMETRY_*` برتری دارند، که آن‌ها بر متغیرهای استاندارد `OTEL_EXPORTER_OTLP_*` برتری دارند، که آن‌ها هم بر `settings.json` برتری دارند. Gemini CLI `OTEL_EXPORTER_OTLP_HEADERS` را هم می‌خواند، پس هدری که پیش‌تر برای ابزارهای دیگر تنظیم کرده‌اید به آن هم می‌رسد.
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | نشست‌های آغازشده |
 | `gemini_cli.lines.changed` | خط‌هایی که عامل تغییر داد |
 
-رویدادهای لاگ آن شامل `gemini_cli.user_prompt` ، `gemini_cli.api_request` ، `gemini_cli.api_response` ، `gemini_cli.api_error` ، `gemini_cli.tool_call` و `gemini_cli.file_operation` است. هر متریک و رویداد لاگ `session.id` ، `installation.id` ، `active_approval_mode` و، وقتی کسی وارد شده باشد، `user.email` را دارد. spanها شناسهٔ نشست را به‌صورت `gen_ai.conversation.id` دارند، پس کل یک نشست Gemini CLI زیر **گفتگوها** به‌صورت یک گفتگو نمایش داده می‌شود، هر چند ترِیس که گرفته باشد.
+رویدادهای لاگ آن شامل `gemini_cli.user_prompt` ، `gemini_cli.api_request` ، `gemini_cli.api_response` ، `gemini_cli.api_error` ، `gemini_cli.tool_call` و `gemini_cli.file_operation` است. هر متریک و رویداد لاگ `session.id` ، `installation.id` ، `active_approval_mode` و، وقتی کسی وارد شده باشد، `user.email` را دارد. spanها شناسهٔ نشست را به‌صورت `gen_ai.conversation.id` دارند، پس کل یک نشست Gemini CLI زیر **گفتگوها** به‌صورت یک گفتگو نمایش داده می‌شود، هر چند ترِیس که گرفته باشد. وقتی `logPrompts` روشن باشد، گفتگو آنچه گفته شده را هم نشان می‌دهد. Gemini CLI با هر فراخوانی فقط ۱۰٬۰۰۰ نویسهٔ نخست گفتگو را می‌فرستد، پس در یک نشست طولانی ممکن است پرسشی بعدی نباشد و گفتگو می‌گوید کجا. همهٔ پرسش‌ها در رویدادهای لاگ `gemini_cli.user_prompt` هستند.
 
 این متریک‌ها متریک‌های معمولی OpenTelemetry هستند: هر کدام را روی یک داشبورد نمودار کنید، یا با یک [مانیتور متریک](/docs/monitor/metrics-monitor) برایش هشدار بگذارید.
 

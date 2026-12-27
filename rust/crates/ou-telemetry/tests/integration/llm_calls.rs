@@ -7,7 +7,8 @@
 
 use chrono::Utc;
 use ou_telemetry::llm_calls::{
-    message_text, read_call_content, LlmCallContent, LlmCallKind, LlmMessage, LlmToolRun,
+    message_text, read_call_content, LlmCallContent, LlmCallKind, LlmMessage, LlmMessagePartType,
+    LlmToolRun,
 };
 use ou_telemetry::otlp_codec::{
     span_to_row, AnyValue, KeyValue, OtlpResource, OtlpSpan, OtlpSpanEvent, RowMaterializeContext,
@@ -266,6 +267,23 @@ fn the_conversation_page_reads_a_call_as_node_does() -> TestResult {
         if call.attributes.contains_key(key) && of_event.is_some_and(Value::is_string) {
             assert_eq!(in_node["output"][0]["parts"][0]["text"], "From span");
             in_node["output"][0]["parts"][0]["text"] = json!("From event");
+        }
+        // Two messages of the model there that do not say why they ended are pieces of one
+        // answer, of which Node's page showed the first.
+        if let Some([first, next]) = in_node["output"].as_array().map(Vec::as_slice) {
+            let is_piece = |message: &Value| {
+                message["role"] == "assistant" && message["finishReason"] == json!("")
+            };
+            if call.attributes.contains_key(key) && is_piece(first) && is_piece(next) {
+                let mut whole = first.clone();
+                whole["parts"] = [first, next]
+                    .into_iter()
+                    .filter_map(|piece| piece["parts"].as_array())
+                    .flatten()
+                    .cloned()
+                    .collect();
+                in_node["output"] = json!([whole]);
+            }
         }
         let attributes = Value::Object(call.attributes);
         let here = content_as_json(&read_call_content(Some(&attributes), &call.events));
@@ -945,4 +963,255 @@ fn a_very_long_answer_is_judged_and_a_very_long_history_is_left_unread() {
     .to_string();
     let row = chat("gen_ai.input.messages", history);
     assert_eq!(stored(&row, 1).1, "");
+}
+
+/// The JSON of `list` as Gemini CLI sends a long one: up to `last`, with the length it had.
+fn cut_off_after(list: &Value, last: &str) -> String {
+    let whole = list.to_string();
+    let kept = whole.find(last).map_or(0, |at| at + last.len());
+    format!(
+        "{}...[TRUNCATED: original length {}]",
+        &whole[..kept],
+        whole.len()
+    )
+}
+
+/// An answer of Gemini CLI: a list of the pieces it came in, none of which says why it ended.
+fn in_pieces(pieces: &[Value]) -> Value {
+    pieces
+        .iter()
+        .map(|part| json!({ "role": "model", "parts": [part] }))
+        .chain([Value::Null])
+        .collect()
+}
+
+#[test]
+fn an_answer_that_came_in_pieces_is_one_answer() {
+    let pieces = in_pieces(&[
+        json!({ "text": "The person ", "thought": true }),
+        json!({ "text": "wants a list.", "thought": true }),
+        json!({ "text": "I'm sorry, but I can't" }),
+        json!({ "text": " " }),
+        json!({ "text": "Or can I?", "thought": true }),
+        json!({ "text": "help with that.\n" }),
+        json!({ "functionCall": { "id": "ls__call-1", "name": "ls", "args": { "in": "docs" } } }),
+        json!({ "functionCall": { "id": "ls__call-2", "name": "ls", "args": { "in": "src" } } }),
+        json!({ "text": "" }),
+    ]);
+    let row = row_of_json(&json!({
+        "gen_ai.operation.name": "llm_call",
+        "gen_ai.agent.name": "gemini-cli",
+        "gen_ai.output.messages": pieces.to_string(),
+    }));
+    // The checks of an answer see all of it.
+    assert_eq!(row.llm_issues, vec!["refused"]);
+
+    let call = read_call_content(
+        Some(&json!({ "gen_ai.output.messages": pieces.to_string() })),
+        &[],
+    );
+    assert_eq!(call.output.len(), 1, "{:?}", call.output);
+    let answer = &call.output[0];
+    assert_eq!(answer.role, "assistant");
+    assert!(!answer.cut_off);
+    let of_type = |part_type: LlmMessagePartType| {
+        answer
+            .parts
+            .iter()
+            .filter(move |part| part.part_type == part_type)
+    };
+    let texts = |part_type| {
+        of_type(part_type)
+            .map(|part| part.text.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        texts(LlmMessagePartType::Text),
+        vec!["I'm sorry, but I can't help with that.\n"]
+    );
+    assert_eq!(
+        texts(LlmMessagePartType::Reasoning),
+        vec!["The person wants a list.", "Or can I?"]
+    );
+    let asked: Vec<_> = of_type(LlmMessagePartType::ToolCall)
+        .map(|part| (part.tool_call_id.as_deref(), part.arguments.as_deref()))
+        .collect();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].0, Some("call-1"));
+    assert_eq!(asked[1].0, Some("call-2"));
+    assert!(asked[1]
+        .1
+        .is_some_and(|arguments| arguments.contains("src")));
+
+    // Several answers to one question say why each of them ended.
+    let several = json!([
+        { "role": "assistant", "parts": [{ "type": "text", "content": "Yes." }], "finish_reason": "stop" },
+        { "role": "assistant", "parts": [{ "type": "text", "content": "No." }], "finish_reason": "stop" },
+    ]);
+    let call = read_call_content(Some(&json!({ "gen_ai.output.messages": several })), &[]);
+    assert_eq!(
+        roles_and_texts(&call.output),
+        vec![
+            ("assistant", "Yes.".to_string()),
+            ("assistant", "No.".to_string())
+        ]
+    );
+}
+
+#[test]
+fn what_was_cut_off_is_read_as_far_as_it_goes() {
+    let history = json!([
+        { "role": "user", "parts": [{ "text": "What is in \"docs\"?" }] },
+        { "role": "model", "parts": [{ "text": "Two files." }] },
+        { "role": "user", "parts": [{ "text": "And in the first, line by line?" }] },
+        { "role": "model", "parts": [{ "text": "It has three lines." }] },
+    ]);
+    let said = |last: &str| {
+        let attributes = json!({ "gen_ai.input.messages": cut_off_after(&history, last) });
+        let (_, question) = stored(&row_of_json(&attributes), 1);
+        let input = read_call_content(Some(&attributes), &[]).input;
+        // Only the last message is one whose end is missing.
+        let cut_off = input.iter().position(|message| message.cut_off);
+        assert_eq!(cut_off, input.len().checked_sub(1), "{last}");
+        (
+            input
+                .iter()
+                .map(|message| (message.role.clone(), message_text(message)))
+                .collect::<Vec<_>>(),
+            question,
+        )
+    };
+    let of = |messages: &[(&str, &str)]| -> Vec<(String, String)> {
+        messages
+            .iter()
+            .map(|(role, text)| (role.to_string(), text.to_string()))
+            .collect()
+    };
+    let first = ("user", "What is in \"docs\"?");
+    let second = ("assistant", "Two files.");
+    assert_eq!(
+        said("And in the first"),
+        (
+            of(&[first, second, ("user", "And in the first")]),
+            "And in the first".to_string()
+        )
+    );
+    assert_eq!(
+        said("It has"),
+        (
+            of(&[
+                first,
+                second,
+                ("user", "And in the first, line by line?"),
+                ("assistant", "It has")
+            ]),
+            "And in the first, line by line?".to_string()
+        )
+    );
+    assert_eq!(
+        said("What is"),
+        (of(&[("user", "What is")]), "What is".to_string())
+    );
+    // Cut off before it says anything: whose turn it was is known, and no JSON is shown.
+    assert_eq!(said("[{"), (of(&[("user", "")]), String::new()));
+
+    // An answer whose end is missing is not an empty one.
+    let pieces = in_pieces(&[
+        json!({ "text": "Two " }),
+        json!({ "text": "files, I think." }),
+    ]);
+    for (last, text) in [("Two ", "Two "), ("files, I", "Two files, I"), ("[{", "")] {
+        let attributes = json!({
+            "gen_ai.operation.name": "chat",
+            "gen_ai.output.messages": cut_off_after(&pieces, last),
+        });
+        assert!(row_of_json(&attributes).llm_issues.is_empty(), "{last}");
+        let output = read_call_content(Some(&attributes), &[]).output;
+        assert_eq!(
+            roles_and_texts(&output),
+            vec![("assistant", text.trim().to_string())],
+            "{last}"
+        );
+        assert!(output[0].cut_off, "{last}");
+    }
+
+    // A text that only opens like a list is what was said, whole.
+    for text in ["[BUG] It is slow", "[1, 2, 3] - sum these", "{name}, hello"] {
+        let attributes = json!({ "gen_ai.input.messages": text });
+        let input = read_call_content(Some(&attributes), &[]).input;
+        assert_eq!(roles_and_texts(&input), vec![("user", text.to_string())]);
+        assert!(!input[0].cut_off, "{text}");
+    }
+}
+
+/// Gemini CLI says what a tool was asked and what it returned in the messages of its span.
+#[test]
+fn a_tool_run_of_gemini_cli_is_read_from_what_it_was_asked_and_returned() -> TestResult {
+    let request = json!({
+        "callId": "read_file__call-1",
+        "name": "read_file",
+        "args": { "path": "docs/first.md" },
+        "isClientInitiated": false,
+    });
+    let response = json!({
+        "callId": "read_file__call-1",
+        "responseParts": [{
+            "functionResponse": {
+                "id": "read_file__call-1",
+                "name": "read_file",
+                "response": { "output": "Hello and welcome" },
+            },
+        }],
+    });
+    let returned = format!(r#"{{"status":"success","request":{request},"response":{response}}}"#);
+    let run_with = |returned: &str| {
+        let attributes = json!({
+            "gen_ai.operation.name": "tool_call",
+            "gen_ai.tool.name": "read_file",
+            "gen_ai.tool.call_id": "read_file__call-1",
+            "gen_ai.input.messages": request.to_string(),
+            "gen_ai.output.messages": returned,
+        });
+        read_call_content(Some(&attributes), &[])
+            .tool
+            .ok_or("no tool ran")
+    };
+    let run = run_with(&returned)?;
+    assert_eq!(
+        (run.id.as_str(), run.name.as_str()),
+        ("call-1", "read_file")
+    );
+    assert!(run.arguments.contains("docs/first.md") && !run.arguments.contains("callId"));
+    assert!(run.result.contains("Hello and welcome") && !run.result.contains("callId"));
+    assert!(!run.cut_off);
+
+    // Cut off in what it returned, and in what it was asked, before that.
+    for (last, result) in [("Hello and", Some("Hello and")), ("docs/first.md", None)] {
+        let kept = returned.find(last).map_or(0, |at| at + last.len());
+        let run = run_with(&format!("{}...[TRUNCATED]", &returned[..kept]))?;
+        assert!(run.cut_off, "{last}");
+        assert!(run.arguments.contains("docs/first.md"), "{last}");
+        assert!(!run.result.contains("welcome"), "{run:?}");
+        match result {
+            Some(result) => assert!(run.result.contains(result), "{run:?}"),
+            None => assert_eq!(run.result, ""),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn instructions_are_read_from_the_json_of_a_text_and_of_a_message() {
+    for instructions in [
+        json!("Be brief.\nBe kind."),
+        json!({ "parts": [{ "text": "Be brief.\nBe kind." }] }),
+        json!([{ "text": "Be brief.\nBe kind." }]),
+    ] {
+        let attributes = json!({ "gen_ai.system_instructions": instructions.to_string() });
+        assert_eq!(
+            read_call_content(Some(&attributes), &[]).system_instructions,
+            "Be brief.\nBe kind.",
+            "{instructions}"
+        );
+    }
 }

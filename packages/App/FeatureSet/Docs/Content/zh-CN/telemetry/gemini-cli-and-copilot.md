@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` 或 `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | 无 | 每次导出携带的标头：文件中为对象，变量中为 `key=value` 对或 JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | 把模型、token 和负载放到 span 上 |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | 把提示词文本放进日志事件 |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | 把提示词文本放进日志事件；打开 `traces` 时，还把提示词和回答的文本放到 span 上 |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | 无 | 改为把遥测写入文件，以查看将会发送什么 |
 
 命令行标志优先于 `GEMINI_TELEMETRY_*` 变量，后者优先于标准的 `OTEL_EXPORTER_OTLP_*` 变量，再后者优先于 `settings.json`。Gemini CLI 也会读取 `OTEL_EXPORTER_OTLP_HEADERS`，所以你已经为其他工具设置的标头也会传给它。
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 启动的会话 |
 | `gemini_cli.lines.changed` | 代理修改的行数 |
 
-它的日志事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每个指标和日志事件都带有 `session.id`、`installation.id`、`active_approval_mode`，有人登录时还带有 `user.email`。span 以 `gen_ai.conversation.id` 带有会话的 ID，所以无论一个 Gemini CLI 会话用了多少条追踪，它都会在 **对话** 下显示为一段对话。
+它的日志事件包括 `gemini_cli.user_prompt`、`gemini_cli.api_request`、`gemini_cli.api_response`、`gemini_cli.api_error`、`gemini_cli.tool_call` 和 `gemini_cli.file_operation`。每个指标和日志事件都带有 `session.id`、`installation.id`、`active_approval_mode`，有人登录时还带有 `user.email`。span 以 `gen_ai.conversation.id` 带有会话的 ID，所以无论一个 Gemini CLI 会话用了多少条追踪，它都会在 **对话** 下显示为一段对话。打开 `logPrompts` 时，对话还会显示说过的内容。Gemini CLI 每次调用只发送聊天的前 10,000 个字符，所以长会话中可能缺少后面的某个问题，对话会说明缺在哪里。每个问题都在 `gemini_cli.user_prompt` 日志事件中。
 
 这些指标是普通的 OpenTelemetry 指标：你可以把其中任何一个绘制到仪表板上，或用 [指标监控](/docs/monitor/metrics-monitor) 针对它发出警报。
 

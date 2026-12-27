@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` या `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | कोई नहीं | हर एक्सपोर्ट पर हेडर: फ़ाइल में ऑब्जेक्ट, वेरिएबल में `key=value` जोड़े या JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | मॉडल, टोकन और पेलोड स्पैन पर डालती है |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | प्रॉम्प्ट टेक्स्ट लॉग इवेंट में डालती है |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | प्रॉम्प्ट टेक्स्ट लॉग इवेंट में डालती है और, `traces` चालू हो तो, प्रॉम्प्ट और जवाबों का टेक्स्ट स्पैन पर |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | कोई नहीं | इसके बजाय टेलीमेट्री फ़ाइल में लिखती है, ताकि दिखे कि क्या भेजा जाएगा |
 
 कमांड-लाइन फ़्लैग `GEMINI_TELEMETRY_*` वेरिएबल पर भारी पड़ते हैं, जो मानक `OTEL_EXPORTER_OTLP_*` वेरिएबल पर भारी पड़ते हैं, जो `settings.json` पर भारी पड़ते हैं। Gemini CLI `OTEL_EXPORTER_OTLP_HEADERS` भी पढ़ता है, इसलिए दूसरे टूल के लिए पहले से सेट किया गया हेडर उस तक भी पहुँचता है।
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | शुरू किए गए सेशन |
 | `gemini_cli.lines.changed` | एजेंट की बदली गई पंक्तियाँ |
 
-इसके लॉग इवेंट में `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` और `gemini_cli.file_operation` शामिल हैं। हर मेट्रिक और लॉग इवेंट में `session.id`, `installation.id`, `active_approval_mode` और, जब कोई साइन इन हो, `user.email` होता है। स्पैन में सेशन की ID `gen_ai.conversation.id` के रूप में होती है, इसलिए Gemini CLI का पूरा सेशन **बातचीत** के अंदर एक बातचीत के रूप में दिखता है, चाहे उसमें कितने भी ट्रेस लगे हों।
+इसके लॉग इवेंट में `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` और `gemini_cli.file_operation` शामिल हैं। हर मेट्रिक और लॉग इवेंट में `session.id`, `installation.id`, `active_approval_mode` और, जब कोई साइन इन हो, `user.email` होता है। स्पैन में सेशन की ID `gen_ai.conversation.id` के रूप में होती है, इसलिए Gemini CLI का पूरा सेशन **बातचीत** के अंदर एक बातचीत के रूप में दिखता है, चाहे उसमें कितने भी ट्रेस लगे हों। `logPrompts` चालू होने पर बातचीत यह भी दिखाती है कि क्या कहा गया। Gemini CLI हर कॉल के साथ चैट के सिर्फ़ पहले 10,000 अक्षर भेजता है, इसलिए लंबे सेशन में बाद का कोई सवाल छूट सकता है, और बातचीत बताती है कि कहाँ। हर सवाल `gemini_cli.user_prompt` लॉग इवेंट में होता है।
 
 ये मेट्रिक्स सामान्य OpenTelemetry मेट्रिक्स हैं: इनमें से किसी को भी डैशबोर्ड पर चार्ट करें, या [मेट्रिक्स मॉनिटर](/docs/monitor/metrics-monitor) से उस पर अलर्ट करें।
 

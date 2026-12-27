@@ -122,6 +122,9 @@ pub(crate) const TEAM_NAME_KEYS: &[&str] = &[
 /// Which call of the model asked for a tool run.
 pub(super) const TOOL_CALL_ID_KEYS: &[&str] = &["gen_ai.tool.call.id", "ai.toolCall.id"];
 
+/// The same in Gemini CLI.
+pub(super) const GEMINI_CLI_TOOL_CALL_ID_KEY: &str = "gen_ai.tool.call_id";
+
 /// What a tool run was given.
 pub(super) const TOOL_CALL_ARGUMENTS_KEYS: &[&str] = &[
     "gen_ai.tool.call.arguments",

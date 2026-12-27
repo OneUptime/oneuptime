@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` o `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | Nessuno | Intestazioni di ogni export: un oggetto nel file, coppie `key=value` o JSON nella variabile |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | Mette il modello, i token e i contenuti sugli span |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Mette il testo dei prompt negli eventi di log |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | Mette il testo dei prompt negli eventi di log e, con `traces` attivo, quello di prompt e risposte sugli span |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | Nessuno | Scrive invece la telemetria in un file, per vedere cosa verrebbe inviato |
 
 I flag della riga di comando prevalgono sulle variabili `GEMINI_TELEMETRY_*`, che prevalgono sulle variabili standard `OTEL_EXPORTER_OTLP_*`, che prevalgono su `settings.json`. Gemini CLI legge anche `OTEL_EXPORTER_OTLP_HEADERS`, quindi un'intestazione già impostata per altri strumenti gli arriva.
@@ -149,7 +149,7 @@ Vedi [OpenTelemetry](/docs/telemetry/open-telemetry) per eseguire un collector.
 | `gemini_cli.session.count` | Sessioni avviate |
 | `gemini_cli.lines.changed` | Righe modificate dall'agente |
 
-Tra i suoi eventi di log ci sono `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` e `gemini_cli.file_operation`. Ogni metrica e ogni evento di log porta `session.id`, `installation.id`, `active_approval_mode` e, quando qualcuno ha effettuato l'accesso, `user.email`. Gli span portano l'ID della sessione come `gen_ai.conversation.id`, quindi un'intera sessione di Gemini CLI compare come una sola conversazione in **Conversazioni**, per quante tracce abbia richiesto.
+Tra i suoi eventi di log ci sono `gemini_cli.user_prompt`, `gemini_cli.api_request`, `gemini_cli.api_response`, `gemini_cli.api_error`, `gemini_cli.tool_call` e `gemini_cli.file_operation`. Ogni metrica e ogni evento di log porta `session.id`, `installation.id`, `active_approval_mode` e, quando qualcuno ha effettuato l'accesso, `user.email`. Gli span portano l'ID della sessione come `gen_ai.conversation.id`, quindi un'intera sessione di Gemini CLI compare come una sola conversazione in **Conversazioni**, per quante tracce abbia richiesto. Con `logPrompts` attivo, la conversazione mostra anche ciò che è stato detto. Gemini CLI invia con ogni chiamata solo i primi 10.000 caratteri della chat, quindi in una sessione lunga può mancare una domanda successiva, e la conversazione dice dove. Ogni domanda è negli eventi di log `gemini_cli.user_prompt`.
 
 Le metriche sono normali metriche OpenTelemetry: rappresentane una qualsiasi su una dashboard, oppure crea un avviso su una di esse con un [monitor di metriche](/docs/monitor/metrics-monitor).
 

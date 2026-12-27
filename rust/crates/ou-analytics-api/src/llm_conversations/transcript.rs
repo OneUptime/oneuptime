@@ -569,6 +569,15 @@ pub(super) fn carries_tokens(call: &LlmConversationCall) -> bool {
     call.input_tokens > 0 || call.output_tokens > 0
 }
 
+/// Whether a model answered in a call. One of no known kind names a model or its tokens then.
+fn is_model_call(call: &LlmConversationCall) -> bool {
+    match call.kind {
+        LlmCallKind::Answer | LlmCallKind::Agent => true,
+        LlmCallKind::Other => !call.model.is_empty() || carries_tokens(call),
+        LlmCallKind::Tool | LlmCallKind::Embedding | LlmCallKind::Retrieval => false,
+    }
+}
+
 pub(super) fn carries_cost(call: &LlmConversationCall) -> bool {
     call.cost_usd.is_finite() && call.cost_usd > 0.0
 }
@@ -704,6 +713,26 @@ pub(super) fn fingerprint_message(msg: &LlmMessage) -> String {
     format!("{}|{}", msg.role, pieces.join("¦"))
 }
 
+/// What the fingerprint of a message starts with of which `msg`, whose end was cut off, is the
+/// beginning.
+fn fingerprint_beginning(msg: &LlmMessage) -> String {
+    let mut beginning = msg.clone();
+    // The JSON a tool was called with, or returned, is closed where it was cut: its call's id
+    // tells which it is.
+    if let Some(last) = beginning.parts.last_mut() {
+        match last.part_type {
+            LlmMessagePartType::ToolCall => last.arguments = None,
+            LlmMessagePartType::ToolResult => last.text.clear(),
+            _ => {}
+        }
+    }
+    let fingerprint = fingerprint_message(&beginning);
+    match fingerprint.rsplit_once('#') {
+        Some((without_length, _)) => without_length.to_string(),
+        None => fingerprint,
+    }
+}
+
 pub(super) fn collapse_whitespace(text: &str, limit: usize) -> String {
     let mut out = String::new();
     let mut count = 0usize;
@@ -815,6 +844,8 @@ pub(super) struct TranscriptBuilder {
     pub(super) shown: HashMap<String, usize>,
     pub(super) shown_tool_call_ids: HashSet<String>,
     pub(super) shown_tool_result_ids: HashSet<String>,
+    /// The last message of each chat history that was cut off.
+    pub(super) cut_off_histories: HashSet<String>,
     pub(super) instructions_seen: HashSet<String>,
     pub(super) instructions: String,
     pub(super) step_counter: HashMap<String, usize>,
@@ -855,6 +886,51 @@ impl TranscriptBuilder {
             tool_name: data.tool_name,
             tool_arguments: data.tool_arguments,
             from_history: data.from_history,
+            cut_off: false,
+        });
+    }
+
+    /// Notes that the end is missing of the message whose steps start at `from`.
+    fn mark_cut_off(&mut self, from: usize) {
+        let steps = self.steps.get_mut(from..).unwrap_or_default();
+        if let Some(last) = steps.last_mut() {
+            last.cut_off = true;
+        }
+    }
+
+    /// Says that the rest of a call's chat history is missing, which ends with `last`: once for
+    /// each place where it was cut off, and again when the history shows nothing new after an
+    /// answer, as what was said to the AI since then is missing with it.
+    fn note_cut_off_history(
+        &mut self,
+        last: &LlmMessage,
+        shown_before: usize,
+        call: &LlmTranscriptCallMeta,
+    ) {
+        let is_new = self.cut_off_histories.insert(fingerprint_message(last));
+        let is_after_an_answer = self.steps.len() == shown_before
+            && self.steps.last().is_some_and(|step| {
+                matches!(
+                    step.step_type,
+                    LlmTranscriptStepType::AssistantMessage
+                        | LlmTranscriptStepType::SilentAnswer
+                        | LlmTranscriptStepType::ToolCall
+                )
+            });
+        if !is_new && !is_after_an_answer {
+            return;
+        }
+        self.push_step(NewStep {
+            step_type: LlmTranscriptStepType::HistoryCutOff,
+            at_ms: call.start_ms,
+            call: call.clone(),
+            text: String::new(),
+            reasoning: String::new(),
+            media: Vec::new(),
+            tool_call_id: String::new(),
+            tool_name: String::new(),
+            tool_arguments: String::new(),
+            from_history: false,
         });
     }
 
@@ -891,16 +967,23 @@ impl TranscriptBuilder {
         occurrences: &mut HashMap<String, usize>,
     ) -> bool {
         let key = fingerprint_message(msg);
-        let seen_in_call = {
-            let e = occurrences.entry(key.clone()).or_insert(0);
-            *e += 1;
-            *e
+        *occurrences.entry(key.clone()).or_insert(0) += 1;
+        let times_in = |messages: &HashMap<String, usize>| -> usize {
+            if !msg.cut_off {
+                return messages.get(&key).copied().unwrap_or(0);
+            }
+            // Each message that begins as this one does can be the whole of it.
+            let beginning = fingerprint_beginning(msg);
+            messages
+                .iter()
+                .filter(|(key, _)| key.starts_with(&beginning))
+                .map(|(_, times)| times)
+                .sum()
         };
-        let shown_so_far = self.shown.get(&key).copied().unwrap_or(0);
-        if seen_in_call <= shown_so_far {
+        if times_in(occurrences) <= times_in(&self.shown) {
             return false;
         }
-        self.shown.insert(key, shown_so_far + 1);
+        *self.shown.entry(key).or_insert(0) += 1;
         true
     }
 
@@ -917,6 +1000,25 @@ impl TranscriptBuilder {
     pub(super) fn has_shown_tool_result(&self, id: Option<&str>) -> bool {
         id.filter(|s| !s.is_empty())
             .is_some_and(|s| self.shown_tool_result_ids.contains(s))
+    }
+
+    /// Whether the run `id` of a tool is what a call that is shown and has no id asked for. The
+    /// call has the run's id from then on.
+    fn is_run_of_shown_call(&mut self, id: &str, name: &str, arguments: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let asked = self.steps.iter_mut().find(|step| {
+            step.step_type == LlmTranscriptStepType::ToolCall
+                && step.tool_call_id.is_empty()
+                && step.tool_name == name
+                && (step.tool_arguments == arguments || step.cut_off)
+        });
+        if let Some(asked) = asked {
+            asked.tool_call_id = id.to_string();
+            return self.shown_tool_call_ids.insert(id.to_string());
+        }
+        false
     }
 
     pub(super) fn tool_name_for(&self, id: Option<&str>) -> String {
@@ -1113,7 +1215,7 @@ impl TranscriptBuilder {
             .map(|t| t.result.clone())
             .unwrap_or_default();
 
-        if id.is_empty() || !self.has_shown_tool_call(Some(&id)) {
+        if !self.has_shown_tool_call(Some(&id)) && !self.is_run_of_shown_call(&id, &name, &args) {
             if !id.is_empty() {
                 self.shown_tool_call_ids.insert(id.clone());
             }
@@ -1156,6 +1258,7 @@ impl TranscriptBuilder {
         if !id.is_empty() {
             self.shown_tool_result_ids.insert(id.clone());
         }
+        let from = self.steps.len();
         self.push_step(NewStep {
             step_type: LlmTranscriptStepType::ToolResult,
             at_ms: call.end_ms,
@@ -1168,6 +1271,44 @@ impl TranscriptBuilder {
             tool_arguments: String::new(),
             from_history: false,
         });
+        if content.tool.as_ref().is_some_and(|tool| tool.cut_off) {
+            self.mark_cut_off(from);
+        }
+    }
+}
+
+/// Takes the rest of an answer that was cut off from the next call of the model: its chat history
+/// goes on with that answer, when it reaches so far.
+fn complete_answers(calls: &mut [LlmConversationCall]) {
+    for next in 1..calls.len() {
+        let (before, after) = calls.split_at_mut(next);
+        let Some(LlmCallContent { input, output, .. }) =
+            before.last_mut().map(|call| &mut call.content)
+        else {
+            continue;
+        };
+        let Some(answer) = output.first_mut().filter(|answer| answer.cut_off) else {
+            continue;
+        };
+        let history = after
+            .iter()
+            .filter(|call| call.kind == LlmCallKind::Answer)
+            .map(|call| &call.content.input)
+            .find(|history| !history.is_empty());
+        let beginning = fingerprint_beginning(answer);
+        let whole = history
+            .into_iter()
+            .flat_map(|history| history.iter().skip(input.len()))
+            .find(|message| message.role == answer.role)
+            .filter(|message| fingerprint_message(message).starts_with(&beginning));
+        if let Some(whole) = whole {
+            let is_thought =
+                |part: &LlmMessagePart| part.part_type == LlmMessagePartType::Reasoning;
+            answer.parts.retain(is_thought);
+            let said = whole.parts.iter().filter(|part| !is_thought(part));
+            answer.parts.extend(said.cloned());
+            answer.cut_off = whole.cut_off;
+        }
     }
 }
 
@@ -1181,6 +1322,7 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
             .then_with(|| b.end_ms.cmp(&a.end_ms))
             .then_with(|| a.span_id.cmp(&b.span_id))
     });
+    complete_answers(&mut calls);
 
     let mut request_start_ms: HashMap<String, i64> = HashMap::new();
     for call in &calls {
@@ -1306,6 +1448,7 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
         }
 
         let mut occurrences: HashMap<String, usize> = HashMap::new();
+        let shown_before = builder.steps.len();
         for msg in &call.content.input {
             if builder.take_if_new(msg, &mut occurrences) {
                 let mut at_ms = meta.start_ms;
@@ -1324,7 +1467,12 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
             }
         }
 
+        if let Some(last) = call.content.input.last().filter(|last| last.cut_off) {
+            builder.note_cut_off_history(last, shown_before, &meta);
+        }
+
         let answer = call.content.output.first();
+        let answer_from = builder.steps.len();
         if let Some(ans) = answer.filter(|a| !a.parts.is_empty()) {
             builder.mark_shown(ans);
             let mut normalized_ans = ans.clone();
@@ -1332,6 +1480,9 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
                 normalized_ans.role = "assistant".to_string();
             }
             builder.emit_message(&normalized_ans, meta.end_ms, &meta, true);
+            if ans.cut_off {
+                builder.mark_cut_off(answer_from);
+            }
         } else if call.issues.contains(&LlmAnswerIssue::Failed) {
             builder.push_step(NewStep {
                 step_type: LlmTranscriptStepType::Failure,
@@ -1345,7 +1496,7 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
                 tool_arguments: String::new(),
                 from_history: false,
             });
-        } else if !call.content.output.is_empty() {
+        } else if let Some(ans) = answer {
             builder.push_step(NewStep {
                 step_type: LlmTranscriptStepType::AssistantMessage,
                 at_ms: meta.end_ms,
@@ -1358,10 +1509,10 @@ pub fn build_transcript(calls_input: &[LlmConversationCall]) -> LlmTranscript {
                 tool_arguments: String::new(),
                 from_history: false,
             });
-        } else if matches!(
-            call.kind,
-            LlmCallKind::Answer | LlmCallKind::Other | LlmCallKind::Agent
-        ) {
+            if ans.cut_off {
+                builder.mark_cut_off(answer_from);
+            }
+        } else if is_model_call(call) {
             builder.push_step(NewStep {
                 step_type: LlmTranscriptStepType::SilentAnswer,
                 at_ms: meta.end_ms,
@@ -1734,6 +1885,7 @@ mod tests {
                         name: String::new(),
                         parts: vec![LlmMessagePart::text("Another system msg")],
                         finish_reason: String::new(),
+                        cut_off: false,
                     },
                     LlmMessage {
                         role: "user".to_string(),
@@ -1748,6 +1900,7 @@ mod tests {
                             },
                         ],
                         finish_reason: String::new(),
+                        cut_off: false,
                     },
                 ],
                 output: vec![LlmMessage {
@@ -1764,6 +1917,7 @@ mod tests {
                         },
                     ],
                     finish_reason: "tool_calls".to_string(),
+                    cut_off: false,
                 }],
                 finish_reasons: vec!["tool_calls".to_string()],
                 ..LlmCallContent::default()
@@ -1795,6 +1949,7 @@ mod tests {
                     name: "weather".to_string(),
                     arguments: "{\"city\":\"NYC\"}".to_string(),
                     result: "Sunny 22C".to_string(),
+                    cut_off: false,
                 }),
                 ..LlmCallContent::default()
             },
@@ -1825,6 +1980,7 @@ mod tests {
                     name: String::new(),
                     arguments: "{}".to_string(),
                     result: String::new(),
+                    cut_off: false,
                 }),
                 ..LlmCallContent::default()
             },
@@ -1856,6 +2012,7 @@ mod tests {
                         name: String::new(),
                         parts: vec![LlmMessagePart::text("plain tool output")],
                         finish_reason: String::new(),
+                        cut_off: false,
                     },
                     LlmMessage {
                         role: "tool".to_string(),
@@ -1868,6 +2025,7 @@ mod tests {
                             ..LlmMessagePart::text("")
                         }],
                         finish_reason: String::new(),
+                        cut_off: false,
                     },
                 ],
                 output: vec![LlmMessage {
@@ -1881,6 +2039,7 @@ mod tests {
                         },
                     ],
                     finish_reason: "stop".to_string(),
+                    cut_off: false,
                 }],
                 finish_reasons: vec!["stop".to_string()],
                 ..LlmCallContent::default()
@@ -2011,6 +2170,7 @@ mod tests {
                     name: String::new(),
                     parts: Vec::new(),
                     finish_reason: String::new(),
+                    cut_off: false,
                 }],
                 ..LlmCallContent::default()
             },
@@ -2069,6 +2229,7 @@ mod tests {
                         ..LlmMessagePart::text("")
                     }],
                     finish_reason: String::new(),
+                    cut_off: false,
                 }],
                 ..LlmCallContent::default()
             },

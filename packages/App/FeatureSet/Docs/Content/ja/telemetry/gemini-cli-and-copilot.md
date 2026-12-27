@@ -98,7 +98,7 @@ export GEMINI_TELEMETRY_LOG_PROMPTS=false
 | `otlpProtocol` | `GEMINI_TELEMETRY_OTLP_PROTOCOL` | `grpc` | `grpc` または `http` |
 | `otlpHeaders` | `GEMINI_TELEMETRY_OTLP_HEADERS` | なし | エクスポートごとのヘッダー。ファイルではオブジェクト、変数では `key=value` の組か JSON |
 | `traces` | `GEMINI_TELEMETRY_TRACES_ENABLED` | `false` | モデル、トークン、ペイロードをスパンに載せる |
-| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | プロンプトのテキストをログイベントに載せる |
+| `logPrompts` | `GEMINI_TELEMETRY_LOG_PROMPTS` | `true` | プロンプトのテキストをログイベントに載せ、 `traces` がオンならプロンプトと回答のテキストをスパンにも載せる |
 | `outfile` | `GEMINI_TELEMETRY_OUTFILE` | なし | 代わりにテレメトリをファイルに書き出し、何が送られるかを確認する |
 
 コマンドラインフラグは `GEMINI_TELEMETRY_*` 変数より優先され、それは標準の `OTEL_EXPORTER_OTLP_*` 変数より優先され、それは `settings.json` より優先されます。Gemini CLI は `OTEL_EXPORTER_OTLP_HEADERS` も読み取るので、ほかのツールのためにすでに設定したヘッダーもそのまま届きます。
@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 開始したセッション |
 | `gemini_cli.lines.changed` | エージェントが変更した行 |
 
-ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。
+ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。 `logPrompts` がオンなら、会話には話された内容も表示されます。Gemini CLI が各呼び出しで送るのはチャットの最初の 10,000 文字だけなので、長いセッションでは後の質問が欠けることがあり、会話はその場所を示します。どの質問も `gemini_cli.user_prompt` ログイベントにあります。
 
 メトリクスは通常の OpenTelemetry メトリクスです。どれでもダッシュボードのグラフにでき、 [メトリクス モニター](/docs/monitor/metrics-monitor) でアラートを出すこともできます。
 

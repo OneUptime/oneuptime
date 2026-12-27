@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use super::cut_off_json::read_cut_off;
 use crate::otlp_codec::SentAttributes;
 use crate::unpacked::json_in_a_record;
 use ou_config::js::{number_to_string, trim, utf16_len};
@@ -95,6 +96,24 @@ impl<'a> AttributeValue<'a> {
             || self.to_value(),
             |value| unprefix(value, attribute_key, 0),
         )
+    }
+
+    /// Like [`Self::to_structured`], for a text that a client may have cut off: what there is of
+    /// it, and whether its end is missing.
+    pub(super) fn to_structured_or_cut(
+        self,
+        attribute_key: &str,
+        max_json_length: usize,
+    ) -> (Value, bool) {
+        let whole = self.to_structured(attribute_key, max_json_length);
+        let cut_off = match &whole {
+            Value::String(text) if !is_longer_than(text, max_json_length) => read_cut_off(text),
+            _ => None,
+        };
+        match cut_off {
+            Some(value) => (unprefix(value, attribute_key, 0), true),
+            None => (whole, false),
+        }
     }
 }
 
@@ -257,7 +276,7 @@ fn with_whole_characters(text: &str) -> Option<String> {
 }
 
 /// The UTF-16 surrogate `text` starts with as an escape.
-fn half_of_a_character(text: &str) -> Option<u16> {
+pub(super) fn half_of_a_character(text: &str) -> Option<u16> {
     let digits = text.strip_prefix("\\u")?.get(..4)?;
     let unit = u16::from_str_radix(digits, 16).ok()?;
     (0xd800..=0xdfff).contains(&unit).then_some(unit)

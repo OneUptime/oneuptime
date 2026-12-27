@@ -367,6 +367,8 @@ The conversation view reads a call's messages from, in this order:
 
 When a call's span holds no prompt or no answer, it is read from the log records that carry the call's trace and span id: the same events, sent on the logs signal, named in the record's `event.name` attribute or its event name field. A record with the trace's id and no span id goes to the trace's one model call, or to the call it was sent during, and is left out when that is not one call. What the span records wins, so a call recorded both ways shows each message once.
 
+Messages of the model in `gen_ai.output.messages` that do not say why they ended are the pieces of one answer, and show as one. When a client cut a prompt or an answer off, as Gemini CLI does after 10,000 characters, the conversation shows the messages before the cut and says that the rest is missing.
+
 ## Troubleshooting
 
 :::details Provider accounts are connected, but Conversations and Calls are empty
