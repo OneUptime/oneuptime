@@ -674,6 +674,8 @@ impl ExternalCalendarReader {
         transaction.commit().await
     }
 
+    /// Writes on the calendar that its link was read and held what it held before; nothing where
+    /// it has another link by now.
     async fn write_unchanged(
         &self,
         id: Uuid,
@@ -689,16 +691,18 @@ impl ExternalCalendarReader {
                    "nextReadAt" = $3,
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "calendarUrl" = $4"#,
         )
         .bind(id)
         .bind(now)
         .bind(next_read_at(now, calendar.refresh_interval, false))
+        .bind(&calendar.link)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
+    /// Writes on the calendar why its link could not be read; nothing where it has another by now.
     async fn write_failure(
         &self,
         id: Uuid,
@@ -714,13 +718,14 @@ impl ExternalCalendarReader {
                    "nextReadAt" = $5,
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               WHERE "_id" = $1 AND "deletedAt" IS NULL AND "calendarUrl" = $6"#,
         )
         .bind(id)
         .bind(now)
         .bind(failure.error.as_str())
         .bind(failure.http_status.map(i32::from))
         .bind(next_read_at(now, calendar.refresh_interval, true))
+        .bind(&calendar.link)
         .execute(&self.pool)
         .await?;
         Ok(())

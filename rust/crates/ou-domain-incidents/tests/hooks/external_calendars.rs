@@ -167,3 +167,42 @@ async fn a_calendar_is_kept_as_it_is_read_and_a_new_link_forgets_the_old_one() -
     );
     Ok(())
 }
+
+/// The events of an old link are forgotten once a new one is saved, but never those the new one
+/// gave by then.
+#[tokio::test]
+async fn a_new_link_that_is_read_at_once_keeps_its_events() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service_with(
+        &pool,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let table = find_table("ScheduledMaintenanceExternalCalendar").ok_or("the table")?;
+    let id = add(
+        &service,
+        json!({ "name": "Holidays", "calendarUrl": "https://cal.example.com/old.ics" }),
+    )
+    .await?;
+    let id = Uuid::parse_str(&id)?;
+    // The calendar is read from the moment it is due again, before anything else happens.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION read_at_once() RETURNS trigger LANGUAGE plpgsql AS $fn$
+           BEGIN
+               INSERT INTO "ScheduledMaintenanceExternalCalendarEvent" ("projectId",
+                   "scheduledMaintenanceExternalCalendarId", "title", "startsAt", "endsAt", "version")
+               VALUES (NEW."projectId", NEW."_id", 'New Year', now(), now() + interval '1 day', 1);
+               RETURN NEW;
+           END $fn$;
+           CREATE TRIGGER read_at_once AFTER UPDATE OF "nextReadAt"
+               ON "ScheduledMaintenanceExternalCalendar"
+               FOR EACH ROW EXECUTE FUNCTION read_at_once();"#,
+    )
+    .execute(&pool)
+    .await?;
+    let link = row(json!({ "calendarUrl": "https://cal.example.com/new.ics" }));
+    service
+        .update_one_by_id(table, id, link, None, &member(USER_A))
+        .await?;
+    assert_eq!(kept(&pool, id).await?.events, 1);
+    Ok(())
+}

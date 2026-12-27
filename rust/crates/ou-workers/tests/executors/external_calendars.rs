@@ -42,12 +42,21 @@ enum Answer {
     Status(u16),
     Redirect(String),
     Never,
+    /// This statement first, which somebody saves while the link is read, then an answer.
+    After(PgPool, String, Box<Answer>),
 }
 
 async fn answer(State(calendars): State<Arc<Calendars>>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().to_string();
     calendars.asked.lock().push((path.clone(), headers));
-    let answer = calendars.answers.lock().get(&path).cloned();
+    let mut answer = calendars.answers.lock().get(&path).cloned();
+    if let Some(Answer::After(pool, statement, then)) = answer {
+        let saved = sqlx::raw_sql(sqlx::AssertSqlSafe(statement));
+        if let Err(error) = saved.execute(&pool).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+        }
+        answer = Some(*then);
+    }
     match answer {
         Some(Answer::Text(text)) => {
             ([(header::CONTENT_TYPE, "text/calendar")], text).into_response()
@@ -57,7 +66,7 @@ async fn answer(State(calendars): State<Arc<Calendars>>, uri: Uri, headers: Head
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
             .into_response(),
         Some(Answer::Redirect(to)) => (StatusCode::FOUND, [(header::LOCATION, to)]).into_response(),
-        Some(Answer::Never) => std::future::pending().await,
+        Some(Answer::Never | Answer::After(..)) => std::future::pending().await,
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -462,6 +471,55 @@ async fn read_now_reads_a_calendar_at_once() -> TestResult {
         Err(ReadNowError::NotFound)
     ));
     assert_eq!(calendars.times_asked("/a.ics"), 3);
+    Ok(())
+}
+
+/// A link that takes the place of another while that one is read is read next, whatever the old one
+/// answered: nothing of that read is written on the calendar.
+#[tokio::test]
+async fn a_link_replaced_while_it_is_read_is_read_next() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (calendars, address) = Calendars::serve().await?;
+    let project = create_project(&pool).await?;
+    let now = Utc::now().trunc_subsecs(0);
+    let reader = reader(&pool);
+    calendars.answer("/new.ics", Answer::Text(weekly(now)));
+    for (what, answer) in [
+        ("the same events", Answer::Text(weekly(now))),
+        ("others", Answer::Text(weekly(now + Span::hours(1)))),
+        ("a failure", Answer::Status(404)),
+    ] {
+        calendars.answer("/old.ics", Answer::Text(weekly(now)));
+        let id = calendar(&pool, project, &format!("{address}/old.ics")).await?;
+        reader.read_now(id).await?;
+        set(&pool, id, r#""lastReadAttemptAt" = NULL"#).await?;
+
+        // What saving a new link leaves of the old one.
+        let replaced = format!(
+            r#"DELETE FROM "ScheduledMaintenanceExternalCalendarEvent"
+               WHERE "scheduledMaintenanceExternalCalendarId" = '{id}';
+               UPDATE "ScheduledMaintenanceExternalCalendar"
+               SET "calendarUrl" = '{address}/new.ics', "nextReadAt" = NOW(), "lastReadAt" = NULL,
+                   "contentDigest" = NULL, "eventCount" = 0
+               WHERE _id = '{id}';"#
+        );
+        let answer = Answer::After(pool.clone(), replaced, Box::new(answer));
+        calendars.answer("/old.ics", answer);
+        reader.read_now(id).await?;
+        assert_eq!(events(&pool, id).await?.len(), 0, "{what}");
+        let left = status(&pool, id).await?;
+        assert_eq!(
+            (left.last_read_at, left.last_read_error, left.content_digest),
+            (None, None, None),
+            "{what}"
+        );
+
+        let read = reader.read_due_calendars(&JobDeadline::none()).await?;
+        assert_eq!(read, 1, "{what}");
+        assert_eq!(events(&pool, id).await?.len(), 10, "{what}");
+        set(&pool, id, r#""isEnabled" = FALSE"#).await?;
+    }
+    assert_eq!(calendars.times_asked("/new.ics"), 3);
     Ok(())
 }
 

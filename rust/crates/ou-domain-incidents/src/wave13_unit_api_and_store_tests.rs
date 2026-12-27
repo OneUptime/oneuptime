@@ -24,11 +24,11 @@ use crate::schedule_math::{
 };
 use crate::setup_health::schedule::{coverage_state, CoverageStatus, Shift};
 use crate::state::{
-    DomainClock, DomainError, EscalationRuleRecord, FireDrillRecord, HolidayCalendarRecord,
-    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState, IncidentsSharedParts,
-    IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord,
-    OnCallRuleKind, OnCallRuleRecord, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
-    PagingLadderStep, ProjectReadinessSettings, ReadinessMethodRecord,
+    DomainClock, DomainError, EscalationRuleRecord, FireDrillRecord, HolidayCalendarRead,
+    HolidayCalendarRecord, InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState,
+    IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary, NotificationDispatcher,
+    OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord, OnCallScheduleRecord, OnCallStore,
+    OnCallTimeLogRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessMethodRecord,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile,
@@ -251,6 +251,20 @@ impl OnCallStore for DefaultProfilesStore {
         calendar: HolidayCalendarRecord,
     ) -> Result<(), DomainError> {
         self.inner.upsert_holiday_calendar(calendar).await
+    }
+    async fn claim_holiday_calendar(
+        &self,
+        calendar_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        self.inner.claim_holiday_calendar(calendar_id, at).await
+    }
+    async fn keep_holiday_calendar_read(
+        &self,
+        calendar: &HolidayCalendarRecord,
+        read: HolidayCalendarRead,
+    ) -> Result<bool, DomainError> {
+        self.inner.keep_holiday_calendar_read(calendar, read).await
     }
     async fn get_last_fire_drill(
         &self,

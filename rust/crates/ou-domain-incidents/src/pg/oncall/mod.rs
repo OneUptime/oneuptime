@@ -5,6 +5,7 @@
 
 mod acknowledge_record;
 mod execution_logs;
+mod holiday_calendars;
 mod page_messages;
 mod paging_ladder;
 mod policies_schedules;
@@ -41,13 +42,14 @@ pub(super) use crate::schedule_math::{
 };
 pub(super) use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
-    HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PageMessage,
-    PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
-    PagingPolicy, PersonInWords, ProjectReadinessSettings, ReadinessCoverageCellRecord,
-    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
-    TeamRecord, TestPagePreviewRuleMethod, TestPageUserPagingRules, UserProfileSummary,
-    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    HolidayCalendarRead, HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind,
+    OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    PageMessage, PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep,
+    PagingLadderStep, PagingPolicy, PersonInWords, ProjectReadinessSettings,
+    ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
+    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, TestPagePreviewRuleMethod,
+    TestPageUserPagingRules, UserProfileSummary, UserReadinessProfile,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
@@ -876,6 +878,22 @@ impl OnCallStore for PgOnCallStore {
         self.upsert_holiday_calendar_impl(calendar).await
     }
 
+    async fn claim_holiday_calendar(
+        &self,
+        calendar_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HolidayCalendarRecord>, DomainError> {
+        self.claim_holiday_calendar_impl(calendar_id, at).await
+    }
+
+    async fn keep_holiday_calendar_read(
+        &self,
+        calendar: &HolidayCalendarRecord,
+        read: HolidayCalendarRead,
+    ) -> Result<bool, DomainError> {
+        self.keep_holiday_calendar_read_impl(calendar, &read).await
+    }
+
     async fn get_last_fire_drill(
         &self,
         project_id: &str,
@@ -1153,14 +1171,6 @@ impl OnCallStore for PgOnCallStore {
         bump_version: bool,
     ) -> Result<(), DomainError> {
         self.refresh_schedule_roster_snapshot_impl(schedule_id, snapshot, bump_version)
-            .await
-    }
-
-    async fn mark_schedules_for_holiday_calendar_refresh(
-        &self,
-        calendar_id: &str,
-    ) -> Result<u64, DomainError> {
-        self.mark_schedules_for_holiday_calendar_refresh_impl(calendar_id)
             .await
     }
 
