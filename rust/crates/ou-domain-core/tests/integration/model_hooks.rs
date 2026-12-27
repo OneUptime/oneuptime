@@ -17,7 +17,7 @@ use ou_billing::{
     SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusPage, Trial,
 };
-use ou_cache::LocalCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
@@ -35,6 +35,7 @@ use ou_domain_core::hooks::{
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use ou_domain_core::probe_pending_work;
 use ou_notifications::sms_or_call_auto_recharge::AutoRechargeChange;
 use ou_telemetry::auth::{BatchCount, BudgetSignal};
 use ou_telemetry::PgValkeyBudgetGate;
@@ -4529,6 +4530,202 @@ async fn backup_run_scim_invite_endpoint_secret_and_hard_delete_hooks() -> TestR
             .await?;
         assert_eq!(deleted, 1, "hard_delete_by failed on {table_name}");
     }
+
+    Ok(())
+}
+
+/// Unblocking a project or restoring its subscription status through `ProjectHooks` makes
+/// set-aside probe rows due immediately and wakes their probes, while leaving far-future rows and
+/// already-served projects untouched (`ProjectsServedAgain`, #12697, #21224).
+#[tokio::test]
+async fn project_hooks_unblock_and_reactivate_resume_set_aside_probe_work() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let cache = Arc::new(LocalCacheBackend::new(128));
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_billing(
+        &mut hooks,
+        PermissionRefreshRelay::new(),
+        AccessChangeRelay::new(),
+        ProjectBillingConfig {
+            cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+            pool: Some(pool.clone()),
+            ..ProjectBillingConfig::default()
+        },
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let probe_id = Uuid::new_v4();
+    let status_id = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    let set_aside_mp = Uuid::new_v4();
+    let far_future_mp = Uuid::new_v4();
+    let dev_id = Uuid::new_v4();
+    let set_aside_at = Utc::now() + ChronoDuration::minutes(15);
+    let far_future_at = Utc::now() + ChronoDuration::hours(2);
+
+    sqlx::query(
+        r#"INSERT INTO "Probe" (
+               "_id", "name", "slug", "key", "probeVersion", "isGlobalProbe",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, 'ResumeProbe', $2, 'k', '1.0.0', TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(probe_id)
+    .bind(format!("rp-{}", probe_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (
+               "_id", "projectId", "name", "slug", "color", "priority",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2::uuid, 'Operational', 'operational', '#00ff00', 1, NOW(), NOW(), 1)"#,
+    )
+    .bind(status_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (
+               "_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId",
+               "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2::uuid, 'Web', 'web', 'Website', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(mon_id)
+    .bind(PROJECT)
+    .bind(status_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" (
+               "_id", "projectId", "monitorId", "probeId", "isEnabled",
+               "nextPingAt", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2::uuid, $3, $4, TRUE, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(set_aside_mp)
+    .bind(PROJECT)
+    .bind(mon_id)
+    .bind(probe_id)
+    .bind(set_aside_at)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" (
+               "_id", "projectId", "monitorId", "probeId", "isEnabled",
+               "nextPingAt", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2::uuid, $3, $4, TRUE, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(far_future_mp)
+    .bind(PROJECT)
+    .bind(mon_id)
+    .bind(probe_id)
+    .bind(far_future_at)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" (
+               "_id", "projectId", "probeId", "name", "slug", "hostname",
+               "nextPollAt", "createdAt", "updatedAt", "version"
+           ) VALUES ($1, $2::uuid, $3, 'rtr1', 'rtr1', '10.0.0.1', $4, NOW(), NOW(), 1)"#,
+    )
+    .bind(dev_id)
+    .bind(PROJECT)
+    .bind(probe_id)
+    .bind(set_aside_at)
+    .execute(&pool)
+    .await?;
+
+    // 1. Updating an already-served project (isBlocked: false -> false) leaves probe rows alone.
+    let noop = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "isBlocked": false }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(noop, Ok(1));
+    let still_set_aside: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
+            .bind(set_aside_mp)
+            .fetch_one(&pool)
+            .await?;
+    assert!(still_set_aside > Utc::now() + ChronoDuration::minutes(10));
+    let pending_key = probe_pending_work::key_for(&probe_id.to_string());
+    assert!(cache.get(&pending_key).await?.is_none());
+
+    // 2. Block then unblock the project via ProjectHooks -> set-aside rows become due immediately,
+    // far-future row keeps its schedule, and probe is woken in cache.
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1::uuid"#)
+        .bind(PROJECT)
+        .execute(&pool)
+        .await?;
+    let unblocked = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "isBlocked": false }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(unblocked, Ok(1));
+
+    let resumed_mp: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
+            .bind(set_aside_mp)
+            .fetch_one(&pool)
+            .await?;
+    assert!(resumed_mp <= Utc::now() + ChronoDuration::seconds(5));
+    let kept_future: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
+            .bind(far_future_mp)
+            .fetch_one(&pool)
+            .await?;
+    assert!(kept_future > Utc::now() + ChronoDuration::minutes(90));
+    let resumed_dev: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPollAt" FROM "NetworkDevice" WHERE "_id" = $1"#)
+            .bind(dev_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(resumed_dev <= Utc::now() + ChronoDuration::seconds(5));
+    assert!(cache.get(&pending_key).await?.is_some());
+
+    // 3. Restoring an unpaid subscription status via ProjectHooks also resumes set-aside work.
+    cache.delete(&pending_key).await?;
+    let second_set_aside = Utc::now() + ChronoDuration::minutes(12);
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionStatus" = 'unpaid' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "nextPingAt" = $2 WHERE "_id" = $1"#)
+        .bind(set_aside_mp)
+        .bind(second_set_aside)
+        .execute(&pool)
+        .await?;
+
+    let reactivated = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "paymentProviderSubscriptionStatus": "active" }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(reactivated, Ok(1));
+
+    let resumed_again: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "nextPingAt" FROM "MonitorProbe" WHERE "_id" = $1"#)
+            .bind(set_aside_mp)
+            .fetch_one(&pool)
+            .await?;
+    assert!(resumed_again <= Utc::now() + ChronoDuration::seconds(5));
+    assert!(cache.get(&pending_key).await?.is_some());
 
     Ok(())
 }
