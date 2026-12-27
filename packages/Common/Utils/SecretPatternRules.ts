@@ -8,11 +8,12 @@ import SecretPatternsJson from "./SecretPatterns.json";
  * before a module of the same name, and the JSON has none of the functions
  * below (ModuleNamedLikeJsonGuard).
  *
- * OneUptime writes a support bundle in three places: the App
- * (/api/admin/health/support-bundle), `npm run doctor -- --bundle` on a
- * Docker Compose host (Scripts/Install/SupportBundle.js) and
- * `./diagnose.sh --bundle` on Kubernetes. Each hides the same secrets, as
- * SecretPatterns.json says them:
+ * OneUptime writes a support bundle in three places: the server
+ * (/api/admin/health/support-bundle, with `oneuptime doctor --bundle`:
+ * rust/crates/ou-log-redaction/src/support_bundle.rs), `npm run doctor --
+ * --bundle` on a Docker Compose host (Scripts/Install/SupportBundle.js)
+ * and `./diagnose.sh --bundle` on Kubernetes. Each hides the same secrets,
+ * as SecretPatterns.json says them:
  *
  *   - secretSettingNames: a setting whose name matches holds a secret, so
  *     its value is never shown - but for the names listed as exceptions,
@@ -35,8 +36,9 @@ import SecretPatternsJson from "./SecretPatterns.json";
  *
  * diagnose.sh is downloaded on its own, so it keeps a copy of the POSIX
  * rules, which Tests/Ops/DiagnoseSupportBundle.test.js holds to this file.
- * The App, the doctor and diagnose.sh give the same text for each line of
- * Common/Tests/Server/Utils/SecretPatternsCorpus.json.
+ * The doctor and diagnose.sh give the same text for each line of
+ * Tests/Ops/Fixtures/SecretPatternsCorpus.json, and the server leaves none
+ * of its secrets.
  */
 
 export interface SecretTextRule {

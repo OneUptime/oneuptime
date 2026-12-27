@@ -27,10 +27,10 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
-use crate::admin_configuration::redact_url_credentials;
 use crate::health_findings::{
     migrated_by_ahead, migration_timestamp, newest_migration_timestamp, schema_migrations_ahead,
 };
@@ -130,11 +130,7 @@ fn one_of(value: Option<String>, values: &[&str]) -> Option<String> {
 
 /// Why a read failed, without the credentials a connection string can carry.
 fn reason_of(err: &sqlx::Error) -> String {
-    err.to_string()
-        .split_whitespace()
-        .map(redact_url_credentials)
-        .collect::<Vec<_>>()
-        .join(" ")
+    scrub_secrets_from_message(&err.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -207,9 +203,9 @@ pub async fn read_migration_failures(pool: &PgPool, migration_type: &str) -> Vec
             MigrationFailure {
                 migration_name: text("migrationName").unwrap_or_default(),
                 error_message: text("errorMessage")
-                    .map(|message| scrub_failure_text(&message))
+                    .map(|message| scrub_secrets_from_message(&message))
                     .unwrap_or_default(),
-                error_stack: text("errorStack").map(|stack| scrub_failure_text(&stack)),
+                error_stack: text("errorStack").map(|stack| scrub_secrets_from_message(&stack)),
                 attempted_at: row
                     .try_get::<Option<DateTime<Utc>>, _>("attemptedAt")
                     .ok()
@@ -219,13 +215,6 @@ pub async fn read_migration_failures(pool: &PgPool, migration_type: &str) -> Vec
             }
         })
         .collect()
-}
-
-/// A failure's error, or its stack, with the credentials it may carry hidden,
-/// as a message that keeps its words (`scrubSecretsFromMessage`): a
-/// connection string's password, and a credential's value.
-pub fn scrub_failure_text(text: &str) -> String {
-    crate::text::scrub_message(&ou_setup::failure_log::scrub_migration_error_text(text))
 }
 
 fn failures_json(failures: &[MigrationFailure], applied: Option<&BTreeSet<String>>) -> Vec<Value> {

@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(failed["appVersion"], "unknown");
         assert_eq!(
             failed["errorMessage"],
-            "ClickHouse said password=***REDACTED*** is wrong"
+            "ClickHouse said password = [REDACTED] is wrong"
         );
         assert_eq!(failed["hostName"], crate::host_name());
 

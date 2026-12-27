@@ -30,7 +30,6 @@ ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-schema-ir.workspace = true
 rand.workspace = true
-regex-automata.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
@@ -47,5 +46,6 @@ axum.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl", "testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
+regex-automata.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true

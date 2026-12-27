@@ -605,11 +605,13 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
         .await?;
     let pool_wait = pool.clone();
     let waiter = tokio::spawn(async move {
-        let _ = sqlx::query(r#"UPDATE "ou_audit_lock_wait" SET id = 1 WHERE id = 1"#)
-            .execute(&pool_wait)
-            .await;
+        let _ = sqlx::query(
+            r#"UPDATE "ou_audit_lock_wait" SET id = 1 WHERE id = 1 -- PASSWORD 'of-a-statement'"#,
+        )
+        .execute(&pool_wait)
+        .await;
     });
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    ou_db_pg::testing::until_a_statement_waits(&pool).await?;
     let (st, lock_body) = req_json(
         &router,
         Method::GET,
@@ -620,8 +622,11 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(lock_body["checked"], true);
-    let waits = lock_body["waits"].as_array().cloned().unwrap_or_default();
-    assert!(!waits.is_empty(), "expected active lock wait: {lock_body}");
+    // The statement is shown without the credential it names.
+    assert_eq!(
+        lock_body["waits"][0]["waitingQuery"],
+        r#"UPDATE "ou_audit_lock_wait" SET id = 1 WHERE id = 1 -- PASSWORD '***REDACTED***'"#
+    );
     tx1.rollback().await?;
     let _ = waiter.await;
     sqlx::query(r#"DROP TABLE IF EXISTS "ou_audit_lock_wait""#)

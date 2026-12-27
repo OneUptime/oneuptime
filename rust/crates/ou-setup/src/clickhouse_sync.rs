@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(failed[1]["status"], "Failed");
         assert_eq!(
             failed[1]["errorMessage"],
-            "ClickHouse said password=***REDACTED***"
+            "ClickHouse said password = [REDACTED]"
         );
         assert_eq!(failed[1]["appVersion"], "unknown");
 
@@ -211,7 +211,7 @@ mod tests {
             })
         );
         let reason = issues[1]["reason"].as_str().ok_or("a reason")?;
-        assert!(reason.starts_with("password=***REDACTED***"), "{reason}");
+        assert!(reason.starts_with("password = [REDACTED]"), "{reason}");
         assert_eq!(reason.len(), MAX_REASON_LENGTH);
         Ok(())
     }

@@ -12,14 +12,14 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_jobs::{queue_of, QUEUE_OF_SQL};
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
 use crate::instance_health_log::{self, InstanceHealthLogEntry};
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::support_bundle_probes::{
-    clip_chars, job_group_name, job_name_of, scrub_secrets_from_message, QUEUE_JOB_NAME_MAX_LENGTH,
-    SUPPORT_QUEUE_NAMES,
+    clip_chars, job_group_name, job_name_of, QUEUE_JOB_NAME_MAX_LENGTH, SUPPORT_QUEUE_NAMES,
 };
 use crate::AdminState;
 

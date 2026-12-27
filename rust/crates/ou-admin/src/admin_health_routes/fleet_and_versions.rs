@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use axum::extract::State;
 use axum::response::Response;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_log_redaction::scrub_secrets_from_message;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row as _;
@@ -17,7 +18,7 @@ use crate::datastore_versions;
 use crate::probe_fleet::{
     self, Autoscaler, FleetProbe, IssueKind, ReplicaDiagnostics, ReplicaIssue,
 };
-use crate::support_bundle_probes::{clip_chars, scrub_secrets_from_message, CH_MESSAGE_MAX_LENGTH};
+use crate::support_bundle_probes::{clip_chars, CH_MESSAGE_MAX_LENGTH};
 use crate::AdminState;
 
 use super::{

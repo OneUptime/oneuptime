@@ -26,6 +26,7 @@ use ou_jobs::{
     queue_of, DeadLetter, JobError, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER,
     QUEUE_OF_SQL,
 };
+use ou_log_redaction::{scrub_secrets_from_message, scrub_secrets_from_text};
 use ou_workers::queues::ALL_QUEUES;
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
@@ -118,12 +119,6 @@ pub fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
                 .ok()
                 .map(|naive| naive.and_utc())
         })
-}
-
-/// Node's `scrubSecretsFromMessage`: a message with the credentials it quotes
-/// taken out.
-pub fn scrub_secrets(message: &str) -> String {
-    ou_log_redaction::redact_log_string(message)
 }
 
 /// The first `max` characters of `text`.
@@ -971,7 +966,7 @@ pub async fn queue_stats(pool: &PgPool, now: DateTime<Utc>) -> Vec<Value> {
                     entry.insert("error".to_string(), json!(true));
                     entry.insert(
                         "errorMessage".to_string(),
-                        json!(scrub_secrets(&err.to_string())),
+                        json!(scrub_secrets_from_message(&err.to_string())),
                     );
                 }
             }
@@ -1183,7 +1178,7 @@ fn millis_between(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Val
 /// A line of a job's log as Node answered it: without secrets, cut at
 /// [`MAX_JOB_LOG_LINE_LENGTH`] characters.
 fn log_line(line: &str) -> String {
-    let scrubbed = scrub_secrets(line);
+    let scrubbed = scrub_secrets_from_text(line);
     if scrubbed.chars().count() > MAX_JOB_LOG_LINE_LENGTH {
         format!(
             "{}… (truncated)",
@@ -1221,11 +1216,11 @@ pub fn cap_serialized_size(value: Value, max_bytes: usize, label: &str) -> Value
 /// trace of a Rust error has no JavaScript timer frames.
 pub fn failed_job(letter: &DeadLetter) -> Value {
     let failed_reason = clip_chars(
-        &scrub_secrets(letter.last_error.as_deref().unwrap_or_default()),
+        &scrub_secrets_from_message(letter.last_error.as_deref().unwrap_or_default()),
         MAX_FAILED_REASON_LENGTH,
     );
     let stack_trace = clip_chars(
-        &scrub_secrets(&letter.stack_trace.join("\n")),
+        &scrub_secrets_from_text(&letter.stack_trace.join("\n")),
         MAX_STACK_TRACE_LENGTH,
     );
     let skipped = letter.logs.len().saturating_sub(MAX_JOB_LOG_LINES);
@@ -1354,7 +1349,6 @@ mod tests {
             to_iso_or_null(&json!("2024-01-02T03:04:05.5+01:00")),
             json!("2024-01-02T02:04:05.500Z")
         );
-        assert_eq!(scrub_secrets("plain words"), "plain words");
         assert_eq!(clip_chars("héllo", 2), "hé");
         assert_eq!(support_queue_names().len(), 13);
         assert_eq!(known_queue("Worker"), Some("Worker"));
@@ -1586,7 +1580,7 @@ mod tests {
             processed_by: Some("worker-a".to_string()),
             stack_trace: lines(&[
                 "Attempt 1: job failed: refused\nCaused by: token=abcdef0123456789",
-                "Attempt 2: job failed: error sending request",
+                "Attempt 2: job failed: CREATE USER app IDENTIFIED BY 'hunter2'",
             ]),
             logs,
             options: Some(json!({
@@ -1604,15 +1598,17 @@ mod tests {
         assert_eq!(job["stalledCounter"], 1);
         assert_eq!(job["priority"], 1);
         assert_eq!(job["delayMs"], 60000);
-        let reason = job["failedReason"].as_str().unwrap_or_default();
-        assert!(reason.starts_with("job failed: error sending request (password="));
-        assert!(!reason.contains("hunter2"));
+        assert_eq!(
+            job["failedReason"],
+            "job failed: error sending request (password = [REDACTED])"
+        );
         assert_eq!(job["failureCategory"], "error");
         assert_eq!(job["isSyntheticTimerStackTrace"], false);
-        let stack = job["stackTrace"].as_str().unwrap_or_default();
-        assert!(stack.starts_with("Attempt 1: job failed: refused\nCaused by: token="));
-        assert!(stack.ends_with("\nAttempt 2: job failed: error sending request"));
-        assert!(!stack.contains("abcdef0123456789"), "{stack}");
+        assert_eq!(
+            job["stackTrace"],
+            "Attempt 1: job failed: refused\nCaused by: token = [REDACTED]\n\
+             Attempt 2: job failed: CREATE USER app IDENTIFIED BY '***REDACTED***'"
+        );
         let answered = job["logs"].as_array().cloned().unwrap_or_default();
         assert_eq!(answered.len(), MAX_JOB_LOG_LINES);
         assert_eq!(answered[0], "[+6ms] step 6");

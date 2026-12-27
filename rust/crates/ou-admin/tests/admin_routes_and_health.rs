@@ -1071,7 +1071,7 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         failed_finding(&failed_body, "migration-failed").ok_or("expected migration-failed")?;
     assert_eq!(failed["level"], "fix");
     assert_eq!(failed["values"]["name"], pending_name.as_str());
-    assert_eq!(failed["values"]["reason"], "boom: password=***REDACTED***");
+    assert_eq!(failed["values"]["reason"], "boom: password = [REDACTED]");
     assert_eq!(failed["values"]["time"], "2026-12-02 08:30 UTC");
     assert_eq!(failed["adminPath"], "/admin/health/migrations");
     assert!(failed.get("action").is_none(), "{failed}");

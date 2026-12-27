@@ -5,6 +5,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Extension;
 use chrono::Utc;
+use ou_log_redaction::scrub_secrets_from_message;
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -122,7 +123,7 @@ pub(crate) async fn handle_post_health_action(
             .get(kind.as_str())
             .map(|words| words.label.clone())
             .unwrap_or_else(|| kind.clone());
-        let reason = crate::text::scrub_message(refusal.message());
+        let reason = scrub_secrets_from_message(refusal.message());
         record_health_action_with(
             &state,
             &kind,

@@ -40,6 +40,7 @@ use ou_db_pg::{
     DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
     STARTUP_MIGRATION_ADVISORY_LOCK_ID,
 };
+use ou_log_redaction::scrub_secrets_from_message;
 use sqlx::postgres::{PgPoolOptions, PgRow};
 use sqlx::{AssertSqlSafe, PgPool, Row as _};
 
@@ -54,7 +55,6 @@ use crate::instance_capacity::{
     POSTGRES_DISK_CRITICAL_PERCENT, POSTGRES_DISK_NEAR_LIMIT_PERCENT,
 };
 use crate::status_health::InstallationHealthLevel;
-use crate::text::scrub_message;
 
 /// The check's `InstallationHealthCheck`.
 pub const POSTGRES_HEALTH_CHECK: &str = "postgres-health";
@@ -702,7 +702,10 @@ pub async fn read_postgres_health(
     let mut unread = Vec::new();
     let mut failed = |what: &str, err: &sqlx::Error| {
         tracing::debug!(error = %err, what, "OneUptime Health could not read part of PostgreSQL's health.");
-        unread.push(format!("{what}: {}", scrub_message(&err.to_string())));
+        unread.push(format!(
+            "{what}: {}",
+            scrub_secrets_from_message(&err.to_string())
+        ));
     };
 
     match read_connection_counts(pool).await {

@@ -48,7 +48,7 @@ fn is_word(c: char) -> bool {
 }
 
 /// The character before byte `at`, if any.
-fn before(text: &str, at: usize) -> Option<char> {
+pub(crate) fn before(text: &str, at: usize) -> Option<char> {
     text[..at].chars().next_back()
 }
 
@@ -69,20 +69,20 @@ fn next_char(text: &str, at: usize) -> usize {
 
 /// A regular expression the rules are written in. Every pattern here is a constant that
 /// compiles; one that did not would match nothing.
-struct Pattern(Option<Regex>);
+pub(crate) struct Pattern(Option<Regex>);
 
 impl Pattern {
-    fn new(pattern: &str) -> Self {
+    pub(crate) fn new(pattern: &str) -> Self {
         Self(Regex::new(pattern).ok())
     }
 
-    fn is_match(&self, text: &str) -> bool {
+    pub(crate) fn is_match(&self, text: &str) -> bool {
         self.0.as_ref().is_some_and(|regex| regex.is_match(text))
     }
 
     /// The leftmost match starting at byte `from` or after, with its groups, `\b` reading the
     /// text before `from` as JavaScript's `lastIndex` does.
-    fn captures_from(&self, text: &str, from: usize) -> Option<Captures> {
+    pub(crate) fn captures_from(&self, text: &str, from: usize) -> Option<Captures> {
         let regex = self.0.as_ref()?;
         let mut captures = regex.create_captures();
         regex.search_captures(&Input::new(text).range(from..), &mut captures);
@@ -91,7 +91,7 @@ impl Pattern {
 }
 
 /// A capture group's text.
-fn group<'a>(text: &'a str, captures: &Captures, index: usize) -> &'a str {
+pub(crate) fn group<'a>(text: &'a str, captures: &Captures, index: usize) -> &'a str {
     captures
         .get_group(index)
         .and_then(|span| text.get(span.range()))
@@ -99,7 +99,7 @@ fn group<'a>(text: &'a str, captures: &Captures, index: usize) -> &'a str {
 }
 
 /// The whole match's span.
-fn whole(captures: &Captures) -> (usize, usize) {
+pub(crate) fn whole(captures: &Captures) -> (usize, usize) {
     captures
         .get_match()
         .map_or((0, 0), |found| (found.start(), found.end()))
@@ -107,7 +107,7 @@ fn whole(captures: &Captures) -> (usize, usize) {
 
 /// `text.replace(rule, ...)` for a pattern rule: every match from the left, each replaced
 /// with what `replace` makes of its groups, or kept when it makes nothing.
-fn replace_all(
+pub(crate) fn replace_all(
     text: &str,
     pattern: &Pattern,
     replace: impl Fn(&str, &Captures) -> Option<String>,

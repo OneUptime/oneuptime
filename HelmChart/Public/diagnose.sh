@@ -6429,7 +6429,7 @@ check_own_certificate() {
 #   versions.txt   kubectl's, Kubernetes', Helm's, the chart's and the
 #                  images'
 #
-# What is secret is packages/Common/Server/Utils/SecretPatterns.json's,
+# What is secret is packages/Common/Utils/SecretPatterns.json's,
 # which the app and the doctor read too. This script is downloaded on its
 # own, so it keeps a copy, which Tests/Ops/DiagnoseSupportBundle.test.js
 # holds to that file. Every text file goes through scrub_text: each value
@@ -6437,7 +6437,7 @@ check_own_certificate() {
 # environment hold, then the patterns of secretsInText, then each setting
 # whose name says it is secret (NAME=value, NAME: value), as npm run
 # doctor -- --bundle's scrubber does: the two give the same text for each
-# line of Common/Tests/Server/Utils/SecretPatternsCorpus.json. The JSON the
+# line of Tests/Ops/Fixtures/SecretPatternsCorpus.json. The JSON the
 # app answers was scrubbed by the app with the same patterns, so it goes
 # through the values alone, and stays JSON. Nothing is uploaded: the
 # archive is written here, for the user to read and attach.
@@ -6529,13 +6529,13 @@ azureConnectionStringKey
 
 ***REDACTED***
 connectionString
-[a-z][a-z0-9+.-]*://[^:@ /]+:[^ /]+@
-[a-z][a-z0-9+.-]*://[^:@ /]+:
+[a-z][a-z0-9+.-]*://[^:@ /]*:[^ /]+@
+[a-z][a-z0-9+.-]*://[^:@ /]*:
 
 ***REDACTED***@
 authHeader
-(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?[^ ,;"']+
-(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token) +)?
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token|apikey|api-key|geniekey|negotiate|ntlm|sharedkey|splunk|ssws) +)?[^ ,;"']+
+(authorization|proxy-authorization|x-api-key|x-auth-token|x-functions-key|api[-_]?key|access[-_]?token) *[:=] *((bearer|basic|token|apikey|api-key|geniekey|negotiate|ntlm|sharedkey|splunk|ssws) +)?
 
 ***REDACTED***
 bearerToken

@@ -42,19 +42,6 @@ pub mod startup;
 
 use ou_config::js;
 use ou_db_pg::migration_lock::{advisory_lock_parts, AdvisoryLockError};
-use regex_automata::meta::Regex;
-use std::sync::OnceLock;
-
-/// JavaScript's `\s`, which the Node release's patterns use.
-pub(crate) const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-
-/// A regular expression, compiled the first time it is used.
-pub(crate) type Pattern = OnceLock<Option<Regex>>;
-
-/// `pattern`, compiled from `source` the first time.
-pub(crate) fn regex(pattern: &'static Pattern, source: &str) -> Option<&'static Regex> {
-    pattern.get_or_init(|| Regex::new(source).ok()).as_ref()
-}
 
 /// The longest error message a record keeps (`MAX_ERROR_MESSAGE_LENGTH`).
 pub const MAX_ERROR_MESSAGE_LENGTH: usize = 10_000;

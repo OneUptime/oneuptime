@@ -175,7 +175,8 @@ impl ProcessIdentity {
     /// line, redacted as a log line is.
     pub fn fatal_record(&self, end: FatalEnd, at: DateTime<Utc>, error: &str) -> ProcessBootRecord {
         ProcessBootRecord {
-            error: first_line(error).map(|line| ou_log_redaction::redact_log_string(&line)),
+            error: first_line(error)
+                .map(|line| ou_log_redaction::scrub_secrets_from_message(&line)),
             ..self.record(end.event(), at, None)
         }
     }

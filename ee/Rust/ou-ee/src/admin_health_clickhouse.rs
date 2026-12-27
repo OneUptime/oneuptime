@@ -13,11 +13,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use ou_db_ch::diagnostics::{self as ch_diag, QUERY_TIMEOUT_SECONDS};
 use ou_db_ch::ClickHouseClient;
+use ou_log_redaction::scrub_secrets_from_message;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::admin_health::{js_number, logged, scrub_secrets, to_number_or_null};
+use crate::admin_health::{js_number, logged, to_number_or_null};
 
 pub use ou_db_ch::diagnostics::{classify_disk_tier, host_storage, normalize_host_label, Cell};
 
@@ -59,7 +60,7 @@ fn text_of(value: Option<&Value>) -> String {
 /// Node's `scrubClickhouseDiskPath`: a disk's path or endpoint without the
 /// credentials an object-storage URL can carry.
 pub fn scrub_disk_path(raw: &str) -> String {
-    ch_diag::scrub_disk_path(raw, scrub_secrets)
+    ch_diag::scrub_disk_path(raw, scrub_secrets_from_message)
 }
 
 /// Node's `buildClickhouseTieredStorageSummary`: each disk's tier, space and
@@ -76,57 +77,57 @@ pub fn build_tiered_storage_summary(
         policy_rows,
         per_node_part_rows,
         cluster_part_rows,
-        scrub_secrets,
+        scrub_secrets_from_message,
     )
 }
 
 /// Node's `getClickhouseTieredStorage`: the disks (every replica's, else this
 /// node's), the storage policies and the parts on each disk.
 pub async fn tiered_storage(client: &ClickHouseClient, cluster: &str, database: &str) -> Value {
-    ch_diag::tiered_storage(client, cluster, database, scrub_secrets).await
+    ch_diag::tiered_storage(client, cluster, database, scrub_secrets_from_message).await
 }
 
 /// `row` answered as `fields` (`(key, column, cell)`) name and read them.
 pub fn project_row(row: &Row, fields: &[(&str, &str, Cell)]) -> Value {
-    ch_diag::project_row(row, fields, scrub_secrets)
+    ch_diag::project_row(row, fields, scrub_secrets_from_message)
 }
 
 /// Each of `rows` answered as [`project_row`] answers one.
 pub fn project_rows(rows: &[Row], fields: &[(&str, &str, Cell)]) -> Value {
-    ch_diag::project_rows(rows, fields, scrub_secrets)
+    ch_diag::project_rows(rows, fields, scrub_secrets_from_message)
 }
 
 /// The shards and replicas of `system.clusters`, each with its host's data
 /// and disk headroom.
 pub fn clusters_json(rows: &[Row], storage: &HashMap<String, (Value, Value, Value)>) -> Value {
-    ch_diag::clusters_json(rows, storage, scrub_secrets)
+    ch_diag::clusters_json(rows, storage, scrub_secrets_from_message)
 }
 
 /// The unfinished distributed DDL: how many, per host and status, and the
 /// entries; `None` when either of its probes found nothing.
 pub fn ddl_queue_json(by_status: Option<Vec<Row>>, items: Option<Vec<Row>>) -> Option<Value> {
-    ch_diag::ddl_queue_json(by_status, items, scrub_secrets)
+    ch_diag::ddl_queue_json(by_status, items, scrub_secrets_from_message)
 }
 
 /// The distributed INSERTs waiting to be sent, per table and per batch;
 /// `None` when either of its probes found nothing.
 pub fn insert_queue_json(tables: Option<Vec<Row>>, items: Option<Vec<Row>>) -> Option<Value> {
-    ch_diag::insert_queue_json(tables, items, scrub_secrets)
+    ch_diag::insert_queue_json(tables, items, scrub_secrets_from_message)
 }
 
 /// The replicas that are read-only, expired, short of replicas or behind.
 pub fn unhealthy_replicas_json(rows: Vec<Row>) -> Value {
-    ch_diag::unhealthy_replicas_json(rows, scrub_secrets)
+    ch_diag::unhealthy_replicas_json(rows, scrub_secrets_from_message)
 }
 
 /// The replication queue, per table.
 pub fn replication_queue_json(rows: Vec<Row>) -> Value {
-    ch_diag::replication_queue_json(rows, scrub_secrets)
+    ch_diag::replication_queue_json(rows, scrub_secrets_from_message)
 }
 
 /// The Keeper (ZooKeeper) connections.
 pub fn keeper_connection_json(rows: Vec<Row>) -> Value {
-    ch_diag::keeper_connection_json(rows, scrub_secrets)
+    ch_diag::keeper_connection_json(rows, scrub_secrets_from_message)
 }
 
 /// Node's `/clickhouse-cluster`: `{ connected, ...clusterHealth }` - the
@@ -138,7 +139,8 @@ pub async fn clickhouse_cluster_health(
     cluster_name: &str,
     database: &str,
 ) -> Value {
-    ch_diag::clickhouse_cluster_health(client, cluster_name, database, scrub_secrets).await
+    ch_diag::clickhouse_cluster_health(client, cluster_name, database, scrub_secrets_from_message)
+        .await
 }
 
 /// A telemetry signal, the table it is stored in and the column that times it

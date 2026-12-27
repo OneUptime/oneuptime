@@ -54,7 +54,7 @@ const { APP_SERVICE, appAnswerOf } = require("./DoctorInContainers");
  *
  * NO SECRET, AND NOTHING SENT
  *
- * What is secret is packages/Common/Server/Utils/SecretPatterns.json's,
+ * What is secret is packages/Common/Utils/SecretPatterns.json's,
  * which the app's support bundle and diagnose.sh read too: a setting whose
  * name matches holds a secret, and the patterns of secretsInText find one in
  * text. Every file goes through the same scrub: each secret setting's value
@@ -309,7 +309,7 @@ const settingsHiddenIn = (text, isSecretName) => {
  * what secretsInText's patterns find, in their order, and without the
  * value of each setting its name says is secret: as diagnose.sh's
  * scrub_text, which gives the same text for each line of
- * Common/Tests/Server/Utils/SecretPatternsCorpus.json.
+ * Tests/Ops/Fixtures/SecretPatternsCorpus.json.
  */
 const scrubberOf = (patterns, hiddenValues) => {
   const isSecretName = secretNameTestOf(patterns);

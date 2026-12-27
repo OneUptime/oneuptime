@@ -26,6 +26,7 @@ use ou_config::settings_list::{
 };
 use ou_config::EnvSource;
 use ou_http_kit::proxy::{is_this_machine, ProxyConfig};
+use ou_log_redaction::{is_secret_setting_name, redact_log_value, scrub_secrets_from_message};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
@@ -136,59 +137,6 @@ pub const SUPPORT_CONFIG_ALLOW_LIST: &[&str] = &[
     "WORKFLOW_TIMEOUT_IN_MS",
     "WORKFLOW_SCRIPT_TIMEOUT_IN_MS",
 ];
-
-/// What a setting's name holds when it looks like a credential's, each an
-/// alternative of `secretSettingNames.pattern` in
-/// `Common/Utils/SecretPatterns.json`, which every support bundle hides by
-/// (`SECRET_SETTING_NAME_PATTERN`): read without regard to case, `$` for the
-/// end of the name.
-pub const SECRET_SETTING_NAME_ALTERNATIVES: &[&str] = &[
-    "PASSWORD",
-    "PASSPHRASE",
-    "SECRET",
-    "TOKEN",
-    "PRIVATE",
-    "CREDENTIAL",
-    "APIKEY",
-    "_KEY",
-    "HEADERS",
-    "CERT",
-    "_CA$",
-    "_SSL",
-    "AUTH",
-    "WEBHOOK",
-    "HEARTBEAT_URL",
-    "CONNECTION_STRING",
-];
-
-/// The names [`SECRET_SETTING_NAME_ALTERNATIVES`] reads as a credential's
-/// whose values are provably not secret (`secretSettingNames.exceptions`).
-pub const SECRET_SETTING_NAME_EXCEPTIONS: &[&str] = &[
-    "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-    "DISABLE_MCP_OAUTH",
-    "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-];
-
-/// Whether a setting's name looks like a credential's, so its value is
-/// never told (`SECRET_KEY_PATTERN`, less its exceptions).
-pub fn is_secret_setting_name(name: &str) -> bool {
-    if SECRET_SETTING_NAME_EXCEPTIONS.contains(&name) {
-        return false;
-    }
-    let name = name.to_ascii_uppercase();
-    SECRET_SETTING_NAME_ALTERNATIVES
-        .iter()
-        .any(|alternative| match alternative.strip_suffix('$') {
-            Some(ending) => name.ends_with(ending),
-            None => name.contains(alternative),
-        })
-}
-
-/// What a value a person reads may quote of a credential, taken out
-/// (`scrubSecretsFromMessage`).
-fn scrubbed(text: &str) -> String {
-    ou_log_redaction::redact_log_string(text)
-}
 
 /// What the bundle says of the settings this process runs with, worked out
 /// from its environment as it starts (the environment does not change while
@@ -328,10 +276,10 @@ fn config_warning(env_var: &str, raw: &str, setting: &str, reason: &str) -> Valu
     };
     json!({
         "envVar": env_var,
-        "rawValue": scrubbed(raw),
+        "rawValue": scrub_secrets_from_message(raw),
         "fallbackValue": fallback_value,
         "reason": reason,
-        "message": scrubbed(&format!(
+        "message": scrub_secrets_from_message(&format!(
             "Invalid environment variable {env_var}=\"{raw}\" ({reason}). Falling back to default {fallback_text}."
         )),
     })
@@ -564,7 +512,7 @@ async fn twilio_callbacks(state: &AdminState, now: DateTime<Utc>) -> Value {
                     "kind": kind.kind,
                     "refused": kind.refused,
                     "lastRefusedAt": kind.last_refused_at.map(iso),
-                    "lastRefusalReason": kind.last_refusal_reason.as_deref().map(scrubbed),
+                    "lastRefusalReason": kind.last_refusal_reason.as_deref().map(scrub_secrets_from_message),
                     "lastAcceptedAt": kind.last_accepted_at.map(iso),
                 })
             })
@@ -1001,7 +949,7 @@ const MAX_VALUE_BYTES: usize = 32_768;
 /// A value redacted as a failed job's body is, and capped at its size
 /// (`redactValueForSupportBundle`).
 fn redacted_value(value: &Value, label: &str) -> Value {
-    let redacted = ou_log_redaction::redact_log_value(value);
+    let redacted = redact_log_value(value);
     let length = serde_json::to_string(&redacted)
         .map(|text| text.encode_utf16().count())
         .unwrap_or(0);
@@ -1061,7 +1009,7 @@ async fn read_instance_health_log(
             "createdAt": time("createdAt")?,
             "eventType": text("eventType")?,
             "status": text("status")?,
-            "message": scrubbed(&text("message")?.unwrap_or_default()),
+            "message": scrub_secrets_from_message(&text("message")?.unwrap_or_default()),
             "completedAt": time("completedAt")?,
             "nextCheckAt": time("nextCheckAt")?,
             "capacityBeforePercent": decimal("capacityBeforePercent")?,
@@ -1101,7 +1049,7 @@ async fn history(pool: Option<&PgPool>, now: DateTime<Utc>) -> Value {
                 json!({
                     "entries": [],
                     "isTruncated": false,
-                    "error": scrubbed(&format!("The instance health log could not be read: {err}")),
+                    "error": scrub_secrets_from_message(&format!("The instance health log could not be read: {err}")),
                 })
             }
         },
@@ -1467,55 +1415,6 @@ pub async fn build(state: &AdminState) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn secret_patterns() -> Result<Value, Box<dyn std::error::Error>> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/Common/Utils/SecretPatterns.json");
-        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
-    }
-
-    /// The names every support bundle hides are those `SecretPatterns.json` says.
-    #[test]
-    fn the_secret_setting_names_are_those_every_support_bundle_hides(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let patterns = secret_patterns()?;
-        assert_eq!(
-            patterns["secretSettingNames"]["pattern"],
-            SECRET_SETTING_NAME_ALTERNATIVES.join("|")
-        );
-        assert_eq!(patterns["secretSettingNames"]["flags"], "i");
-        assert_eq!(
-            patterns["secretSettingNames"]["exceptions"],
-            json!(SECRET_SETTING_NAME_EXCEPTIONS)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_name_that_looks_like_a_credentials_is_secret_whatever_its_case() {
-        for name in [
-            "DATABASE_PASSWORD",
-            "oneuptime_secret",
-            "SLACK_WEBHOOK_URL",
-            "VALKEY_TLS_CA",
-            "CLICKHOUSE_TLS_CERT",
-            "OTEL_EXPORTER_OTLP_HEADERS",
-            "SELF_HEARTBEAT_URL",
-            "AZURE_CONNECTION_STRING",
-            "GOOGLE_PRIVATE_KEY",
-        ] {
-            assert!(is_secret_setting_name(name), "{name}");
-        }
-        for name in [
-            "DATABASE_HOST",
-            "VALKEY_CACHE_TTL",
-            "ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW",
-            "DISABLE_MCP_OAUTH",
-            "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
-        ] {
-            assert!(!is_secret_setting_name(name), "{name}");
-        }
-    }
 
     /// No allow-listed name is one the bundle would hide anyway.
     #[test]
