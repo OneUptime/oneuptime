@@ -6007,7 +6007,7 @@ describe("when a step of npm start fails (#12806)", () => {
           return step.slice(WRAPPER.length);
         }),
     ).toEqual([
-      "sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services",
+      "sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up --remove-orphans -d $npm_config_services",
       "npm run status-check",
     ]);
     // The quiet run still ends a start that worked.
@@ -6098,6 +6098,19 @@ describe("when a step of npm start fails (#12806)", () => {
       expect(result.output).toContain("doctor --after-failure");
     },
   );
+
+  test("a step that said why it failed, while OneUptime goes on answering, has the last word", () => {
+    const result = wrapperRun([
+      "sh",
+      "-c",
+      "echo 'The release that ran before goes on serving.'; exit 75",
+    ]);
+
+    expect(result.status).toBe(75);
+    expect(result.output).toBe(
+      "The release that ran before goes on serving.\n",
+    );
+  });
 
   test("a step a signal stopped gets no doctor: the person stopped it", () => {
     const result = wrapperRun(["sh", "-c", "exit 130"]);

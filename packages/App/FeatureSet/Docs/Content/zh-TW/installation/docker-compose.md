@@ -1546,13 +1546,15 @@ git checkout release
 npm run update
 ```
 
-`npm run update` 會把 `config.example.env` 中的新設定加入你的 `config.env`（你自己的值保持不變），下載新映像檔並重新啟動 OneUptime。與 `npm start` 一樣，它最後輸出 **OneUptime is up!**
+`npm run update` 會把 `config.example.env` 中的新設定加入你的 `config.env`（你自己的值保持不變），下載新映像檔並啟動新版本。與 `npm start` 一樣，它最後輸出 **OneUptime is up!**
 
 新設定會加在 `config.env` 的結尾、一行標明版本的文字之下，每項設定都附有 `config.example.env` 中說明它的註解，而 `npm run update` 會輸出它們的名稱。不再有任何版本讀取的設定會留在原處：`npm run update` 會列出它的名稱，讓你可以刪除那一行。
 
-重新啟動時，Docker 會給應用程式一分鐘時間停止。應用程式用這段時間完成正在執行的背景工作，並儲存它持有的資料。到這一分鐘快結束時仍在執行的工作會被停止，佇列會在幾分鐘後重新開始它。
+新版本啟動時，正在執行的版本會繼續提供服務。首先，新版本的資料庫遷移會在單獨的容器中執行。大多數只需幾秒。在大型資料表上建立索引，或等待鎖定的遷移，可能需要好幾分鐘。請讓它執行完畢：停止它會讓遷移回復，下次執行 `npm start` 時會再執行一次。接著，新的應用程式會在舊的旁邊啟動，就緒後接手服務。其間 Docker 替換 `ingress` 時，OneUptime 約有兩秒鐘不回應。如果新的應用程式未能就緒，舊的會繼續提供服務，`npm run update` 會停止並說明原因，並附上新應用程式日誌的最後幾行。
 
-新版本的資料庫遷移會在應用程式啟動時、開始回應之前執行。大多數只需幾秒。在大型資料表上建立索引，或等待鎖定的遷移，可能需要好幾分鐘。Docker 會給應用程式 20 分鐘的時間就緒，就緒後才啟動 `ingress`、`probe-1` 和 `global-runner`。在此期間，`npm run doctor` 會指出正在執行的遷移，並附上應用程式日誌的最後幾行，而應用程式的 `/status/ready` 會以 `503` 回應，並附上遷移的名稱及開始時間。請讓它執行完畢：重新啟動應用程式會讓遷移回復，下次啟動時會再執行一次。如果遷移超過 20 分鐘，`npm run update` 會以 `dependency failed to start` 停止，而 doctor 會說明哪一個遷移仍在執行。完成之後，請執行 `npm start` 啟動其餘的服務。
+Docker 會給舊的應用程式一分鐘時間停止。應用程式用這段時間完成正在執行的背景工作，並儲存它持有的資料。到這一分鐘快結束時仍在執行的工作會被停止，佇列會在幾分鐘後重新開始它。
+
+第二個應用程式需要 512 MB 可用記憶體，持續約一分鐘。如果可用記憶體不足，`npm start` 會說明這一點，舊的應用程式會先停止，在新的就緒之前 OneUptime 不會回應。此時遷移會在新的應用程式啟動時執行，Docker 會給它 20 分鐘。如果遷移超過這個時間，`npm run update` 會以 `dependency failed to start` 停止，`npm run doctor` 會指出仍在執行的遷移。完成之後，請執行 `npm start` 啟動其餘的服務。
 
 下載之前，`npm run update` 會檢查 Docker 存放映像檔的磁碟是否有足夠空間容納新映像檔：大約是現在執行的 OneUptime 映像檔所佔的空間，再加上供資料庫使用的 2 GB。空間不足時，它會在做出任何變更之前停止，並說明需要釋放多少空間；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 則無論如何都會更新。新版本執行起來之後，它會刪除沒有任何容器使用的舊版本映像檔，免得它們隨著一次次更新占滿磁碟。它只刪除已沒有標籤的 OneUptime 映像檔和此安裝執行過的映像檔，絕不刪除容器正在使用的映像檔，也絕不刪除磁碟區。帶標籤的映像檔只要伺服器上的另一個安裝（例如已停止的預備環境副本）可能還需要它，就會保留：它會被列出，並附上在不再需要它時將其刪除的 `docker image rm`。要保留它們，請執行 `npm run update -- --keep-old-images`，或在 `config.env` 中設定 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次執行時都會刪除它們。
 
@@ -1560,7 +1562,7 @@ npm run update
 
 在做出任何變更之前，`npm run update` 會詢問是否要執行 `npm run backup`。當 Enterprise Edition 的備份已設定且排程備份已開啟時，如果新版本有要執行的資料庫遷移，它會改由執行中的應用程式備份 PostgreSQL，並等待該備份完成：備份失敗時，更新會以其錯誤停止，且不做任何變更。當 `npm run backup` 已排程在每晚執行，而終端機前沒有人回答時（例如在 cron 工作中），它會先執行 `npm run backup`，除非新版本沒有要執行的遷移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不進行備份，而 `SKIP_PRE_UPGRADE_BACKUP=true npm run update` 則不進行 Enterprise Edition 的任何備份。
 
-`npm run upgrade` 會做這一切，還會做更多：當 `npm run doctor` 發現需要修正的問題時，它會在做出任何變更之前停止；它會在目前執行的版本仍提供服務時套用新版本的遷移，讓狀態頁面持續回應；之後它會說明新增了什麼、移除了什麼。請參閱 [用一個指令升級](/docs/installation/upgrading#用一個指令升級)。
+`npm run upgrade` 會做這一切，還會做更多：當 `npm run doctor` 發現需要修正的問題時，它會在做出任何變更之前停止；之後它會說明新增了什麼、移除了什麼。請參閱 [用一個指令升級](/docs/installation/upgrading#用一個指令升級)。
 
 升級到新的主要版本（例如從 13 到 14）可能需要更多步驟：開始前請閱讀 [升級 OneUptime](/docs/installation/upgrading)。
 
@@ -1634,7 +1636,7 @@ docker compose -f compose.quickstart.yml up -d
 
 對於你的 `.env` 中沒有寫出的每個設定，新檔案也會帶來已變更的預設值，而不會像 `npm run update` 那樣先發出警告：[預設值已變更的設定](/docs/installation/upgrading#預設值已變更的設定)列出了它們。如果你的 `.env` 讓快速開始透過 TLS 連線到你自己的 PostgreSQL，那麼從 18.4.0 之後的版本起，OneUptime 會檢查資料庫的憑證（`DATABASE_SSL_REJECT_UNAUTHORIZED` 為 `true`），憑證未通過檢查時就不會連線。更新之前，請把簽發該憑證的 CA 寫入 `.env` 中的 `DATABASE_SSL_CA`（由公開 CA 簽發的除外），或在那裡設定 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一樣不檢查憑證就連線。
 
-與 `npm run update` 一樣，新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
+新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
 
 在 18.7 及更早的版本中，快速開始會執行一個 Valkey，裡面保存著佇列中的工作和還沒有人答覆的工作流程核准。新版本不需要它。從這些版本更新時，新版本會自行接管舊 Valkey 中還留著的內容，`up -d` 會為此讓那個容器繼續執行。一小時後，移除該容器：
 

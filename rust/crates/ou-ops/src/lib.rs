@@ -41,6 +41,7 @@ pub mod rollback_check;
 pub mod runner;
 pub mod secrets;
 pub mod settings;
+mod start;
 mod turned_off_services;
 pub mod update;
 pub mod update_parity;

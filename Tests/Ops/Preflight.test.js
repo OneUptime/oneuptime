@@ -94,7 +94,7 @@ const INSTALL_STEP_IN_SCRIPT = /node (\.\/Scripts\/Install\/[\w.-]+\.js)/g;
 const SHELL_STEP_IN_SCRIPT = /sh (\.\/Scripts\/Install\/[\w.-]+\.sh)/g;
 // The step that starts Compose, with config.env's settings loaded, and the doctor when it fails.
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d $npm_config_services";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up --remove-orphans -d $npm_config_services";
 
 const GB = 1000 * 1000 * 1000;
 

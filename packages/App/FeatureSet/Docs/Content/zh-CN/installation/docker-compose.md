@@ -1546,13 +1546,15 @@ git checkout release
 npm run update
 ```
 
-`npm run update` 会把 `config.example.env` 中的新设置添加到你的 `config.env`（你自己的值保持不变），拉取新镜像并重启 OneUptime。与 `npm start` 一样，它最后输出 **OneUptime is up!**
+`npm run update` 会把 `config.example.env` 中的新设置添加到你的 `config.env`（你自己的值保持不变），拉取新镜像并启动新版本。与 `npm start` 一样，它最后输出 **OneUptime is up!**
 
 新设置会添加到 `config.env` 的末尾，位于一行注明版本的内容之下，每项都带有 `config.example.env` 中解释它的注释，`npm run update` 会输出它们的名称。任何版本都不再读取的设置会留在原处：`npm run update` 会指出它，方便你删除这一行。
 
-重启时，Docker 会给应用一分钟时间停止。应用用这段时间完成正在运行的后台任务，并保存它持有的数据。到这一分钟快结束时仍在运行的任务会被停止，队列会在几分钟后重新开始它。
+新版本启动时，正在运行的版本会继续提供服务。首先，新版本的数据库迁移会在单独的容器中运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。请让它运行完：停止它会回滚该迁移，下次运行 `npm start` 时会重新运行它。然后，新应用会在旧应用旁边启动，就绪后接管服务。其间 Docker 替换 `ingress` 时，OneUptime 约有两秒钟不响应。如果新应用未能就绪，旧应用会继续提供服务，`npm run update` 会停止并说明原因，并附上新应用的最后几行日志。
 
-新版本的数据库迁移会在应用启动时、开始响应之前运行。大多数迁移只需几秒钟。在大表上建立索引或等待锁的迁移可能需要很多分钟。Docker 给应用 20 分钟时间就绪，就绪后再启动 `ingress`、`probe-1` 和 `global-runner`。在此期间，`npm run doctor` 会指出正在运行的迁移，并附上应用的最后几行日志，应用的 `/status/ready` 会以 `503` 响应，并给出迁移的名称和开始时间。请让它运行完：重启应用会回滚该迁移，下次启动时会重新运行它。如果迁移耗时超过 20 分钟，`npm run update` 会以 `dependency failed to start` 停止，doctor 会指出仍在运行的是哪一个迁移。迁移完成后，运行 `npm start` 启动其余服务。
+Docker 会给旧应用一分钟时间停止。应用用这段时间完成正在运行的后台任务，并保存它持有的数据。到这一分钟快结束时仍在运行的任务会被停止，队列会在几分钟后重新开始它。
+
+第二个应用需要 512 MB 空闲内存，持续约一分钟。如果空闲内存不足，`npm start` 会说明这一点，旧应用会先停止，在新应用就绪之前 OneUptime 不会响应。此时迁移会在新应用启动时运行，Docker 会给它 20 分钟时间。如果迁移耗时更长，`npm run update` 会以 `dependency failed to start` 停止，`npm run doctor` 会指出仍在运行的迁移。迁移完成后，运行 `npm start` 启动其余服务。
 
 拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除已没有标签的 OneUptime 镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。带标签的镜像只要服务器上的另一个安装（例如已停止的预发布环境副本）可能还需要它，就会保留：它会被列出，并附上在不再需要它时将其删除的 `docker image rm`。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
 
@@ -1560,7 +1562,7 @@ npm run update
 
 在做出任何更改之前，`npm run update` 会询问是否运行 `npm run backup`。如果设置了 Enterprise Edition 的备份并开启了计划备份，当新版本有数据库迁移要运行时，它会改为让正在运行的应用备份 PostgreSQL，并等待该备份完成：备份失败时，更新会因其错误而停止，不做任何更改。如果 `npm run backup` 已安排为每晚运行，而终端前没有人回答（例如在 cron 任务中），它会先运行 `npm run backup`，除非新版本没有要运行的迁移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不做备份，`SKIP_PRE_UPGRADE_BACKUP=true npm run update` 则不做 Enterprise Edition 的备份。
 
-`npm run upgrade` 会完成所有这些工作，而且做得更多：当 `npm run doctor` 发现需要修复的问题时，它会在做出任何更改之前停止；它会在正在运行的版本仍提供服务时应用新版本的迁移，因此状态页会持续响应；之后它还会说明新出现和已消失的问题。请参阅[用一条命令升级](/docs/installation/upgrading#用一条命令升级)。
+`npm run upgrade` 会完成所有这些工作，而且做得更多：当 `npm run doctor` 发现需要修复的问题时，它会在做出任何更改之前停止；之后它还会说明新出现和已消失的问题。请参阅[用一条命令升级](/docs/installation/upgrading#用一条命令升级)。
 
 升级到新的主版本（例如从 13 到 14）可能需要更多操作：开始前请阅读 [升级 OneUptime](/docs/installation/upgrading)。
 
@@ -1634,7 +1636,7 @@ docker compose -f compose.quickstart.yml up -d
 
 对于你的 `.env` 中没有写明的每个设置，新文件也会带来已更改的默认值，而不会像 `npm run update` 那样先发出警告：[默认值已更改的设置](/docs/installation/upgrading#默认值已更改的设置)列出了它们。如果你的 `.env` 让快速开始通过 TLS 连接你自己的 PostgreSQL，那么从 18.4.0 之后的版本起，OneUptime 会检查数据库的证书（`DATABASE_SSL_REJECT_UNAUTHORIZED` 为 `true`），证书未通过检查时就不会连接。更新之前，请把签发该证书的 CA 写入 `.env` 中的 `DATABASE_SSL_CA`（由公共 CA 签发的除外），或者在那里设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一样不检查证书就连接。
 
-与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
+新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 
 在 18.7 及更早的版本中，快速开始会运行一个 Valkey，里面保存着排队的任务和还没有人答复的工作流审批。新版本不需要它。从这些版本更新时，新版本会自行接管旧 Valkey 中还留着的内容，`up -d` 会为此让那个容器继续运行。一小时后，删除该容器：
 

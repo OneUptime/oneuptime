@@ -1546,13 +1546,15 @@ git checkout release
 npm run update
 ```
 
-`npm run update`는 `config.example.env`의 새 설정을 `config.env`에 추가하며(직접 넣은 값은 그대로 남습니다), 새 이미지를 받아 OneUptime을 다시 시작합니다. `npm start`처럼 마지막에 다음을 출력합니다: **OneUptime is up!**
+`npm run update`는 `config.example.env`의 새 설정을 `config.env`에 추가하며(직접 넣은 값은 그대로 남습니다), 새 이미지를 받아 새 릴리스를 시작합니다. `npm start`처럼 마지막에 다음을 출력합니다: **OneUptime is up!**
 
 새 설정은 `config.env`의 끝, 릴리스 이름을 적은 줄 아래에 각각 그것을 설명하는 `config.example.env`의 주석과 함께 들어가며, `npm run update`가 그 이름을 출력합니다. 더 이상 어느 릴리스도 읽지 않는 설정은 그 자리에 그대로 남습니다. `npm run update`가 그 이름을 알려 주므로 그 줄을 지울 수 있습니다.
 
-다시 시작할 때 Docker는 앱에 멈출 시간으로 1분을 줍니다. 앱은 이 시간 동안 실행 중인 백그라운드 작업을 마치고 가지고 있는 데이터를 저장합니다. 그 1분이 거의 끝날 때까지 실행 중인 작업은 중단되고, 몇 분 뒤 큐가 그 작업을 다시 시작합니다.
+새 릴리스가 시작하는 동안 실행 중인 릴리스가 계속 서비스합니다. 먼저 새 릴리스의 데이터베이스 마이그레이션이 별도의 컨테이너에서 실행됩니다. 대부분은 몇 초면 끝나지만, 큰 테이블에 인덱스를 만들거나 잠금을 기다리는 마이그레이션은 수십 분이 걸릴 수도 있습니다. 끝날 때까지 기다리세요. 도중에 멈추면 마이그레이션이 롤백되고, 다음 `npm start` 때 다시 실행됩니다. 그런 다음 새 앱이 이전 앱 옆에서 시작하고, 준비되면 이어받습니다. 그 사이 Docker가 `ingress`를 교체하는 약 2초 동안 OneUptime이 응답하지 않습니다. 새 앱이 준비되지 않으면 이전 앱이 계속 서비스하고, `npm run update`는 멈추며 새 앱의 마지막 로그 줄과 함께 그 이유를 알려 줍니다.
 
-새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때, 응답하기 전에 실행됩니다. 대부분은 몇 초면 끝나지만, 큰 테이블에 인덱스를 만들거나 잠금을 기다리는 마이그레이션은 수십 분이 걸릴 수도 있습니다. Docker는 앱이 준비되기까지 20분을 주며, 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. 그동안 `npm run doctor`는 실행 중인 마이그레이션의 이름을 앱의 마지막 로그 줄과 함께 보여 주며, 앱의 `/status/ready`는 그 이름과 시작 시각을 담아 `503`으로 응답합니다. 끝날 때까지 기다리세요. 앱을 다시 시작하면 마이그레이션이 롤백되고, 다음 시작 때 다시 실행됩니다. 마이그레이션이 20분보다 오래 걸리면 `npm run update`가 `dependency failed to start`로 멈추며, doctor가 아직 실행 중인 마이그레이션을 알려 줍니다. 끝나면 `npm start`를 실행해 나머지를 시작하세요.
+Docker는 이전 앱에 멈출 시간으로 1분을 줍니다. 앱은 이 시간 동안 실행 중인 백그라운드 작업을 마치고 가지고 있는 데이터를 저장합니다. 그 1분이 거의 끝날 때까지 실행 중인 작업은 중단되고, 몇 분 뒤 큐가 그 작업을 다시 시작합니다.
+
+두 번째 앱에는 약 1분 동안 512 MB의 여유 메모리가 필요합니다. 그보다 적으면 `npm start`가 그렇다고 알려 주고, 이전 앱이 먼저 멈추며, 새 앱이 준비될 때까지 OneUptime이 응답하지 않습니다. 이때 마이그레이션은 새 앱이 시작할 때 실행되며, Docker는 20분을 줍니다. 그보다 오래 걸리면 `npm run update`가 `dependency failed to start`로 멈추고, `npm run doctor`가 아직 실행 중인 마이그레이션의 이름을 알려 줍니다. 끝나면 `npm start`를 실행해 나머지를 시작하세요.
 
 `npm run update`는 이미지를 받기 전에 Docker가 이미지를 두는 디스크에 새 이미지를 위한 공간이 있는지 확인합니다. 지금 실행 중인 OneUptime 이미지가 차지하는 만큼에 데이터베이스를 위한 2 GB를 더한 정도입니다. 공간이 부족하면 아무것도 바꾸기 전에 멈추고 얼마나 비워야 하는지 알려 줍니다. `ONEUPTIME_SKIP_DISK_CHECK=true npm run update`는 그래도 업데이트합니다. 새 릴리스가 실행되면 어떤 컨테이너도 쓰지 않는 이전 릴리스의 이미지를 삭제하므로, 업데이트할 때마다 디스크가 차 가지 않습니다. 삭제하는 것은 태그가 없어진 OneUptime의 이미지와 이 설치가 실행했던 이미지뿐이며, 컨테이너가 쓰는 이미지나 볼륨은 절대 삭제하지 않습니다. 태그가 있는 이미지는 멈춰 둔 스테이징 사본처럼 서버의 다른 설치가 아직 필요로 할 수 있는 동안 남겨 두고, 더 이상 필요하지 않을 때 그것을 삭제하는 `docker image rm`과 함께 그 이름을 알려 줍니다. 이미지를 남겨 두려면 `npm run update -- --keep-old-images`를 실행하거나 `config.env`에 `ONEUPTIME_KEEP_OLD_IMAGES=true`를 설정하세요. `npm run cleanup`은 실행할 때마다 그 이미지를 삭제합니다.
 
@@ -1560,7 +1562,7 @@ npm run update
 
 `npm run update`는 무엇이든 바꾸기 전에 `npm run backup`을 실행할지 묻습니다. Enterprise Edition의 백업이 설정되어 있고 예약된 백업이 켜져 있으면, 새 릴리스에 실행할 데이터베이스 마이그레이션이 있을 때 대신 실행 중인 앱이 PostgreSQL을 백업하게 하고 그 백업을 기다립니다. 백업이 실패하면 업데이트는 그 오류와 함께 멈추고 아무것도 바꾸지 않습니다. `npm run backup`이 매일 밤 예약되어 있고 cron 작업처럼 터미널에서 답할 사람이 없으면, 새 릴리스에 실행할 마이그레이션이 없는 경우를 빼고 먼저 `npm run backup`을 실행합니다. `ONEUPTIME_SKIP_BACKUP=true npm run update`는 백업을 전혀 하지 않으며, `SKIP_PRE_UPGRADE_BACKUP=true npm run update`는 Enterprise Edition의 백업을 하지 않습니다.
 
-`npm run upgrade`는 이 모든 것을 하고, 그 이상도 합니다. `npm run doctor`가 고칠 것을 찾으면 무엇이든 바꾸기 전에 멈추고, 실행 중인 릴리스가 계속 서비스하는 동안 새 릴리스의 마이그레이션을 적용해 상태 페이지가 계속 응답하게 하며, 끝난 뒤에는 무엇이 생기고 사라졌는지 알려 줍니다. [명령 하나로 업그레이드하기](/docs/installation/upgrading#명령-하나로-업그레이드하기)를 참고하세요.
+`npm run upgrade`는 이 모든 것을 하고, 그 이상도 합니다. `npm run doctor`가 고칠 것을 찾으면 무엇이든 바꾸기 전에 멈추고, 끝난 뒤에는 무엇이 생기고 사라졌는지 알려 줍니다. [명령 하나로 업그레이드하기](/docs/installation/upgrading#명령-하나로-업그레이드하기)를 참고하세요.
 
 새 메이저 버전으로 옮길 때(예: 13에서 14로)는 더 많은 작업이 필요할 수 있습니다. 시작하기 전에 [OneUptime 업그레이드](/docs/installation/upgrading)를 읽으세요.
 
@@ -1634,7 +1636,7 @@ docker compose -f compose.quickstart.yml up -d
 
 새 파일은 `.env`가 생략한 모든 설정에 바뀐 기본값도 함께 가져오며, `npm run update`처럼 먼저 경고하지는 않습니다. 바뀐 기본값은 [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정)에 나와 있습니다. `.env`가 빠른 시작을 TLS를 통해 자체 PostgreSQL에 연결하도록 지정한다면, 18.4.0 다음 릴리스부터 OneUptime은 데이터베이스의 인증서를 확인하며(`DATABASE_SSL_REJECT_UNAUTHORIZED`가 `true`), 확인을 통과하지 못하면 연결하지 않습니다. 업데이트하기 전에, 공개 CA가 서명한 인증서가 아니라면 인증서에 서명한 CA를 `.env`의 `DATABASE_SSL_CA`에 넣으세요. 또는 그곳에 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`를 설정하면 이전처럼 확인하지 않고 연결합니다.
 
-`npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
+새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
 
 18.7까지의 빠른 시작은 Valkey를 실행했고, 큐에 있는 작업과 아직 아무도 답하지 않은 워크플로 승인을 거기에 보관했습니다. 새 릴리스에는 Valkey가 필요 없습니다. 그런 릴리스에서 업데이트하면 이전 Valkey에 아직 남은 것을 새 릴리스가 스스로 넘겨받고, `up -d`는 이를 위해 그 컨테이너를 계속 실행해 둡니다. 한 시간 뒤에 컨테이너를 제거하세요:
 

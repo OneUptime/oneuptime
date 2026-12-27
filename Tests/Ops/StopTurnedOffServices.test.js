@@ -54,7 +54,7 @@ const SCRIPT_PATH = "./Scripts/Install/StopTurnedOffServices.js";
 const STEP = `node ${SCRIPT_PATH}`;
 const STEP_AFTER_START = `${STEP} --after-start`;
 const COMPOSE_UP_STEP =
-  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh docker compose up ";
+  "sh ./Scripts/Install/DoctorOnFailure.sh sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up ";
 const ROOT_PACKAGE = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
 );

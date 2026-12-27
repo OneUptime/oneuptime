@@ -851,7 +851,12 @@ async fn update_rollback_and_upgrade_postgres_failure_and_ee_paths() {
         ("dirty", Some("18.1.0"), false, "local modifications"),
         ("merge", None, false, "git merge --ff-only failed"),
         ("pull", Some("18.1.0"), false, "docker compose pull failed"),
-        ("up", Some("18.1.0"), false, "docker compose up -d failed"),
+        (
+            "up",
+            Some("18.1.0"),
+            false,
+            "The release did not start as it should (exit 1)",
+        ),
         ("backup", Some("18.1.0"), true, "Pre-update backup failed"),
     ] {
         let _ = fs::write(

@@ -5,8 +5,8 @@
 //! and at what the pull needs, optionally backs up first, moves the checkout,
 //! merges `config.example.env` into `config.env` while preserving renamed keys
 //! and pinning `enterprise-` tags when requested, loads/pulls images, lets a
-//! release from before 18.8 finish its queued jobs, brings Compose up, and
-//! waits until OneUptime answers.
+//! release from before 18.8 finish its queued jobs, starts the new release
+//! beside the one that serves, and waits until OneUptime answers.
 
 use std::collections::HashSet;
 use std::fs;
@@ -33,6 +33,7 @@ use crate::runner::{Command, Output, Runner};
 use crate::settings::{
     assigned_key_of, is_comment_line, set_setting, split_line_ending, unquoted_value_of, Settings,
 };
+use crate::start::start;
 use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
 use crate::update_parity::{
     apply_changed_defaults, ask_are_scheduled_backups_on, describe_breaking_changes,
@@ -867,22 +868,7 @@ fn start_release(
     stop_turned_off_services(reloaded, runner, console);
 
     console.say(&format!("  {OK} Starting updated OneUptime services..."));
-    let started = runner.run(
-        &compose(
-            &reloaded.folder,
-            &reloaded.env,
-            &words(&["up", "--remove-orphans", "-d"]),
-        )
-        .stdout(Output::Inherit),
-    );
-    if !started.succeeded() {
-        console.say(&format!(
-            "  {STOP} docker compose up -d failed (exit {}). Run oneuptime doctor to inspect.",
-            started.code()
-        ));
-        return false;
-    }
-    true
+    start(reloaded, runner, console)
 }
 
 /// What turns TLS to a datastore on, when it is set and not false.

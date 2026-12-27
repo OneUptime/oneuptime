@@ -206,7 +206,7 @@ describe("the README quick start", () => {
     );
     // Compose starts with config.env's settings, loaded by WithConfig.sh.
     const compose = stepIndex(
-      "sh ./Scripts/Install/WithConfig.sh docker compose up",
+      "sh ./Scripts/Install/WithConfig.sh sh ./Scripts/Install/StartBeside.sh docker compose up",
     );
 
     expect(preflight).toBe(0);

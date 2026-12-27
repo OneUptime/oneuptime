@@ -62,13 +62,14 @@ const SHELLS = [
 
 /*
  * Runs the loader in a throwaway folder holding `config` as config.env (none
- * when null), the files `files` (a name ending in "/" is a folder), with the
- * environment `env` adds, the shell `shell`, and a `docker` on PATH that
- * prints the COMPOSE_FILE it is given. `command` is what the loader runs
- * ("docker compose config" by default). Returns { compose, stderr, status }:
- * compose is the COMPOSE_FILE the command got, or null when none.
+ * when null), the files `files` (a name ending in "/" is a folder) and the
+ * shell scripts `scripts` ({ <name>: <text> }), with the environment `env`
+ * adds, the shell `shell`, and a `docker` on PATH that prints the COMPOSE_FILE
+ * it is given. `command` is what the loader runs ("docker compose config" by
+ * default). Returns { compose, stderr, status }: compose is the COMPOSE_FILE
+ * the command got, or null when none.
  */
-function throughLoader({ config, files, env, shell, command }) {
+function throughLoader({ config, files, scripts, env, shell, command }) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-files-"));
   const bin = path.join(directory, ".bin");
 
@@ -88,6 +89,9 @@ function throughLoader({ config, files, env, shell, command }) {
       } else {
         fs.writeFileSync(path.join(directory, file), "services: {}\n");
       }
+    }
+    for (const [file, text] of Object.entries(scripts || {})) {
+      fs.writeFileSync(path.join(directory, file), text);
     }
 
     const runner = shell || ["sh"];
@@ -408,6 +412,21 @@ describe("what the loader does", () => {
     expect(run.compose).toBe(`${LOW_RAM}:docker-compose.override.yml`);
     expect(run.stderr).toBe(
       "docker-compose.override.yml is read too, after the files COMPOSE_FILE names.\n",
+    );
+  });
+
+  test("a script that is given a docker compose command, as npm start's is, gets the same files and says the same", () => {
+    const script = "with-a-script.sh";
+    const run = throughLoader({
+      config: `ONEUPTIME_COMPOSE_OVERLAY=lowram\nCOMPOSE_FILE=${LOW_RAM}\n`,
+      files: ["docker-compose.override.yml"],
+      scripts: { [script]: 'exec "$@"\n' },
+      command: ["sh", `./${script}`, "docker", "compose", "up", "-d"],
+    });
+
+    expect(run.compose).toBe(`${LOW_RAM}:docker-compose.override.yml`);
+    expect(run.stderr).toBe(
+      "ONEUPTIME_COMPOSE_OVERLAY=lowram names no overlay, so Compose runs without one: set it to low-ram, or to none.\ndocker-compose.override.yml is read too, after the files COMPOSE_FILE names.\n",
     );
   });
 

@@ -250,6 +250,38 @@ async fn the_queues_of_a_release_from_before_18_8_are_waited_for() -> TestResult
     Ok(())
 }
 
+/// The release starts with its own script, beside the one that serves (#20787).
+/// When it does not get ready, the script has said why, and the update fails.
+#[tokio::test]
+async fn the_release_starts_beside_the_one_that_serves() -> TestResult {
+    let start = "sh Scripts/Install/StartBeside.sh docker compose up --remove-orphans -d";
+    for (started, exit, last) in [
+        (ok(""), 0, "✓ OneUptime is up: every part of it answers"),
+        (
+            failed(1, ""),
+            1,
+            "✗ The release did not start as it should (exit 1). Run oneuptime doctor to inspect.",
+        ),
+    ] {
+        let folder = install(&answering().await?)?;
+        fs::write(folder.path().join("Scripts/Install/StartBeside.sh"), "")?;
+        let world = World::with(&[
+            ("docker inspect", runs("18.8.0")),
+            ("StartBeside.sh", started),
+        ]);
+        let (code, said) = update(&world, folder.path(), "").await;
+        assert_eq!(code, exit, "{said}");
+        assert!(said.contains(last), "{said}");
+        let seen = world.seen.borrow();
+        let ups: Vec<&String> = seen
+            .iter()
+            .filter(|command| command.contains("compose up"))
+            .collect();
+        assert_eq!(ups, [start]);
+    }
+    Ok(())
+}
+
 /// The container of a service that Compose no longer starts goes before the
 /// release starts. The bundled Valkey's goes once the release runs without it
 /// and has taken over what it holds, and stays, with the reason, until then or

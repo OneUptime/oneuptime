@@ -26,6 +26,7 @@ use crate::restore::{self, RestoreArgs};
 use crate::rollback_check::{can_use_the_database, postgres_refusal, say_waiting_runs, ReleaseAt};
 use crate::runner::Output;
 use crate::settings::set_setting;
+use crate::start::start;
 use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
 use crate::update::{
     parse_version, read_previous_version, record_version_files, SemVer, ENTERPRISE_TAG_PREFIX,
@@ -468,19 +469,7 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
     }
     stop_turned_off_services(&reloaded, context.runner, console);
 
-    let started = context.runner.run(
-        &compose(
-            &reloaded.folder,
-            &reloaded.env,
-            &words(&["up", "--remove-orphans", "-d"]),
-        )
-        .stdout(Output::Inherit),
-    );
-    if !started.succeeded() {
-        console.say(&format!(
-            "  {STOP} docker compose up -d failed (exit {}). Run oneuptime doctor to inspect.",
-            started.code()
-        ));
+    if !start(&reloaded, context.runner, console) {
         return 1;
     }
 

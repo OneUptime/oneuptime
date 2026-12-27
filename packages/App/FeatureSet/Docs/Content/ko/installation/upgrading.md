@@ -57,7 +57,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 OneUptime을 다시 시작합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ kubectl get pods -n <namespace>
 
 :::tabs
 @tab Docker Compose
-앱은 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
+`npm start`는 새 버전이 시작되기 전에 마이그레이션을 실행합니다. 하나라도 실패하면 그 오류와 함께 멈추고, 그전에 실행되던 버전이 계속 서비스합니다. 오류가 가리키는 것을 고친 다음 `npm start`를 다시 실행하십시오. 그전에 응답하던 것이 없으면 앱이 시작할 때 마이그레이션을 실행합니다. 로그를 읽은 다음 OneUptime을 다시 시작하십시오:
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ Docker Compose에서는 `npm run upgrade`가 업그레이드 전체를 한 단�
 2. **PostgreSQL을 백업합니다**: Enterprise Edition의 백업이 설정되어 있으면 [업그레이드 전에 만드는 백업](#업그레이드-전에-만드는-백업)에서처럼 실행 중인 앱이 백업을 만들고, 그렇지 않으면 `npm run backup`이 실행됩니다. `ONEUPTIME_SKIP_BACKUP=true`이면 백업을 건너뜁니다.
 3. **이 폴더를 새 버전으로 옮깁니다**. `npm run update`와 같은 방식이며, 새 이미지를 가져오거나 `ONEUPTIME_UPDATE_BUNDLE`이 가리키는 릴리스 번들에서 불러옵니다.
 4. **새 버전의 마이그레이션을 적용합니다**. 별도의 컨테이너에서 실행하며, 그동안 실행 중인 버전이 상태 페이지를 포함해 계속 서비스합니다.
-5. **새 버전을 시작합니다.** 실행할 마이그레이션이 남지 않은 상태로 앱이 먼저 다시 시작됩니다. 앱이 응답할 때까지 ingress가 캐시에서 상태 페이지를 제공합니다. 그런 다음 `npm start`가 시작된 것을 확인합니다.
+5. **실행 중인 버전 옆에서 새 버전을 시작합니다.** 새 버전이 준비되면 이어받고, 이전 버전이 멈추며, `npm start`가 시작된 것을 확인합니다. 그 사이 Docker가 ingress를 교체하는 약 2초 동안 OneUptime이 응답하지 않습니다. 새 버전이 준비되지 않으면 이전 버전이 계속 서비스하고, 업그레이드는 멈추며 그 이유를 알려 줍니다.
 6. **`npm run doctor`를 다시 실행합니다**. 업그레이드 이후 생기거나 사라진 것을 알려 주고, 새 버전과 함께 고칠 것이 생겼으면 되돌아가는 방법(`npm run rollback`)도 알려 줍니다.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`나, `docker compose pull` 다음에 `npm start`를 실행하는 방법도 여전히 작동합니다. 이 방법에서는 앱이 시작할 때 마이그레이션을 적용하며, 적용을 마칠 때까지 상태 페이지가 응답하지 않습니다.
+`npm run update`나, `docker compose pull` 다음에 `npm start`를 실행하는 방법도 여전히 작동하며, 같은 방식으로 새 버전을 시작합니다. 두 번째 앱에는 약 1분 동안 512 MB의 여유 메모리가 필요합니다. 그보다 적으면 `npm start`가 그렇다고 알려 주고, 이전 버전이 먼저 멈추며, 새 버전이 준비될 때까지 OneUptime이 응답하지 않습니다.
 
 ### 업그레이드 보고서
 
@@ -281,7 +281,7 @@ OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않�
 npm run rollback
 ```
 
-`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
+`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 릴리스가 시작되지 않은 업데이트 뒤에는 그때까지 실행되던 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
 
 이전 릴리스가 만든 백업으로 되돌아가려면 백업을 지정하십시오:
 
@@ -332,7 +332,7 @@ Enterprise Edition의 [백업](/docs/installation/backups)이 설정되어 있�
 
 :::tabs
 @tab Docker Compose
-`npm run update`는 무엇이든 바꾸기 전에, 실행 중인 앱이 계속 서비스하는 동안 백업을 만들게 하고 30초마다 진행 상황을 알려 줍니다. 새 릴리스는 시작할 때 그 백업을 찾아 바로 마이그레이션합니다. 이 과정이 없으면(`docker compose pull`과 `npm start`를 쓸 때처럼) 새 릴리스가 시작할 때 백업을 만들 릴리스가 실행 중이지 않습니다. 새 릴리스는 3분 동안 백업을 기다린 다음 백업 없이 마이그레이션하고, 로그에 그렇다고 남깁니다.
+`npm run update`는 무엇이든 바꾸기 전에, 실행 중인 앱이 계속 서비스하는 동안 백업을 만들게 하고 30초마다 진행 상황을 알려 줍니다. 새 릴리스는 시작할 때 그 백업을 찾아 바로 마이그레이션합니다. `docker compose pull`과 `npm start`를 쓰면 새 릴리스의 마이그레이션은 실행 중인 릴리스가 만드는 백업을 기다립니다. 실행 중인 릴리스가 없으면 3분 동안 기다린 다음 백업 없이 계속하고, 그렇다고 알려 줍니다.
 @tab Kubernetes
 마이그레이션 Job은 실행 중인 릴리스의 파드가 만드는 백업을 기다립니다. `migrate.hook: true`이면 Job이 pre-upgrade 훅이므로 `helm upgrade`도 백업을 기다립니다. 그만큼 여유 있는 `--timeout`을 주십시오. Job의 `activeDeadlineSeconds`를 설정했다면 `migrate.preUpgradeBackup.timeoutMinutes`(60)만큼 늘어납니다. `migrate.preUpgradeBackup.skip: true`이면 백업 없이 한 번 업그레이드합니다.
 :::

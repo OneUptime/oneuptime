@@ -57,7 +57,7 @@ Auch Minor-Releases bringen inkompatible Änderungen mit: [Inkompatible Änderun
 git checkout release
 npm run update
 ```
-`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet OneUptime neu. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus. Schlägt das Laden der Images fehl, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum neuen Release. Sobald Docker die Images laden kann, führen Sie `npm run update` erneut aus.
+`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet das neue Release. Das laufende bedient weiter, bis das neue bereit ist. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus. Schlägt das Laden der Images fehl, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum neuen Release. Sobald Docker die Images laden kann, führen Sie `npm run update` erneut aus.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -85,7 +85,7 @@ Eine neue Version bringt Ihre Datenbank mit Migrationen auf den neuesten Stand. 
 
 :::tabs
 @tab Docker Compose
-Die App führt die Migrationen beim Start aus. Lesen Sie ihr Protokoll und starten Sie OneUptime dann neu:
+`npm start` führt die Migrationen aus, bevor die neue Version startet. Schlägt eine fehl, hält es mit dem Fehler an, und die Version, die vorher lief, bedient weiter: Beheben Sie, was der Fehler nennt, und führen Sie `npm start` dann erneut aus. Hat vorher nichts geantwortet, führt die App sie beim Start aus. Lesen Sie ihr Protokoll und starten Sie OneUptime dann neu:
 ```bash
 npm run logs -- app
 npm stop
@@ -109,14 +109,14 @@ Unter Docker Compose führt `npm run upgrade` das ganze Upgrade aus, Schritt fü
 2. **Es sichert PostgreSQL**: Sind die Backups der Enterprise Edition eingerichtet, erstellt die laufende App das Backup, wie in [Das vor einem Upgrade erstellte Backup](#das-vor-einem-upgrade-erstellte-backup); sonst läuft `npm run backup`. `ONEUPTIME_SKIP_BACKUP=true` lässt das Backup aus.
 3. **Es bringt diesen Ordner auf die neue Version**, wie `npm run update`, und lädt die neuen Images herunter oder lädt sie aus dem Release-Bundle, das `ONEUPTIME_UPDATE_BUNDLE` nennt.
 4. **Es wendet die Migrationen der neuen Version an**, in einem eigenen Container, während die laufende Version weiter bedient, auch Statusseiten.
-5. **Es startet die neue Version.** Die App startet zuerst neu, ohne dass noch eine Migration aussteht. Bis sie antwortet, liefert der Ingress Statusseiten aus seinem Cache aus. Dann prüft `npm start`, was gestartet ist.
+5. **Es startet die neue Version neben der laufenden.** Sobald die neue bereit ist, übernimmt sie, die alte wird beendet, und `npm start` prüft, was gestartet ist. Dazwischen antwortet OneUptime etwa zwei Sekunden lang nicht, während Docker den Ingress ersetzt. Wird die neue Version nicht bereit, bedient die alte weiter, und das Upgrade hält an und sagt, warum.
 6. **Es führt `npm run doctor` erneut aus**, sagt, was seit dem Upgrade hinzugekommen und weggefallen ist, und wie Sie zurückgehen (`npm run rollback`), wenn mit der neuen Version etwas zu Behebendes kam.
 
 ```bash
 npm run upgrade
 ```
 
-`npm run update`, und `docker compose pull` gefolgt von `npm start`, funktionieren weiterhin. Mit ihnen wendet die App die Migrationen beim Start an, und Statusseiten antworten erst, wenn sie damit fertig ist.
+`npm run update`, und `docker compose pull` gefolgt von `npm start`, funktionieren weiterhin und starten die neue Version auf dieselbe Weise. Die zweite App braucht etwa eine Minute lang 512 MB freien Arbeitsspeicher. Ist weniger frei, sagt `npm start` das, die alte Version wird zuerst beendet, und OneUptime antwortet erst wieder, wenn die neue bereit ist.
 
 ### Der Upgrade-Bericht
 
@@ -281,7 +281,7 @@ Das Zurückgehen auf das Release, das Sie vor einem Upgrade betrieben haben, set
 npm run rollback
 ```
 
-`npm run rollback` geht auf das Release zurück, das vor diesem lief und das `npm start` und `npm run update` festhalten. Um auf ein anderes Release zurückzugehen, nennen Sie es, wie in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Es checkt das Tag des Releases aus und setzt `APP_TAG` in `config.env` darauf, in der Enterprise Edition mit dem Präfix `enterprise-`, zieht dann die Images des Releases und startet sie mit den eigenen Compose-Dateien des Releases. Bevor es etwas ändert, liest es die Schemamigrationen seit diesem Release: Entfernt oder ändert eine davon etwas, das das Release verwendet, ändert es nichts und nennt das neueste Backup, das das Release erstellt hat. Wie `npm run update` prüft es, bevor es etwas ändert, was das Laden der Images braucht; `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` überspringt diese Prüfungen. Lassen sich die Images des älteren Releases nicht laden, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum älteren Release. Sobald Docker die Images laden kann, führen Sie `npm run rollback` erneut aus, oder `npm start`, wenn das ältere Release kein `npm run rollback` hat.
+`npm run rollback` geht auf das Release zurück, das vor diesem lief und das `npm start` und `npm run update` festhalten. Nach einem Update, dessen Release nicht gestartet ist, geht es auf das zurück, das bis dahin lief. Um auf ein anderes Release zurückzugehen, nennen Sie es, wie in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Es checkt das Tag des Releases aus und setzt `APP_TAG` in `config.env` darauf, in der Enterprise Edition mit dem Präfix `enterprise-`, zieht dann die Images des Releases und startet sie mit den eigenen Compose-Dateien des Releases. Bevor es etwas ändert, liest es die Schemamigrationen seit diesem Release: Entfernt oder ändert eine davon etwas, das das Release verwendet, ändert es nichts und nennt das neueste Backup, das das Release erstellt hat. Wie `npm run update` prüft es, bevor es etwas ändert, was das Laden der Images braucht; `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` überspringt diese Prüfungen. Lassen sich die Images des älteren Releases nicht laden, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum älteren Release. Sobald Docker die Images laden kann, führen Sie `npm run rollback` erneut aus, oder `npm start`, wenn das ältere Release kein `npm run rollback` hat.
 
 Um mit einem Backup zurückzugehen, das das ältere Release erstellt hat, nennen Sie das Backup:
 
@@ -332,7 +332,7 @@ Ein Upgrade ohne auszuführende Migration erstellt keines. Schlägt das Backup f
 
 :::tabs
 @tab Docker Compose
-`npm run update` lässt das Backup erstellen, bevor es etwas ändert, während die laufende App weiter bedient, und meldet alle 30 Sekunden, wie es vorangeht. Das neue Release findet dieses Backup beim Start und migriert sofort. Ohne es, wie mit `docker compose pull` und `npm start`, läuft kein Release, das das Backup erstellen könnte, wenn das neue startet: Es wartet drei Minuten auf eines, migriert dann ohne es und sagt das in seinem Log.
+`npm run update` lässt das Backup erstellen, bevor es etwas ändert, während die laufende App weiter bedient, und meldet alle 30 Sekunden, wie es vorangeht. Das neue Release findet dieses Backup beim Start und migriert sofort. Mit `docker compose pull` und `npm start` warten die Migrationen des neuen Releases auf das Backup, das das laufende Release erstellt. Läuft keines, warten sie drei Minuten darauf, machen dann ohne es weiter und sagen das.
 @tab Kubernetes
 Der Migrations-Job wartet auf das Backup, das die Pods des laufenden Releases erstellen. Mit `migrate.hook: true` ist der Job ein Pre-Upgrade-Hook, also wartet auch `helm upgrade` auf das Backup: Geben Sie ihm ein `--timeout`, das dafür reicht. Das `activeDeadlineSeconds` des Jobs, wenn Sie eines setzen, wird um `migrate.preUpgradeBackup.timeoutMinutes` (60) verlängert. `migrate.preUpgradeBackup.skip: true` aktualisiert einmal ohne das Backup.
 :::

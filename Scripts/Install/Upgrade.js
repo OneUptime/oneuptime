@@ -44,11 +44,10 @@ const { PULL_COMMAND, runOnTerminal, pullImages } = require("./PullImages");
  *      release's migrations, applied by a one-off container of its app image
  *      (npm run migrate, as the Helm chart's migrate Job does) while the old
  *      release still runs and serves: status pages answer live meanwhile.
- *   5. The rest of npm start. Docker Compose recreates the app first; it
- *      finds nothing left to migrate and starts in a minute or so, while
- *      the ingress, which waits for it, still runs and answers status pages
- *      from what it keeps of them: their data, scripts and styles. Then the
- *      ingress is recreated, and npm start checks what started.
+ *   5. The rest of npm start, which starts the new release beside the old one
+ *      (StartBeside.sh). It finds nothing left to migrate, is ready in a
+ *      minute or so, and takes over; one that does not get ready leaves the
+ *      old one serving. Then npm start checks what started.
  *   6. npm run doctor again, against what it found before: what came and
  *      what went, and the way back (npm run rollback) when something to fix
  *      came with the new release. The images of the release left are
