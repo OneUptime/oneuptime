@@ -122,10 +122,11 @@ pub(super) fn feature_for_enterprise_column(
 ) -> Option<&'static str> {
     match (table_name, column_name) {
         ("Project", "telemetryRetentionConfig") => Some("telemetry-retention"),
-        (
-            "Project",
-            "enableAuditLogs" | "storeSystemEventsInAuditLogs" | "auditLogsRetentionInDays",
-        ) => Some("audit-logs"),
+        // `Project`'s `enableAuditLogs`, `storeSystemEventsInAuditLogs`, and
+        // `auditLogsRetentionInDays` are gated on widening in `ProjectHooks`
+        // (`ProjectService.assertAuditLogSettingsChangeIsLicensed`), so turning
+        // them off, lowering retention, or re-saving unchanged values from the
+        // Audit Logs Settings form stays allowed without a license.
         (table, "retainTelemetryDataForDays" | "telemetryRetentionConfig")
             if TELEMETRY_RETENTION_RESOURCE_TABLES.contains(&table) =>
         {
@@ -320,21 +321,35 @@ mod tests {
                 COMMUNITY_EDITION_MESSAGE.to_string()
             ))
         );
-        let enable_audit: Map<String, Value> = json!({"enableAuditLogs": true})
+        let hide_branding: Map<String, Value> = json!({"hidePoweredByOneUptimeBranding": true})
             .as_object()
             .cloned()
             .unwrap_or_default();
         assert_eq!(
-            gate.check_column_writes("Project", &enable_audit).err(),
+            gate.check_column_writes("StatusPage", &hide_branding).err(),
             Some(DbError::PaymentRequired(
                 COMMUNITY_EDITION_MESSAGE.to_string()
             ))
         );
-        let disable_audit: Map<String, Value> = json!({"enableAuditLogs": false})
+        let show_branding: Map<String, Value> = json!({"hidePoweredByOneUptimeBranding": false})
             .as_object()
             .cloned()
             .unwrap_or_default();
-        assert!(gate.check_column_writes("Project", &disable_audit).is_ok());
+        assert!(gate
+            .check_column_writes("StatusPage", &show_branding)
+            .is_ok());
+
+        // Project audit log settings are gated on widening in `ProjectHooks`
+        // so narrowing or re-saving unchanged retention is not refused here.
+        let narrow_audit: Map<String, Value> = json!({
+            "enableAuditLogs": false,
+            "storeSystemEventsInAuditLogs": false,
+            "auditLogsRetentionInDays": 90
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        assert!(gate.check_column_writes("Project", &narrow_audit).is_ok());
 
         // Community Edition refuses even if billing_enabled is true.
         let community_billing = AppEditionWriteGate::new(false, true, LicensingRelay::new());
@@ -352,12 +367,12 @@ mod tests {
         let cloud_gate = AppEditionWriteGate::new(true, true, LicensingRelay::new());
         assert!(cloud_gate.check_table_write("ProjectSCIM").is_ok());
         assert!(cloud_gate.check_table_write("AuditLogExport").is_ok());
-        let enable_audit: Map<String, Value> = json!({"enableAuditLogs": true})
+        let hide_branding: Map<String, Value> = json!({"hidePoweredByOneUptimeBranding": true})
             .as_object()
             .cloned()
             .unwrap_or_default();
         assert!(cloud_gate
-            .check_column_writes("Project", &enable_audit)
+            .check_column_writes("StatusPage", &hide_branding)
             .is_ok());
 
         // Even with an Expired offline snapshot, Cloud billing mode allows Enterprise writes.

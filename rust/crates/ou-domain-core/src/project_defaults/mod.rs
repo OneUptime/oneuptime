@@ -14,6 +14,7 @@
 
 mod after_leaving;
 mod async_guards;
+mod audit_log_license;
 mod leave_project;
 mod security_case_ai_stamps;
 mod settings_rules;
@@ -24,6 +25,7 @@ mod who_left;
 pub(crate) use after_leaving::register_executors;
 pub use after_leaving::LeftProject;
 pub use async_guards::*;
+pub(crate) use audit_log_license::*;
 pub use leave_project::*;
 pub use security_case_ai_stamps::*;
 pub use settings_rules::*;

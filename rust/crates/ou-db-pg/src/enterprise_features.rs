@@ -19,6 +19,12 @@ use std::fmt::Debug;
 /// channel (`CustomChannelEdition.isActive`).
 pub const CUSTOM_NOTIFICATION_CHANNELS_FEATURE: &str = "custom-notification-channels";
 
+/// Audit logs (Node's `EnterpriseFeature.AuditLogs`, as a license names it):
+/// widening a project's audit log settings requires an active license that
+/// includes it, while turning them off, narrowing retention, or re-saving
+/// unchanged values is always allowed (`ProjectService.assertAuditLogSettingsChangeIsLicensed`).
+pub const AUDIT_LOGS_FEATURE: &str = "audit-logs";
+
 /// Help and Support customisation (Node's `EnterpriseFeature.HelpAndSupport`,
 /// as a license names it): while it is not active, every reader of
 /// `GlobalConfig.helpAndSupport` answers OneUptime's defaults (`#14825`).
