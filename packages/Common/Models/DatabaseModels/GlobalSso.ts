@@ -74,7 +74,8 @@ export default class GlobalSSO extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SignatureMethod),
     title: "Signature Method",
-    description: "Signature Method used by this SSO provider",
+    description:
+      "The algorithm your identity provider signs SAML responses with, as a note for you. Each response says how it is signed, and OneUptime checks it with the provider's certificate.",
     example: "RSA-SHA256",
   })
   public signatureMethod?: SignatureMethod = undefined;
@@ -89,7 +90,8 @@ export default class GlobalSSO extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(DigestMethod),
     title: "Digest Method",
-    description: "Digest Method used by this SSO provider",
+    description:
+      "The digest algorithm your identity provider's SAML signatures use, as a note for you. Each response says which digest it uses.",
     example: "SHA256",
   })
   public digestMethod?: DigestMethod = undefined;

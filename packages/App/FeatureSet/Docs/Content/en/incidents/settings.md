@@ -439,7 +439,7 @@ A few options most measurements never change are folded under **More fields** at
 - **Chart summary** is how **View Chart** sums up many incidents: **Average** by default, or **Median**, the 90th, 95th or 99th percentile, **Longest** or **Shortest**.
 - **Show on incident pages** puts the measurement in the **Measurements** card on each incident's page (see below). It is on by default; turn it off for a measurement you only want to chart. Alerts and scheduled maintenance call it **Show on alert pages** and **Show on maintenance event pages**.
 
-Editing a measurement adds an **Enabled** switch: turn it off to stop measuring incidents. The numbers already recorded are kept.
+Editing a measurement adds an **Enabled** switch: turn it off to stop measuring incidents. Its numbers leave the charts and the incidents' pages, past incidents included, until you turn it on again.
 
 ### What a measurement reports
 

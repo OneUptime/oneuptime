@@ -250,7 +250,7 @@ export default class FormSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "RSA-SHA256",
     description:
-      "The algorithm your identity provider signs SAML responses with.",
+      "The algorithm your identity provider signs SAML responses with, as a note for you. Each response says how it is signed, and OneUptime checks it with the provider's certificate.",
   })
   public signatureMethod?: SignatureMethod = undefined;
 
@@ -279,7 +279,7 @@ export default class FormSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "SHA256",
     description:
-      "The digest algorithm your identity provider's SAML signatures use.",
+      "The digest algorithm your identity provider's SAML signatures use, as a note for you. Each response says which digest it uses.",
   })
   public digestMethod?: DigestMethod = undefined;
 

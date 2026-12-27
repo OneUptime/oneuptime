@@ -70,7 +70,7 @@ U hebt toestemming nodig om SSO-providers toe te voegen — **Projecteigenaar**,
    - Voer de **Uitgever** (Entity ID) van uw identiteitsprovider in
    - Plak het **Openbaar certificaat** van uw identiteitsprovider
    - In de stap **Aanmelden** begint **Teams** met het ledenteam van uw project: wie zich voor het eerst aanmeldt, komt in deze teams. Alleen teams waarvoor u zelf iemand zou kunnen uitnodigen worden geaccepteerd: een team dat meer toegang geeft dan u hebt, wordt onder **Teams** genoemd
-   - De rest staat al ingevuld onder **Meer velden**: de **Handtekeningmethode** (`RSA-SHA256`), de **Digest-methode** (`SHA256`) en een beschrijving ("Sign in with" en de naam). Wijzig ze alleen als uw identiteitsprovider dat vraagt
+   - De rest staat al ingevuld onder **Meer velden**: de **Handtekeningmethode** (`RSA-SHA256`), de **Digest-methode** (`SHA256`) en een beschrijving ("Sign in with" en de naam). De twee methoden zijn alleen een notitie voor u: elk antwoord zegt zelf hoe het is ondertekend, en OneUptime controleert het met het certificaat
 
 3. **De SSO-metadata van OneUptime ophalen**
    - Bij het opslaan opent het dialoogvenster **SSO-configuratie**. U opent het opnieuw met de knop **SSO-configuratie bekijken**
@@ -241,7 +241,7 @@ De SSO van OneUptime gebruikt SAML 2.0 en werkt met elke conforme identiteitspro
 1. Haal de **Aanmeldings-URL** (het SSO-eindpunt), de **Uitgever** (de Entity ID) en het **Openbaar certificaat** (het X.509-ondertekeningscertificaat) van uw identiteitsprovider op. Toont uw IdP ze pas als er een applicatie bestaat, maak de applicatie dan aan met uw OneUptime-adres als tijdelijke URL's.
 2. Maak in OneUptime de provider aan met die waarden en kopieer de **Identificatie (Entity ID)** en de **Antwoord-URL (Assertion Consumer Service-URL)** uit het dialoogvenster **SSO-configuratie** (of via **SSO-configuratie bekijken**).
 3. Stel in de SAML-applicatie van uw identiteitsprovider de **Assertion Consumer Service URL / Reply URL** en de **Entity ID / Audience URI** in op de waarden van OneUptime, en het **Name ID Format** op e-mailadres.
-4. De **Handtekeningmethode** (`RSA-SHA256`) en de **Digest-methode** (`SHA256`) staan al ingesteld onder **Meer velden**; wijzig ze alleen als uw identiteitsprovider anders ondertekent
+4. De **Handtekeningmethode** (`RSA-SHA256`) en de **Digest-methode** (`SHA256`) staan al ingesteld onder **Meer velden**; ze zijn alleen een notitie voor u, want elk antwoord zegt zelf hoe het is ondertekend
 5. Zet **Ingeschakeld** aan voor de provider en test hem met de link in de kaart **SSO-aanmeldlink**.
 :::
 :::

@@ -1124,7 +1124,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           { viewZone: viewZoneName, scheduleZone: scheduleZoneName },
         )
     : translator.translateTemplate(
-        "Viewing in {{viewZone}}. This schedule has no timezone set, so it is paged in the server's local time.",
+        "Viewing in {{viewZone}}. This schedule has no timezone set, so it is paged in UTC.",
         { viewZone: viewZoneName },
       );
 

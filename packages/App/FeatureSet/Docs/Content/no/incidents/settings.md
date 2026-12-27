@@ -439,7 +439,7 @@ Noen få alternativer de fleste målinger aldri endrer, er brettet sammen under 
 - **Diagramsammendrag** er hvordan **Vis diagram** oppsummerer mange hendelser: **Gjennomsnitt** som standard, eller **Median**, 90., 95. eller 99. persentil, **Lengste** eller **Korteste**.
 - **Vis på hendelsessider** setter målingen på kortet **Målinger** på hver hendelses side (se nedenfor). Den er slått på som standard; slå den av for en måling du bare vil ha i et diagram. Varsler og planlagt vedlikehold kaller den **Vis på varselsider** og **Vis på sider for vedlikeholdshendelser**.
 
-Å redigere en måling legger til en bryter **Aktivert**: slå den av for å slutte å måle hendelser. Tallene som allerede er registrert, beholdes.
+Å redigere en måling legger til en bryter **Aktivert**: slå den av for å slutte å måle hendelser. Tallene forsvinner fra diagrammene og fra hendelsenes sider, også for tidligere hendelser, til du slår den på igjen.
 
 ### Hva en måling rapporterer
 

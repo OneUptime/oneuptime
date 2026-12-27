@@ -968,8 +968,11 @@ export default class StatusPageSubscriber extends BaseModel {
     required: false,
     type: TableColumnType.JSON,
     title: "Subscribed to Event Types",
-    description:
-      "Which event types is the subscriber subscribed to (like Incidents, Maintenance Events, Announcements)",
+    /*
+     * The names are the ones the API takes. One of them holds a name that
+     * OneUptime retired (RetiredNames), so they are read from the enum.
+     */
+    description: `The kinds of events the subscriber hears of, by name: "${StatusPageEventType.Incident}", "${StatusPageEventType.Announcement}" and "${StatusPageEventType.ScheduledEvent}" (a maintenance event). Used while Is Subscribed to All Event Types is off, on a status page that lets subscribers choose.`,
   })
   public statusPageEventTypes?: Array<StatusPageEventType> = undefined;
 

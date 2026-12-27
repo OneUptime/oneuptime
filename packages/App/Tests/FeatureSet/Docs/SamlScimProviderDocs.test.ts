@@ -280,7 +280,7 @@ describe("Project SSO: setting up a SAML provider", () => {
       ).length - 1,
     ).toBe(3);
     expect(page).toContain(
-      "4. The **Signature Method** (`RSA-SHA256`) and **Digest Method** (`SHA256`) are already set under **More fields**; change them only if your identity provider signs differently",
+      "4. The **Signature Method** (`RSA-SHA256`) and **Digest Method** (`SHA256`) are already set under **More fields**; they are only a note for you, as each response says how it is signed",
     );
   });
 
@@ -326,6 +326,7 @@ describe("Global SSO: creating a SAML provider", () => {
       "**Signature Method** (`RSA-SHA256`)",
       "**Digest Method** (`SHA256`)",
       "`Sign in with`",
+      "The two methods are only a note for you: each response says how it is signed",
       "Saving opens the provider's page.",
     ]) {
       expect({ part, mentioned: bullet.includes(part) }).toEqual({

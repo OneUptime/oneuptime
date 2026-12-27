@@ -439,7 +439,7 @@ Några alternativ som de flesta mätningar aldrig ändrar är hopfällda under *
 - **Diagramsammanfattning** är hur **Visa diagram** sammanfattar många incidenter: **Genomsnitt** som standard, eller **Median**, 90:e, 95:e eller 99:e percentilen, **Längsta** eller **Kortaste**.
 - **Visa på incidentsidor** lägger mätningen på kortet **Mätningar** på varje incidents sida (se nedan). Den är påslagen som standard; stäng av den för en mätning som du bara vill ha i ett diagram. Larm och schemalagt underhåll kallar den **Visa på larmsidor** och **Visa på sidor för underhållshändelser**.
 
-Att redigera en mätning lägger till ett reglage **Aktiverad**: stäng av det för att sluta mäta incidenter. Talen som redan har registrerats behålls.
+Att redigera en mätning lägger till ett reglage **Aktiverad**: stäng av det för att sluta mäta incidenter. Dess tal försvinner från diagrammen och från incidenternas sidor, även tidigare incidenters, tills du slår på det igen.
 
 ### Vad en mätning rapporterar
 

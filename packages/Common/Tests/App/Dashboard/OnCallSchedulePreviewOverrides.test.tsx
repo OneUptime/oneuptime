@@ -725,13 +725,13 @@ describe("The preview's 'View as' note names zones in their current names", () =
 
       expect(getViewAsBubbleText()).toBe("Asia/Kolkata");
       expect(getViewNote()).toBe(
-        "Viewing in Asia/Kolkata. This schedule has no timezone set, so it is paged in the server's local time.",
+        "Viewing in Asia/Kolkata. This schedule has no timezone set, so it is paged in UTC.",
       );
 
       viewAs("US/Eastern", "America/New_York");
 
       expect(getViewNote()).toBe(
-        "Viewing in America/New_York. This schedule has no timezone set, so it is paged in the server's local time.",
+        "Viewing in America/New_York. This schedule has no timezone set, so it is paged in UTC.",
       );
     } finally {
       OneUptimeDate.setUserTimezone(null);
