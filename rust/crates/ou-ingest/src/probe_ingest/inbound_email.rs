@@ -1,5 +1,7 @@
 use super::*;
-use crate::wire::{map_wire_codec_error, multipart_parts, ParsedMultipart};
+use crate::wire::{
+    map_wire_codec_error, multipart_parts, read_body_within, BodyReadRefusal, ParsedMultipart,
+};
 use ou_config::js;
 use ou_config::js_json::{js_to_string, JsValue};
 use ou_config::limits::MAX_FORM_FILES;
@@ -219,7 +221,7 @@ pub(super) async fn incoming_email_sendgrid(
     State(state): State<ProbeIngestState>,
     Path(path_secret): Path<String>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     // One moment for every address the email went to: a page it leads to is timed from it.
     let received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -245,6 +247,19 @@ pub(super) async fn incoming_email_sendgrid(
             "The webhook URL does not end with this server's INBOUND_EMAIL_WEBHOOK_SECRET.",
         );
     }
+
+    let body = match read_body_within(&headers, body, LARGE_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(BodyReadRefusal::TooLarge) => {
+            return json_refusal(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("Payload exceeds {LARGE_BODY_LIMIT} bytes."),
+            );
+        }
+        Err(BodyReadRefusal::Broken) => {
+            return json_error(StatusCode::BAD_REQUEST, "Could not read request body.");
+        }
+    };
 
     let email = match PostedEmail::read(&headers, &body) {
         Ok(email) => email,
