@@ -2,6 +2,67 @@
 
 use super::*;
 
+/// A right that is given to a team or an API key because it has another one.
+struct CopiedRight<'a> {
+    project_id: Uuid,
+    /// The team, or the API key.
+    holder_id: Uuid,
+    permission: &'a str,
+    is_block: bool,
+    /// The labels that the right is limited to. One without any reaches the whole project, so a
+    /// right and its labels are saved by one statement: both, or neither.
+    label_ids: &'a [Uuid],
+}
+
+impl CopiedRight<'_> {
+    async fn give_to_team(&self, pool: &PgPool, scope: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"WITH "given" AS (
+                   INSERT INTO "TeamPermission" (
+                       "version", "projectId", "teamId", "permission",
+                       "isBlockPermission", "scope", "createdByActorType"
+                   ) VALUES (1, $1, $2, $3, $4, $5, 'System')
+                   RETURNING "_id"
+               )
+               INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
+               SELECT "given"."_id", "label"."_id"
+               FROM "given" CROSS JOIN unnest($6::uuid[]) AS "label" ("_id")"#,
+        )
+        .bind(self.project_id)
+        .bind(self.holder_id)
+        .bind(self.permission)
+        .bind(self.is_block)
+        .bind(scope)
+        .bind(self.label_ids)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn give_to_api_key(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"WITH "given" AS (
+                   INSERT INTO "ApiKeyPermission" (
+                       "version", "projectId", "apiKeyId", "permission",
+                       "isBlockPermission", "createdByActorType"
+                   ) VALUES (1, $1, $2, $3, $4, 'System')
+                   RETURNING "_id"
+               )
+               INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId")
+               SELECT "given"."_id", "label"."_id"
+               FROM "given" CROSS JOIN unnest($5::uuid[]) AS "label" ("_id")"#,
+        )
+        .bind(self.project_id)
+        .bind(self.holder_id)
+        .bind(self.permission)
+        .bind(self.is_block)
+        .bind(self.label_ids)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+}
+
 // ============================================================================
 // 6. AddScheduledMaintenanceTemplateOwnerPermissions (#100)
 // ============================================================================
@@ -115,22 +176,14 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
             continue;
         }
 
-        let new_id = Uuid::new_v4();
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "TeamPermission" (
-                   "_id", "version", "projectId", "teamId", "permission",
-                   "isBlockPermission", "scope", "createdByActorType"
-               ) VALUES ($1, 1, $2, $3, $4, $5, $6, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(team_id)
-        .bind(new_perm)
-        .bind(is_block)
-        .bind(&scope)
-        .execute(&deps.pool)
-        .await
-        {
+        let copied = CopiedRight {
+            project_id,
+            holder_id: team_id,
+            permission: new_perm,
+            is_block,
+            label_ids: team_labels.get(&id).map_or(&[], Vec::as_slice),
+        };
+        if let Err(err) = copied.give_to_team(&deps.pool, &scope).await {
             tracing::error!(
                 %team_id,
                 new_perm,
@@ -138,19 +191,6 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
                 "AddScheduledMaintenanceTemplateOwnerPermissions: failed inserting TeamPermission"
             );
             continue;
-        }
-
-        if let Some(labels) = team_labels.get(&id) {
-            for &label_id in labels {
-                let _ = sqlx::query(
-                    r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
-                       VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-                )
-                .bind(new_id)
-                .bind(label_id)
-                .execute(&deps.pool)
-                .await;
-            }
         }
 
         copied_team += 1;
@@ -241,21 +281,14 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
             continue;
         }
 
-        let new_id = Uuid::new_v4();
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "ApiKeyPermission" (
-                   "_id", "version", "projectId", "apiKeyId", "permission",
-                   "isBlockPermission", "createdByActorType"
-               ) VALUES ($1, 1, $2, $3, $4, $5, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(project_id)
-        .bind(key_id)
-        .bind(new_perm)
-        .bind(is_block)
-        .execute(&deps.pool)
-        .await
-        {
+        let copied = CopiedRight {
+            project_id,
+            holder_id: key_id,
+            permission: new_perm,
+            is_block,
+            label_ids: key_labels.get(&id).map_or(&[], Vec::as_slice),
+        };
+        if let Err(err) = copied.give_to_api_key(&deps.pool).await {
             tracing::error!(
                 %key_id,
                 new_perm,
@@ -263,19 +296,6 @@ pub(super) async fn add_scheduled_maintenance_template_owner_permissions(
                 "AddScheduledMaintenanceTemplateOwnerPermissions: failed inserting ApiKeyPermission"
             );
             continue;
-        }
-
-        if let Some(labels) = key_labels.get(&id) {
-            for &label_id in labels {
-                let _ = sqlx::query(
-                    r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId")
-                       VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-                )
-                .bind(new_id)
-                .bind(label_id)
-                .execute(&deps.pool)
-                .await;
-            }
         }
 
         copied_api_key += 1;
@@ -435,6 +455,18 @@ pub(crate) struct PlannedMetricCopy {
     pub project_id: Uuid,
     pub scope: Option<String>,
     pub label_ids: Vec<Uuid>,
+}
+
+impl PlannedMetricCopy {
+    fn right(&self) -> CopiedRight<'_> {
+        CopiedRight {
+            project_id: self.project_id,
+            holder_id: self.grantee_id,
+            permission: READ_METRICS_PERM,
+            is_block: false,
+            label_ids: &self.label_ids,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -619,34 +651,10 @@ pub(super) async fn add_telemetry_service_metrics_permissions(
         if !team_editable.get(&copy.grantee_id).copied().unwrap_or(true) {
             continue;
         }
-        let new_id = Uuid::new_v4();
         let scope = copy.scope.as_deref().unwrap_or("All");
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "TeamPermission" (
-                   "_id", "version", "projectId", "teamId", "permission",
-                   "isBlockPermission", "scope", "createdByActorType"
-               ) VALUES ($1, 1, $2, $3, $4, false, $5, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(copy.project_id)
-        .bind(copy.grantee_id)
-        .bind(READ_METRICS_PERM)
-        .bind(scope)
-        .execute(&deps.pool)
-        .await
-        {
+        if let Err(err) = copy.right().give_to_team(&deps.pool, scope).await {
             tracing::error!(team_id = %copy.grantee_id, error = %err, "AddTelemetryServiceMetricsPermissions: copy failed");
             continue;
-        }
-        for &lid in &copy.label_ids {
-            let _ = sqlx::query(
-                r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId")
-                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-            )
-            .bind(new_id)
-            .bind(lid)
-            .execute(&deps.pool)
-            .await;
         }
         affected_team_projects.insert((copy.grantee_id, copy.project_id));
     }
@@ -747,32 +755,9 @@ pub(super) async fn add_telemetry_service_metrics_permissions(
 
     let key_plan = plan_metric_permission_copies(&key_grants);
     for copy in &key_plan.copies {
-        let new_id = Uuid::new_v4();
-        if let Err(err) = sqlx::query(
-            r#"INSERT INTO "ApiKeyPermission" (
-                   "_id", "version", "projectId", "apiKeyId", "permission",
-                   "isBlockPermission", "createdByActorType"
-               ) VALUES ($1, 1, $2, $3, $4, false, 'System')"#,
-        )
-        .bind(new_id)
-        .bind(copy.project_id)
-        .bind(copy.grantee_id)
-        .bind(READ_METRICS_PERM)
-        .execute(&deps.pool)
-        .await
-        {
+        if let Err(err) = copy.right().give_to_api_key(&deps.pool).await {
             tracing::error!(key_id = %copy.grantee_id, error = %err, "AddTelemetryServiceMetricsPermissions: API key copy failed");
             continue;
-        }
-        for &lid in &copy.label_ids {
-            let _ = sqlx::query(
-                r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId")
-                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-            )
-            .bind(new_id)
-            .bind(lid)
-            .execute(&deps.pool)
-            .await;
         }
         affected_api_key_projects.insert(copy.project_id);
     }
