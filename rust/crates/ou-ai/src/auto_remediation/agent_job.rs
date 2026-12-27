@@ -12,6 +12,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use ou_model_hooks::js;
 use ou_model_hooks::resource_ai_access::last_command::{self, CommandPlace, EndedCommand};
+use ou_resource_policy::shell;
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
@@ -656,6 +657,11 @@ impl Target {
                 })
             }
             CommandStepType::Bash | CommandStepType::Ssh => {
+                if let Some(reason) = shell::deny_reason(text) {
+                    return Err(refused(format!(
+                        "Denied by the remediation command policy: {reason}."
+                    )));
+                }
                 let is_the_projects: bool = sqlx::query_scalar(
                     r#"SELECT EXISTS (SELECT 1 FROM "Runner"
                        WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL

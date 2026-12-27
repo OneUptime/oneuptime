@@ -30,6 +30,7 @@ mod recent_changes;
 mod rollback_rules;
 mod rounds;
 mod service;
+mod shell_policy;
 mod signals;
 mod stopped_kubectl;
 mod stranded;

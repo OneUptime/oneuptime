@@ -4,8 +4,7 @@ use super::*;
 use crate::code_agent::without_runner_own_environment;
 use crate::governance::{
     build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
-    redact_secret_values, CommandPolicy, KubectlPosture, RunbookStepType, RunnerJobOrigin,
-    RunnerJobResult,
+    redact_secret_values, KubectlPosture, RunbookStepType, RunnerJobOrigin, RunnerJobResult,
 };
 use crate::kubectl_policy::{js_trim, KubectlCommandTier};
 use crate::kubectl_step::{
@@ -733,8 +732,8 @@ impl RunnerStepExecutor {
                 ));
             }
         };
-        CommandPolicy::get_deny_reason(&command)
-            .map(|deny| format!("Refused by the Runner's command policy: {deny}."))
+        ou_resource_policy::shell::deny_reason(&command)
+            .map(|reason| format!("Refused by the Runner's command policy: {reason}."))
     }
 
     /// Executes a claimed job and guarantees Runner-side secret redaction of output & error.
