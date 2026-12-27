@@ -611,7 +611,7 @@ Hvis skyen kjører [CloudKitty](https://github.com/openstack/cloudkitty), erstat
 
 ### Budsjetter
 
-Et budsjett sier hva et prosjekt, eller en hel sky, kan komme på i en måned, i valutaen til prisene dine. Som med [budsjettene til en tilkoblet sky](/docs/telemetry/cloud-costs) utløser det et varsel første gang i en måned anslaget passerer hver andel av det (80 % og 100 % med mindre du sier noe annet), og ett når det som holdes nå ville passert det før måneden er over. En ny måned starter fra ingenting, og forrige måneds varsler løses. Å slå av eller slette et budsjett løser også varslene dets. Et budsjett varsler bare: det stopper ingenting. Uten priser eller CloudKitty er det ingenting å sammenligne med, så det er stille og raden dens sier at det ikke er sjekket.
+Et budsjett sier hva et prosjekt, eller en hel sky, kan komme på i en måned, i valutaen til prisene dine. Som med [budsjettene til en tilkoblet sky](/docs/telemetry/cloud-costs) utløser det et varsel første gang i en måned anslaget passerer hver andel av det (80 % og 100 % med mindre du sier noe annet), og ett når det som holdes nå ville passert det før måneden er over. En ny måned starter fra ingenting, og forrige måneds varsler løses. Å slå av eller slette et budsjett løser også varslene dets. Endrer du beløpet i løpet av måneden, følger neste lesing det nye: et varsel som ikke lenger stemmer, løses, og når en andel av det nye beløpet passeres, utløses det et varsel igjen. Et budsjett varsler bare: det stopper ingenting. Uten priser eller CloudKitty er det ingenting å sammenligne med, så det er stille og raden dens sier at det ikke er sjekket.
 
 ### Hva som kan frigjøres
 

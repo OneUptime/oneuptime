@@ -9,6 +9,8 @@
 //!   of a commitment as well (#20127);
 //! - the alerts of a budget that is deleted, turned off or has lost its cost group are resolved
 //!   (#20301);
+//! - a budget that is changed takes back what is not so of it any more, and tells it anew once it
+//!   is (#20597), and so does a commitment whose alerts were off or that was to renew (#20600);
 //! - a filter naming an App Platforms environment or app counts that environment's or app's
 //!   costs (#14582), and a cost group's budget what the group is charged, its share of a
 //!   shared group included (#14581);
@@ -26,7 +28,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::cloud_budgets::commitments::EVALUATE_COMMITMENTS_JOB;
 use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
-use ou_domain_core::cloud_budgets::notices::{NOTICE_EVENT_TYPE, NOTICE_KIND};
+use ou_domain_core::cloud_budgets::notices::{plan, NOTICE_EVENT_TYPE, NOTICE_KIND};
 use ou_domain_core::cloud_costs::commitment_inventory::{
     write_commitments, CommitmentInventoryRead,
 };
@@ -248,13 +250,18 @@ async fn seed_account(
 
 /// An account of `project_id` whose cloud says that it cost 150 dollars this month.
 async fn seed_account_of_150_dollars(pool: &PgPool, project_id: Uuid) -> TestResult {
-    let account = seed_account(pool, project_id, "web", "111111111111").await?;
+    seed_account(pool, project_id, "web", "111111111111").await?;
+    set_cost(pool, project_id, 150.0).await
+}
+
+/// The clouds say from now on that the project's account cost `dollars` this month.
+async fn set_cost(pool: &PgPool, project_id: Uuid, dollars: f64) -> TestResult {
     let summary = json!({
-        "state": "reading", "currency": "USD", "monthToDate": 150, "projectedMonth": 150,
+        "state": "reading", "currency": "USD", "monthToDate": dollars, "projectedMonth": dollars,
         "readAt": Utc::now().to_rfc3339(),
     });
-    sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "_id" = $1"#)
-        .bind(account)
+    sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "projectId" = $1"#)
+        .bind(project_id)
         .bind(summary)
         .execute(pool)
         .await?;
@@ -272,6 +279,7 @@ struct NewBudget {
     amount: f64,
     cost_basis: Option<&'static str>,
     period: &'static str,
+    plan_split: &'static str,
     fiscal_year_start_month: i32,
     spent_this_month: Option<f64>,
     alert_state: Option<Value>,
@@ -290,6 +298,7 @@ impl NewBudget {
             amount,
             cost_basis: None,
             period: "month",
+            plan_split: "none",
             fiscal_year_start_month: 1,
             spent_this_month: None,
             alert_state: None,
@@ -305,9 +314,9 @@ async fn seed_budget(pool: &PgPool, project_id: Uuid, budget: &NewBudget) -> Tes
         r#"INSERT INTO "CloudBudget" ("_id", "version", "projectId", "name", "isEnabled", "scope",
                "cloudAccountId", "cloudCostGroupId", "filterRules", "monthlyAmount", "currency",
                "costBasis", "period", "fiscalYearStartMonth", "alertThresholds",
-               "alertOnProjection", "alertOnAnomaly", "spentThisMonth", "alertState")
+               "alertOnProjection", "alertOnAnomaly", "spentThisMonth", "alertState", "planSplit")
            VALUES ($1, 1, $2, $3, TRUE, $4, $5, $6, $7, $8::float8::numeric, 'USD', $9, $10, $11,
-                   '80,100', FALSE, FALSE, $12::float8::numeric, $13)"#,
+                   '80,100', FALSE, FALSE, $12::float8::numeric, $13, $14)"#,
     )
     .bind(id)
     .bind(project_id)
@@ -322,6 +331,7 @@ async fn seed_budget(pool: &PgPool, project_id: Uuid, budget: &NewBudget) -> Tes
     .bind(budget.fiscal_year_start_month)
     .bind(budget.spent_this_month)
     .bind(&budget.alert_state)
+    .bind(budget.plan_split)
     .execute(pool)
     .await?;
     for user in &budget.notify_users {
@@ -416,6 +426,46 @@ async fn why_resolved(pool: &PgPool, project: &Project, alert: Uuid) -> TestResu
     .await?;
     assert_eq!(state == Some(project.resolved_state), why.is_some());
     Ok(why)
+}
+
+/// The alerts of `fingerprint_prefix` that nobody has resolved.
+async fn open_alerts_of(
+    pool: &PgPool,
+    project: &Project,
+    fingerprint_prefix: &str,
+) -> TestResult<Vec<(Uuid, String)>> {
+    let mut open = Vec::new();
+    for alert in alerts_of(pool, project.id, fingerprint_prefix).await? {
+        if why_resolved(pool, project, alert.0).await?.is_none() {
+            open.push(alert);
+        }
+    }
+    Ok(open)
+}
+
+/// The notices of `budget` that were sent. One that tells a person again is another one.
+async fn notices_of(pool: &PgPool, budget: Uuid) -> TestResult<Vec<Uuid>> {
+    let sent = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OwnerNotificationDelivery"
+           WHERE "kind" = $1 AND "resourceId" = $2 AND "status" = 'Sent'"#,
+    )
+    .bind(NOTICE_KIND)
+    .bind(budget)
+    .fetch_all(pool)
+    .await?;
+    Ok(sent)
+}
+
+/// Changes `budget` by `set`, and checks it as its save has it checked.
+async fn save_budget(deps: &ExecutorDeps, budget: Uuid, set: &str) -> TestResult {
+    let write = format!(r#"UPDATE "CloudBudget" SET {set} WHERE "_id" = $1"#);
+    sqlx::query(sqlx::AssertSqlSafe(write))
+        .bind(budget)
+        .execute(&deps.pool)
+        .await?;
+    let saved = json!({ "data": { "cloudBudgetId": budget.to_string() } });
+    run_job_with(deps, EVALUATE_BUDGETS_JOB, saved).await??;
+    Ok(())
 }
 
 fn close(actual: Option<f64>, expected: f64) -> bool {
@@ -1081,6 +1131,18 @@ async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestRe
 
 /// A budget of every account whose last check was last month's, and the alert it has open.
 async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestResult<(Uuid, Uuid)> {
+    let today = Utc::now().date_naive();
+    let last_month = first_of_month(first_of_month(today)? - Duration::days(1))?;
+    budget_that_told(deps, project, &last_month.format("%Y-%m").to_string()).await
+}
+
+/// A budget of every account that passed 100% in the window called `window_key`, and the alert it
+/// has open of it.
+async fn budget_that_told(
+    deps: &ExecutorDeps,
+    project: &Project,
+    window_key: &str,
+) -> TestResult<(Uuid, Uuid)> {
     let mut data = Map::new();
     data.insert("projectId".to_string(), json!(project.id.to_string()));
     data.insert(
@@ -1106,16 +1168,13 @@ async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestRes
         .await?;
     let alert = created.record.get("_id").and_then(Value::as_str);
     let alert: Uuid = alert.ok_or("the alert's id")?.parse()?;
-    let today = Utc::now().date_naive();
-    let last_month = first_of_month(first_of_month(today)? - Duration::days(1))?;
-    let last_month = last_month.format("%Y-%m").to_string();
     let budget = seed_budget(
         &deps.pool,
         project.id,
         &NewBudget {
             alert_state: Some(json!({
-                "month": last_month,
-                "thresholds": [100],
+                "month": window_key,
+                "thresholds": [80, 100],
                 "projection": false,
                 "anomalies": [],
                 "alertIds": [alert.to_string()],
@@ -1126,7 +1185,7 @@ async fn budget_of_last_month(deps: &ExecutorDeps, project: &Project) -> TestRes
     .await?;
     sqlx::query(r#"UPDATE "Alert" SET "seriesFingerprint" = $2 WHERE "_id" = $1"#)
         .bind(alert)
-        .bind(format!("cloud-budget:{budget}:{last_month}:threshold-100"))
+        .bind(format!("cloud-budget:{budget}:{window_key}:threshold-100"))
         .execute(&deps.pool)
         .await?;
     Ok((budget, alert))
@@ -1228,6 +1287,243 @@ async fn a_budget_names_the_alert_it_raised_also_when_its_check_was_not_written(
         alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
         1
     );
+    Ok(())
+}
+
+const BUDGET_IS_CHANGED: &str = "Resolved by OneUptime: the budget was changed, or what it counts was, and this alert no longer applies to it.";
+
+/// A budget of $180 whose account costs $150, told to a person at 80%.
+async fn budget_of_a_person(deps: &ExecutorDeps, project: &Project) -> TestResult<Uuid> {
+    seed_account_of_150_dollars(&deps.pool, project.id).await?;
+    let budget = NewBudget {
+        notify_users: vec![project.user_id],
+        ..NewBudget::new("Team", "allAccounts", 180.0)
+    };
+    let budget = seed_budget(&deps.pool, project.id, &budget).await?;
+    run_job(deps, EVALUATE_BUDGETS_JOB).await??;
+    assert_eq!(notices_of(&deps.pool, budget).await?.len(), 1);
+    Ok(budget)
+}
+
+#[tokio::test]
+async fn a_budget_that_is_raised_tells_again_as_its_new_amount_is_passed() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Raised").await?;
+    let deps = deps_for(&pool, None).await?;
+    let budget = budget_of_a_person(&deps, &project).await?;
+    let first_notice = notices_of(&pool, budget).await?;
+    set_cost(&pool, project.id, 200.0).await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    let of_budget = format!("cloud-budget:{budget}:");
+    let first_alert = open_alerts_of(&pool, &project, &of_budget).await?;
+    assert_eq!(first_alert.len(), 1, "{first_alert:?}");
+
+    // What does not change what a share is of tells nothing twice.
+    for set in [
+        r#""name" = 'The team'"#,
+        r#""alertSeverityId" = (SELECT "_id" FROM "AlertSeverity" LIMIT 1)"#,
+        r#""alertThresholds" = '50,80,90,100'"#,
+        r#""alertThresholds" = '100'"#,
+        r#""alertThresholds" = '80,100'"#,
+    ] {
+        save_budget(&deps, budget, set).await?;
+        assert_eq!(notices_of(&pool, budget).await?, first_notice, "{set}");
+        assert_eq!(
+            alerts_of(&pool, project.id, &of_budget).await?,
+            first_alert,
+            "{set}"
+        );
+        assert_eq!(why_resolved(&pool, &project, first_alert[0].0).await?, None);
+    }
+
+    save_budget(&deps, budget, r#""monthlyAmount" = 1000"#).await?;
+    assert_eq!(
+        why_resolved(&pool, &project, first_alert[0].0)
+            .await?
+            .as_deref(),
+        Some(BUDGET_IS_CHANGED)
+    );
+    let state = written(&pool, budget).await?.alert_state;
+    let state = state.ok_or("the budget's state")?;
+    assert_eq!(state["thresholds"], json!([]));
+    assert_eq!(state["alertIds"], json!([]));
+
+    // At 85% the person is told again, and once: a correction is no reason to tell twice.
+    let mut told_again = Vec::new();
+    for dollars in [850.0, 790.0, 850.0] {
+        set_cost(&pool, project.id, dollars).await?;
+        run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+        told_again.push(notices_of(&pool, budget).await?);
+    }
+    assert_eq!(told_again[0].len(), 1);
+    assert_ne!(told_again[0], first_notice);
+    assert!(told_again.iter().all(|told| *told == told_again[0]));
+    assert!(open_alerts_of(&pool, &project, &of_budget)
+        .await?
+        .is_empty());
+
+    set_cost(&pool, project.id, 1_100.0).await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    let new_alert = open_alerts_of(&pool, &project, &of_budget).await?;
+    assert_eq!(new_alert.len(), 1, "{new_alert:?}");
+    // It is known by the same name, and is another one.
+    assert_eq!(new_alert[0].1, first_alert[0].1);
+    assert_ne!(new_alert[0].0, first_alert[0].0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_budget_that_is_turned_on_again_tells_its_people_anew() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Turned on again").await?;
+    let deps = deps_for(&pool, None).await?;
+    let budget = budget_of_a_person(&deps, &project).await?;
+    let first_notice = notices_of(&pool, budget).await?;
+
+    save_budget(&deps, budget, r#""isEnabled" = FALSE"#).await?;
+    assert_eq!(written(&pool, budget).await?.alert_state, None);
+    assert!(notices_of(&pool, budget).await?.is_empty());
+    let mut told_again = Vec::new();
+    for _ in 0..2 {
+        save_budget(&deps, budget, r#""isEnabled" = TRUE"#).await?;
+        told_again.push(notices_of(&pool, budget).await?);
+    }
+    assert_eq!(told_again[0].len(), 1);
+    assert_ne!(told_again[0], first_notice);
+    assert_eq!(told_again[1], told_again[0]);
+    Ok(())
+}
+
+/// A year split by month is checked over this month, as a month's budget is: what the one told, the
+/// other has not.
+#[tokio::test]
+async fn a_budget_of_another_period_tells_anew_before_its_old_one_is_over() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Another period").await?;
+    let deps = deps_for(&pool, None).await?;
+    let month = Utc::now().format("%Y-%m").to_string();
+    let share_of_a_year = format!("{month}/1");
+    let (budget, alert) = budget_that_told(&deps, &project, &share_of_a_year).await?;
+    let people = [project.user_id];
+    let (id, key) = (project.id, share_of_a_year.as_str());
+    let old_notice = plan(&pool, id, budget, key, 80.0, &people, Utc::now()).await;
+    assert_eq!(old_notice.to_tell.len(), 1);
+    sqlx::query(
+        r#"INSERT INTO "CloudBudgetNotifyUser" ("cloudBudgetId", "userId") VALUES ($1, $2)"#,
+    )
+    .bind(budget)
+    .bind(project.user_id)
+    .execute(&pool)
+    .await?;
+    seed_account(&pool, project.id, "web", "111111111111").await?;
+    set_cost(&pool, project.id, 850.0).await?;
+
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    assert_eq!(
+        why_resolved(&pool, &project, alert).await?.as_deref(),
+        Some(BUDGET_IS_CHANGED)
+    );
+    let state = written(&pool, budget).await?.alert_state;
+    let state = state.ok_or("the budget's state")?;
+    assert_eq!(state["month"], json!(month));
+    assert_eq!(state["thresholds"], json!([80]));
+    let told = notices_of(&pool, budget).await?;
+    let old_ids: Vec<Uuid> = old_notice
+        .to_tell
+        .iter()
+        .filter_map(|told| told.0)
+        .collect();
+    assert_eq!(told.len(), 1);
+    assert_ne!(told, old_ids);
+    Ok(())
+}
+
+/// Every budget that is not of accounts for a month reads its own costs: whatever it is changed in,
+/// it goes by what it is from there on.
+#[tokio::test]
+async fn a_budget_of_its_own_costs_tells_again_once_it_is_changed() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool, "Changed").await?;
+    let web = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let today = Utc::now().date_naive();
+    let ec2 =
+        |billed: f64, net: f64| cost_row(project.id, web, today, "Amazon EC2", billed, billed, net);
+    insert_costs(&clickhouse, &[ec2(1_050.0, 700.0)]).await?;
+    let billed = |name, scope, amount| NewBudget {
+        cost_basis: Some("billed"),
+        ..NewBudget::new(name, scope, amount)
+    };
+    let service_is = |service: &str| {
+        json!([{ "conditions": [
+            { "field": "service", "operator": "is", "values": [service] }
+        ]}])
+    };
+    let of_s3 = format!(r#""filterRules" = '{}'"#, service_is("Amazon S3"));
+    let of_ec2 = format!(r#""filterRules" = '{}'"#, service_is("Amazon EC2"));
+    let changes = [
+        (
+            NewBudget {
+                period: "quarter",
+                ..billed("Quarter", "allAccounts", 1000.0)
+            },
+            r#""monthlyAmount" = 2000"#,
+            r#""monthlyAmount" = 1040"#,
+        ),
+        (
+            NewBudget {
+                period: "year",
+                ..billed("Year", "allAccounts", 1000.0)
+            },
+            r#""monthlyAmount" = 2000"#,
+            r#""monthlyAmount" = 1040"#,
+        ),
+        (
+            NewBudget {
+                period: "year",
+                plan_split: "equal",
+                ..billed("Year by month", "allAccounts", 12_000.0)
+            },
+            r#""monthlyAmount" = 24000"#,
+            r#""monthlyAmount" = 12480"#,
+        ),
+        (
+            NewBudget {
+                period: "quarter",
+                ..billed("Another basis", "allAccounts", 1000.0)
+            },
+            r#""costBasis" = 'net'"#,
+            r#""costBasis" = 'billed'"#,
+        ),
+        (
+            NewBudget {
+                filter_rules: Some(service_is("Amazon EC2")),
+                ..billed("Other costs", "filter", 1000.0)
+            },
+            of_s3.as_str(),
+            of_ec2.as_str(),
+        ),
+    ];
+    let deps = deps_for(&pool, Some(clickhouse.clone())).await?;
+    for (budget, changed, passed_again) in &changes {
+        let name = budget.name;
+        let budget = seed_budget(&pool, project.id, budget).await?;
+        let of_budget = format!("cloud-budget:{budget}:");
+        save_budget(&deps, budget, r#""version" = 2"#).await?;
+        let first = open_alerts_of(&pool, &project, &of_budget).await?;
+        assert_eq!(first.len(), 1, "{name}: {first:?}");
+
+        save_budget(&deps, budget, changed).await?;
+        assert_eq!(
+            why_resolved(&pool, &project, first[0].0).await?.as_deref(),
+            Some(BUDGET_IS_CHANGED),
+            "{name}"
+        );
+        save_budget(&deps, budget, passed_again).await?;
+        let again = open_alerts_of(&pool, &project, &of_budget).await?;
+        assert_eq!(again.len(), 1, "{name}: {again:?}");
+        assert_eq!(again[0].1, first[0].1, "{name}");
+    }
     Ok(())
 }
 
@@ -1669,5 +1965,116 @@ async fn an_alert_that_was_still_to_be_resolved_stays_open_when_its_reason_is_ba
             .len(),
         1
     );
+    Ok(())
+}
+
+/// Turns the project's commitment alerts on or off, and checks its commitments.
+async fn switch_commitment_alerts(
+    deps: &ExecutorDeps,
+    project: &Project,
+    is_on: bool,
+) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "CloudCostSetting" SET "isCommitmentAlertsEnabled" = $2 WHERE "projectId" = $1"#,
+    )
+    .bind(project.id)
+    .bind(is_on)
+    .execute(&deps.pool)
+    .await?;
+    check_commitments(deps).await
+}
+
+/// A person resolves `alert`.
+async fn resolve_by_hand(deps: &ExecutorDeps, project: &Project, alert: Uuid) -> TestResult {
+    let data = json!({
+        "projectId": project.id.to_string(),
+        "alertId": alert.to_string(),
+        "alertStateId": project.resolved_state.to_string(),
+        "rootCause": "Renewed by hand",
+    });
+    let data = data.as_object().cloned().ok_or("an object")?;
+    let table = find_table("AlertStateTimeline").ok_or("AlertStateTimeline")?;
+    deps.service
+        .create_with(table, CreateBy::new(data, InteractionProps::root()))
+        .await?;
+    Ok(())
+}
+
+/// What an alert said is told again once OneUptime resolved it for another reason than that it is
+/// not so any more: the alerts were off, or a renewal was taken back.
+#[tokio::test]
+async fn a_commitment_and_a_low_coverage_are_told_again_once_the_alerts_are_on_again() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let deps = deps_for(&pool, None).await?;
+    let commitment = seed_commitment(
+        &pool,
+        project.id,
+        account,
+        "web-sp",
+        "savings-plans",
+        "active",
+        25,
+        false,
+        95.0,
+    )
+    .await?;
+    for percent in [75.0, 40.0] {
+        let summary = json!({ "state": "reading", "commitments": {
+            "state": "reading", "currency": "USD", "kinds": [
+                {"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}
+            ],
+        }});
+        sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
+            .bind(account)
+            .bind(summary)
+            .execute(&pool)
+            .await?;
+        check_commitments(&deps).await?;
+    }
+    let expected = vec![
+        format!("cloud-commitment-coverage:{account}|savings-plans"),
+        format!("cloud-commitment:{commitment}:expiry-30"),
+    ];
+    let open = || open_alerts_of(&pool, &project, "cloud-commitment");
+    let names = |alerts: &[(Uuid, String)]| -> Vec<String> {
+        let mut names: Vec<String> = alerts.iter().map(|(_, name)| name.clone()).collect();
+        names.sort();
+        names
+    };
+    let first = open().await?;
+    assert_eq!(names(&first), expected);
+
+    switch_commitment_alerts(&deps, &project, false).await?;
+    for (alert, name) in &first {
+        assert_eq!(
+            why_resolved(&pool, &project, *alert).await?.as_deref(),
+            Some("Resolved by OneUptime: commitment alerts were turned off."),
+            "{name}"
+        );
+    }
+    switch_commitment_alerts(&deps, &project, true).await?;
+    let again = open().await?;
+    assert_eq!(names(&again), expected);
+    // Switched on once more, it says nothing twice, and what a person resolved stays resolved.
+    for (alert, _) in &again {
+        resolve_by_hand(&deps, &project, *alert).await?;
+    }
+    switch_commitment_alerts(&deps, &project, true).await?;
+    assert!(open().await?.is_empty());
+
+    for (renews, open_now) in [(true, 0), (false, 1)] {
+        sqlx::query(r#"UPDATE "CloudCommitment" SET "isAutoRenew" = $2 WHERE "_id" = $1"#)
+            .bind(commitment)
+            .bind(renews)
+            .execute(&pool)
+            .await?;
+        check_commitments(&deps).await?;
+        let of_commitment = format!("cloud-commitment:{commitment}:expiry-30");
+        let open = open_alerts_of(&pool, &project, &of_commitment).await?;
+        assert_eq!(open.len(), open_now, "{open:?}");
+    }
     Ok(())
 }

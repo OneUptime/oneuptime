@@ -1,10 +1,11 @@
 //! An OpenStack cloud's budgets, checked on what a reading just worked out (Node's
 //! `Common/Server/Utils/OpenStack/OpenStackBudgetEvaluator.ts`).
 //!
-//! The same pattern as a connected cloud's budgets, and the same decision: [`decide`] says what a
-//! budget raises from what it has spent, where that's heading and what it said already this
-//! month. What differs is where the figures come from, a project's estimate as this reading worked
-//! it out, and the words, which say estimate, because nobody's being asked to pay anything.
+//! The same pattern as a connected cloud's budgets, and the same decision
+//! ([`OPENSTACK_BUDGETS`]): what a budget raises from what it has spent, where that's heading and
+//! what it said already this month. What differs is where the figures come from, a project's
+//! estimate as this reading worked it out, and the words, which say estimate, because nobody's
+//! being asked to pay anything.
 //!
 //! While nothing has a price or a rate, there's nothing to compare, so a budget stays quiet and its
 //! row says it hasn't been checked. That's a budget with no figures. It isn't a budget in good
@@ -15,9 +16,9 @@
 //! `OpenStackScopedRules`).
 
 use crate::cloud_budgets::alerts::{
-    create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert,
+    create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert, OPENSTACK_BUDGETS,
 };
-use crate::cloud_budgets::decide::{decide, AlertKind, AlertState, DecideInput, Spend};
+use crate::cloud_budgets::decide::{AlertKind, AlertState, DecideInput, Spend};
 use crate::cloud_budgets::words::{format_amount as format_currency_amount, to_fixed};
 use crate::openstack_reach::openstack_scoped_rules::{self, ReachedProject, ScopedRecord};
 use chrono::{DateTime, Datelike, Utc};
@@ -29,7 +30,7 @@ use ou_openstack::spend::{month_start, SpendProject, SpendSummary};
 use ou_openstack::usage::usage_month;
 use ou_openstack::usage_refresh::Reading;
 use ou_workers::ExecutorDeps;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -79,18 +80,6 @@ pub fn budget_spend(
         spent: project.and_then(|project| project.this_month),
         projected: project.and_then(|project| project.on_course_for),
     }
-}
-
-/// `getOpenStackBudgetFingerprint`: what a budget's alert of a month is known by, so it is raised
-/// once.
-pub fn budget_fingerprint(budget_id: &str, month: &str, alert: &AlertKind) -> String {
-    let kind = match alert {
-        AlertKind::Threshold(threshold) => {
-            format!("threshold-{}", js::to_string(&js::number_value(*threshold)))
-        }
-        _ => "projection".to_string(),
-    };
-    format!("openstack-budget:{budget_id}:{month}:{kind}")
 }
 
 /// `formatAmount`: CloudKitty doesn't say a currency, and a budget's figures aren't to be given
@@ -291,17 +280,22 @@ async fn evaluate(
     .collect();
     let state = AlertState::read(budget.alert_state.as_ref());
     let month = usage_month(now);
-    let mut decision = decide(&DecideInput {
+    let costs = json!({ "openStackProjectId": budget.open_stack_project_id });
+    let input = DecideInput {
         amount,
         thresholds: &thresholds,
         alert_on_projection: budget.alert_on_projection != Some(false),
         alert_on_anomaly: true,
         anomaly_days: &[],
+        costs: &costs,
         spend: &as_spend,
         state: state.as_ref(),
         today: now.date_naive(),
         window_key: &month,
-    });
+    };
+    let mut decision = OPENSTACK_BUDGETS
+        .decide(deps, budget.project_id, budget.id, input)
+        .await?;
 
     let over: Vec<OverAlert> = decision
         .resolve_alert_ids
@@ -315,7 +309,7 @@ async fn evaluate(
         &reading.projects,
     );
     for kind in decision.raise.clone() {
-        let fingerprint = budget_fingerprint(&budget.id.to_string(), &decision.state.month, &kind);
+        let fingerprint = OPENSTACK_BUDGETS.fingerprint(budget.id, &decision.state.month, &kind);
         if let Some(open) = keep_open(&deps.pool, budget.project_id, &fingerprint).await? {
             decision.state.alert_ids.push(open.to_string());
             continue;
@@ -464,18 +458,6 @@ mod tests {
         assert_eq!(
             description,
             "Holding what it holds now, this month's estimated usage of project web of OpenStack cloud east is on course for 1210.00, over the 1000.00 budget. 812.35 (81%) has been used so far, with 28 days to go. This is an estimate from your own prices or CloudKitty's rates, not a bill."
-        );
-    }
-
-    #[test]
-    fn a_budget_is_known_by_its_month_and_what_it_said() {
-        assert_eq!(
-            budget_fingerprint("b1", "2026-11", &AlertKind::Threshold(100.0)),
-            "openstack-budget:b1:2026-11:threshold-100"
-        );
-        assert_eq!(
-            budget_fingerprint("b1", "2026-11", &AlertKind::Projection),
-            "openstack-budget:b1:2026-11:projection"
         );
     }
 }

@@ -144,6 +144,17 @@ fn months_window_from(start: NaiveDate, count: i32) -> MonthsWindow {
     }
 }
 
+/// Whether the window called `key` ([`MonthsWindow::key`]) is over on `today`. What names no window
+/// is.
+pub(super) fn is_window_over(key: &str, today: NaiveDate) -> bool {
+    let (first_month, months) = key.split_once('/').unwrap_or((key, "1"));
+    let start = from_day(&format!("{first_month}-01"));
+    match (start, months.parse()) {
+        (Some(start), Ok(months)) => add_months(start, months) <= today,
+        _ => true,
+    }
+}
+
 /// A budget's period now (`CloudBudgetPeriodWindow`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeriodWindow {
@@ -545,6 +556,26 @@ mod tests {
 
         let early = period_window(BudgetPeriod::Quarter, 2, date("2026-01-15")?);
         assert_eq!(early.window.key, "2025-11/3");
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_is_over_the_day_after_its_last() -> TestResult {
+        for (key, last_day, first_day_after) in [
+            ("2026-11", "2026-11-30", "2026-12-01"),
+            ("2026-12/1", "2026-12-31", "2027-01-01"),
+            ("2026-10/3", "2026-12-31", "2027-01-01"),
+            ("2026-04/12", "2027-03-31", "2027-04-01"),
+        ] {
+            assert!(!is_window_over(key, date(last_day)?), "{key}");
+            assert!(is_window_over(key, date(first_day_after)?), "{key}");
+        }
+        for no_window in ["", "soon", "2026-13", "2026-11/x"] {
+            assert!(
+                is_window_over(no_window, date("2026-11-20")?),
+                "{no_window}"
+            );
+        }
         Ok(())
     }
 
