@@ -53,6 +53,10 @@ pub const STREAM_THROTTLED_MESSAGE: &str =
 /// Node's answer to a delivery that failed: Firehose sends it again.
 pub const FIREHOSE_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this delivery. Firehose sends it again.";
+/// Node's answer when a Firehose delivery cannot be queued right now
+/// (`STREAM_QUEUE_UNAVAILABLE_MESSAGE`, #13588 / #21185): Firehose sends it again.
+pub const STREAM_QUEUE_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not queue this delivery right now. Firehose sends it again.";
 /// The refusal of a delivery that another request is storing: once that one is done, the
 /// delivery is answered as taken, or stored.
 const FIREHOSE_BEING_STORED_MESSAGE: &str =
@@ -62,6 +66,9 @@ const PUBSUB_BEING_STORED_MESSAGE: &str =
     "OneUptime is storing this push just now. Pub/Sub pushes it again.";
 /// When one of these two is worth sending again.
 const BEING_STORED_RETRY_AFTER_SECONDS: u64 = 5;
+/// When a temporarily unqueueable delivery or push is worth sending again
+/// (`QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS`, #13079 / #13588).
+const QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS: u64 = 5;
 /// Node's refusal of a push whose token holds no live key of a GCP
 /// connection (`PUBSUB_WRONG_KEY_MESSAGE`).
 pub const PUBSUB_WRONG_KEY_MESSAGE: &str = "This push's token does not hold a stream key of this OneUptime. Make a new key under Cloud > Connect and run the command again.";
@@ -873,10 +880,17 @@ async fn ingest_and_note_firehose_batch(
         )
         .await
         {
-            return firehose_response(
+            tracing::warn!(
+                connection_id = %conn.connection_id,
+                request_id,
+                error = %err,
+                "AWS Firehose metrics delivery could not be queued"
+            );
+            return firehose_response_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
                 request_id,
-                Some(&err.to_string()),
+                STREAM_QUEUE_UNAVAILABLE_MESSAGE,
+                QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
             );
         }
     }
@@ -891,10 +905,17 @@ async fn ingest_and_note_firehose_batch(
         )
         .await
         {
-            return firehose_response(
+            tracing::warn!(
+                connection_id = %conn.connection_id,
+                request_id,
+                error = %err,
+                "AWS Firehose logs delivery could not be queued"
+            );
+            return firehose_response_with_retry_after(
                 StatusCode::SERVICE_UNAVAILABLE,
                 request_id,
-                Some(&err.to_string()),
+                STREAM_QUEUE_UNAVAILABLE_MESSAGE,
+                QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
             );
         }
     }
@@ -1107,7 +1128,7 @@ async fn store_push(
     if origin.project.is_empty() {
         origin.project = read_gcp_subscription_project(subscription);
     }
-    if ingest_otlp_logs_raw(
+    if let Err(err) = ingest_otlp_logs_raw(
         state,
         &conn.project_id,
         &conn.connection_id,
@@ -1116,12 +1137,16 @@ async fn store_push(
         size,
     )
     .await
-    .is_err()
     {
+        tracing::warn!(
+            connection_id = %conn.connection_id,
+            error = %err,
+            "GCP Pub/Sub push could not be queued"
+        );
         return pubsub_answer_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
             "Ingest buffer busy.",
-            5,
+            QUEUE_UNAVAILABLE_RETRY_AFTER_SECONDS,
         );
     }
 
@@ -1448,6 +1473,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use axum::http::header;
+    use ou_db_ch::{ClickHouseError, WalRecord};
     use ou_security::ClusterKeyAuthorization;
     use ou_telemetry::auth::{InMemoryRpmLimiter, RpmRateLimiter};
     use parking_lot::Mutex;
@@ -1958,6 +1984,88 @@ mod tests {
             let read = batch.logs.values().map(Vec::len).sum::<usize>();
             let left_out = delivery.unreadable + batch.unreadable;
             assert_eq!((left_out, read), (unreadable, lines));
+        }
+        Ok(())
+    }
+
+    struct FailingIngestBuffer;
+
+    #[async_trait]
+    impl IngestBuffer for FailingIngestBuffer {
+        async fn append(&self, _record: &WalRecord) -> Result<(), ClickHouseError> {
+            Err(ClickHouseError::Http(
+                "internal-wal-secret /var/lib/oneuptime/wal".to_string(),
+            ))
+        }
+
+        async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+            Ok(Vec::new())
+        }
+
+        fn buffered_bytes(&self) -> u64 {
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn firehose_queue_failure_returns_503_with_retry_after_and_hides_internal_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mut state, ..) = TelemetryState::in_memory();
+        state.ingest_buffer = Arc::new(FailingIngestBuffer);
+        let conn = CloudStreamConnection::aws("aws-1", "proj-1", "key");
+        let ctx = FirehoseDeliveryContext {
+            state: &state,
+            conn: &conn,
+            service_name: "Cloud",
+            request_id: "req-503",
+            region: "us-east-1",
+        };
+        let stack = AwsStreamStack {
+            template_version: 2,
+            every_metric: true,
+        };
+
+        let metric_record = json!({
+            "account_id": "123456789012",
+            "region": "us-east-1",
+            "namespace": "Custom/App",
+            "metric_name": "Requests",
+            "dimensions": { "Service": "api" },
+            "timestamp": Utc::now().timestamp_millis(),
+            "value": { "min": 1.0, "max": 5.0, "sum": 10.0, "count": 3.0 },
+            "unit": "Count",
+        })
+        .to_string()
+        .into_bytes();
+
+        for (label, is_metrics, records) in [
+            ("logs", false, vec![b"plain log line".to_vec()]),
+            ("metrics", true, vec![metric_record]),
+        ] {
+            let resp = store_firehose_records(&ctx, records, 0, is_metrics, stack).await;
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{label}");
+            assert_eq!(
+                resp.headers().get(header::RETRY_AFTER),
+                Some(&HeaderValue::from_static("5")),
+                "{label} must send Retry-After on 503"
+            );
+            assert_eq!(
+                resp.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store, no-transform")),
+                "{label} must keep Cache-Control: no-store, no-transform"
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), 4_096).await?;
+            let raw = std::str::from_utf8(&bytes)?;
+            assert!(
+                !raw.contains("internal-wal-secret"),
+                "{label} must not leak internal storage errors: {raw}"
+            );
+            let body: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(body["requestId"], "req-503", "{label}");
+            assert_eq!(
+                body["errorMessage"], STREAM_QUEUE_UNAVAILABLE_MESSAGE,
+                "{label}"
+            );
         }
         Ok(())
     }
