@@ -93,8 +93,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a template's description, stored for an operator to edit",
   "packages/Common/Utils/Suggestions/TracePerformanceFixSuggestion.ts":
     "the API's refusal, in the words the docs quote",
-  "packages/Common/Utils/AuditLog/AuditLogValues.ts":
-    "what an audit entry records in place of JSON too large to keep, stored and sent to syslog as written",
   "packages/Common/UI/Utils/AIChatExport/ChatWidgetData.ts":
     "the AI chat's Markdown and PDF exports, in the unit the AI wrote",
   "packages/Common/Types/CloudConnection/CloudAiAgentCost.ts":

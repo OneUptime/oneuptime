@@ -52,6 +52,17 @@ const NOW = Date.UTC(2026, 11, 6, 9, 0, 0);
 const PASSWORD = "p4ss word with $ and 'quotes\" and \\ too";
 
 // An expression of Common's TypeScript, such as `6 * 60 * 60 * 1000`, as a number.
+const rustConstantOf = (source, name) => {
+  const found = new RegExp(
+    `pub const ${name}: (?:i64|&str) =\\s*([^;]+);`,
+  ).exec(source);
+
+  expect({ name, found: Boolean(found) }).toEqual({ name, found: true });
+
+  // eslint-disable-next-line no-new-func
+  return new Function(`return (${found[1]});`)();
+};
+
 const constantOf = (source, name) => {
   const found = new RegExp(
     `export const ${name}: (?:number|string) =\\s*([^;]+);`,
@@ -63,10 +74,10 @@ const constantOf = (source, name) => {
   return new Function(`return (${found[1]});`)();
 };
 
-describe("what the host script shares with Common's judgement", () => {
-  test("the times, the settings and the license's refusal are Common's own", () => {
+describe("what the host script shares with the server's judgement", () => {
+  test("the times, the settings and the license's refusal match ou-setup and Common", () => {
     const judgement = fs.readFileSync(
-      path.join(COMMON_TYPES, "PreUpgradeBackup.ts"),
+      path.join(ROOT, "rust/crates/ou-setup/src/pre_upgrade_backup.rs"),
       "utf8",
     );
     const types = fs.readFileSync(
@@ -75,25 +86,25 @@ describe("what the host script shares with Common's judgement", () => {
     );
 
     expect(PreUpgradeBackup.COVERS_FOR_MS).toBe(
-      constantOf(judgement, "PRE_UPGRADE_BACKUP_COVERS_FOR_MS"),
+      rustConstantOf(judgement, "PRE_UPGRADE_BACKUP_COVERS_FOR_MS"),
     );
     expect(PreUpgradeBackup.UNCLAIMED_AFTER_MS).toBe(
-      constantOf(judgement, "PRE_UPGRADE_BACKUP_UNCLAIMED_AFTER_MS"),
+      rustConstantOf(judgement, "PRE_UPGRADE_BACKUP_UNCLAIMED_AFTER_MS"),
     );
     expect(PreUpgradeBackup.STOPPED_AFTER_MS).toBe(
-      constantOf(judgement, "PRE_UPGRADE_BACKUP_STOPPED_AFTER_MS"),
+      rustConstantOf(judgement, "PRE_UPGRADE_BACKUP_STOPPED_AFTER_MS"),
     );
     expect(PreUpgradeBackup.DEFAULT_TIMEOUT_MINUTES).toBe(
-      constantOf(judgement, "DEFAULT_PRE_UPGRADE_BACKUP_TIMEOUT_MINUTES"),
+      rustConstantOf(judgement, "DEFAULT_PRE_UPGRADE_BACKUP_TIMEOUT_MINUTES"),
     );
     expect(PreUpgradeBackup.TIMEOUT_SETTING).toBe(
-      constantOf(judgement, "PRE_UPGRADE_BACKUP_TIMEOUT_SETTING"),
+      rustConstantOf(judgement, "PRE_UPGRADE_BACKUP_TIMEOUT_SETTING"),
     );
     expect(PreUpgradeBackup.SKIP_SETTING).toBe(
-      constantOf(judgement, "SKIP_PRE_UPGRADE_BACKUP_SETTING"),
+      rustConstantOf(judgement, "SKIP_PRE_UPGRADE_BACKUP_SETTING"),
     );
     expect(PreUpgradeBackup.STATE_KEY).toBe(
-      constantOf(judgement, "PRE_UPGRADE_BACKUP_STATE_KEY"),
+      rustConstantOf(judgement, "PRE_UPGRADE_BACKUP_STATE_KEY"),
     );
     expect(PreUpgradeBackup.LICENSE_REQUIRED_MESSAGE).toBe(
       constantOf(types, "BACKUP_LICENSE_REQUIRED_MESSAGE"),

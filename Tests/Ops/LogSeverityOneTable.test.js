@@ -69,9 +69,41 @@ const {
   severityKeywordsFromRegex,
 } = require("./Utils/StanzaSeverity.js");
 
-const { SYSLOG_TO_OTEL_SEVERITY, mapSyslogSeverity } = loadCommonModule(
-  "Utils/Syslog/SyslogSeverity.ts",
-);
+function readRustSyslogSeverities() {
+  const file = path.join(
+    REPO_ROOT,
+    "rust/crates/ou-monitor/src/probe_flow_syslog.rs",
+  );
+  const source = fs.readFileSync(file, "utf8");
+  const block =
+    /pub fn map_syslog_severity\(code: u8\)[\s\S]*?match code \{([\s\S]*?)\};/.exec(
+      source,
+    );
+
+  if (!block) {
+    throw new Error(`${file}: no map_syslog_severity match block`);
+  }
+
+  const byPriority = {};
+
+  for (const match of block[1].matchAll(
+    /(\d+)\s*=>\s*\("([^"]+)",\s*(\d+)\)/g,
+  )) {
+    byPriority[match[1]] = { text: match[2], number: Number(match[3]) };
+  }
+
+  return byPriority;
+}
+
+const SYSLOG_TO_OTEL_SEVERITY = readRustSyslogSeverities();
+const mapSyslogSeverity = (priority) => {
+  return (
+    SYSLOG_TO_OTEL_SEVERITY[String(priority)] || {
+      text: "Unspecified",
+      number: 0,
+    }
+  );
+};
 const { inferCloudWatchLogSeverity } = loadCommonModule(
   "Types/Cloud/CloudWatchLogSeverity.ts",
 );
