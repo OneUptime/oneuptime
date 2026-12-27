@@ -219,8 +219,14 @@ impl RecordChange {
         Ok(())
     }
 
-    /// Has the video calls started that rules ask for on the incident as it is now.
+    /// Has the video calls started that rules ask for on the incident as it is now. An incident
+    /// that is resolved or deleted asks for none.
     async fn ask_for_video_calls(&self, pool: &PgPool) -> Result<(), DomainError> {
+        let kind = PendingRecordKind::Incident;
+        match read_record_lifecycle_state(pool, self.project_id, kind, self.record_id).await? {
+            RecordLifecycleState::Open | RecordLifecycleState::Acknowledged => {}
+            RecordLifecycleState::Resolved | RecordLifecycleState::Deleted => return Ok(()),
+        }
         let incident = WorkspaceRecord::new(
             self.project_id.to_string(),
             WorkspaceEventType::Incident,

@@ -211,6 +211,11 @@ impl RecordChannels {
         let Some(facts) = facts.map_err(Unread::of(RECORD))? else {
             return Ok(());
         };
+        // A resolved or deleted record starts no video call, even when a job that was queued for an
+        // earlier change of it runs late or is retried.
+        if facts.is_over {
+            return Ok(());
+        }
         let owners = owner_ids_for(&self.pool, record, &candidate_rules)
             .await
             .map_err(Unread::of(RECORD))?;
