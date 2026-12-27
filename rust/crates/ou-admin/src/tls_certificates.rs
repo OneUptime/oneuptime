@@ -96,6 +96,9 @@ pub struct TlsCertificateSettings {
     /// `SSL_CERTIFICATE_FILE` is set: the ingress serves your own
     /// certificate for HOST (`ServesOwnHostCertificate`, #12971).
     pub serves_own_host_certificate: bool,
+    /// `ACME_DNS_PROVIDER` is set: HOST's name is proved in the DNS, so its
+    /// certificate says nothing of port 80.
+    pub proves_host_over_dns: bool,
     /// The file of certificate authorities of your own it trusts
     /// (`NODE_EXTRA_CA_CERTS`).
     pub trusted_ca_file: Option<String>,
@@ -113,6 +116,7 @@ impl TlsCertificateSettings {
             serves_own_host_certificate: env
                 .get("SSL_CERTIFICATE_FILE")
                 .is_some_and(|file| !js_trim(file).is_empty()),
+            proves_host_over_dns: env.get_non_empty("ACME_DNS_PROVIDER").is_some(),
             trusted_ca_file: env.get_non_empty("NODE_EXTRA_CA_CERTS"),
         }
     }
@@ -824,10 +828,17 @@ pub async fn read_primary_host_tls_certificate_issues(
     if domain.is_empty() || is_internal_record_domain(&domain) {
         return Ok(Vec::new());
     }
-    let failure = match cache {
+    let mut failure = match cache {
         Some(cache) => read_certificate_order_failure(cache, &domain).await,
         None => None,
     };
+    if settings.proves_host_over_dns {
+        // The fix of this cause is an address record's, and HOST is proved with a TXT record:
+        // the reason says what to do.
+        if let Some(failure) = &mut failure {
+            failure.cause = failure.cause.take().filter(|cause| cause != "dns");
+        }
+    }
     let Some((expires_at, issued_at)) = latest_certificate_of(pool, &domain).await? else {
         // HOST's failed first order: no certificate yet (#12970).
         let Some(failure) = failure.filter(|_| settings.is_provisioning_ssl) else {
@@ -1210,6 +1221,7 @@ mod tests {
             ("HTTP_PROTOCOL", "https"),
             ("PROVISION_SSL", "true"),
             ("SSL_CERTIFICATE_FILE", " /certs/host.pem "),
+            ("ACME_DNS_PROVIDER", "cloudflare"),
             ("NODE_EXTRA_CA_CERTS", "/certs/ca.pem"),
         ]);
         let settings = TlsCertificateSettings::from_env(&env);
@@ -1220,6 +1232,7 @@ mod tests {
                 is_https: true,
                 is_provisioning_ssl: true,
                 serves_own_host_certificate: true,
+                proves_host_over_dns: true,
                 trusted_ca_file: Some("/certs/ca.pem".to_string()),
             }
         );
@@ -1229,9 +1242,10 @@ mod tests {
             ("HTTP_PROTOCOL", "HTTPS"),
             ("PROVISION_SSL", "TRUE"),
             ("SSL_CERTIFICATE_FILE", "  "),
+            ("ACME_DNS_PROVIDER", " "),
         ]));
         assert!(!loose.is_https && !loose.is_provisioning_ssl);
-        assert!(!loose.serves_own_host_certificate);
+        assert!(!loose.serves_own_host_certificate && !loose.proves_host_over_dns);
         assert_eq!(loose.host_domain(), "");
     }
 }

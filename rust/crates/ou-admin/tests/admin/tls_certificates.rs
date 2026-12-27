@@ -981,8 +981,8 @@ fn your_own_certificate_is_told_where_its_files_or_secret_are() -> TestResult {
 // The check, as OneUptime Health makes it
 // ============================================================================
 
-/// HOST's certificate as `AcmeCertificate` keeps it.
-async fn acme_certificate(
+/// `domain`'s certificate as `AcmeCertificate` keeps it.
+pub(crate) async fn acme_certificate(
     pool: &sqlx::PgPool,
     domain: &str,
     issued_at: DateTime<Utc>,
@@ -1004,10 +1004,15 @@ async fn acme_certificate(
 }
 
 /// A failed order of `domain`, as Node's `CertificateOrderFailures.record` keeps it.
-async fn failed_order(cache: &dyn CacheBackend, domain: &str, failures: u32) -> TestResult {
+async fn failed_order(
+    cache: &dyn CacheBackend,
+    domain: &str,
+    cause: &str,
+    failures: u32,
+) -> TestResult {
     let record = json!({
         "error": format!("Let's Encrypt refused the certificate for {domain}: CAA record for example.com prevents issuance. password=hunter2"),
-        "cause": "caa",
+        "cause": cause,
         "failedAt": "2026-12-04T09:00:00.000Z",
         "firstFailedAt": "2026-12-03T09:00:00.000Z",
         "failures": failures,
@@ -1019,6 +1024,41 @@ async fn failed_order(cache: &dyn CacheBackend, domain: &str, failures: u32) -> 
             StdDuration::from_secs(600),
         )
         .await?;
+    Ok(())
+}
+
+/// HOST proved with a TXT record fails there for reasons of its own, which the finding gives in
+/// the certificate authority's words. What it would tell the admin to do about the cause "dns" is
+/// about an address record, which has no part in it.
+#[tokio::test]
+async fn a_host_proved_in_the_dns_is_not_told_to_correct_its_address() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cache = LocalCacheBackend::new(100);
+    for (proves_host_over_dns, cause, told) in [
+        (false, "dns", Some("dns")),
+        (true, "dns", None),
+        // Any other cause is the same however the name is proved.
+        (false, "caa", Some("caa")),
+        (true, "caa", Some("caa")),
+        (true, "account-rate-limit", Some("account-rate-limit")),
+    ] {
+        failed_order(&cache, HOST, cause, 3).await?;
+        let settings = TlsCertificateSettings {
+            host: HOST.to_string(),
+            is_provisioning_ssl: true,
+            proves_host_over_dns,
+            ..TlsCertificateSettings::default()
+        };
+        let issues =
+            read_primary_host_tls_certificate_issues(&pool, Some(&cache), &settings, now()).await?;
+        let issue = issues.first().ok_or("HOST's order failed")?;
+        let case = format!("{cause}, over DNS: {proves_host_over_dns}");
+        assert_eq!(issue.last_order_cause.as_deref(), told, "{case}");
+        let reason = issue.last_order_error.as_deref().unwrap_or_default();
+        assert!(reason.contains("prevents issuance"), "{case}: {reason}");
+    }
     Ok(())
 }
 
@@ -1046,7 +1086,7 @@ async fn hosts_certificate_is_read_from_the_database_and_its_failed_orders() -> 
     )
     .await?
     .is_empty());
-    failed_order(&cache, HOST, 2).await?;
+    failed_order(&cache, HOST, "caa", 2).await?;
     let issues = read_primary_host_tls_certificate_issues(
         &pool,
         Some(&cache),
@@ -1096,7 +1136,7 @@ async fn hosts_certificate_is_read_from_the_database_and_its_failed_orders() -> 
     )
     .await?
     .is_empty());
-    failed_order(&cache, HOST, 3).await?;
+    failed_order(&cache, HOST, "caa", 3).await?;
     let issues =
         read_primary_host_tls_certificate_issues(&pool, Some(&cache), &settings(HOST, true), at)
             .await?;
@@ -1196,7 +1236,7 @@ async fn oneuptime_health_makes_the_check_and_the_admin_dashboard_reads_its_find
     )
     .await?;
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(100));
-    failed_order(cache.as_ref(), "localhost", 1).await?;
+    failed_order(cache.as_ref(), "localhost", "caa", 1).await?;
     let settings = TlsCertificateSettings {
         is_provisioning_ssl: true,
         ..https_at(port, None)

@@ -8,16 +8,22 @@
 //! authorization the server keeps for the challenge's token (where
 //! `/.well-known/acme-challenge/<token>` reads it) must be the token and the thumbprint of the
 //! account key the order was signed with, and the TXT record its digest. It issues a certificate
-//! for the CSR's key and the order's name, signed by a key of its own.
+//! for the CSR's key and the order's name, signed by a key of its own. A request that does not
+//! say it is OneUptime's is refused, as a CA may refuse one that names nobody.
 
+use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
-use axum::extract::{Path, State};
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, RsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING,
+};
+use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{from_fn, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, head, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
 use ou_http_kit::trusting_process_roots;
@@ -32,9 +38,9 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::acme::{AcmeOrderExecutor, AcmeProblemDetails};
+use crate::acme::{generate_p256_key_pair_pem, AcmeOrderExecutor, AcmeProblemDetails};
 use crate::dns01::{record_name_for, AcmeDnsProvider};
-use crate::tls::{AcmeChallengeStore, AcmeConfig};
+use crate::tls::{encode_pem, AcmeChallengeStore, AcmeConfig};
 
 /// The server's ACME client, ordering from the mock at `directory_url` over plain HTTP, which
 /// the production client refuses.
@@ -60,6 +66,19 @@ pub fn executor_proving_with(
         AcmeChallengeStore::new(),
         dns_provider,
     )
+}
+
+/// The PEM of a new account key of every kind an installation's may be, with its name: RSA, as a
+/// Node release made them, and the two elliptic curves.
+pub fn account_key_pems() -> Option<[(&'static str, String); 3]> {
+    let rsa: Pkcs8V1Der<'static> = RsaKeyPair::generate(KeySize::Rsa2048).ok()?.as_der().ok()?;
+    let p384 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING, &SystemRandom::new());
+    let (_, p256) = generate_p256_key_pair_pem().ok()?;
+    Some([
+        ("RSA", encode_pem("PRIVATE KEY", rsa.as_ref())),
+        ("P-256", p256),
+        ("P-384", encode_pem("PRIVATE KEY", p384.ok()?.as_ref())),
+    ])
 }
 
 /// TXT records, by name, as a test's DNS provider adds them.
@@ -171,6 +190,7 @@ impl MockAcmeServer {
             .route("/finalize/{id}", post(finalize))
             .route("/order/{id}", post(order))
             .route("/cert/{id}", post(certificate))
+            .layer(from_fn(refuse_the_unnamed))
             .with_state(Arc::clone(&state));
         let task = tokio::spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {
@@ -245,6 +265,20 @@ fn thumbprint(jwk: &Value) -> Option<String> {
         _ => return None,
     };
     Some(BASE64_URL.encode(Sha256::digest(canonical.as_bytes())))
+}
+
+/// Refuses a request without OneUptime's name in its `User-Agent` (RFC 8555 6.1).
+async fn refuse_the_unnamed(request: Request, next: Next) -> Response {
+    let agent = request.headers().get(header::USER_AGENT);
+    if agent.is_some_and(|agent| agent.as_bytes().starts_with(b"OneUptime")) {
+        return next.run(request).await;
+    }
+    let problem = json!({
+        "type": "urn:ietf:params:acme:error:malformed",
+        "detail": "All requests MUST include a User-Agent header",
+        "status": 400,
+    });
+    (StatusCode::BAD_REQUEST, Json(problem)).into_response()
 }
 
 async fn directory(State(state): State<Arc<MockState>>) -> Json<Value> {
@@ -649,14 +683,7 @@ fn issue(
     let mut bit_string = vec![0x00];
     bit_string.extend_from_slice(signature.as_ref());
     let der = sequence(&[to_be_signed, ecdsa_with_sha256, tlv(0x03, &bit_string)]);
-    let encoded = BASE64_STD.encode(der);
-    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
-    for line in encoded.as_bytes().chunks(64) {
-        pem.push_str(&String::from_utf8_lossy(line));
-        pem.push('\n');
-    }
-    pem.push_str("-----END CERTIFICATE-----\n");
-    Some(pem)
+    Some(encode_pem("CERTIFICATE", &der))
 }
 
 #[cfg(test)]

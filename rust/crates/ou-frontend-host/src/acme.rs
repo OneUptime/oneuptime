@@ -21,9 +21,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crypto::AcmeAccountKey;
+use ou_config::BUILD_VERSION;
 use ou_http_kit::{
-    node_tls_config, through_the_outbound_proxy, unanswered_code, unanswered_reason,
-    CertificateCheck,
+    node_tls_config, outbound_user_agent, through_the_outbound_proxy, unanswered_code,
+    unanswered_reason, CertificateCheck,
 };
 use std::fmt;
 use std::sync::Arc;
@@ -144,6 +145,10 @@ const BUSY_DELAY: Duration = Duration::from_secs(2);
 /// the order says at once.
 const LONGEST_BUSY_DELAY: Duration = Duration::from_secs(10);
 
+/// How often a request is signed again with a new nonce when the ACME server does not take its
+/// nonce, as acme-client did for Node: a server may refuse any it handed out (RFC 8555 6.5).
+const NONCE_RETRIES: usize = 5;
+
 /// Real RFC 8555 ACME v2 order and renewal executor.
 pub struct AcmeOrderExecutor {
     config: AcmeConfig,
@@ -246,9 +251,7 @@ impl AcmeOrderExecutor {
 
         // 1. Fetch ACME directory
         let directory_url = &self.config.directory_url;
-        let dir_resp = self
-            .ask(directory_url, || self.http.get(directory_url))
-            .await?;
+        let dir_resp = self.ask(http::Method::GET, directory_url).await?;
         if !dir_resp.status().is_success() {
             return Err(AcmeOrderError::NoDirectory {
                 status: Some(dir_resp.status().as_u16()),
@@ -463,15 +466,23 @@ impl AcmeOrderExecutor {
         Some(delay)
     }
 
+    /// A request to the ACME server. Every one says who sends it: a server may refuse one that
+    /// does not (RFC 8555 6.1).
+    fn request(&self, method: http::Method, url: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, url)
+            .header(http::header::USER_AGENT, outbound_user_agent(BUILD_VERSION))
+    }
+
     /// Sends a request that changes nothing, again while the server is busy or out of reach.
     async fn ask(
         &self,
+        method: http::Method,
         url: &str,
-        request: impl Fn() -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, AcmeOrderError> {
         let mut retries = BUSY_RETRIES;
         loop {
-            let answer = request().send().await;
+            let answer = self.request(method.clone(), url).send().await;
             match self.wait_before_retry(&answer, &mut retries) {
                 Some(delay) => tokio::time::sleep(delay).await,
                 None => return answer.map_err(|error| unanswered(url, &error)),
@@ -480,9 +491,7 @@ impl AcmeOrderExecutor {
     }
 
     async fn fetch_nonce(&self, new_nonce_url: &str) -> Result<String, AcmeOrderError> {
-        let resp = self
-            .ask(new_nonce_url, || self.http.head(new_nonce_url))
-            .await?;
+        let resp = self.ask(http::Method::HEAD, new_nonce_url).await?;
         extract_replay_nonce(&resp).ok_or_else(|| {
             AcmeOrderError::Tls(TlsError::Acme(
                 "ACME newNonce response missing Replay-Nonce".to_string(),
@@ -497,14 +506,13 @@ impl AcmeOrderExecutor {
         payload: Option<&serde_json::Value>,
     ) -> Result<reqwest::Response, AcmeOrderError> {
         let mut retries = BUSY_RETRIES;
-        let mut may_take_another_nonce = true;
+        let mut nonce_retries = NONCE_RETRIES;
         loop {
             let jws = session
                 .account_key
                 .sign_jws(url, session.nonce, session.kid, payload)?;
             let answer = self
-                .http
-                .post(url)
+                .request(http::Method::POST, url)
                 .header(http::header::CONTENT_TYPE, "application/jose+json")
                 .json(&jws)
                 .send()
@@ -537,15 +545,14 @@ impl AcmeOrderExecutor {
                     body_text.trim()
                 ))));
             };
-            // RFC 8555 Section 6.5: retry once on badNonce with the fresh Replay-Nonce.
             let is_bad_nonce = problem
                 .problem_type
                 .to_ascii_lowercase()
                 .ends_with(":badnonce");
-            if !(is_bad_nonce && may_take_another_nonce) {
+            if !is_bad_nonce || nonce_retries == 0 {
                 return Err(refused(problem, retry_after));
             }
-            may_take_another_nonce = false;
+            nonce_retries -= 1;
             if !has_next_nonce {
                 *session.nonce = self.fetch_nonce(session.new_nonce_url).await?;
             }

@@ -56,8 +56,8 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -355,8 +355,10 @@ struct MockAcmeState {
     base_url: String,
     nonce_seq: AtomicUsize,
     order_count: AtomicUsize,
-    inject_bad_nonce_once: AtomicBool,
-    bad_nonce_injected: AtomicBool,
+    /// How many newOrder requests it still refuses for their nonce, good as each is.
+    nonces_to_refuse: AtomicUsize,
+    /// The nonce of every newOrder request, in order.
+    order_nonces: Mutex<Vec<String>>,
     seen_eab: Mutex<Option<Value>>,
     forced_challenge_problem: Mutex<Option<AcmeProblemDetails>>,
     /// Clock used by the CA when stamping issued certificates' `notBefore`/`notAfter`.
@@ -511,10 +513,12 @@ fn check_jws_signature(
 }
 
 fn decode_jws_payload(body: &Value) -> Value {
-    let b64 = body["payload"].as_str().unwrap_or("");
-    if b64.is_empty() {
-        return Value::Null;
-    }
+    decode_jws_part(body, "payload")
+}
+
+/// The JSON of a JWS's `part`, null for none.
+fn decode_jws_part(body: &Value, part: &str) -> Value {
+    let b64 = body[part].as_str().unwrap_or("");
     let bytes = BASE64_URL.decode(b64.as_bytes()).unwrap_or_default();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
@@ -573,9 +577,14 @@ async fn mock_new_account(
 }
 
 async fn mock_new_order(State(st): State<Arc<MockAcmeState>>, Json(body): Json<Value>) -> Response {
-    if st.inject_bad_nonce_once.load(Ordering::SeqCst)
-        && !st.bad_nonce_injected.swap(true, Ordering::SeqCst)
-    {
+    let nonce = decode_jws_part(&body, "protected")["nonce"].to_string();
+    st.order_nonces.lock().push(nonce);
+    let refuses = st
+        .nonces_to_refuse
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        });
+    if refuses.is_ok() {
         let mut headers = HeaderMap::new();
         headers.insert("replay-nonce", st.next_nonce());
         return (
@@ -863,8 +872,8 @@ async fn spawn_mock_acme_server(
         base_url: base_url.clone(),
         nonce_seq: AtomicUsize::new(1),
         order_count: AtomicUsize::new(0),
-        inject_bad_nonce_once: AtomicBool::new(false),
-        bad_nonce_injected: AtomicBool::new(false),
+        nonces_to_refuse: AtomicUsize::new(0),
+        order_nonces: Mutex::new(Vec::new()),
         seen_eab: Mutex::new(None),
         forced_challenge_problem: Mutex::new(None),
         ca_now: Mutex::new(ca_now),
@@ -944,8 +953,8 @@ async fn live_pg_http01_issuance_cleanup_and_renewal() -> TestResult {
         ChronoDuration::days(90),
     )
     .await?;
-    // Force a badNonce error on the very first newOrder to verify automatic RFC 8555 retry!
-    ca.inject_bad_nonce_once.store(true, Ordering::SeqCst);
+    // Its first newOrder's nonce is refused: the order goes on with the next.
+    ca.nonces_to_refuse.store(1, Ordering::SeqCst);
 
     let config = AcmeConfig {
         directory_url: format!("{base_url}/directory"),
@@ -1317,6 +1326,50 @@ async fn a_server_busy_for_a_moment_is_asked_again() -> TestResult {
     assert!(wait > ChronoDuration::minutes(59), "{wait}");
     assert_eq!(ca.busy.lock().len(), 1);
     assert_eq!(ca.order_count.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// A server may refuse any nonce it handed out (RFC 8555 6.5): a request is signed again with the
+/// next, up to five times as acme-client did for Node, and then the order fails with the refusal.
+#[tokio::test]
+async fn a_request_is_signed_again_for_every_nonce_refused_up_to_five() -> TestResult {
+    let challenges = Arc::new(AcmeChallengeStore::new());
+    let (base_url, ca) = spawn_mock_acme_server(
+        Some(Arc::clone(&challenges)),
+        Arc::default(),
+        Utc::now(),
+        ChronoDuration::days(90),
+    )
+    .await?;
+    let executor = AcmeOrderExecutor::with_custom_client(
+        mock_config(&base_url),
+        reqwest::Client::new(),
+        (*challenges).clone(),
+        None,
+    );
+    for (refused, asked, is_ordered) in [(0, 1, true), (2, 3, true), (5, 6, true), (6, 6, false)] {
+        ca.order_nonces.lock().clear();
+        ca.nonces_to_refuse.store(refused, Ordering::SeqCst);
+        let outcome = executor
+            .issue_certificate(
+                "status.example.com",
+                &InMemoryAcmeStorage::new(),
+                &fast_options(),
+            )
+            .await;
+        match &outcome {
+            Ok(_) => assert!(is_ordered, "{refused} refused"),
+            Err(AcmeOrderError::Refused { problem, .. }) => {
+                assert!(!is_ordered, "{refused} refused: {problem:?}");
+                assert_eq!(problem.problem_type, "urn:ietf:params:acme:error:badNonce");
+            }
+            Err(error) => return Err(format!("{refused} refused: {error:?}").into()),
+        }
+        // Each time with a nonce it had not used.
+        let nonces = ca.order_nonces.lock().clone();
+        let distinct: HashSet<&String> = nonces.iter().collect();
+        assert_eq!((nonces.len(), distinct.len()), (asked, asked), "{nonces:?}");
+    }
     Ok(())
 }
 
@@ -2347,7 +2400,9 @@ async fn acme_testing_mock_server_and_executor_error_and_polling_paths() -> Test
 
     let dir_url = mock.directory_url();
     let base = dir_url.trim_end_matches("/directory");
-    let http = reqwest::Client::new();
+    let unnamed = reqwest::Client::new().get(&dir_url).send().await?;
+    assert_eq!(unnamed.status(), StatusCode::BAD_REQUEST);
+    let http = reqwest::Client::builder().user_agent("OneUptime").build()?;
     for path in [
         "/authz/missing",
         "/chal/missing/http-01",

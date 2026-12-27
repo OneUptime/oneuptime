@@ -101,6 +101,18 @@ impl ParsedX509Info {
     }
 }
 
+/// `der` as PEM (RFC 7468), under `label`.
+pub(crate) fn encode_pem(label: &str, der: &[u8]) -> String {
+    let b64 = BASE64_STD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(&String::from_utf8_lossy(chunk));
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
 /// Parses PEM blocks `(label, decoded_der)` from `pem_text`.
 pub fn parse_pem_blocks(pem_text: &str) -> Vec<(String, Result<Vec<u8>, TlsError>)> {
     let mut blocks = Vec::new();
@@ -584,18 +596,6 @@ fn der_time(dt: DateTime<Utc>) -> Vec<u8> {
 fn der_rdn(oid: &[u8], value: &str) -> Vec<u8> {
     let attr = der_sequence(&[der_tlv(0x06, oid), der_tlv(0x0c, value.as_bytes())]);
     der_tlv(0x31, &attr)
-}
-
-#[cfg(feature = "testing")]
-fn encode_pem(label: &str, der: &[u8]) -> String {
-    let b64 = BASE64_STD.encode(der);
-    let mut out = format!("-----BEGIN {label}-----\n");
-    for chunk in b64.as_bytes().chunks(64) {
-        out.push_str(&String::from_utf8_lossy(chunk));
-        out.push('\n');
-    }
-    out.push_str(&format!("-----END {label}-----\n"));
-    out
 }
 
 /// Generates a self-signed ECDSA P-256 X.509v3 certificate with explicit SANs and validity window.
