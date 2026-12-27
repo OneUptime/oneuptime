@@ -31,6 +31,45 @@ pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 /// Default maximum retry attempts per batch.
 pub const DEFAULT_EXPORT_MAX_RETRIES: u32 = 5;
 
+/// Maximum bytes read from an HTTP error response body when capturing a 200-char log snippet.
+const MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
+
+/// Outcome of a single OTLP HTTP export call without WAL side effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendOutcome {
+    /// Accepted by ingest (`2xx`).
+    Delivered,
+    /// Rejected because the payload itself is invalid or too large (`400`, `413`, `414`, `415`, `422`).
+    DroppedPayload,
+    /// Rejected due to authentication, authorization, or route/endpoint refusal (`401`, `403`, `404`, etc.).
+    RejectedAccess,
+}
+
+fn is_payload_client_error(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::URI_TOO_LONG
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+    )
+}
+
+async fn read_error_snippet(mut resp: reqwest::Response) -> String {
+    let mut buf = Vec::new();
+    while buf.len() < MAX_ERROR_BODY_BYTES {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = MAX_ERROR_BODY_BYTES.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).chars().take(200).collect()
+}
+
 /// OTLP signal destination path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtlpSignal {
@@ -386,9 +425,10 @@ impl OtlpExporter {
         }
     }
 
-    /// Sends the spilled batches, oldest first, until one fails. Those sent (and those of a
-    /// signal this build does not know) leave the WAL; the rest stay, in order, so a replay
-    /// cut short never sends a batch twice. The caller holds `wal_lock`.
+    /// Sends the spilled batches, oldest first, until one fails. Those delivered (or rejected
+    /// solely for an invalid payload, or of a signal this build does not know) leave the WAL;
+    /// auth/route refusals (`401`/`403`/`404`) and transient errors stop replay and keep the
+    /// remaining records in order on disk. The caller holds `wal_lock`.
     async fn replay_wal(&self, wal: &LocalDiskWal) -> AgentResult<()> {
         let pending = wal.read_all_sync().map_err(wal_failure("read"))?;
         let Some(&(last_segment, _)) = pending.last() else {
@@ -401,11 +441,10 @@ impl OtlpExporter {
                 let Some(signal) = OtlpSignal::from_wal_key(&record.table) else {
                     continue;
                 };
-                if self
-                    .send_raw_no_wal(signal, &record.payload, 1)
-                    .await
-                    .is_ok()
-                {
+                if matches!(
+                    self.send_raw_no_wal(signal, &record.payload, 1).await,
+                    Ok(SendOutcome::Delivered | SendOutcome::DroppedPayload)
+                ) {
                     continue;
                 }
             }
@@ -463,10 +502,11 @@ impl OtlpExporter {
         record_count: u64,
     ) -> Result<(), ExportFailure> {
         match self.send_raw_no_wal(signal, raw_json, record_count).await {
-            Ok(()) => {
+            Ok(SendOutcome::Delivered) => {
                 self.replay_spilled().await;
                 Ok(())
             }
+            Ok(SendOutcome::DroppedPayload | SendOutcome::RejectedAccess) => Ok(()),
             Err(error) => {
                 let spilled = match &self.wal {
                     Some(wal) => self.spill(wal, signal, raw_json).await,
@@ -515,7 +555,7 @@ impl OtlpExporter {
         signal: OtlpSignal,
         raw_json: &[u8],
         record_count: u64,
-    ) -> AgentResult<()> {
+    ) -> AgentResult<SendOutcome> {
         let compressed = gzip_bytes(raw_json)?;
         let url = format!("{}{}", self.config.base_url, signal.path());
         // Both failure arms return once `attempt` reaches `max_retries`.
@@ -542,23 +582,27 @@ impl OtlpExporter {
                             compressed.len(),
                             attempt,
                         );
-                        return Ok(());
+                        return Ok(SendOutcome::Delivered);
                     }
                     let retry_after_hdr = resp
                         .headers()
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .map(ToString::to_string);
-                    let body = resp.text().await.unwrap_or_default();
-                    let snippet: String = body.chars().take(200).collect();
+                    let snippet = read_error_snippet(resp).await;
 
                     if is_permanent_client_error(status) {
+                        let is_payload = is_payload_client_error(status);
                         let (signal, status) = (signal.path(), status.as_u16());
                         let msg =
                             format!("OTLP export rejected with permanent HTTP {status}: {snippet}");
                         error!(signal, status, "dropping batch on permanent 4xx");
                         self.state.lock().last_export_err = Some(msg);
-                        return Ok(());
+                        return Ok(if is_payload {
+                            SendOutcome::DroppedPayload
+                        } else {
+                            SendOutcome::RejectedAccess
+                        });
                     }
 
                     let msg = format!(
@@ -1138,5 +1182,100 @@ mod tests {
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("otlp-secret-tok"));
         assert!(!dbg.contains("otlp-service-secret-tok"));
+    }
+
+    #[tokio::test]
+    async fn permanent_4xx_does_not_replay_or_wipe_spilled_wal_batches() -> TestResult {
+        // 1) 503 spills batch #1 to WAL.
+        // 2) 401, 403, 404, 400 on subsequent live exports MUST NOT trigger replay or delete WAL.
+        // 3) 200 on live batch #6 replays batch #1 intact.
+        let (base_url, accepted) = scripted_otlp(&[503, 401, 403, 404, 400, 200, 200]).await?;
+        let dir = tempdir()?;
+        let exporter = wal_exporter(&base_url, dir.path())?;
+
+        assert!(exporter
+            .export_logs_or_spill(&json!({"n": 1}), 1)
+            .await
+            .is_err());
+        let buffered_after_spill = exporter.wal_buffered_bytes();
+        assert!(buffered_after_spill > 0);
+
+        for n in 2..=5 {
+            exporter.export_logs_or_spill(&json!({"n": n}), 1).await?;
+            assert_eq!(
+                exporter.wal_buffered_bytes(),
+                buffered_after_spill,
+                "4xx refusal on batch {n} must not wipe spilled WAL records"
+            );
+        }
+        assert!(accepted.lock().is_empty());
+
+        exporter.export_logs_or_spill(&json!({"n": 6}), 1).await?;
+        assert_eq!(*accepted.lock(), [json!({"n": 6}), json!({"n": 1})]);
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replay_preserves_remaining_wal_on_auth_refusal_and_drops_poison_payload() -> TestResult
+    {
+        let dir = tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path()))?;
+        for n in 1..=4 {
+            let table = OtlpSignal::Logs.wal_key().to_string();
+            let payload = serde_json::to_vec(&json!({"n": n}))?;
+            wal.append_sync(&WalRecord { table, payload })?;
+        }
+        drop(wal);
+
+        // Batch 1 delivered (200), batch 2 malformed payload (400 -> dropped), batch 3 refused
+        // with 401 (stops replay, keeping batches 3 and 4 on disk).
+        let (base_url, accepted) = scripted_otlp(&[200, 400, 401, 200, 200]).await?;
+        let exporter = wal_exporter(&base_url, dir.path())?;
+
+        exporter.replay_spilled().await;
+        assert_eq!(*accepted.lock(), [json!({"n": 1})]);
+        let left = LocalDiskWal::open(WalConfig::new(dir.path()))?.read_all_sync()?;
+        let left: Vec<Vec<u8>> = left.into_iter().map(|(_, record)| record.payload).collect();
+        assert_eq!(
+            left,
+            [
+                serde_json::to_vec(&json!({"n": 3}))?,
+                serde_json::to_vec(&json!({"n": 4}))?,
+            ]
+        );
+
+        // Once auth recovers, batches 3 and 4 replay and drain the WAL.
+        exporter.replay_spilled().await;
+        assert_eq!(
+            *accepted.lock(),
+            [json!({"n": 1}), json!({"n": 3}), json!({"n": 4})]
+        );
+        assert_eq!(exporter.wal_buffered_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_error_body_is_truncated_to_bounded_snippet() -> TestResult {
+        let huge = "E".repeat(128 * 1024);
+        let app = Router::new().route(
+            "/otlp/v1/logs",
+            post(move || {
+                let body = huge.clone();
+                async move { (StatusCode::BAD_REQUEST, body) }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        tokio::spawn(axum::serve(listener, app).into_future());
+
+        let exporter = OtlpExporter::new(OtlpExporterConfig::new(format!("http://{addr}"), "tok"))?;
+        exporter
+            .export_logs_or_spill(&json!({"resourceLogs": []}), 1)
+            .await?;
+        let err = exporter.last_error().ok_or("expected last_error")?;
+        assert!(err.ends_with(&"E".repeat(200)), "{err}");
+        assert!(err.len() < 300, "snippet too long: {}", err.len());
+        Ok(())
     }
 }
