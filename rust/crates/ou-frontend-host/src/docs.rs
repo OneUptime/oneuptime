@@ -55,7 +55,7 @@ use handlers::{
     docs_as_markdown_dispatch, docs_glossary_json, docs_llms_full_txt, docs_llms_txt,
     docs_post_feedback, docs_post_found_nothing, docs_root_redirect, docs_search_index_json,
     docs_search_json, docs_sitemap, docs_static_asset, docs_tailwind_stylesheet,
-    docs_wildcard_dispatch, is_js_space, js_number, URI_COMPONENT,
+    docs_wildcard_dispatch, is_js_space, URI_COMPONENT,
 };
 pub use markdown::{
     add_english_anchor_aliases, apply_french_nbsp_in_html, expand_screen_addresses_in_markdown,
@@ -231,36 +231,6 @@ pub fn docs_language_direction(code: &str) -> &'static str {
         .map_or("ltr", |l| l.direction)
 }
 
-/// The docs language a language tag stands for, as ReaderLanguage.ts's toSupportedLanguage
-/// reads it after toReaderLanguage's trim: Traditional Chinese for zh-TW, zh-HK, zh-MO and
-/// zh-Hant; Simplified Chinese for any other `zh-` or `zh_` tag; the code itself when it is
-/// one; else its language part (`de-AT` is `de`; no, nb and nn are Norwegian). Lower-cased
-/// as JS lower-cases it. `None` for none.
-pub fn match_docs_language_tag(tag: &str) -> Option<&'static str> {
-    let trimmed = tag.trim_matches(is_js_space);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_lowercase();
-    if matches!(lower.as_str(), "zh-tw" | "zh-hk" | "zh-mo" | "zh-hant")
-        || lower.starts_with("zh-hant-")
-    {
-        return Some("zh-TW");
-    }
-    if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
-        return Some("zh-CN");
-    }
-    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
-    if let Some(exact) = supported(trimmed) {
-        return Some(exact.code);
-    }
-    let base = lower.split(['-', '_']).next().unwrap_or("");
-    if matches!(base, "no" | "nb" | "nn") {
-        return Some("no");
-    }
-    supported(base).map(|l| l.code)
-}
-
 /// The first `units` UTF-16 code units of `text`, as JS's `slice(0, units)` cuts it; a
 /// character whose two units the cut would part is left out whole.
 fn js_prefix(text: &str, units: usize) -> &str {
@@ -275,69 +245,17 @@ fn js_prefix(text: &str, units: usize) -> &str {
     &text[..end]
 }
 
-/// The docs language an `Accept-Language` header wants most, as ReaderLanguage.ts's
-/// getReaderLanguageFromAcceptLanguage reads it, English when it names none: its first 1024
-/// characters and 32 entries; each tag weighted by its first `q` (read as `Number()` reads
-/// it, held to 0..1; 1 without one); `*` and a tag weighted 0 left out; the most wanted
-/// first, in the order written when two are wanted as much.
-pub fn negotiate_docs_language(accept_language: Option<&str>) -> &'static str {
-    let header = js_prefix(accept_language.unwrap_or(""), 1024);
-    let mut weighted: Vec<(&str, f64)> = Vec::new();
-    for part in header.split(',').take(32) {
-        let mut pieces = part.split(';');
-        let tag = pieces.next().unwrap_or("").trim_matches(is_js_space);
-        if tag.is_empty() || tag == "*" {
-            continue;
-        }
-        let weight = pieces
-            .find_map(|param| {
-                let (name, value) = param.split_once('=')?;
-                name.trim_matches(is_js_space)
-                    .eq_ignore_ascii_case("q")
-                    .then(|| js_number(value))
-            })
-            .map_or(1.0, |w| {
-                if w.is_finite() {
-                    w.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            });
-        if weight > 0.0 {
-            weighted.push((tag, weight));
-        }
-    }
-    weighted.sort_by(|a, b| b.1.total_cmp(&a.1));
-    weighted
-        .iter()
-        .find_map(|(tag, _)| match_docs_language_tag(tag))
-        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
-}
-
-/// The docs language a request is answered in, as the Node docs server's `pickLanguage`
-/// (Index.ts) picks it: the address's language when it is one; else the first entry of
-/// `Accept-Language`, in the order written, whose primary subtag (lower-cased, before its
-/// first `-`) is a docs language; else English. It reads no q-values, and a tag whose
-/// primary subtag is no docs language (`zh-TW`, `nb-NO`) is passed over, as Node passes
-/// it over. [`negotiate_docs_language`] reads the header as `ReaderLanguage.ts` does.
+/// The docs language a request is answered in: the address's language when it is one; else the
+/// one its `Accept-Language` wants most, as every text of the server reads it (`zh-HK` is
+/// Traditional Chinese, `nb` Norwegian); else English.
 pub fn pick_docs_language(lang_param: Option<&str>, accept_language: Option<&str>) -> &'static str {
-    let supported = |code: &str| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code);
-    if let Some(lang) = lang_param.and_then(supported) {
-        return lang.code;
-    }
-    for part in accept_language.unwrap_or("").split(',') {
-        let code = part
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim_matches(is_js_space)
-            .to_lowercase();
-        let primary = code.split('-').next().unwrap_or("");
-        if let Some(lang) = supported(primary) {
-            return lang.code;
-        }
-    }
-    DEFAULT_DOCS_LANGUAGE
+    lang_param
+        .and_then(|code| SUPPORTED_DOCS_LANGUAGES.iter().find(|l| l.code == code))
+        .map(|language| language.code)
+        .or_else(|| {
+            ou_i18n::from_accept_language_among(accept_language?, is_supported_docs_language)
+        })
+        .unwrap_or(DEFAULT_DOCS_LANGUAGE)
 }
 
 /// A request's `Accept-Language`, as Node reads `req.headers["accept-language"]`: each

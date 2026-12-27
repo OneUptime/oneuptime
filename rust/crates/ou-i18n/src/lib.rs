@@ -120,6 +120,15 @@ pub fn to_reader_language(code: Option<&str>) -> &'static str {
 /// Parses an HTTP `Accept-Language` header into the best supported server locale
 /// (exact parity with `getReaderLanguageFromAcceptLanguage`).
 pub fn from_accept_language(header: &str) -> Option<&'static str> {
+    from_accept_language_among(header, |_| true)
+}
+
+/// The locale an `Accept-Language` header wants most of those `is_written_in` takes, for a text
+/// that not every locale has.
+pub fn from_accept_language_among(
+    header: &str,
+    is_written_in: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
     let bounded = if header.len() > MAX_ACCEPT_LANGUAGE_LENGTH {
         let mut end = MAX_ACCEPT_LANGUAGE_LENGTH;
         while end > 0 && !header.is_char_boundary(end) {
@@ -157,12 +166,10 @@ pub fn from_accept_language(header: &str) -> Option<&'static str> {
 
     weighted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
 
-    for (tag, _, _) in weighted {
-        if let Some(supported) = to_supported_language(tag) {
-            return Some(supported);
-        }
-    }
-    None
+    weighted
+        .into_iter()
+        .filter_map(|(tag, _, _)| to_supported_language(tag))
+        .find(|language| is_written_in(language))
 }
 
 /// Server-side translator for a specific locale.
@@ -608,6 +615,13 @@ mod tests {
             Some("es")
         );
         assert_eq!(from_accept_language("en;q=0.9"), Some("en"));
+        // The most wanted of the languages a text is written in.
+        let no_arabic = |language: &str| language != "ar";
+        assert_eq!(
+            from_accept_language_among("ar, zh-HK;q=0.8, fr;q=0.9", no_arabic),
+            Some("fr")
+        );
+        assert_eq!(from_accept_language_among("ar", no_arabic), None);
 
         // Plurals across English, French, Russian, Japanese, and fallback
         let en = ServerTranslator::for_reader(Some("en"));

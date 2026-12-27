@@ -4796,6 +4796,7 @@ dependencies = [
  "ou-domain-platform",
  "ou-frontend-host",
  "ou-http-kit",
+ "ou-i18n",
  "ou-notifications",
  "ou-runtime",
  "ou-schema-ir",

@@ -12,11 +12,10 @@ use ou_frontend_host::api_reference::{
 use ou_frontend_host::docs::{
     add_english_anchor_aliases, apply_french_nbsp_in_html, docs_language_direction,
     expand_screen_addresses_in_markdown, get_english_anchor_aliases, is_supported_docs_language,
-    localize_docs_href, match_docs_language_tag, negotiate_docs_language, read_bounded_report_body,
-    read_markdown_headings, render_docs_markdown, resolve_docs_permanent_redirect,
-    scrub_search_query_pii, slugify_heading, strip_leading_h1_line, DocsContentStore, DocsEngine,
-    DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
-    ScreenAsset, SUPPORTED_DOCS_LANGUAGES,
+    localize_docs_href, read_bounded_report_body, read_markdown_headings, render_docs_markdown,
+    resolve_docs_permanent_redirect, scrub_search_query_pii, slugify_heading,
+    strip_leading_h1_line, DocsContentStore, DocsEngine, DocsLocaleStrings, DocsNavGroup,
+    DocsNavLink, DocsPlaceholderContext, DocsScreenManifest, ScreenAsset, SUPPORTED_DOCS_LANGUAGES,
 };
 use ou_frontend_host::ingress::gzip_bytes_level5;
 use ou_frontend_host::spa::{
@@ -544,21 +543,11 @@ async fn spa_all_five_apps_custom_domains_feeds_csp_and_install_scripts(
 
 #[tokio::test]
 async fn docs_all_17_locales_markdown_redirects_search_feedback_and_glossary() -> TestResult {
-    // 1. All 17 locales, RTL Persian, BCP-47 tag matching & Accept-Language negotiation
+    // 1. All 17 locales, RTL Persian
     assert_eq!(SUPPORTED_DOCS_LANGUAGES.len(), 17);
     assert!(is_supported_docs_language("fa"));
     assert_eq!(docs_language_direction("fa"), "rtl");
     assert_eq!(docs_language_direction("en"), "ltr");
-    assert_eq!(match_docs_language_tag("zh-Hant-TW"), Some("zh-TW"));
-    assert_eq!(match_docs_language_tag("zh-Hans"), Some("zh-CN"));
-    assert_eq!(match_docs_language_tag("nb-NO"), Some("no"));
-    assert_eq!(match_docs_language_tag("fr-CA"), Some("fr"));
-    assert_eq!(match_docs_language_tag(""), None);
-    assert_eq!(
-        negotiate_docs_language(Some("es;q=0.4, ja;q=0.9, en;q=0.5")),
-        "ja"
-    );
-    assert_eq!(negotiate_docs_language(None), "en");
 
     // 2. Placeholders (release vs dev 1.0.0), callouts, screen manifest, French NBSP, English anchor aliases
     let rel_ctx = DocsPlaceholderContext {

@@ -448,10 +448,9 @@ async fn search_reads_its_limit_as_node_number_and_never_refuses_a_query() -> Te
 }
 
 #[tokio::test]
-async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() -> TestResult {
-    // Index.ts pickLanguage: the URL's language when it is one, else the first
-    // Accept-Language entry, in the order written, whose primary subtag is a docs
-    // language (q-values are not read), else English.
+async fn the_docs_root_and_raw_markdown_are_answered_in_the_readers_language() -> TestResult {
+    // The address's language when it is one, else the docs language Accept-Language wants
+    // most, else English.
     let app = router(engine_with(
         nav(),
         &[
@@ -464,11 +463,16 @@ async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() 
         ],
     ));
     for (accept, lang) in [
-        ("zh-TW,zh;q=0.9", "en"),
-        ("es;q=0.1, ja", "es"),
-        ("nb-NO, de;q=0.5", "de"),
+        ("zh-TW,zh;q=0.9", "zh-TW"),
+        ("zh-HK, zh;q=0.9, en;q=0.8", "zh-TW"),
+        ("zh-Hans-CN", "zh-CN"),
+        ("es;q=0.1, ja", "ja"),
+        ("nb-NO, de;q=0.5", "no"),
         ("DE-at", "de"),
-        ("*, fr", "fr"),
+        ("*, de;q=0, fr", "fr"),
+        // The docs are not written in Arabic, nor in Klingon.
+        ("ar, fr;q=0.8", "fr"),
+        ("x-klingon", "en"),
         (" , ", "en"),
     ] {
         let answer = get_with(&app, "/docs", header::ACCEPT_LANGUAGE, accept).await?;
@@ -487,7 +491,7 @@ async fn the_docs_root_and_raw_markdown_pick_a_language_as_node_pick_language() 
     );
 
     // /docs/as-markdown/:lang/:category/:page with a name that is no language
-    // reads the page in the reader's language, as pickLanguage picks it.
+    // reads the page in the reader's language.
     let german = get_with(
         &app,
         "/docs/as-markdown/xx/introduction/getting-started",
@@ -1056,26 +1060,6 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 }
 
 #[tokio::test]
-async fn negotiate_docs_language_reads_accept_language_as_reader_language_ts() -> TestResult {
-    use ou_frontend_host::docs::negotiate_docs_language;
-    // ReaderLanguage.ts getReaderLanguageFromAcceptLanguage, which the API
-    // reference reads the header with: most wanted first, in the order written
-    // when two are wanted as much; "*", a tag weighted 0 and a tag OneUptime
-    // does not write in are passed over.
-    assert_eq!(
-        negotiate_docs_language(Some("*, de;q=0, fr;level=1;q=0.4, ja;q=0.6, ko;q")),
-        "ko"
-    );
-    assert_eq!(negotiate_docs_language(Some("fr;q=0.5, it;q=0.5")), "fr");
-    assert_eq!(negotiate_docs_language(Some("xx, yy;q=0.5")), "en");
-    assert_eq!(
-        negotiate_docs_language(Some("x-klingon;q=1, nn;q=0.2")),
-        "no"
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
     let app = router(engine_with(nav(), &monitor_pages()));
 
@@ -1585,29 +1569,6 @@ async fn markdown_is_drawn_with_its_images_links_headings_and_callouts() -> Test
 
     // A page of one line has no body.
     assert_eq!(render("# Only a title", "en", "en"), "");
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_language_tag_and_its_weight_are_read_as_reader_language_ts_reads_them() -> TestResult {
-    use ou_frontend_host::docs::{match_docs_language_tag, negotiate_docs_language};
-    // toSupportedLanguage: only zh-TW, zh-HK, zh-MO and zh-Hant are Traditional
-    // Chinese; any other "zh-" or "zh_" tag is Simplified Chinese.
-    assert_eq!(match_docs_language_tag("zh_TW"), Some("zh-CN"));
-    assert_eq!(match_docs_language_tag("zh_HK"), Some("zh-CN"));
-    assert_eq!(match_docs_language_tag("ZH-mo"), Some("zh-TW"));
-    // A tag is lower-cased as JS lower-cases it: the Kelvin sign is a "k".
-    assert_eq!(match_docs_language_tag("\u{212A}O"), Some("ko"));
-    assert_eq!(match_docs_language_tag(" \u{FEFF}"), None);
-    // getAcceptLanguageTags: a weight is read as Number() reads it, and only the
-    // header's first 1024 characters are read.
-    assert_eq!(negotiate_docs_language(Some("de;q=0x1, fr;q=0.5")), "de");
-    assert_eq!(
-        negotiate_docs_language(Some("de;Q=0.2, fr;q=-0, it;q=Infinity, es")),
-        "es"
-    );
-    let long = format!("{}, de", "x".repeat(1100));
-    assert_eq!(negotiate_docs_language(Some(&long)), "en");
     Ok(())
 }
 

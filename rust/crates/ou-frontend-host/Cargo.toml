@@ -36,6 +36,7 @@ ou-config.workspace = true
 ou-db-pg.workspace = true
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
+ou-i18n.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
