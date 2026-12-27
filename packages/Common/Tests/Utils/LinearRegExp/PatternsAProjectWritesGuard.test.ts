@@ -147,12 +147,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
       "a project's record number prefixes (NumberPrefix: at most 20 letters, digits and - _ . : # /), each escaped with escapeRegExp to match itself, then a run of digits - literals, nothing repeated inside a repetition - run on a call's sentences",
   },
   {
-    file: "packages/Common/Utils/DataSecurity/DetectorPrefilter.ts",
-    count: 1,
-    builtFrom:
-      "a data type's pattern, a detector's own or one a project wrote, whose syntax JavaScript checks before toRe2Prefilter writes it as an RE2 expression; it is never run here, and ClickHouse runs the expression",
-  },
-  {
     file: "packages/Common/Utils/DeveloperDocs/TerraformSchema.ts",
     count: 1,
     builtFrom: "the words TERRAFORM_MIXED_CASE_WORDS lists",
@@ -192,12 +186,6 @@ const LISTED: ReadonlyArray<ListedFile> = [
     count: 1,
     builtFrom:
       "a Unicode property escape, \\p{gc=...} or \\p{sc=...}, of a category or script name the file lists (Go's tables), never a pattern's text; run on one character at a time, to read which characters the table holds",
-  },
-  {
-    file: "packages/Common/Utils/SecurityEvent/SecurityUserErasureUnnaming.ts",
-    count: 1,
-    builtFrom:
-      "the indicator types ThreatIntelIndicatorType lists, and the word indicator, each escaped with escapeRegExp to match itself, to read a threat intel match's (type, confidence N) (#11447)",
   },
   {
     file: "packages/Common/Utils/Telemetry/LogErrorPattern.ts",

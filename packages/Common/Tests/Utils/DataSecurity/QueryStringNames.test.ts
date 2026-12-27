@@ -1,19 +1,10 @@
 import { describe, expect, test } from "@jest/globals";
 import DataConfidence from "../../../Types/DataSecurity/DataConfidence";
-import {
-  DataSecurityOccurrenceExcerpt,
-  DataSecurityOccurrenceExcerptPart,
-  DataSecurityOccurrenceExcerptPartKind,
-} from "../../../Types/DataSecurity/DataSecurityApiTypes";
 import BUILT_IN_DETECTORS from "../../../Utils/DataSecurity/Detectors/Index";
 import {
   classifyField,
   FieldClassification,
 } from "../../../Utils/DataSecurity/FieldClassifier";
-import {
-  buildOccurrenceExcerpt,
-  maskSensitiveText,
-} from "../../../Utils/DataSecurity/OccurrenceExcerpt";
 import {
   findQueryStringNames,
   QueryStringName,
@@ -58,14 +49,6 @@ function personNames(
       return match.dataTypeId === "person-name";
     },
   );
-}
-
-function shownText(excerpt: DataSecurityOccurrenceExcerpt): string {
-  return excerpt.parts
-    .map((part: DataSecurityOccurrenceExcerptPart): string => {
-      return part.text;
-    })
-    .join("");
 }
 
 describe("a person's name a query parameter names", () => {
@@ -339,51 +322,6 @@ describe("hidden wherever a scan shows it", () => {
     expect(names!.maskedSamples).toEqual(["L****"]);
     expect(names!.foundByModel).toBeUndefined();
     expect(names!.foundByName).toBe(false);
-  });
-
-  test("a record's excerpt marks it where it is, masked, never shown", () => {
-    const excerpt: DataSecurityOccurrenceExcerpt = buildOccurrenceExcerpt({
-      value: urls[0]!,
-      dataTypeId: "person-name",
-      location: "http.url",
-    });
-    const shown: string = shownText(excerpt);
-
-    expect(
-      excerpt.parts.some((part: DataSecurityOccurrenceExcerptPart): boolean => {
-        return (
-          part.kind === DataSecurityOccurrenceExcerptPartKind.Match &&
-          part.text === "L****"
-        );
-      }),
-    ).toBe(true);
-    expect(shown).toContain("full_name=");
-    expect(shown).not.toContain("Lars");
-    expect(shown).not.toContain("Eriksson");
-  });
-
-  test("another finding's excerpt masks it too", () => {
-    const value: string =
-      "GET /contacts?full_name=Lars+Eriksson&email=lars%40example.com 201";
-    const shown: string = shownText(
-      buildOccurrenceExcerpt({
-        value,
-        dataTypeId: "email-address",
-        location: "http.url",
-      }),
-    );
-
-    expect(shown).not.toContain("Lars");
-    expect(shown).not.toContain("Eriksson");
-  });
-
-  test("a masked text never shows it", () => {
-    const masked: { text: string; isMasked: boolean } = maskSensitiveText(
-      urls[0]!,
-    );
-
-    expect(masked.isMasked).toBe(true);
-    expect(masked.text).not.toContain("Lars");
   });
 });
 

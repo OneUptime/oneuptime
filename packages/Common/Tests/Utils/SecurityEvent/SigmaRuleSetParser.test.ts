@@ -19,7 +19,6 @@ import SigmaRuleSetParser, {
   minimumCountFor,
   parseSigmaTimespan,
 } from "../../../Utils/SecurityEvent/Sigma/SigmaRuleSetParser";
-import { indexSigmaRules } from "../../../Utils/SecurityEvent/Sigma/SigmaRuleIndex";
 import { describe, expect, test } from "@jest/globals";
 import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
@@ -479,11 +478,18 @@ correlation:
   });
 
   test("the project's rules resolve them, by Sigma id or name, on or off", () => {
-    const resolveReference: (reference: string) => SigmaRule | undefined =
-      indexSigmaRules([
-        { id: "rule-1", sigmaRuleYaml: FAILED },
-        { id: "rule-2", sigmaRuleYaml: SUCCEEDED },
-      ]);
+    const parsedFailed: SigmaRule = SigmaRuleParser.parse(FAILED);
+    const parsedSucceeded: SigmaRule = SigmaRuleParser.parse(SUCCEEDED);
+    const byKey: Map<string, SigmaRule> = new Map<string, SigmaRule>([
+      ["11111111-1111-4111-8111-111111111111", parsedFailed],
+      ["failed_sign_in", parsedFailed],
+      ["successful_sign_in", parsedSucceeded],
+    ]);
+    const resolveReference: (reference: string) => SigmaRule | undefined = (
+      reference: string,
+    ): SigmaRule | undefined => {
+      return byKey.get(reference);
+    };
 
     const definition: DetectionRuleDefinition = SigmaRuleSetParser.parse(
       `title: Failures then success
@@ -511,6 +517,8 @@ correlation:
   });
 
   test("a reference nothing resolves is refused, naming it", () => {
+    const parsedFailed: SigmaRule = SigmaRuleParser.parse(FAILED);
+
     expect(() => {
       SigmaRuleSetParser.parse(
         `title: Failures then success
@@ -519,47 +527,15 @@ correlation:
   rules: [failed_sign_in, gone_rule]
   group-by: [principalUser]
   timespan: 10m`,
-        { resolveReference: indexSigmaRules([{ sigmaRuleYaml: FAILED }]) },
+        {
+          resolveReference: (reference: string): SigmaRule | undefined => {
+            return reference === "failed_sign_in" ? parsedFailed : undefined;
+          },
+        },
       );
     }).toThrow(
       'Sigma correlation "Failures then success": "gone_rule" is not in this YAML, nor the name or id of one of your detection rules.',
     );
-  });
-
-  test("the index leaves out the rule being saved, correlations, and rules that do not parse", () => {
-    const resolve: (reference: string) => SigmaRule | undefined =
-      indexSigmaRules(
-        [
-          { id: "self", sigmaRuleYaml: FAILED },
-          { id: "broken", sigmaRuleYaml: "title: [unclosed" },
-          {
-            id: "a-correlation",
-            sigmaRuleYaml: `title: Count
-name: a_correlation
-correlation:
-  type: event_count
-  rules: [x]
-  timespan: 5m
-  condition:
-    gte: 3`,
-          },
-          { id: "empty", sigmaRuleYaml: undefined },
-        ],
-        { excludeRuleId: "self" },
-      );
-
-    expect(resolve("failed_sign_in")).toBeUndefined();
-    expect(resolve("a_correlation")).toBeUndefined();
-  });
-
-  test("when two rules carry one name, the first is read", () => {
-    const resolve: (reference: string) => SigmaRule | undefined =
-      indexSigmaRules([
-        { sigmaRuleYaml: FAILED },
-        { sigmaRuleYaml: FAILED.replace("Failed sign-in", "Second copy") },
-      ]);
-
-    expect(resolve("failed_sign_in")?.title).toBe("Failed sign-in");
   });
 });
 

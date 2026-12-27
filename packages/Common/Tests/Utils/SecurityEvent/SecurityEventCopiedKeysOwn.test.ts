@@ -5,11 +5,6 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NormalizedSecurityEvent from "../../../Types/SecurityEvent/NormalizedSecurityEvent";
-import OcsfSeverity from "../../../Types/SecurityEvent/OcsfSeverity";
-import {
-  SecurityTelemetrySignal,
-  SecurityTelemetrySourceKind,
-} from "../../../Types/SecurityEvent/SecurityTelemetrySource";
 import {
   SECURITY_HUNT_MESSAGES,
   SecurityHuntFilters,
@@ -18,17 +13,6 @@ import {
 } from "../../../Types/SecurityEvent/SecurityHunt";
 import { readOwnValue } from "../../../Utils/LookupTable";
 import { parseKeyValuePairs } from "../../../Utils/Log/KeyValueParser";
-import { readGoogleWorkspaceActivity } from "../../../Utils/SecurityEvent/Connectors/GoogleWorkspaceNormalizer";
-import { toUdmEvent } from "../../../Utils/SecurityEvent/Destinations/GoogleSecOpsUdmMapper";
-import {
-  SecurityEventRecord,
-  readSecurityEventRecord,
-} from "../../../Utils/SecurityEvent/Destinations/SecurityEventRecord";
-import {
-  toEcsDocument,
-  toSentinelRecord,
-  toSplunkHecEvent,
-} from "../../../Utils/SecurityEvent/Destinations/SiemEventMappers";
 import CloudTrailLogParser from "../../../Utils/SecurityEvent/LogParsers/CloudTrailLogParser";
 import KubernetesAuditLogParser from "../../../Utils/SecurityEvent/LogParsers/KubernetesAuditLogParser";
 import { boundAttributes } from "../../../Utils/SecurityEvent/LogParsers/SecurityLogLine";
@@ -44,9 +28,6 @@ import {
 } from "../../../Utils/SecurityEvent/SecurityHuntSearch";
 import SigmaRuleParser from "../../../Utils/SecurityEvent/Sigma/SigmaRuleParser";
 import SigmaRuleSetParser from "../../../Utils/SecurityEvent/Sigma/SigmaRuleSetParser";
-import { buildTelemetrySecurityEvent } from "../../../Utils/SecurityEvent/TelemetryScan/TelemetrySecurityEvent";
-import { googleWorkspaceActivity } from "./Connectors/GoogleWorkspaceFixtures";
-import { securityEventRecord } from "./Destinations/SecurityEventRecordFixtures";
 import {
   auditEvent,
   cloudTrailRecord,
@@ -94,22 +75,6 @@ afterEach(() => {
   expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
 });
 
-// One key, decoded: `{ "<name>": <value> }`, the key the object's own.
-function decoded(name: string, value: unknown): JSONObject {
-  return JSON.parse(
-    `{${JSON.stringify(name)}:${JSON.stringify(value)}}`,
-  ) as JSONObject;
-}
-
-// Every inherited name as its own key, each with its own text.
-function everyName(prefix: string = "own"): JSONObject {
-  return JSON.parse(
-    `{${INHERITED_PROPERTY_NAMES.map((name: string): string => {
-      return `${JSON.stringify(name)}:${JSON.stringify(`${prefix} ${name}`)}`;
-    }).join(",")}}`,
-  ) as JSONObject;
-}
-
 function expectOwn(map: unknown, name: string, value: unknown): void {
   expect(Object.getPrototypeOf(map)).toBe(Object.prototype);
   expect({ name, value: readOwnValue(map as JSONObject, name) }).toEqual({
@@ -118,108 +83,7 @@ function expectOwn(map: unknown, name: string, value: unknown): void {
   });
 }
 
-describe("a telemetry signal's security event (buildTelemetrySecurityEvent)", () => {
-  test("every key the signal names is the event's own attribute", () => {
-    const event: NormalizedSecurityEvent = buildTelemetrySecurityEvent({
-      kind: SecurityTelemetrySourceKind.NetworkFlows,
-      signal: SecurityTelemetrySignal.PortScan,
-      time: new Date("2026-10-27T10:00:00.000Z"),
-      eventUid: "flow:port-scan:a:b:w",
-      classUid: 4001,
-      activityName: "Traffic",
-      statusName: "",
-      severity: OcsfSeverity.Medium,
-      message: "Port scan",
-      attributes: everyName(),
-    });
-
-    for (const name of INHERITED_PROPERTY_NAMES) {
-      expectOwn(event.attributes, name, `own ${name}`);
-    }
-  });
-});
-
-describe("a stored security event, as the destinations read and send it", () => {
-  function storedRecord(attributes: JSONObject): SecurityEventRecord {
-    return readSecurityEventRecord({
-      _id: "0192f1a0-0000-7000-8000-000000000101",
-      time: "2026-10-19 10:00:00.000",
-      eventUid: "evt-1",
-      className: "Base Event",
-      attributes,
-    });
-  }
-
-  test.each(INHERITED_PROPERTY_NAMES)(
-    "an attribute named %s is read as the record's own",
-    (name: string) => {
-      const record: SecurityEventRecord = storedRecord(
-        JSON.parse(
-          `{${JSON.stringify(name)}:"x","team":"payments"}`,
-        ) as JSONObject,
-      );
-
-      expectOwn(record.attributes, name, "x");
-      expect(Object.keys(record.attributes)).toEqual([name, "team"]);
-    },
-  );
-
-  test.each(INHERITED_PROPERTY_NAMES)(
-    "an attribute named %s is in what Splunk, Sentinel and Elastic are sent",
-    (name: string) => {
-      const record: SecurityEventRecord = storedRecord(
-        decoded(name, "the value"),
-      );
-      const attribute: string = `${JSON.stringify(name)}:"the value"`;
-
-      expect(
-        JSON.stringify(toSplunkHecEvent(record, { sourceType: "oneuptime" })),
-      ).toContain(attribute);
-      expect(JSON.stringify(toSentinelRecord(record))).toContain(attribute);
-      // Elastic keeps a source's many attributes as one JSON text.
-      expect(
-        JSON.parse(
-          (toEcsDocument(record)["oneuptime"] as JSONObject)[
-            "attributes"
-          ] as string,
-        ),
-      ).toEqual(decoded(name, "the value"));
-    },
-  );
-
-  test.each(INHERITED_PROPERTY_NAMES)(
-    "an attribute named %s is one of Google SecOps' additional fields, never taken as one of OneUptime's own",
-    (name: string) => {
-      const additional: JSONObject = toUdmEvent(
-        securityEventRecord({
-          attributes: decoded(name, "the value") as Record<string, string>,
-        }),
-      )["additional"] as JSONObject;
-
-      expectOwn(additional, name, "the value");
-      expect(additional["oneuptime_event_id"]).toBe(
-        "0192f1a0-0000-7000-8000-000000000101",
-      );
-    },
-  );
-});
-
 describe("a vendor's record, as the security log parsers keep it", () => {
-  test.each(INHERITED_PROPERTY_NAMES)(
-    "a Google Workspace activity's field named %s is one of the event's attributes",
-    (name: string) => {
-      const readings: ReturnType<typeof readGoogleWorkspaceActivity> =
-        readGoogleWorkspaceActivity(
-          googleWorkspaceActivity("login", "login_success", [], {
-            [name]: "the activity's own",
-          }),
-        );
-
-      expect(readings).toHaveLength(1);
-      expectOwn(readings[0]!.attributes, name, "the activity's own");
-    },
-  );
-
   test.each(INHERITED_PROPERTY_NAMES)(
     "a CloudTrail record's field named %s is one of the event's attributes",
     (name: string) => {
