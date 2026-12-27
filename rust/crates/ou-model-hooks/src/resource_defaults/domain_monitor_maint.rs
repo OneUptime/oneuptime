@@ -1,12 +1,11 @@
 //! DomainHooks, MonitorHooks, and ScheduledMaintenanceHooks.
 
 use super::monitor_lifecycle_helpers::{
-    apply_update_provenance_and_tie_source, delete_status_page_resources_of_monitors,
-    extract_monitor_step_ids, find_bound_network_device_ids, is_written, lifts_a_pause,
-    make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
-    stamp_create_provenance_and_tie_source, tell_probes_of_next_checks,
-    validate_incoming_email_custom_local_part_create,
-    validate_incoming_email_custom_local_part_update, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
+    apply_update_provenance_and_tie_source, check_custom_local_part,
+    delete_status_page_resources_of_monitors, extract_monitor_step_ids,
+    find_bound_network_device_ids, is_written, lifts_a_pause, make_due_now_for_monitors,
+    prune_stale_last_monitoring_log_entries, stamp_create_provenance_and_tie_source,
+    tell_probes_of_next_checks, NextCheck, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::written_with_monitor::{
     announce_probes, first_status_starts_at, first_status_to_write, is_quiet, misses_its_probes,
@@ -294,6 +293,8 @@ pub struct MonitorHooks {
     /// Optional cache for marking probes pending when pauses lift or intervals change, and where
     /// the ingest endpoint reads which keys are monitors'.
     pub(super) cache: Option<Arc<dyn HookCache>>,
+    /// The domain that the addresses of Incoming Email monitors are on.
+    pub(super) inbound_email_domain: Option<String>,
 }
 
 impl std::fmt::Debug for MonitorHooks {
@@ -314,12 +315,19 @@ impl MonitorHooks {
             postgres,
             feeds,
             cache: None,
+            inbound_email_domain: None,
         }
     }
 
     /// Attaches a Valkey/cache backend for probe pending-work hints and the monitors' keys.
     pub fn with_cache(mut self, cache: Option<Arc<dyn HookCache>>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// The same, of a server whose incoming emails are sent to `domain`.
+    pub fn with_inbound_email_domain(mut self, domain: Option<String>) -> Self {
+        self.inbound_email_domain = domain;
         self
     }
 
@@ -916,15 +924,6 @@ impl ModelHooks for MonitorHooks {
                 .insert("monitoringInterval".to_string(), normalized);
         }
 
-        if create_by.data.contains_key("incomingEmailCustomLocalPart") {
-            validate_incoming_email_custom_local_part_create(
-                ctx,
-                &mut create_by.data,
-                &monitor_type,
-            )
-            .await?;
-        }
-
         if monitor_type == "Server" && is_missing_str(create_by.data.get("serverMonitorSecretKey"))
         {
             create_by.data.insert(
@@ -1112,9 +1111,8 @@ impl ModelHooks for MonitorHooks {
             update_by.writes.push(Arc::new(ReadersCopy));
         }
 
-        if update_by.data.contains_key("incomingEmailCustomLocalPart") {
-            validate_incoming_email_custom_local_part_update(ctx, &mut update_by).await?;
-        }
+        let inbound_domain = self.inbound_email_domain.as_deref();
+        check_custom_local_part(ctx, &mut update_by, inbound_domain).await?;
 
         read_written_steps(&mut update_by.data)?;
         let writes_steps = update_by

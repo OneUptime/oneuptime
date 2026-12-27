@@ -1030,125 +1030,7 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     assert!(pruned_log.get("stale-step").is_none());
     assert!(check_times.is_none());
 
-    // 5. incomingEmailCustomLocalPart validation & normalization.
-    let email_mon_1 = create_row(
-        &svc,
-        "Monitor",
-        json!({
-            "projectId": project_id,
-            "name": "Email Mon 1",
-            "monitorType": "Incoming Email",
-        }),
-        &owner,
-    )
-    .await?;
-    let email_1_uuid = Uuid::parse_str(&id_of(&email_mon_1)?)?;
-    let email_mon_2 = create_row(
-        &svc,
-        "Monitor",
-        json!({
-            "projectId": project_id,
-            "name": "Email Mon 2",
-            "monitorType": "Incoming Email",
-        }),
-        &owner,
-    )
-    .await?;
-    let email_2_uuid = Uuid::parse_str(&id_of(&email_mon_2)?)?;
-
-    // Reserved name rejected.
-    let res_err = svc
-        .update_by(
-            monitor_table,
-            UpdateBy::by_id(
-                email_1_uuid,
-                json!({ "incomingEmailCustomLocalPart": "admin" })
-                    .as_object()
-                    .cloned()
-                    .ok_or("map")?,
-                owner.clone(),
-            ),
-        )
-        .await;
-    assert!(matches!(res_err, Err(DbError::BadData(msg)) if msg.contains("reserved")));
-
-    // Non-Incoming-Email monitor rejected.
-    let non_email_err = svc
-        .update_by(
-            monitor_table,
-            UpdateBy::by_id(
-                web_mon_uuid,
-                json!({ "incomingEmailCustomLocalPart": "alerts-desk" })
-                    .as_object()
-                    .cloned()
-                    .ok_or("map")?,
-                owner.clone(),
-            ),
-        )
-        .await;
-    assert!(
-        matches!(non_email_err, Err(DbError::BadData(msg)) if msg.contains("Incoming Email monitors"))
-    );
-
-    // Valid name normalized to lowercase.
-    svc.update_by(
-        monitor_table,
-        UpdateBy::by_id(
-            email_1_uuid,
-            json!({ "incomingEmailCustomLocalPart": "Alerts-Desk" })
-                .as_object()
-                .cloned()
-                .ok_or("map")?,
-            owner.clone(),
-        ),
-    )
-    .await?;
-    let stored_local: Option<String> = sqlx::query_scalar(
-        r#"SELECT "incomingEmailCustomLocalPart" FROM "Monitor" WHERE "_id" = $1"#,
-    )
-    .bind(email_1_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(stored_local.as_deref(), Some("alerts-desk"));
-
-    // Duplicate across monitors rejected.
-    let dup_err = svc
-        .update_by(
-            monitor_table,
-            UpdateBy::by_id(
-                email_2_uuid,
-                json!({ "incomingEmailCustomLocalPart": "alerts-desk" })
-                    .as_object()
-                    .cloned()
-                    .ok_or("map")?,
-                owner.clone(),
-            ),
-        )
-        .await;
-    assert!(matches!(dup_err, Err(DbError::BadData(msg)) if msg.contains("already used")));
-
-    // Clearing with "" sets NULL.
-    svc.update_by(
-        monitor_table,
-        UpdateBy::by_id(
-            email_1_uuid,
-            json!({ "incomingEmailCustomLocalPart": "" })
-                .as_object()
-                .cloned()
-                .ok_or("map")?,
-            owner.clone(),
-        ),
-    )
-    .await?;
-    let cleared_local: Option<String> = sqlx::query_scalar(
-        r#"SELECT "incomingEmailCustomLocalPart" FROM "Monitor" WHERE "_id" = $1"#,
-    )
-    .bind(email_1_uuid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(cleared_local, None);
-
-    // 6. Template provenance & networkDeviceTieSource + policy release on non-root unlink.
+    // 5. Template provenance & networkDeviceTieSource + policy release on non-root unlink.
     let template_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
@@ -1243,7 +1125,51 @@ async fn a4_t2_12_monitor_delete_interval_email_provenance_and_reschedule_hooks(
     assert_eq!(cleared_pol, None);
     assert_eq!(released_pol, Some(policy_id));
 
-    // 7. Deleting monitor deletes StatusPageResource rows & refreshes bound NetworkDevice + site rollup.
+    // Several at once, as a workflow changes them: each keeps the template it was made from, and
+    // is let go by the policy it had.
+    let other_template = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorTemplate" ("_id", "version", "projectId", "templateName", "slug", "monitorType")
+           VALUES ($1, 1, $2, 'Port Tpl', 'port-tpl', 'Manual')"#,
+    )
+    .bind(other_template)
+    .bind(project_uuid)
+    .execute(&pool)
+    .await?;
+    let monitors: Vec<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorTemplateId", "networkAlertPolicyId")
+           SELECT 1, $1, 'Many ' || n, 'many-' || n, 'Manual', $2, template, policy
+           FROM unnest($3::uuid[], $4::uuid[]) WITH ORDINALITY AS made(template, policy, n)
+           RETURNING "_id""#,
+    )
+    .bind(project_uuid)
+    .bind(status_id)
+    .bind([template_id, template_id, other_template])
+    .bind([None, Some(policy_id), None])
+    .fetch_all(&pool)
+    .await?;
+    let many = obj(json!({ "_id": { "_type": "Includes", "value": monitors } }))?;
+    let moved = obj(json!({ "monitorTemplateId": other_template }))?;
+    let update = UpdateBy::new(many, moved, owner.clone());
+    assert_eq!(svc.update_by(monitor_table, update).await?, 3);
+    let origins: Vec<[Option<Uuid>; 4]> = sqlx::query_scalar(
+        r#"SELECT ARRAY["monitorTemplateId", "createdFromMonitorTemplateId", "networkAlertPolicyId", "releasedFromNetworkAlertPolicyId"]
+           FROM "Monitor" WHERE "_id" = ANY($1) ORDER BY "name""#,
+    )
+    .bind(&monitors)
+    .fetch_all(&pool)
+    .await?;
+    let (new, old, policy) = (Some(other_template), Some(template_id), Some(policy_id));
+    assert_eq!(
+        origins,
+        [
+            [new, old, None, None],
+            [new, old, None, policy],
+            [new, None, None, None],
+        ]
+    );
+
+    // 6. Deleting monitor deletes StatusPageResource rows & refreshes bound NetworkDevice + site rollup.
     let sp = create_row(
         &svc,
         "StatusPage",

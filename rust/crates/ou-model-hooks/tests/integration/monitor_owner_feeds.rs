@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::testing::{owed_notices, Outage};
+use ou_db_pg::testing::{owed_notices, until_a_statement_waits, Outage};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
@@ -467,6 +467,44 @@ async fn an_owner_rule_s_entry_names_nobody_and_a_monitor_that_is_gone_loses_its
     let events: Vec<&str> = entries.iter().map(|(event, ..)| event.as_str()).collect();
     let expected = ["OwnerUserAdded", "OwnerTeamAdded", "OwnerTeamRemoved"];
     assert_eq!(events, expected);
+    Ok(())
+}
+
+/// Two people remove an owner at the same moment, one of them together with another owner: each
+/// removal is told by who made it, and by nobody else.
+#[tokio::test]
+async fn an_owner_whom_somebody_else_removed_meanwhile_is_not_told_of_twice() -> TestResult {
+    let Some((_database, pool)) = database().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let recorder = Arc::new(Recorder::default());
+    let service = service(&pool, &recorder)?;
+    let ada = add_owner(&service, "MonitorOwnerUser", "userId", ADA, &bo()).await?;
+    let himself = add_owner(&service, "MonitorOwnerUser", "userId", BO, &bo()).await?;
+    let mut somebody_else = pool.begin().await?;
+    sqlx::query(r#"DELETE FROM "MonitorOwnerUser" WHERE "_id" = $1"#)
+        .bind(ada)
+        .execute(&mut *somebody_else)
+        .await?;
+    let both = row(json!({"_id": {"_type": "Includes", "value": [ada, himself]}}));
+    let delete = service.delete_by(table("MonitorOwnerUser")?, DeleteBy::new(both, bo()));
+    let (removed, committed) = tokio::join!(delete, async {
+        until_a_statement_waits(&pool).await?;
+        somebody_else.commit().await?;
+        TestResult::Ok(())
+    });
+    committed?;
+    assert_eq!(removed?, 1);
+    let mut told = feed(&pool).await?;
+    told.retain(|(event, ..)| event == "OwnerUserRemoved");
+    let [(_, markdown, ..)] = told.as_slice() else {
+        return Err(format!("{told:?}").into());
+    };
+    assert!(markdown.contains("Bo Owner"), "{markdown}");
+    // Nor by the job of its line, later.
+    let owed = owed_notices(&pool, RECORD_LINE_OWED_JOB).await?;
+    assert!(owed.is_empty(), "{owed:?}");
     Ok(())
 }
 

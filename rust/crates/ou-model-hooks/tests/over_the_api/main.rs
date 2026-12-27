@@ -12,6 +12,7 @@ mod custom_domains;
 mod databases;
 mod domains;
 mod linked_alerts;
+mod monitor_addresses;
 mod monitor_parents;
 mod monitor_steps;
 mod on_call_policies;

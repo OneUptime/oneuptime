@@ -875,6 +875,9 @@ rust/crates/ou-data-classifier/src/path_pattern.rs
 rust/crates/ou-data-classifier/src/regexp/mod.rs
   Regex::is_compiled - leftover
 
+rust/crates/ou-db-pg/src/service/mod.rs
+  PgService::register_hooks - leftover
+
 rust/crates/ou-delivery-ledger/src/dispatch.rs
   DeliveryDispatch::failure_reason - leftover
   DeliveryDispatch::is_ended - leftover
@@ -1166,6 +1169,9 @@ rust/crates/ou-domain-incidents/src/policy_runs/schedule_roster.rs
 
 rust/crates/ou-domain-incidents/src/postmortem.rs
   create_state_change_feed_items - leftover
+
+rust/crates/ou-domain-incidents/src/readiness/removal.rs
+  DomainPagingMethods::new - leftover
 
 rust/crates/ou-domain-incidents/src/record_on_call/mod.rs
   reevaluate_waiting_runs_on_record_change - leftover
@@ -2066,9 +2072,6 @@ rust/crates/ou-markdown/src/email.rs
   EmailSize::get_field_size_in_bytes - leftover
   EmailSize::get_html_size_in_bytes - leftover
   EmailSize::get_record_link - leftover
-
-rust/crates/ou-markdown/src/escape/mod.rs
-  SafeHtml - leftover
 
 rust/crates/ou-markdown/src/fit.rs
   MAX_DISCORD_MESSAGE_LENGTH - leftover

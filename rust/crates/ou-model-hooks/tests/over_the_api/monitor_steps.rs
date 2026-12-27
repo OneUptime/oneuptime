@@ -16,7 +16,7 @@ async fn record(server: &Server, project: &str, table: &str) -> TestResult<Strin
             ", '#2ab57d', 1, true",
         ),
         "IncidentSeverity" | "AlertSeverity" => (r#", "color", "order""#, ", '#fd625e', 1"),
-        "Label" => (r#", "color""#, ", '#fd625e'"),
+        "Label" | "IncidentRole" => (r#", "color""#, ", '#fd625e'"),
         _ => ("", ""),
     };
     let insert = format!(
@@ -356,7 +356,7 @@ async fn an_address_or_a_port_that_is_none_is_refused_and_any_other_is_kept() ->
 
 /// The keys a criteria names records under, each with what a refusal calls the record and its
 /// place, and the table it is kept in.
-const NAMED: [(&str, &str, &str, &str); 8] = [
+const NAMED: [(&str, &str, &str, &str); 10] = [
     (
         "status",
         "Monitor Status",
@@ -379,6 +379,13 @@ const NAMED: [(&str, &str, &str, &str); 8] = [
     ("ownerTeamIds", "Team", "incident owner team", "Team"),
     ("ownerUserIds", "User", "incident owner user", "User"),
     (
+        "roleId",
+        "Incident Role",
+        "incident member role",
+        "IncidentRole",
+    ),
+    ("userId", "User", "incident member", "User"),
+    (
         "alertSeverityId",
         "Alert Severity",
         "alert severity",
@@ -400,6 +407,10 @@ fn naming(key: &str, id: &str) -> Value {
         }
         "alertLabelIds" => {
             json!({ "createAlerts": true, "alerts": [{ "title": "Down", "labelIds": [id] }] })
+        }
+        "roleId" | "userId" => {
+            let member = json!([{ key: object_id }]);
+            json!({ "createIncidents": true, "incidents": [{ "title": "Down", "incidentMemberRoles": member }] })
         }
         list => {
             json!({ "createIncidents": true, "incidents": [{ "title": "Down", list: [object_id] }] })

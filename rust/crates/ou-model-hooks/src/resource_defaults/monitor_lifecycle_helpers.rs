@@ -9,7 +9,6 @@ use super::{
 use crate::monitoring_interval::{next_check_after, telemetry_next_run_at};
 use crate::probe_pending_work;
 use async_trait::async_trait;
-use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::relation_id;
 use ou_db_pg::writes_with_record::WritesWithRecord;
@@ -26,6 +25,8 @@ fn root_no_hooks() -> InteractionProps {
     InteractionProps::root_no_hooks()
 }
 
+/// The name of an Incoming Email monitor's address of its own, the part before the @.
+const CUSTOM_LOCAL_PART: &str = "incomingEmailCustomLocalPart";
 const GENERATED_LOCAL_PART_PREFIX: &str = "monitor-";
 const WORKFLOW_LOCAL_PART_PREFIX: &str = "workflow-";
 const CUSTOM_LOCAL_PART_MIN_LENGTH: usize = 3;
@@ -124,10 +125,7 @@ fn normalize_custom_local_part(raw: &str, inbound_domain: Option<&str>) -> Resul
     let mut local_part = raw.trim().to_ascii_lowercase();
     if let Some(at_idx) = local_part.rfind('@') {
         let domain = &local_part[at_idx + 1..];
-        let configured = inbound_domain
-            .map(|d| d.trim().to_ascii_lowercase())
-            .filter(|d| !d.is_empty());
-        let Some(expected_domain) = configured else {
+        let Some(expected_domain) = inbound_domain.map(str::to_ascii_lowercase) else {
             return Err(DbError::BadData(
                 "Please enter only the part of the email address before the @.".to_string(),
             ));
@@ -145,164 +143,70 @@ fn normalize_custom_local_part(raw: &str, inbound_domain: Option<&str>) -> Resul
     Ok(local_part)
 }
 
-fn inbound_email_domain_from_env() -> Option<String> {
-    EnvSource::from_process_env()
-        .ok()
-        .and_then(|env| env.get_non_empty("INBOUND_EMAIL_DOMAIN"))
-}
-
-/// Validates and normalizes `incomingEmailCustomLocalPart` on create (when present in payload).
-pub(super) async fn validate_incoming_email_custom_local_part_create(
-    ctx: HookContext<'_>,
-    data: &mut PgRow,
-    monitor_type: &str,
-) -> Result<(), DbError> {
-    let Some(raw_val) = data.get("incomingEmailCustomLocalPart") else {
-        return Ok(());
-    };
-    if raw_val.is_null() || raw_val.as_str() == Some("") {
-        data.insert("incomingEmailCustomLocalPart".to_string(), Value::Null);
-        return Ok(());
-    }
-    let Some(raw) = raw_val.as_str() else {
-        return Err(DbError::BadData(
-            "Incoming email custom address must be a string.".to_string(),
-        ));
-    };
-    let inbound_domain = inbound_email_domain_from_env();
-    let local_part = normalize_custom_local_part(raw, inbound_domain.as_deref())?;
-    if monitor_type != "Incoming Email" {
-        return Err(DbError::BadData(
-            "Custom email addresses can only be set on Incoming Email monitors.".to_string(),
-        ));
-    }
-    data.insert(
-        "incomingEmailCustomLocalPart".to_string(),
-        Value::String(local_part.clone()),
-    );
-
-    let mut query = Map::new();
-    query.insert(
-        "incomingEmailCustomLocalPart".to_string(),
-        Value::String(local_part.clone()),
-    );
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    let holders = ctx
-        .service
-        .find_by(
-            ctx.table,
-            query,
-            Some(&select),
-            None,
-            0,
-            1,
-            &root_no_hooks(),
-            false,
-        )
-        .await?
-        .rows;
-    if !holders.is_empty() {
-        let address = match inbound_domain.as_deref() {
-            Some(domain) => format!("{local_part}@{domain}"),
-            None => local_part,
-        };
-        return Err(DbError::BadData(format!(
-            "The email address {address} is already used by another monitor. Please choose a different name."
-        )));
-    }
-    Ok(())
-}
-
-/// Validates and normalizes `incomingEmailCustomLocalPart` on update
-/// (`MonitorService.validateIncomingEmailCustomLocalPartUpdate`).
-pub(super) async fn validate_incoming_email_custom_local_part_update(
+/// Checks the address of its own that an update gives an Incoming Email monitor, and keeps its name
+/// as mail servers compare it (`MonitorService.validateIncomingEmailCustomLocalPartUpdate`). An
+/// address is one monitor's in the whole installation. A new monitor is given none.
+pub(super) async fn check_custom_local_part(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
+    inbound_domain: Option<&str>,
 ) -> Result<(), DbError> {
-    let Some(raw_val) = update_by.data.get("incomingEmailCustomLocalPart") else {
+    let local_part = match update_by.data.get(CUSTOM_LOCAL_PART) {
+        None => return Ok(()),
+        Some(Value::Null) => None,
+        Some(Value::String(raw)) if raw.is_empty() => None,
+        Some(Value::String(raw)) => Some(normalize_custom_local_part(raw, inbound_domain)?),
+        Some(_) => {
+            return Err(DbError::BadData(
+                "Incoming email custom address must be a string.".to_string(),
+            ))
+        }
+    };
+    let column = CUSTOM_LOCAL_PART.to_string();
+    update_by.data.insert(column.clone(), json!(local_part));
+    let Some(local_part) = local_part else {
         return Ok(());
     };
-    if raw_val.is_null() || raw_val.as_str() == Some("") {
-        update_by
-            .data
-            .insert("incomingEmailCustomLocalPart".to_string(), Value::Null);
-        return Ok(());
-    }
-    let Some(raw) = raw_val.as_str() else {
-        return Err(DbError::BadData(
-            "Incoming email custom address must be a string.".to_string(),
-        ));
-    };
-    let inbound_domain = inbound_email_domain_from_env();
-    let local_part = normalize_custom_local_part(raw, inbound_domain.as_deref())?;
-    update_by.data.insert(
-        "incomingEmailCustomLocalPart".to_string(),
-        Value::String(local_part.clone()),
-    );
 
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    select.insert("monitorType".to_string(), Value::Bool(true));
-    let matched = ctx
+    let select = ["_id", "monitorType"].map(|column| (column.to_string(), Value::Bool(true)));
+    let monitors = ctx
         .service
-        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &Map::from_iter(select))
         .await?;
-    if matched.len() > 1 {
-        return Err(DbError::BadData(
-            "A custom email address can only be set on one monitor at a time.".to_string(),
-        ));
-    }
-    let Some(target) = matched.first() else {
-        return Ok(());
+    let monitor = match monitors.as_slice() {
+        [] => return Ok(()),
+        [monitor] => monitor,
+        _ => {
+            return Err(DbError::BadData(
+                "A custom email address can only be set on one monitor at a time.".to_string(),
+            ))
+        }
     };
-    let target_type = extract_str(target.get("monitorType")).unwrap_or_default();
-    if target_type != "Incoming Email" {
+    if extract_str(monitor.get("monitorType")).as_deref() != Some("Incoming Email") {
         return Err(DbError::BadData(
             "Custom email addresses can only be set on Incoming Email monitors.".to_string(),
         ));
     }
-    let target_id = target
-        .get("_id")
-        .and_then(relation_id::read)
-        .unwrap_or_default();
 
-    let mut query = Map::new();
-    query.insert(
-        "incomingEmailCustomLocalPart".to_string(),
-        Value::String(local_part.clone()),
-    );
-    let mut holder_select = Map::new();
-    holder_select.insert("_id".to_string(), Value::Bool(true));
+    let query = Map::from_iter([(column, json!(local_part))]);
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let props = root_no_hooks();
     let holders = ctx
         .service
-        .find_by(
-            ctx.table,
-            query,
-            Some(&holder_select),
-            None,
-            0,
-            2,
-            &root_no_hooks(),
-            false,
-        )
+        .find_by(ctx.table, query, Some(&select), None, 0, 1, &props, false)
         .await?
         .rows;
-    let taken_by_other = holders.iter().any(|h| {
-        h.get("_id")
-            .and_then(relation_id::read)
-            .is_some_and(|hid| !hid.eq_ignore_ascii_case(&target_id))
-    });
-    if taken_by_other {
-        let address = match inbound_domain.as_deref() {
-            Some(domain) => format!("{local_part}@{domain}"),
-            None => local_part,
-        };
-        return Err(DbError::BadData(format!(
-            "The email address {address} is already used by another monitor. Please choose a different name."
-        )));
+    let id_of = |monitor: &PgRow| monitor.get("_id").and_then(relation_id::read);
+    if holders.iter().all(|holder| id_of(holder) == id_of(monitor)) {
+        return Ok(());
     }
-    Ok(())
+    let address = match inbound_domain {
+        Some(domain) => format!("{local_part}@{domain}"),
+        None => local_part,
+    };
+    Err(DbError::BadData(format!(
+        "The email address {address} is already used by another monitor. Please choose a different name."
+    )))
 }
 
 // ============================================================================
