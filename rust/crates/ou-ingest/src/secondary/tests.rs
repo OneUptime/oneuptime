@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{NaiveDateTime, SecondsFormat, TimeDelta};
+use chrono::{NaiveDateTime, SecondsFormat};
 use ou_network_events::syslog::message::parse_syslog_message_received_at;
 
 fn otlp_attribute(record: &OtlpLogRecord, key: &str) -> Option<String> {
@@ -22,11 +22,9 @@ fn received() -> DateTime<Utc> {
     at("2026-12-11T22:14:20Z")
 }
 
-fn row_attribute(row: &Value, key: &str) -> Option<String> {
-    row["attributes"]
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_string)
+/// The record that a line is stored as when it is posted and names no network device.
+fn record_of(msg: &ParsedSyslogMessage) -> OtlpLogRecord {
+    syslog_to_otlp_record(msg, &SyslogReading::without_device(msg), None, received()).2
 }
 
 /// The keys Node's `SyslogAttribute` names, and those this server wrote in their place.
@@ -57,8 +55,7 @@ const KEYS_NODE_NEVER_WROTE: [&str; 7] = [
 const RFC5424_LINE: &str = r#"<165>1 2026-12-11T22:14:15.003Z mymachine.example.com evntslog 1234 ID47 [exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"] An application event"#;
 
 #[test]
-fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn a_syslog_line_is_stored_under_node_keys() -> Result<(), Box<dyn std::error::Error>> {
     let msg = parse_syslog_message(RFC5424_LINE).ok_or("the line is read")?;
     assert_eq!(
         msg.structured_data_raw.as_deref(),
@@ -66,7 +63,6 @@ fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
             r#"[exampleSDID@32473 iut="3" eventSource="Application"][examplePriority@32473 class="high"]"#
         )
     );
-    let row = syslog_to_log_row("project-1", &msg);
     let (service, _, record) =
         syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, received());
     let expected = [
@@ -94,28 +90,20 @@ fn a_syslog_line_is_stored_under_node_keys_on_both_syslog_paths(
     ];
     for (key, value) in expected {
         assert_eq!(
-            row_attribute(&row, key).as_deref(),
-            Some(value),
-            "row {key}"
-        );
-        assert_eq!(
             otlp_attribute(&record, key).as_deref(),
             Some(value),
-            "OTLP {key}"
+            "{key}"
         );
     }
     for key in NODE_SYSLOG_KEYS {
-        assert!(row_attribute(&row, key).is_some(), "row {key}");
+        assert!(otlp_attribute(&record, key).is_some(), "{key}");
     }
     for key in KEYS_NODE_NEVER_WROTE {
-        assert_eq!(row_attribute(&row, key), None, "row {key}");
-        assert_eq!(otlp_attribute(&record, key), None, "OTLP {key}");
+        assert_eq!(otlp_attribute(&record, key), None, "{key}");
     }
     // Notice is stored as Node stores it: Information, 10.
     assert_eq!(record.severity_number, 10);
     assert_eq!(record.severity_text, "Information");
-    assert_eq!(row["severityNumber"], 10);
-    assert_eq!(row["severityText"], "Information");
     // With no service header, the program names the service.
     assert_eq!(service, "evntslog");
     Ok(())
@@ -197,14 +185,11 @@ fn each_syslog_severity_and_facility_has_node_name_and_log_severity() {
 }
 
 #[test]
-fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
-) -> Result<(), Box<dyn std::error::Error>> {
+fn a_cisco_line_is_the_interface_down_it_says() -> Result<(), Box<dyn std::error::Error>> {
     let msg = parse_syslog_message(
         "<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
     ).ok_or("the line is read")?;
-    let row = syslog_to_log_row("project-1", &msg);
-    let (_, _, record) =
-        syslog_to_otlp_record(&msg, &SyslogReading::without_device(&msg), None, received());
+    let record = record_of(&msg);
     for (key, value) in [
         ("event.domain", "network"),
         ("event.name", "interface.down"),
@@ -215,48 +200,43 @@ fn a_cisco_line_is_the_interface_down_it_says_on_both_syslog_paths(
         ("syslog.parser", "cisco"),
         ("syslog.vendor", "Cisco"),
         ("cisco.mnemonic", "UPDOWN"),
+        // What ingest read of the header stays its own.
+        ("syslog.hostname", "core-sw-1"),
+        ("host.name", "core-sw-1"),
     ] {
-        assert_eq!(
-            row_attribute(&row, key).as_deref(),
-            Some(value),
-            "row {key}"
-        );
         assert_eq!(
             otlp_attribute(&record, key).as_deref(),
             Some(value),
-            "otlp {key}"
+            "{key}"
         );
     }
-    // What ingest read of the header stays its own.
-    assert_eq!(
-        row_attribute(&row, "syslog.hostname").as_deref(),
-        Some("core-sw-1")
-    );
-    assert_eq!(
-        otlp_attribute(&record, "host.name").as_deref(),
-        Some("core-sw-1")
-    );
     Ok(())
 }
 
+/// A server's line says who failed to sign in, and is no event of the network's.
 #[test]
 fn an_sshd_line_names_who_failed_to_sign_in_and_from_where(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let msg = parse_syslog_message(
         "<38>1 2026-12-11T22:00:00Z gw-1 sshd 4321 - - Failed password for invalid user admin from 192.0.2.10 port 51234 ssh2",
     ).ok_or("the line is read")?;
-    let row = syslog_to_log_row("project-1", &msg);
+    let record = record_of(&msg);
     for (key, value) in [
         ("event.name", "auth.login_failed"),
         ("user.name", "admin"),
         ("client.address", "192.0.2.10"),
         ("network.protocol.name", "ssh"),
-        ("event.device", "gw-1"),
         ("syslog.parser", "linux"),
     ] {
-        assert_eq!(row_attribute(&row, key).as_deref(), Some(value), "{key}");
+        assert_eq!(
+            otlp_attribute(&record, key).as_deref(),
+            Some(value),
+            "{key}"
+        );
     }
-    assert_eq!(row_attribute(&row, "syslog.vendor"), None);
+    for key in ["syslog.vendor", "event.domain", "event.device"] {
+        assert_eq!(otlp_attribute(&record, key), None, "{key}");
+    }
     Ok(())
 }
 
@@ -313,12 +293,6 @@ fn a_posted_line_is_stored_at_its_own_time_or_when_it_came_in(
         let expected = (datetime_to_unix_nano(time), None);
         assert_eq!(stored(&line, received_at)?, expected, "{line}");
     }
-    // The row a listener stores says the same.
-    let ahead = Utc::now() + TimeDelta::hours(9);
-    let msg = parse_syslog_message(&line(&ahead.format("%b %e %H:%M:%S").to_string()));
-    let row = syslog_to_log_row("project-1", &msg.ok_or("not read")?);
-    let beside = ahead.format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
-    assert_eq!(row_attribute(&row, "syslog.deviceTime"), Some(beside));
     Ok(())
 }
 
@@ -327,12 +301,7 @@ fn a_cef_severity_counts_only_for_a_line_without_a_priority(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bare = parse_syslog_message("CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4")
         .ok_or("the line is read")?;
-    let (_, _, record) = syslog_to_otlp_record(
-        &bare,
-        &SyslogReading::without_device(&bare),
-        None,
-        received(),
-    );
+    let record = record_of(&bare);
     // CEF 8 is an error (syslog 3).
     assert_eq!(record.severity_number, 17);
     assert_eq!(
@@ -348,24 +317,15 @@ fn a_cef_severity_counts_only_for_a_line_without_a_priority(
         Some("cef")
     );
     assert_eq!(otlp_attribute(&record, "event.domain"), None);
-    let row = syslog_to_log_row("project-1", &bare);
-    assert_eq!(
-        row_attribute(&row, "syslog.severity.code").as_deref(),
-        Some("3")
-    );
+    // The code is the priority's, and the line has none.
+    assert_eq!(otlp_attribute(&record, "syslog.severity.code"), None);
 
     // The priority says informational: the line's own CEF severity does not change it.
     let with_priority = parse_syslog_message(
         "<134>1 2026-12-11T22:00:00Z fw1 auth - - - CEF:0|Acme|FW|1.0|100|Blocked|8|src=1.2.3.4",
     )
     .ok_or("the line is read")?;
-    let (_, _, record) = syslog_to_otlp_record(
-        &with_priority,
-        &SyslogReading::without_device(&with_priority),
-        None,
-        received(),
-    );
-    assert_eq!(record.severity_number, 9);
+    assert_eq!(record_of(&with_priority).severity_number, 9);
     Ok(())
 }
 
@@ -373,11 +333,8 @@ fn a_cef_severity_counts_only_for_a_line_without_a_priority(
 fn a_line_no_parser_knows_is_stored_as_it_came() -> Result<(), Box<dyn std::error::Error>> {
     let msg = parse_syslog_message("<14>Dec 11 22:00:01 app-1 billing: invoice 42 sent")
         .ok_or("the line is read")?;
-    let row = syslog_to_log_row("project-1", &msg);
-    let keys: Vec<&String> = row["attributes"]
-        .as_object()
-        .map(|attributes| attributes.keys().collect())
-        .unwrap_or_default();
+    let record = record_of(&msg);
+    let keys: Vec<&str> = record.attributes.iter().map(|kv| kv.key.as_str()).collect();
     assert!(
         keys.iter()
             .all(|key| !key.starts_with("event.") && *key != "syslog.parser"),

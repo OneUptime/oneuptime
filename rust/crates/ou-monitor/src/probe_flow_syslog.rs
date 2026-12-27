@@ -364,10 +364,9 @@ pub fn map_syslog_facility(code: u8) -> &'static str {
     syslog_facility_label(u16::from(code))
 }
 
-/// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message
-/// (for wiring into `ou-ingest/src/secondary.rs::syslog_to_log_row` so HTTP/UDP/TCP syslog
-/// writes valid `DateTime64(9)`, `createdAt`, `retentionDate`, `_id`, `timeUnixNano`, and
-/// all entity key columns). The log is stored under `time`; it was created, and is kept for
+/// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message, with
+/// valid `DateTime64(9)`, `createdAt`, `retentionDate`, `_id`, `timeUnixNano`, and all entity
+/// key columns. The log is stored under `time`; it was created, and is kept for
 /// `retention_days` from, `ingested_at`, as Node's syslog ingest kept it: a line a sender held
 /// back for days is kept as long as any other.
 #[allow(clippy::too_many_arguments)]

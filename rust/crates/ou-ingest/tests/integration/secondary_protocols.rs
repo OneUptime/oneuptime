@@ -14,17 +14,16 @@ use ou_ingest::auth::{
     TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::secondary::{
-    self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
-    FIREHOSE_TOO_LARGE_MESSAGE, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
-    MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
-    PUBSUB_MAX_WIRE_BYTES, PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE,
-    WRONG_STREAM_KEY_MESSAGE,
+    self, MqttBroker, MqttPacket, FIREHOSE_MAX_WIRE_BYTES, FIREHOSE_TOO_LARGE_MESSAGE,
+    MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
+    MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES, PUBSUB_MAX_WIRE_BYTES,
+    PUBSUB_TOO_LARGE_MESSAGE, PUBSUB_WRONG_KEY_MESSAGE, WRONG_STREAM_KEY_MESSAGE,
 };
 use ou_ingest::secondary_decoders::{
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
 };
-use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter, WireCodecError};
+use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
 use ou_network_events::syslog::message::parse_syslog_message;
 use ou_security::request_body::BodyRefusal;
 use ou_security::ClusterKeyAuthorization;
@@ -35,7 +34,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -52,7 +51,7 @@ async fn send(
 }
 
 #[tokio::test]
-async fn fluent_and_syslog_http_udp_tcp_ingest() -> TestResult {
+async fn fluent_and_syslog_http_ingest() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "sec-key"));
     let app = secondary::router(state.clone());
@@ -161,50 +160,6 @@ async fn fluent_and_syslog_http_udp_tcp_ingest() -> TestResult {
         ))?;
     assert_eq!(send(&app, req).await?.0, StatusCode::OK);
 
-    // Live UDP & TCP Syslog listeners
-    let listener_buf = Arc::new(ou_ingest::auth::MemoryIngestBuffer::new());
-    let syslog_srv = Arc::new(SyslogListener::new("proj-1", listener_buf.clone()));
-    let _ = format!("{syslog_srv:?}");
-
-    let udp_sock = UdpSocket::bind("127.0.0.1:0").await?;
-    let udp_addr = udp_sock.local_addr()?;
-    let (udp_tx, udp_rx) = tokio::sync::oneshot::channel();
-    let udp_srv = Arc::clone(&syslog_srv);
-    let udp_task = tokio::spawn(async move {
-        let _ = udp_srv.serve_udp(udp_sock, udp_rx).await;
-    });
-    let udp_client = UdpSocket::bind("127.0.0.1:0").await?;
-    udp_client
-        .send_to(
-            b"<134>1 2026-03-01T12:00:00Z u1 app - - - udp msg\n",
-            udp_addr,
-        )
-        .await?;
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    let _ = udp_tx.send(());
-    let _ = udp_task.await;
-
-    let tcp_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let tcp_addr = tcp_listener.local_addr()?;
-    let (tcp_tx, tcp_rx) = tokio::sync::oneshot::channel();
-    let tcp_srv = Arc::clone(&syslog_srv);
-    let tcp_task = tokio::spawn(async move {
-        let _ = tcp_srv.serve_tcp(tcp_listener, tcp_rx).await;
-    });
-    let mut tcp_client = TcpStream::connect(tcp_addr).await?;
-    let octet_msg = b"<134>1 2026-03-01T12:00:00Z t1 app - - - octet msg";
-    let framed = format!("{} ", octet_msg.len());
-    tcp_client.write_all(framed.as_bytes()).await?;
-    tcp_client.write_all(octet_msg).await?;
-    tcp_client
-        .write_all(b"<34>Oct 11 22:14:15 h2 sshd: line framed tcp\n")
-        .await?;
-    tcp_client.shutdown().await?;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let _ = tcp_tx.send(());
-    let _ = tcp_task.await;
-
-    assert_eq!(listener_buf.rows_for_table("LogItemV3").len(), 3);
     Ok(())
 }
 
@@ -923,7 +878,7 @@ async fn a_google_cloud_projects_streamed_logs_are_of_the_resources_they_come_fr
 }
 
 #[tokio::test]
-async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
+async fn cloud_streams_firehose_pubsub_and_vercel() -> TestResult {
     let (state, store, buffer, _, oidc) = TelemetryState::in_memory();
     store.upsert_cloud_stream(CloudStreamConnection::aws("aws-1", "proj-1", "fh-secret"));
     store.upsert_cloud_stream(CloudStreamConnection::gcp(
@@ -1123,20 +1078,7 @@ async fn cloud_streams_firehose_pubsub_azure_and_vercel() -> TestResult {
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // 3. AzureEventHubsProcessor (Diagnostic logs + Azure Monitor metrics)
-    let az_proc = AzureEventHubsProcessor::new(buffer.clone());
-    let _ = format!("{az_proc:?}");
-    let az_batch = br#"{"records":[
-        {"time":"2026-03-01T00:00:00Z","resourceId":"/subs/1/vm/a","category":"AuditLogs","operationName":"SignIn","level":"Warning"},
-        {"time":"2026-03-01T00:00:00Z","resourceId":"/subs/1/vm/a","metricName":"Percentage CPU","average":63.4}
-    ]}"#;
-    let summary = az_proc
-        .process_records("proj-1", &[az_batch, b"not-json"])
-        .await?;
-    assert_eq!(summary.logs_written, 1);
-    assert_eq!(summary.metrics_written, 1);
-
-    // 4. Vercel Log Drain: HMAC-SHA1 valid (array + NDJSON) and mismatch -> 403
+    // 3. Vercel Log Drain: HMAC-SHA1 valid (array + NDJSON) and mismatch -> 403
     let vercel_payload = br#"[{"message":"edge fn ok","level":"info"}]"#;
     let good_sig = hmac_sha1_hex(b"vercel-hmac-sec", vercel_payload);
     assert_eq!(
@@ -2692,24 +2634,7 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
     );
     buf.set_backpressure(None);
 
-    // 6. Azure Event Hubs edge cases: invalid JSON, direct object, top-level array, metric variants (total/maximum/minimum/count), log fallbacks
-    let az = AzureEventHubsProcessor::new(buf.clone());
-    let summary = az
-        .process_records(
-            "proj-e",
-            &[
-                b"not-json".as_slice(),
-                br#"{"metricName":"m1","total":5.0}"#.as_slice(),
-                br#"[{"metricName":"m4","count":2.0},{"category":"SecLogs"},{"rawOnly":true}]"#.as_slice(),
-                br#"{"records":[{"metricName":"m2","maximum":9.0},{"metricName":"m3","minimum":1.0},{"operationName":"op1","resultDescription":"ok","level":"Warning"}]}"#.as_slice(),
-                br#"{"records":[42]}"#.as_slice(),
-            ],
-        )
-        .await?;
-    assert_eq!(summary.metrics_written, 4);
-    assert_eq!(summary.logs_written, 3);
-
-    // 7. Vercel edge cases: malformed array, valid NDJSON, NDJSON with a line that is no record
+    // 6. Vercel edge cases: malformed array, valid NDJSON, NDJSON with a line that is no record
     let bad_arr = b"[{broken";
     assert_eq!(
         send(
@@ -3304,7 +3229,7 @@ fn syslog_priorities_are_read_as_node_reads_them() {
 }
 
 #[tokio::test]
-async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestResult {
+async fn syslog_structured_data_and_lines_are_read_as_pinned() -> TestResult {
     // Structured data and its message. Well-formed elements as Node's strict
     // reader reads them; the last two are malformed, which Node reads
     // differently (see parse_rfc5424_sd_and_msg): it drops an element that is
@@ -3358,7 +3283,7 @@ async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestRe
         (Some(13), None, "Oct 11 22-14-15 host msg")
     );
 
-    // Over HTTP, UDP and TCP a blank line or item is no message.
+    // A blank line or item is no message.
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k-sl", "proj-sl", "srv-sl"));
     let app = secondary::router(state);
@@ -3378,79 +3303,8 @@ async fn syslog_structured_data_lines_and_streams_are_read_as_pinned() -> TestRe
             json!({"ingested": 1})
         );
     }
-    let listener = SyslogListener::new("proj-sl", buffer.clone());
-    assert_eq!(listener.handle_udp_datagram(b"\n<13>one\n\n").await?, 1);
-
-    // RFC 6587: an octet-counted frame, one that reads as nothing, then
-    // lines; a count past 1 MiB, a count that is not a number and digits
-    // with no space after them are read as lines.
-    let before = buffer.rows_for_table("LogItemV3").len();
-    assert_eq!(
-        listener
-            .handle_tcp_stream(ScriptedStream::of(b"7 <13>hi!1  \n<13>next\n"))
-            .await?,
-        2
-    );
-    for (stream, line) in [
-        (&b"2000000 x\n"[..], "2000000 x"),
-        (&b"12ab x\n"[..], "12ab x"),
-        (&b"42\n"[..], "42"),
-    ] {
-        assert_eq!(
-            listener
-                .handle_tcp_stream(ScriptedStream::of(stream))
-                .await?,
-            1
-        );
-        let rows = buffer.rows_for_table("LogItemV3");
-        assert_eq!(rows.last().and_then(|r| r["body"].as_str()), Some(line));
-    }
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
-    // A stream that breaks, is cut short inside a frame, or sends a line
-    // that is not UTF-8 is refused, and nothing it sent is written.
-    let broken = ScriptedStream(
-        [
-            Ok(b"<13>ok\n".to_vec()),
-            Err(std::io::Error::other("connection reset")),
-        ]
-        .into(),
-    );
-    for stream in [
-        broken,
-        ScriptedStream::of(b"10 abc"),
-        ScriptedStream::of(b"<13>ok\n1\xff x\n"),
-    ] {
-        assert!(listener.handle_tcp_stream(stream).await.is_err());
-    }
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), before + 5);
+    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 2);
     Ok(())
-}
-
-/// A stream that reads its chunks in turn and then ends; an `Err` chunk
-/// breaks it there.
-struct ScriptedStream(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
-
-impl ScriptedStream {
-    fn of(bytes: &[u8]) -> Self {
-        Self([Ok(bytes.to_vec())].into())
-    }
-}
-
-impl tokio::io::AsyncRead for ScriptedStream {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::task::Poll::Ready(match self.0.pop_front() {
-            Some(Ok(bytes)) => {
-                buf.put_slice(&bytes);
-                Ok(())
-            }
-            Some(Err(err)) => Err(err),
-            None => Ok(()),
-        })
-    }
 }
 
 /// Opens an MQTT session over an in-memory stream and sends CONNECT;
@@ -4718,95 +4572,6 @@ const SECONDARY_DISABLED: &str = ou_telemetry::auth::DISABLED_INGESTION_KEY_MESS
 
 /// How a route's client sends a key: the header it names and its value.
 type Credential = Box<dyn Fn(&str) -> (String, String)>;
-
-#[tokio::test]
-async fn tcp_syslog_flushes_persistent_stream_before_eof_and_bounds_lines_and_connections(
-) -> TestResult {
-    let buffer = Arc::new(MemoryIngestBuffer::new());
-    let syslog = Arc::new(
-        SyslogListener::new("proj-persist", buffer.clone())
-            .with_max_line_bytes(512)
-            .with_tcp_flush_batch_rows(3)
-            .with_tcp_flush_interval(Duration::from_millis(40))
-            .with_tcp_idle_timeout(Duration::from_secs(5))
-            .with_tcp_max_connections(1),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
-    let srv = tokio::spawn({
-        let syslog = Arc::clone(&syslog);
-        async move { syslog.serve_tcp(listener, stop_rx).await }
-    });
-
-    // 1. Persistent TCP stream: send 1 line and keep the socket open; flush interval delivers it
-    //    to ClickHouse BEFORE EOF!
-    let mut persistent = TcpStream::connect(addr).await?;
-    let line = b"<134>1 2026-03-01T12:00:00Z web-01 app 123 - - persistent-hello\n";
-    persistent.write_all(line).await?;
-    persistent.flush().await?;
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while buffer.rows_for_table("LogItemV3").is_empty() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
-    assert_eq!(
-        buffer.rows_for_table("LogItemV3").len(),
-        1,
-        "persistent TCP syslog row was not flushed before EOF"
-    );
-
-    // 2. Excess concurrent TCP connection beyond tcp_max_connections (1) is immediately closed.
-    let mut rejected = TcpStream::connect(addr).await?;
-    let mut probe_buf = [0u8; 8];
-    let n = tokio::time::timeout(Duration::from_secs(2), rejected.read(&mut probe_buf)).await??;
-    assert_eq!(n, 0, "excess TCP syslog connection should be dropped");
-
-    // 3. Batch-size flush (3 rows) delivers immediately while keeping the socket open.
-    for _ in 0..3 {
-        persistent.write_all(line).await?;
-    }
-    persistent.flush().await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while buffer.rows_for_table("LogItemV3").len() < 4 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(15)).await;
-    }
-    assert_eq!(buffer.rows_for_table("LogItemV3").len(), 4);
-
-    drop(persistent);
-    let _ = stop_tx.send(());
-    let _ = srv.await;
-
-    // 4. Oversized LF line (> 512 bytes) is rejected with WireCodecError::TooLarge without
-    //    unbounded buffering.
-    let err_buf = Arc::new(MemoryIngestBuffer::new());
-    let bounded = SyslogListener::new("proj-bound", err_buf.clone()).with_max_line_bytes(512);
-    let mut payload = line.to_vec();
-    payload.extend_from_slice(b"<134>1 2026-03-01T12:00:00Z web-01 app 123 - - ");
-    payload.extend(std::iter::repeat_n(b'x', 600));
-    payload.push(b'\n');
-    let err = bounded.handle_tcp_stream(payload.as_slice()).await;
-    assert!(
-        matches!(err, Err(WireCodecError::TooLarge { max_bytes: 512 })),
-        "expected TooLarge, got {err:?}"
-    );
-    assert!(
-        err_buf.rows_for_table("LogItemV3").is_empty(),
-        "unflushed batch from errored stream must not be partially written"
-    );
-
-    // 5. Declared octet-count larger than max_line_bytes falls through to bounded LF framing
-    //    (never allocating the declared size) and rejects if the line exceeds max_line_bytes.
-    let mut huge_header_line = b"99999999 <134>".to_vec();
-    huge_header_line.extend(std::iter::repeat_n(b'y', 600));
-    huge_header_line.push(b'\n');
-    let octet_err = bounded.handle_tcp_stream(huge_header_line.as_slice()).await;
-    assert!(
-        matches!(octet_err, Err(WireCodecError::TooLarge { max_bytes: 512 })),
-        "expected TooLarge for oversized line with huge leading count, got {octet_err:?}"
-    );
-    Ok(())
-}
 
 #[derive(Debug)]
 struct UnavailableOnceKeyStore {
