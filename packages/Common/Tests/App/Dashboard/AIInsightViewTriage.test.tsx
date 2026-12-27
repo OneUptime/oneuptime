@@ -34,8 +34,7 @@ const INSIGHT_ID: string = "11111111-1111-4111-8111-111111111111";
 const RUN_ID: string = "22222222-2222-4222-8222-222222222222";
 const INSIGHT_TITLE: string = "Worker job count increased";
 const EVIDENCE: string = "The worker queue grew to 13,191,243 jobs.";
-const RCA: string =
-  "Root cause: an increased enqueue rate saturated the api workers [C1].";
+const RCA: string = "An increased enqueue rate saturated the api workers [C1].";
 const RUN_ERROR: string = "The worker stopped before triage could finish.";
 const POLL_INTERVAL_MS: number = 5000;
 
@@ -85,6 +84,8 @@ jest.mock("../../../UI/Utils/API/API", () => {
 
 interface FakeServer {
   summary: string | undefined;
+  // What the triage judged the finding to be.
+  verdict?: string | undefined;
   run: JSONObject | null;
   events: Array<JSONObject>;
   // The triage's first steps were left out of `events` (issue #6489).
@@ -103,6 +104,9 @@ function buildInsight(): AIInsight {
   insight.detailMarkdown = EVIDENCE;
   if (server.summary !== undefined) {
     insight.triageSummaryMarkdown = server.summary;
+  }
+  if (server.verdict !== undefined) {
+    insight.classification = server.verdict;
   }
   insight.occurrenceCount = 4;
   return insight;
@@ -505,6 +509,176 @@ describe("AI insight detail — triage activity", () => {
     });
     expect(postMock).toHaveBeenCalledTimes(3);
   });
+});
+
+/*
+ * THE ANSWER FIRST (issue #14343). Whoever opens a finding whose triage is
+ * done reads the likely cause and the first thing to do before anything
+ * else, and its verdict beside the title; what backs it up waits under
+ * Details. Until there is a report, what OneUptime measured comes first.
+ */
+describe("AI insight detail — the finished triage", () => {
+  const REPORT: string = [
+    "## 🧠 AI — Automated Root Cause Analysis",
+    "",
+    "**Summary**",
+    "Workers take too few jobs since release 7.2.",
+    "",
+    "**Impact**",
+    "- **Services:** 2 services wait for their jobs.",
+    "- **SLOs:** not measured: none covers the worker.",
+    "",
+    "**Most likely root cause**",
+    "Release 7.2 halved the worker's concurrency.",
+    "",
+    "**Suggested next steps**",
+    "1. Set WORKER_CONCURRENCY back to 100.",
+    "2. Alert on the queue's length.",
+    "",
+    "Classification: code-fault",
+    "",
+    "---",
+    "*Investigated automatically by OneUptime AI — read-only, 4 queries run across your own telemetry using claude-sonnet-4. This is an AI-generated first pass; verify before acting.*",
+  ].join("\n");
+
+  function panel(title: string): HTMLElement {
+    return screen
+      .getByRole("heading", { level: 2, name: title })
+      .closest("section") as HTMLElement;
+  }
+
+  // The page's panels in the order they are read.
+  function comesBefore(first: string, second: string): boolean {
+    return Boolean(
+      panel(first).compareDocumentPosition(panel(second)) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  }
+
+  beforeEach(() => {
+    server = {
+      summary: REPORT,
+      verdict: "code-fault",
+      run: { _id: RUN_ID, status: AIRunStatus.Completed },
+      events: buildEvents(),
+    };
+    getItemMock.mockReset();
+    getItemMock.mockImplementation(() => {
+      return Promise.resolve(buildInsight());
+    });
+    postMock.mockReset();
+    postMock.mockImplementation(() => {
+      return Promise.resolve(
+        new HTTPResponse<JSONObject>(
+          200,
+          { run: server.run, events: server.events },
+          {},
+        ),
+      );
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  test("the cause, the measured impact and one step stand above the evidence; the rest is one press away", async () => {
+    await renderPage();
+
+    expect(comesBefore("AI Triage", "Evidence")).toBe(true);
+
+    const triage: HTMLElement = panel("AI Triage");
+    expect(
+      await within(triage).findByText(
+        "Workers take too few jobs since release 7.2.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(within(triage).getByTestId("ai-triage-impact")).getByText(
+        "**Services:** 2 services wait for their jobs.",
+      ),
+    ).toBeVisible();
+    expect(
+      within(triage).getByText("Set WORKER_CONCURRENCY back to 100."),
+    ).toBeVisible();
+
+    const cause: HTMLElement = within(triage).getByText(
+      "Release 7.2 halved the worker's concurrency.",
+    );
+    expect(cause).not.toBeVisible();
+
+    fireEvent.click(within(triage).getByRole("button", { name: "Details" }));
+
+    expect(cause).toBeVisible();
+    expect(triage).toHaveTextContent("2. Alert on the queue's length.");
+    expect(triage).toHaveTextContent("Model claude-sonnet-4");
+    expect(triage).not.toHaveTextContent("Automated Root Cause Analysis");
+    expect(triage).not.toHaveTextContent("Classification:");
+  });
+
+  test.each([
+    ["code-fault", "Code fault"],
+    ["user-error", "User error"],
+    ["expected-denial", "Expected denial"],
+    ["infrastructure", "Infrastructure"],
+  ])(
+    "its verdict %s is a badge beside the title",
+    async (verdict: string, label: string) => {
+      server.verdict = verdict;
+
+      await renderPage();
+
+      const badge: HTMLElement = within(panel("AI Triage")).getByTestId(
+        "ai-triage-verdict",
+      );
+      expect(badge).toHaveTextContent(label);
+      expect(
+        screen
+          .getByRole("heading", { name: "AI Triage" })
+          .parentElement!.contains(badge),
+      ).toBe(true);
+    },
+  );
+
+  test.each([undefined, "unknown", "something-else"])(
+    "a triage that could not tell (%s) has no badge",
+    async (verdict: string | undefined) => {
+      server.verdict = verdict;
+
+      await renderPage();
+
+      expect(panel("AI Triage")).toBeVisible();
+      expect(screen.queryByTestId("ai-triage-verdict")).toBeNull();
+    },
+  );
+
+  test("the page asks for the verdict with the report", async () => {
+    await renderPage();
+
+    expect(getItemMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          triageSummaryMarkdown: true,
+          classification: true,
+        }),
+      }),
+    );
+  });
+
+  test.each([AIRunStatus.Queued, AIRunStatus.Running, AIRunStatus.Error])(
+    "a triage that is %s has no answer yet: the evidence comes first",
+    async (status: AIRunStatus) => {
+      server.summary = undefined;
+      server.verdict = undefined;
+      server.run = { _id: RUN_ID, status, errorMessage: RUN_ERROR };
+
+      await renderPage();
+
+      expect(comesBefore("Evidence", "AI Triage")).toBe(true);
+      expect(screen.queryByTestId("ai-triage-details-toggle")).toBeNull();
+    },
+  );
 });
 
 /*
