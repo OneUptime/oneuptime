@@ -2,7 +2,8 @@
 //!
 //! Clusters co-occurring `InsightCandidate`s and existing open `AIInsight` rows
 //! into unified episodes when they:
-//!   1. Share the same service (`telemetryServiceId`, or `serviceName` fallback)
+//!   1. Share the same service (`telemetryServiceId`, or `serviceName` fallback,
+//!      which a host or a cluster that is called like a service has not)
 //!      OR share a 1-hop connected Service Map edge (`connected_services`), AND
 //!   2. Have no conflicting release/commit metadata (distinct releases stay
 //!      separate episodes), AND
@@ -26,10 +27,10 @@ use serde_json::{Map, Value};
 
 use super::exception_text::slice_utf16;
 use super::{
-    SetApart, DATA_DRIFT, DEPLOY_REGRESSION, ERROR_LOG_SPIKE, EXCEPTION_MISSING_STACK_TRACE,
-    EXCEPTION_SPIKE, FEATURE_FLAG_REGRESSION, LLM_BAD_ANSWER_SPIKE, LLM_COST_REGRESSION,
-    LLM_TOOL_LOOP, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN, METRIC_DRIFT,
-    METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS,
+    is_about_no_service, SetApart, DATA_DRIFT, DEPLOY_REGRESSION, ERROR_LOG_SPIKE,
+    EXCEPTION_MISSING_STACK_TRACE, EXCEPTION_SPIKE, FEATURE_FLAG_REGRESSION, LLM_BAD_ANSWER_SPIKE,
+    LLM_COST_REGRESSION, LLM_TOOL_LOOP, LOG_ERROR_PATTERN, LOG_MISSING_LOGGING, LOG_NOISY_PATTERN,
+    METRIC_DRIFT, METRIC_HIGH_CARDINALITY, METRIC_HISTOGRAM_BUCKETS, METRIC_MISSING_METRICS,
     METRIC_MISSING_REQUEST_METRICS, NEW_EXCEPTION, PRODUCT_FUNNEL_DROP, PROFILE_HOTSPOT,
     RUM_FRUSTRATION_SPIKE, RUM_WEB_VITALS_REGRESSION, TRACE_FAILING_OPERATION,
     TRACE_LATENCY_REGRESSION, TRACE_MISSING_TRACING, TRACE_SLOW_OPERATION,
@@ -473,6 +474,10 @@ fn extract_service_id(item: &CorrelatableInsightInput) -> String {
 }
 
 fn extract_raw_service_name(item: &CorrelatableInsightInput) -> &str {
+    let names_a_service = item.telemetry_service_id.is_some();
+    if is_about_no_service(&item.insight_type, !item.about.is_empty(), names_a_service) {
+        return "";
+    }
     if let Some(name) = item
         .service_name
         .as_deref()
@@ -1458,6 +1463,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_that_is_called_like_a_service_shares_no_episode_with_it() {
+        let now = Utc::now();
+        let checkout = Some("checkout");
+        let deploy = mk_input("fp-deploy", DEPLOY_REGRESSION, Some("svc-a"), checkout, now);
+        let mut of_another = mk_input("fp-log", ERROR_LOG_SPIKE, None, checkout, now);
+        of_another.about = vec!["cluster-a".to_string()];
+        of_another.evidence = Some(serde_json::json!({
+            "logSpike": { "topServices": [{ "serviceName": "checkout", "count": 300 }] }
+        }));
+        let options = CorrelatorOptions {
+            now: Some(now),
+            ..Default::default()
+        };
+        let episodes = |other: &CorrelatableInsightInput| {
+            let told = correlate(&[deploy.clone(), other.clone()], &options);
+            told.correlated_episodes.len()
+        };
+        assert_eq!(episodes(&of_another), 0);
+        // What a web application's visitors met goes by the application's name.
+        of_another.insight_type = RUM_FRUSTRATION_SPIKE.to_string();
+        assert_eq!(episodes(&of_another), 1);
+    }
+
+    #[test]
     fn an_insight_tells_of_the_findings_its_readers_read() {
         let now = Utc::now();
         let of_payroll = (Some("svc-payroll"), Some("payroll"));
@@ -1551,6 +1580,8 @@ mod tests {
         let about = |fp: &str, insight_type: &str, ids: &[&str]| {
             let mut input = mk_input(fp, insight_type, None, Some("shop"), now);
             input.about = ids.iter().map(ToString::to_string).collect();
+            // The service their evidence names brings them together: a host's name does not.
+            input.evidence = Some(serde_json::json!({ "metric": { "serviceId": "svc-shop" } }));
             input
         };
         let inputs = [

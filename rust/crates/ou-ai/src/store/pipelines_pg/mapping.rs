@@ -626,6 +626,7 @@ pub(super) fn highlight_row_of_json(row: &ou_db_pg::PgRow) -> Option<AiInsightHi
         severity: text("severity").unwrap_or_default(),
         service_name: text("serviceName"),
         telemetry_service_id: text("telemetryServiceId"),
+        resource_id: text("resourceId"),
         occurrence_count: row.get("occurrenceCount").and_then(Value::as_i64),
         first_seen_at: time("firstSeenAt"),
         last_seen_at: time("lastSeenAt"),

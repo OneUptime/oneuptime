@@ -18,14 +18,15 @@ use chrono::Duration as ChronoDuration;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::about::{places, Place};
 use super::trace_insight::{TraceInsightSpan, TraceInsightWindow};
 use super::traces::{
     to_trace_insight_spans, ClickHouseTraceReads, OperationRow, OperationSort, ServiceLatency,
     TraceReads,
 };
 use super::{
-    service_name_of, DetectorContext, InsightCandidate, InsightDetector, SetApart, SEVERITY_HIGH,
-    SEVERITY_MEDIUM, TRACE_LATENCY_REGRESSION,
+    DetectorContext, InsightCandidate, InsightDetector, SetApart, SEVERITY_HIGH, SEVERITY_MEDIUM,
+    TRACE_LATENCY_REGRESSION,
 };
 use crate::code_fix::fix_performance::code_locations;
 use crate::code_fix::span_tree::{
@@ -165,7 +166,8 @@ pub struct LatencyDrill {
     pub operation_name: Option<String>,
     pub sample_trace_id: Option<String>,
     pub spans: Vec<AnalyzableSpan>,
-    pub service_name: Option<String>,
+    /// What the spans came from, when the project still has it.
+    pub place: Option<Place>,
 }
 
 /// The insight a regression becomes, from what its drill read.
@@ -184,14 +186,15 @@ pub fn latency_candidate(
     } else {
         code_locations(&drill.spans, &findings)
     };
-    let service = drill
-        .service_name
-        .as_deref()
-        .unwrap_or(windows.primary_entity_id.as_str());
+    let place = drill.place.as_ref();
+    let (kind, name) = match place {
+        Some(place) => (place.kind_in_words(), &place.name),
+        None => ("Service", &windows.primary_entity_id),
+    };
     let mut lines = vec![
         "**Trace latency regression detected**".to_string(),
         String::new(),
-        format!("- Service: {service}"),
+        format!("- {kind}: {name}"),
         format!(
             "- Recent p99 (last {LATENCY_RECENT_WINDOW_HOURS}h): {} ms over {} spans",
             super::to_fixed(windows.recent_p99_ms, 0),
@@ -253,10 +256,8 @@ pub fn latency_candidate(
             .as_deref()
             .map(|operation| format!(" on {operation}"))
             .unwrap_or_default(),
-        drill
-            .service_name
-            .as_deref()
-            .map(|name| format!(" in {name}"))
+        place
+            .map(|place| format!(" in {}", place.name))
             .unwrap_or_default()
     );
     InsightCandidate {
@@ -269,12 +270,9 @@ pub fn latency_candidate(
         detail_markdown: lines.join("\n"),
         severity: decision.severity,
         evidence: serde_json::json!({ "latency": Value::Object(latency) }),
-        service_name: drill.service_name.clone(),
+        service_name: place.map(|place| place.name.clone()),
         resource_id: Uuid::parse_str(&windows.primary_entity_id).ok(),
-        telemetry_service_id: drill
-            .service_name
-            .as_ref()
-            .and_then(|_| Uuid::parse_str(&windows.primary_entity_id).ok()),
+        telemetry_service_id: place.and_then(Place::service_id),
         telemetry_exception_id: None,
         trace_id: drill.sample_trace_id.clone(),
         metric_name: None,
@@ -395,10 +393,9 @@ impl InsightDetector for TraceLatencyRegressionDetector {
                     &restricted,
                 );
             }
-            drill.service_name = match Uuid::parse_str(&windows.primary_entity_id) {
-                Ok(id) => service_name_of(ctx.pool, id).await,
-                Err(_) => None,
-            };
+            let id = Uuid::parse_str(&windows.primary_entity_id).ok();
+            let named = places(ctx.pool, ctx.project_id, id.as_slice()).await;
+            drill.place = named.into_values().next();
             candidates.push(latency_candidate(&windows, &decision, &drill));
         }
         Ok(candidates)
@@ -410,6 +407,15 @@ mod tests {
     use super::*;
 
     const CHECKOUT: &str = "5229aaaa-0000-4000-8000-000000000002";
+
+    /// What has the id [`CHECKOUT`], and is called checkout.
+    fn checkout(kind: &str) -> Option<Place> {
+        Some(Place {
+            id: Uuid::parse_str(CHECKOUT).ok()?,
+            kind: kind.to_string(),
+            name: "checkout".to_string(),
+        })
+    }
 
     fn profile(entity: &str, count: f64, p99_ms: f64) -> ServiceLatency {
         ServiceLatency {
@@ -633,7 +639,7 @@ mod tests {
                 operation_name: Some("GET /orders".to_string()),
                 sample_trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string()),
                 spans,
-                service_name: Some("checkout".to_string()),
+                place: checkout("Service"),
             },
         );
         assert_eq!(
@@ -669,5 +675,24 @@ mod tests {
             latency["codeLocations"],
             serde_json::json!([{ "filePath": "src/orders.ts", "functionName": "loadOrder" }])
         );
+
+        // A function that is called like a service is no service.
+        let of_a_function = latency_candidate(
+            &windows,
+            &decision,
+            &LatencyDrill {
+                place: checkout("ServerlessFunction"),
+                ..LatencyDrill::default()
+            },
+        );
+        assert_eq!(
+            of_a_function.title,
+            "Latency regression: p99 6.0x in checkout"
+        );
+        assert!(of_a_function
+            .detail_markdown
+            .contains("\n- Serverless Function: checkout\n"));
+        assert_eq!(of_a_function.service_name.as_deref(), Some("checkout"));
+        assert_eq!(of_a_function.telemetry_service_id, None);
     }
 }
