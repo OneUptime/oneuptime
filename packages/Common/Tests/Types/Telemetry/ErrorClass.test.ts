@@ -9,7 +9,6 @@ import ErrorClass, {
   tagErrorClassAuthoritative,
   toErrorClass,
 } from "../../../Types/Telemetry/ErrorClass";
-import ExceptionAIClassification from "../../../Types/AI/ExceptionAIClassification";
 import Exception from "../../../Types/Exception/Exception";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import APIException from "../../../Types/Exception/ApiException";
@@ -347,13 +346,12 @@ describe("ErrorClass: the class table", () => {
 });
 
 describe("ErrorClass: vocabulary", () => {
-  test("the AI classification enum is literally the same object", () => {
-    expect(ExceptionAIClassification).toBe(ErrorClass);
-    expect(ExceptionAIClassification.CodeFault).toBe("code-fault");
-    expect(ExceptionAIClassification.UserError).toBe("user-error");
-    expect(ExceptionAIClassification.ExpectedDenial).toBe("expected-denial");
-    expect(ExceptionAIClassification.Infrastructure).toBe("infrastructure");
-    expect(ExceptionAIClassification.Unknown).toBe("unknown");
+  test("holds the five canonical error classes", () => {
+    expect(ErrorClass.CodeFault).toBe("code-fault");
+    expect(ErrorClass.UserError).toBe("user-error");
+    expect(ErrorClass.ExpectedDenial).toBe("expected-denial");
+    expect(ErrorClass.Infrastructure).toBe("infrastructure");
+    expect(ErrorClass.Unknown).toBe("unknown");
   });
 
   /*

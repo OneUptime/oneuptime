@@ -166,8 +166,9 @@ import {
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
-import { getRunbookRuleCriteriaFields } from "../../../Types/Runbook/RunbookRuleCriteria";
 import RunbookRuleTriggerEntity from "../../../Types/Runbook/RunbookRuleTriggerEntity";
+import fs from "fs";
+import path from "path";
 import { RuleCriteriaSubject } from "../../../Types/Rules/RuleCriteriaSubject";
 import ModelForm, { FormType } from "../../../UI/Components/Forms/ModelForm";
 import Field from "../../../UI/Components/Forms/Types/Field";
@@ -745,9 +746,59 @@ describe("Create New Runbook Rule - Runbooks", () => {
   });
 });
 
+const RUST_RUNBOOK_RULE_HOOK: string = path.resolve(
+  __dirname,
+  "../../../../../rust/crates/ou-model-hooks/src/runbook_rule.rs",
+);
+const QUOTED_IDENTIFIER: RegExp = /"([A-Za-z0-9_]+)"/g;
+const TRIGGER_OWNER_PAIR: RegExp =
+  /\(\s*"([A-Za-z0-9_]+)",\s*"([A-Za-z0-9_]+)"/g;
+
+function getRustRunbookCriteriaFields(
+  trigger: RunbookRuleTriggerEntity,
+): Array<string> {
+  const source: string = fs.readFileSync(RUST_RUNBOOK_RULE_HOOK, "utf8");
+  const criteriaBlock: string =
+    source.split("const CRITERIA:")[1]?.split("];")[0] || "";
+  const allCriteria: Array<string> = Array.from(
+    criteriaBlock.matchAll(QUOTED_IDENTIFIER),
+  ).map((match: RegExpMatchArray): string => {
+    return match[1]!;
+  });
+  const ownedBlock: string =
+    source.split("const CRITERIA_OF_A_TRIGGER:")[1]?.split("];")[0] || "";
+  const owners: Map<string, string> = new Map<string, string>(
+    Array.from(ownedBlock.matchAll(TRIGGER_OWNER_PAIR)).map(
+      (match: RegExpMatchArray): [string, string] => {
+        return [match[1]!, match[2]!];
+      },
+    ),
+  );
+  const allowed: Array<string> = allCriteria.filter(
+    (field: string): boolean => {
+      const owner: string | undefined = owners.get(field);
+
+      return !owner || owner === trigger;
+    },
+  );
+
+  // In the form, the trigger's own severity sits right after monitors.
+  if (trigger === RunbookRuleTriggerEntity.Alert) {
+    const withoutAlert: Array<string> = allowed.filter(
+      (field: string): boolean => {
+        return field !== "alertSeverities";
+      },
+    );
+
+    return [withoutAlert[0]!, "alertSeverities", ...withoutAlert.slice(1)];
+  }
+
+  return allowed;
+}
+
 describe("the runbook rule form's criteria", () => {
   test.each(TRIGGERS)(
-    "$trigger rules offer exactly the criteria the engine evaluates for them",
+    "$trigger rules offer exactly the criteria the Rust engine evaluates for them",
     (trigger: TriggerCase) => {
       const fieldNames: Array<string | null> = matchCriteriaFields(
         tableProps(trigger),
@@ -755,9 +806,7 @@ describe("the runbook rule form's criteria", () => {
         return getRuleCriteriaFieldName(field);
       });
 
-      expect(fieldNames).toEqual([
-        ...getRunbookRuleCriteriaFields(trigger.trigger),
-      ]);
+      expect(fieldNames).toEqual(getRustRunbookCriteriaFields(trigger.trigger));
     },
   );
 
@@ -842,7 +891,7 @@ describe("the runbook rule table", () => {
       expect(tableConfiguration.selectMoreFields).toEqual(
         expect.objectContaining(
           Object.fromEntries(
-            ["criteria", ...getRunbookRuleCriteriaFields(trigger.trigger)].map(
+            ["criteria", ...getRustRunbookCriteriaFields(trigger.trigger)].map(
               (field: string): [string, true] => {
                 return [field, true];
               },
