@@ -876,29 +876,9 @@ async fn postgres_logs(pool: Option<&PgPool>) -> Value {
     };
     result["logFile"] = json!(log_file);
 
-    let size: Option<i64> = sqlx::query_scalar("SELECT size::bigint FROM pg_stat_file($1)")
-        .bind(&log_file)
-        .fetch_one(pool)
-        .await
-        .ok();
-    let (offset, length) = match size {
-        Some(s) if s > PG_LOG_TAIL_BYTES => (s - PG_LOG_TAIL_BYTES, PG_LOG_TAIL_BYTES),
-        Some(s) => (0, s.max(0)),
-        None => (0, PG_LOG_TAIL_BYTES),
-    };
-
-    match sqlx::query_scalar::<_, Option<String>>("SELECT pg_read_file($1, $2, $3) AS content")
-        .bind(&log_file)
-        .bind(offset)
-        .bind(length)
-        .fetch_one(pool)
-        .await
-    {
-        Ok(content) => {
-            let scrubbed = scrub_secrets_from_text(&content.unwrap_or_default());
-            let all_lines: Vec<String> = scrubbed.lines().map(str::to_string).collect();
-            let start = all_lines.len().saturating_sub(PG_LOG_TAIL_MAX_LINES);
-            result["logTail"] = json!(&all_lines[start..]);
+    match end_of_file(pool, &log_file, PG_LOG_TAIL_BYTES).await {
+        Ok((end, is_cut)) => {
+            result["logTail"] = json!(last_log_lines(&end, is_cut));
             result["available"] = json!(true);
         }
         Err(err) => {
@@ -1092,6 +1072,37 @@ async fn redis_logs(valkey: Option<&ValkeyCacheBackend>) -> Value {
     result
 }
 
+/// The last `bytes` of a file of the database's server, and whether more stands before them.
+async fn end_of_file(
+    pool: &PgPool,
+    path: &str,
+    bytes: i64,
+) -> Result<(Vec<u8>, bool), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT pg_read_binary_file($1, GREATEST("size" - $2, 0), $2), "size" > $2
+           FROM pg_stat_file($1)"#,
+    )
+    .bind(path)
+    .bind(bytes)
+    .fetch_one(pool)
+    .await
+}
+
+/// The last lines in the `end` of PostgreSQL's log, which holds each database's words in its own
+/// encoding: what is no UTF-8 is replaced. When the end `is_cut` off, its first line is left out,
+/// as what is secret in a line cannot be told without its start.
+fn last_log_lines(end: &[u8], is_cut: bool) -> Vec<String> {
+    let end = String::from_utf8_lossy(end);
+    let whole = if is_cut {
+        end.split_once('\n').map_or("", |(_, whole)| whole)
+    } else {
+        &end
+    };
+    let scrubbed = scrub_secrets_from_text(whole);
+    let mut lines: Vec<String> = scrubbed.lines().map(str::to_string).collect();
+    lines.split_off(lines.len().saturating_sub(PG_LOG_TAIL_MAX_LINES))
+}
+
 pub(crate) async fn diagnostic_logs_filtered(
     state: &AdminState,
     now: DateTime<Utc>,
@@ -1122,6 +1133,74 @@ pub async fn diagnostic_logs(state: &AdminState, now: DateTime<Utc>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    /// #20878: PostgreSQL's log was left out of a bundle when what is read of it began within a
+    /// letter, or held words in another encoding than UTF-8.
+    #[test]
+    fn the_end_of_a_log_is_read_in_every_language_from_its_first_whole_line() {
+        for (end, is_cut, lines) in [
+            (b"".as_slice(), false, vec![]),
+            (
+                "FEHLER: für\nHINWEIS".as_bytes(),
+                false,
+                vec!["FEHLER: für", "HINWEIS"],
+            ),
+            // Cut within the first letter of "über".
+            (&"über\r\nzwei\n".as_bytes()[1..], true, vec!["zwei"]),
+            (
+                b"the rest of a line that is longer than what is read".as_slice(),
+                true,
+                vec![],
+            ),
+            (b"the rest of the last line\n".as_slice(), true, vec![]),
+            (
+                b"FEHLER: f\xFCr\n".as_slice(),
+                false,
+                vec!["FEHLER: f\u{FFFD}r"],
+            ),
+        ] {
+            let shown = last_log_lines(end, is_cut);
+            assert_eq!(shown, lines, "{}", String::from_utf8_lossy(end));
+        }
+
+        let statement = b"STATEMENT:  ALTER ROLE app PASSWORD 'x1y2z3'";
+        let statement = last_log_lines(statement, false).concat();
+        assert!(
+            statement.starts_with("STATEMENT:  ALTER ROLE app"),
+            "{statement}"
+        );
+        assert!(!statement.contains("x1y2z3"), "{statement}");
+
+        let many: String = (0..PG_LOG_TAIL_MAX_LINES + 3)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let shown = last_log_lines(many.as_bytes(), false);
+        assert_eq!(shown.len(), PG_LOG_TAIL_MAX_LINES);
+        assert_eq!(shown.first().map(String::as_str), Some("3"));
+    }
+
+    #[tokio::test]
+    async fn a_file_of_the_databases_server_is_read_from_its_end() -> TestResult {
+        let database = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = database.connect().await?;
+        // PostgreSQL keeps its major version there: "18" and the end of the line.
+        let whole = end_of_file(&pool, "PG_VERSION", 100).await?;
+        let version = String::from_utf8(whole.0.clone())?;
+        assert!(version.trim().parse::<u32>().is_ok(), "{version:?}");
+        assert!(!whole.1);
+        assert_eq!(end_of_file(&pool, "PG_VERSION", 3).await?, whole);
+        assert_eq!(
+            end_of_file(&pool, "PG_VERSION", 1).await?,
+            (b"\n".to_vec(), true)
+        );
+        // It is no text, which is no fault.
+        let (control, _) = end_of_file(&pool, "global/pg_control", 8_192).await?;
+        assert!(String::from_utf8(control).is_err());
+        assert!(end_of_file(&pool, "no-such-file", 100).await.is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn failure_classification_step_extraction_redaction_and_unconnected_queue_diagnostics() {

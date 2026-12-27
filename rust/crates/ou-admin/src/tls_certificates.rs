@@ -47,6 +47,7 @@ use crate::certificate_order_failures::CertificateOrderFailureCause;
 use crate::certificates::is_internal_record_domain;
 use crate::health_catalogue::{catalogue, finding, HealthFinding};
 use crate::ingress_certificates::strip_port;
+use crate::network_check::{io_code, lookup_code};
 use crate::status_health::InstallationHealthLevel;
 use crate::text::js_trim;
 
@@ -509,34 +510,19 @@ pub fn classify(
     fact
 }
 
-/// Node's code for why a connection failed (`error.code`), where it has one.
+/// Node's code for why a connection failed (`error.code`), or its own words where it has none.
 fn connection_error(error: &std::io::Error) -> String {
-    use std::io::ErrorKind;
-    if let Some(code) = tls_failure_code(error) {
-        return code;
-    }
-    match error.kind() {
-        ErrorKind::ConnectionRefused => "ECONNREFUSED",
-        ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof => "ECONNRESET",
-        ErrorKind::ConnectionAborted => "ECONNABORTED",
-        ErrorKind::TimedOut => "ETIMEDOUT",
-        ErrorKind::HostUnreachable => "EHOSTUNREACH",
-        ErrorKind::NetworkUnreachable => "ENETUNREACH",
-        ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
-        ErrorKind::PermissionDenied => "EACCES",
-        _ => return error.to_string(),
-    }
-    .to_string()
+    tls_failure_code(error).unwrap_or_else(|| match io_code(error).as_str() {
+        "Error" => error.to_string(),
+        code => code.to_string(),
+    })
 }
 
 /// A connection to the first of `target`'s addresses that takes one, or why
-/// none did: `ENOTFOUND` for a name that does not resolve.
+/// none did: `ENOTFOUND` for a name that does not exist.
 async fn connect(target: &ServedCertificateTarget) -> Result<TcpStream, String> {
-    let addresses: Vec<SocketAddr> =
-        match tokio::net::lookup_host((target.hostname.as_str(), target.port)).await {
-            Ok(addresses) => addresses.collect(),
-            Err(_) => return Err("ENOTFOUND".to_string()),
-        };
+    let found = tokio::net::lookup_host((target.hostname.as_str(), target.port)).await;
+    let addresses: Vec<SocketAddr> = found.map_err(|error| lookup_code(&error))?.collect();
     if addresses.is_empty() {
         return Err("ENOTFOUND".to_string());
     }

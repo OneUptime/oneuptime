@@ -1325,7 +1325,7 @@ async fn open(
     alpn: &[&[u8]],
 ) -> Result<(Box<dyn Connection>, Option<String>), String> {
     let found = tokio::net::lookup_host((target.hostname.as_str(), target.port)).await;
-    let addresses: Vec<SocketAddr> = found.map_err(|err| io_code(&err))?.collect();
+    let addresses: Vec<SocketAddr> = found.map_err(|err| lookup_code(&err))?.collect();
     let stream = connect_to_one_of(&addresses)
         .await
         .map_err(|err| io_code(&err))?;
