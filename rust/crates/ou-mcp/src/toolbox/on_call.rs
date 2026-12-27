@@ -1232,3 +1232,67 @@ pub(super) async fn query_on_call_pages(
     )
     .showing(table))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn rule_fact_formats_targets_next_in_rotation_and_escalation_minutes() {
+        let escalation = Escalation {
+            rules: vec![],
+            users: vec![row(json!({
+                (RULE_KEY): "r1",
+                "user": { "name": "Ada" },
+            }))],
+            teams: vec![row(json!({
+                (RULE_KEY): "r1",
+                "team": { "name": "Database" },
+            }))],
+            schedules: vec![
+                row(json!({
+                    (RULE_KEY): "r1",
+                    "pageNextInRotation": true,
+                    "onCallDutyPolicySchedule": { "name": "Primary" },
+                })),
+                row(json!({
+                    (RULE_KEY): "r2",
+                    "pageNextInRotation": false,
+                    "onCallDutyPolicySchedule": { "name": "Backup" },
+                })),
+            ],
+        };
+
+        let r1 = row(json!({
+            "_id": "r1",
+            "order": 1,
+            "name": "First responder",
+            "escalateAfterInMinutes": 1,
+        }));
+        let (l1, p1) = escalation.rule_fact(&r1);
+        assert!(format!("{l1:?}").contains("First responder"));
+        assert!(format!("{p1:?}").contains("next in rotation"));
+        assert!(format!("{p1:?}").contains("minute"));
+
+        let r2 = row(json!({ "_id": "r2", "order": 2 }));
+        let (l2, p2) = escalation.rule_fact(&r2);
+        assert!(format!("{l2:?}").contains("Rule"));
+        assert!(format!("{p2:?}").contains("Backup"));
+
+        let empty_escalates = row(json!({
+            "_id": "r3",
+            "order": 3,
+            "escalateAfterInMinutes": 15,
+        }));
+        let (_, p3) = escalation.rule_fact(&empty_escalates);
+        assert!(format!("{p3:?}").contains("Pages no one"));
+
+        let empty_plain = row(json!({ "_id": "r4", "order": 4 }));
+        let (_, p4) = escalation.rule_fact(&empty_plain);
+        assert!(format!("{p4:?}").contains("Pages no one"));
+    }
+}
