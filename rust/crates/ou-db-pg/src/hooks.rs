@@ -14,7 +14,7 @@ use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
-use crate::query::{extract_uuid, ScopePredicate};
+use crate::query::{extract_uuid, ScopePredicate, SortDirection};
 use crate::reads_with_delete::ReadsWithDelete;
 use crate::record_rows::RowWithRecord;
 use crate::service::{ListChanges, MovedRow, PgHooks, PgRow, PgService};
@@ -25,7 +25,7 @@ use create_limit::CreateLimit;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
@@ -138,10 +138,11 @@ pub struct FindBy {
     pub query: Map<String, Value>,
     /// The columns to read of them, and of their related records; all when `None`.
     pub select: Option<Map<String, Value>>,
-    /// Their order.
+    /// Their order. One of several columns says in `sort_keys` which goes first
+    /// ([`FindBy::in_order_of`]).
     pub sort: Option<Map<String, Value>>,
-    /// Wire-order sequence of top-level keys in `sort` (when preserved from raw JSON,
-    /// since `serde_json::Map` without `preserve_order` sorts keys alphabetically).
+    /// The columns of `sort`, the one that goes first before the others: a JSON object alone has
+    /// its keys in the order of the alphabet.
     pub sort_keys: Option<Vec<String>>,
     /// How many to pass over.
     pub skip: u64,
@@ -172,6 +173,21 @@ impl FindBy {
             include_deleted: false,
             narrowed_by: Vec::new(),
         }
+    }
+
+    /// The same rows in the order of `columns`: by the first of them, and by each other one where
+    /// those before it are the same. Rows that all of them leave the same are in the order of
+    /// their list, where the table is one, and of their IDs.
+    pub fn in_order_of(mut self, columns: &[(&str, SortDirection)]) -> Self {
+        let named = |(column, _): &(&str, SortDirection)| (*column).to_string();
+        self.sort_keys = Some(columns.iter().map(named).collect());
+        self.sort = Some(
+            columns
+                .iter()
+                .map(|(column, direction)| ((*column).to_string(), json!(direction.as_sql())))
+                .collect(),
+        );
+        self
     }
 }
 

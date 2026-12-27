@@ -13,7 +13,7 @@ use ou_ai::shared_tool_reads::PlatformAnswers;
 pub(crate) use ou_ai::tool_serialize::{saying_what_is_hidden, Page};
 use ou_analytics_api::scope::TelemetryReadScope;
 use ou_analytics_api::AnalyticsApiState;
-use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, FindBy, InteractionProps, PgRow, PgService, SortDirection};
 use ou_sandbox::js::value::string_to_number;
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -154,7 +154,7 @@ impl Reader<'_> {
     }
 
     /// The records of `table` that `query` matches and the caller may read (Node's `findBy` with
-    /// the caller's props).
+    /// the caller's props), by the one column of `sort`.
     pub(crate) async fn records(
         &self,
         table: &str,
@@ -163,20 +163,36 @@ impl Reader<'_> {
         sort: Value,
         page: Page,
     ) -> Result<Vec<PgRow>, ToolError> {
-        let found = self
-            .service
-            .find_by(
-                pg_table(table)?,
-                object(query),
-                Some(&object(select)),
-                Some(&object(sort)),
-                u64::from(page.skip),
-                page.limit,
-                &self.caller.props,
-                false,
-            )
-            .await?;
-        Ok(found.rows)
+        let mut find = FindBy::new(object(query), self.caller.props.clone());
+        find.sort = Some(object(sort));
+        self.page_of(table, find, select, page).await
+    }
+
+    /// The same, in the order of several columns, the first of them before the others.
+    pub(crate) async fn records_in_order_of(
+        &self,
+        columns: &[(&str, SortDirection)],
+        table: &str,
+        query: Value,
+        select: Value,
+        page: Page,
+    ) -> Result<Vec<PgRow>, ToolError> {
+        let find = FindBy::new(object(query), self.caller.props.clone()).in_order_of(columns);
+        self.page_of(table, find, select, page).await
+    }
+
+    /// The columns of `select` of the rows of `table` on `page` of what `find` asks for.
+    async fn page_of(
+        &self,
+        table: &str,
+        mut find: FindBy,
+        select: Value,
+        page: Page,
+    ) -> Result<Vec<PgRow>, ToolError> {
+        find.select = Some(object(select));
+        find.skip = u64::from(page.skip);
+        find.limit = page.limit;
+        Ok(self.service.find_with(pg_table(table)?, find).await?.rows)
     }
 
     /// The records of `table` that `query` matches in the caller's project, read as OneUptime

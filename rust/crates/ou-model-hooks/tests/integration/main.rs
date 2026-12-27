@@ -23,6 +23,7 @@ mod data_pipeline_owner_rules;
 mod discovered_names;
 mod exception_triage;
 mod feed;
+mod first_of_the_list;
 mod form_records;
 mod incident_episode_feed;
 mod incident_feed;

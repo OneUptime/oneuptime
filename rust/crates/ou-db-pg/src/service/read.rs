@@ -52,6 +52,9 @@ type WithheldProfilesFuture<'a> =
 impl PgService {
     /// Queries paginated rows with full RBAC, `PagedFind`, decryption, M2M hydration,
     /// per-record column withholding, and retired column null backfill.
+    ///
+    /// `raw_sort` is one column: a read by several asks `find_with`, with
+    /// [`FindBy::in_order_of`].
     #[allow(clippy::too_many_arguments)]
     pub async fn find_by(
         &self,
@@ -80,6 +83,12 @@ impl PgService {
         table: &'static PgTableDescriptor,
         find_by: FindBy,
     ) -> Result<FindResult, DbError> {
+        debug_assert!(
+            find_by.sort_keys.is_some() || find_by.sort.as_ref().is_none_or(|sort| sort.len() < 2),
+            "a read of {} by several columns does not say which goes first: ask for it with \
+             `FindBy::in_order_of`",
+            table.table_name
+        );
         let hooks = self.hooks_for(table.table_name);
         let ctx = HookContext {
             service: self,

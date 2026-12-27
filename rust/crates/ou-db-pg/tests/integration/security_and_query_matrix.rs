@@ -5,11 +5,12 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::list_order::{from_end_of_list, in_list_order};
 use ou_db_pg::{
     compile_branches_where, compute_move_in_list, find_column, find_table, parse_list_changes,
-    ColumnWithholdingPlan, DatabaseRequestType, DbError, HeldPermissions, InMemoryPgExecutor,
-    InteractionProps, NoopPgHooks, ParamBinder, PermissionScope, PgDriverErrorInfo, PgHooks, PgRow,
-    PgService, PgServiceConfig, PlanType, PostgresErrorTranslator, PubSubRealtimeEmitter,
-    RbacEngine, ReadReplicaRouter, ScopePredicate, ScopedQueryBranch, Slug,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
+    ColumnWithholdingPlan, DatabaseRequestType, DbError, FindBy, HeldPermissions,
+    InMemoryPgExecutor, InteractionProps, NoopPgHooks, ParamBinder, PermissionScope,
+    PgDriverErrorInfo, PgHooks, PgRow, PgService, PgServiceConfig, PlanType,
+    PostgresErrorTranslator, PubSubRealtimeEmitter, RbacEngine, ReadReplicaRouter, ScopePredicate,
+    ScopedQueryBranch, Slug, SortDirection, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission, UserType,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -733,21 +734,22 @@ async fn service_hooks_errors_replica_sticky_slug_utf8_and_unique_updates(
             vec![],
         )
         .await?;
-    let escaped_match = service
-        .find_by(
-            incident,
-            json!({"title": {"_type": "Wildcard", "value": "100\\%\\_*"}})
-                .as_object()
-                .cloned()
-                .ok_or("obj")?,
-            json!({"title": true, "isVisibleOnStatusPage": true}).as_object(),
-            json!({"isVisibleOnStatusPage": -1, "rootCause": 1}).as_object(),
-            0,
-            10,
-            &no_hooks,
-            false,
-        )
-        .await?;
+    let mut escaped_find = FindBy::new(
+        json!({"title": {"_type": "Wildcard", "value": "100\\%\\_*"}})
+            .as_object()
+            .cloned()
+            .ok_or("obj")?,
+        no_hooks.clone(),
+    )
+    .in_order_of(&[
+        ("isVisibleOnStatusPage", SortDirection::Desc),
+        ("rootCause", SortDirection::Asc),
+    ]);
+    escaped_find.select = json!({"title": true, "isVisibleOnStatusPage": true})
+        .as_object()
+        .cloned();
+    escaped_find.limit = 10;
+    let escaped_match = service.find_with(incident, escaped_find).await?;
     assert_eq!(escaped_match.rows.len(), 1);
     assert_eq!(escaped_match.rows[0]["_id"], r_a.record["_id"]);
 
@@ -2351,21 +2353,19 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     assert_eq!(r_m2o_bare.rows.len(), 1);
 
     // Scalar operators in-memory: NotContains on null, Wildcard array + trailing *, NotWildcard on null, sort on bool & null
-    let r_not_contains = service
-        .find_by(
-            incident,
-            json!({"description": {"_type": "NotContains", "value": "prod"}})
-                .as_object()
-                .cloned()
-                .ok_or("o")?,
-            None,
-            json!({"description": 1, "isVisibleOnStatusPage": -1}).as_object(),
-            0,
-            10,
-            &root,
-            false,
-        )
-        .await?;
+    let mut not_contains_find = FindBy::new(
+        json!({"description": {"_type": "NotContains", "value": "prod"}})
+            .as_object()
+            .cloned()
+            .ok_or("o")?,
+        root.clone(),
+    )
+    .in_order_of(&[
+        ("description", SortDirection::Asc),
+        ("isVisibleOnStatusPage", SortDirection::Desc),
+    ]);
+    not_contains_find.limit = 10;
+    let r_not_contains = service.find_with(incident, not_contains_find).await?;
     assert_eq!(r_not_contains.rows.len(), 1);
     assert_eq!(r_not_contains.rows[0]["_id"], inc2_id);
 
@@ -2387,18 +2387,12 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     assert_eq!(r_wc.rows.len(), 1);
 
     // Sorting two rows with booleans and nulls (hits compare_rows bool + null branches)
-    let r_sorted = service
-        .find_by(
-            incident,
-            Map::new(),
-            None,
-            json!({"description": 1, "isVisibleOnStatusPage": 1}).as_object(),
-            0,
-            10,
-            &root,
-            false,
-        )
-        .await?;
+    let mut sorted_find = FindBy::new(Map::new(), root.clone()).in_order_of(&[
+        ("description", SortDirection::Asc),
+        ("isVisibleOnStatusPage", SortDirection::Asc),
+    ]);
+    sorted_find.limit = 10;
+    let r_sorted = service.find_with(incident, sorted_find).await?;
     assert_eq!(r_sorted.rows.len(), 2);
 
     // Owned-scope team owner check via find_by + owners_of with team ownership!
