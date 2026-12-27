@@ -56,8 +56,8 @@ const answer = (route, dashboardId, body) => {
           pageTitle: scenario.name,
           pageDescription: "Requests, latency and errors across the fleet",
           description: "Requests, latency and errors across the fleet",
-          faviconFile: null,
-          logoFile: null,
+          faviconFileId: null,
+          logoFileId: null,
           theme: "Light",
         },
       };

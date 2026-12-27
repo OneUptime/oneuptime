@@ -450,6 +450,90 @@ async fn public_dashboard_slo_parity_in_memory() -> TestResult {
     Ok(())
 }
 
+/// A dashboard's images are named by their files, whatever the request asks, and none is read for
+/// the answer: each has a route of its own, and the browser keeps what that sends (#12684).
+#[tokio::test]
+async fn a_dashboards_images_are_named_and_never_sent_along() -> TestResult {
+    const IMAGES: [&str; 3] = ["favicon", "logo", "dark-theme-logo"];
+    let store = Arc::new(common::ScriptedStore::default());
+    let router = common::router(common::state_over(store.clone()));
+    let [open, locked, private] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let dashboard = |id: &str| DashboardRecord {
+        id: id.to_string(),
+        project_id: Uuid::new_v4().to_string(),
+        name: "Reliability".to_string(),
+        is_public: true,
+        favicon_file_id: Some("file of the favicon".to_string()),
+        logo_file_id: Some("file of the logo".to_string()),
+        dark_theme_logo_file_id: Some("file of the dark logo".to_string()),
+        assets: IMAGES
+            .map(|name| (name.to_string(), format!("bytes of {name}").into_bytes()))
+            .into(),
+        ..DashboardRecord::default()
+    };
+    store.inner.seed_dashboard(dashboard(&open));
+    store.inner.seed_dashboard(DashboardRecord {
+        enable_master_password: true,
+        master_password: Some(common::hashed("board-secret")),
+        ..dashboard(&locked)
+    });
+    store.inner.seed_dashboard(DashboardRecord {
+        is_public: false,
+        ..dashboard(&private)
+    });
+
+    // No image can be read here, so an answer that reads one fails.
+    store.fail("image_of");
+    let answers = [
+        (
+            "metadata",
+            &open,
+            StatusCode::OK,
+            json!({ "faviconFileId": "file of the favicon", "logoFileId": "file of the logo" }),
+        ),
+        (
+            "view-config",
+            &open,
+            StatusCode::OK,
+            json!({
+                "logoFileId": "file of the logo",
+                "darkThemeLogoFileId": "file of the dark logo",
+            }),
+        ),
+        // The password prompt shows the favicon, and nothing else of the dashboard.
+        (
+            "metadata",
+            &locked,
+            StatusCode::OK,
+            json!({ "faviconFileId": "file of the favicon", "logoFileId": null }),
+        ),
+        ("view-config", &locked, StatusCode::UNAUTHORIZED, json!({})),
+        ("metadata", &private, StatusCode::NOT_FOUND, json!({})),
+        ("view-config", &private, StatusCode::UNAUTHORIZED, json!({})),
+    ];
+    for asked in ["", "{}", r#"{"images":"routes"}"#, r#"{"images":"bytes"}"#] {
+        for (route, id, status, images) in &answers {
+            let uri = format!("/api/dashboard/{route}/{id}");
+            let answer = send(&router, Method::POST, &uri, &[], Some(asked.into())).await?;
+            assert_eq!(answer.status, *status, "{route} asked {asked}");
+            let mut of_files = answer.json()?;
+            if let Some(answer) = of_files.as_object_mut() {
+                answer.retain(|name, _| name.contains("File"));
+            }
+            assert_eq!(of_files, *images, "{route} asked {asked}");
+        }
+    }
+
+    store.heal();
+    for name in IMAGES {
+        let uri = format!("/api/dashboard/{name}/{open}");
+        let image = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(image.status, StatusCode::OK, "{name}");
+        assert_eq!(image.body, format!("bytes of {name}").as_bytes(), "{name}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn public_dashboard_stored_in_another_shape_strips_external_data_source_and_unknown_args(
 ) -> TestResult {
