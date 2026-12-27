@@ -837,7 +837,7 @@ pub(super) fn levels_plan_refusal(
 }
 
 pub(super) fn localized_first_policy_name(language: Option<&str>) -> String {
-    let translator = ServerTranslator::for_reader(language.and_then(to_supported_language));
+    let translator = ServerTranslator::plain(language.and_then(to_supported_language));
     let translated = translator.translate_text(GUIDED_SETUP_POLICY_NAME);
     if translated.trim().is_empty() {
         GUIDED_SETUP_POLICY_NAME.to_string()

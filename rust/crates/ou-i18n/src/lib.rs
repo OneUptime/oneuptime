@@ -189,7 +189,9 @@ impl ServerTranslator {
         }
     }
 
-    /// Creates a plain-text translator (`getCodeTextTranslator` / `getCallTranslator`) without RTL marks.
+    /// Creates a plain-text translator (`getCodeTextTranslator` / `getCallTranslator`) without RTL
+    /// marks: for a code somebody copies, for a call, and for words that become a record's own text
+    /// (`getRecordWordsTranslator`), which its people edit.
     pub fn plain(language: Option<&str>) -> Self {
         Self {
             language: to_reader_language(language),
@@ -246,21 +248,29 @@ impl ServerTranslator {
     /// Translates a template with `{{ key }}` interpolation, all-or-nothing English fallback,
     /// and RTL FSI (`\u{2068}`) / PDI (`\u{2069}`) isolation for non-URL values.
     pub fn translate_template(&self, english: &str, values: &[(&str, &str)]) -> String {
-        let (template, translated) = match self.lookup(english) {
-            Some(found) => (found, self.language != DEFAULT_LANGUAGE),
-            None => (english, false),
-        };
-        let isolate = self.isolate_rtl_values && translated;
-        let filled = fill_template(template, values, isolate);
-        let lang = if translated {
+        match self.lookup(english) {
+            Some(found) => self.fill(found, self.language != DEFAULT_LANGUAGE, values),
+            None => self.fill(english, false, values),
+        }
+    }
+
+    /// `template` with its own words set as its language sets them, and then its values, each as
+    /// it was written.
+    fn fill(&self, template: &str, is_translated: bool, values: &[(&str, &str)]) -> String {
+        let language = if is_translated {
             self.language
         } else {
             DEFAULT_LANGUAGE
         };
-        apply_typography(lang, &filled)
+        fill_template(
+            &apply_typography(language, template),
+            values,
+            self.isolate_rtl_values && is_translated,
+        )
     }
 
-    /// Translates a singular/plural pair (`one` / `other`) with automatic `{{count}}` injection.
+    /// Translates a singular/plural pair (`one` / `other`). `{{count}}` is written as the reader's
+    /// language writes numbers, unless `extra_values` names its own.
     pub fn translate_plural(
         &self,
         one: &str,
@@ -291,28 +301,21 @@ impl ServerTranslator {
             (other, false)
         };
 
-        let count_str = count.to_string();
+        let count_str = figures::format_number(count as f64, self.language);
         let mut all_values: Vec<(&str, &str)> = Vec::with_capacity(extra_values.len() + 1);
         if !extra_values.iter().any(|(k, _)| *k == "count") {
             all_values.push(("count", &count_str));
         }
         all_values.extend_from_slice(extra_values);
 
-        let isolate = self.isolate_rtl_values && translated;
-        let filled = fill_template(template, &all_values, isolate);
-        let lang = if translated {
-            self.language
-        } else {
-            DEFAULT_LANGUAGE
-        };
-        apply_typography(lang, &filled)
+        self.fill(template, translated, &all_values)
     }
 }
 
 fn is_cldr_one(lang: &str, count: i64) -> bool {
     let abs = count.unsigned_abs();
     match lang {
-        "fr" | "fa" | "hi" => abs <= 1,
+        "fr" | "fa" | "hi" | "pt" => abs <= 1,
         "ru" => abs % 10 == 1 && abs % 100 != 11,
         "ja" | "ko" | "zh-CN" | "zh-TW" => false,
         _ => abs == 1,
@@ -714,6 +717,88 @@ mod tests {
         let es = ServerTranslator::for_reader(Some("es"));
         assert!(!es.translate_plural("1 item", "Status", 1, &[]).is_empty());
         assert_eq!(from_accept_language("de-DE;extra=1;q=0.8"), Some("de"));
+    }
+
+    /// The server's sentences in English.
+    fn sentences() -> Vec<&'static String> {
+        let english = locales().dictionaries.get(DEFAULT_LANGUAGE);
+        english.into_iter().flat_map(HashMap::keys).collect()
+    }
+
+    /// `english` with `value` in each of its places.
+    fn said_with(language: &str, english: &str, value: &str) -> String {
+        let values: Vec<(&str, &str)> = find_placeholders(english)
+            .into_iter()
+            .map(|(_, name, _)| (name, value))
+            .collect();
+        ServerTranslator::for_reader(Some(language)).translate_template(english, &values)
+    }
+
+    #[test]
+    fn a_value_stays_as_it_was_written_in_every_sentence_of_every_language() {
+        // Each mark that some language sets in a way of its own.
+        let value = "a ; b ! c ? d : \u{AB} e \u{BB} \u{B7} f";
+        assert!(sentences().len() > 1_000);
+        for &language in SUPPORTED_LOCALES {
+            for english in sentences() {
+                let said = said_with(language, english, value);
+                let places = find_placeholders(english).len();
+                assert_eq!(said.matches(value).count(), places, "{language}: {said}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_server_s_own_words_are_set_as_french_sets_them() {
+        let mut held = 0;
+        for english in sentences() {
+            let said = said_with("fr", english, "x");
+            for mark in [" ;", " !", " ?", " :", " \u{BB}", "\u{AB} "] {
+                assert!(!said.contains(mark), "{said}");
+            }
+            held += usize::from(said.contains(['\u{A0}', '\u{202F}']));
+        }
+        assert!(held > 100, "{held}");
+    }
+
+    #[test]
+    fn a_count_is_written_as_the_reader_s_language_writes_numbers() {
+        let codes = |language, count, values: &[(&str, &str)]| {
+            ServerTranslator::plain(Some(language)).translate_plural(
+                "{{count}} backup code",
+                "{{count}} backup codes",
+                count,
+                values,
+            )
+        };
+        for (language, said) in [
+            ("en", "1,234 backup codes"),
+            ("de", "1.234 Backup-Codes"),
+            ("fr", "1\u{202F}234 codes de secours"),
+            ("fa", "\u{6F1}\u{66C}\u{6F2}\u{6F3}\u{6F4} کد پشتیبان"),
+        ] {
+            assert_eq!(codes(language, 1234, &[]), said);
+        }
+        // A caller that writes the count itself is taken at its word.
+        assert_eq!(codes("de", 1234, &[("count", "1234")]), "1234 Backup-Codes");
+    }
+
+    #[test]
+    fn a_count_takes_the_form_its_language_has_for_it() {
+        let ones = |language| -> Vec<i64> {
+            (0..=22)
+                .filter(|count| is_cldr_one(language, *count))
+                .collect()
+        };
+        for &language in SUPPORTED_LOCALES {
+            let expected: &[i64] = match language {
+                "fa" | "fr" | "hi" | "pt" => &[0, 1],
+                "ru" => &[1, 21],
+                "ja" | "ko" | "zh-CN" | "zh-TW" => &[],
+                _ => &[1],
+            };
+            assert_eq!(ones(language), expected, "{language}");
+        }
     }
 
     #[test]

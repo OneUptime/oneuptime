@@ -169,9 +169,9 @@ fn every_template_renders_as_nodes() -> TestResult {
 
 /// What Node's translator does in other languages that the server's translator
 /// (`ou_i18n`) does not yet: it keeps a number with its unit by a no-break space
-/// ("24\u{a0}Stunden"), writes a count and a `tNumber` the language's way ("1.234,5"),
-/// and sets no number apart with isolates in a right-to-left sentence. These renders,
-/// and no others, still differ from Node's.
+/// ("24\u{a0}Stunden"), writes the decimals of a count and a `tNumber` the language's way
+/// ("1.234,5"), and sets no number apart with isolates in a right-to-left sentence. These
+/// renders, and no others, still differ from Node's.
 const DIFFER_IN_GERMAN_AND_ARABIC: [&str; 36] = [
     "AcknowledgeAlert.hbs rich [ar]",
     "AcknowledgeAlert.hbs rtl [ar]",

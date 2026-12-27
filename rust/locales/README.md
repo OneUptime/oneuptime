@@ -85,6 +85,13 @@ test report.
 - **A sentence is translated whole, or not at all.** Values go in through
   `{{placeholders}}`; a sentence a language has not worded reads wholly in
   English, values and all.
+- **A value stays as it was written.** What a language does to its marks - the
+  held space before a French colon - is done to the sentence's own words,
+  before the values go in. Only `{{count}}` of a plural is written the
+  language's way (`1.234`).
+- **A record's own text holds no isolate marks.** The Rust server words what it
+  saves on a record - a rule's name - with `ServerTranslator::plain`, and what
+  a person reads once - an email, a page - with `ServerTranslator::for_reader`.
 - A state's or severity's name goes into a sentence as
   `SubscriberMessageText.stateName(name)`: OneUptime's default names in the
   sentence's language (the status page's own words for them,
@@ -124,6 +131,9 @@ test report.
    and nothing else in the object. Its key is the `other` sentence, and its
    `one` form is stored under the key plus `_one`, which the translator reads
    for a count the language calls one.
+   In the Rust server a sentence is looked up with `ServerTranslator`
+   (`ou_i18n`); one that only the Rust server says is added to `en.json` by
+   hand, and stays there.
 2. From the repository's root: `npm run i18n:server-sync`. It writes `en.json`
    from the sources and gives every other file the new sentence in English.
 3. Translate it in all 17 files
@@ -163,5 +173,8 @@ sentence in the Dashboard, run `npm run i18n:server-sync` too. They are put
 together as the Dashboard puts them: their values are never set apart with
 isolate marks, which a record would keep.
 
-`packages/Common/Tests/Server/Locales/ServerLocales.test.ts` holds the files to
-all of this. `npm run i18n:validate` checks them with every frontend's.
+`rust/crates/ou-i18n/tests/server_words.rs` holds the files to this: every
+sentence the Rust server looks up is in them, and every sentence is worded in
+every language, with the same values. `npm run i18n:server-check` holds
+`en.json` to the shared sources and the email templates, and
+`npm run i18n:validate` checks the files with every frontend's.

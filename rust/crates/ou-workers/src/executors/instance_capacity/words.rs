@@ -115,34 +115,16 @@ pub fn format_capacity_duration(
     let lang = translator.language();
     if ms > 0.0 && ms < 60_000.0 {
         let secs = (ms / 1000.0).round().max(1.0) as i64;
-        let count_str = format_number(secs as f64, lang);
-        return translator.translate_plural(
-            "{{count}} second",
-            "{{count}} seconds",
-            secs,
-            &[("count", &count_str)],
-        );
+        return translator.translate_plural("{{count}} second", "{{count}} seconds", secs, &[]);
     }
     let minutes = (ms.max(0.0) / 60_000.0).floor() as i64;
     if minutes < 60 {
         let count = minutes.max(1);
-        let count_str = format_number(count as f64, lang);
-        return translator.translate_plural(
-            "{{count}} minute",
-            "{{count}} minutes",
-            count,
-            &[("count", &count_str)],
-        );
+        return translator.translate_plural("{{count}} minute", "{{count}} minutes", count, &[]);
     }
     if minutes < 2 * 24 * 60 {
         let hours = minutes / 60;
-        let count_str = format_number(hours as f64, lang);
-        return translator.translate_plural(
-            "{{count}} hour",
-            "{{count}} hours",
-            hours,
-            &[("count", &count_str)],
-        );
+        return translator.translate_plural("{{count}} hour", "{{count}} hours", hours, &[]);
     }
     let days = (minutes / (24 * 60)).max(1) as u64;
     plain_if_record(write_unit("day", days, lang), for_person)

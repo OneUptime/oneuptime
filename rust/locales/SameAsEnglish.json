@@ -1,27 +1,39 @@
 {
-  "de": ["Details", "Offline", "Status", "Status:", "Valkey"],
+  "de": ["Budget", "Details", "Offline", "Status", "Status:", "Valkey"],
   "fr": [
+    "Budget",
     "Description",
     "Incident",
     "Incident - {{title}}",
     "Incident {{number}}",
     "Incidents",
+    "Net",
     "Note",
+    "Total",
     "Valkey",
     "[Incident] {{title}}",
     "{{count}} minutes",
     "{{count}} minutes_one"
   ],
-  "es": ["Monitor: {{monitorName}}", "No", "Valkey"],
+  "es": ["Monitor: {{monitorName}}", "No", "Total", "Valkey"],
   "it": [
+    "Budget",
     "Monitor: {{monitorName}}",
     "No",
     "Offline",
     "Single sign-on:",
     "Valkey"
   ],
-  "pt": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
+  "pt": [
+    "Monitor: {{monitorName}}",
+    "Offline",
+    "Status",
+    "Status:",
+    "Total",
+    "Valkey"
+  ],
   "nl": [
+    "Budget",
     "Details",
     "Incident",
     "Incident - {{title}}",
@@ -34,9 +46,11 @@
     "Status",
     "Status:",
     "Valkey",
-    "[Incident] {{title}}"
+    "[Incident] {{title}}",
+    "{{monitorName}} is offline"
   ],
   "da": [
+    "Budget",
     "Monitor: {{monitorName}}",
     "Note",
     "Note:",
@@ -44,10 +58,12 @@
     "Single sign-on:",
     "Status",
     "Status:",
+    "Total",
     "Valkey"
   ],
   "no": ["Monitor: {{monitorName}}", "Offline", "Status", "Status:", "Valkey"],
   "sv": [
+    "Budget",
     "Incident",
     "Incident - {{title}}",
     "Incident {{number}}",
