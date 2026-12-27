@@ -22,6 +22,7 @@ use ou_monitor::snmp_trap_routing::SnmpTrapHistory;
 use ou_monitor::telemetry_monitor::repair_former_telemetry_queries;
 use ou_setup::migrations_18x::scope_template_variables_passed_over;
 use ou_telemetry::named_logs::NamedLogFiler;
+use ou_workers::executors::former_monitor_logs;
 use ou_workers::ExecutorDeps;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
@@ -76,6 +77,10 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:LogsWithoutTheAddressesOfDevices" => Some(device_addresses::mask(deps).await),
         "Repair:MembersWhomNoPageCouldReach" => Some(members_left_without::set_up(deps).await),
+        "Repair:FormerMonitorLogsAreMoved" => {
+            let queued = former_monitor_logs::queue_move(&deps.pool).await;
+            Some(queued.map_err(|error| error.to_string()))
+        }
         "Repair:LatestRequestsFollowTheirSwitch" => {
             Some(latest_requests::follow_their_switch(deps).await)
         }
