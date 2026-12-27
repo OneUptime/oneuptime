@@ -1083,4 +1083,85 @@ mod tests {
             .any(|issue| issue.rule == WorkflowLintRule::InvalidJson
                 && issue.message.starts_with("\"Query\" is not valid JSON. ")));
     }
+
+    #[test]
+    fn lint_reports_identity_reachability_missing_outputs_choices_and_reference_errors() {
+        // No trigger at all.
+        let no_trigger = json!({
+            "nodes": [node("n1", "step-a", "log", "Component", json!({ "value": "hi" }))],
+            "edges": []
+        });
+        assert!(lint_graph(&no_trigger)
+            .iter()
+            .any(|i| i.rule == WorkflowLintRule::NoTrigger));
+
+        let long_choice = "x".repeat(70);
+        let graph = json!({
+            "nodes": [
+                node("t1", "start", "manual", "Trigger", json!({})),
+                node("n_dup1", "dup", "log", "Component", json!({ "value": "first" })),
+                node("n_dup2", "dup", "log", "Component", json!({ "value": "second" })),
+                node("n_dot", "bad.id", "log", "Component", json!({ "value": "dotted" })),
+                node("n_self", "self-step", "incident-find-one", "Component", json!({
+                    "query": "{\"_id\": \"{{local.components.self-step.returnValues.model}} {{local.components.later.returnValues.model}} {{local.components.missing-step.returnValues.x}} {{badroot.foo}} {{local.components.orphan.returnValues.model}}\"}",
+                    "select": "{\"_id\": true}"
+                })),
+                node("n_later", "later", "incident-find-one", "Component", json!({
+                    "query": "{\"_id\": \"1\"}",
+                    "select": "{\"_id\": true}"
+                })),
+                node("n_read_unselected", "reader", "log", "Component", json!({
+                    "value": "{{local.components.later.returnValues.model.title}}"
+                })),
+                node("n_orphan", "orphan", "incident-find-one", "Component", json!({
+                    "query": "{\"_id\": \"1\"}",
+                    "select": "{\"_id\": true}"
+                })),
+                node("n_choice", "sw", "switch", "Component", json!({
+                    "value": "a",
+                    "cases": [{ "id": "case-1", "comparison": "==", "value": "a" }]
+                })),
+                node("n_choice_bad", "approval-step", "request-approval", "Component", json!({
+                    "title": "Approve deploy",
+                    "risk-level": long_choice
+                })),
+            ],
+            "edges": [
+                edge("t1", "n_dup1", "success"),
+                edge("n_dup1", "n_dup2", "out"),
+                edge("n_dup2", "n_dot", "out"),
+                edge("n_dot", "n_self", "out"),
+                edge("n_self", "n_later", "success"),
+                edge("n_later", "n_read_unselected", "success"),
+                edge("n_read_unselected", "n_choice", "out"),
+                edge("n_choice", "n_choice_bad", "case-gone"),
+            ]
+        });
+
+        let issues = lint_graph(&graph);
+        let has = |rule: WorkflowLintRule| issues.iter().any(|i| i.rule == rule);
+        assert!(has(WorkflowLintRule::DuplicateComponentId), "{issues:?}");
+        assert!(has(WorkflowLintRule::ComponentIdContainsDot), "{issues:?}");
+        assert!(has(WorkflowLintRule::UnreachableComponent), "{issues:?}");
+        assert!(
+            has(WorkflowLintRule::ConnectionFromMissingOutput),
+            "{issues:?}"
+        );
+        assert!(has(WorkflowLintRule::UnknownChoice), "{issues:?}");
+        assert!(has(WorkflowLintRule::UnknownReferenceRoot), "{issues:?}");
+        assert!(
+            has(WorkflowLintRule::UnknownReferencedComponent),
+            "{issues:?}"
+        );
+        assert!(has(WorkflowLintRule::SelfReference), "{issues:?}");
+        assert!(has(WorkflowLintRule::ForwardReference), "{issues:?}");
+        assert!(
+            has(WorkflowLintRule::ReferenceToFieldNotPassedOn),
+            "{issues:?}"
+        );
+        assert!(
+            has(WorkflowLintRule::ReferenceToUnreachableComponent),
+            "{issues:?}"
+        );
+    }
 }

@@ -391,4 +391,50 @@ mod tests {
             .any(|line| line.contains("skipping retry 2/5")));
         Ok(())
     }
+
+    #[test]
+    fn retryable_error_classification_covers_slack_http_network_and_validation() {
+        for retryable in [
+            "Slack said: http_408 timeout",
+            "Slack said: http_429 slow down",
+            "Slack said: http_503 unavailable",
+            "Slack said: ratelimited",
+            "HTTP 408 Request Timeout",
+            "HTTP 429 Too Many Requests",
+            "HTTP 500 Internal Server Error",
+            "HTTP 502 Bad Gateway",
+            "HTTP 503 Service Unavailable",
+            "HTTP 504 Gateway Timeout",
+            "DNS lookup failed for host",
+            "SMTP send failed: reset",
+            "connection refused",
+            "request failed: unexpected eof",
+            "transient unknown error",
+        ] {
+            assert!(
+                is_retryable_error_message(retryable),
+                "expected retryable: {retryable}"
+            );
+        }
+        for permanent in [
+            "Slack said: channel_not_found",
+            "The Slack channel #ops was not found",
+            "Field url is required",
+            "URL must start with https://",
+            "Request blocked by SSRF policy",
+            "Header is not allowed",
+            "Value is not a URL",
+            "Payload not in a valid format",
+            "HTTP 400 Bad Request",
+            "HTTP 401 Unauthorized",
+            "HTTP 403 Forbidden",
+            "HTTP 404 Not Found",
+            "HTTP 422 Unprocessable Entity",
+        ] {
+            assert!(
+                !is_retryable_error_message(permanent),
+                "expected non-retryable: {permanent}"
+            );
+        }
+    }
 }

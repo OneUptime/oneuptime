@@ -23,7 +23,7 @@ use ou_jobs::PgJobQueue;
 use ou_security::ClusterKeyAuthorization;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
-    build_router, refused_approvals, start_run_by_hand, BaseModelStore, PgBaseModelStore,
+    build_router, refused_approvals, run_as, start_run_by_hand, BaseModelStore, PgBaseModelStore,
     PgWorkflowQueue, PgWorkflowStore, RunByHandAsk, WorkflowEngine, WorkflowError, WorkflowQueue,
     WorkflowState, WorkflowStore,
 };
@@ -696,5 +696,131 @@ async fn step_samples_enforce_per_record_label_rbac_and_paginate_array_shape() -
         samples[1]["returnValues"]["status"]["kind"],
         json!("Number")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn resolve_for_run_loads_team_and_api_key_custom_roles_live_pg() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(server.pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let role_id = Uuid::new_v4();
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    let key_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "CustomRole" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2::uuid, 'Incident Operator', 'incident-operator')"#,
+    )
+    .bind(role_id)
+    .bind(&server.project)
+    .execute(&server.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CustomRolePermission" (_id, version, "projectId", "customRoleId", permission, scope)
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2, 'CreateIncident', 'All')"#,
+    )
+    .bind(&server.project)
+    .bind(role_id)
+    .execute(&server.pool)
+    .await?;
+
+    // Person giver whose permission comes from TeamCustomRole alone.
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, name, email, slug, "isBlocked", "isDisabled")
+           VALUES ($1, 1, 'Ada Lovelace', 'ada@example.com', 'ada-lovelace', false, false)"#,
+    )
+    .bind(user_id)
+    .execute(&server.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2::uuid, 'SRE', 'sre')"#,
+    )
+    .bind(team_id)
+    .bind(&server.project)
+    .execute(&server.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2, $3, true)"#,
+    )
+    .bind(&server.project)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&server.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamCustomRole" (_id, version, "projectId", "teamId", "customRoleId")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2, $3)"#,
+    )
+    .bind(&server.project)
+    .bind(team_id)
+    .bind(role_id)
+    .execute(&server.pool)
+    .await?;
+
+    let person_grant = run_as::resolve_for_run(
+        &server.pool,
+        &service,
+        &server.project,
+        Some(&json!("CustomRole")),
+        Some(&role_id.to_string()),
+        Some(&user_id.to_string()),
+        None,
+    )
+    .await?;
+    assert_eq!(
+        person_grant.custom_role_name.as_deref(),
+        Some("Incident Operator")
+    );
+    assert_eq!(person_grant.given_by_name.as_deref(), Some("Ada Lovelace"));
+
+    // API key giver whose permission comes from ApiKeyCustomRole alone.
+    let future = Utc::now() + chrono::Duration::days(7);
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
+           VALUES ($1, 1, $2::uuid, 'Deploy Key', 'deploy-key', $3, $4)"#,
+    )
+    .bind(key_id)
+    .bind(&server.project)
+    .bind(key_id.to_string())
+    .bind(future)
+    .execute(&server.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyCustomRole" (_id, version, "projectId", "apiKeyId", "customRoleId")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2, $3)"#,
+    )
+    .bind(&server.project)
+    .bind(key_id)
+    .bind(role_id)
+    .execute(&server.pool)
+    .await?;
+
+    let key_grant = run_as::resolve_for_run(
+        &server.pool,
+        &service,
+        &server.project,
+        Some(&json!("CustomRole")),
+        Some(&role_id.to_string()),
+        None,
+        Some(&key_id.to_string()),
+    )
+    .await?;
+    assert_eq!(
+        key_grant.custom_role_name.as_deref(),
+        Some("Incident Operator")
+    );
+    assert_eq!(key_grant.given_by_name.as_deref(), Some("Deploy Key"));
+
     Ok(())
 }

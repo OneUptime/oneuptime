@@ -850,3 +850,46 @@ fn bad_data(message: &str) -> DbError {
 fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_secret_value_matches_stored_boolean_rules() {
+        for truthy in [
+            json!(true),
+            json!(1),
+            json!(1.0),
+            json!("1"),
+            json!("on"),
+            json!("ON"),
+            json!("true"),
+            json!("tr"),
+            json!("t"),
+            json!("yes"),
+            json!("ye"),
+            json!("y"),
+            json!(" \ttrue\r\n "),
+        ] {
+            assert!(is_secret_value(&truthy), "expected secret for {truthy}");
+        }
+        for falsy in [
+            json!(false),
+            json!(0),
+            json!(2),
+            json!(""),
+            json!("   "),
+            json!("0"),
+            json!("off"),
+            json!("false"),
+            json!("no"),
+            json!("true1"),
+            json!(null),
+            json!([]),
+            json!({}),
+        ] {
+            assert!(!is_secret_value(&falsy), "expected non-secret for {falsy}");
+        }
+    }
+}
