@@ -93,6 +93,7 @@ pub struct ResourceAiIngestClient {
 
 impl ResourceAiIngestClient {
     /// Asks the server at `base_url` with `ingestion_key` to register.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(base_url: &str, ingestion_key: &str, http: Client) -> Self {
         Self::of_version(base_url, ingestion_key, "", http)
     }

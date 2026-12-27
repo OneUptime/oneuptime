@@ -29,6 +29,21 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpListener;
 
+impl CostEngineClient {
+    /// Returns the detected or configured allocation path.
+    fn detected_path(&self) -> Option<&str> {
+        self.detected_path.as_deref()
+    }
+}
+
+impl CostShipper {
+    /// Overrides the base retry delay (for fast tests).
+    fn with_base_retry_delay(mut self, delay: Duration) -> Self {
+        self.base_retry_delay = delay;
+        self
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Serves `app` on an ephemeral loopback port for the rest of the test.

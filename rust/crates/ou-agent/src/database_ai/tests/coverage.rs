@@ -45,6 +45,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+impl DatabaseExecutor {
+    /// The posture probe's connect timeout and whole budget.
+    fn with_posture_timeouts_ms(mut self, connect_ms: u64, total_ms: u64) -> Self {
+        self.posture_connect_timeout_ms = connect_ms;
+        self.posture_timeout_ms = total_ms;
+        self
+    }
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 fn obj(pairs: &[(&str, Val)]) -> Obj {

@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -84,6 +88,7 @@ winsafe.workspace = true
 wmi.workspace = true
 
 [dev-dependencies]
+ou-agent = { path = ".", features = ["testkit"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 # The test PostgreSQL and Valkey the Database AI agent's diagnostics run against.
 ou-testkit.workspace = true

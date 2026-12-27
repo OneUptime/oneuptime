@@ -526,20 +526,3 @@ pub fn arrow(from: impl fmt::Display, to: impl fmt::Display) -> String {
 pub struct CloudChangeOutcome {
     pub lines: Vec<String>,
 }
-
-/// A sender for posture and start-up calls, each with its own short budget (`probeSender`).
-pub async fn send_within(
-    transport: &CloudTransport,
-    request: CloudSend,
-    timeout: Duration,
-) -> Result<CloudHttpResponse, CloudTransportError> {
-    transport(CloudHttpRequest {
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        body: request.body,
-        timeout,
-        max_response_bytes: MAX_CLOUD_RESPONSE_BYTES,
-    })
-    .await
-}

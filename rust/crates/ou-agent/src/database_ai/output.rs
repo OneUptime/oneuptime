@@ -74,14 +74,6 @@ pub fn json_col(key: &str) -> OutputColumn {
     }
 }
 
-impl OutputColumn {
-    /// The column under another header.
-    pub fn headed(mut self, header: &str) -> Self {
-        self.header = Some(header.to_string());
-        self
-    }
-}
-
 /// One name and value of a fields section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutputField {

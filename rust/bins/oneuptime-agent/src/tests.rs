@@ -19,6 +19,56 @@ use tracing::error;
 use ou_agent::framework::{AgentResult, Collector};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Validates and prints the JSON configuration summary (kept compatible with
+/// the Phase 1 CLI contract and `--check-config`).
+fn run_agent_cli<I, T>(args: I, env: &EnvSource) -> Result<String, String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    config_summary(&args, env)
+}
+
+impl SystemdController {
+    /// Creates a controller with custom binary paths (for deterministic tests).
+    fn with_binaries(systemctl_bin: impl Into<String>, journalctl_bin: impl Into<String>) -> Self {
+        Self {
+            systemctl_bin: systemctl_bin.into(),
+            journalctl_bin: journalctl_bin.into(),
+            unit_dir: PathBuf::from("/etc/systemd/system"),
+        }
+    }
+
+    /// Creates a controller with custom binary paths and unit directory (for tests).
+    fn with_binaries_and_unit_dir(
+        systemctl_bin: impl Into<String>,
+        journalctl_bin: impl Into<String>,
+        unit_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            systemctl_bin: systemctl_bin.into(),
+            journalctl_bin: journalctl_bin.into(),
+            unit_dir: unit_dir.into(),
+        }
+    }
+}
+
+impl LaunchdController {
+    /// Creates a `launchd` controller with custom binary and plist directory (for tests).
+    fn with_paths(
+        launchctl_bin: impl Into<String>,
+        plist_dir: impl Into<PathBuf>,
+        log_path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            launchctl_bin: launchctl_bin.into(),
+            plist_dir: plist_dir.into(),
+            log_path: log_path.into(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct MockController {
     calls: AtomicUsize,
@@ -142,7 +192,6 @@ fn agent_cli_validates_collectors_and_check_config() -> Result<(), Box<dyn std::
     .is_err());
     assert!(run_agent_cli(["oneuptime-agent", "--collector", ""], &EnvSource::new()).is_err());
     assert!(run_agent_cli(["oneuptime-agent", "--unknown-flag"], &EnvSource::new()).is_err());
-    assert_eq!(AGENT_SUPPORTED_COLLECTORS.len(), 10);
     Ok(())
 }
 

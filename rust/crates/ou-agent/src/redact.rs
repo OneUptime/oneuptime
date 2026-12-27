@@ -1,11 +1,10 @@
-//! Secret masking for the agent's own logs, URL redaction, and the credential-key test a job's
+//! Secret masking for the agent's own logs, and the credential-key test a job's
 //! payload is read with. Mirrors `agents/InfrastructureAgent/utils/redact.go`. What a command
 //! printed is redacted by `ou_command_redaction` (Node's output redactors), not here.
 
 use regex_automata::meta::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
-use url::Url;
 
 /// Placeholder substituted for secret values in logs and error strings.
 pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
@@ -33,24 +32,6 @@ pub fn redact_secret(text: &str, secret: &str) -> String {
         return text.to_string();
     }
     text.replace(secret, REDACTED_PLACEHOLDER)
-}
-
-/// Strips userinfo (username/password) and query parameters from a URL for
-/// safe display in logs and health snapshots.
-pub fn redact_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let Ok(mut parsed) = Url::parse(trimmed) else {
-        return trimmed.to_string();
-    };
-    let had_auth = !parsed.username().is_empty() || parsed.password().is_some();
-    if had_auth {
-        let _ = parsed.set_username("");
-        let _ = parsed.set_password(None);
-    }
-    if parsed.query().is_some() {
-        parsed.set_query(None);
-    }
-    parsed.to_string().trim_end_matches('/').to_string()
 }
 
 fn compile_regex(pattern: &str) -> Option<Regex> {
@@ -125,23 +106,6 @@ mod tests {
             "POST https://ou.test/ingest/[REDACTED] failed: [REDACTED]"
         );
         assert_eq!(redact_secret("unchanged", ""), "unchanged");
-    }
-
-    #[test]
-    fn redact_url_strips_userinfo_and_query() {
-        assert_eq!(
-            redact_url("https://user:secret@prom.internal:9090/api/v1?token=abc"),
-            "https://prom.internal:9090/api/v1"
-        );
-        assert_eq!(redact_url("not a url"), "not a url");
-    }
-
-    #[test]
-    fn redact_url_keeps_a_url_without_userinfo_or_query_unchanged() {
-        assert_eq!(
-            redact_url(" https://prom.internal:9090/api/v1/ "),
-            "https://prom.internal:9090/api/v1"
-        );
     }
 
     #[test]

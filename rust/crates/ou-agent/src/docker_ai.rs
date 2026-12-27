@@ -168,6 +168,7 @@ impl DockerProcess {
     }
 
     /// An agent read from another `/proc` (tests).
+    #[cfg(test)]
     pub fn with_proc_root(proc_root: impl Into<PathBuf>) -> Self {
         Self {
             proc_root: proc_root.into(),

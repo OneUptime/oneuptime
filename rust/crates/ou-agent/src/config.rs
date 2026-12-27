@@ -19,20 +19,6 @@ use tracing::warn;
 use url::Url;
 use uuid::Uuid;
 
-/// All 10 supported modular collector names (ADR-003).
-pub const SUPPORTED_COLLECTORS: &[&str] = &[
-    "host",
-    "docker",
-    "podman",
-    "docker-swarm",
-    "proxmox",
-    "host-ai",
-    "k8s-logs",
-    "k8s-cost",
-    "k8s-ai",
-    "resource-ai",
-];
-
 /// Environment variable overriding the host agent `config.json` path.
 pub const ONEUPTIME_AGENT_CONFIG_PATH_ENV: &str = "ONEUPTIME_AGENT_CONFIG_PATH";
 
@@ -122,22 +108,6 @@ impl CollectorKind {
             self,
             Self::HostAi | Self::ResourceAi | Self::K8sAi | Self::K8sLogs | Self::K8sCost
         )
-    }
-
-    /// All supported collector variants in canonical order.
-    pub const fn all() -> &'static [CollectorKind] {
-        &[
-            Self::Host,
-            Self::Docker,
-            Self::Podman,
-            Self::DockerSwarm,
-            Self::Proxmox,
-            Self::HostAi,
-            Self::K8sLogs,
-            Self::K8sCost,
-            Self::K8sAi,
-            Self::ResourceAi,
-        ]
     }
 }
 
@@ -832,14 +802,8 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn collector_kind_round_trips_all_ten_variants() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(SUPPORTED_COLLECTORS.len(), 10);
-        assert_eq!(CollectorKind::all().len(), 10);
-        for &kind in CollectorKind::all() {
-            let parsed = CollectorKind::from_str(kind.as_str())?;
-            assert_eq!(parsed, kind);
-            assert!(SUPPORTED_COLLECTORS.contains(&kind.as_str()));
-        }
+    fn a_list_of_collectors_names_each_once_and_no_unknown_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert!(CollectorKind::from_str("unknown").is_err());
 
         let list = parse_collector_list("host, docker, host , k8s-ai ")?;

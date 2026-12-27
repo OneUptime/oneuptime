@@ -33,15 +33,6 @@ impl LogStreamKind {
             Self::Stderr => "stderr",
         }
     }
-
-    /// Parses `"stdout"` / `"stderr"` (defaults to `Stdout`).
-    pub fn from_str_lossy(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("stderr") {
-            Self::Stderr
-        } else {
-            Self::Stdout
-        }
-    }
 }
 
 /// Severity derived from a log line.
@@ -277,13 +268,6 @@ static SEVERITY_TABLE: LazyLock<HashMap<&'static str, u8>> = LazyLock::new(|| {
         ("60", 21),
     ])
 });
-
-/// Maps an uppercased severity word/symbol/number to its OpenTelemetry severity number (`1..=24`).
-pub fn severity_text_to_number(text: &str) -> Option<u8> {
-    SEVERITY_TABLE
-        .get(text.trim().to_ascii_uppercase().as_str())
-        .copied()
-}
 
 /// Runs all 19 ordered severity readers against `body`.
 ///
@@ -545,17 +529,8 @@ mod tests {
         let parsed_err = derive_severity("[ERROR] boom", LogStreamKind::Stdout);
         assert!(!should_drop_by_min_severity(&parsed_err, min_warn));
 
-        assert_eq!(
-            LogStreamKind::from_str_lossy("stderr"),
-            LogStreamKind::Stderr
-        );
-        assert_eq!(
-            LogStreamKind::from_str_lossy("stdout"),
-            LogStreamKind::Stdout
-        );
         assert_eq!(LogStreamKind::Stderr.as_str(), "stderr");
         assert_eq!(LogStreamKind::Stdout.as_str(), "stdout");
-        assert_eq!(severity_text_to_number("notice"), Some(10));
     }
 
     #[test]

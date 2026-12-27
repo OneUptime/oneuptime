@@ -1,5 +1,4 @@
-//! Shared gzipped OTLP-HTTP exporter with bounded in-memory queue, optional
-//! disk-backed retry WAL (`ou-db-ch::LocalDiskWal`, replayed once a batch gets through
+//! Shared gzipped OTLP-HTTP exporter with an optional disk-backed retry WAL (`ou-db-ch::LocalDiskWal`, replayed once a batch gets through
 //! again), `Retry-After` `[1s, 300s]` honoring, and permanent-4xx drop semantics.
 
 use crate::framework::{
@@ -7,7 +6,7 @@ use crate::framework::{
     MIN_RETRY_AFTER_SECS,
 };
 use crate::trust::told_of_oneuptime;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_db_ch::{ClickHouseError, IngestBuffer, LocalDiskWal, WalConfig, WalRecord};
@@ -15,18 +14,11 @@ use parking_lot::Mutex;
 use rand::Rng;
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
-use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, warn};
-
-/// Default maximum queued batches held in memory before dropping oldest.
-pub const DEFAULT_MAX_QUEUED_BATCHES: usize = 128;
-
-/// Default maximum queued bytes held in memory (16 MiB).
-pub const DEFAULT_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
 
 /// Default maximum retry attempts per batch.
 pub const DEFAULT_EXPORT_MAX_RETRIES: u32 = 5;
@@ -125,10 +117,6 @@ pub struct OtlpExporterConfig {
     pub base_retry_delay: Duration,
     /// Maximum backoff delay without `Retry-After` (default 30 s).
     pub max_retry_delay: Duration,
-    /// Maximum queued batches in memory.
-    pub max_queued_batches: usize,
-    /// Maximum queued bytes in memory.
-    pub max_queued_bytes: usize,
     /// Optional directory for disk-backed retry WAL (`ou-db-ch::LocalDiskWal`).
     pub wal_dir: Option<PathBuf>,
     /// Maximum total bytes stored in the disk WAL.
@@ -149,8 +137,6 @@ impl std::fmt::Debug for OtlpExporterConfig {
             .field("max_retries", &self.max_retries)
             .field("base_retry_delay", &self.base_retry_delay)
             .field("max_retry_delay", &self.max_retry_delay)
-            .field("max_queued_batches", &self.max_queued_batches)
-            .field("max_queued_bytes", &self.max_queued_bytes)
             .field("wal_dir", &self.wal_dir)
             .field("wal_max_bytes", &self.wal_max_bytes)
             .finish()
@@ -169,8 +155,6 @@ impl OtlpExporterConfig {
             max_retries: DEFAULT_EXPORT_MAX_RETRIES,
             base_retry_delay: Duration::from_millis(500),
             max_retry_delay: Duration::from_secs(30),
-            max_queued_batches: DEFAULT_MAX_QUEUED_BATCHES,
-            max_queued_bytes: DEFAULT_MAX_QUEUED_BYTES,
             wal_dir: None,
             wal_max_bytes: 64 * 1024 * 1024,
         }
@@ -186,36 +170,22 @@ pub struct ExportFailure {
     pub spilled: bool,
 }
 
+impl std::fmt::Display for ExportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for ExportFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 impl From<ExportFailure> for AgentError {
     fn from(failure: ExportFailure) -> Self {
         failure.error
     }
-}
-
-/// Counts of batches/records dropped due to bounded queue saturation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DroppedCounts {
-    /// Dropped batches.
-    pub batches: u64,
-    /// Dropped individual records.
-    pub records: u64,
-}
-
-#[derive(Debug, Clone)]
-struct QueuedBatch {
-    signal: OtlpSignal,
-    raw_json: Vec<u8>,
-    record_count: u64,
-}
-
-#[derive(Debug, Default)]
-struct QueueState {
-    queue: VecDeque<QueuedBatch>,
-    queued_bytes: usize,
-    dropped_batches: u64,
-    dropped_records: u64,
-    last_export_ok: Option<DateTime<Utc>>,
-    last_export_err: Option<String>,
 }
 
 /// Gzip-compresses a byte slice.
@@ -270,11 +240,12 @@ pub fn compute_retry_delay(
     Duration::from_millis(computed_ms.max(1)).min(max_delay)
 }
 
-/// Shared gzipped OTLP-HTTP exporter with bounded in-memory + disk-backed WAL buffering.
+/// Shared gzipped OTLP-HTTP exporter that keeps what it could not send in the disk WAL.
 pub struct OtlpExporter {
     config: OtlpExporterConfig,
     client: Client,
-    state: Mutex<QueueState>,
+    /// Why the most recent export failed; `None` once one got through.
+    last_error: Mutex<Option<String>>,
     wal: Option<Arc<LocalDiskWal>>,
     /// Held while the WAL is appended to or replayed, so that a replay never compacts away
     /// a batch spilled while it ran.
@@ -293,7 +264,6 @@ impl std::fmt::Debug for OtlpExporter {
         f.debug_struct("OtlpExporter")
             .field("base_url", &self.config.base_url)
             .field("has_wal", &self.wal.is_some())
-            .field("queue_depth", &self.queue_depth())
             .finish()
     }
 }
@@ -314,51 +284,15 @@ impl OtlpExporter {
         Ok(Self {
             config,
             client,
-            state: Mutex::new(QueueState::default()),
+            last_error: Mutex::new(None),
             wal,
             wal_lock: tokio::sync::Mutex::new(()),
         })
     }
 
-    /// Enqueues a JSON OTLP batch into the bounded in-memory queue (dropping
-    /// oldest batches on saturation).
-    pub fn enqueue(
-        &self,
-        signal: OtlpSignal,
-        payload: &Value,
-        record_count: u64,
-    ) -> AgentResult<()> {
-        let raw_json = serde_json::to_vec(payload)?;
-        let estimated = raw_json.len();
-        let mut guard = self.state.lock();
-        while guard.queue.len() >= self.config.max_queued_batches
-            || guard.queued_bytes.saturating_add(estimated) > self.config.max_queued_bytes
-        {
-            // A batch larger than the byte budget is still queued once nothing older is left.
-            let Some(oldest) = guard.queue.pop_front() else {
-                break;
-            };
-            guard.queued_bytes = guard.queued_bytes.saturating_sub(oldest.raw_json.len());
-            guard.dropped_batches += 1;
-            guard.dropped_records += oldest.record_count;
-        }
-        guard.queued_bytes = guard.queued_bytes.saturating_add(estimated);
-        guard.queue.push_back(QueuedBatch {
-            signal,
-            raw_json,
-            record_count,
-        });
-        Ok(())
-    }
-
     /// Exports an OTLP logs payload immediately (`POST <url>/otlp/v1/logs`),
     /// spilling to the optional disk WAL if retries are exhausted. A batch that gets
-    /// through replays whatever was spilled before it.
-    pub async fn export_logs(&self, payload: &Value, record_count: u64) -> AgentResult<()> {
-        Ok(self.export_logs_or_spill(payload, record_count).await?)
-    }
-
-    /// Like [`Self::export_logs`], but a batch that does not get through says whether it
+    /// through replays whatever was spilled before it; one that does not says whether it
     /// was kept in the disk WAL or dropped.
     pub async fn export_logs_or_spill(
         &self,
@@ -378,38 +312,6 @@ impl OtlpExporter {
         Ok(self
             .send_raw(OtlpSignal::Metrics, raw_json.as_bytes(), record_count)
             .await?)
-    }
-
-    /// Drains all batches queued in memory (and any pending disk WAL records first).
-    pub async fn flush(&self) -> AgentResult<()> {
-        self.drain_wal().await?;
-        loop {
-            let next = {
-                let mut guard = self.state.lock();
-                let item = guard.queue.pop_front();
-                if let Some(ref b) = item {
-                    guard.queued_bytes = guard.queued_bytes.saturating_sub(b.raw_json.len());
-                }
-                item
-            };
-            let Some(batch) = next else {
-                break;
-            };
-            let _ = self
-                .send_raw(batch.signal, &batch.raw_json, batch.record_count)
-                .await;
-        }
-        Ok(())
-    }
-
-    /// Replays persisted retry records from the disk WAL if present (see
-    /// [`Self::replay_wal`]), waiting for a replay already running to finish.
-    pub async fn drain_wal(&self) -> AgentResult<()> {
-        let Some(wal) = &self.wal else {
-            return Ok(());
-        };
-        let _replaying = self.wal_lock.lock().await;
-        self.replay_wal(wal).await
     }
 
     /// Replays the WAL after a batch got through, unless it is empty or being replayed.
@@ -461,38 +363,9 @@ impl OtlpExporter {
         Ok(())
     }
 
-    /// Number of batches currently buffered in memory.
-    pub fn queue_depth(&self) -> usize {
-        self.state.lock().queue.len()
-    }
-
-    /// Bytes currently buffered in the disk WAL (0 if no WAL is configured).
-    pub fn wal_buffered_bytes(&self) -> u64 {
-        self.wal.as_ref().map_or(0, |w| w.buffered_bytes())
-    }
-
-    /// Counts of batches/records dropped due to queue bounds.
-    pub fn dropped_counts(&self) -> DroppedCounts {
-        let guard = self.state.lock();
-        DroppedCounts {
-            batches: guard.dropped_batches,
-            records: guard.dropped_records,
-        }
-    }
-
-    /// Returns `true` if no export has failed yet or the last success was within 5 minutes.
-    pub fn healthy(&self) -> bool {
-        let guard = self.state.lock();
-        match (guard.last_export_ok, &guard.last_export_err) {
-            (None, None) => true,
-            (Some(ok), _) => Utc::now().signed_duration_since(ok).num_seconds() < 300,
-            (None, Some(_)) => false,
-        }
-    }
-
     /// Returns the most recent export error message, if any.
     pub fn last_error(&self) -> Option<String> {
-        self.state.lock().last_export_err.clone()
+        self.last_error.lock().clone()
     }
 
     async fn send_raw(
@@ -540,9 +413,7 @@ impl OtlpExporter {
         gzip_bytes: usize,
         attempt: u32,
     ) {
-        let mut guard = self.state.lock();
-        guard.last_export_ok = Some(Utc::now());
-        guard.last_export_err = None;
+        *self.last_error.lock() = None;
         // Shorthand fields keep the event on one line: llvm-cov maps the `name = value`
         // fields and message of a multi-line tracing macro to tracing's `log` fallback
         // branch, so those lines would read as never executed.
@@ -597,7 +468,7 @@ impl OtlpExporter {
                         let msg =
                             format!("OTLP export rejected with permanent HTTP {status}: {snippet}");
                         error!(signal, status, "dropping batch on permanent 4xx");
-                        self.state.lock().last_export_err = Some(msg);
+                        *self.last_error.lock() = Some(msg);
                         return Ok(if is_payload {
                             SendOutcome::DroppedPayload
                         } else {
@@ -610,7 +481,7 @@ impl OtlpExporter {
                         status.as_u16(),
                         snippet
                     );
-                    self.state.lock().last_export_err = Some(msg.clone());
+                    *self.last_error.lock() = Some(msg.clone());
                     if attempt >= self.config.max_retries {
                         return Err(AgentError::Http(msg));
                     }
@@ -630,7 +501,7 @@ impl OtlpExporter {
                 }
                 Err(err) => {
                     let msg = format!("OTLP transport error: {}", told_of_oneuptime(&err));
-                    self.state.lock().last_export_err = Some(msg.clone());
+                    *self.last_error.lock() = Some(msg.clone());
                     if attempt >= self.config.max_retries {
                         return Err(AgentError::Http(msg));
                     }
@@ -664,6 +535,18 @@ mod tests {
     use tempfile::tempdir;
     use tokio::net::TcpListener;
     use tokio::sync::Notify;
+
+    impl OtlpExporter {
+        /// Bytes currently buffered in the disk WAL (0 if no WAL is configured).
+        fn wal_buffered_bytes(&self) -> u64 {
+            self.wal.as_ref().map_or(0, |w| w.buffered_bytes())
+        }
+
+        /// Sends one record of logs.
+        async fn send_logs(&self, payload: &Value) -> AgentResult<()> {
+            Ok(self.export_logs_or_spill(payload, 1).await?)
+        }
+    }
 
     async fn spawn_mock_otlp(
         mode: Arc<AtomicUsize>,
@@ -747,16 +630,13 @@ mod tests {
         cfg.base_retry_delay = Duration::from_millis(10);
         cfg.max_retry_delay = Duration::from_millis(50);
         cfg.max_retries = 2;
-        cfg.max_queued_batches = 2;
         cfg.wal_dir = Some(dir.path().to_path_buf());
 
         let exporter = OtlpExporter::new(cfg)?;
-        assert!(exporter.healthy());
         assert!(format!("{exporter:?}").contains("OtlpExporter"));
 
         // 1. First attempt hits 429 + Retry-After: 1, second succeeds with gzipped payload.
-        exporter.export_logs(&json!({"resourceLogs":[]}), 1).await?;
-        assert!(exporter.healthy());
+        exporter.send_logs(&json!({"resourceLogs":[]})).await?;
         assert_eq!(exporter.last_error(), None);
         assert_eq!(received.lock().len(), 1);
         assert_eq!(received.lock()[0].1, "ingest-token-1");
@@ -764,7 +644,7 @@ mod tests {
         // 2. Permanent 400 is dropped immediately without returning Err.
         mode.store(100, Ordering::SeqCst);
         exporter
-            .export_logs(&json!({"resourceLogs":[{"bad":true}]}), 1)
+            .send_logs(&json!({"resourceLogs":[{"bad":true}]}))
             .await?;
         assert!(exporter
             .last_error()
@@ -772,7 +652,7 @@ mod tests {
             .unwrap_or("")
             .contains("400"));
 
-        // 3. Persistent 503 spills batch to disk WAL; once recovered, drain_wal delivers it.
+        // 3. Persistent 503 spills batch to disk WAL; once recovered, the replay delivers it.
         mode.store(200, Ordering::SeqCst);
         let err = exporter
             .export_metrics(&json!({"resourceMetrics":[]}), 2)
@@ -781,26 +661,11 @@ mod tests {
         assert!(exporter.wal_buffered_bytes() > 0);
 
         mode.store(10, Ordering::SeqCst);
-        exporter.drain_wal().await?;
+        exporter.replay_spilled().await;
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         assert_eq!(received.lock().len(), 2);
         assert_eq!(received.lock()[1].0, "metrics");
 
-        // 4. Bounded in-memory queue drops oldest on overflow and flushes remainder.
-        exporter.enqueue(OtlpSignal::Logs, &json!({"id": 1}), 5)?;
-        exporter.enqueue(OtlpSignal::Logs, &json!({"id": 2}), 6)?;
-        exporter.enqueue(OtlpSignal::Logs, &json!({"id": 3}), 7)?;
-        assert_eq!(exporter.queue_depth(), 2);
-        assert_eq!(
-            exporter.dropped_counts(),
-            DroppedCounts {
-                batches: 1,
-                records: 5
-            }
-        );
-        exporter.flush().await?;
-        assert_eq!(exporter.queue_depth(), 0);
-        assert_eq!(received.lock().len(), 4);
         assert_eq!(
             OtlpSignal::from_wal_key("otlp_logs"),
             Some(OtlpSignal::Logs)
@@ -816,26 +681,24 @@ mod tests {
     #[tokio::test]
     async fn otlp_service_token_health_transport_failure_and_empty_wal_paths(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Exporter without WAL: drain_wal is no-op, initially healthy, then unhealthy on transport err
+        // Exporter without WAL: a replay is no-op, and a transport error is told
         let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
         cfg.service_token = Some("svc-secret".to_string());
         cfg.max_retries = 1;
         cfg.base_retry_delay = Duration::from_millis(1);
         cfg.max_retry_delay = Duration::from_millis(5);
         let exp = OtlpExporter::new(cfg)?;
-        assert!(exp.healthy());
         assert!(exp.last_error().is_none());
         assert_eq!(exp.wal_buffered_bytes(), 0);
-        exp.drain_wal().await?;
+        exp.replay_spilled().await;
         assert!(format!("{exp:?}").contains("OtlpExporter"));
 
-        // Transport error exhausts retries -> marks unhealthy + records last_error
-        let err = exp.export_logs(&json!({"resourceLogs": []}), 1).await;
+        // Transport error exhausts retries -> records last_error
+        let err = exp.send_logs(&json!({"resourceLogs": []})).await;
         assert!(err.is_err());
-        assert!(!exp.healthy());
         assert!(exp.last_error().is_some());
 
-        // WAL spill + drain_wal when server is still down keeps WAL intact
+        // WAL spill + a replay when server is still down keeps WAL intact
         let dir = tempdir()?;
         let mut wal_cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
         wal_cfg.wal_dir = Some(dir.path().to_path_buf());
@@ -843,7 +706,7 @@ mod tests {
         let wal_exp = OtlpExporter::new(wal_cfg)?;
         let _ = wal_exp.export_metrics(&json!({"m": 1}), 1).await;
         assert!(wal_exp.wal_buffered_bytes() > 0);
-        wal_exp.drain_wal().await?;
+        wal_exp.replay_spilled().await;
         assert!(wal_exp.wal_buffered_bytes() > 0);
 
         // Verify service_token header is sent on success
@@ -868,9 +731,9 @@ mod tests {
         let mut ok_cfg = OtlpExporterConfig::new(format!("http://{addr}"), "tok");
         ok_cfg.service_token = Some("svc-tok".to_string());
         let ok_exp = OtlpExporter::new(ok_cfg)?;
-        ok_exp.export_logs(&json!({"resourceLogs": []}), 1).await?;
+        ok_exp.send_logs(&json!({"resourceLogs": []})).await?;
         assert_eq!(seen_svc.lock().as_deref(), Some("svc-tok"));
-        assert!(ok_exp.healthy());
+        assert_eq!(ok_exp.last_error(), None);
         Ok(())
     }
 
@@ -904,29 +767,6 @@ mod tests {
     }
 
     #[test]
-    fn enqueue_keeps_an_oversized_batch_once_older_batches_are_gone(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
-        cfg.max_queued_bytes = 8;
-        let exporter = OtlpExporter::new(cfg)?;
-
-        exporter.enqueue(OtlpSignal::Logs, &json!({"big": "payload"}), 2)?;
-        assert_eq!(exporter.queue_depth(), 1);
-        assert_eq!(exporter.dropped_counts(), DroppedCounts::default());
-
-        exporter.enqueue(OtlpSignal::Metrics, &json!({"bigger": "payload"}), 3)?;
-        assert_eq!(exporter.queue_depth(), 1);
-        assert_eq!(
-            exporter.dropped_counts(),
-            DroppedCounts {
-                batches: 1,
-                records: 2
-            }
-        );
-        Ok(())
-    }
-
-    #[test]
     fn new_fails_when_the_wal_dir_cannot_be_created() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let blocker = dir.path().join("file");
@@ -940,23 +780,6 @@ mod tests {
             err.to_string().contains("failed to open OTLP retry WAL"),
             "{err}"
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn drain_wal_reports_an_unreadable_wal_dir() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempdir()?;
-        let wal_dir = dir.path().join("wal");
-        let mut cfg = OtlpExporterConfig::new("http://127.0.0.1:1", "tok");
-        cfg.wal_dir = Some(wal_dir.clone());
-        let exporter = OtlpExporter::new(cfg)?;
-        std::fs::remove_dir_all(&wal_dir)?;
-        let err = exporter
-            .drain_wal()
-            .await
-            .err()
-            .ok_or("a missing WAL dir cannot be read")?;
-        assert!(err.to_string().contains("failed to read OTLP WAL"), "{err}");
         Ok(())
     }
 
@@ -977,9 +800,9 @@ mod tests {
         let dir = tempdir()?;
         let exporter = wal_exporter(&base_url, dir.path())?;
 
-        assert!(exporter.export_logs(&json!({"n": 1}), 1).await.is_err());
+        assert!(exporter.send_logs(&json!({"n": 1})).await.is_err());
         assert!(exporter.wal_buffered_bytes() > 0);
-        exporter.export_logs(&json!({"n": 2}), 1).await?;
+        exporter.send_logs(&json!({"n": 2})).await?;
         assert_eq!(*accepted.lock(), [json!({"n": 2}), json!({"n": 1})]);
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         Ok(())
@@ -999,7 +822,7 @@ mod tests {
         let (base_url, accepted) = scripted_otlp(&[200, 503]).await?;
         let exporter = wal_exporter(&base_url, dir.path())?;
 
-        exporter.drain_wal().await?;
+        exporter.replay_spilled().await;
         assert_eq!(*accepted.lock(), [json!({"n": 1})]);
         let left = LocalDiskWal::open(WalConfig::new(dir.path()))?.read_all_sync()?;
         let left: Vec<Vec<u8>> = left.into_iter().map(|(_, record)| record.payload).collect();
@@ -1011,7 +834,7 @@ mod tests {
             ]
         );
 
-        exporter.drain_wal().await?;
+        exporter.replay_spilled().await;
         assert_eq!(
             *accepted.lock(),
             [json!({"n": 1}), json!({"n": 2}), json!({"n": 3})]
@@ -1056,14 +879,14 @@ mod tests {
 
         let replay = tokio::spawn({
             let exporter = exporter.clone();
-            async move { exporter.drain_wal().await }
+            async move { exporter.replay_spilled().await }
         });
         tokio::time::timeout(Duration::from_secs(10), held.notified()).await?;
         let second = json!({"n": 2});
-        let export = exporter.export_logs(&second, 1);
+        let export = exporter.send_logs(&second);
         tokio::time::timeout(Duration::from_secs(10), export).await??;
         release.notify_one();
-        joined(replay).await??;
+        joined(replay).await?;
         assert_eq!(*accepted.lock(), [json!({"n": 2}), json!({"n": 1})]);
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         Ok(())
@@ -1077,10 +900,10 @@ mod tests {
         let dir = tempdir()?;
         let wal_dir = dir.path().join("wal");
         let exporter = wal_exporter(&base_url, &wal_dir)?;
-        assert!(exporter.export_logs(&json!({"n": 1}), 1).await.is_err());
+        assert!(exporter.send_logs(&json!({"n": 1})).await.is_err());
         std::fs::remove_dir_all(&wal_dir)?;
 
-        exporter.export_logs(&json!({"n": 2}), 1).await?;
+        exporter.send_logs(&json!({"n": 2})).await?;
         assert_eq!(*accepted.lock(), [json!({"n": 2})]);
         let text = logs.text()?;
         assert!(
@@ -1092,8 +915,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drain_wal_discards_records_of_unknown_signals(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_replay_discards_records_of_unknown_signals() -> Result<(), Box<dyn std::error::Error>>
+    {
         let dir = tempdir()?;
         LocalDiskWal::open(WalConfig::new(dir.path()))?.append_sync(&WalRecord {
             table: "otlp_traces".to_string(),
@@ -1106,7 +929,7 @@ mod tests {
         let exporter = OtlpExporter::new(cfg)?;
         assert!(exporter.wal_buffered_bytes() > 0);
 
-        exporter.drain_wal().await?;
+        exporter.replay_spilled().await;
         assert_eq!(exporter.wal_buffered_bytes(), 0);
         assert_eq!(exporter.last_error(), None);
         Ok(())
@@ -1124,7 +947,7 @@ mod tests {
         let exporter = OtlpExporter::new(cfg)?;
 
         let err = exporter
-            .export_logs(&json!({"resourceLogs": []}), 1)
+            .send_logs(&json!({"resourceLogs": []}))
             .await
             .err()
             .ok_or("nothing listens on port 1")?;
@@ -1160,9 +983,7 @@ mod tests {
         let logs = LogCapture::start()?;
         let (base_url, received) = spawn_mock_otlp(Arc::new(AtomicUsize::new(100))).await?;
         let exporter = OtlpExporter::new(OtlpExporterConfig::new(&base_url, "tok"))?;
-        exporter
-            .export_logs(&json!({"resourceLogs": []}), 1)
-            .await?;
+        exporter.send_logs(&json!({"resourceLogs": []})).await?;
         assert!(received.lock().is_empty());
         assert_eq!(
             exporter.last_error().as_deref(),

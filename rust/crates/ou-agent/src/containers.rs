@@ -1,24 +1,20 @@
-//! Native Docker, Podman, and Docker Swarm collectors (`containers.rs`).
-//!
-//! Replaces `agents/DockerAgent`, `agents/PodmanAgent`, and `agents/DockerSwarmAgent`:
+//! Native Docker, Podman, and Docker Swarm collectors of metrics. The logs of containers and the
+//! inventory of a swarm are sent by `agents/DockerAgent`, `agents/PodmanAgent`, and
+//! `agents/DockerSwarmAgent`:
 //! - Native Unix-socket HTTP/1.1 client (`tokio::net::UnixStream`, zero `unsafe`)
 //! - True interval `container.cpu.utilization`%, `container.memory.percent`,
 //!   `container.restarts.increase`, and 9 database classifier `container.label.*` promotions
-//! - Docker json-file & Podman CRI (`k8s-file`) log parsers sharing all 19 severity regexes
-//! - Docker Swarm inventory snapshot & state gauge generator (`docker.swarm.node.ready`,
+//! - Docker Swarm state gauge generator (`docker.swarm.node.ready`,
 //!   `docker.swarm.service.replicas.{desired,running}`)
 
 use crate::framework::{AgentError, AgentResult, Collector, CollectorContext};
-use crate::severity::{
-    derive_severity, LogStreamKind, MultilineRecombiner, SEVERITY_INFERRED_ATTR,
-};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 #[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,7 +22,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::warn;
-use uuid::Uuid;
 
 /// Default Docker daemon Unix socket path.
 pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
@@ -106,6 +101,7 @@ impl UnixSocketHttpClient {
     }
 
     /// Overrides the per-request timeout (default 15 seconds).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -171,12 +167,6 @@ impl UnixSocketHttpClient {
             )));
         }
         Ok(serde_json::from_slice(&resp.body)?)
-    }
-
-    /// Probes `HEAD /_ping` to discover the daemon's `api-version` header.
-    pub async fn negotiate_api_version(&self) -> AgentResult<Option<String>> {
-        let resp = self.request("HEAD", "/_ping").await?;
-        Ok(resp.headers.get("api-version").cloned())
     }
 }
 
@@ -547,499 +537,8 @@ pub fn parse_docker_stats_sample(
 }
 
 // ============================================================================
-// Docker json-file & Podman CRI log parsers (sharing all 19 severity regexes)
+// Docker Swarm State Gauge Generator
 // ============================================================================
-
-/// Parsed single container log line ready for multiline recombination & OTLP export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedContainerLogLine {
-    /// Container ID extracted from file path or supplied explicitly.
-    pub container_id: String,
-    /// RFC3339Nano timestamp converted to Unix nanoseconds string.
-    pub timestamp_nanos: String,
-    /// Log stream (`stdout` / `stderr`).
-    pub stream: LogStreamKind,
-    /// Line body (trailing newline trimmed).
-    pub body: String,
-    /// Whether this is a CRI partial (`P`) fragment (Podman `k8s-file`).
-    pub is_partial: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct DockerJsonLogEnvelope {
-    log: String,
-    #[serde(default)]
-    stream: String,
-    #[serde(default)]
-    time: String,
-}
-
-/// Extracts container ID from `/var/lib/docker/containers/<id>/<id>-json.log`
-/// or `/var/lib/containers/storage/overlay-containers/<id>/userdata/ctr.log`.
-pub fn extract_container_id_from_log_path(path: &Path) -> Option<String> {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix("/var/lib/docker/containers/") {
-        return rest
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-    }
-    if let Some(rest) = text.strip_prefix("/var/lib/containers/storage/overlay-containers/") {
-        return rest
-            .split('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-    }
-    None
-}
-
-/// Returns `true` when `container_id` belongs to the agent's own container (self-exclusion).
-pub fn is_self_container_log(container_id: &str, self_hostname: &str) -> bool {
-    let h = self_hostname.trim();
-    !h.is_empty() && container_id.starts_with(h)
-}
-
-/// Converts an RFC3339 / RFC3339Nano timestamp to a Unix nanoseconds decimal string.
-pub fn parse_rfc3339_to_unix_nanos(raw: &str) -> Option<String> {
-    let dt = DateTime::parse_from_rfc3339(raw.trim()).ok()?;
-    let nanos = dt.timestamp_nanos_opt()?;
-    Some(nanos.max(0).to_string())
-}
-
-/// Parses one Docker `json-file` log line.
-pub fn parse_docker_json_log_line(
-    line: &str,
-    container_id: &str,
-) -> Option<ParsedContainerLogLine> {
-    let env: DockerJsonLogEnvelope = serde_json::from_str(line.trim()).ok()?;
-    let ts = parse_rfc3339_to_unix_nanos(&env.time)
-        .unwrap_or_else(|| Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string());
-    let body = env.log.trim_end_matches(['\r', '\n']).to_string();
-    Some(ParsedContainerLogLine {
-        container_id: container_id.to_string(),
-        timestamp_nanos: ts,
-        stream: LogStreamKind::from_str_lossy(&env.stream),
-        body,
-        is_partial: false,
-    })
-}
-
-/// Parses one Podman CRI (`k8s-file`) log line:
-/// `<RFC3339Nano> <stdout|stderr> <P|F> <message>`
-pub fn parse_podman_cri_log_line(line: &str, container_id: &str) -> Option<ParsedContainerLogLine> {
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-    let (ts_raw, rest) = trimmed.split_once(' ')?;
-    let (stream_raw, rest) = rest.split_once(' ')?;
-    if stream_raw != "stdout" && stream_raw != "stderr" {
-        return None;
-    }
-    let (tag, body) = match rest.split_once(' ') {
-        Some((t, msg)) => (t, msg),
-        None => (rest, ""),
-    };
-    if tag != "P" && tag != "F" {
-        return None;
-    }
-    let ts = parse_rfc3339_to_unix_nanos(ts_raw)
-        .unwrap_or_else(|| Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string());
-    Some(ParsedContainerLogLine {
-        container_id: container_id.to_string(),
-        timestamp_nanos: ts,
-        stream: LogStreamKind::from_str_lossy(stream_raw),
-        body: body.to_string(),
-        is_partial: tag == "P",
-    })
-}
-
-/// Recombines CRI partial (`P`) fragments, applies multiline recombination,
-/// derives severity with all 19 ordered readers, and produces an OTLP `resourceLogs` JSON payload.
-pub fn build_container_otlp_logs(
-    runtime: ContainerRuntime,
-    host_name: &str,
-    agent_version: &str,
-    lines: Vec<ParsedContainerLogLine>,
-    recombine_max_bytes: usize,
-) -> Value {
-    // 1. Reassemble CRI partial (`P`) lines per container first.
-    let mut partial_buf: HashMap<String, ParsedContainerLogLine> = HashMap::new();
-    let mut complete_lines = Vec::with_capacity(lines.len());
-    for line in lines {
-        if let Some(mut acc) = partial_buf.remove(&line.container_id) {
-            if acc.body.len() + line.body.len() <= recombine_max_bytes {
-                acc.body.push_str(&line.body);
-            }
-            if line.is_partial {
-                partial_buf.insert(line.container_id.clone(), acc);
-            } else {
-                complete_lines.push(acc);
-            }
-        } else if line.is_partial {
-            partial_buf.insert(line.container_id.clone(), line);
-        } else {
-            complete_lines.push(line);
-        }
-    }
-    for (_, dangling) in partial_buf {
-        complete_lines.push(dangling);
-    }
-
-    // 2. Apply multiline recombination per container and build OTLP resourceLogs.
-    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut recombiners: HashMap<String, MultilineRecombiner<(String, LogStreamKind)>> =
-        HashMap::new();
-
-    for line in complete_lines {
-        let rec = recombiners
-            .entry(line.container_id.clone())
-            .or_insert_with(|| MultilineRecombiner::new(true, recombine_max_bytes));
-        if let Some((body, (ts, stream))) = rec.push(line.body, (line.timestamp_nanos, line.stream))
-        {
-            grouped
-                .entry(line.container_id)
-                .or_default()
-                .push(make_container_log_record(&body, &ts, stream));
-        }
-    }
-    // Every recombiner saw at least one line, so each flush hands back its pending record.
-    for (cid, mut rec) in recombiners {
-        grouped.entry(cid).or_default().extend(
-            rec.flush()
-                .map(|(body, (ts, stream))| make_container_log_record(&body, &ts, stream)),
-        );
-    }
-
-    let resource_logs: Vec<Value> = grouped
-        .into_iter()
-        .map(|(cid, records)| {
-            json!({
-                "resource": {
-                    "attributes": [
-                        otlp_kv("container.runtime", runtime.as_str()),
-                        otlp_kv("host.name", host_name),
-                        otlp_kv("oneuptime.agent.version", agent_version),
-                        otlp_kv("container.id", &cid),
-                    ]
-                },
-                "scopeLogs": [{
-                    "scope": { "name": format!("oneuptime.{}-agent", runtime.as_str()) },
-                    "logRecords": records,
-                }]
-            })
-        })
-        .collect();
-
-    json!({ "resourceLogs": resource_logs })
-}
-
-fn make_container_log_record(body: &str, ts_nanos: &str, stream: LogStreamKind) -> Value {
-    let sev = derive_severity(body, stream);
-    let mut attrs = vec![otlp_kv("log.iostream", stream.as_str())];
-    if !sev.parsed {
-        attrs.push(json!({
-            "key": SEVERITY_INFERRED_ATTR,
-            "value": { "boolValue": true },
-        }));
-    }
-    json!({
-        "timeUnixNano": ts_nanos,
-        "observedTimeUnixNano": ts_nanos,
-        "severityNumber": sev.number,
-        "severityText": sev.text,
-        "body": { "stringValue": body },
-        "attributes": attrs,
-    })
-}
-
-// ============================================================================
-// Docker Swarm Inventory Snapshot & State Gauge Generator
-// ============================================================================
-
-/// Inputs for generating a Docker Swarm inventory snapshot.
-#[derive(Debug, Clone, Copy)]
-pub struct SwarmInventoryInput<'a> {
-    pub nodes: &'a [Value],
-    pub services: &'a [Value],
-    pub tasks: &'a [Value],
-    pub networks: &'a [Value],
-    pub secrets: &'a [Value],
-    pub configs: &'a [Value],
-    pub volumes: &'a [Value],
-    pub node_hostname: &'a str,
-    pub now_utc: DateTime<Utc>,
-    pub failed_task_window_secs: i64,
-}
-
-/// Generates Docker Swarm inventory envelope JSON objects matching
-/// `agents/DockerSwarmAgent/inventory-snapshot.sh` (`Snapshot`, `Node`, `Service`,
-/// `Stack`, `Task`, `Network`, `Secret`, `Config`, `Volume`).
-pub fn build_swarm_inventory_snapshot(input: SwarmInventoryInput<'_>) -> Vec<Value> {
-    let SwarmInventoryInput {
-        nodes,
-        services,
-        tasks,
-        networks,
-        secrets,
-        configs,
-        volumes,
-        node_hostname,
-        now_utc,
-        failed_task_window_secs,
-    } = input;
-    let mut lines = Vec::new();
-    lines.push(json!({
-        "oneuptime.dockerswarm.kind": "Snapshot",
-        "data": {
-            "TakenAt": now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-            "Id": Uuid::new_v4().to_string(),
-        }
-    }));
-
-    let mut svc_names: HashMap<String, String> = HashMap::new();
-    for s in services {
-        if let (Some(id), Some(name)) = (
-            s.get("ID").and_then(Value::as_str),
-            s.pointer("/Spec/Name").and_then(Value::as_str),
-        ) {
-            svc_names.insert(id.to_string(), name.to_string());
-        }
-    }
-    let mut node_names: HashMap<String, String> = HashMap::new();
-    for n in nodes {
-        if let (Some(id), Some(hn)) = (
-            n.get("ID").and_then(Value::as_str),
-            n.pointer("/Description/Hostname").and_then(Value::as_str),
-        ) {
-            node_names.insert(id.to_string(), hn.to_string());
-        }
-    }
-
-    // Nodes
-    for n in nodes {
-        let mgr_status = if n.get("ManagerStatus").is_none() || n["ManagerStatus"].is_null() {
-            ""
-        } else if n
-            .pointer("/ManagerStatus/Leader")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            "Leader"
-        } else {
-            match n
-                .pointer("/ManagerStatus/Reachability")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "reachable" => "Reachable",
-                "unreachable" => "Unreachable",
-                _ => "Unknown",
-            }
-        };
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Node",
-            "data": {
-                "ID": str_ptr(n, "/ID"),
-                "Hostname": str_ptr(n, "/Description/Hostname"),
-                "Status": str_ptr(n, "/Status/State"),
-                "Message": str_ptr(n, "/Status/Message"),
-                "Addr": str_ptr(n, "/Status/Addr"),
-                "Availability": str_ptr(n, "/Spec/Availability"),
-                "Role": str_ptr(n, "/Spec/Role"),
-                "ManagerStatus": mgr_status,
-                "EngineVersion": str_ptr(n, "/Description/Engine/EngineVersion"),
-                "NanoCPUs": n.pointer("/Description/Resources/NanoCPUs").and_then(Value::as_u64).unwrap_or(0).to_string(),
-                "MemoryBytes": n.pointer("/Description/Resources/MemoryBytes").and_then(Value::as_u64).unwrap_or(0).to_string(),
-            }
-        }));
-    }
-
-    // Group recent failed/rejected tasks by ServiceID
-    let cutoff = now_utc.timestamp().saturating_sub(failed_task_window_secs);
-    let mut failed_by_svc: HashMap<String, Vec<(i64, &Value)>> = HashMap::new();
-    for t in tasks {
-        let state = str_ptr(t, "/Status/State");
-        if state != "failed" && state != "rejected" {
-            continue;
-        }
-        let ts = DateTime::parse_from_rfc3339(str_ptr(t, "/Status/Timestamp"))
-            .map(|d| d.timestamp())
-            .unwrap_or(0);
-        if ts >= cutoff {
-            let sid = str_ptr(t, "/ServiceID").to_string();
-            failed_by_svc.entry(sid).or_default().push((ts, t));
-        }
-    }
-    for list in failed_by_svc.values_mut() {
-        list.sort_by_key(|(ts, _)| *ts);
-    }
-
-    // Services + Stack counts
-    let mut stack_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for s in services {
-        let sid = str_ptr(s, "/ID");
-        let mode = if s.pointer("/Spec/Mode/Replicated").is_some() {
-            "replicated"
-        } else if s.pointer("/Spec/Mode/Global").is_some() {
-            "global"
-        } else if s.pointer("/Spec/Mode/ReplicatedJob").is_some() {
-            "replicated-job"
-        } else if s.pointer("/Spec/Mode/GlobalJob").is_some() {
-            "global-job"
-        } else {
-            ""
-        };
-        let running = s
-            .pointer("/ServiceStatus/RunningTasks")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let desired = s
-            .pointer("/ServiceStatus/DesiredTasks")
-            .or_else(|| s.pointer("/Spec/Mode/Replicated/Replicas"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let completed = s
-            .pointer("/ServiceStatus/CompletedTasks")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let raw_img = str_ptr(s, "/Spec/TaskTemplate/ContainerSpec/Image");
-        let image = raw_img.split("@sha256:").next().unwrap_or(raw_img);
-        let stack_ns = s
-            .pointer("/Spec/Labels/com.docker.stack.namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !stack_ns.is_empty() {
-            *stack_counts.entry(stack_ns.to_string()).or_insert(0) += 1;
-        }
-        let recent = failed_by_svc.get(sid);
-        let recent_count = recent.map_or(0, Vec::len);
-        let last = recent.and_then(|v| v.last()).map(|(_, t)| *t);
-
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Service",
-            "data": {
-                "ID": sid,
-                "Name": str_ptr(s, "/Spec/Name"),
-                "Mode": mode,
-                "Replicas": format!("{running}/{desired}"),
-                "CompletedTasks": completed.to_string(),
-                "Image": image,
-                "StackNamespace": stack_ns,
-                "CreatedAt": str_ptr(s, "/CreatedAt"),
-                "UpdatedAt": str_ptr(s, "/UpdatedAt"),
-                "UpdateState": str_ptr(s, "/UpdateStatus/State"),
-                "UpdateMessage": str_ptr(s, "/UpdateStatus/Message"),
-                "UpdateStartedAt": str_ptr(s, "/UpdateStatus/StartedAt"),
-                "UpdateCompletedAt": str_ptr(s, "/UpdateStatus/CompletedAt"),
-                "RecentFailedTasks": recent_count.to_string(),
-                "LastTaskError": last.map_or("", |t| str_ptr(t, "/Status/Err")),
-                "LastTaskState": last.map_or("", |t| str_ptr(t, "/Status/State")),
-                "LastTaskErrorAt": last.map_or("", |t| str_ptr(t, "/Status/Timestamp")),
-                "LastTaskExitCode": last.and_then(|t| t.pointer("/Status/ContainerStatus/ExitCode")).and_then(Value::as_i64).map_or_else(String::new, |c| c.to_string()),
-            }
-        }));
-    }
-
-    for (stack_name, count) in stack_counts {
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Stack",
-            "data": { "Name": stack_name, "Services": count.to_string() }
-        }));
-    }
-
-    // Running-desired tasks
-    for t in tasks {
-        if str_ptr(t, "/DesiredState") != "running" {
-            continue;
-        }
-        let sid = str_ptr(t, "/ServiceID");
-        let nid = str_ptr(t, "/NodeID");
-        let svc_name = svc_names.get(sid).map(String::as_str).unwrap_or(sid);
-        let node_name = node_names.get(nid).map(String::as_str).unwrap_or(nid);
-        let slot = t.get("Slot").and_then(Value::as_u64).unwrap_or(0);
-        let task_name = if slot > 0 {
-            format!("{svc_name}.{slot}")
-        } else {
-            format!("{svc_name}.{nid}")
-        };
-        let raw_img = str_ptr(t, "/Spec/ContainerSpec/Image");
-        let image = raw_img.split("@sha256:").next().unwrap_or(raw_img);
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Task",
-            "data": {
-                "ID": str_ptr(t, "/ID"),
-                "Name": task_name,
-                "Service": svc_name,
-                "Image": image,
-                "Node": node_name,
-                "CurrentState": str_ptr(t, "/Status/State"),
-                "DesiredState": "running",
-                "Error": str_ptr(t, "/Status/Err"),
-                "Since": str_ptr(t, "/Status/Timestamp"),
-                "Slot": if slot > 0 { slot.to_string() } else { String::new() },
-                "ContainerID": str_ptr(t, "/Status/ContainerStatus/ContainerID"),
-                "ExitCode": t.pointer("/Status/ContainerStatus/ExitCode").and_then(Value::as_i64).map_or_else(String::new, |c| c.to_string()),
-            }
-        }));
-    }
-
-    // Swarm-scoped networks
-    for net in networks {
-        if str_ptr(net, "/Scope") != "swarm" {
-            continue;
-        }
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Network",
-            "data": {
-                "ID": str_ptr(net, "/Id"),
-                "Name": str_ptr(net, "/Name"),
-                "Driver": str_ptr(net, "/Driver"),
-                "Scope": "swarm",
-            }
-        }));
-    }
-
-    for sec in secrets {
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Secret",
-            "data": {
-                "ID": str_ptr(sec, "/ID"),
-                "Name": str_ptr(sec, "/Spec/Name"),
-                "CreatedAt": str_ptr(sec, "/CreatedAt"),
-                "UpdatedAt": str_ptr(sec, "/UpdatedAt"),
-            }
-        }));
-    }
-
-    for cfg in configs {
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Config",
-            "data": {
-                "ID": str_ptr(cfg, "/ID"),
-                "Name": str_ptr(cfg, "/Spec/Name"),
-                "CreatedAt": str_ptr(cfg, "/CreatedAt"),
-                "UpdatedAt": str_ptr(cfg, "/UpdatedAt"),
-            }
-        }));
-    }
-
-    for vol in volumes {
-        lines.push(json!({
-            "oneuptime.dockerswarm.kind": "Volume",
-            "data": {
-                "Name": str_ptr(vol, "/Name"),
-                "Driver": str_ptr(vol, "/Driver"),
-                "Scope": str_ptr(vol, "/Scope"),
-                "Mountpoint": str_ptr(vol, "/Mountpoint"),
-                "Node": node_hostname,
-            }
-        }));
-    }
-
-    lines
-}
 
 /// Generates Docker Swarm OTLP state gauges (`docker.swarm.node.ready`,
 /// `docker.swarm.service.replicas.desired`, `docker.swarm.service.replicas.running`),
@@ -1258,6 +757,7 @@ impl ContainerCollector {
     }
 
     /// Overrides the collection interval (for tests).
+    #[cfg(test)]
     pub fn with_interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
@@ -1347,6 +847,7 @@ impl DockerSwarmCollector {
     }
 
     /// Overrides the polling interval (for tests).
+    #[cfg(test)]
     pub fn with_interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
@@ -1737,198 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn docker_json_and_podman_cri_log_parsers_recombine_and_derive_severity() -> TestResult {
-        assert_eq!(
-            extract_container_id_from_log_path(Path::new(
-                "/var/lib/docker/containers/abcdef123456/abcdef123456-json.log"
-            ))
-            .as_deref(),
-            Some("abcdef123456")
-        );
-        assert_eq!(
-            extract_container_id_from_log_path(Path::new(
-                "/var/lib/containers/storage/overlay-containers/fedcba654321/userdata/ctr.log"
-            ))
-            .as_deref(),
-            Some("fedcba654321")
-        );
-        assert_eq!(
-            extract_container_id_from_log_path(Path::new("/tmp/app.log")),
-            None
-        );
-        assert!(is_self_container_log("abcdef1234567890", "abcdef123456"));
-        assert!(!is_self_container_log("other123", "abcdef123456"));
-
-        let l1 = parse_docker_json_log_line(
-            r#"{"log":"TypeError: fail\n","stream":"stderr","time":"2026-04-10T12:00:00.123456789Z"}"#,
-            "c1",
-        )
-        .ok_or("docker line 1")?;
-        let l2 = parse_docker_json_log_line(
-            r#"{"log":"    at app.js:42\n","stream":"stderr","time":"2026-04-10T12:00:00.124000000Z"}"#,
-            "c1",
-        )
-        .ok_or("docker line 2")?;
-        let otlp = build_container_otlp_logs(
-            ContainerRuntime::Docker,
-            "docker-host",
-            "18.7.0",
-            vec![l1, l2],
-            1024 * 1024,
-        );
-        let r = otlp
-            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0")
-            .ok_or("docker record")?;
-        assert_eq!(r["severityNumber"], 17);
-        assert_eq!(
-            r["body"]["stringValue"],
-            "TypeError: fail\n    at app.js:42"
-        );
-
-        // Podman CRI partial + full line reassembly
-        let p1 = parse_podman_cri_log_line(
-            "2026-04-10T12:00:00.000000000Z stdout P [WARN] split ",
-            "p1",
-        )
-        .ok_or("cri partial")?;
-        let p2 =
-            parse_podman_cri_log_line("2026-04-10T12:00:00.001000000Z stdout F message here", "p1")
-                .ok_or("cri final")?;
-        let otlp = build_container_otlp_logs(
-            ContainerRuntime::Podman,
-            "podman-host",
-            "18.7.0",
-            vec![p1, p2],
-            1024 * 1024,
-        );
-        let r = otlp
-            .pointer("/resourceLogs/0/scopeLogs/0/logRecords/0")
-            .ok_or("podman record")?;
-        assert_eq!(r["severityNumber"], 13);
-        assert_eq!(r["body"]["stringValue"], "[WARN] split message here");
-        Ok(())
-    }
-
-    #[test]
-    fn log_parsers_fall_back_to_now_and_reject_unknown_streams_and_tags() -> TestResult {
-        // 2025-01-01T00:00:00Z: any "now" fallback lands after it.
-        let floor = 1_735_689_600_000_000_000_i64;
-        let docker = parse_docker_json_log_line(
-            r#"{"log":"hi\n","stream":"stdout","time":"yesterday"}"#,
-            "c1",
-        )
-        .ok_or("docker line")?;
-        assert!(docker.timestamp_nanos.parse::<i64>()? > floor);
-        let cri = parse_podman_cri_log_line("yesterday stderr F boom", "c1").ok_or("cri line")?;
-        assert!(cri.timestamp_nanos.parse::<i64>()? > floor);
-        assert_eq!(cri.stream, LogStreamKind::Stderr);
-        assert_eq!(
-            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdlog F hi", "c1"),
-            None
-        );
-        assert_eq!(
-            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout X hi", "c1"),
-            None
-        );
-        let empty =
-            parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout F", "c1").ok_or("bare F")?;
-        assert_eq!(empty.body, "");
-        assert!(!empty.is_partial);
-        Ok(())
-    }
-
-    #[test]
-    fn cri_partials_past_the_size_cap_are_dropped() -> TestResult {
-        let part = parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout P aaaa", "c1")
-            .ok_or("partial")?;
-        let tail =
-            parse_podman_cri_log_line("2026-01-01T00:00:01Z stdout F bbbb", "c1").ok_or("final")?;
-        let otlp =
-            build_container_otlp_logs(ContainerRuntime::Podman, "h", "1.0", vec![part, tail], 6);
-        let records = otlp
-            .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
-            .and_then(Value::as_array)
-            .ok_or("records")?;
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["body"]["stringValue"], "aaaa");
-        Ok(())
-    }
-
-    #[test]
-    fn container_log_records_mark_inferred_severity_only_when_unparsed() -> TestResult {
-        let lines = vec![
-            parse_docker_json_log_line(
-                r#"{"log":"2026-11-26 03:59:26.552 UTC [77] DETAIL:  Key (id)=(1) already exists.\n","stream":"stderr","time":"2026-04-10T12:00:00.000000000Z"}"#,
-                "pg1",
-            )
-            .ok_or("pg detail")?,
-            parse_docker_json_log_line(
-                r#"{"log":"2026-11-26 03:59:26.495 UTC [73] LOG:  database system is ready to accept connections\n","stream":"stderr","time":"2026-04-10T12:00:01.000000000Z"}"#,
-                "pg1",
-            )
-            .ok_or("pg log")?,
-            parse_docker_json_log_line(
-                r#"{"log":"TypeError: cannot read property id of undefined\n","stream":"stderr","time":"2026-04-10T12:00:02.000000000Z"}"#,
-                "pg1",
-            )
-            .ok_or("node crash")?,
-            parse_docker_json_log_line(
-                r#"{"log":"    at handle (/app/index.js:12:5)\n","stream":"stderr","time":"2026-04-10T12:00:02.000000001Z"}"#,
-                "pg1",
-            )
-            .ok_or("node frame")?,
-            parse_docker_json_log_line(
-                r#"{"log":"Server listening on port 8080\n","stream":"stdout","time":"2026-04-10T12:00:03.000000000Z"}"#,
-                "pg1",
-            )
-            .ok_or("stdout plain")?,
-        ];
-
-        let otlp = build_container_otlp_logs(
-            ContainerRuntime::Docker,
-            "compose-host",
-            "18.7.0",
-            lines,
-            1024 * 1024,
-        );
-        let records = otlp
-            .pointer("/resourceLogs/0/scopeLogs/0/logRecords")
-            .and_then(Value::as_array)
-            .ok_or("log records")?;
-        assert_eq!(records.len(), 4);
-
-        let has_inferred = |rec: &Value| {
-            rec.get("attributes")
-                .and_then(Value::as_array)
-                .is_some_and(|attrs| {
-                    attrs.iter().any(|a| {
-                        a.get("key").and_then(Value::as_str) == Some(SEVERITY_INFERRED_ATTR)
-                            && a.pointer("/value/boolValue").and_then(Value::as_bool) == Some(true)
-                    })
-                })
-        };
-
-        // 0: Postgres DETAIL on stderr -> Unspecified (0) + inferred=true
-        assert_eq!(records[0]["severityNumber"], 0);
-        assert_eq!(records[0]["severityText"], "");
-        assert!(has_inferred(&records[0]));
-
-        // 1: Postgres LOG on stderr -> Information (9) + explicitly parsed (no inferred attr)
-        assert_eq!(records[1]["severityNumber"], 9);
-        assert!(!has_inferred(&records[1]));
-
-        // 2: Real Node TypeError stack trace on stderr -> Error (17) + explicitly parsed
-        assert_eq!(records[2]["severityNumber"], 17);
-        assert!(!has_inferred(&records[2]));
-
-        // 3: Plain stdout prose -> Information (9) + inferred=true
-        assert_eq!(records[3]["severityNumber"], 9);
-        assert!(has_inferred(&records[3]));
-        Ok(())
-    }
-
-    #[test]
-    fn swarm_snapshot_and_state_gauges_cover_nodes_services_tasks_and_skip_jobs() -> TestResult {
+    fn swarm_state_gauges_cover_nodes_and_services_and_skip_jobs() -> TestResult {
         let now = Utc::now();
         let nodes = vec![
             json!({
@@ -1965,61 +1275,6 @@ mod tests {
                 }
             }),
         ];
-        let tasks = vec![
-            json!({
-                "ID": "t1",
-                "ServiceID": "s1",
-                "NodeID": "n1",
-                "Slot": 1,
-                "DesiredState": "running",
-                "Status": {"State": "running", "Timestamp": now.to_rfc3339(), "ContainerStatus": {"ContainerID": "cid1"}},
-                "Spec": {"ContainerSpec": {"Image": "nginx:1.27@sha256:deadbeef"}}
-            }),
-            json!({
-                "ID": "t2",
-                "ServiceID": "s1",
-                "NodeID": "n2",
-                "Slot": 2,
-                "DesiredState": "shutdown",
-                "Status": {"State": "failed", "Err": "OOMKilled", "Timestamp": now.to_rfc3339(), "ContainerStatus": {"ExitCode": 137}},
-                "Spec": {"ContainerSpec": {"Image": "nginx:1.27"}}
-            }),
-        ];
-        let networks = vec![
-            json!({"Id": "net1", "Name": "ingress", "Driver": "overlay", "Scope": "swarm"}),
-            json!({"Id": "net2", "Name": "bridge", "Driver": "bridge", "Scope": "local"}),
-        ];
-        let secrets = vec![json!({"ID": "sec1", "Spec": {"Name": "db_pass"}})];
-        let configs = vec![json!({"ID": "cfg1", "Spec": {"Name": "nginx_conf"}})];
-        let volumes = vec![
-            json!({"Name": "data", "Driver": "local", "Scope": "local", "Mountpoint": "/var/lib/docker/volumes/data"}),
-        ];
-
-        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
-            nodes: &nodes,
-            services: &services,
-            tasks: &tasks,
-            networks: &networks,
-            secrets: &secrets,
-            configs: &configs,
-            volumes: &volumes,
-            node_hostname: "mgr-1",
-            now_utc: now,
-            failed_task_window_secs: 3600,
-        });
-        let kinds: Vec<&str> = snap
-            .iter()
-            .filter_map(|v| v["oneuptime.dockerswarm.kind"].as_str())
-            .collect();
-        assert!(kinds.contains(&"Snapshot"));
-        assert!(kinds.contains(&"Node"));
-        assert!(kinds.contains(&"Service"));
-        assert!(kinds.contains(&"Stack"));
-        assert!(kinds.contains(&"Task"));
-        assert!(kinds.contains(&"Network"));
-        assert!(kinds.contains(&"Secret"));
-        assert!(kinds.contains(&"Config"));
-        assert!(kinds.contains(&"Volume"));
 
         let metrics = build_swarm_state_metrics("prod-swarm", &nodes, &services, now);
         let arr = metrics["resourceMetrics"]
@@ -2027,47 +1282,6 @@ mod tests {
             .ok_or("resourceMetrics")?;
         // 2 nodes + 1 replicated service (ReplicatedJob skipped!)
         assert_eq!(arr.len(), 3);
-        Ok(())
-    }
-
-    #[test]
-    fn swarm_snapshot_keeps_the_latest_recent_failure_and_task_exit_codes() -> TestResult {
-        let now = DateTime::parse_from_rfc3339("2026-01-01T00:10:00Z")?.with_timezone(&Utc);
-        let services = [
-            json!({"ID": "s1", "Spec": {"Name": "api", "Mode": {"Replicated": {"Replicas": 1}}}}),
-            json!({"Spec": {"Name": "id-less"}}),
-        ];
-        let tasks = [
-            json!({"ID": "t-late", "ServiceID": "s1", "Status": {"State": "failed", "Err": "second", "Timestamp": "2026-01-01T00:09:00Z"}}),
-            json!({"ID": "t-early", "ServiceID": "s1", "Status": {"State": "rejected", "Err": "first", "Timestamp": "2026-01-01T00:05:00Z"}}),
-            json!({"ID": "t-stale", "ServiceID": "s1", "Status": {"State": "failed", "Err": "ancient", "Timestamp": "2025-12-31T00:00:00Z"}}),
-            json!({"ID": "t-run", "ServiceID": "s1", "NodeID": "n1", "Slot": 1, "DesiredState": "running", "Status": {"State": "running", "ContainerStatus": {"ExitCode": 0}}}),
-        ];
-        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
-            nodes: &[],
-            services: &services,
-            tasks: &tasks,
-            networks: &[],
-            secrets: &[],
-            configs: &[],
-            volumes: &[],
-            node_hostname: "mgr",
-            now_utc: now,
-            failed_task_window_secs: 3600,
-        });
-        let data_of = |kind: &str, id: &str| {
-            snap.iter()
-                .find(|l| l["oneuptime.dockerswarm.kind"] == kind && l["data"]["ID"] == id)
-                .map(|l| l["data"].clone())
-        };
-        // The stale failure is outside the window; the newest of the other two wins.
-        let api = data_of("Service", "s1").ok_or("api service")?;
-        assert_eq!(api["RecentFailedTasks"], "2");
-        assert_eq!(api["LastTaskError"], "second");
-        assert_eq!(api["LastTaskState"], "failed");
-        let task = data_of("Task", "t-run").ok_or("running task")?;
-        assert_eq!(task["ExitCode"], "0");
-        assert_eq!(task["Service"], "api");
         Ok(())
     }
 
@@ -2079,8 +1293,9 @@ mod tests {
         let server = spawn_unix_fake(UnixListener::bind(&sock_path)?, stopped, docker_api);
 
         let client = UnixSocketHttpClient::new(&sock_path, None);
+        let ping = client.request("HEAD", "/_ping").await?;
         assert_eq!(
-            client.negotiate_api_version().await?.as_deref(),
+            ping.headers.get("api-version").map(String::as_str),
             Some("1.45")
         );
         let err = client
@@ -2204,43 +1419,6 @@ mod tests {
         let _ = tx.send(true);
         joined(h).await??;
 
-        // Exercise CRI log partial joining + dangling flush, malformed json/cri lines,
-        // and Swarm global / global-job / manager reachability branches
-        assert!(parse_docker_json_log_line("not-json", "c1").is_none());
-        assert!(parse_podman_cri_log_line("badline", "c1").is_none());
-        assert!(parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout", "c1").is_none());
-        let p1 = parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout P hello ", "c1");
-        let p2 = parse_podman_cri_log_line("2026-01-01T00:00:00Z stdout P world", "c1");
-        let p3 = parse_podman_cri_log_line("2026-01-01T00:00:01Z stderr F ERROR bang", "c2");
-        let p4 = parse_podman_cri_log_line("2026-01-01T00:00:02Z stdout F INFO ok", "c2");
-        let lines: Vec<ParsedContainerLogLine> = [p1, p2, p3, p4].into_iter().flatten().collect();
-        let otlp_logs =
-            build_container_otlp_logs(ContainerRuntime::Podman, "p-host", "1.0", lines, 1_048_576);
-        assert!(otlp_logs.to_string().contains("hello world"));
-
-        let snap = build_swarm_inventory_snapshot(SwarmInventoryInput {
-            nodes: &[
-                json!({"ID": "n1", "Spec": {"Role": "manager"}, "Status": {"State": "ready"}, "ManagerStatus": {"Leader": false, "Reachability": "reachable"}}),
-                json!({"ID": "n2", "Spec": {"Role": "manager"}, "Status": {"State": "down"}, "ManagerStatus": {"Leader": false, "Reachability": "unreachable"}}),
-                json!({"ID": "n3", "Spec": {"Role": "manager"}, "Status": {"State": "down"}, "ManagerStatus": {"Leader": false, "Reachability": "other"}}),
-            ],
-            services: &[
-                json!({"ID": "s1", "Spec": {"Name": "agent", "Mode": {"Global": {}}}}),
-                json!({"ID": "s2", "Spec": {"Name": "gjob", "Mode": {"GlobalJob": {}}}}),
-                json!({"ID": "s3", "Spec": {"Name": "mystery", "Mode": {}}}),
-            ],
-            tasks: &[
-                json!({"ID": "t1", "ServiceID": "s1", "NodeID": "n1", "DesiredState": "running", "Status": {"State": "running"}}),
-            ],
-            networks: &[],
-            secrets: &[],
-            configs: &[],
-            volumes: &[],
-            node_hostname: "sw-test",
-            now_utc: Utc::now(),
-            failed_task_window_secs: 3600,
-        });
-        assert!(snap.len() >= 4);
         let gauges = build_swarm_state_metrics(
             "sw-test",
             &[json!({"ID": "n1", "Status": {"State": "ready"}})],

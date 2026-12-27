@@ -38,7 +38,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "testkit"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -780,6 +782,7 @@ impl K8sAiCollector {
     }
 
     /// Configures test seams (custom intervals, ServiceAccount paths, and kubectl binary).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_test_overrides(
         mut self,
         poll_interval: Duration,

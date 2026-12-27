@@ -195,29 +195,6 @@ impl LinuxMetricsReader {
         }
     }
 
-    /// Creates a metrics reader with explicit `page_size` and `clock_ticks_per_sec` (for tests).
-    pub fn with_system_params(
-        proc_root: impl Into<PathBuf>,
-        etc_root: impl Into<PathBuf>,
-        page_size: u64,
-        clock_ticks_per_sec: u64,
-    ) -> Self {
-        let mut reader = Self::new(proc_root, etc_root);
-        reader.page_size = page_size.max(1);
-        reader.clock_ticks_per_sec = clock_ticks_per_sec.max(1);
-        reader
-    }
-
-    /// Returns the detected OS page size in bytes.
-    pub const fn page_size(&self) -> u64 {
-        self.page_size
-    }
-
-    /// Returns the detected OS clock ticks per second (`CLK_TCK`).
-    pub const fn clock_ticks_per_sec(&self) -> u64 {
-        self.clock_ticks_per_sec
-    }
-
     /// Reads hostname from `/proc/sys/kernel/hostname` (with OS command fallback on live host).
     pub fn read_hostname(&self) -> String {
         if let Some(name) = fs::read_to_string(self.proc_root.join("sys/kernel/hostname"))

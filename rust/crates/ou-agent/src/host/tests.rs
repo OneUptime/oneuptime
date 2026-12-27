@@ -21,6 +21,11 @@ use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// Parses `/proc/mounts`, filtering out always-full and pseudo/network filesystems and deduplicating mountpoints.
+fn parse_proc_mounts(content: &str) -> Vec<MountEntry> {
+    parse_proc_mounts_with_filesystems(content, None)
+}
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Serves `app` on an ephemeral local port and returns its base URL.
@@ -1184,9 +1189,11 @@ sshfs#host:/ /mnt/ssh fuse.sshfs rw 0 0
     fs::create_dir_all(root.path().join("self"))?;
     fs::write(root.path().join("self/auxv"), &auxv)?;
     write_file(&root.path().join("42/stat"), &pid_stat(42, 100))?;
+    assert_eq!(
+        detect_system_page_size_and_clk_tck(root.path()),
+        (65536, 250)
+    );
     let arm_reader = LinuxMetricsReader::new(root.path(), root.path());
-    assert_eq!(arm_reader.page_size(), 65536);
-    assert_eq!(arm_reader.clock_ticks_per_sec(), 250);
     let (arm_procs, _) = arm_reader.read_processes(1 << 34, None, 10);
     let p42 = &arm_procs.ok_or("pid 42")?[0];
     assert_eq!(p42.memory_bytes, 250 * 65536);
