@@ -5,7 +5,7 @@
 use crate::caller_guard::CallerGuard;
 use crate::data_observability::bi::refresh_alert::BI_TOOL_NOT_FOUND;
 use crate::data_observability::bi::server_bi_transport;
-use crate::data_observability::bi::sync::sync_bi_connection;
+use crate::data_observability::bi::sync::{sync_bi_connection, BiReads};
 use crate::data_observability::read_scope::db;
 use crate::data_observability::set_up_on_save::RecordKind;
 use crate::security_data::{DO_CONNECT, DO_OPERATE_BY_KEY};
@@ -18,6 +18,7 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use axum::routing::post;
 use axum::Router;
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_db_pg::DbError;
 use serde_json::json;
 use std::collections::HashMap;
@@ -43,6 +44,8 @@ async fn sync_bi_tool(
         .clone()
         .unwrap_or_else(|| server_bi_transport(&state.config));
     let read = async {
+        call.assert_may_use(TrialHeldBackFeature::BiConnections)
+            .await?;
         let id = call.path_id("Not found.")?;
         let known: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT "_id" FROM "DataBiConnection"
@@ -56,8 +59,13 @@ async fn sync_bi_tool(
         let Some(id) = known else {
             return Err(DbError::BadData(BI_TOOL_NOT_FOUND.to_string()));
         };
-        let result =
-            sync_bi_connection(&call.service, &call.pool, transport.as_ref(), id, call.now).await?;
+        let reads = BiReads {
+            service: &call.service,
+            pool: &call.pool,
+            transport: transport.as_ref(),
+            trial_gate: call.trial_gate.as_ref(),
+        };
+        let result = sync_bi_connection(reads, id, call.now).await?;
         Ok(result.to_json())
     };
     answer(read.await, request_id_of(&headers))

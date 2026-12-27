@@ -200,6 +200,8 @@ route!(
     check_store_now,
     DS_OPERATE_BY_KEY,
     |call| {
+        call.assert_may_use(TrialHeldBackFeature::DataSecurityScans)
+            .await?;
         let id = call.path_id("Not found.")?;
         assert_updatable_store(&call, id).await?;
         let found = sqlx::query(

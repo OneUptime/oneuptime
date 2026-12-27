@@ -279,7 +279,7 @@ impl Platform {
     }
 
     /// The platform, its state composed further by `compose`.
-    async fn start_composed(
+    pub async fn start_composed(
         clickhouse: Option<ClickHouseClient>,
         trial_gate: Arc<dyn TrialFeatureGate>,
         compose: impl FnOnce(PlatformDomainState) -> PlatformDomainState,

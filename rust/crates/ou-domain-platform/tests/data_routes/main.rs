@@ -47,3 +47,4 @@ mod support;
 mod table_page;
 mod telemetry_fixes_in_turn;
 mod telemetry_proof_and_leaks;
+mod trial_without_a_card;

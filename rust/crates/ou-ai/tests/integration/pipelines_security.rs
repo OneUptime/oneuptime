@@ -30,6 +30,7 @@ use ou_ai::*;
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
 };
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::Mutex;
@@ -219,6 +220,11 @@ fn save_provider(store: &InMemoryAiStore, project: Option<&str>, base_url: &str)
 }
 
 fn build_fixture() -> SecurityFixture {
+    fixture_with_gate(Arc::new(NothingHeldBack))
+}
+
+/// The fixture on a server that holds a trial without a card back as `trial_gate` says.
+fn fixture_with_gate(trial_gate: Arc<dyn TrialFeatureGate>) -> SecurityFixture {
     let project_a = Uuid::new_v4().to_string();
     let project_b = Uuid::new_v4().to_string();
 
@@ -416,6 +422,7 @@ fn build_fixture() -> SecurityFixture {
         )
         .with_auth_resolver(Arc::clone(&resolver) as Arc<dyn AuthResolver>)
         .with_dns_lookup(dns)
+        .with_trial_gate(trial_gate)
         .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>)
         .with_external_mcp_servers(
             Arc::clone(&mcp_servers) as Arc<dyn ExternalMcpServerStore>,
@@ -871,6 +878,48 @@ async fn every_group_of_ai_routes_refuses_with_the_status_of_its_reason() -> Tes
             }
         }
     }
+    Ok(())
+}
+
+/// OneUptime Cloud's gate for a project on a trial with no card on file.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+}
+
+/// OneUptime calls the host a project chose for its own provider, which waits for a card on a
+/// trial. OneUptime's own provider waits for none.
+#[tokio::test]
+async fn a_projects_own_provider_is_not_tested_on_a_trial_without_a_card() -> TestResult {
+    let f = fixture_with_gate(Arc::new(NoCardOnFile));
+    let uri = "/api/llm-provider/test";
+    let named = |provider: &str| Some(json!({ "llmProviderId": provider }));
+
+    let owner = [("apikey", f.owner_a_key.as_str())];
+    let (st, resp) = send(&f.app, Method::POST, uri, &owner, named(&f.provider_a_id)).await?;
+    let add_a_card = TrialHeldBackFeature::LlmProviders.held_back_message();
+    assert_eq!(
+        (st, resp["message"].as_str()),
+        (StatusCode::PAYMENT_REQUIRED, Some(add_a_card.as_str()))
+    );
+
+    let global = save_provider(&f.providers, None, "https://public-llm.example/v1");
+    let master = [("apikey", f.master_key.as_str())];
+    let (st, resp) = send(&f.app, Method::POST, uri, &master, named(&global)).await?;
+    assert_eq!(
+        (st, &resp["success"]),
+        (StatusCode::OK, &json!(true)),
+        "{resp}"
+    );
     Ok(())
 }
 

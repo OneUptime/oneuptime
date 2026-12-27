@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
+use crate::common::trial::{add_a_card, NoCardOnFile};
 use crate::common::{
     member_headers, outsider_headers, resolver, send_json, user_headers, HttpResponse, TestResult,
 };
@@ -15,6 +16,7 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseConfig;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PermissionScope, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::live_data_source::LiveDataSourceExecutor;
 use ou_domain_platform::state::{
@@ -39,6 +41,16 @@ fn platform_over(
     config: PlatformConfig,
     executor: Arc<dyn DataSourceExecutor>,
 ) -> (Router, Arc<TwinStore>) {
+    platform_holding_back(pool, config, executor, Arc::new(NothingHeldBack))
+}
+
+/// The platform of a server that holds a trial without a card back as `trial_gate` says.
+fn platform_holding_back(
+    pool: &PgPool,
+    config: PlatformConfig,
+    executor: Arc<dyn DataSourceExecutor>,
+    trial_gate: Arc<dyn TrialFeatureGate>,
+) -> (Router, Arc<TwinStore>) {
     let store = TwinStore::over(pool.clone(), &config);
     let state = PlatformDomainState::with_components(
         config,
@@ -46,7 +58,8 @@ fn platform_over(
         executor,
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-    );
+    )
+    .with_trial_gate(trial_gate);
     (common::router(Arc::new(state)), store)
 }
 
@@ -161,6 +174,39 @@ async fn a_data_source_answers_those_whose_role_reads_it() -> TestResult {
     )
     .await?;
     assert!(answer.status.is_client_error(), "{}", answer.text()?);
+    Ok(())
+}
+
+/// A trial without a card on file, on OneUptime Cloud: a data source it saved before one was asked
+/// for is neither tested nor asked.
+#[tokio::test]
+async fn a_data_source_of_a_trial_without_a_card_is_not_connected_to() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (router, store) = platform_holding_back(
+        &pool,
+        PlatformConfig::default(),
+        Arc::new(InMemoryDataSourceExecutor::default()),
+        Arc::new(NoCardOnFile),
+    );
+    let (project, source) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let warehouse = json!({
+        "_id": source,
+        "projectId": project,
+        "name": "Warehouse",
+        "dataSourceType": "PostgreSQL",
+        "databaseHost": "db.internal",
+    });
+    store.seed_row("DataSource", warehouse).await?;
+    let owner = Uuid::new_v4().to_string();
+    let headers = member_headers(&owner, &project, "ProjectOwner");
+    let why = json!(add_a_card("data sources"));
+    for (uri, body) in [
+        (TEST, json!({ "dataSourceId": source })),
+        (QUERY, query_of(&json!(source))),
+    ] {
+        let answer = thrown(&post(&router, uri, &headers, &body).await?)?;
+        assert_eq!(answer, (StatusCode::PAYMENT_REQUIRED, why.clone()), "{uri}");
+    }
     Ok(())
 }
 

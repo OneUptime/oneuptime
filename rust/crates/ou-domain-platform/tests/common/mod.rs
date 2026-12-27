@@ -7,6 +7,7 @@ pub mod mailbox;
 pub mod real_time;
 pub mod statements;
 pub mod stored_jobs;
+pub mod trial;
 
 use async_trait::async_trait;
 use axum::body::Body;
