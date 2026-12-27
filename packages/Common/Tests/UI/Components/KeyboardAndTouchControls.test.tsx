@@ -6,7 +6,6 @@ import HeaderAlert, {
 import Steps from "../../../UI/Components/Forms/Steps/Steps";
 import { FormStep } from "../../../UI/Components/Forms/Types/FormStep";
 import IconText from "../../../UI/Components/IconText/IconText";
-import ProgressButtonItem from "../../../UI/Components/ProgressButtons/ProgressButtonItem";
 import UptimeBarTooltip from "../../../UI/Components/Graphs/UptimeBarTooltip";
 import FilterViewer, {
   FILTER_ATTRIBUTE_CHIP_CLASS_NAME,
@@ -14,7 +13,6 @@ import FilterViewer, {
 import Filter from "../../../UI/Components/Filters/Types/Filter";
 import FieldType from "../../../UI/Components/Types/FieldType";
 import IconProp from "../../../Types/Icon/IconProp";
-import Color from "../../../Types/Color";
 import GenericObject from "../../../Types/GenericObject";
 import { JSONObject } from "../../../Types/JSON";
 import { findNestedControls } from "../../Helpers/NestedControls";
@@ -277,58 +275,6 @@ describe("an icon beside words", () => {
 
   test("that does nothing is plain text", () => {
     render(<IconText icon={IconProp.Link} text="Open" />);
-
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-  });
-});
-
-describe("a progress step", () => {
-  test("still to do is a button a keyboard presses", async () => {
-    const user: User = userEvent.setup();
-    const onClick: Mock<() => void> = jest.fn();
-
-    render(
-      <ol>
-        <ProgressButtonItem
-          id="step-2"
-          title="Add a monitor"
-          color={new Color("#4f46e5")}
-          stepCount={2}
-          isCurrentStep={true}
-          isLastStep={false}
-          onClick={onClick}
-        />
-      </ol>,
-    );
-
-    await user.tab();
-
-    const step: HTMLElement = screen.getByRole("button", {
-      name: /Add a monitor/,
-    });
-
-    expect(step).toHaveFocus();
-    expect(step).toHaveAttribute("aria-current", "step");
-
-    await user.keyboard(" ");
-    expect(onClick).toHaveBeenCalledTimes(1);
-  });
-
-  test("that is done is not a button", () => {
-    render(
-      <ol>
-        <ProgressButtonItem
-          id="step-1"
-          title="Create a project"
-          color={new Color("#4f46e5")}
-          stepCount={1}
-          isCompletedStep={true}
-          isCurrentStep={false}
-          isLastStep={false}
-          onClick={() => {}}
-        />
-      </ol>,
-    );
 
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
-import getHelpDocumentProblems from "../../../UI/Components/Help/HelpDocumentRules";
+import getHelpDocumentProblems from "../../Helpers/HelpDocumentRules";
 import { readHelpDocument } from "../../../UI/Components/Help/HelpDocument";
 import { PROFILE_FLAME_HELP } from "../../../../App/FeatureSet/Dashboard/src/Components/Profiles/ProfileFlameHelp";
 import {

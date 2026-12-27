@@ -6,7 +6,7 @@ import ts from "typescript";
 import getHelpDocumentProblems, {
   HELP_LEAD_MAX_LENGTH,
   HelpDocumentProblem,
-} from "../../../UI/Components/Help/HelpDocumentRules";
+} from "../../Helpers/HelpDocumentRules";
 import {
   getLabelRuleHelpMarkdown,
   getOwnerRuleHelpMarkdown,
