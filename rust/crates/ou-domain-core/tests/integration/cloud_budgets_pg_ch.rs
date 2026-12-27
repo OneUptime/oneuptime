@@ -4,7 +4,8 @@
 //! - each budget counts its own scope (an account, a filter's rules, every account), its own
 //!   period (month, quarter, year) and its own cost basis, read from `CloudCostV1`;
 //! - a threshold raises an alert its people own and its on-call policies page, or, below
-//!   100% with people who may read the budget, a notice told to them;
+//!   100% with people who may read the budget, a notice told to them, which says when the budget
+//!   raises an alert and whether it did (#20909);
 //! - an alert of a window that is over is resolved, also when that fails at first, and the alerts
 //!   of a commitment as well (#20127);
 //! - the alerts of a budget that is deleted, turned off or has lost its cost group are resolved
@@ -39,11 +40,12 @@ use ou_domain_core::cloud_costs::records::CostState;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_notifications::test_mail::TestMail;
 use ou_testkit::or_skip;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
-use ou_workers::{ExecutorDeps, WorkerRuntime};
+use ou_workers::{notices_on_their_way, ExecutorDeps, WorkerRuntime};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -265,8 +267,18 @@ async fn seed_account_of_150_dollars(pool: &PgPool, project_id: Uuid) -> TestRes
 
 /// The clouds say from now on that the project's account cost `dollars` this month.
 async fn set_cost(pool: &PgPool, project_id: Uuid, dollars: f64) -> TestResult {
+    set_cost_on_course(pool, project_id, dollars, dollars).await
+}
+
+/// The same, and that it is on course to cost `projected` by its end.
+async fn set_cost_on_course(
+    pool: &PgPool,
+    project_id: Uuid,
+    dollars: f64,
+    projected: f64,
+) -> TestResult {
     let summary = json!({
-        "state": "reading", "currency": "USD", "monthToDate": dollars, "projectedMonth": dollars,
+        "state": "reading", "currency": "USD", "monthToDate": dollars, "projectedMonth": projected,
         "readAt": Utc::now().to_rfc3339(),
     });
     sqlx::query(r#"UPDATE "CloudAccount" SET "costSummary" = $2 WHERE "projectId" = $1"#)
@@ -290,6 +302,8 @@ struct NewBudget {
     period: &'static str,
     plan_split: &'static str,
     fiscal_year_start_month: i32,
+    alert_thresholds: &'static str,
+    alert_on_projection: bool,
     spent_this_month: Option<f64>,
     alert_state: Option<Value>,
     notify_users: Vec<Uuid>,
@@ -309,6 +323,8 @@ impl NewBudget {
             period: "month",
             plan_split: "none",
             fiscal_year_start_month: 1,
+            alert_thresholds: "80,100",
+            alert_on_projection: false,
             spent_this_month: None,
             alert_state: None,
             notify_users: Vec::new(),
@@ -325,7 +341,7 @@ async fn seed_budget(pool: &PgPool, project_id: Uuid, budget: &NewBudget) -> Tes
                "costBasis", "period", "fiscalYearStartMonth", "alertThresholds",
                "alertOnProjection", "alertOnAnomaly", "spentThisMonth", "alertState", "planSplit")
            VALUES ($1, 1, $2, $3, TRUE, $4, $5, $6, $7, $8::float8::numeric, 'USD', $9, $10, $11,
-                   '80,100', FALSE, FALSE, $12::float8::numeric, $13, $14)"#,
+                   $15, $16, FALSE, $12::float8::numeric, $13, $14)"#,
     )
     .bind(id)
     .bind(project_id)
@@ -341,6 +357,8 @@ async fn seed_budget(pool: &PgPool, project_id: Uuid, budget: &NewBudget) -> Tes
     .bind(budget.spent_this_month)
     .bind(&budget.alert_state)
     .bind(budget.plan_split)
+    .bind(budget.alert_thresholds)
+    .bind(budget.alert_on_projection)
     .execute(pool)
     .await?;
     for user in &budget.notify_users {
@@ -1312,6 +1330,150 @@ async fn budget_of_a_person(deps: &ExecutorDeps, project: &Project) -> TestResul
     run_job(deps, EVALUATE_BUDGETS_JOB).await??;
     assert_eq!(notices_of(&deps.pool, budget).await?.len(), 1);
     Ok(budget)
+}
+
+/// Gives the project's user a verified email in this project so budget notices reach `TestMail`.
+async fn seed_verified_email(pool: &PgPool, project: &Project) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "version", "projectId", "userId", "email", "verificationCode", "isVerified")
+           VALUES ($1, 1, $2, $3, $4, '000000', TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(project.user_id)
+    .bind(format!("finance-{}@acme.test", project.user_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The same server, and the emails it sends.
+fn sending_email(deps: &ExecutorDeps) -> (ExecutorDeps, TestMail) {
+    let mail = TestMail::default();
+    let service = mail.service(Arc::clone(&deps.service));
+    (deps.clone().with_mail_service(service), mail)
+}
+
+/// The email that the budget called `name` passed 80%.
+fn email_of(mail: &TestMail, name: &str) -> TestResult<String> {
+    let subject = format!("[Cloud Budget] Cloud budget \"{name}\" passed 80%");
+    let mut emails = mail.taken().into_iter().zip(mail.bodies());
+    let email = emails.find(|((_, said), _)| *said == subject);
+    Ok(email.ok_or(subject)?.1)
+}
+
+/// The email about the budget called `name` says that its alert was raised, as it is on course to be
+/// passed.
+fn assert_tells_of_the_alert(mail: &TestMail, name: &str) -> TestResult {
+    let email = email_of(mail, name)?;
+    for said in [
+        "An alert was raised that the budget is on course to be passed.",
+        "raises another at 100%",
+    ] {
+        assert!(email.contains(said), "{said}: {email}");
+    }
+    assert!(!email.contains("No alert was raised"), "{email}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_notice_says_when_its_budget_raises_an_alert() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Promises").await?;
+    let (deps, mail) = sending_email(&deps_for(&pool, None).await?);
+    seed_verified_email(&pool, &project).await?;
+    seed_account_of_150_dollars(&pool, project.id).await?;
+    for (name, thresholds) in [("Late", "80,120"), ("Early", "50,80")] {
+        let budget = NewBudget {
+            alert_thresholds: thresholds,
+            notify_users: vec![project.user_id],
+            ..NewBudget::new(name, "allAccounts", 180.0)
+        };
+        seed_budget(&pool, project.id, &budget).await?;
+    }
+
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    notices_on_their_way::finish().await;
+    let late = email_of(&mail, "Late")?;
+    assert!(late.contains("the budget raises one at 120%."), "{late}");
+    let early = email_of(&mail, "Early")?;
+    assert!(
+        early.contains("No alert was raised, and none follows at 100%."),
+        "{early}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_notice_tells_of_the_alert_that_its_budget_is_on_course_to_be_passed() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "On course").await?;
+    let (deps, mail) = sending_email(&deps_for(&pool, None).await?);
+    seed_verified_email(&pool, &project).await?;
+    seed_account(&pool, project.id, "web", "111111111111").await?;
+    for (name, amount) in [("Small", 120.0), ("Large", 180.0)] {
+        let budget = NewBudget {
+            alert_on_projection: true,
+            notify_users: vec![project.user_id],
+            ..NewBudget::new(name, "allAccounts", amount)
+        };
+        seed_budget(&pool, project.id, &budget).await?;
+    }
+
+    // One check finds the small one past 80% and on course, and the large one on course alone.
+    set_cost_on_course(&pool, project.id, 100.0, 300.0).await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    notices_on_their_way::finish().await;
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
+        2
+    );
+    assert_eq!(mail.taken().len(), 1, "{:?}", mail.taken());
+    assert_tells_of_the_alert(&mail, "Small")?;
+
+    set_cost_on_course(&pool, project.id, 150.0, 300.0).await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    notices_on_their_way::finish().await;
+    assert_tells_of_the_alert(&mail, "Large")
+}
+
+#[tokio::test]
+async fn a_notice_that_a_stopped_run_left_tells_of_the_alert_that_run_raised() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Stopped").await?;
+    let (deps, mail) = sending_email(&deps_for(&pool, None).await?);
+    seed_verified_email(&pool, &project).await?;
+    seed_account(&pool, project.id, "web", "111111111111").await?;
+    set_cost_on_course(&pool, project.id, 150.0, 300.0).await?;
+    let budget = NewBudget {
+        alert_on_projection: true,
+        notify_users: vec![project.user_id],
+        ..NewBudget::new("Team", "allAccounts", 180.0)
+    };
+    let budget = seed_budget(&pool, project.id, &budget).await?;
+
+    // It raises the alert, and does not come to write that down.
+    let outage = Outage::of_writes(&pool, &["CloudBudget"]).await?;
+    assert!(run_job(&deps, EVALUATE_BUDGETS_JOB).await?.is_err());
+    outage.end(&pool).await?;
+    assert_eq!(written(&pool, budget).await?.alert_state, None);
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
+        1
+    );
+    assert!(mail.taken().is_empty());
+
+    sqlx::query(
+        r#"UPDATE "OwnerNotificationDelivery"
+           SET "attemptedAt" = "attemptedAt" - INTERVAL '10 minutes'"#,
+    )
+    .execute(&pool)
+    .await?;
+    run_job(&deps, EVALUATE_BUDGETS_JOB).await??;
+    notices_on_their_way::finish().await;
+    assert_tells_of_the_alert(&mail, "Team")?;
+    assert_eq!(notices_of(&pool, budget).await?.len(), 1);
+    Ok(())
 }
 
 #[tokio::test]

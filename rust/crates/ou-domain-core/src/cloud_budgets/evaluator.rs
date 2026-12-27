@@ -15,7 +15,8 @@
 //! left it, and the run fails, naming it. The other budgets are still checked.
 
 use super::alerts::{
-    create_alert, keep_open, severity_id, write_and_resolve, NewAlert, OverAlert, CLOUD_BUDGETS,
+    create_alert, keep_open, open_alert, severity_id, write_and_resolve, NewAlert, OverAlert,
+    CLOUD_BUDGETS,
 };
 use super::budget::{
     check_window, find_unusual_days, is_notice_only, project_window, read_fiscal_year_start_month,
@@ -33,7 +34,7 @@ use super::decide::{
 };
 use super::notices::{
     budget_link, find_left_part_way, give_up, plan, take_up, tell, threshold_of_occurrence,
-    who_can_read, Delivery, NoticeFacts,
+    who_can_read, BudgetAlerts, Delivery, NoticeFacts,
 };
 use super::rules::{read_rules, Facts};
 use super::spend_reader::{history_window, ScopeRead};
@@ -225,6 +226,17 @@ impl Budget {
 
     fn scope(&self) -> BudgetScope {
         BudgetScope::read(self.scope.as_deref(), self.cloud_account_id.is_some())
+    }
+
+    /// The shares it alerts at, in percent, lowest first.
+    fn thresholds(&self) -> Vec<f64> {
+        let stored = json!(self.alert_thresholds.as_deref().unwrap_or_default());
+        let thresholds = read_cloud_budget_thresholds(&stored).into_iter();
+        thresholds.map(|threshold| threshold as f64).collect()
+    }
+
+    fn alerts_on_projection(&self) -> bool {
+        self.alert_on_projection != Some(false)
     }
 
     fn unusual_day_rule(&self) -> Option<UnusualDayRule> {
@@ -966,7 +978,8 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// `toNoticeFacts`.
+    /// `toNoticeFacts`: what the notice of `threshold` says of a budget that told `told` in its
+    /// window.
     #[allow(clippy::too_many_arguments)]
     async fn notice_facts(
         &mut self,
@@ -976,6 +989,7 @@ impl<'a> Evaluator<'a> {
         currency: &str,
         threshold: f64,
         today: NaiveDate,
+        told: &AlertState,
     ) -> Result<NoticeFacts, sqlx::Error> {
         let words = self.describe(
             budget,
@@ -994,6 +1008,7 @@ impl<'a> Evaluator<'a> {
             title: words.title,
             description: words.description,
             root_cause: words.root_cause,
+            alerts: BudgetAlerts::of(&budget.thresholds(), budget.alerts_on_projection(), told),
             budget_link: budget_link(&self.deps.public_base_url(), budget.project_id, budget.id),
         })
     }
@@ -1058,11 +1073,31 @@ impl<'a> Evaluator<'a> {
             basis,
             window: window.clone(),
         };
-        let currency = budget.currency();
-        Ok(Some(
-            self.notice_facts(&budget, &check, window.amount, &currency, threshold, today)
-                .await?,
-        ))
+        let told = self.told_in(&budget, &window.window.key, today).await?;
+        let (amount, currency) = (window.amount, budget.currency());
+        let facts = self
+            .notice_facts(&budget, &check, amount, &currency, threshold, today, &told)
+            .await?;
+        Ok(Some(facts))
+    }
+
+    /// What the budget told in the window called `window_key`. A run that stopped may have raised
+    /// the alert that it is on course to be passed, and not written that down.
+    async fn told_in(
+        &self,
+        budget: &Budget,
+        window_key: &str,
+        today: NaiveDate,
+    ) -> Result<AlertState, DbError> {
+        let mut told = AlertState::read(budget.alert_state.as_ref())
+            .filter(|told| told.month == window_key)
+            .unwrap_or_else(|| AlertState::starting(window_key, None, today));
+        if !told.projection {
+            let alert = CLOUD_BUDGETS.fingerprint(budget.id, window_key, &AlertKind::Projection);
+            let open = open_alert(self.pool(), budget.project_id, &alert).await?;
+            told.projection = open.is_some();
+        }
+        Ok(told)
     }
 
     /// `CloudBudgetNotices.resume`: the notices a stopped run left to be told, told. Never
@@ -1138,19 +1173,12 @@ impl<'a> Evaluator<'a> {
         };
         let currency = budget.currency();
         let amount = check.window.amount;
-        let thresholds: Vec<f64> = read_cloud_budget_thresholds(&json!(budget
-            .alert_thresholds
-            .clone()
-            .unwrap_or_default()))
-        .into_iter()
-        .map(|threshold| threshold as f64)
-        .collect();
         // What one that is off told is forgotten where its alerts are resolved.
         let previous = AlertState::read(budget.alert_state.as_ref()).filter(|_| budget.is_enabled);
         let input = DecideInput {
             amount,
-            thresholds: &thresholds,
-            alert_on_projection: budget.alert_on_projection != Some(false),
+            thresholds: &budget.thresholds(),
+            alert_on_projection: budget.alerts_on_projection(),
             alert_on_anomaly: budget.alert_on_anomaly != Some(false),
             anomaly_days: &check.anomaly_days,
             costs: &check.costs,
@@ -1172,7 +1200,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .filter_map(|alert_id| OverAlert::named(budget.project_id, alert_id, is_over))
             .collect();
-        let mut notices: Vec<(Delivery, NoticeFacts)> = Vec::new();
+        let mut planned: Vec<(Delivery, f64)> = Vec::new();
         if !decision.raise.is_empty() && budget.is_enabled {
             let people = self.people(budget, check.cost_group_team_id).await?;
             let raises_more_than_days = decision
@@ -1204,10 +1232,7 @@ impl<'a> Evaluator<'a> {
                             now,
                         )
                         .await;
-                        let facts = self
-                            .notice_facts(budget, &check, amount, &currency, threshold, today)
-                            .await?;
-                        notices.push((delivery, facts));
+                        planned.push((delivery, threshold));
                         continue;
                     }
                 }
@@ -1228,6 +1253,15 @@ impl<'a> Evaluator<'a> {
                     None => decision.not_raised(&alert),
                 }
             }
+        }
+        // Once the check raised its alerts, as a notice says whether one was.
+        let mut notices: Vec<(Delivery, NoticeFacts)> = Vec::with_capacity(planned.len());
+        for (delivery, threshold) in planned {
+            let told = &decision.state;
+            let facts = self
+                .notice_facts(budget, &check, amount, &currency, threshold, today, told)
+                .await?;
+            notices.push((delivery, facts));
         }
         let write = sqlx::query(
             r#"UPDATE "CloudBudget"
