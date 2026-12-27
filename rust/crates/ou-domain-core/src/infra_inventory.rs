@@ -14,6 +14,7 @@
 //! `kubernetes_views`, and its compliance in `ou_workers::kubernetes_compliance`.
 
 use crate::cloud_shared::js_number_or_zero as js_number;
+use crate::infra_hooks::host_collection::HostHooks;
 use crate::network_inventory::auth_project_request;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project, extract_row_uuid};
 use crate::state::CoreDomainState;
@@ -1402,9 +1403,6 @@ pub(crate) async fn remove_proxmox_node(
 // Trying a host's collection again
 // ============================================================================
 
-/// Node's refusal of a host collected through a shared OneUptime Cloud probe.
-const SHARED_PROBE_REFUSAL: &str = "Pick a custom probe of your own. Shared OneUptime Cloud probes never receive host credentials — add a custom probe in your network and select it here.";
-
 /// What a host's retry changes, after the caller is let through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostRetry {
@@ -1441,8 +1439,9 @@ async fn assert_may_update_host(
 }
 
 /// `POST /host/:id/try-collector-config-again` and
-/// `/host/:id/retry-probe-collection` (`HostAPI`): what Node wrote, for
-/// whoever may change the host, answered with Node's empty success.
+/// `/host/:id/retry-probe-collection` (`HostAPI`), for whoever may change the
+/// host. It answers when what is tried again is on its way, and says why not
+/// when it cannot be.
 pub(crate) async fn retry_host(
     state: &CoreDomainState,
     retry: HostRetry,
@@ -1464,8 +1463,6 @@ pub(crate) async fn retry_host(
     let service = pg_service(state, pool);
     assert_may_update_host(&service, host_id, &enriched).await?;
 
-    let failed =
-        |err: sqlx::Error| DomainError::Internal(format!("Failed retrying the host: {err}"));
     match retry {
         HostRetry::CollectorConfig => {
             sqlx::query(
@@ -1479,119 +1476,25 @@ pub(crate) async fn retry_host(
             .bind(project)
             .execute(pool)
             .await
-            .map_err(failed)?;
+            .map_err(|err| DomainError::Internal(format!("Failed retrying the host: {err}")))?;
         }
         HostRetry::ProbeCollection => {
-            sqlx::query(
-                r#"UPDATE "Host"
-                   SET "collectionErrorCode" = NULL,
-                       "collectionErrorMessage" = NULL,
-                       "nextCollectionAt" = NOW(),
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(host_id)
-            .bind(project)
-            .execute(pool)
-            .await
-            .map_err(failed)?;
-            retry_probe_collection(pool, host_id, project, state.config.billing_enabled).await?;
+            let hooks = HostHooks::new(state.cache.clone());
+            hooks.try_again(&service, host_id).await?;
         }
     }
     Ok(json!({}))
 }
 
-/// `HostProbeCollectionStore.retryHostCollection`: a host its probe collects
-/// is due again now, its last error and claim cleared and its settings
-/// version moved on - unless its probe is one it may not be collected
-/// through (`HostCollectionSettings.getProbeRefusal`). Whether it was
-/// retried is not the caller's to know, as in Node.
-async fn retry_probe_collection(
-    pool: &PgPool,
-    host_id: Uuid,
-    project_id: Uuid,
-    billing_enabled: bool,
-) -> Result<bool, DomainError> {
-    let failed =
-        |err: sqlx::Error| DomainError::Internal(format!("Failed retrying the host: {err}"));
-    let host: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "projectId", "collectionMethod", "collectionProbeId"
-           FROM "Host" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(host_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
-    let Some((host_project, method, Some(probe_id))) = host else {
-        return Ok(false);
-    };
-    if host_project != project_id || method != "Probe" {
-        return Ok(false);
-    }
-    let probe: Option<(Option<bool>, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "isGlobalProbe", "projectId" FROM "Probe"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(probe_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(failed)?;
-    let Some((is_global, probe_project)) = probe else {
-        return Ok(false);
-    };
-    if probe_refusal(is_global, probe_project, project_id, billing_enabled).is_some() {
-        return Ok(false);
-    }
-    sqlx::query(
-        r#"UPDATE "Host"
-           SET "collectionStatus" = 'Pending',
-               "collectionErrorCode" = NULL,
-               "collectionErrorMessage" = NULL,
-               "nextCollectionAt" = NOW(),
-               "collectionClaimedAt" = NULL,
-               "collectionClaimedByProbeId" = NULL,
-               "collectionSettingsVersion" = COALESCE("collectionSettingsVersion", 0) + 1
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(host_id)
-    .execute(pool)
-    .await
-    .map_err(failed)?;
-    Ok(true)
-}
-
-/// Whether a probe serves every project, not one: a global probe, or one of no project.
-fn is_shared_probe(is_global: Option<bool>, probe_project: Option<Uuid>) -> bool {
-    is_global == Some(true) || probe_project.is_none()
-}
-
 /// Whether a probe is one that OneUptime hosts, in a network that projects which do not trust
-/// each other share: a shared probe of a server that bills its projects. On a self-hosted server
-/// the shared probes are its owner's.
+/// each other share: a shared probe - a global one, or one of no project - of a server that bills
+/// its projects. On a self-hosted server the shared probes are its owner's.
 pub(crate) fn is_hosted_probe(
     is_global: Option<bool>,
     probe_project: Option<Uuid>,
     billing_enabled: bool,
 ) -> bool {
-    billing_enabled && is_shared_probe(is_global, probe_project)
-}
-
-/// Why a host may not be collected through a probe
-/// (`HostCollectionSettings.getProbeRefusal`): a shared probe never gets
-/// host credentials on OneUptime Cloud, and a project's own probe has to be
-/// this project's.
-pub fn probe_refusal(
-    is_global: Option<bool>,
-    probe_project: Option<Uuid>,
-    project_id: Uuid,
-    billing_enabled: bool,
-) -> Option<&'static str> {
-    if is_hosted_probe(is_global, probe_project, billing_enabled) {
-        return Some(SHARED_PROBE_REFUSAL);
-    }
-    (!is_shared_probe(is_global, probe_project) && probe_project != Some(project_id))
-        .then_some("This probe belongs to another project. Pick one of this project's probes.")
+    billing_enabled && (is_global == Some(true) || probe_project.is_none())
 }
 
 #[cfg(test)]
@@ -1647,19 +1550,6 @@ mod tests {
         assert_eq!(js_number(12.0), json!(12));
         assert_eq!(js_number(12.5), json!(12.5));
         assert_eq!(js_number(f64::NAN), json!(0));
-    }
-
-    #[test]
-    fn a_shared_probe_takes_no_host_on_oneuptime_cloud() {
-        let project = Uuid::from_u128(1);
-        let other = Uuid::from_u128(2);
-        assert_eq!(
-            probe_refusal(Some(true), None, project, true),
-            Some(SHARED_PROBE_REFUSAL)
-        );
-        assert_eq!(probe_refusal(Some(true), None, project, false), None);
-        assert_eq!(probe_refusal(None, Some(project), project, true), None);
-        assert!(probe_refusal(Some(false), Some(other), project, false).is_some());
     }
 
     #[test]

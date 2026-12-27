@@ -59,8 +59,7 @@ impl Site {
             "applicationCredentialId": "the-clouds", "isCredentialSet": true,
             "credentialSecret": ou_crypto::encrypt("the-clouds-secret", &test_secret()),
         });
-        site.insert("OpenStackCloud", &of_the_project, columns)
-            .await?;
+        insert_record(&site.pool, "OpenStackCloud", &of_the_project, columns).await?;
         let columns = json!({
             "_id": check, "openStackCloudId": cloud, "isApiCheckEnabled": true,
             "isLifecycleCheckEnabled": true, "lifecycleProjectName": "canary",
@@ -72,23 +71,8 @@ impl Site {
                 "trustedCertificateFingerprints": [],
             },
         });
-        site.insert("OpenStackCloudCheck", &of_the_project, columns)
-            .await?;
+        insert_record(&site.pool, "OpenStackCloudCheck", &of_the_project, columns).await?;
         Ok(Some(site))
-    }
-
-    async fn insert(&self, table: &str, more: &Value, mut columns: Value) -> TestResult {
-        if let (Some(columns), Some(more)) = (columns.as_object_mut(), more.as_object()) {
-            columns.extend(more.clone());
-        }
-        let names = names_of(&columns);
-        let sql = format!(
-            r#"INSERT INTO "{table}" ({names})
-               SELECT {names} FROM jsonb_populate_record(NULL::"{table}", $1)"#
-        );
-        let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(columns);
-        query.execute(&self.pool).await?;
-        Ok(())
     }
 
     /// Changes columns of a record as they are saved, and makes both checks due.
@@ -138,6 +122,26 @@ impl Site {
         let error = sqlx::query_scalar(sql).bind(self.check);
         Ok(error.fetch_one(&self.pool).await?)
     }
+}
+
+/// Saves a record of `table` with `columns`, and with those that it shares with others.
+pub(super) async fn insert_record(
+    pool: &PgPool,
+    table: &str,
+    shared: &Value,
+    mut columns: Value,
+) -> TestResult {
+    if let (Some(columns), Some(shared)) = (columns.as_object_mut(), shared.as_object()) {
+        columns.extend(shared.clone());
+    }
+    let names = names_of(&columns);
+    let sql = format!(
+        r#"INSERT INTO "{table}" ({names})
+           SELECT {names} FROM jsonb_populate_record(NULL::"{table}", $1)"#
+    );
+    let query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(columns);
+    query.execute(pool).await?;
+    Ok(())
 }
 
 fn names_of(columns: &Value) -> String {

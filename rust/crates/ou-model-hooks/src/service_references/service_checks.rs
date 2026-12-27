@@ -993,6 +993,19 @@ pub async fn check_update_for_table(
     check_update(ctx, takeover, update_by).await
 }
 
+/// Refuses `probe` where a save of a record of `table` in `project` that names it would.
+pub async fn check_probe_may_collect(
+    service: &PgService,
+    table: &str,
+    probe: &str,
+    project: &str,
+) -> Result<(), DbError> {
+    match collector_table(table) {
+        Some(found) => check_collecting_probe(service, probe, project, found.collector).await,
+        None => Ok(()),
+    }
+}
+
 /// Puts each service's own reference checks under its table's own hooks in `registry`.
 pub fn register_service_reference_hooks(
     registry: &mut PgHookRegistry,

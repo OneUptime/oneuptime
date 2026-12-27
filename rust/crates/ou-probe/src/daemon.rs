@@ -1069,7 +1069,6 @@ impl ProbeDaemon {
     }
 
     async fn run_fast_auxiliary_tick(&self, wakeups: &DaemonWakeups) {
-        let now_ms = now_epoch_ms();
         let refreshed = cron_runs::counted_carrying_on(
             true,
             cron_runs::PENDING_WORK_REFRESH,
@@ -1080,6 +1079,8 @@ impl ProbeDaemon {
             wakeups.notify_features(&woken);
             wakeups.arm_due_wakes(&self.pending_work, now_epoch_ms());
         }
+        // Read after the answer came: by a clock from before it, the answer says nothing yet.
+        let now_ms = now_epoch_ms();
         let collects = self.agentless.is_agentless_allowed();
         let _ = cron_runs::counted_carrying_on(
             collects,
@@ -1327,6 +1328,7 @@ mod tests {
     mod own_faults;
     mod results_that_wait;
     mod secret_values;
+    mod work_hints;
 
     use super::*;
     use crate::monitors::icmp_capability::IcmpCapability;
