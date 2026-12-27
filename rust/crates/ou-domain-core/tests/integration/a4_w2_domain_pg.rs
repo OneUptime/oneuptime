@@ -202,12 +202,12 @@ async fn a4_t2_01_non_root_network_site_and_device_updates_persist_server_set_co
     let expected_path = format!("/{parent_id}/{child_id}/");
     assert_eq!(
         site_row
-            .get::<Option<String>, _>("materializedPath")
+            .try_get::<Option<String>, _>("materializedPath")?
             .as_deref()
             .map(str::to_ascii_lowercase),
         Some(expected_path.to_ascii_lowercase())
     );
-    assert_eq!(site_row.get::<Option<i32>, _>("depth"), Some(1));
+    assert_eq!(site_row.try_get::<Option<i32>, _>("depth")?, Some(1));
 
     // Caller-supplied server-owned materializedPath must still be rejected for non-root.
     let direct_site_err = svc

@@ -470,13 +470,16 @@ async fn phone_number_purchase_ignores_caller_voice_url_enforces_policy_labels_a
     .await?;
     assert_eq!(
         actor_row
-            .get::<Option<String>, _>("createdByActorType")
+            .try_get::<Option<String>, _>("createdByActorType")?
             .as_deref(),
         Some("User")
     );
-    assert_eq!(actor_row.get::<Option<Uuid>, _>("createdByActorId"), None);
     assert_eq!(
-        actor_row.get::<Option<Uuid>, _>("lastModifiedByUserId"),
+        actor_row.try_get::<Option<Uuid>, _>("createdByActorId")?,
+        None
+    );
+    assert_eq!(
+        actor_row.try_get::<Option<Uuid>, _>("lastModifiedByUserId")?,
         None
     );
 

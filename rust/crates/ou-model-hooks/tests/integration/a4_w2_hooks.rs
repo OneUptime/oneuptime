@@ -269,14 +269,16 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .fetch_one(&pool)
     .await?;
     assert!(sp_row
-        .get::<Option<String>, _>("resetPasswordToken")
+        .try_get::<Option<String>, _>("resetPasswordToken")?
         .is_none());
     assert!(sp_row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")?
         .is_none());
-    assert!(sp_row.get::<Option<String>, _>("magicLinkToken").is_none());
     assert!(sp_row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("magicLinkExpires")
+        .try_get::<Option<String>, _>("magicLinkToken")?
+        .is_none());
+    assert!(sp_row
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("magicLinkExpires")?
         .is_none());
 
     // DashboardPrivateUser email change clears resetPasswordToken & resetPasswordExpires.
@@ -331,10 +333,10 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .fetch_one(&pool)
     .await?;
     assert!(dash_row
-        .get::<Option<String>, _>("resetPasswordToken")
+        .try_get::<Option<String>, _>("resetPasswordToken")?
         .is_none());
     assert!(dash_row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")?
         .is_none());
 
     // FormPrivateUser email change clears resetPasswordToken & resetPasswordExpires.
@@ -388,10 +390,10 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .fetch_one(&pool)
     .await?;
     assert!(form_row
-        .get::<Option<String>, _>("resetPasswordToken")
+        .try_get::<Option<String>, _>("resetPasswordToken")?
         .is_none());
     assert!(form_row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("resetPasswordExpires")?
         .is_none());
 
     // 3. CloudCostReport: non-root CloudAdmin reschedule & outside recipients write nextSendAt + outsideRecipientsSetByUserId.
@@ -442,13 +444,13 @@ async fn a4_t2_01_non_root_updates_succeed_for_server_owned_derived_columns() ->
     .await?;
     assert!(
         report_row
-            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("nextSendAt")
+            .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("nextSendAt")?
             .is_some(),
         "CloudCostReport non-root reschedule must persist nextSendAt"
     );
     assert_eq!(
         report_row
-            .get::<Option<Uuid>, _>("outsideRecipientsSetByUserId")
+            .try_get::<Option<Uuid>, _>("outsideRecipientsSetByUserId")?
             .map(|u| u.to_string()),
         Some(user_id),
         "CloudCostReport non-root outside recipients update must persist outsideRecipientsSetByUserId"
