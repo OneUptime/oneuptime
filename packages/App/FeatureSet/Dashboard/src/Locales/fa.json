@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "{{kind}} «{{rule}}» از قبل نام متریک خروجی {{metric}} را دارد. برای این قاعده نام متریک خروجی دیگری انتخاب کنید تا مقدارهای دو قاعده با هم مخلوط نشوند.",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. از مدیر سرور بخواهید آن را روشن کند.",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. آن را در Admin Dashboard، در بخش {{customChannels}} روشن کنید."
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "کانال {{channel}} روی این سرور خاموش است، پس گام‌های آن فرستاده نمی‌شوند. آن را در Admin Dashboard، در بخش {{customChannels}} روشن کنید.",
+  "The report did not reach any subscriber: {{problem}}.": "گزارش به هیچ مشترکی نرسید: {{problem}}.",
+  "1 subscriber did not receive the report: {{problem}}.": "۱ مشترک گزارش را دریافت نکرد: {{problem}}.",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} مشترک گزارش را دریافت نکردند: {{problem}}."
 }

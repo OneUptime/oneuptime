@@ -24,6 +24,31 @@ pub(super) fn no_mail_server(problem: &str) -> String {
     format!("The status page's own mail server cannot be used: {problem}.")
 }
 
+fn clean_problem(problem: &str) -> &str {
+    let trimmed = problem.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        "The email could not be sent"
+    } else {
+        trimmed
+    }
+}
+
+/// What kept a report from every subscriber when none of them could be reached.
+pub(super) fn went_to_nobody(problem: &str) -> String {
+    let problem = clean_problem(problem);
+    format!("The report did not reach any subscriber: {problem}.")
+}
+
+/// What kept a report from `count` subscribers while others were reached.
+pub(super) fn not_reached(count: usize, problem: &str) -> String {
+    let problem = clean_problem(problem);
+    if count == 1 {
+        format!("1 subscriber did not receive the report: {problem}.")
+    } else {
+        format!("{count} subscribers did not receive the report: {problem}.")
+    }
+}
+
 /// A status page's report that did not reach every subscriber.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +104,44 @@ pub(super) async fn note(pool: &PgPool, notice: &BegunNotice, problem: &str) {
             status_page_id = %notice.about,
             problem,
             "A status page's report did not reach every subscriber: the next run goes on with it"
+        ),
+        Err(error) => tracing::error!(
+            status_page_id = %notice.about,
+            problem,
+            %error,
+            "A status page's report did not reach every subscriber, and its card cannot say so"
+        ),
+    }
+}
+
+/// Says that `problem` kept the report `notice` from some or all subscribers and no further retry
+/// will reach them.
+pub(super) async fn note_given_up(
+    pool: &PgPool,
+    notice: &BegunNotice,
+    problem: &str,
+    now: DateTime<Utc>,
+) {
+    let noted = sqlx::query(
+        r#"INSERT INTO "ou_undelivered_reports" AS said
+               ("status_page_id", "due_at", "problem", "given_up_at")
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT ("status_page_id") DO UPDATE
+           SET "due_at" = EXCLUDED."due_at",
+               "problem" = EXCLUDED."problem",
+               "given_up_at" = EXCLUDED."given_up_at""#,
+    )
+    .bind(notice.about)
+    .bind(notice.due_at)
+    .bind(problem)
+    .bind(now)
+    .execute(pool)
+    .await;
+    match noted {
+        Ok(_) => tracing::error!(
+            status_page_id = %notice.about,
+            problem,
+            "A status page's report did not reach every subscriber, and will not be retried"
         ),
         Err(error) => tracing::error!(
             status_page_id = %notice.about,

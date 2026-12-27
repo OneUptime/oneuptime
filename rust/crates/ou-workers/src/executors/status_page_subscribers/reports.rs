@@ -710,8 +710,19 @@ async fn report_mail_server_and_template(
     Ok((mail_server, template))
 }
 
+/// What came of one run of [`PreparedReport::send`].
+#[derive(Debug, Default)]
+struct SendReportOutcome {
+    /// Stopped before the last subscriber (deadline passed or could not write to DB).
+    ended_early: bool,
+    /// Subscribers whose delivery failed with `another_try.is_due()` and were given back for the
+    /// next run, with the first error message seen.
+    retryable_count: usize,
+    retryable_reason: Option<String>,
+}
+
 /// Emails a page's report to the subscribers who were not sent it yet. Whether it is over: all of
-/// them were, or the page sends none.
+/// them were reached or refused for good, or the page sends none.
 async fn send_page_report(
     deps: &ExecutorDeps,
     dispatcher: &ChannelDispatcher,
@@ -719,9 +730,15 @@ async fn send_page_report(
     notice: BegunNotice,
 ) -> Result<bool, HandlerError> {
     let pool = &deps.pool;
-    let sent = match prepare_report(deps, &notice).await {
+    let outcome = match prepare_report(deps, &notice).await {
         Ok(Prepared::Ready(report)) => report.send(deps, dispatcher, deadline, &notice).await,
-        Ok(Prepared::SendsNothing) => Ok(true),
+        Ok(Prepared::SendsNothing) => {
+            undelivered_reports::forget(pool, &notice)
+                .await
+                .map_err(failed)?;
+            notice.finish(pool).await.map_err(failed)?;
+            return Ok(true);
+        }
         Ok(Prepared::NoMailServer(problem)) => {
             let problem = undelivered_reports::no_mail_server(&problem);
             undelivered_reports::note(pool, &notice, &problem).await;
@@ -732,10 +749,57 @@ async fn send_page_report(
             return Err(failed(error));
         }
     };
-    if !matches!(sent, Ok(true)) {
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            undelivered_reports::note(pool, &notice, undelivered_reports::ENDED_TOO_SOON).await;
+            return Err(failed(error));
+        }
+    };
+    if outcome.ended_early {
         undelivered_reports::note(pool, &notice, undelivered_reports::ENDED_TOO_SOON).await;
-        return sent.map_err(failed);
+        return Ok(false);
     }
+
+    let readers = notice.readers(pool).await.map_err(failed)?;
+    let reached = readers.values().filter(|problem| problem.is_none()).count();
+    let mut missed_count = 0usize;
+    let mut missed_reason: Option<&str> = None;
+    for problem in readers.values().flatten() {
+        missed_count += 1;
+        if missed_reason.is_none() {
+            missed_reason = Some(problem.as_str());
+        }
+    }
+
+    if outcome.retryable_count > 0 {
+        let not_reached = outcome.retryable_count + missed_count;
+        let reason = outcome
+            .retryable_reason
+            .as_deref()
+            .or(missed_reason)
+            .unwrap_or_default();
+        let problem = if reached == 0 {
+            undelivered_reports::went_to_nobody(reason)
+        } else {
+            undelivered_reports::not_reached(not_reached, reason)
+        };
+        undelivered_reports::note(pool, &notice, &problem).await;
+        return Ok(false);
+    }
+
+    if missed_count > 0 {
+        let reason = missed_reason.unwrap_or_default();
+        let problem = if reached == 0 {
+            undelivered_reports::went_to_nobody(reason)
+        } else {
+            undelivered_reports::not_reached(missed_count, reason)
+        };
+        undelivered_reports::note_given_up(pool, &notice, &problem, Utc::now()).await;
+        notice.finish(pool).await.map_err(failed)?;
+        return Ok(true);
+    }
+
     undelivered_reports::forget(pool, &notice)
         .await
         .map_err(failed)?;
@@ -743,16 +807,25 @@ async fn send_page_report(
     Ok(true)
 }
 
+/// Outcome of trying to deliver a report to one subscriber.
+enum SubscriberSend {
+    /// Delivered, already sent in an earlier run, or refused for good and noted with `miss`.
+    Done,
+    /// Transient failure: given back for the next run, with why it failed.
+    Retry(String),
+    /// Stopped early because the deadline passed or another write failed.
+    EndedEarly,
+}
+
 impl PreparedReport {
-    /// Sends it to every email subscriber of the page who was not sent it yet. Whether it came to
-    /// the last of them.
+    /// Sends it to every email subscriber of the page who was not sent it yet.
     async fn send(
         &self,
         deps: &ExecutorDeps,
         dispatcher: &ChannelDispatcher,
         deadline: &JobDeadline,
         notice: &BegunNotice,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> Result<SendReportOutcome, sqlx::Error> {
         let concurrency = deps
             .env
             .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
@@ -768,10 +841,12 @@ impl PreparedReport {
         let cannot_note = &AtomicBool::new(false);
         // What each email says, by its reader's language.
         let mut words: HashMap<String, (Map<String, Value>, String)> = HashMap::new();
+        let mut summary = SendReportOutcome::default();
         let mut after = None;
         loop {
             if deadline.has_passed() {
-                return Ok(false);
+                summary.ended_early = true;
+                return Ok(summary);
             }
             let batch = query_subscribers_batch(deps, &self.page, after).await?;
             for subscriber in batch.subscribers.iter().filter(|one| one.email.is_some()) {
@@ -797,40 +872,70 @@ impl PreparedReport {
                     Some((subscriber.id, subscriber.email?, envelope))
                 })
                 .collect();
-            let sent: Vec<Result<bool, sqlx::Error>> = stream::iter(emails)
+            let sent: Vec<Result<SubscriberSend, sqlx::Error>> = stream::iter(emails)
                 .map(|(subscriber, address, envelope)| {
                     let (about, server) = (&about, self.mail_server.clone());
                     async move {
                         if deadline.has_passed() || cannot_note.load(Ordering::Relaxed) {
-                            return Ok(false);
+                            return Ok(SubscriberSend::EndedEarly);
                         }
-                        match notice.take(&deps.pool, &subscriber.to_string()).await {
+                        let reader = subscriber.to_string();
+                        match notice.take(&deps.pool, &reader).await {
                             Ok(true) => {
-                                let sent = dispatcher.send_email(&address, envelope, about, server);
-                                sent.await;
+                                let outcome = dispatcher
+                                    .send_email(&address, envelope, about, server)
+                                    .await;
+                                if outcome.sent {
+                                    Ok(SubscriberSend::Done)
+                                } else if outcome.another_try.is_due() {
+                                    if let Err(error) = notice.give_back(&deps.pool, &reader).await
+                                    {
+                                        cannot_note.store(true, Ordering::Relaxed);
+                                        return Err(error);
+                                    }
+                                    Ok(SubscriberSend::Retry(outcome.status_message))
+                                } else {
+                                    if let Err(error) = notice
+                                        .miss(&deps.pool, &reader, &outcome.status_message)
+                                        .await
+                                    {
+                                        cannot_note.store(true, Ordering::Relaxed);
+                                        return Err(error);
+                                    }
+                                    Ok(SubscriberSend::Done)
+                                }
                             }
-                            Ok(false) => {}
+                            Ok(false) => Ok(SubscriberSend::Done),
                             Err(error) => {
                                 cannot_note.store(true, Ordering::Relaxed);
-                                return Err(error);
+                                Err(error)
                             }
                         }
-                        Ok(true)
                     }
                 })
                 .buffer_unordered(concurrency)
                 .collect()
                 .await;
-            for is_sent in sent {
-                if !is_sent? {
-                    return Ok(false);
+            for result in sent {
+                match result? {
+                    SubscriberSend::Done => {}
+                    SubscriberSend::Retry(reason) => {
+                        summary.retryable_count += 1;
+                        if summary.retryable_reason.is_none() {
+                            summary.retryable_reason = Some(reason);
+                        }
+                    }
+                    SubscriberSend::EndedEarly => {
+                        summary.ended_early = true;
+                        return Ok(summary);
+                    }
                 }
             }
             let is_last =
                 i64::try_from(batch.rows_fetched).unwrap_or(i64::MAX) < SUBSCRIBER_BATCH_SIZE;
             after = batch.last_id;
             if is_last || after.is_none() {
-                return Ok(true);
+                return Ok(summary);
             }
         }
     }

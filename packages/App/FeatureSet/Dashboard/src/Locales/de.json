@@ -70563,5 +70563,8 @@
   "The {{kind}} \"{{rule}}\" already has the output metric name {{metric}}. Give this rule another one, so that the numbers of the two rules do not mix.": "Die {{kind}} \"{{rule}}\" verwendet für ihre Ausgabemetrik bereits den Namen {{metric}}. Geben Sie der Ausgabemetrik dieser Regel einen anderen, damit sich die Werte der beiden Regeln nicht vermischen.",
   "{{rule}} ({{kind}})": "{{rule}} ({{kind}})",
   "{{channel}} is turned off on this server, so its steps are not sent. Ask your server's admin to turn it on.": "Der Kanal {{channel}} ist auf diesem Server ausgeschaltet, daher werden seine Schritte nicht gesendet. Bitten Sie Ihren Server-Administrator, ihn einzuschalten.",
-  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Der Kanal {{channel}} ist auf diesem Server ausgeschaltet, daher werden seine Schritte nicht gesendet. Schalten Sie ihn im Admin Dashboard unter {{customChannels}} ein."
+  "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Der Kanal {{channel}} ist auf diesem Server ausgeschaltet, daher werden seine Schritte nicht gesendet. Schalten Sie ihn im Admin Dashboard unter {{customChannels}} ein.",
+  "The report did not reach any subscriber: {{problem}}.": "Der Bericht hat keinen Abonnenten erreicht: {{problem}}.",
+  "1 subscriber did not receive the report: {{problem}}.": "1 Abonnent hat den Bericht nicht erhalten: {{problem}}.",
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} Abonnenten haben den Bericht nicht erhalten: {{problem}}."
 }

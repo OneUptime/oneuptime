@@ -41,6 +41,27 @@ export const REPORT_MAIL_SERVER_PROBLEM: RefusalWithValues = {
   terms: [],
 };
 
+export const REPORT_DELIVERY_PROBLEMS: ReadonlyArray<RefusalWithValues> = [
+  {
+    template: translationKey(
+      "The report did not reach any subscriber: {{problem}}.",
+    ),
+    terms: [],
+  },
+  {
+    template: translationKey(
+      "1 subscriber did not receive the report: {{problem}}.",
+    ),
+    terms: [],
+  },
+  {
+    template: translationKey(
+      "{{count}} subscribers did not receive the report: {{problem}}.",
+    ),
+    terms: [],
+  },
+];
+
 // The server's answer. Null when every report reached every subscriber.
 export const readUndeliveredReport: (
   answer: Record<string, unknown>,
