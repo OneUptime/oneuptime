@@ -261,7 +261,7 @@ export default class CloudBudget extends BaseModel {
     allowedValues: Object.values(CloudBudgetScope),
     title: "Scope",
     description:
-      "What the budget counts: allAccounts (every account), account (the Cloud Account ID's), costGroup (the Cloud Cost Group ID's, as its rules sort the spend now) or filter (the costs the Filter's rules match).",
+      "What the budget counts: allAccounts (every account), account (the Cloud Account ID's), costGroup (the Cloud Cost Group ID's, as its rules sort the spend now) or filter (the costs the Filter's rules match). When a write leaves it out, what the write gives the budget decides: a cost group, else a filter, else an account. An update that gives none of them leaves it as it is.",
     defaultValue: CloudBudgetScope.AllAccounts,
     isDefaultValueColumn: true,
     example: "costGroup",
@@ -523,7 +523,7 @@ export default class CloudBudget extends BaseModel {
     type: TableColumnType.Number,
     title: "Unusual Day Threshold",
     description:
-      "How far above its usual a day of the budget's scope must cost to be unusual, in the Unusual Day Threshold Unit. Empty: the project-wide rule (a service at twice its usual day, the scope at one and a half times).",
+      "How far above its usual a day of the budget's scope must cost to be unusual, in the Unusual Day Threshold Unit. Empty: the project-wide rule (a service at twice its usual day, the scope at one and a half times). Changed on its own, it stays in the unit it is in. Emptied, it takes the unit along.",
     example: "250",
   })
   public unusualDayThreshold?: number = undefined;
@@ -539,7 +539,7 @@ export default class CloudBudget extends BaseModel {
     allowedValues: Object.values(CloudBudgetUnusualDayUnit),
     title: "Unusual Day Threshold Unit",
     description:
-      "What the Unusual Day Threshold is: amount (in the budget's currency) or percent (of the usual day, with at least 10 more than usual).",
+      "What the Unusual Day Threshold is: amount (in the budget's currency) or percent (of the usual day, up to 1000, with at least 10 more than usual). When a write leaves it out, the threshold keeps the unit it has, and a new one is an amount. A budget without a threshold has no unit.",
     example: "percent",
   })
   public unusualDayThresholdUnit?: CloudBudgetUnusualDayUnit = undefined;

@@ -1,13 +1,14 @@
 //! Live PostgreSQL (+ ClickHouse) tests of `CloudBudget`'s hooks (Node's `CloudBudgetService`,
 //! #14524): a budget is checked and tidied as it is written - amount, currency, thresholds,
 //! fiscal month, scope, period and plan - and checked against what its scope costs right after,
-//! through a `Cloud:EvaluateCloudBudgets` run queued for it alone.
+//! through a `Cloud:EvaluateCloudBudgets` run queued for it alone. What an update leaves out
+//! stays as it is saved, for each budget it reaches.
 
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::{
     find_table, testing::fresh_pool, DeleteBy, InteractionProps, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
 use ou_domain_core::cloud_budgets::hooks::{
@@ -67,7 +68,8 @@ async fn seed(pool: &PgPool) -> Result<(Uuid, Uuid), AnyError> {
 async fn stored(pool: &PgPool, id: Uuid) -> Result<Value, AnyError> {
     let row = sqlx::query(
         r#"SELECT "monthlyAmount"::float8 AS "amount", "currency", "alertThresholds", "scope",
-                  "cloudAccountId"::text AS "account", "filterRules", "period", "planSplit",
+                  "cloudAccountId"::text AS "account", "cloudCostGroupId"::text AS "costGroup",
+                  "filterRules", "period", "planSplit",
                   "monthlyPlan",
                   "fiscalYearStartMonth", "unusualDayThreshold"::float8 AS "unusualDay",
                   "unusualDayThresholdUnit", "lastCheckedAt" IS NOT NULL AS "checked"
@@ -82,6 +84,7 @@ async fn stored(pool: &PgPool, id: Uuid) -> Result<Value, AnyError> {
         "thresholds": row.try_get::<Option<String>, _>("alertThresholds")?,
         "scope": row.try_get::<Option<String>, _>("scope")?,
         "account": row.try_get::<Option<String>, _>("account")?,
+        "costGroup": row.try_get::<Option<String>, _>("costGroup")?,
         "filterRules": row.try_get::<Option<Value>, _>("filterRules")?,
         "period": row.try_get::<Option<String>, _>("period")?,
         "planSplit": row.try_get::<Option<String>, _>("planSplit")?,
@@ -294,5 +297,285 @@ async fn a_budget_is_checked_and_tidied_as_it_is_written_and_measured_right_afte
     service.delete_by(table, DeleteBy::by_id(id, root)).await?;
     let queued = queued_for(&pool, id).await?;
     assert_eq!(queued.len(), 3, "{queued:?}");
+    Ok(())
+}
+
+/// A cost group of the project, in a cost view of its own.
+async fn seed_cost_group(pool: &PgPool, project: Uuid) -> Result<Uuid, AnyError> {
+    let (view, group) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name")
+           VALUES ($1, 1, $2, 'Teams')"#,
+    )
+    .bind(view)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group)
+    .bind(project)
+    .bind(view)
+    .execute(pool)
+    .await?;
+    Ok(group)
+}
+
+/// The budgets of a project, written through the hooks as the API writes them.
+struct Budgets {
+    pool: PgPool,
+    service: PgService,
+    project: Uuid,
+}
+
+impl Budgets {
+    async fn create(&self, fields: Value) -> Result<Uuid, AnyError> {
+        let mut fields = data(fields);
+        fields.insert("projectId".to_string(), json!(self.project.to_string()));
+        fields.insert("name".to_string(), json!("Budget"));
+        fields.insert("monthlyAmount".to_string(), json!(100));
+        let table = find_table("CloudBudget").ok_or("CloudBudget is a table")?;
+        let created = self
+            .service
+            .create(table, fields, &InteractionProps::root(), Vec::new())
+            .await?
+            .record;
+        Ok(Uuid::parse_str(created["_id"].as_str().ok_or("an id")?)?)
+    }
+
+    /// Updates the budgets of `ids` at once, and what the update is refused with.
+    async fn update(&self, ids: &[Uuid], fields: Value) -> Result<Option<String>, AnyError> {
+        let table = find_table("CloudBudget").ok_or("CloudBudget is a table")?;
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let update = UpdateBy::new(
+            data(json!({ "_id": { "_type": "Includes", "value": ids } })),
+            data(fields),
+            InteractionProps::root(),
+        );
+        Ok(match self.service.update_by(table, update).await {
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        })
+    }
+
+    /// `columns` of a budget, as they are saved.
+    async fn read<const N: usize>(&self, id: Uuid, columns: [&str; N]) -> Result<Value, AnyError> {
+        let budget = stored(&self.pool, id).await?;
+        Ok(json!(columns
+            .map(|column| budget[column].clone())
+            .into_iter()
+            .collect::<Vec<_>>()))
+    }
+}
+
+/// A threshold that is changed alone stays in its unit, and a unit that is changed alone keeps
+/// the threshold, or the update is refused and nothing is written. The Dashboard's form sends
+/// both.
+#[tokio::test]
+async fn an_unusual_days_threshold_and_its_unit_are_kept_when_one_is_changed_alone() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (project, _) = seed(&pool).await?;
+    let service = hooked(&pool)?;
+    let budgets = Budgets {
+        pool,
+        service,
+        project,
+    };
+    // As the form of a new budget is sent with nothing typed, and as an edited one is.
+    let id = budgets
+        .create(json!({ "unusualDayThresholdUnit": "amount" }))
+        .await?;
+    const COLUMNS: [&str; 2] = ["unusualDay", "unusualDayUnit"];
+    let form = |threshold: Value, unit: Value| {
+        json!({
+            "scope": "allAccounts",
+            "cloudAccountId": null,
+            "cloudCostGroupId": null,
+            "filterRules": null,
+            "unusualDayThreshold": threshold,
+            "unusualDayThresholdUnit": unit,
+        })
+    };
+    let must_be = "An unusual day's threshold must be a number greater than 0";
+    for (sent, written, refusal) in [
+        (json!({ "name": "Web" }), json!([null, null]), ""),
+        (
+            json!({ "unusualDayThresholdUnit": "percent" }),
+            json!([null, null]),
+            must_be,
+        ),
+        (
+            form(json!("40"), json!("percent")),
+            json!([40.0, "percent"]),
+            "",
+        ),
+        (
+            json!({ "unusualDayThreshold": 50 }),
+            json!([50.0, "percent"]),
+            "",
+        ),
+        (
+            json!({ "unusualDayThreshold": 1001 }),
+            json!([50.0, "percent"]),
+            must_be,
+        ),
+        (
+            json!({ "unusualDayThresholdUnit": null }),
+            json!([50.0, "percent"]),
+            "Say what the unusual day's threshold is",
+        ),
+        (
+            json!({ "unusualDayThresholdUnit": "amount" }),
+            json!([50.0, "amount"]),
+            "",
+        ),
+        (
+            json!({ "unusualDayThreshold": 5000 }),
+            json!([5000.0, "amount"]),
+            "",
+        ),
+        (
+            json!({ "unusualDayThresholdUnit": "percent" }),
+            json!([5000.0, "amount"]),
+            must_be,
+        ),
+        (form(json!(""), json!("amount")), json!([null, null]), ""),
+        (
+            form(json!(30), json!("percent")),
+            json!([30.0, "percent"]),
+            "",
+        ),
+        (
+            json!({ "unusualDayThreshold": null }),
+            json!([null, null]),
+            "",
+        ),
+    ] {
+        let refused = budgets.update(&[id], sent.clone()).await?;
+        assert_eq!(
+            refused.is_some(),
+            !refusal.is_empty(),
+            "{sent}: {refused:?}"
+        );
+        assert!(refused.unwrap_or_default().contains(refusal), "{sent}");
+        assert_eq!(budgets.read(id, COLUMNS).await?, written, "{sent}");
+    }
+    Ok(())
+}
+
+/// A budget that is given an account, a cost group or a filter counts it, whatever it counted
+/// before, and nothing else.
+#[tokio::test]
+async fn a_budget_counts_the_account_the_cost_group_or_the_filter_it_is_given() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (project, account) = seed(&pool).await?;
+    let group = seed_cost_group(&pool, project).await?;
+    let service = hooked(&pool)?;
+    let budgets = Budgets {
+        pool,
+        service,
+        project,
+    };
+    let filter =
+        json!([{ "conditions": [{ "field": "provider", "operator": "is", "values": ["aws"] }] }]);
+    let given = [
+        (
+            json!({ "cloudAccountId": account.to_string() }),
+            json!(["account", account.to_string(), null, null]),
+        ),
+        (
+            json!({ "cloudCostGroup": { "_id": group.to_string() } }),
+            json!(["costGroup", null, group.to_string(), null]),
+        ),
+        (
+            json!({ "filterRules": filter }),
+            json!(["filter", null, null, filter]),
+        ),
+        (
+            json!({ "scope": "allAccounts" }),
+            json!(["allAccounts", null, null, null]),
+        ),
+    ];
+    const COLUMNS: [&str; 4] = ["scope", "account", "costGroup", "filterRules"];
+    for (before, counted) in &given {
+        for (sent, written) in &given {
+            let id = budgets.create(before.clone()).await?;
+            assert_eq!(&budgets.read(id, COLUMNS).await?, counted, "{before}");
+            assert_eq!(budgets.update(&[id], sent.clone()).await?, None);
+            assert_eq!(
+                &budgets.read(id, COLUMNS).await?,
+                written,
+                "{sent} over {before}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One update of several budgets leaves each what it is besides, and is refused where one
+/// value would have to go for all of them.
+#[tokio::test]
+async fn an_update_of_several_budgets_leaves_each_its_own() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let (project, account) = seed(&pool).await?;
+    let service = hooked(&pool)?;
+    let budgets = Budgets {
+        pool,
+        service,
+        project,
+    };
+    const COLUMNS: [&str; 6] = [
+        "scope",
+        "account",
+        "period",
+        "planSplit",
+        "unusualDay",
+        "unusualDayUnit",
+    ];
+    let of_all = budgets
+        .create(json!({
+            "period": "year",
+            "planSplit": "equal",
+            "unusualDayThreshold": 40,
+            "unusualDayThresholdUnit": "percent",
+        }))
+        .await?;
+    let of_account = budgets
+        .create(json!({
+            "cloudAccountId": account.to_string(),
+            "unusualDayThreshold": 40,
+        }))
+        .await?;
+    let both = [of_all, of_account];
+    let sent = json!({ "period": "quarter", "unusualDayThreshold": 60 });
+    assert_eq!(budgets.update(&both, sent).await?, None);
+    let first = json!(["allAccounts", null, "quarter", "none", 60.0, "percent"]);
+    let second = json!([
+        "account",
+        account.to_string(),
+        "quarter",
+        "none",
+        60.0,
+        "amount"
+    ]);
+    assert_eq!(budgets.read(of_all, COLUMNS).await?, first);
+    assert_eq!(budgets.read(of_account, COLUMNS).await?, second);
+
+    let without = budgets.create(json!({ "period": "year" })).await?;
+    let refused = budgets
+        .update(&[of_all, without], json!({ "unusualDayThreshold": 70 }))
+        .await?
+        .unwrap_or_default();
+    assert!(refused.contains("Update them one at a time."), "{refused}");
+    assert_eq!(budgets.read(of_all, COLUMNS).await?, first);
+    assert_eq!(
+        budgets.read(without, COLUMNS).await?,
+        json!(["allAccounts", null, "year", "none", null, null])
+    );
     Ok(())
 }

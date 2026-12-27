@@ -3,10 +3,12 @@
 //! - an amount above zero, a currency code, the thresholds as whole percents;
 //! - a scope with what it needs - an account, a cost group, a filter that reads as a cost
 //!   group's rules - and nothing another scope needs, so a budget never names an account it does
-//!   not count. A write that names no scope takes the one its other columns say;
+//!   not count. A write that names no scope but gives one of the three has the budget count that;
 //! - a period, a fiscal year's first month from 1 to 12, and a plan only for a yearly budget,
 //!   with twelve monthly amounts for one typed by month, whose total becomes the amount;
 //! - its own unusual day: a threshold above zero, an amount or a percent.
+//!
+//! What an update leaves out stays as it is saved, and is checked with what it sends.
 //!
 //! Every record its filter names being the project's is `ou_db_pg`'s project references' check.
 //!
@@ -15,55 +17,57 @@
 //! worker checks without making the write wait. The same run resolves the alerts of a budget that
 //! was turned off or deleted.
 
-use super::budget::{read_monthly_plan, BudgetPeriod, BudgetScope, PlanSplit};
+use super::budget::{read_monthly_plan, BudgetScope, UNUSUAL_DAY_MAX_PERCENT};
 use super::evaluator::EVALUATE_BUDGETS_JOB;
 use super::page::{parse_scope, scope_text};
 use super::rules::{read_rules, rules_json};
 use crate::live_clients::WORKER_QUEUE_NAME;
 use async_trait::async_trait;
-use ou_db_pg::relation_id::{is_present, read_into_id_column, stamp};
+use ou_db_pg::relation_id::{is_present, read_consistent, stamp};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::budgets::{normalize_amount, normalize_thresholds};
 use ou_model_hooks::js;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 /// `CLOUD_BUDGET_AMOUNT_ERROR`.
 pub const AMOUNT_ERROR: &str = "The amount must be a number greater than 0.";
 /// `CLOUD_BUDGET_CURRENCY_ERROR`.
-pub const CURRENCY_ERROR: &str = "The currency must be a three-letter code such as USD or EUR.";
+const CURRENCY_ERROR: &str = "The currency must be a three-letter code such as USD or EUR.";
 /// `CLOUD_BUDGET_SCOPE_ERROR`.
-pub const SCOPE_ERROR: &str =
+const SCOPE_ERROR: &str =
     "Choose what the budget counts: allAccounts, account, costGroup or filter.";
 /// `CLOUD_BUDGET_ACCOUNT_ERROR`.
-pub const ACCOUNT_ERROR: &str =
+const ACCOUNT_ERROR: &str =
     "Choose the account this budget is for, or make it a budget for every account.";
 /// `CLOUD_BUDGET_COST_GROUP_ERROR`.
-pub const COST_GROUP_ERROR: &str = "Choose the cost group this budget is for. Cost groups are made under Cloud > Spend > Cost Groups.";
+const COST_GROUP_ERROR: &str = "Choose the cost group this budget is for. Cost groups are made under Cloud > Spend > Cost Groups.";
 /// `CLOUD_BUDGET_FILTER_ERROR`.
 pub const FILTER_ERROR: &str =
     "Add at least one condition to the filter: the services, Regions or tags this budget counts.";
 /// `CLOUD_BUDGET_PERIOD_ERROR`.
-pub const PERIOD_ERROR: &str = "Choose the budget's period: month, quarter or year.";
+const PERIOD_ERROR: &str = "Choose the budget's period: month, quarter or year.";
 /// `CLOUD_BUDGET_FISCAL_YEAR_ERROR`.
-pub const FISCAL_YEAR_ERROR: &str =
+const FISCAL_YEAR_ERROR: &str =
     "The fiscal year's first month must be a whole number from 1 (January) to 12 (December).";
 /// `CLOUD_BUDGET_PLAN_SPLIT_ERROR`.
-pub const PLAN_SPLIT_ERROR: &str = "Choose how the year is planned: none, equal or byMonth.";
+const PLAN_SPLIT_ERROR: &str = "Choose how the year is planned: none, equal or byMonth.";
 /// `CLOUD_BUDGET_MONTHLY_PLAN_ERROR`.
 pub const MONTHLY_PLAN_ERROR: &str = "A plan by month needs twelve amounts of zero or more, one for each month from the fiscal year's first, and at least one above zero.";
-/// `CLOUD_BUDGET_UNUSUAL_DAY_MAX_PERCENT`.
-pub const UNUSUAL_DAY_MAX_PERCENT: f64 = 1000.0;
+/// What an amount is refused with that is sent alone for a year that is planned by month.
+const PLANNED_AMOUNT_ERROR: &str = "This budget is planned by month, and its amount is the total of its months. Send monthlyPlan to change it, or planSplit to plan the year in another way.";
 /// `CLOUD_BUDGET_UNUSUAL_DAY_UNIT_ERROR`.
-pub const UNUSUAL_DAY_UNIT_ERROR: &str =
-    "Say what the unusual day's threshold is: amount or percent.";
+const UNUSUAL_DAY_UNIT_ERROR: &str = "Say what the unusual day's threshold is: amount or percent.";
+/// An update of several budgets that would leave each with something else.
+const DIFFERENT_BUDGETS_ERROR: &str =
+    "This change would not come to the same for each of these budgets. Update them one at a time.";
 
 /// `CLOUD_BUDGET_UNUSUAL_DAY_ERROR`.
-pub fn unusual_day_error() -> String {
+fn unusual_day_error() -> String {
     format!(
         "An unusual day's threshold must be a number greater than 0: an amount, or a percent of the usual day up to {}.",
         UNUSUAL_DAY_MAX_PERCENT as i64
@@ -74,18 +78,31 @@ pub fn unusual_day_error() -> String {
 const ACCOUNT_KEYS: [&str; 2] = ["cloudAccountId", "cloudAccount"];
 const COST_GROUP_KEYS: [&str; 2] = ["cloudCostGroupId", "cloudCostGroup"];
 
-/// The columns a budget's scope, period and plan are read from.
-const SHAPE_KEYS: [&str; 10] = [
-    "scope",
-    "cloudAccountId",
-    "cloudAccount",
-    "cloudCostGroupId",
-    "cloudCostGroup",
-    "filterRules",
-    "period",
-    "planSplit",
-    "monthlyPlan",
-    "monthlyAmount",
+/// A budget's own unusual day.
+const THRESHOLD: &str = "unusualDayThreshold";
+const THRESHOLD_UNIT: &str = "unusualDayThresholdUnit";
+
+/// Columns of a budget that are checked together: which they are, and how a write leaves them -
+/// what it sends over what is saved, of a new budget nothing.
+type Part = (
+    &'static [&'static str],
+    fn(&PgRow, Option<&PgRow>) -> Result<PgRow, DbError>,
+);
+const PARTS: [Part; 2] = [
+    (
+        &[
+            "scope",
+            "cloudAccountId",
+            "cloudCostGroupId",
+            "filterRules",
+            "period",
+            "planSplit",
+            "monthlyPlan",
+            "monthlyAmount",
+        ],
+        shape,
+    ),
+    (&[THRESHOLD, THRESHOLD_UNIT], unusual_day),
 ];
 
 fn bad(message: impl Into<String>) -> DbError {
@@ -93,7 +110,7 @@ fn bad(message: impl Into<String>) -> DbError {
 }
 
 /// `normalizeCurrency`.
-pub fn normalize_currency(value: &Value) -> Result<Value, DbError> {
+fn normalize_currency(value: &Value) -> Result<Value, DbError> {
     let currency = value
         .as_str()
         .map(|text| text.trim().to_uppercase())
@@ -114,7 +131,7 @@ fn number_of(value: &Value) -> f64 {
 }
 
 /// `normalizeFiscalYearStartMonth`.
-pub fn normalize_fiscal_year_start_month(value: &Value) -> Result<Value, DbError> {
+fn normalize_fiscal_year_start_month(value: &Value) -> Result<Value, DbError> {
     let month = number_of(value);
     if month.fract() != 0.0 || !(1.0..=12.0).contains(&month) {
         return Err(bad(FISCAL_YEAR_ERROR));
@@ -122,193 +139,206 @@ pub fn normalize_fiscal_year_start_month(value: &Value) -> Result<Value, DbError
     Ok(json!(month as i64))
 }
 
-/// `normalizeUnusualDay`: a threshold above zero in its unit (an amount unless it says
-/// percent, and a percent at most ten times the usual day), or none at all.
-pub fn normalize_unusual_day(
-    threshold: Option<&Value>,
-    unit: Option<&Value>,
-) -> Result<(Value, Value), DbError> {
-    let none = match threshold {
-        None | Some(Value::Null) => true,
-        Some(Value::String(text)) => text.trim().is_empty(),
+/// Whether a value says nothing: none, or blank text.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => js::trim(text).is_empty(),
         _ => false,
-    };
-    if none {
-        return Ok((Value::Null, Value::Null));
     }
-    let threshold = threshold.map_or(f64::NAN, number_of);
-    if !threshold.is_finite() || threshold <= 0.0 {
-        return Err(bad(unusual_day_error()));
-    }
-    let unit = match unit {
-        None | Some(Value::Null) => "amount",
-        Some(Value::String(text)) if text.is_empty() => "amount",
-        Some(Value::String(text)) if text == "amount" || text == "percent" => text.as_str(),
-        Some(_) => return Err(bad(UNUSUAL_DAY_UNIT_ERROR)),
-    };
-    if unit == "percent" && threshold > UNUSUAL_DAY_MAX_PERCENT {
-        return Err(bad(unusual_day_error()));
-    }
-    Ok((js::number_value(threshold), json!(unit)))
 }
 
-/// `inferScope`: the scope a write means - the one it names, else the one its other columns
-/// say (a cost group, a filter, an account), else every account.
-pub fn infer_scope(
-    scope: Option<&Value>,
-    cloud_account_id: Option<&str>,
-    cloud_cost_group_id: Option<&str>,
-    filter_rules: Option<&Value>,
-) -> Result<BudgetScope, DbError> {
+/// A column as a write leaves it: what it sends, else what is saved. `None` where that is none.
+fn after<'a>(sent: &'a PgRow, saved: Option<&'a PgRow>, column: &str) -> Option<&'a Value> {
+    sent.get(column)
+        .or_else(|| saved.and_then(|budget| budget.get(column)))
+        .filter(|value| !value.is_null())
+}
+
+fn columns<const N: usize>(values: [(&str, Value); N]) -> PgRow {
+    values
+        .into_iter()
+        .map(|(column, value)| (column.to_string(), value))
+        .collect()
+}
+
+/// A budget's own unusual day as a write leaves it: a threshold above zero in its unit - an
+/// amount, or a percent at most ten times the usual day - or neither.
+fn unusual_day(sent: &PgRow, saved: Option<&PgRow>) -> Result<PgRow, DbError> {
+    let sends_threshold = sent.contains_key(THRESHOLD);
+    let Some(threshold) = after(sent, saved, THRESHOLD).filter(|value| !is_blank(value)) else {
+        // A threshold that is emptied takes its unit along. A unit alone has no threshold to be
+        // for, except the one a new budget's form starts with.
+        let is_for_nothing = !sends_threshold
+            && sent.get(THRESHOLD_UNIT).is_some_and(|unit| {
+                !is_blank(unit) && (saved.is_some() || unit.as_str() != Some("amount"))
+            });
+        if is_for_nothing {
+            return Err(bad(unusual_day_error()));
+        }
+        return Ok(columns([
+            (THRESHOLD, Value::Null),
+            (THRESHOLD_UNIT, Value::Null),
+        ]));
+    };
+    let unit = after(sent, saved, THRESHOLD_UNIT).filter(|value| !is_blank(value));
+    let (unit, most) = match unit.map(Value::as_str) {
+        // A threshold that names no unit is an amount. A saved one is not made one by a unit
+        // that is emptied.
+        None if sends_threshold || !sent.contains_key(THRESHOLD_UNIT) => ("amount", f64::MAX),
+        Some(Some("amount")) => ("amount", f64::MAX),
+        Some(Some("percent")) => ("percent", UNUSUAL_DAY_MAX_PERCENT),
+        _ => return Err(bad(UNUSUAL_DAY_UNIT_ERROR)),
+    };
+    let threshold = number_of(threshold);
+    if threshold > 0.0 && threshold <= most {
+        Ok(columns([
+            (THRESHOLD, js::number_value(threshold)),
+            (THRESHOLD_UNIT, json!(unit)),
+        ]))
+    } else {
+        Err(bad(unusual_day_error()))
+    }
+}
+
+/// What a write has a budget count: the scope it names, else that of what it gives: a cost
+/// group, a filter or an account, in this order. `None` where it says neither.
+fn scope_sent(sent: &PgRow) -> Result<Option<BudgetScope>, DbError> {
+    let given = |column: &str| sent.get(column).filter(|value| !is_blank(value));
+    if let Some(scope) = given("scope") {
+        let scope = scope.as_str().and_then(parse_scope);
+        return scope.map(Some).ok_or_else(|| bad(SCOPE_ERROR));
+    }
+    Ok([
+        ("cloudCostGroupId", BudgetScope::CostGroup),
+        ("filterRules", BudgetScope::Filter),
+        ("cloudAccountId", BudgetScope::Account),
+    ]
+    .into_iter()
+    .find_map(|(column, scope)| {
+        given(column)
+            .filter(|value| **value != json!([]))
+            .map(|_| scope)
+    }))
+}
+
+/// One of a column's words, the first where the column is empty.
+fn word(
+    value: Option<&Value>,
+    words: [&'static str; 3],
+    error: &str,
+) -> Result<&'static str, DbError> {
+    let [first, ..] = words;
+    match value {
+        None => Ok(first),
+        Some(value) => words
+            .into_iter()
+            .find(|word| value.as_str() == Some(*word))
+            .ok_or_else(|| bad(error)),
+    }
+}
+
+/// What a budget counts, its period, its plan and its amount as a write leaves them: what the
+/// scope needs is there and what another scope needs is not, a filter reads, a month or a
+/// quarter is not split, and a plan by month adds up to the amount.
+fn shape(sent: &PgRow, saved: Option<&PgRow>) -> Result<PgRow, DbError> {
+    let scope = scope_sent(sent)?.unwrap_or_else(|| {
+        let saved = |column: &str| saved.and_then(|budget| budget.get(column)?.as_str());
+        BudgetScope::read(saved("scope"), saved("cloudAccountId").is_some())
+    });
+    let after = |column: &str| after(sent, saved, column);
+    let needed = |column: &str, error: &str| after(column).cloned().ok_or_else(|| bad(error));
+    let (mut account, mut cost_group, mut filter) = (Value::Null, Value::Null, Value::Null);
     match scope {
-        None | Some(Value::Null) => {}
-        Some(Value::String(text)) if text.is_empty() => {}
-        Some(Value::String(text)) => return parse_scope(text).ok_or_else(|| bad(SCOPE_ERROR)),
-        Some(_) => return Err(bad(SCOPE_ERROR)),
-    }
-    if cloud_cost_group_id.is_some() {
-        return Ok(BudgetScope::CostGroup);
-    }
-    if filter_rules
-        .and_then(Value::as_array)
-        .is_some_and(|rules| !rules.is_empty())
-    {
-        return Ok(BudgetScope::Filter);
-    }
-    Ok(if cloud_account_id.is_some() {
-        BudgetScope::Account
-    } else {
-        BudgetScope::AllAccounts
-    })
-}
-
-/// What decides a budget's shape, checked (`CloudBudgetShape`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Shape {
-    pub scope: BudgetScope,
-    pub cloud_account_id: Option<String>,
-    pub cloud_cost_group_id: Option<String>,
-    pub filter_rules: Value,
-    pub period: BudgetPeriod,
-    pub plan_split: PlanSplit,
-    pub monthly_plan: Option<Vec<f64>>,
-}
-
-/// The shape a check is made of.
-#[derive(Debug, Clone, Copy)]
-pub struct ShapeInput<'a> {
-    pub scope: BudgetScope,
-    pub cloud_account_id: Option<&'a str>,
-    pub cloud_cost_group_id: Option<&'a str>,
-    pub filter_rules: Option<&'a Value>,
-    pub period: Option<&'a Value>,
-    pub plan_split: Option<&'a Value>,
-    pub monthly_plan: Option<&'a Value>,
-}
-
-fn period_text(period: BudgetPeriod) -> &'static str {
-    match period {
-        BudgetPeriod::Month => "month",
-        BudgetPeriod::Quarter => "quarter",
-        BudgetPeriod::Year => "year",
-    }
-}
-
-fn split_text(split: PlanSplit) -> &'static str {
-    match split {
-        PlanSplit::None => "none",
-        PlanSplit::Equal => "equal",
-        PlanSplit::ByMonth => "byMonth",
-    }
-}
-
-fn given(value: Option<&Value>) -> Option<&Value> {
-    value.filter(|value| !value.is_null())
-}
-
-/// `checkShape`: what its scope needs is there, its filter reads, its plan suits its period.
-/// The shape to store: another scope's columns cleared, a month or a quarter unsplit.
-pub fn check_shape(input: ShapeInput<'_>) -> Result<Shape, DbError> {
-    if input.scope == BudgetScope::Account && input.cloud_account_id.is_none() {
-        return Err(bad(ACCOUNT_ERROR));
-    }
-    if input.scope == BudgetScope::CostGroup && input.cloud_cost_group_id.is_none() {
-        return Err(bad(COST_GROUP_ERROR));
-    }
-    let mut filter_rules = Value::Null;
-    if input.scope == BudgetScope::Filter {
-        // Refused with what to fix when the rules do not read.
-        let rules = read_rules(input.filter_rules).map_err(bad)?;
-        if !rules.iter().any(|rule| !rule.conditions.is_empty()) {
-            return Err(bad(FILTER_ERROR));
-        }
-        // Kept as they were read: trimmed, without repeats.
-        filter_rules = rules_json(&rules);
-    }
-    if let Some(period) = given(input.period) {
-        if !matches!(period.as_str(), Some("month" | "quarter" | "year")) {
-            return Err(bad(PERIOD_ERROR));
+        BudgetScope::AllAccounts => {}
+        BudgetScope::Account => account = needed("cloudAccountId", ACCOUNT_ERROR)?,
+        BudgetScope::CostGroup => cost_group = needed("cloudCostGroupId", COST_GROUP_ERROR)?,
+        BudgetScope::Filter => {
+            // Refused with what to fix when the rules do not read.
+            let rules = read_rules(after("filterRules")).map_err(bad)?;
+            if rules.is_empty() {
+                return Err(bad(FILTER_ERROR));
+            }
+            // Kept as they were read: trimmed, without repeats.
+            filter = rules_json(&rules);
         }
     }
-    if let Some(split) = given(input.plan_split) {
-        if !matches!(split.as_str(), Some("none" | "equal" | "byMonth")) {
-            return Err(bad(PLAN_SPLIT_ERROR));
-        }
-    }
-    let period = BudgetPeriod::read(given(input.period).and_then(Value::as_str));
+    let period = word(after("period"), ["month", "quarter", "year"], PERIOD_ERROR)?;
+    let split = word(
+        after("planSplit"),
+        ["none", "equal", "byMonth"],
+        PLAN_SPLIT_ERROR,
+    )?;
     // A month or a quarter is never split: its amount is the period's.
-    let plan_split = if period == BudgetPeriod::Year {
-        PlanSplit::read(given(input.plan_split).and_then(Value::as_str))
-    } else {
-        PlanSplit::None
-    };
-    let mut monthly_plan = None;
-    if plan_split == PlanSplit::ByMonth {
-        let plan = read_monthly_plan(input.monthly_plan)
-            .filter(|plan| plan.iter().sum::<f64>() > 0.0)
-            .ok_or_else(|| bad(MONTHLY_PLAN_ERROR))?;
-        monthly_plan = Some(plan);
-    } else if given(input.monthly_plan).is_some() {
-        // Kept while not used, so a switch back to it finds the months typed.
-        monthly_plan = read_monthly_plan(input.monthly_plan);
+    let split = if period == "year" { split } else { "none" };
+    // Kept while not used, so a switch back to it finds the months typed.
+    let plan = read_monthly_plan(after("monthlyPlan"));
+    let mut amount = after("monthlyAmount").cloned().unwrap_or_default();
+    if split == "byMonth" {
+        let total: f64 = plan.iter().flatten().sum();
+        if total <= 0.0 {
+            return Err(bad(MONTHLY_PLAN_ERROR));
+        }
+        let is_sent_alone =
+            sent.contains_key("monthlyAmount") && !is_present(sent, &["planSplit", "monthlyPlan"]);
+        if is_sent_alone && (number_of(&amount) - total).abs() >= 0.005 {
+            return Err(bad(PLANNED_AMOUNT_ERROR));
+        }
+        amount = js::number_value(total);
     }
-    Ok(Shape {
-        scope: input.scope,
-        cloud_account_id: (input.scope == BudgetScope::Account)
-            .then(|| input.cloud_account_id.map(str::to_string))
-            .flatten(),
-        cloud_cost_group_id: (input.scope == BudgetScope::CostGroup)
-            .then(|| input.cloud_cost_group_id.map(str::to_string))
-            .flatten(),
-        filter_rules,
-        period,
-        plan_split,
-        monthly_plan,
-    })
+    Ok(columns([
+        ("scope", json!(scope_text(scope))),
+        ("cloudAccountId", account),
+        ("cloudCostGroupId", cost_group),
+        ("filterRules", filter),
+        ("period", json!(period)),
+        ("planSplit", json!(split)),
+        ("monthlyPlan", plan.map_or(Value::Null, |plan| json!(plan))),
+        ("monthlyAmount", amount),
+    ]))
 }
 
-/// `writeShape`: a checked shape written into a create's or an update's data.
-pub fn write_shape(data: &mut Map<String, Value>, shape: &Shape) {
-    data.insert("scope".to_string(), json!(scope_text(shape.scope)));
-    stamp(data, &ACCOUNT_KEYS, shape.cloud_account_id.as_deref());
-    stamp(data, &COST_GROUP_KEYS, shape.cloud_cost_group_id.as_deref());
-    data.insert("filterRules".to_string(), shape.filter_rules.clone());
-    data.insert("period".to_string(), json!(period_text(shape.period)));
-    data.insert("planSplit".to_string(), json!(split_text(shape.plan_split)));
-    data.insert(
-        "monthlyPlan".to_string(),
-        shape
-            .monthly_plan
-            .as_ref()
-            .map_or(Value::Null, |plan| json!(plan)),
-    );
-    // A plan by month's total is the budget's amount for the year.
-    if let (Some(plan), PlanSplit::ByMonth) = (&shape.monthly_plan, shape.plan_split) {
-        data.insert(
-            "monthlyAmount".to_string(),
-            js::number_value(plan.iter().sum::<f64>()),
-        );
+/// Writes a part of the `budgets` an update reaches as it leaves each of them: the columns it
+/// sends, and those that change with them. One write says one value a column, so budgets it
+/// would leave with different ones are refused.
+fn write_part(data: &mut PgRow, budgets: &[PgRow], (_, read): Part) -> Result<(), DbError> {
+    let mut written = Vec::with_capacity(budgets.len());
+    for budget in budgets {
+        // A budget that is no longer whole, as one whose cost group was deleted, is as it is.
+        let before = read(&PgRow::new(), Some(budget)).unwrap_or_else(|_| budget.clone());
+        written.push((before, read(data, Some(budget))?));
     }
+    let Some((_, first)) = written.first() else {
+        return Ok(());
+    };
+    for (column, value) in first {
+        let stays = |(before, after): &(PgRow, PgRow)| before.get(column) == after.get(column);
+        if !data.contains_key(column) && written.iter().all(stays) {
+            continue;
+        }
+        if written
+            .iter()
+            .any(|(_, after)| after.get(column) != Some(value))
+        {
+            return Err(bad(DIFFERENT_BUDGETS_ERROR));
+        }
+        data.insert(column.clone(), value.clone());
+    }
+    Ok(())
+}
+
+/// Leaves a budget's account and its cost group in a write under their ID columns alone.
+fn read_references(data: &mut PgRow) -> Result<(), DbError> {
+    for (keys, title) in [
+        (ACCOUNT_KEYS, "Cloud Account"),
+        (COST_GROUP_KEYS, "Cloud Cost Group"),
+    ] {
+        if is_present(data, &keys) {
+            let id = read_consistent(data, &keys, title)?;
+            stamp(data, &keys, id.as_deref());
+        }
+    }
+    Ok(())
 }
 
 /// The hooks of `CloudBudget`.
@@ -337,14 +367,14 @@ pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
 
 /// A column a write sends: any value of a create, as Node reads one, and any but `null` of an
 /// update, which leaves the rest of the budget alone.
-fn sent(data: &Map<String, Value>, column: &str, is_create: bool) -> Option<Value> {
+fn sent(data: &PgRow, column: &str, is_create: bool) -> Option<Value> {
     data.get(column)
         .filter(|value| is_create || !value.is_null())
         .cloned()
 }
 
 /// The columns a write sends, each checked and tidied: an edit of the name leaves the rest.
-fn normalize_sent(data: &mut Map<String, Value>, is_create: bool) -> Result<(), DbError> {
+fn normalize_sent(data: &mut PgRow, is_create: bool) -> Result<(), DbError> {
     if let Some(currency) = sent(data, "currency", is_create) {
         data.insert("currency".to_string(), normalize_currency(&currency)?);
     }
@@ -371,33 +401,14 @@ impl ModelHooks for CloudBudgetHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let data = &mut create_by.data;
-        let account = read_into_id_column(data, &ACCOUNT_KEYS, "Cloud Account")?;
-        let group = read_into_id_column(data, &COST_GROUP_KEYS, "Cloud Cost Group")?;
-        let scope = infer_scope(
-            data.get("scope"),
-            account.as_deref(),
-            group.as_deref(),
-            data.get("filterRules"),
-        )?;
-        let shape = check_shape(ShapeInput {
-            scope,
-            cloud_account_id: account.as_deref(),
-            cloud_cost_group_id: group.as_deref(),
-            filter_rules: data.get("filterRules"),
-            period: data.get("period"),
-            plan_split: data.get("planSplit"),
-            monthly_plan: data.get("monthlyPlan"),
-        })?;
-        write_shape(data, &shape);
+        read_references(data)?;
+        for (_, read) in PARTS {
+            let written = read(data, None)?;
+            data.extend(written);
+        }
         let amount = normalize_amount(data.get("monthlyAmount"), AMOUNT_ERROR)?;
         data.insert("monthlyAmount".to_string(), amount);
         normalize_sent(data, true)?;
-        let (threshold, unit) = normalize_unusual_day(
-            data.get("unusualDayThreshold"),
-            data.get("unusualDayThresholdUnit"),
-        )?;
-        data.insert("unusualDayThreshold".to_string(), threshold);
-        data.insert("unusualDayThresholdUnit".to_string(), unit);
         Ok(OnCreate::new(create_by))
     }
 
@@ -414,99 +425,25 @@ impl ModelHooks for CloudBudgetHooks {
             );
         }
         normalize_sent(data, false)?;
-        if data.contains_key("unusualDayThreshold") || data.contains_key("unusualDayThresholdUnit")
-        {
-            let (threshold, unit) = normalize_unusual_day(
-                data.get("unusualDayThreshold"),
-                data.get("unusualDayThresholdUnit"),
-            )?;
-            data.insert("unusualDayThreshold".to_string(), threshold);
-            data.insert("unusualDayThresholdUnit".to_string(), unit);
-        }
-        if !SHAPE_KEYS
-            .iter()
-            .any(|key| update_by.data.contains_key(*key))
-        {
+        read_references(data)?;
+        let parts: Vec<Part> = PARTS
+            .into_iter()
+            .filter(|(columns, _)| is_present(data, columns))
+            .collect();
+        if parts.is_empty() {
             return Ok(OnUpdate::new(update_by));
         }
-        // `checkUpdatedShape`: each budget the update writes, as it would be once written.
-        let sends_account = is_present(&update_by.data, &ACCOUNT_KEYS);
-        let sends_group = is_present(&update_by.data, &COST_GROUP_KEYS);
-        let sent_account =
-            read_into_id_column(&mut update_by.data, &ACCOUNT_KEYS, "Cloud Account")?;
-        let sent_group =
-            read_into_id_column(&mut update_by.data, &COST_GROUP_KEYS, "Cloud Cost Group")?;
-        let select: Map<String, Value> = [
-            "_id",
-            "scope",
-            "cloudAccountId",
-            "cloudCostGroupId",
-            "filterRules",
-            "period",
-            "planSplit",
-            "monthlyPlan",
-        ]
-        .into_iter()
-        .map(|column| (column.to_string(), Value::Bool(true)))
-        .collect();
+        let select = PARTS
+            .iter()
+            .flat_map(|(columns, _)| columns.iter())
+            .map(|column| ((*column).to_string(), Value::Bool(true)))
+            .collect();
         let budgets = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-        let data = update_by.data.clone();
-        let mut written = None;
-        for budget in budgets {
-            let stored_id = |key: &str| budget.get(key).and_then(Value::as_str).map(str::to_string);
-            let account = if sends_account {
-                sent_account.clone()
-            } else {
-                stored_id("cloudAccountId")
-            };
-            let group = if sends_group {
-                sent_group.clone()
-            } else {
-                stored_id("cloudCostGroupId")
-            };
-            let filter_rules = data.get("filterRules").or(budget.get("filterRules"));
-            let names_other_scope = (sends_account && sent_account.is_some())
-                || (sends_group && sent_group.is_some())
-                || data
-                    .get("filterRules")
-                    .and_then(Value::as_array)
-                    .is_some_and(|rules| !rules.is_empty());
-            let scope_sent = data.get("scope");
-            let scope = if scope_sent.is_some() {
-                infer_scope(
-                    scope_sent,
-                    account.as_deref(),
-                    group.as_deref(),
-                    filter_rules,
-                )?
-            } else {
-                // Not written: the stored scope, unless the write names another scope's record.
-                infer_scope(
-                    if names_other_scope {
-                        None
-                    } else {
-                        budget.get("scope")
-                    },
-                    account.as_deref(),
-                    group.as_deref(),
-                    filter_rules,
-                )?
-            };
-            written = Some(check_shape(ShapeInput {
-                scope,
-                cloud_account_id: account.as_deref(),
-                cloud_cost_group_id: group.as_deref(),
-                filter_rules,
-                period: data.get("period").or(budget.get("period")),
-                plan_split: data.get("planSplit").or(budget.get("planSplit")),
-                monthly_plan: data.get("monthlyPlan").or(budget.get("monthlyPlan")),
-            })?);
-        }
-        if let Some(shape) = written {
-            write_shape(&mut update_by.data, &shape);
+        for part in parts {
+            write_part(&mut update_by.data, &budgets, part)?;
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -575,104 +512,299 @@ mod tests {
         }
     }
 
+    /// A row of a write or of a saved budget.
+    fn row(value: Value) -> PgRow {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    /// The unusual day a write leaves: a threshold and its unit.
+    fn unusual(sent: Value, saved: Option<Value>) -> Result<Value, DbError> {
+        let written = unusual_day(&row(sent), saved.map(row).as_ref())?;
+        Ok(json!([written[THRESHOLD], written[THRESHOLD_UNIT]]))
+    }
+
+    fn refused(error: &str) -> DbError {
+        DbError::BadData(error.to_string())
+    }
+
     #[test]
     fn an_unusual_day_is_a_threshold_above_zero_in_its_unit_or_none() {
-        assert_eq!(
-            normalize_unusual_day(None, None),
-            Ok((Value::Null, Value::Null))
-        );
-        assert_eq!(
-            normalize_unusual_day(Some(&json!(" ")), Some(&json!("percent"))),
-            Ok((Value::Null, Value::Null))
-        );
-        assert_eq!(
-            normalize_unusual_day(Some(&json!("50")), None),
-            Ok((json!(50), json!("amount")))
-        );
-        assert_eq!(
-            normalize_unusual_day(Some(&json!(200)), Some(&json!("percent"))),
-            Ok((json!(200), json!("percent")))
-        );
-        assert!(normalize_unusual_day(Some(&json!(0)), None).is_err());
-        assert!(normalize_unusual_day(Some(&json!(2000)), Some(&json!("percent"))).is_err());
-        assert_eq!(
-            normalize_unusual_day(Some(&json!(5)), Some(&json!("days"))),
-            Err(DbError::BadData(UNUSUAL_DAY_UNIT_ERROR.to_string()))
-        );
+        for (sent, written) in [
+            (json!({}), json!([null, null])),
+            (
+                json!({ THRESHOLD: " ", THRESHOLD_UNIT: "percent" }),
+                json!([null, null]),
+            ),
+            (json!({ THRESHOLD: "50" }), json!([50, "amount"])),
+            (
+                json!({ THRESHOLD: 50, THRESHOLD_UNIT: null }),
+                json!([50, "amount"]),
+            ),
+            (
+                json!({ THRESHOLD: 200, THRESHOLD_UNIT: "percent" }),
+                json!([200, "percent"]),
+            ),
+            // The Dashboard's form of a new budget, with no threshold typed.
+            (json!({ THRESHOLD_UNIT: "amount" }), json!([null, null])),
+        ] {
+            assert_eq!(unusual(sent.clone(), None), Ok(written), "{sent}");
+        }
+        let threshold = refused(&unusual_day_error());
+        for (sent, error) in [
+            (json!({ THRESHOLD: 0 }), &threshold),
+            (json!({ THRESHOLD: [] }), &threshold),
+            (
+                json!({ THRESHOLD: 2000, THRESHOLD_UNIT: "percent" }),
+                &threshold,
+            ),
+            (json!({ THRESHOLD_UNIT: "percent" }), &threshold),
+            (
+                json!({ THRESHOLD: 5, THRESHOLD_UNIT: "days" }),
+                &refused(UNUSUAL_DAY_UNIT_ERROR),
+            ),
+        ] {
+            assert_eq!(unusual(sent.clone(), None).as_ref(), Err(error), "{sent}");
+        }
     }
 
     #[test]
-    fn a_write_that_names_no_scope_takes_the_one_its_columns_say() -> Result<(), DbError> {
-        assert_eq!(
-            infer_scope(None, Some("a"), None, None)?,
-            BudgetScope::Account
-        );
-        assert_eq!(
-            infer_scope(None, Some("a"), Some("g"), None)?,
-            BudgetScope::CostGroup
-        );
-        assert_eq!(
-            infer_scope(None, None, None, Some(&json!([{"conditions": []}])))?,
-            BudgetScope::Filter
-        );
-        assert_eq!(
-            infer_scope(None, None, None, None)?,
-            BudgetScope::AllAccounts
-        );
-        assert_eq!(
-            infer_scope(Some(&json!("allAccounts")), Some("a"), None, None)?,
-            BudgetScope::AllAccounts
-        );
-        assert_eq!(
-            infer_scope(Some(&json!("everything")), None, None, None),
-            Err(DbError::BadData(SCOPE_ERROR.to_string()))
-        );
-        Ok(())
+    fn a_threshold_or_a_unit_sent_alone_goes_with_the_one_that_is_saved() {
+        let percent = json!({ THRESHOLD: 40, THRESHOLD_UNIT: "percent" });
+        let amount = json!({ THRESHOLD: "5000", THRESHOLD_UNIT: "amount" });
+        let none = json!({ THRESHOLD: null, THRESHOLD_UNIT: null });
+        for (sent, saved, written) in [
+            (json!({ THRESHOLD: 50 }), &percent, json!([50, "percent"])),
+            (json!({ THRESHOLD: 50 }), &amount, json!([50, "amount"])),
+            (json!({ THRESHOLD: 50 }), &none, json!([50, "amount"])),
+            (
+                json!({ THRESHOLD_UNIT: "amount" }),
+                &percent,
+                json!([40, "amount"]),
+            ),
+            (json!({ THRESHOLD: null }), &percent, json!([null, null])),
+            (
+                json!({ THRESHOLD: "", THRESHOLD_UNIT: "percent" }),
+                &percent,
+                json!([null, null]),
+            ),
+            (json!({ THRESHOLD_UNIT: null }), &none, json!([null, null])),
+        ] {
+            assert_eq!(
+                unusual(sent.clone(), Some(saved.clone())),
+                Ok(written),
+                "{sent} over {saved}"
+            );
+        }
+        let threshold = refused(&unusual_day_error());
+        for (sent, saved, error) in [
+            (json!({ THRESHOLD: 1001 }), &percent, &threshold),
+            (json!({ THRESHOLD_UNIT: "percent" }), &amount, &threshold),
+            (json!({ THRESHOLD_UNIT: "percent" }), &none, &threshold),
+            (json!({ THRESHOLD_UNIT: "amount" }), &none, &threshold),
+            (
+                json!({ THRESHOLD_UNIT: null }),
+                &percent,
+                &refused(UNUSUAL_DAY_UNIT_ERROR),
+            ),
+        ] {
+            assert_eq!(
+                unusual(sent.clone(), Some(saved.clone())).as_ref(),
+                Err(error),
+                "{sent} over {saved}"
+            );
+        }
+    }
+
+    /// What a write has a budget count: its scope and what the scope needs.
+    fn counted(sent: Value, saved: Option<Value>) -> Result<Value, DbError> {
+        let written = shape(&row(sent), saved.map(row).as_ref())?;
+        let named = ["cloudAccountId", "cloudCostGroupId", "filterRules"]
+            .map(|column| &written[column])
+            .into_iter()
+            .filter(|value| !value.is_null())
+            .collect::<Vec<_>>();
+        Ok(json!([written["scope"], named]))
+    }
+
+    fn aws_only() -> Value {
+        json!([{ "conditions": [{ "field": "provider", "operator": "is", "values": ["aws"] }] }])
     }
 
     #[test]
-    fn a_shape_keeps_what_its_scope_needs_and_a_quarter_is_never_split() -> Result<(), DbError> {
-        let input = ShapeInput {
-            scope: BudgetScope::Account,
-            cloud_account_id: Some("a"),
-            cloud_cost_group_id: Some("g"),
-            filter_rules: None,
-            period: Some(&json!("quarter")),
-            plan_split: Some(&json!("byMonth")),
-            monthly_plan: None,
-        };
-        let shape = check_shape(input)?;
-        assert_eq!(shape.cloud_account_id.as_deref(), Some("a"));
-        assert_eq!(shape.cloud_cost_group_id, None);
-        assert_eq!(shape.period, BudgetPeriod::Quarter);
-        assert_eq!(shape.plan_split, PlanSplit::None);
-        assert_eq!(
-            check_shape(ShapeInput {
-                cloud_account_id: None,
-                ..input
-            }),
-            Err(DbError::BadData(ACCOUNT_ERROR.to_string()))
-        );
-        assert_eq!(
-            check_shape(ShapeInput {
-                period: Some(&json!("week")),
-                ..input
-            }),
-            Err(DbError::BadData(PERIOD_ERROR.to_string()))
-        );
-        let plan = json!([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
-        let year = check_shape(ShapeInput {
-            scope: BudgetScope::AllAccounts,
-            period: Some(&json!("year")),
-            monthly_plan: Some(&plan),
-            ..input
-        })?;
-        assert_eq!(year.plan_split, PlanSplit::ByMonth);
-        let mut data = Map::new();
-        write_shape(&mut data, &year);
-        assert_eq!(data["monthlyAmount"], json!(12));
-        assert_eq!(data["scope"], json!("allAccounts"));
-        assert_eq!(data["cloudAccountId"], Value::Null);
+    fn a_new_budget_that_names_no_scope_counts_what_it_is_given() {
+        for (sent, written) in [
+            (json!({}), json!(["allAccounts", []])),
+            (json!({ "cloudAccountId": "a" }), json!(["account", ["a"]])),
+            (
+                json!({ "cloudAccountId": "a", "filterRules": aws_only() }),
+                json!(["filter", [aws_only()]]),
+            ),
+            (
+                json!({ "cloudAccountId": "a", "cloudCostGroupId": "g", "filterRules": aws_only() }),
+                json!(["costGroup", ["g"]]),
+            ),
+            (
+                json!({ "cloudAccountId": "a", "filterRules": [], "scope": null }),
+                json!(["account", ["a"]]),
+            ),
+            (
+                json!({ "scope": "allAccounts", "cloudAccountId": "a" }),
+                json!(["allAccounts", []]),
+            ),
+        ] {
+            assert_eq!(counted(sent.clone(), None), Ok(written), "{sent}");
+        }
+        for (sent, error) in [
+            (json!({ "scope": "everything" }), SCOPE_ERROR),
+            (json!({ "scope": "account" }), ACCOUNT_ERROR),
+            (json!({ "scope": "costGroup" }), COST_GROUP_ERROR),
+            (json!({ "scope": "filter", "filterRules": [] }), FILTER_ERROR),
+            (
+                json!({ "filterRules": [{ "conditions": [] }] }),
+                "Rule 1 has no conditions. Add a condition, or remove the rule.",
+            ),
+            (
+                json!({ "filterRules": { "conditions": [] } }),
+                "A cost group's rules must be a list. Send each rule as an object with its conditions.",
+            ),
+        ] {
+            assert_eq!(counted(sent.clone(), None), Err(refused(error)), "{sent}");
+        }
+    }
+
+    #[test]
+    fn an_account_a_cost_group_or_a_filter_that_is_sent_decides_what_a_budget_counts() {
+        let of_all = json!({ "scope": "allAccounts" });
+        let of_account = json!({ "scope": "account", "cloudAccountId": "a" });
+        let of_group = json!({ "scope": "costGroup", "cloudCostGroupId": "g" });
+        let of_filter = json!({ "scope": "filter", "filterRules": aws_only() });
+        for saved in [&of_all, &of_account, &of_group, &of_filter] {
+            for (sent, written) in [
+                (json!({ "cloudAccountId": "b" }), json!(["account", ["b"]])),
+                (
+                    json!({ "cloudCostGroupId": "h" }),
+                    json!(["costGroup", ["h"]]),
+                ),
+                (
+                    json!({ "filterRules": aws_only() }),
+                    json!(["filter", [aws_only()]]),
+                ),
+                (
+                    json!({ "cloudAccountId": "b", "cloudCostGroupId": "h" }),
+                    json!(["costGroup", ["h"]]),
+                ),
+                (
+                    json!({ "cloudAccountId": "b", "cloudCostGroupId": null, "scope": "account" }),
+                    json!(["account", ["b"]]),
+                ),
+                (
+                    json!({ "scope": "allAccounts" }),
+                    json!(["allAccounts", []]),
+                ),
+            ] {
+                assert_eq!(
+                    counted(sent.clone(), Some(saved.clone())),
+                    Ok(written),
+                    "{sent} over {saved}"
+                );
+            }
+        }
+        // What does not say what is counted leaves it, and what is counted cannot be emptied.
+        for (sent, saved, written) in [
+            (
+                json!({ "period": "year" }),
+                &of_group,
+                Ok(json!(["costGroup", ["g"]])),
+            ),
+            (
+                json!({ "cloudAccountId": null, "filterRules": [] }),
+                &of_group,
+                Ok(json!(["costGroup", ["g"]])),
+            ),
+            (
+                json!({ "cloudAccountId": null }),
+                &of_account,
+                Err(refused(ACCOUNT_ERROR)),
+            ),
+            (
+                json!({ "filterRules": [] }),
+                &of_filter,
+                Err(refused(FILTER_ERROR)),
+            ),
+            // One that was saved before budgets had a scope.
+            (
+                json!({ "period": "year" }),
+                &json!({ "scope": "allAccounts", "cloudAccountId": "a" }),
+                Ok(json!(["account", ["a"]])),
+            ),
+        ] {
+            assert_eq!(
+                counted(sent.clone(), Some(saved.clone())),
+                written,
+                "{sent} over {saved}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quarter_is_never_split_and_a_plan_by_month_is_the_amount() -> Result<(), DbError> {
+        let quarter = row(json!({
+            "scope": "account",
+            "cloudAccountId": "a",
+            "cloudCostGroupId": "g",
+            "period": "quarter",
+            "planSplit": "byMonth",
+            "monthlyAmount": 50,
+        }));
+        let written = shape(&quarter, None)?;
+        assert_eq!(written["cloudAccountId"], json!("a"));
+        assert_eq!(written["cloudCostGroupId"], Value::Null);
+        assert_eq!(written["period"], json!("quarter"));
+        assert_eq!(written["planSplit"], json!("none"));
+        assert_eq!(written["monthlyAmount"], json!(50));
+        for (column, value, error) in [
+            ("period", "week", PERIOD_ERROR),
+            ("planSplit", "daily", PLAN_SPLIT_ERROR),
+            ("period", "year", MONTHLY_PLAN_ERROR),
+        ] {
+            let sent = row(json!({ column: value }));
+            assert_eq!(shape(&sent, Some(&quarter)), Err(refused(error)), "{value}");
+        }
+        let year = row(json!({ "period": "year", "monthlyPlan": vec![1; 12] }));
+        let written = shape(&year, Some(&quarter))?;
+        assert_eq!(written["planSplit"], json!("byMonth"));
+        assert_eq!(written["monthlyAmount"], json!(12));
+        // An amount that is sent alone is refused where it is not that total.
+        let planned = written;
+        for (sent, amount) in [
+            (
+                json!({ "monthlyAmount": 50 }),
+                Err(refused(PLANNED_AMOUNT_ERROR)),
+            ),
+            (json!({ "monthlyAmount": 12 }), Ok(json!(12))),
+            (json!({ "monthlyAmount": null }), Ok(json!(12))),
+            (
+                json!({ "monthlyAmount": 50, "monthlyPlan": vec![2; 12] }),
+                Ok(json!(24)),
+            ),
+            (
+                json!({ "monthlyAmount": 50, "planSplit": "equal" }),
+                Ok(json!(50)),
+            ),
+            (
+                json!({ "monthlyAmount": 50, "period": "month" }),
+                Ok(json!(50)),
+            ),
+        ] {
+            let written = shape(&row(sent.clone()), Some(&planned));
+            let written = written.map(|written| written["monthlyAmount"].clone());
+            assert_eq!(written, amount, "{sent}");
+        }
+        // Left out, the period and the plan are the first of their words.
+        let written = shape(&PgRow::new(), None)?;
+        assert_eq!(written["period"], json!("month"));
+        assert_eq!(written["planSplit"], json!("none"));
+        assert_eq!(written["monthlyPlan"], Value::Null);
         Ok(())
     }
 }
