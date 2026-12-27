@@ -9,19 +9,19 @@ use ou_telemetry::exception_store::{
 use sqlx::PgPool;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// What is said when the merges of a project cannot be read.
 const UNREAD: &str = "merged exceptions of the project could not be read";
 
-struct Project {
+pub(super) struct Project {
     pool: PgPool,
     id: Uuid,
     service: Uuid,
 }
 
 impl Project {
-    async fn new(pool: &PgPool) -> TestResult<Self> {
+    pub(super) async fn new(pool: &PgPool) -> TestResult<Self> {
         let id = Uuid::new_v4();
         sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Shop', $1::text, 1)"#)
             .bind(id)
@@ -35,7 +35,7 @@ impl Project {
     }
 
     /// An exception that was resolved, merged into another or not.
-    async fn exception(
+    pub(super) async fn exception(
         &self,
         fingerprint: Option<&str>,
         merged_into: Option<Uuid>,
@@ -58,7 +58,7 @@ impl Project {
         Ok(id)
     }
 
-    fn occurrence(&self, fingerprint: &str) -> TelemetryExceptionPayload {
+    pub(super) fn occurrence(&self, fingerprint: &str) -> TelemetryExceptionPayload {
         TelemetryExceptionPayload {
             project_id: self.id.to_string(),
             primary_entity_id: self.service.to_string(),
@@ -76,7 +76,7 @@ impl Project {
     }
 
     /// Whether an exception is still resolved, and how often it was seen.
-    async fn state(&self, id: Uuid) -> TestResult<(bool, i32)> {
+    pub(super) async fn state(&self, id: Uuid) -> TestResult<(bool, i32)> {
         Ok(sqlx::query_as(
             r#"SELECT "isResolved", "occuranceCount" FROM "TelemetryException" WHERE "_id" = $1"#,
         )

@@ -3,11 +3,13 @@
 //! Issues are opened, updated and resolved by OneUptime as checks run. What a person does to
 //! one is decide what happens next: accept the risk - a reason and an expiry date, at most a
 //! year away; mark it resolved - the store is checked again at once, and the issue opens again
-//! if its check still fails; say it is not an issue; open it again; or assign it. Every change
-//! is written to the issue's timeline, and an issue no longer open ends its alert, and what
-//! OneUptime AI proposed for it.
+//! if its check still fails; say it is not an issue; open it again; or assign it, to a person or
+//! a team. Every change is written to the issue's timeline, and an issue no longer open ends its
+//! alert, and what OneUptime AI proposed for it.
 
-use super::common::{date_of, date_text, id_of, now, select, text_of, SecurityDataHookDeps};
+use super::common::{
+    date_of, date_text, id_of, is_another, now, select, text_of, SecurityDataHookDeps,
+};
 use super::data_security_jobs::queue_data_security_evaluations;
 use crate::data_security::feed::{
     friendly_time, write_issue_line, IssueLine, BLUE_500, GRAY_500, GREEN_500, YELLOW_500,
@@ -30,6 +32,12 @@ use uuid::Uuid;
 /// The longest a risk can be accepted for before someone looks again
 /// (`MAX_ACCEPTANCE_IN_DAYS`).
 pub const MAX_ACCEPTANCE_IN_DAYS: i64 = 366;
+
+/// Who works on an issue: a person or a team, never both.
+const ASSIGNEES: [(&[&str], &str); 2] = [
+    (&["assignedToUserId", "assignedToUser"], "Assigned To User"),
+    (&["assignedToTeamId", "assignedToTeam"], "Assigned To Team"),
+];
 
 fn refuse<T>(message: &str) -> Result<T, DbError> {
     Err(DbError::BadData(message.to_string()))
@@ -149,23 +157,46 @@ fn status_line(to: &str, from: &str, data: &PgRow) -> MarkdownText {
     }
 }
 
-/// An issue a person changes, as it was.
+/// An issue a person changes, as it was, and what the timeline says where the write gives it to
+/// somebody else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct IssueChange {
     id: Uuid,
     project_id: Uuid,
     from_status: Option<String>,
+    assignment: Option<&'static str>,
 }
 
 impl IssueChange {
-    fn of(row: &PgRow) -> Option<Self> {
+    fn of(row: &PgRow, written: &PgRow) -> Option<Self> {
         let uuid_of = |column| Uuid::parse_str(&id_of(row, column)?).ok();
         Some(Self {
             id: uuid_of("_id")?,
             project_id: uuid_of("projectId")?,
             from_status: text_of(row, "status").map(str::to_string),
+            assignment: assignment_line(row, written),
         })
     }
+}
+
+/// What the timeline says of a write that changes who works on the issue `row`.
+fn assignment_line(row: &PgRow, written: &PgRow) -> Option<&'static str> {
+    let after = ["assignedToUserId", "assignedToTeamId"].map(|column| {
+        let is_written = written.contains_key(column);
+        (
+            column,
+            id_of(if is_written { written } else { row }, column),
+        )
+    });
+    let is_changed = after
+        .iter()
+        .any(|(column, id)| is_another(id.as_deref(), row, column));
+    let is_somebodys = after.iter().any(|(_, id)| id.is_some());
+    is_changed.then_some(if is_somebodys {
+        "The issue was assigned."
+    } else {
+        "The issue was unassigned."
+    })
 }
 
 /// `DataSecurityIssueService`'s hooks.
@@ -188,6 +219,7 @@ impl ModelHooks for DataSecurityIssueHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        relation_id::hold_to_one_owner(&mut update_by.data, ASSIGNEES)?;
         if update_by.props.is_root {
             return Ok(OnUpdate::new(update_by));
         }
@@ -197,10 +229,19 @@ impl ModelHooks for DataSecurityIssueHooks {
             .find_rows_and_hold_update_to_them(
                 ctx.table,
                 &mut update_by,
-                &select(&["_id", "projectId", "status"]),
+                &select(&[
+                    "_id",
+                    "projectId",
+                    "status",
+                    "assignedToUserId",
+                    "assignedToTeamId",
+                ]),
             )
             .await?;
-        let changes: Vec<IssueChange> = rows.iter().filter_map(IssueChange::of).collect();
+        let changes: Vec<IssueChange> = rows
+            .iter()
+            .filter_map(|row| IssueChange::of(row, &update_by.data))
+            .collect();
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(changes),
@@ -262,16 +303,6 @@ impl ModelHooks for DataSecurityIssueHooks {
         let data = &on_update.update_by.data;
         let user_id = on_update.update_by.props.user_id.as_deref();
         let to = text_of(data, "status").filter(|to| !to.is_empty());
-        // Assigned under either name of either reference.
-        let is_assigned = relation_id::is_present(
-            data,
-            &[
-                "assignedToUserId",
-                "assignedToUser",
-                "assignedToTeamId",
-                "assignedToTeam",
-            ],
-        );
         let mut moved: Vec<Uuid> = Vec::new();
         for change in &changes {
             let from = change.from_status.as_deref();
@@ -297,7 +328,7 @@ impl ModelHooks for DataSecurityIssueHooks {
                 )
                 .await;
             }
-            if is_assigned {
+            if let Some(markdown) = change.assignment {
                 write_issue_line(
                     ctx.service,
                     change.project_id,
@@ -305,7 +336,7 @@ impl ModelHooks for DataSecurityIssueHooks {
                     IssueLine {
                         event_type: "AssigneeChanged",
                         color: BLUE_500,
-                        markdown: "The issue was assigned.",
+                        markdown,
                     },
                     user_id,
                 )

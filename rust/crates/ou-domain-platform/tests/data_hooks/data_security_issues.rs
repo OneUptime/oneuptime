@@ -33,6 +33,16 @@ async fn timeline(h: &Harness, issue: &str) -> TestResult<Vec<(String, String)>>
     .await?)
 }
 
+/// An issue is assigned to one of the project's people.
+async fn ada_joins(h: &Harness) -> TestResult {
+    h.exec(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "userId", "hasAcceptedInvitation") VALUES (1, $1::uuid, $2::uuid, true)"#,
+        &[PROJECT, ADA],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn change(h: &Harness, issue: &str, data: Value) -> Result<u64, ou_db_pg::DbError> {
     let member = person(ADA, &["SecurityMember"]);
     h.update("DataSecurityIssue", issue, data, &member).await
@@ -191,12 +201,7 @@ async fn an_issue_that_is_none_says_why_and_an_assignment_is_said() -> TestResul
         json!({ "status": "Not an issue", "notAnIssueReason": "Test data" }),
     )
     .await?;
-    // An issue is assigned to one of the project's people.
-    h.exec(
-        r#"INSERT INTO "TeamMember" ("version", "projectId", "userId", "hasAcceptedInvitation") VALUES (1, $1::uuid, $2::uuid, true)"#,
-        &[PROJECT, ADA],
-    )
-    .await?;
+    ada_joins(&h).await?;
     change(&h, &id, json!({ "assignedToUserId": ADA })).await?;
     assert_eq!(
         timeline(&h, &id).await?,
@@ -231,5 +236,96 @@ async fn an_issue_that_is_none_says_why_and_an_assignment_is_said() -> TestResul
         )
         .await;
     assert!(refused.is_err());
+    Ok(())
+}
+
+/// Given to a person or to a team, an issue is taken from the other, whoever writes it and
+/// whichever name the write has for them.
+#[tokio::test]
+async fn an_issue_is_one_persons_or_one_teams() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    ada_joins(&h).await?;
+    let nights = new_id();
+    h.exec(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Nights', $1)"#,
+        &[&nights, PROJECT],
+    )
+    .await?;
+    let id = issue(&h).await?;
+    let (assigned, unassigned) = (
+        Some("The issue was assigned."),
+        Some("The issue was unassigned."),
+    );
+    for (data, person, team, said) in [
+        (
+            json!({ "assignedToUserId": ADA }),
+            json!(ADA),
+            json!(null),
+            assigned,
+        ),
+        (
+            json!({ "assignedToTeamId": nights }),
+            json!(null),
+            json!(nights),
+            assigned,
+        ),
+        (
+            json!({ "assignedToTeam": { "_id": nights } }),
+            json!(null),
+            json!(nights),
+            None,
+        ),
+        (
+            json!({ "assignedToUser": { "_id": ADA } }),
+            json!(ADA),
+            json!(null),
+            assigned,
+        ),
+        // A write that names both keeps both, and one that only clears one leaves the other.
+        (
+            json!({ "assignedToUserId": ADA, "assignedToTeamId": nights }),
+            json!(ADA),
+            json!(nights),
+            assigned,
+        ),
+        (
+            json!({ "assignedToTeamId": null }),
+            json!(ADA),
+            json!(null),
+            assigned,
+        ),
+        (
+            json!({ "assignedToUser": null }),
+            json!(null),
+            json!(null),
+            unassigned,
+        ),
+        (
+            json!({ "assignedToTeamId": null }),
+            json!(null),
+            json!(null),
+            None,
+        ),
+    ] {
+        let before = timeline(&h, &id).await?.len();
+        change(&h, &id, data.clone()).await?;
+        let row = h.row("DataSecurityIssue", &id).await?;
+        assert_eq!(row["assignedToUserId"], person, "{data}");
+        assert_eq!(row["assignedToTeamId"], team, "{data}");
+        let lines = timeline(&h, &id).await?.split_off(before);
+        let lines: Vec<&str> = lines.iter().map(|(_, line)| line.as_str()).collect();
+        assert_eq!(lines, Vec::from_iter(said), "{data}");
+    }
+
+    // What OneUptime itself writes is held to it, too.
+    change(&h, &id, json!({ "assignedToUserId": ADA })).await?;
+    let to_nights = json!({ "assignedToTeamId": nights });
+    h.update("DataSecurityIssue", &id, to_nights, &oneuptime())
+        .await?;
+    let row = h.row("DataSecurityIssue", &id).await?;
+    assert_eq!(row["assignedToUserId"], json!(null));
+    assert_eq!(row["assignedToTeamId"], json!(nights));
     Ok(())
 }

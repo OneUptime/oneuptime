@@ -20,6 +20,7 @@ mod drop_filter_drops;
 mod exception;
 mod exception_lookup_failure;
 mod exceptions_as_node;
+mod exceptions_waiting_for_a_release;
 mod grok;
 mod ingest_attribution;
 mod ingest_refusals_counted;

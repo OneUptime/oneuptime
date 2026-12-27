@@ -4,11 +4,12 @@
 //!   explicitly filters by `_id`, `id`, `mergedIntoTelemetryExceptionId`, or
 //!   `formerFingerprintOfTelemetryExceptionId`. One that names fingerprints also finds the
 //!   exceptions that rows with them were merged into.
-//! - Stamps `markedAsResolvedAt`/`markedAsResolvedByUserId` and
-//!   `markedAsArchivedAt`/`markedAsArchivedByUserId` in `on_update_permitted` when `isResolved`
-//!   or `isArchived` change.
-//! - Inserts `TelemetryExceptionActivity` timeline entries on `on_update_success` for resolution,
-//!   archive, and assignment changes.
+//! - An exception has one owner: a write that gives it to a person takes it from its team, and
+//!   the other way round.
+//! - Resolving and archiving say who did it and when. A resolve waits for a release only when it
+//!   names the one it was resolved after.
+//! - Each change of these is an entry of the exception's activity ([`entries`]); the people that an
+//!   `Assigned` one names are told by `ou_workers`.
 //! - Bumps the Valkey `telemetry-exception-group-fingerprints-generation` generation token when
 //!   `isResolved`, `isArchived`, or `mergedIntoTelemetryExceptionId` change, and on delete.
 
@@ -17,7 +18,7 @@ use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_db_pg::relation_id::read_consistent;
+use ou_db_pg::relation_id;
 use ou_db_pg::{
     CarryForward, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks, OnDelete,
     OnFind, OnUpdate, PgRow, UpdateBy,
@@ -72,25 +73,114 @@ impl TelemetryExceptionHooks {
     }
 }
 
-#[derive(Debug, Clone)]
-struct PriorExceptionRow {
-    id: String,
-    project_id: String,
+/// Who an exception is assigned to: a person or a team, never both.
+const PERSON: &str = "assignToUserId";
+const TEAM: &str = "assignToTeamId";
+const OWNERS: [(&[&str], &str); 2] = [
+    (&[PERSON, "assignToUser"], "Assigned User"),
+    (&[TEAM, "assignToTeam"], "Assigned Team"),
+];
+/// The release that an exception was resolved after, while it waits for another.
+const RELEASE: &str = "resolvedInReleaseAfter";
+/// What an exception's activity records the changes of.
+const RECORDED: [&str; 5] = ["isResolved", "isArchived", RELEASE, PERSON, TEAM];
+/// What takes an exception out of the lists that are counted by fingerprint, or puts it back.
+const COUNTED: [&str; 3] = ["isResolved", "isArchived", "mergedIntoTelemetryExceptionId"];
+
+/// What of an exception its activity is about.
+struct Triage {
     is_resolved: bool,
+    release: Option<String>,
     is_archived: bool,
-    assign_to_user_id: Option<String>,
-    assign_to_team_id: Option<String>,
+    person: Option<String>,
+    team: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-struct ExceptionUpdateCarry {
-    prior_rows: Vec<PriorExceptionRow>,
-    new_is_resolved: Option<bool>,
-    new_is_archived: Option<bool>,
-    new_assign_to_user_id: Option<Option<String>>,
-    new_assign_to_team_id: Option<Option<String>>,
-    resolved_in_release_after: Option<String>,
-    bumps_fingerprints_cache: bool,
+impl Triage {
+    fn of(row: &PgRow) -> Self {
+        let is_on = |column: &str| row.get(column) == Some(&Value::Bool(true));
+        let id = |column: &str| opt_trimmed_str(row, column).map(|id| id.to_lowercase());
+        Self {
+            is_resolved: is_on("isResolved"),
+            release: opt_trimmed_str(row, RELEASE),
+            is_archived: is_on("isArchived"),
+            person: id(PERSON),
+            team: id(TEAM),
+        }
+    }
+}
+
+/// An entry of an exception's activity: what happened, and whom or which release it names.
+#[derive(Default)]
+struct Entry {
+    kind: &'static str,
+    person: Option<String>,
+    team: Option<String>,
+    release: Option<String>,
+}
+
+/// The entries of a write of `written` to the exception that was `before`, in the order that a
+/// person reads them. What it leaves as it was has none.
+fn entries(before: &PgRow, written: &PgRow) -> Vec<Entry> {
+    let mut after = before.clone();
+    after.extend(written.clone());
+    let (was, is, named) = (Triage::of(before), Triage::of(&after), Triage::of(written));
+    let mut entries = Vec::new();
+
+    if is.is_resolved && (!was.is_resolved || is.release != was.release) {
+        entries.push(Entry {
+            kind: match is.release {
+                Some(_) => "ResolvedInNextRelease",
+                None => "Resolved",
+            },
+            release: is.release,
+            ..Entry::default()
+        });
+    } else if was.is_resolved && !is.is_resolved {
+        // OneUptime says when it came back, as it sees that a fix did not hold.
+        let came_back = written.get("regressedAt").is_some_and(|at| !at.is_null());
+        entries.push(Entry {
+            kind: if came_back { "Regressed" } else { "Reopened" },
+            ..Entry::default()
+        });
+    }
+
+    if is.is_archived != was.is_archived {
+        entries.push(Entry {
+            kind: if is.is_archived {
+                "Archived"
+            } else {
+                "Unarchived"
+            },
+            ..Entry::default()
+        });
+    }
+
+    let (new_person, new_team) = (is.person != was.person, is.team != was.team);
+    if new_person || new_team {
+        entries.push(match (named.person, named.team) {
+            (None, None) => Entry {
+                kind: "Unassigned",
+                person: was.person.filter(|_| new_person),
+                team: was.team.filter(|_| new_team),
+                ..Entry::default()
+            },
+            // Of the two that one write names, whoever has it already is not given it again.
+            (Some(person), Some(team)) => Entry {
+                kind: "Assigned",
+                person: new_person.then_some(person),
+                team: new_team.then_some(team),
+                ..Entry::default()
+            },
+            (person, team) => Entry {
+                kind: "Assigned",
+                person,
+                team,
+                ..Entry::default()
+            },
+        });
+    }
+    entries
 }
 
 fn should_hide_merged(query: &Map<String, Value>) -> bool {
@@ -217,94 +307,42 @@ fn opt_trimmed_str(row: &PgRow, key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn opt_eq_ci(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
-        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-#[derive(Debug)]
-struct ExceptionActivityDraft<'a> {
-    project_id: &'a str,
-    exception_id: &'a str,
-    activity_type: &'a str,
-    props: &'a InteractionProps,
-    assignee_user_id: Option<&'a str>,
-    assignee_team_id: Option<&'a str>,
-    release: Option<&'a str>,
-    is_assignee_notified: bool,
-}
-
-async fn insert_activity(ctx: HookContext<'_>, draft: ExceptionActivityDraft<'_>) {
-    let Some(activity_table) = find_pg_table("TelemetryExceptionActivity") else {
+/// Adds `entry` to the activity of an exception. A change stands also when it could not be added.
+async fn record(
+    ctx: HookContext<'_>,
+    (project, exception): (&str, &str),
+    entry: Entry,
+    props: &InteractionProps,
+) {
+    let Some(activity) = find_pg_table("TelemetryExceptionActivity") else {
         return;
     };
-    let mut row = PgRow::new();
-    row.insert(
-        "projectId".to_string(),
-        Value::String(draft.project_id.to_string()),
-    );
-    row.insert(
-        "telemetryExceptionId".to_string(),
-        Value::String(draft.exception_id.to_string()),
-    );
-    row.insert(
-        "activityType".to_string(),
-        Value::String(draft.activity_type.to_string()),
-    );
-    row.insert(
-        "isAssigneeNotified".to_string(),
-        Value::Bool(draft.is_assignee_notified),
-    );
-    if let Some(uid) = draft
-        .props
-        .user_id
-        .as_deref()
-        .map(js::trim)
-        .filter(|s| !s.is_empty())
-    {
-        row.insert("userId".to_string(), Value::String(uid.to_string()));
+    let kind = entry.kind;
+    let who = |name: &Option<String>| {
+        let name = name.as_deref().map(js::trim);
+        name.filter(|name| !name.is_empty()).map(str::to_string)
+    };
+    let mut row = PgRow::from_iter([
+        ("projectId".to_string(), json!(project)),
+        ("telemetryExceptionId".to_string(), json!(exception)),
+        ("activityType".to_string(), json!(kind)),
+        // Whom it was given to is told by a job.
+        ("isAssigneeNotified".to_string(), json!(kind != "Assigned")),
+    ]);
+    for (column, value) in [
+        ("userId", who(&props.user_id)),
+        ("apiKeyName", who(&props.api_key_name)),
+        ("assigneeUserId", entry.person),
+        ("assigneeTeamId", entry.team),
+        ("release", entry.release),
+    ] {
+        if let Some(value) = value {
+            row.insert(column.to_string(), Value::String(value));
+        }
     }
-    if let Some(key_name) = draft
-        .props
-        .api_key_name
-        .as_deref()
-        .map(js::trim)
-        .filter(|s| !s.is_empty())
-    {
-        row.insert(
-            "apiKeyName".to_string(),
-            Value::String(key_name.to_string()),
-        );
-    }
-    if let Some(uid) = draft.assignee_user_id {
-        row.insert("assigneeUserId".to_string(), Value::String(uid.to_string()));
-    }
-    if let Some(tid) = draft.assignee_team_id {
-        row.insert("assigneeTeamId".to_string(), Value::String(tid.to_string()));
-    }
-    if let Some(rel) = draft.release.filter(|s| !s.is_empty()) {
-        row.insert("release".to_string(), Value::String(rel.to_string()));
-    }
-
-    if let Err(err) = ctx
-        .service
-        .create(
-            activity_table,
-            row,
-            &InteractionProps::root_no_hooks(),
-            vec![],
-        )
-        .await
-    {
-        tracing::warn!(
-            exception_id = draft.exception_id,
-            activity_type = draft.activity_type,
-            error = %err,
-            "failed to record TelemetryExceptionActivity"
-        );
+    let root = InteractionProps::root_no_hooks();
+    if let Err(error) = ctx.service.create(activity, row, &root, vec![]).await {
+        tracing::warn!(exception, kind, %error, "An entry of an exception's activity was not kept.");
     }
 }
 
@@ -326,88 +364,25 @@ impl ModelHooks for TelemetryExceptionHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let touches_resolved = update_by.data.contains_key("isResolved");
-        let touches_archived = update_by.data.contains_key("isArchived");
-        let touches_assign_user = update_by.data.contains_key("assignToUserId")
-            || update_by.data.contains_key("assignToUser");
-        let touches_assign_team = update_by.data.contains_key("assignToTeamId")
-            || update_by.data.contains_key("assignToTeam");
-        let touches_merged = update_by
-            .data
-            .contains_key("mergedIntoTelemetryExceptionId");
-
-        let new_assign_to_user_id = if touches_assign_user {
-            Some(read_consistent(
-                &update_by.data,
-                &["assignToUserId", "assignToUser"],
-                "Assigned User",
-            )?)
-        } else {
-            None
-        };
-        let new_assign_to_team_id = if touches_assign_team {
-            Some(read_consistent(
-                &update_by.data,
-                &["assignToTeamId", "assignToTeam"],
-                "Assigned Team",
-            )?)
-        } else {
-            None
-        };
-
-        let bumps_fingerprints_cache = touches_resolved || touches_archived || touches_merged;
-        let needs_prior = bumps_fingerprints_cache || touches_assign_user || touches_assign_team;
-
-        if !needs_prior {
+        relation_id::hold_to_one_owner(&mut update_by.data, OWNERS)?;
+        if !RECORDED
+            .iter()
+            .chain(&COUNTED)
+            .any(|column| update_by.data.contains_key(*column))
+        {
             return Ok(OnUpdate::new(update_by));
         }
-
-        let select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-            ("isResolved".to_string(), Value::Bool(true)),
-            ("isArchived".to_string(), Value::Bool(true)),
-            ("assignToUserId".to_string(), Value::Bool(true)),
-            ("assignToTeamId".to_string(), Value::Bool(true)),
-        ]);
-        let rows = ctx
+        let read = ["_id", "projectId"].iter().chain(&RECORDED);
+        let select: Map<String, Value> = read
+            .map(|column| (column.to_string(), Value::Bool(true)))
+            .collect();
+        let before = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-
-        let prior_rows: Vec<PriorExceptionRow> = rows
-            .iter()
-            .filter_map(|row| {
-                Some(PriorExceptionRow {
-                    id: row.get("_id").and_then(Value::as_str)?.to_string(),
-                    project_id: row.get("projectId").and_then(Value::as_str)?.to_string(),
-                    is_resolved: row
-                        .get("isResolved")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    is_archived: row
-                        .get("isArchived")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    assign_to_user_id: opt_trimmed_str(row, "assignToUserId"),
-                    assign_to_team_id: opt_trimmed_str(row, "assignToTeamId"),
-                })
-            })
-            .collect();
-
-        let carry = ExceptionUpdateCarry {
-            prior_rows,
-            new_is_resolved: update_by.data.get("isResolved").and_then(Value::as_bool),
-            new_is_archived: update_by.data.get("isArchived").and_then(Value::as_bool),
-            new_assign_to_user_id,
-            new_assign_to_team_id,
-            resolved_in_release_after: opt_trimmed_str(&update_by.data, "resolvedInReleaseAfter"),
-            bumps_fingerprints_cache,
-        };
-
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(carry),
+            CarryForward::new(before),
         ))
     }
 
@@ -416,62 +391,51 @@ impl ModelHooks for TelemetryExceptionHooks {
         _ctx: HookContext<'_>,
         update_by: &mut UpdateBy,
     ) -> Result<(), DbError> {
-        let now = Value::String(Utc::now().to_rfc3339());
-        let user_id_val = update_by
-            .props
-            .user_id
-            .as_deref()
-            .map(js::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| Value::String(s.to_string()))
-            .unwrap_or(Value::Null);
-
-        if let Some(is_resolved) = update_by.data.get("isResolved").and_then(Value::as_bool) {
-            if is_resolved {
-                update_by
-                    .data
-                    .entry("markedAsResolvedAt".to_string())
-                    .or_insert_with(|| now.clone());
-                update_by
-                    .data
-                    .entry("markedAsResolvedByUserId".to_string())
-                    .or_insert_with(|| user_id_val.clone());
-                update_by
-                    .data
-                    .insert("regressedAt".to_string(), Value::Null);
-            } else {
-                update_by
-                    .data
-                    .insert("markedAsResolvedAt".to_string(), Value::Null);
-                update_by
-                    .data
-                    .insert("markedAsResolvedByUserId".to_string(), Value::Null);
-                update_by
-                    .data
-                    .insert("resolvedInReleaseAfter".to_string(), Value::Null);
+        let UpdateBy { data, props, .. } = update_by;
+        let now = json!(Utc::now().to_rfc3339());
+        let person = props.user_id.as_deref().map(js::trim);
+        let person = json!(person.filter(|person| !person.is_empty()));
+        for (switch, at, by) in [
+            (
+                "isResolved",
+                "markedAsResolvedAt",
+                "markedAsResolvedByUserId",
+            ),
+            (
+                "isArchived",
+                "markedAsArchivedAt",
+                "markedAsArchivedByUserId",
+            ),
+        ] {
+            match data.get(switch).and_then(Value::as_bool) {
+                Some(true) => {
+                    data.entry(at).or_insert_with(|| now.clone());
+                    data.entry(by).or_insert_with(|| person.clone());
+                }
+                Some(false) => {
+                    data.insert(at.to_string(), Value::Null);
+                    data.insert(by.to_string(), Value::Null);
+                }
+                None => {}
             }
         }
 
-        if let Some(is_archived) = update_by.data.get("isArchived").and_then(Value::as_bool) {
-            if is_archived {
-                update_by
-                    .data
-                    .entry("markedAsArchivedAt".to_string())
-                    .or_insert_with(|| now);
-                update_by
-                    .data
-                    .entry("markedAsArchivedByUserId".to_string())
-                    .or_insert_with(|| user_id_val);
-            } else {
-                update_by
-                    .data
-                    .insert("markedAsArchivedAt".to_string(), Value::Null);
-                update_by
-                    .data
-                    .insert("markedAsArchivedByUserId".to_string(), Value::Null);
+        match data.get("isResolved").and_then(Value::as_bool) {
+            // It waits for no release that an earlier resolve named.
+            Some(true) => {
+                data.insert("regressedAt".to_string(), Value::Null);
+                data.entry(RELEASE).or_insert(Value::Null);
             }
+            Some(false) => {
+                data.insert(RELEASE.to_string(), Value::Null);
+            }
+            None => {}
         }
-
+        if let Some(Value::String(release)) = data.get(RELEASE) {
+            let release = Some(js::trim(release)).filter(|release| !release.is_empty());
+            let release = json!(release);
+            data.insert(RELEASE.to_string(), release);
+        }
         Ok(())
     }
 
@@ -481,134 +445,31 @@ impl ModelHooks for TelemetryExceptionHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let Some(carry) = on_update
-            .carry_forward
-            .get::<ExceptionUpdateCarry>()
-            .cloned()
-        else {
+        let Some(before) = on_update.carry_forward.get::<Vec<PgRow>>() else {
             return Ok(());
         };
-        let props = &on_update.update_by.props;
-        let updated_set: BTreeSet<String> = updated_ids
-            .iter()
-            .map(|id| id.to_string().to_ascii_lowercase())
-            .collect();
-
-        let mut projects_to_bump = BTreeSet::new();
-
-        for prior in &carry.prior_rows {
-            if !updated_set.contains(&prior.id.to_ascii_lowercase()) {
+        let UpdateBy { data, props, .. } = &on_update.update_by;
+        let is_counted_anew = COUNTED.iter().any(|column| data.contains_key(*column));
+        let updated: BTreeSet<String> = updated_ids.iter().map(Uuid::to_string).collect();
+        let mut projects = BTreeSet::new();
+        for row in before {
+            let id = |column: &str| row.get(column).and_then(Value::as_str);
+            let (Some(exception), Some(project)) = (id("_id"), id("projectId")) else {
+                continue;
+            };
+            if !updated.contains(&exception.to_lowercase()) {
                 continue;
             }
-            if carry.bumps_fingerprints_cache {
-                projects_to_bump.insert(prior.project_id.clone());
+            if is_counted_anew {
+                projects.insert(project.to_string());
             }
-
-            if let Some(new_resolved) = carry.new_is_resolved {
-                if new_resolved != prior.is_resolved {
-                    let (activity_type, rel) = if new_resolved {
-                        if let Some(r) = carry.resolved_in_release_after.as_deref() {
-                            ("ResolvedInNextRelease", Some(r))
-                        } else {
-                            ("Resolved", None)
-                        }
-                    } else {
-                        ("Reopened", None)
-                    };
-                    insert_activity(
-                        ctx,
-                        ExceptionActivityDraft {
-                            project_id: &prior.project_id,
-                            exception_id: &prior.id,
-                            activity_type,
-                            props,
-                            assignee_user_id: None,
-                            assignee_team_id: None,
-                            release: rel,
-                            is_assignee_notified: true,
-                        },
-                    )
-                    .await;
-                }
-            }
-
-            if let Some(new_archived) = carry.new_is_archived {
-                if new_archived != prior.is_archived {
-                    let activity_type = if new_archived {
-                        "Archived"
-                    } else {
-                        "Unarchived"
-                    };
-                    insert_activity(
-                        ctx,
-                        ExceptionActivityDraft {
-                            project_id: &prior.project_id,
-                            exception_id: &prior.id,
-                            activity_type,
-                            props,
-                            assignee_user_id: None,
-                            assignee_team_id: None,
-                            release: None,
-                            is_assignee_notified: true,
-                        },
-                    )
-                    .await;
-                }
-            }
-
-            if carry.new_assign_to_user_id.is_some() || carry.new_assign_to_team_id.is_some() {
-                let effective_user = match &carry.new_assign_to_user_id {
-                    Some(v) => v.as_deref(),
-                    None => prior.assign_to_user_id.as_deref(),
-                };
-                let effective_team = match &carry.new_assign_to_team_id {
-                    Some(v) => v.as_deref(),
-                    None => prior.assign_to_team_id.as_deref(),
-                };
-
-                let user_changed = !opt_eq_ci(prior.assign_to_user_id.as_deref(), effective_user);
-                let team_changed = !opt_eq_ci(prior.assign_to_team_id.as_deref(), effective_team);
-
-                if user_changed || team_changed {
-                    if effective_user.is_some() || effective_team.is_some() {
-                        insert_activity(
-                            ctx,
-                            ExceptionActivityDraft {
-                                project_id: &prior.project_id,
-                                exception_id: &prior.id,
-                                activity_type: "Assigned",
-                                props,
-                                assignee_user_id: effective_user,
-                                assignee_team_id: effective_team,
-                                release: None,
-                                is_assignee_notified: false,
-                            },
-                        )
-                        .await;
-                    } else {
-                        insert_activity(
-                            ctx,
-                            ExceptionActivityDraft {
-                                project_id: &prior.project_id,
-                                exception_id: &prior.id,
-                                activity_type: "Unassigned",
-                                props,
-                                assignee_user_id: prior.assign_to_user_id.as_deref(),
-                                assignee_team_id: prior.assign_to_team_id.as_deref(),
-                                release: None,
-                                is_assignee_notified: true,
-                            },
-                        )
-                        .await;
-                    }
-                }
+            for entry in entries(row, data) {
+                record(ctx, (project, exception), entry, props).await;
             }
         }
-
-        if !projects_to_bump.is_empty() {
-            self.bump_projects(projects_to_bump).await;
+        if !projects.is_empty() {
+            self.bump_projects(projects).await;
         }
-
         Ok(())
     }
 

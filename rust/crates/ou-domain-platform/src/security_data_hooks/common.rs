@@ -181,6 +181,11 @@ pub fn id_of(row: &PgRow, column: &str) -> Option<String> {
     row.get(column).and_then(ou_db_pg::relation_id::read)
 }
 
+/// Whether an update that names the record `new` changes the column `column` of `row`.
+pub fn is_another(new: Option<&str>, row: &PgRow, column: &str) -> bool {
+    new.map(str::to_ascii_lowercase) != id_of(row, column).map(|id| id.to_ascii_lowercase())
+}
+
 /// The text `row` holds under `column`, if any.
 pub fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
