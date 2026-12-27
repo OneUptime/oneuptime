@@ -13,6 +13,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::js;
+use ou_notifications::installation_brand;
 
 use crate::auto_remediation::suggestion::{SuggestionStatus, VerificationStatus};
 
@@ -309,6 +310,17 @@ impl DemotionNotice {
         project_name: Option<&str>,
         health: &FullAutoHealth,
     ) -> Self {
+        let brand = installation_brand();
+        Self::for_product(rule_id, rule_name, project_name, health, brand.name())
+    }
+
+    fn for_product(
+        rule_id: &str,
+        rule_name: &str,
+        project_name: Option<&str>,
+        health: &FullAutoHealth,
+        product: &str,
+    ) -> Self {
         let rule = told_name(rule_name);
         let project = project_name
             .map(one_line)
@@ -337,8 +349,8 @@ impl DemotionNotice {
         lines.push(String::new());
         lines.push("Matches will now propose remediations for human approval. Review recent failed runs before re-enabling autonomous mode.".to_string());
         Self {
-            subject: format!("[OneUptime AI{project}] Auto-remediation rule \"{rule}\" demoted to approval-required ({rate} verified)"),
-            summary: format!("OneUptime AI automatically switched rule \"{rule}\" from FullAuto to Suggest (approval required) because its rolling {LOOKBACK_DAYS}-day verified-fixed rate dropped to {rate} ({helped} verified, {failed} failed across {judged} settled runs), below the {floor} safety floor. Future matches will propose fixes for one-click approval until an admin reviews the rule and re-enables autonomous execution."),
+            subject: format!("[{product} AI{project}] Auto-remediation rule \"{rule}\" demoted to approval-required ({rate} verified)"),
+            summary: format!("{product} AI automatically switched rule \"{rule}\" from FullAuto to Suggest (approval required) because its rolling {LOOKBACK_DAYS}-day verified-fixed rate dropped to {rate} ({helped} verified, {failed} failed across {judged} settled runs), below the {floor} safety floor. Future matches will propose fixes for one-click approval until an admin reviews the rule and re-enables autonomous execution."),
             markdown: lines.join("\n"),
         }
     }
@@ -555,6 +567,29 @@ mod tests {
         assert_eq!(
             told_name(&"r".repeat(130)),
             format!("{}...", "r".repeat(117))
+        );
+    }
+
+    #[test]
+    fn a_demotion_notice_names_the_installation() {
+        let health = judge_full_auto(&auto("ffhfh"), &RuleState::default(), now());
+        let notice = DemotionNotice::for_product(
+            "a-rule",
+            "Restart OneUptime worker",
+            Some("Shop"),
+            &health,
+            "Acme Ops",
+        );
+        assert_eq!(
+            notice.subject,
+            "[Acme Ops AI · Shop] Auto-remediation rule \"Restart OneUptime worker\" demoted to approval-required (40% verified)"
+        );
+        assert!(
+            notice.summary.starts_with(
+                "Acme Ops AI automatically switched rule \"Restart OneUptime worker\""
+            ),
+            "{}",
+            notice.summary
         );
     }
 }
