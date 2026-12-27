@@ -2,7 +2,7 @@
 #
 # Publishes OneUptime Cloud's MCP server to the official MCP Registry
 # (registry.modelcontextprotocol.io) at this release's version: the entry in
-# packages/App/FeatureSet/MCP/server.json, com.oneuptime/mcp, which points MCP
+# Scripts/MCP/server.json, com.oneuptime/mcp, which points MCP
 # clients and directories at https://oneuptime.com/mcp.
 #
 # The publish-mcp-registry job in .github/workflows/release.yml runs it once
@@ -15,7 +15,7 @@
 # Only whoever controls oneuptime.com may publish under com.oneuptime:
 # `mcp-publisher login dns` signs a timestamp with the key, and the registry
 # checks the signature against the "v=MCPv1; k=ed25519; p=..." TXT record on
-# oneuptime.com itself, not on a subdomain. packages/App/FeatureSet/MCP/README.md
+# oneuptime.com itself, not on a subdomain. Scripts/MCP/README.md
 # says how the key and the record are made.
 #
 # Like Scripts/NPM/PublishAllPackages.sh, it skips a version the registry

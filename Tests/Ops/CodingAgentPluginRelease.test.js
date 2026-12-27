@@ -4,7 +4,7 @@
  * Each release publishes the coding agent plugin to its own repository, where
  * Cursor's Marketplace and the Claude directory read it: release.yml's
  * publish-coding-agent-plugin job runs Scripts/MCP/PublishCodingAgentPlugin.sh,
- * which builds packages/App/FeatureSet/MCP/CodingAgentPlugin with
+ * which builds Scripts/MCP/CodingAgentPlugin with
  * Scripts/MCP/BuildCodingAgentPlugin.js into a clone of that repository.
  *
  * Both directories look at every commit, so the script pushes one only when

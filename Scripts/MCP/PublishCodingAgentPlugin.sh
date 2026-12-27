@@ -3,7 +3,7 @@
 # Publishes the coding agent plugin to its own repository, where Cursor's
 # Marketplace and the Claude directory read it: the folder
 # Scripts/MCP/BuildCodingAgentPlugin.js builds from
-# packages/App/FeatureSet/MCP/CodingAgentPlugin, at this release's version.
+# Scripts/MCP/CodingAgentPlugin, at this release's version.
 # The repository is the one the package's plugin.json names. release.yml's
 # publish-coding-agent-plugin job runs this once the GitHub release is
 # published. Environment:

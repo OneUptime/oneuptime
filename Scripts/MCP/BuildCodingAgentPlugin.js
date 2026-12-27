@@ -3,7 +3,7 @@
 /*
  * Builds the plugin OneUptime lists for coding agents, in Cursor's Marketplace,
  * the Claude directory and Google Antigravity's Marketplace: its hosted MCP
- * server and the skills in packages/App/FeatureSet/MCP/CodingAgentPlugin. The
+ * server and the skills in Scripts/MCP/CodingAgentPlugin. The
  * directories read a Git repository rather than an upload, so what this writes
  * is a folder, ready to be the root of one. The package's README says what
  * else a listing needs.
