@@ -59,6 +59,7 @@ tracing.workspace = true
 ou-db-ch = { workspace = true, features = ["openssl", "testing"] }
 # The child processes of the tests of what TLS trusts without CLICKHOUSE_TLS_CA.
 ou-http-kit = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-tls = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

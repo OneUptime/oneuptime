@@ -473,6 +473,7 @@ impl SqlxPgExecutor {
 
     /// Overrides the client-side per-statement query timeout on this executor (and its
     /// read replica, if configured). Passing `None` disables client-side timeouts.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_query_timeout(mut self, timeout: Option<std::time::Duration>) -> Self {
         self.primary = self.primary.with_query_timeout(timeout);
         self.replica = self
@@ -482,6 +483,7 @@ impl SqlxPgExecutor {
     }
 
     /// Returns the primary [`CancelOnTimeoutPool`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn timed_pool(&self) -> &CancelOnTimeoutPool {
         &self.primary
     }

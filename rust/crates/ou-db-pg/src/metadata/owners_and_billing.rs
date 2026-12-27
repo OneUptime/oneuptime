@@ -990,15 +990,6 @@ impl BillingPlanGateRegistry {
         self.gates.get(table_name).copied()
     }
 
-    /// Registers or overrides the downgrade-leftover policy for `table_name`.
-    pub fn set_leftover_policy(
-        &mut self,
-        table_name: impl Into<String>,
-        policy: TableBillingLeftoverPolicy,
-    ) {
-        self.leftovers.insert(table_name.into(), policy);
-    }
-
     /// Whether existing rows on `table_name` remain readable below its plan (`readableBelowPlan`).
     pub fn is_readable_below_plan(&self, table_name: &str) -> bool {
         self.leftovers
@@ -1013,17 +1004,6 @@ impl BillingPlanGateRegistry {
             .is_some_and(|policy| policy.delete_stays_gated)
     }
 
-    /// Registers or overrides the column billing plan gate for `(table_name, column_name)`.
-    pub fn register_column(
-        &mut self,
-        table_name: impl Into<String>,
-        column_name: impl Into<String>,
-        gate: ColumnBillingPlanGate,
-    ) {
-        self.column_gates
-            .insert((table_name.into(), column_name.into()), gate);
-    }
-
     /// Looks up the column billing plan gate for `(table_name, column_name)`.
     pub fn get_column(&self, table_name: &str, column_name: &str) -> Option<ColumnBillingPlanGate> {
         self.column_gates
@@ -1032,11 +1012,13 @@ impl BillingPlanGateRegistry {
     }
 
     /// Total number of table billing gates registered.
+    #[cfg(test)]
     pub fn table_count(&self) -> usize {
         self.gates.len()
     }
 
     /// Total number of column billing gates registered.
+    #[cfg(test)]
     pub fn column_count(&self) -> usize {
         self.column_gates.len()
     }
@@ -1045,6 +1027,28 @@ impl BillingPlanGateRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl BillingPlanGateRegistry {
+        /// Registers or overrides the downgrade-leftover policy for `table_name`.
+        fn set_leftover_policy(
+            &mut self,
+            table_name: impl Into<String>,
+            policy: TableBillingLeftoverPolicy,
+        ) {
+            self.leftovers.insert(table_name.into(), policy);
+        }
+
+        /// Registers or overrides the column billing plan gate for `(table_name, column_name)`.
+        fn register_column(
+            &mut self,
+            table_name: impl Into<String>,
+            column_name: impl Into<String>,
+            gate: ColumnBillingPlanGate,
+        ) {
+            self.column_gates
+                .insert((table_name.into(), column_name.into()), gate);
+        }
+    }
 
     #[test]
     fn column_billing_plan_gate_required_for_maps_operations_and_free() {

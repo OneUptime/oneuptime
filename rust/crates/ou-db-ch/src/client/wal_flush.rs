@@ -8,8 +8,7 @@ use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
-use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -628,75 +627,9 @@ impl ClickHouseClient {
     }
 
     /// Flushes all pending WAL segments to ClickHouse and compacts acknowledged segments.
+    #[cfg(any(test, feature = "testing"))]
     pub async fn flush_wal(&self, wal: &LocalDiskWal) -> Result<usize, ClickHouseError> {
         Ok(self.flush_wal_detailed(wal).await?.flushed_records)
-    }
-
-    /// Verifies that every column in `expected_columns` exists in ClickHouse `system.columns`.
-    pub async fn verify_table_columns(
-        &self,
-        table: &str,
-        expected_columns: &[&str],
-    ) -> Result<TableCompatibilityReport, ClickHouseError> {
-        #[derive(Deserialize)]
-        struct ColRow {
-            name: String,
-        }
-        let sql = format!(
-            "SELECT name FROM system.columns WHERE database = '{}' AND table = '{}'",
-            self.config.database.replace('\'', ""),
-            table.replace('\'', "")
-        );
-        let rows: Vec<ColRow> = self.query_json_rows(&sql).await?;
-        let existing: BTreeSet<String> = rows.into_iter().map(|r| r.name).collect();
-        let missing_columns: Vec<String> = expected_columns
-            .iter()
-            .filter(|&&c| !existing.contains(c))
-            .map(|&c| c.to_string())
-            .collect();
-        let compatible = missing_columns.is_empty();
-        Ok(TableCompatibilityReport {
-            table_name: table.to_string(),
-            missing_columns,
-            compatible,
-        })
-    }
-
-    /// Runs idempotent ClickHouse data migrations tracked in `ou_ch_data_migrations`.
-    pub async fn run_data_migrations(
-        &self,
-        migrations: &[(&str, &str)],
-    ) -> Result<Vec<String>, ClickHouseError> {
-        self.execute(
-            "CREATE TABLE IF NOT EXISTS ou_ch_data_migrations (name String, executed_at DateTime DEFAULT now()) ENGINE = MergeTree ORDER BY name",
-        )
-        .await?;
-        #[derive(Deserialize)]
-        struct MigRow {
-            name: String,
-        }
-        let existing: BTreeSet<String> = self
-            .query_json_rows::<MigRow>("SELECT name FROM ou_ch_data_migrations")
-            .await?
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
-
-        let mut applied = Vec::new();
-        for &(name, sql) in migrations {
-            if existing.contains(name) {
-                continue;
-            }
-            self.execute(sql).await?;
-            let record = serde_json::json!({ "name": name }).to_string();
-            self.insert_json_each_row_bytes(
-                "ou_ch_data_migrations",
-                format!("{record}\n").as_bytes(),
-            )
-            .await?;
-            applied.push(name.to_string());
-        }
-        Ok(applied)
     }
 }
 

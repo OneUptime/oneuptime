@@ -36,7 +36,7 @@ use ou_runtime::job_places::WaitsOutside;
 use ou_runtime::own_telemetry::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 use parking_lot::Mutex;
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -332,18 +332,6 @@ pub(super) fn percent_decode_userinfo(raw: &str) -> String {
         i += 1;
     }
     String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
-}
-
-/// Result of verifying a ClickHouse table's columns against expected Schema-IR columns.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TableCompatibilityReport {
-    /// Verified table name.
-    pub table_name: String,
-    /// Expected columns missing from ClickHouse `system.columns`.
-    pub missing_columns: Vec<String>,
-    /// Whether all expected columns exist.
-    pub compatible: bool,
 }
 
 /// How a row deletion was executed: lightweight `DELETE` or `ALTER TABLE ... DELETE`.
@@ -1052,6 +1040,7 @@ impl ClickHouseClient {
 
     /// Whether this client's reads go to a read endpoint
     /// (`CLICKHOUSE_READ_HOST`).
+    #[cfg(any(test, feature = "testing"))]
     pub fn reads_elsewhere(&self) -> bool {
         self.config.read_endpoint.is_some()
     }

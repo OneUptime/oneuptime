@@ -164,6 +164,7 @@ impl CancelOnTimeoutPool {
     }
 
     /// Overrides the per-statement query timeout on this wrapper (`None` disables).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_query_timeout(mut self, query_timeout: Option<Duration>) -> Self {
         self.explicit_query_timeout = Some(query_timeout.filter(|d| !d.is_zero()));
         self

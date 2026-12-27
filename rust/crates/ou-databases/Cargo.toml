@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 chrono.workspace = true
@@ -15,3 +19,4 @@ serde_json.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+ou-databases = { path = ".", features = ["testkit"] }

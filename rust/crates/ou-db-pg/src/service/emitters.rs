@@ -2,11 +2,9 @@
 
 use super::{PgRow, WorkflowChange};
 use crate::job_with_record::JobWithRecord;
-use crate::metadata::find_column;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, WorkflowRunAsAudit};
 use crate::session_audit::{SessionAuditEvent, SignInFailureAuditEvent};
 use async_trait::async_trait;
-use ou_cache::PubSubBackend;
 use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -142,9 +140,11 @@ pub trait PgHooks: Send + Sync {
 }
 
 /// No-op default hook implementation.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct NoopPgHooks;
 
+#[cfg(any(test, feature = "testkit"))]
 impl PgHooks for NoopPgHooks {}
 
 /// Structured audit event emitted for `@EnableAuditLog` models.
@@ -621,21 +621,7 @@ impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
     }
 }
 
-/// Fail-closed privacy helper for callers that only hold an in-memory row snapshot: returns
-/// `true` ONLY when `table` has no `isPrivate` column or `row.isPrivate` is explicitly `false`.
-///
-/// `PgService` reports every workflow-enabled create, update, and soft-delete event directly to
-/// its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`), which decides
-/// privacy fail-closed from PostgreSQL so updates and soft deletes of public incidents, alerts,
-/// and episodes start their workflows as on Node (#14145).
-pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
-    if find_column(table, "isPrivate").is_none() {
-        return true;
-    }
-    matches!(row.get("isPrivate"), Some(Value::Bool(false)))
-}
-
-/// Realtime pub/sub event published over `ou-cache::PubSubBackend`.
+/// What the pages open on a record are told of a write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RealtimeEvent {
@@ -715,42 +701,6 @@ pub trait RealtimeEventEmitter: Send + Sync {
     ) {
         let _ = decision;
         self.emit_realtime(event).await;
-    }
-}
-
-/// `ou-cache::PubSubBackend`-backed realtime event emitter.
-pub struct PubSubRealtimeEmitter {
-    pubsub: Arc<dyn PubSubBackend>,
-}
-
-impl std::fmt::Debug for PubSubRealtimeEmitter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PubSubRealtimeEmitter").finish()
-    }
-}
-
-impl PubSubRealtimeEmitter {
-    /// Creates a new `PubSubRealtimeEmitter` using any `ou-cache::PubSubBackend`.
-    pub fn new(pubsub: Arc<dyn PubSubBackend>) -> Self {
-        Self { pubsub }
-    }
-
-    /// Computes the canonical pub/sub channel name for a realtime event.
-    pub fn channel_for(tenant_id: Option<&str>, table_name: &str) -> String {
-        match tenant_id {
-            Some(tid) => format!("realtime:{tid}:{table_name}"),
-            None => format!("realtime:global:{table_name}"),
-        }
-    }
-}
-
-#[async_trait]
-impl RealtimeEventEmitter for PubSubRealtimeEmitter {
-    async fn emit_realtime(&self, event: RealtimeEvent) {
-        let channel = Self::channel_for(event.tenant_id.as_deref(), &event.table_name);
-        if let Ok(payload) = serde_json::to_string(&event) {
-            let _ = self.pubsub.publish(&channel, payload).await;
-        }
     }
 }
 

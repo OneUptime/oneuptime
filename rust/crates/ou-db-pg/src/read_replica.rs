@@ -371,6 +371,7 @@ impl ReadReplicaRouter {
     }
 
     /// The same, a write keeping reads on the primary for `window`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_window(mut self, window: Duration) -> Self {
         self.window = window;
         self
@@ -386,11 +387,6 @@ impl ReadReplicaRouter {
     /// Whether there is a read replica.
     pub fn has_replica(&self) -> bool {
         self.has_replica
-    }
-
-    /// Whether the marks are shared with every other process (in Valkey).
-    pub fn marks_are_shared(&self) -> bool {
-        self.marks_are_shared
     }
 
     /// What became of the reads the replica could serve.
@@ -649,6 +645,7 @@ impl ReplicaReads {
     }
 
     /// Overrides the client-side per-statement query timeout for replica reads.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_query_timeout(mut self, timeout: Option<Duration>) -> Self {
         self.timed = self.timed.with_query_timeout(timeout);
         self
@@ -843,6 +840,13 @@ pub fn is_replica_failure(error: &sqlx::Error) -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    impl ReadReplicaRouter {
+        /// Whether the marks are shared with every other process (in Valkey).
+        fn marks_are_shared(&self) -> bool {
+            self.marks_are_shared
+        }
+    }
 
     const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
     const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";

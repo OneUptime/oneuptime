@@ -12,8 +12,8 @@ use ou_db_pg::read_audience_reader::{
     read_telemetry_blocked_ids,
 };
 use ou_db_pg::{
-    DbError, InteractionProps, PgService, PgServiceConfig, ReadAudience, ReadAudienceOptions,
-    ReadAudienceSubject, SqlxPgExecutor,
+    CountBy, DbError, InteractionProps, PgService, PgServiceConfig, ReadAudience,
+    ReadAudienceOptions, ReadAudienceSubject, SqlxPgExecutor,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -257,7 +257,10 @@ async fn a_read_for_the_audience_leaves_out_what_is_set_apart_and_what_is_read_t
     let count = db
         .count_with(
             table("ServiceAINote")?,
-            audience.count_by(Map::from_iter([("projectId".to_string(), json!(PROJECT))])),
+            CountBy::new(
+                Map::from_iter([("projectId".to_string(), json!(PROJECT))]),
+                audience.read_props(),
+            ),
             None,
             false,
         )

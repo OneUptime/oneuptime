@@ -10,9 +10,9 @@
 use ou_databases::container_classifier::{
     attach_pooler_services, classify_container, classify_image, classify_kubernetes_pod,
     classify_kubernetes_pooler_pod, database_workload_name_label_values,
-    group_kubernetes_database_candidates, has_database_workload_labels, normalize_image_repository,
-    parse_image_version, pick_most_specific_database_system, KubernetesDatabaseCandidate,
-    KubernetesPoolerService, DATABASE_OPERATOR_LABEL_KEYS,
+    group_kubernetes_database_candidates, normalize_image_repository, parse_image_version,
+    pick_most_specific_database_system, KubernetesDatabaseCandidate, KubernetesPoolerService,
+    DATABASE_OPERATOR_LABEL_KEYS,
 };
 use ou_databases::container_command::{
     classify_container_command, container_command_known_words, container_command_projection_sql,
@@ -243,11 +243,6 @@ fn the_constants_and_the_projection_are_nodes() -> TestResult {
                 "most specific of {}: ours {ours}, node {}",
                 case[0], case[1]
             ));
-        }
-    }
-    for case in list(&node, "hasWorkloadLabels") {
-        if json!(has_database_workload_labels(&case[0])) != case[1] {
-            wrong.push(format!("workload labels {}: node {}", case[0], case[1]));
         }
     }
     if json!(container_command_known_words()) != node["knownWords"] {

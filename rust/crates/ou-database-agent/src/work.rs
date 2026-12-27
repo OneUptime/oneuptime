@@ -33,8 +33,6 @@ pub const DATABASE_AGENT_SERVER_WIDE_WORK_VERSION: u32 = 2;
 /// The version this agent speaks.
 pub const DATABASE_AGENT_WORK_VERSION: u32 = 2;
 
-/// How often an agent asks for work, in milliseconds.
-pub const DATABASE_AGENT_POLL_INTERVAL_IN_MS: u64 = 60_000;
 /// How many databases one answer hands an agent.
 pub const DATABASE_AGENT_STORES_PER_POLL: usize = 5;
 

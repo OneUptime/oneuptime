@@ -887,32 +887,32 @@ pub const NETWORK_ENDPOINT: ModelPermissions =
 pub const NETWORK_DEVICE_NAMING_RULE: ModelPermissions =
     ModelPermissions::from_ir(ir_table_permissions::NETWORK_DEVICE_NAMING_RULE);
 
-/// Every model declared here.
-pub const DECLARED_MODELS: &[ModelPermissions] = &[
-    MONITOR,
-    MONITOR_STATUS_TIMELINE,
-    MONITOR_PROBE,
-    MONITOR_GROUP,
-    MONITOR_TEMPLATE,
-    INCIDENT,
-    ALERT,
-    CLOUD_CONNECTION,
-    CLOUD_RESOURCE,
-    CLOUD_COST_RECOMMENDATION,
-    CODE_REPOSITORY,
-    DEVICE_MANAGEMENT_CONNECTION,
-    NETWORK_CONTROLLER_CONNECTION,
-    NETWORK_DEVICE,
-    NETWORK_DEVICE_DISCOVERY_SCAN,
-    NETWORK_ENDPOINT,
-    NETWORK_DEVICE_NAMING_RULE,
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::props::{PermissionScope, PlanType, UserTenantAccessPermission};
     use std::error::Error;
+
+    /// Every model declared here.
+    const DECLARED_MODELS: &[ModelPermissions] = &[
+        MONITOR,
+        MONITOR_STATUS_TIMELINE,
+        MONITOR_PROBE,
+        MONITOR_GROUP,
+        MONITOR_TEMPLATE,
+        INCIDENT,
+        ALERT,
+        CLOUD_CONNECTION,
+        CLOUD_RESOURCE,
+        CLOUD_COST_RECOMMENDATION,
+        CODE_REPOSITORY,
+        DEVICE_MANAGEMENT_CONNECTION,
+        NETWORK_CONTROLLER_CONNECTION,
+        NETWORK_DEVICE,
+        NETWORK_DEVICE_DISCOVERY_SCAN,
+        NETWORK_ENDPOINT,
+        NETWORK_DEVICE_NAMING_RULE,
+    ];
 
     type TestResult = Result<(), Box<dyn Error>>;
 

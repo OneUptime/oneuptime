@@ -146,8 +146,8 @@ pub use pending_invitee_profiles::{
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
-    describe_references, is_reference_refusal, project_reference_table, project_reference_tables,
-    refusal_message, resolve_reference_id, resolve_reference_ids, unavailable_references,
+    describe_references, is_reference_refusal, project_reference_table, refusal_message,
+    resolve_reference_id, resolve_reference_ids, unavailable_references,
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
@@ -159,10 +159,12 @@ pub use release::{
     applied_rust_migrations, apply_pending_bridge_migrations, first_rust_migration_at,
     run_release_migrations, rust_schema_migrations,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use schema_migrations::run_schema_migrations;
 pub use schema_migrations::{
-    plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,
-    run_schema_migrations_with, BeforeApplying, MigrationOptions, SchemaMigrationPlan,
-    SchemaMigrationReport, SendFuture, SqlMigration, StatementLockPolicy,
+    plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with, BeforeApplying,
+    MigrationOptions, SchemaMigrationPlan, SchemaMigrationReport, SendFuture, SqlMigration,
+    StatementLockPolicy,
 };
 pub use sql_script::split_statements;
 
@@ -178,7 +180,7 @@ pub use metadata::{
     OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
     TableBillingLeftoverPolicy, COUNT_BY_GROUP_COLUMN_TYPES, CUSTOM_FIELDS_COLUMN,
     CUSTOM_FIELD_RECORD_KINDS, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS,
-    NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
+    OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
     SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
@@ -189,20 +191,22 @@ pub use props::{
     UserTenantAccessPermission, UserType, WorkflowRunAsAudit, WriteSource,
     READ_ONLY_CREDENTIAL_MESSAGE, SSO_REQUIRED_MESSAGE,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use query::compile_sort;
 pub use query::{
     column_expr_sql, compile_branches_where, compile_capped_count, compile_count_by_group,
-    compile_delete, compile_insert, compile_m2m_batch_read, compile_paged_find,
-    compile_paged_find_with_sort_keys, compile_sort, compile_sort_for, compile_sort_with_order,
-    compile_update, compile_update_with_row_sql, decode_bytea_value, decode_pg_bytea_hex,
-    escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
-    sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
-    single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
-    FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,
-    ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
-    SortNulls, SqlParam, WhereOptions, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS,
-    EXAMPLE_UUID, MAX_JSON_QUERY_KEYS, MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY,
-    MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
+    compile_delete, compile_insert, compile_m2m_batch_read, compile_paged_find_with_sort_keys,
+    compile_sort_for, compile_sort_with_order, compile_update, compile_update_with_row_sql,
+    decode_bytea_value, decode_pg_bytea_hex, escape_like_literal, extract_uuid,
+    glob_to_like_pattern, holds_for_empty_column, is_virtual_column, quote_ident,
+    quote_table_ident, sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort,
+    sanitize_select, select_column_sql, single_pk_lookup_id, unwrap_typed_wire_scalar,
+    validate_uuid, virtual_column_sql, CompiledSql, FindStrategy, OwnerTables, PagedFindPlan,
+    ParamBinder, RetiredQuerySanitization, ScopePredicate, ScopedQueryBranch, SelectPlan,
+    SelectedRelation, SortDirection, SortItem, SortNulls, SqlParam, WhereOptions,
+    COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID, MAX_JSON_QUERY_KEYS,
+    MAX_JSON_QUERY_KEY_LENGTH, MAX_JSON_QUERY_VALUES_PER_KEY, MAX_SELECT_DEPTH,
+    MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
     effective_column_permissions, effective_relation_permissions, plan_required_message,
@@ -223,18 +227,20 @@ pub use rehash_on_use::RehashOnUse;
 pub use related_columns::{is_read_through_a_relation, is_sorted_by_through_a_relation};
 pub use service::direct_writes::{make_update, OwnUpdate};
 pub use service::found_out::{write_found, FoundOut, FoundRow};
+#[cfg(any(test, feature = "testkit"))]
+pub use service::NoopPgHooks;
 pub use service::RecordChange;
 pub use service::{
-    bind_sqlx_params, can_emit_workflow_for_record, compile_list_lock, compile_list_write,
-    compute_move_in_list, parse_list_changes, AggregateBy, AuditEmitter, AuditEvent, AuditUpdate,
+    bind_sqlx_params, compile_list_lock, compile_list_write, compute_move_in_list,
+    parse_list_changes, AggregateBy, AuditEmitter, AuditEvent, AuditUpdate,
     CountByGroupExecRequest, CountByGroupResult, CountByGroupRow, CountExecRequest, CountResult,
     CreateResult, DeleteExecRequest, DeleteExecResult, FindExecRequest, FindResult,
     InsertExecRequest, InsertExecResult, ListChange, ListChanges, ListPlace, LockListExecRequest,
-    LockedList, M2mWrite, ModelEventEmitters, MoveInListResult, MovedRow, NamedSql, NoopPgHooks,
-    OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
-    PostgresErrorTranslator, PubSubRealtimeEmitter, ReadCondition, RealtimeEvent,
-    RealtimeEventEmitter, RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor,
-    ToldChange, UpdateExecRequest, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    LockedList, M2mWrite, ModelEventEmitters, MoveInListResult, MovedRow, NamedSql, OneRowOfWrite,
+    PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService, PgServiceConfig,
+    PostgresErrorTranslator, ReadCondition, RealtimeEvent, RealtimeEventEmitter,
+    RealtimeWriteDecision, SignInSettingsClearedAudit, Slug, SqlxPgExecutor, ToldChange,
+    UpdateExecRequest, WorkflowChange, WorkflowTriggerEmitter, WorkflowTriggerEvent,
     SLUG_SUFFIX_LENGTH, WORKFLOWS_OF_CHANGE_JOB,
 };
 #[cfg(any(test, feature = "testkit"))]
@@ -250,12 +256,7 @@ pub use service::direct_writes::{
     server_service,
 };
 
-use async_trait::async_trait;
-use migration_lock::{acquire_advisory_lock, release_advisory_lock, AdvisoryLockError};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Connection, PgPool};
-use std::str::FromStr;
-use std::time::Duration;
+use migration_lock::AdvisoryLockError;
 use thiserror::Error;
 
 /// Exact Postgres session advisory lock ID matching `SchemaMigrationRunnerLock.ts`.
@@ -278,14 +279,6 @@ pub enum PgError {
         migration: String,
         /// All detected blocking/unsafe DDL statements.
         violations: Vec<String>,
-    },
-    /// A data migration returned an application error.
-    #[error("data migration '{name}' failed: {reason}")]
-    DataMigrationFailed {
-        /// Data migration name.
-        name: String,
-        /// Failure reason.
-        reason: String,
     },
     /// The baseline built into this release could not be read.
     #[error("the database baseline is broken: {0}")]
@@ -366,51 +359,6 @@ impl From<AdvisoryLockError> for PgError {
             AdvisoryLockError::Sqlx(err) => Self::Sqlx(err),
         }
     }
-}
-
-/// Pool sizing and timeout configuration for PostgreSQL.
-#[derive(Debug, Clone)]
-pub struct PgPoolConfig {
-    /// Connection URI (`postgres://user:pass@host:5432/db`).
-    pub url: String,
-    /// Maximum pool connections (default `20`).
-    pub max_connections: u32,
-    /// Acquire timeout (default `10s`).
-    pub acquire_timeout: Duration,
-    /// Per-statement lock timeout in milliseconds (default `3000`, `2000` for migrations).
-    pub lock_timeout_ms: u64,
-}
-
-impl PgPoolConfig {
-    /// Creates a `PgPoolConfig` with OneUptime defaults.
-    pub fn new(url: impl Into<String>) -> Self {
-        Self {
-            url: url.into(),
-            max_connections: 20,
-            acquire_timeout: Duration::from_secs(10),
-            lock_timeout_ms: 3_000,
-        }
-    }
-}
-
-/// Connects a `sqlx::PgPool` configured with `lock_timeout`.
-pub async fn connect_pool(config: &PgPoolConfig) -> Result<PgPool, PgError> {
-    let opts = PgConnectOptions::from_str(&config.url)?;
-    let lock_ms = config.lock_timeout_ms;
-    let pool = PgPoolOptions::new()
-        .max_connections(config.max_connections)
-        .acquire_timeout(config.acquire_timeout)
-        .after_connect(move |conn, _meta| {
-            Box::pin(async move {
-                // `lock_ms` is a numeric u64 from server config, not caller text.
-                let sql = format!("SET lock_timeout = '{lock_ms}ms'");
-                sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await?;
-                Ok(())
-            })
-        })
-        .connect_with(opts)
-        .await?;
-    Ok(pool)
 }
 
 /// Validates a SQL migration script against OneUptime's `OnlineDdl` rules
@@ -513,87 +461,10 @@ fn truncate_stmt(s: &str) -> &str {
     &s[..end]
 }
 
-/// Idempotent Postgres data migration hook (`#13764`, matching `DataMigrationBase`).
-#[async_trait]
-pub trait PgDataMigration: Send + Sync {
-    /// Unique stable name recorded in `"DataMigrations"`.
-    fn name(&self) -> &str;
-    /// Executes the idempotent migration against `pool`.
-    async fn migrate(&self, pool: &PgPool) -> Result<(), String>;
-}
-
-/// Runs unexecuted `PgDataMigration` hooks in order under advisory lock
-/// `DATA_MIGRATION_ADVISORY_LOCK_ID` (`8029466109966647297`), which the
-/// Node release's data migrations hold too, and records each in
-/// `"DataMigrations"` as the Node release does.
-pub fn run_data_migrations<'a>(
-    pool: &'a PgPool,
-    migrations: &'a [&'a dyn PgDataMigration],
-) -> SendFuture<'a, Result<Vec<String>, PgError>> {
-    run_data_migrations_with(pool, migrations, AdvisoryLockPolicy::migrations())
-}
-
-/// `run_data_migrations`, waiting for the lock as `policy` says.
-pub fn run_data_migrations_with<'a>(
-    pool: &'a PgPool,
-    migrations: &'a [&'a dyn PgDataMigration],
-    policy: AdvisoryLockPolicy,
-) -> SendFuture<'a, Result<Vec<String>, PgError>> {
-    Box::pin(run_data_migrations_locking(pool, migrations, policy))
-}
-
-async fn run_data_migrations_locking(
-    pool: &PgPool,
-    migrations: &[&dyn PgDataMigration],
-    policy: AdvisoryLockPolicy,
-) -> Result<Vec<String>, PgError> {
-    let mut lock_conn = pool.acquire().await?.detach();
-    acquire_advisory_lock(&mut lock_conn, DATA_MIGRATION_ADVISORY_LOCK_ID, policy).await?;
-
-    let result = run_data_migrations_locked(pool, migrations).await;
-
-    release_advisory_lock(&mut lock_conn, DATA_MIGRATION_ADVISORY_LOCK_ID).await;
-    let _ = lock_conn.close().await;
-    result
-}
-
-async fn run_data_migrations_locked(
-    pool: &PgPool,
-    migrations: &[&dyn PgDataMigration],
-) -> Result<Vec<String>, PgError> {
-    let mut executed = Vec::new();
-    for mig in migrations {
-        let already: Option<bool> = sqlx::query_scalar(
-            r#"SELECT "executed" FROM "DataMigrations" WHERE "name" = $1 AND "executed" = TRUE LIMIT 1"#,
-        )
-        .bind(mig.name())
-        .fetch_optional(pool)
-        .await?;
-
-        if already.is_some() {
-            continue;
-        }
-        if let Err(reason) = mig.migrate(pool).await {
-            return Err(PgError::DataMigrationFailed {
-                name: mig.name().to_string(),
-                reason,
-            });
-        }
-        sqlx::query(
-            r#"INSERT INTO "DataMigrations" ("version", "name", "executed", "executedAt", "createdByActorType")
-               VALUES (1, $1, TRUE, NOW(), 'System')"#,
-        )
-        .bind(mig.name())
-        .execute(pool)
-        .await?;
-        executed.push(mig.name().to_string());
-    }
-    Ok(executed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
 
     #[test]
@@ -643,13 +514,6 @@ mod tests {
                     violations: vec!["v".into()],
                 },
                 "OnlineDdl violation in migration 'M1'",
-            ),
-            (
-                PgError::DataMigrationFailed {
-                    name: "D".into(),
-                    reason: "r".into(),
-                },
-                "data migration 'D' failed: r",
             ),
             (PgError::InvalidBaseline("x".into()), "baseline is broken: x"),
             (PgError::InvalidMigrationList("y".into()), "cannot run: y"),
@@ -716,30 +580,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pools_connect_with_a_lock_timeout() -> Result<(), Box<dyn std::error::Error>> {
-        let cfg = PgPoolConfig::new("not-a-valid-postgres-url");
-        assert_eq!(cfg.max_connections, 20);
-        assert_eq!(cfg.lock_timeout_ms, 3_000);
-        assert_eq!(cfg.acquire_timeout, Duration::from_secs(10));
-        assert!(connect_pool(&cfg).await.is_err());
-
-        let mut unreachable = PgPoolConfig::new("postgres://u:p@127.0.0.1:1/db");
-        unreachable.acquire_timeout = Duration::from_millis(50);
-        assert!(connect_pool(&unreachable).await.is_err());
-
-        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
-        let mut config = PgPoolConfig::new(db.url());
-        config.lock_timeout_ms = 1_234;
-        let pool = connect_pool(&config).await?;
-        let lock_timeout: String = sqlx::query_scalar("SHOW lock_timeout")
-            .fetch_one(&pool)
-            .await?;
-        assert_eq!(lock_timeout, "1234ms");
-        pool.close().await;
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn runners_report_an_unreachable_server() -> Result<(), Box<dyn std::error::Error>> {
         let lazy = PgPoolOptions::new()
             .acquire_timeout(Duration::from_millis(50))
@@ -751,10 +591,6 @@ mod tests {
         let baseline = Baseline::embedded()?;
         assert!(matches!(
             plan_schema_migrations(&lazy, baseline, &[]).await,
-            Err(PgError::Sqlx(_))
-        ));
-        assert!(matches!(
-            run_data_migrations(&lazy, &[]).await,
             Err(PgError::Sqlx(_))
         ));
         let blocking = SqlMigration {

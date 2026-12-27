@@ -897,6 +897,7 @@ fn sort_value_sql(
 /// Validates and compiles `ORDER BY` clauses:
 /// - Applies default sort (`@ListOrderColumn` / `NUMBERED_LIST_TABLES` or `createdAt DESC`)
 /// - Always appends `"_id" ASC` deterministic tiebreaker
+#[cfg(any(test, feature = "testkit"))]
 pub fn compile_sort(
     table: &PgTableDescriptor,
     alias: &str,
@@ -1103,31 +1104,6 @@ pub fn single_pk_lookup_id(branches: &[ScopedQueryBranch]) -> Option<Uuid> {
         }
     }
     None
-}
-
-/// Compiles a complete `PagedFind` query plan.
-#[allow(clippy::too_many_arguments)]
-pub fn compile_paged_find(
-    table: &PgTableDescriptor,
-    branches: &[ScopedQueryBranch],
-    raw_select: Option<&Map<String, Value>>,
-    raw_sort: Option<&Map<String, Value>>,
-    skip: u64,
-    limit: u32,
-    props: &InteractionProps,
-    include_deleted: bool,
-) -> Result<PagedFindPlan, DbError> {
-    compile_paged_find_with_sort_keys(
-        table,
-        branches,
-        raw_select,
-        raw_sort,
-        None,
-        skip,
-        limit,
-        props,
-        include_deleted,
-    )
 }
 
 /// Like [`compile_paged_find`], honoring wire-ordered `sort_keys` when provided.
@@ -1473,6 +1449,31 @@ mod tests {
     use crate::props::UserType;
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
+
+    /// Compiles a complete `PagedFind` query plan.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_paged_find(
+        table: &PgTableDescriptor,
+        branches: &[ScopedQueryBranch],
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        skip: u64,
+        limit: u32,
+        props: &InteractionProps,
+        include_deleted: bool,
+    ) -> Result<PagedFindPlan, DbError> {
+        compile_paged_find_with_sort_keys(
+            table,
+            branches,
+            raw_select,
+            raw_sort,
+            None,
+            skip,
+            limit,
+            props,
+            include_deleted,
+        )
+    }
 
     const U1: &str = "11111111-1111-4111-8111-111111111111";
     const U2: &str = "22222222-2222-4222-8222-222222222222";

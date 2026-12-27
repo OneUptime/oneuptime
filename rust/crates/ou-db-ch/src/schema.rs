@@ -101,16 +101,6 @@ impl BaselineObject {
         &self.columns
     }
 
-    /// Its parsed column definitions (`name` + type/default/codec).
-    pub fn column_definitions(&self) -> &[BaselineColumnDef] {
-        &self.column_definitions
-    }
-
-    /// Its parsed skip indexes (`INDEX ...`).
-    pub fn skip_indexes(&self) -> &[BaselineSkipIndex] {
-        &self.skip_indexes
-    }
-
     /// Its parsed projections (`PROJECTION ...`).
     pub fn projections(&self) -> &[BaselineProjection] {
         &self.projections
@@ -267,11 +257,6 @@ pub const BUILTIN_CLICKHOUSE_MIGRATIONS: &[ClickHouseSchemaMigration] = &[
         background_update: Some(("LogItemV3Local", "severityText")),
     },
 ];
-
-/// Returns the ordered list of built-in ClickHouse migrations shipped with this release.
-pub fn builtin_clickhouse_migrations() -> &'static [ClickHouseSchemaMigration] {
-    BUILTIN_CLICKHOUSE_MIGRATIONS
-}
 
 /// The ClickHouse baseline: every table and materialized view, in the order
 /// they are created.
@@ -1587,6 +1572,23 @@ mod tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    impl BaselineObject {
+        /// Its parsed column definitions (`name` + type/default/codec).
+        fn column_definitions(&self) -> &[BaselineColumnDef] {
+            &self.column_definitions
+        }
+
+        /// Its parsed skip indexes (`INDEX ...`).
+        fn skip_indexes(&self) -> &[BaselineSkipIndex] {
+            &self.skip_indexes
+        }
+    }
+
+    /// Returns the ordered list of built-in ClickHouse migrations shipped with this release.
+    fn builtin_clickhouse_migrations() -> &'static [ClickHouseSchemaMigration] {
+        BUILTIN_CLICKHOUSE_MIGRATIONS
+    }
 
     const SAMPLE: &str = "-- a header\n\n-- ou:statement EventsLocal\nCREATE TABLE __OU_DATABASE__.EventsLocal\n(\n    `projectId` String,\n    `time` DateTime CODEC(Delta, ZSTD(1)),\n    INDEX idx_time time TYPE minmax GRANULARITY 1\n)\nENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\nORDER BY (projectId, time)\n\n-- ou:statement Events\nCREATE TABLE __OU_DATABASE__.Events\n(\n    `projectId` String,\n    `time` DateTime\n)\nENGINE = Distributed('__OU_CLUSTER__', '__OU_DATABASE__', 'EventsLocal', cityHash64(projectId))\n\n-- ou:statement Events_mv\nCREATE MATERIALIZED VIEW __OU_DATABASE__.Events_mv TO __OU_DATABASE__.EventsLocal\n(\n    `projectId` String,\n    `time` DateTime\n)\nAS SELECT projectId, time\nFROM __OU_DATABASE__.EventsLocal\n";
 

@@ -1,16 +1,15 @@
 //! The schema and data migration runners against a real PostgreSQL
 //! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
-use async_trait::async_trait;
 use ou_db_pg::baseline::inspect_database;
 use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::migration_lock_wait::LockWaits;
 use ou_db_pg::migration_progress::{MigrationProgress, DATA_MIGRATION};
 use ou_db_pg::{
-    plan_schema_migrations, run_data_migrations, run_data_migrations_with, run_release_migrations,
-    run_schema_migrations, run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep,
-    DatabaseState, MigrationOptions, PgDataMigration, PgError, SqlMigration, StatementLockPolicy,
-    DATA_MIGRATION_ADVISORY_LOCK_ID, SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    plan_schema_migrations, run_release_migrations, run_schema_migrations,
+    run_schema_migrations_with, AdvisoryLockPolicy, Baseline, BaselineStep, DatabaseState,
+    MigrationOptions, PgError, SqlMigration, StatementLockPolicy,
+    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_testkit::TestPgDatabase;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -550,91 +549,6 @@ async fn migrations_take_turns_with_other_processes() -> TestResult {
     assert!(waits.len() >= 2, "{waits:?}");
     let is_marked = |line: &String| line.contains(" operator_notice=true");
     assert!(waits.iter().all(is_marked), "{waits:?}");
-    Ok(())
-}
-
-struct Seed;
-
-#[async_trait]
-impl PgDataMigration for Seed {
-    fn name(&self) -> &str {
-        "SeedRustTestRow"
-    }
-
-    async fn migrate(&self, pool: &PgPool) -> Result<(), String> {
-        sqlx::query("UPDATE public.\"GlobalConfig\" SET \"retentionInDays\" = 30")
-            .execute(pool)
-            .await
-            .map(|_| ())
-            .map_err(|err| err.to_string())
-    }
-}
-
-struct Failing;
-
-#[async_trait]
-impl PgDataMigration for Failing {
-    fn name(&self) -> &str {
-        "AlwaysFails"
-    }
-
-    async fn migrate(&self, _pool: &PgPool) -> Result<(), String> {
-        Err("simulated data migration failure".to_string())
-    }
-}
-
-#[tokio::test]
-async fn data_migrations_run_once_and_are_recorded_as_the_node_release_records_them() -> TestResult
-{
-    ou_testkit::trace_everything();
-    let (db, pool) = ou_testkit::or_skip!(empty_database().await?);
-    run_schema_migrations_with(&pool, &tiny()?, &[], options(8)).await?;
-
-    assert_eq!(
-        run_data_migrations(&pool, &[&Seed]).await?,
-        vec!["SeedRustTestRow".to_string()]
-    );
-    let row = sqlx::query(
-        "SELECT version, executed, \"createdByActorType\" FROM public.\"DataMigrations\" WHERE name = 'SeedRustTestRow'",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(row.try_get::<i32, _>("version")?, 1);
-    assert!(row.try_get::<bool, _>("executed")?);
-    assert_eq!(row.try_get::<String, _>("createdByActorType")?, "System");
-    let retention: i32 =
-        sqlx::query_scalar("SELECT \"retentionInDays\" FROM public.\"GlobalConfig\"")
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(retention, 30);
-
-    // Once only.
-    assert!(run_data_migrations(&pool, &[&Seed]).await?.is_empty());
-    assert!(matches!(
-        run_data_migrations(&pool, &[&Failing]).await,
-        Err(PgError::DataMigrationFailed { name, reason })
-            if name == "AlwaysFails" && reason.contains("simulated")
-    ));
-
-    // Another process runs data migrations for the whole wait.
-    let mut holder = PgConnection::connect(db.url()).await?;
-    acquire_advisory_lock(
-        &mut holder,
-        DATA_MIGRATION_ADVISORY_LOCK_ID,
-        AdvisoryLockPolicy::default(),
-    )
-    .await?;
-    let short = AdvisoryLockPolicy {
-        wait_timeout: Duration::from_millis(200),
-        poll_interval: Duration::from_millis(50),
-        log_interval: Duration::from_millis(100),
-    };
-    assert!(matches!(
-        run_data_migrations_with(&pool, &[&Seed], short).await,
-        Err(PgError::LockTimeout(_))
-    ));
-    release_advisory_lock(&mut holder, DATA_MIGRATION_ADVISORY_LOCK_ID).await;
-    holder.close().await?;
     Ok(())
 }
 

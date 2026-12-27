@@ -58,6 +58,7 @@ impl<'a> StatementGenerator<'a> {
 
     /// Compiles a list of query maps joined with `OR` (`AND ((branch_0) OR (branch_1) ...)`),
     /// or `AND 0` when `branches` is empty.
+    #[cfg(any(test, feature = "testing"))]
     pub fn to_where_or_branches(
         &self,
         branches: &[Map<String, Value>],

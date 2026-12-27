@@ -852,24 +852,6 @@ pub fn database_workload_name_label_values() -> &'static [String] {
     })
 }
 
-/// `hasDatabaseWorkloadLabels`: whether a pod's labels could make an operator / chart rule match.
-pub fn has_database_workload_labels(labels: &Value) -> bool {
-    let Some(labels) = labels.as_object() else {
-        return false;
-    };
-    if DATABASE_OPERATOR_LABEL_KEYS
-        .iter()
-        .any(|key| has_label(labels, key))
-    {
-        return true;
-    }
-    label_value(labels, "app.kubernetes.io/name").is_some_and(|name| {
-        database_workload_name_label_values()
-            .iter()
-            .any(|value| *value == name.to_lowercase())
-    })
-}
-
 /// What an operator / chart rule says of a pod (`OperatorMatch`).
 #[derive(Debug, Clone)]
 struct OperatorMatch {
@@ -1768,19 +1750,6 @@ impl ContainerDatabaseClassification {
 /// The prefix the agents' `docker_stats` adds to every container label it copies onto resource
 /// attributes (`CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX`).
 pub const CONTAINER_LABEL_RESOURCE_ATTRIBUTE_PREFIX: &str = "container.label.";
-
-/// Every container label the classifier reads (`CONTAINER_CLASSIFIER_LABEL_KEYS`).
-pub const CONTAINER_CLASSIFIER_LABEL_KEYS: &[&str] = &[
-    "com.docker.compose.oneoff",
-    "com.docker.compose.project",
-    "com.docker.compose.service",
-    "com.docker.swarm.service.name",
-    "io.kubernetes.pod.name",
-    "io.podman.compose.project",
-    "io.podman.compose.service",
-    "org.testcontainers",
-    "org.testcontainers.sessionId",
-];
 
 fn container_label_value(labels: &Map<String, Value>, key: &str) -> Option<String> {
     label_value(

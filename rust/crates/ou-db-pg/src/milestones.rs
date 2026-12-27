@@ -644,6 +644,7 @@ impl ProjectMilestonesRelay {
     }
 
     /// Creates a relay already backed by `milestones`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn filled(milestones: Arc<ProjectMilestones>) -> Self {
         let relay = Self::new();
         relay.fill(milestones);

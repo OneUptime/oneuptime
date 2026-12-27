@@ -72,19 +72,6 @@ impl RbacEngine {
         }
     }
 
-    /// Returns the accepted column-level permissions for `(col, op)`.
-    pub fn column_permissions(
-        col: &PgColumnDescriptor,
-        op: DatabaseRequestType,
-    ) -> &'static [&'static str] {
-        match op {
-            DatabaseRequestType::Create => col.create_permissions(),
-            DatabaseRequestType::Read => col.read_permissions(),
-            DatabaseRequestType::Update => col.update_permissions(),
-            DatabaseRequestType::Delete => &[],
-        }
-    }
-
     /// Checks `EditionPermissions` (`@TableEditionAccessControl` and enterprise-gated columns).
     /// Enforced even for `is_master_admin` (bypassed only by `is_root`, or when billing is
     /// enabled where plan gates apply instead).

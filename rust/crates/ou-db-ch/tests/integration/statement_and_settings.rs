@@ -2,16 +2,15 @@ use chrono::{TimeZone, Utc};
 use ou_db_ch::{
     any_kept_out_of_plan, bare_identifier, escape_ilike_pattern, format_clickhouse_datetime,
     format_clickhouse_datetime64, glob_to_like_pattern, holds_scrub_hash_token,
-    holds_security_scan_word, is_kept_out_of_plan, is_scrub_hash_token, parse_datetime_str,
-    parse_datetime_value, to_array_text, to_hex_pieces_with_limit, to_int32_array_text,
-    ChParamType, ParamOptions, QualifiedColumn, QueryGuardrailTier, QuerySettings, SettingValue,
-    Statement, TimeoutOverflowMode, DEFAULT_BACKGROUND_MAX_BYTES_TO_READ,
-    DEFAULT_EXPORT_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ,
-    DEFAULT_INTERACTIVE_MAX_RESULT_ROWS, DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ,
-    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT,
-    DEFAULT_MAX_MEMORY_USAGE_BYTES, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
-    DEFAULT_SUGGESTION_MAX_ROWS_TO_READ, INTERACTIVE_MAX_EXECUTION_TIME_SECS,
-    SUGGESTION_MAX_EXECUTION_TIME_SECS,
+    holds_security_scan_word, is_kept_out_of_plan, parse_datetime_str, parse_datetime_value,
+    to_array_text, to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions,
+    QualifiedColumn, QueryGuardrailTier, QuerySettings, SettingValue, Statement,
+    TimeoutOverflowMode, DEFAULT_BACKGROUND_MAX_BYTES_TO_READ, DEFAULT_EXPORT_MAX_BYTES_TO_READ,
+    DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
+    DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
+    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT, DEFAULT_MAX_MEMORY_USAGE_BYTES,
+    DEFAULT_SUGGESTION_MAX_BYTES_TO_READ, DEFAULT_SUGGESTION_MAX_ROWS_TO_READ,
+    INTERACTIVE_MAX_EXECUTION_TIME_SECS, SUGGESTION_MAX_EXECUTION_TIME_SECS,
 };
 use serde_json::json;
 
@@ -224,12 +223,6 @@ fn statement_identifiers_patterns_dates_and_hex_scrubbing() -> Result<(), Box<dy
     assert!(parse_datetime_value(&json!({"bad": true})).is_err());
 
     // Scrub hash token & security scan word detection
-    assert!(is_scrub_hash_token("[HASHED:0123456789abcdef]"));
-    assert!(is_scrub_hash_token("[HASHED:01234567]"));
-    assert!(!is_scrub_hash_token("plain_text"));
-    assert!(!is_scrub_hash_token("[HASHED:0123456789abcdef_extra]"));
-    assert!(!is_scrub_hash_token("[HASHED:]"));
-    assert!(!is_scrub_hash_token("[HASHED:zzzzzzzzzzzzzzzz]"));
     assert!(holds_scrub_hash_token(
         "user [HASHED:0123456789abcdef] logged in"
     ));

@@ -4419,6 +4419,7 @@ dependencies = [
  "chrono",
  "flate2",
  "ou-config",
+ "ou-databases",
  "regex-automata",
  "serde_json",
 ]
@@ -5928,6 +5929,7 @@ dependencies = [
  "futures",
  "log",
  "ou-http-kit",
+ "ou-sqlx",
  "ou-testkit",
  "parking_lot",
  "sqlx",

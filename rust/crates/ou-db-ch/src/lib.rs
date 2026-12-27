@@ -3,10 +3,13 @@
 //! verifier, idempotent data migrations, and bounded CRC32-framed fsync
 //! local-disk WAL ring buffer (`ou-db-ch`, ADR-002).
 
+#[cfg(any(test, feature = "testing"))]
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use std::io::{Read, Write};
+#[cfg(any(test, feature = "testing"))]
+use std::io::Read;
+use std::io::Write;
 
 pub mod change_events;
 pub mod client;
@@ -31,23 +34,23 @@ mod wal_line;
 mod wal_segment;
 
 pub use change_events::{
-    append_change_event_to_buffer, build_change_event_db_row, build_deployment_status_change_entry,
-    build_release_change_entry, change_event_attr, extract_change_event_entries,
-    generate_time_ordered_id, parse_change_event_entry, parse_github_deployment_status,
-    parse_github_release, resolve_change_event_service_name, write_change_event_to_clickhouse,
-    ChangeEventEntityRef, GitHubChangeRepository, GitHubDeploymentStatusEvent, GitHubReleaseEvent,
+    build_change_event_db_row, build_deployment_status_change_entry, build_release_change_entry,
+    change_event_attr, extract_change_event_entries, generate_time_ordered_id,
+    parse_change_event_entry, parse_github_deployment_status, parse_github_release,
+    resolve_change_event_service_name, write_change_event_to_clickhouse, ChangeEventEntityRef,
+    GitHubChangeRepository, GitHubDeploymentStatusEvent, GitHubReleaseEvent,
     ParsedChangeEventEntry, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, DEFAULT_CHANGE_EVENT_TYPE,
     MAX_CHANGE_EVENTS_PER_REQUEST, MAX_CHANGE_EVENT_AGE_IN_DAYS, MAX_CHANGE_EVENT_ATTRIBUTES,
     MAX_CHANGE_EVENT_DESCRIPTION_LENGTH, MAX_CHANGE_EVENT_FUTURE_SKEW_IN_MINUTES,
     MAX_CHANGE_EVENT_TITLE_LENGTH, MAX_CHANGE_EVENT_TYPE_LENGTH, RESERVED_CHANGE_ATTRIBUTE_PREFIX,
 };
 pub use client::{
-    active_wal_inserts, collection_name, de_i64_from_str_or_num, de_u64_from_str_or_num,
-    deserialize_clickhouse_json_row, is_clickhouse_timeout_response, is_lightweight_delete_refusal,
+    active_wal_inserts, collection_name, de_u64_from_str_or_num, deserialize_clickhouse_json_row,
+    is_clickhouse_timeout_response, is_lightweight_delete_refusal,
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, BudgetedRows,
     ClickHouseClient, ClickHouseConfig, ClickHouseError, JsonRowStream, ReleaseTables,
-    RowDeletionKind, RowDeletionStatements, RowsLeft, TableCompatibilityReport, WalFlushReport,
-    DEFAULT_IDLE_CONNECTION_TTL, DEFAULT_MAX_OPEN_CONNECTIONS,
+    RowDeletionKind, RowDeletionStatements, RowsLeft, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
+    DEFAULT_MAX_OPEN_CONNECTIONS,
 };
 pub use insert_refusals::{unreadable_value, UnreadableValue};
 pub use mutable_metric::{
@@ -84,11 +87,11 @@ pub use rollup::{
     MIN_WINDOW_TO_SPLIT_MS,
 };
 pub use schema::{
-    apply_clickhouse_baseline, apply_clickhouse_migrations, builtin_clickhouse_migrations,
-    plan_clickhouse_baseline, plan_clickhouse_migrations, BaselineColumnDef, BaselineObject,
-    BaselineProjection, BaselineSkipIndex, ClickHouseBaseline, ClickHouseSchemaMigration,
-    ClickHouseSchemaPlan, ClickHouseSchemaReport, ClusterTarget, ObjectKind,
-    BUILTIN_CLICKHOUSE_MIGRATIONS, SCHEMA_MIGRATIONS_TABLE,
+    apply_clickhouse_baseline, apply_clickhouse_migrations, plan_clickhouse_baseline,
+    plan_clickhouse_migrations, BaselineColumnDef, BaselineObject, BaselineProjection,
+    BaselineSkipIndex, ClickHouseBaseline, ClickHouseSchemaMigration, ClickHouseSchemaPlan,
+    ClickHouseSchemaReport, ClusterTarget, ObjectKind, BUILTIN_CLICKHOUSE_MIGRATIONS,
+    SCHEMA_MIGRATIONS_TABLE,
 };
 pub use settings::{
     configure_query_guardrail_tiers, ClickHouseInsertSettings, InsertCompression,
@@ -109,10 +112,10 @@ pub use settings::{
 pub use statement::{
     any_kept_out_of_plan, bare_identifier, escape_clickhouse_string, escape_ilike_pattern,
     format_clickhouse_datetime, format_clickhouse_datetime64, glob_to_like_pattern,
-    holds_scrub_hash_token, holds_security_scan_word, is_kept_out_of_plan, is_scrub_hash_token,
-    parse_datetime_str, parse_datetime_value, quote_clickhouse_in_list, quote_clickhouse_string,
-    to_array_text, to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions,
-    QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH, MAX_WILDCARD_PATTERNS,
+    holds_scrub_hash_token, holds_security_scan_word, is_kept_out_of_plan, parse_datetime_str,
+    parse_datetime_value, quote_clickhouse_in_list, quote_clickhouse_string, to_array_text,
+    to_hex_pieces_with_limit, to_int32_array_text, ChParamType, ParamOptions, QualifiedColumn,
+    Statement, MAX_HEX_PARAMETER_LENGTH, MAX_WILDCARD_PATTERNS,
 };
 pub use telemetry_writer::{
     TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,
@@ -134,6 +137,7 @@ pub fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {
 
 /// Decompresses gzip-encoded `bytes`, refusing payloads whose decompressed size
 /// exceeds `max_bytes` to guard against gzip bombs.
+#[cfg(any(test, feature = "testing"))]
 pub fn gzip_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, std::io::Error> {
     let decoder = GzDecoder::new(bytes);
     let mut limited = decoder.take((max_bytes as u64).saturating_add(1));

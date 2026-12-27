@@ -368,13 +368,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut pg_indexes_out = String::with_capacity(300_000);
     let mut pg_tables_out = String::with_capacity(400_000);
     let mut table_perms_consts_out = String::with_capacity(300_000);
-    let mut pg_crud_index: Vec<(String, usize)> = Vec::new();
 
     let mut col_offset: usize = 0;
     let mut rel_offset: usize = 0;
     let mut idx_offset: usize = 0;
 
-    for (table_idx, model) in ir.postgres_models.iter().enumerate() {
+    for model in &ir.postgres_models {
         let col_start = col_offset;
         for col in &model.columns {
             let (has_declared_ac, create_id, read_id, update_id) = match &col.access_control {
@@ -538,10 +537,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             titled_delete,
         )?;
 
-        if let Some(ref crud) = model.crud_api_path {
-            pg_crud_index.push((crud.clone(), table_idx));
-        }
-
         let list_order_lit = match &model.list_order {
             Some(lo) => {
                 let keeps_id = str_lists.intern(&lo.keeps_in_order);
@@ -608,14 +603,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
-    pg_crud_index.sort_by(|a, b| a.0.cmp(&b.0));
-
     let mut ch_columns_out = String::with_capacity(120_000);
     let mut ch_tables_out = String::with_capacity(30_000);
-    let mut ch_crud_index: Vec<(String, usize)> = Vec::new();
     let mut ch_col_offset: usize = 0;
 
-    for (ch_idx, model) in ir.clickhouse_models.iter().enumerate() {
+    for model in &ir.clickhouse_models {
         let start = ch_col_offset;
         for col in &model.columns {
             let (has_declared_ac, create_id, read_id, update_id) = match &col.access_control {
@@ -671,10 +663,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ac_update = str_lists.intern(update);
         let ac_delete = str_lists.intern(delete);
 
-        if let Some(ref crud) = model.crud_api_path {
-            ch_crud_index.push((crud.clone(), ch_idx));
-        }
-
         let billing_lit = match &model.table_billing_access_control {
             Some(bac) => format!(
                 "Some(ChTableBillingAccessControl {{ create: {}, read: {}, update: {}, delete: {} }})",
@@ -718,7 +706,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ac_delete,
         )?;
     }
-    ch_crud_index.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut out = String::with_capacity(3_000_000);
     writeln!(
@@ -785,24 +772,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     out.push_str(&pg_tables_out);
     writeln!(out, "];")?;
 
-    writeln!(out, "pub static PG_CRUD_INDEX: &[(&str, usize)] = &[")?;
-    for (path, idx) in &pg_crud_index {
-        writeln!(out, "    ({path:?}, {idx}),")?;
-    }
-    writeln!(out, "];")?;
-
     writeln!(out, "pub static CH_COLUMNS: &[ChColumnDescriptor] = &[")?;
     out.push_str(&ch_columns_out);
     writeln!(out, "];")?;
 
     writeln!(out, "pub static CH_TABLES: &[ChTableDescriptor] = &[")?;
     out.push_str(&ch_tables_out);
-    writeln!(out, "];")?;
-
-    writeln!(out, "pub static CH_CRUD_INDEX: &[(&str, usize)] = &[")?;
-    for (path, idx) in &ch_crud_index {
-        writeln!(out, "    ({path:?}, {idx}),")?;
-    }
     writeln!(out, "];")?;
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
