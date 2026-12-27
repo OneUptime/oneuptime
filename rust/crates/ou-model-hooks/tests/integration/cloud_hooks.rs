@@ -300,6 +300,66 @@ async fn an_off_hours_schedule_reads_its_hours_one_way() -> TestResult {
     Ok(())
 }
 
+/// A schedule that is switched on, or picks others from then on, has no last run, so that its
+/// next run is its first. Any other change leaves it one, and so does a save of what stands there.
+#[tokio::test]
+async fn an_off_hours_schedule_that_is_switched_on_or_picks_others_begins_anew() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = seeded(&pool).await?;
+    let schedules = table("CloudOffHoursSchedule")?;
+    let nights = json!({
+        "name": "Nights", "tagKey": "env", "tagValue": "dev", "cloudAccountId": ACCOUNT,
+        "stopsDatabases": false,
+    });
+    let nights = create(&service, schedules, of_project(nights)).await?;
+    let weekends =
+        json!({"name": "Weekends", "tagKey": "env", "tagValue": "test", "isEnabled": false});
+    let weekends = create(&service, schedules, of_project(weekends)).await?;
+    let has_last_run = async |id: Uuid| {
+        let at = text_of(&pool, "CloudOffHoursSchedule", "lastRunAt", id).await;
+        at.map(|at| at.is_some())
+    };
+
+    let as_it_stands = json!({
+        "isEnabled": true, "tagKey": " env ", "tagValue": "dev", "cloudAccount": {"_id": ACCOUNT},
+        "stopsInstances": true, "stopsDatabases": false,
+    });
+    let other_hours = json!({
+        "name": "Evenings", "stopTime": "18:00", "timezone": "Europe/Berlin",
+        "workingDays": ["Monday"],
+    });
+    for (edit, keeps_its_last_run) in [
+        (as_it_stands, true),
+        (other_hours, true),
+        (json!({"stopsInstances": false}), true),
+        (json!({"stopsInstances": true}), false),
+        (json!({"stopsDatabases": true}), false),
+        (json!({"isEnabled": false}), true),
+        (json!({"isEnabled": true}), false),
+        (json!({"tagKey": "stage"}), false),
+        (json!({"tagValue": "Dev"}), false),
+        (json!({"cloudAccountId": OTHER_ACCOUNT}), false),
+        (json!({"cloudAccount": null}), false),
+    ] {
+        sqlx::query(r#"UPDATE "CloudOffHoursSchedule" SET "lastRunAt" = NOW()"#)
+            .execute(&pool)
+            .await?;
+        update(&service, schedules, by_id(nights), edit.clone()).await?;
+        assert_eq!(has_last_run(nights).await?, keeps_its_last_run, "{edit}");
+        assert!(has_last_run(weekends).await?);
+    }
+
+    // Both are switched on at once: the one that is on already goes on as it was.
+    sqlx::query(r#"UPDATE "CloudOffHoursSchedule" SET "lastRunAt" = NOW()"#)
+        .execute(&pool)
+        .await?;
+    let both = json!({ "projectId": PROJECT });
+    update(&service, schedules, both, json!({"isEnabled": true})).await?;
+    assert!(has_last_run(nights).await?);
+    assert!(!has_last_run(weekends).await?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_view_made_per_tag_value_keeps_a_tag_key() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

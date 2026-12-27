@@ -2,12 +2,17 @@
 //! of a schedule (`CloudOffHoursScheduleService`): its hours, days, time zone and tag are
 //! checked as they are written, so a schedule never reads its hours one way and stops
 //! resources another. A new schedule runs its resources Monday to Friday, 08:00 to 19:00,
-//! in UTC, unless it says otherwise.
+//! in UTC, unless it says otherwise. One that is switched on, or given others to stop, begins
+//! anew: its next run is its first.
 
+use crate::common::select_of;
 use crate::js;
 use async_trait::async_trait;
-use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
+use ou_db_pg::{
+    relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
+};
 use serde_json::Value;
+use uuid::Uuid;
 
 /// The days resources run on, as a new schedule starts.
 pub const CLOUD_OFF_HOURS_DEFAULT_DAYS: [&str; 5] =
@@ -38,6 +43,13 @@ const SCHEDULE_COLUMNS: [&str; 6] = [
     "tagKey",
     "tagValue",
 ];
+
+/// The switches with which a schedule stops more once they are on.
+const SWITCHES: [&str; 3] = ["isEnabled", "stopsInstances", "stopsDatabases"];
+/// The tag that picks a schedule's resources.
+const TAG: [&str; 2] = ["tagKey", "tagValue"];
+/// The one account a schedule reads, or none for every account.
+const ACCOUNT: &str = "cloudAccountId";
 
 /// `readCloudOffHoursClock`: "08:00" as minutes after midnight, or `None` when it is not a
 /// time on a 24-hour clock.
@@ -138,6 +150,43 @@ fn assert_fits(values: &PgRow) -> Result<(), DbError> {
     schedule_problem(values).map_or(Ok(()), |problem| Err(DbError::BadData(problem)))
 }
 
+/// Whether a schedule held as `before` begins anew with what an update writes: it is switched
+/// on, or picks others from then on. A value written as it was changes nothing.
+fn begins_anew(before: &PgRow, written: &PgRow) -> bool {
+    let is_on = |schedule: &PgRow, switch: &str| schedule.get(switch) == Some(&Value::Bool(true));
+    let account_of = |schedule: &PgRow| {
+        let account = schedule.get(ACCOUNT).and_then(relation_id::read);
+        account.map(|id| id.to_ascii_lowercase())
+    };
+    SWITCHES
+        .iter()
+        .any(|switch| is_on(written, switch) && !is_on(before, switch))
+        || TAG.iter().any(|column| {
+            written.contains_key(*column) && written.get(*column) != before.get(*column)
+        })
+        || (written.contains_key(ACCOUNT) && account_of(written) != account_of(before))
+}
+
+/// Takes the last run off each of `schedules` that begins anew with the update: with none it
+/// does what a new schedule does, and its next run outside working hours stops what it picks.
+fn forget_last_runs(schedules: &[PgRow], update_by: &mut UpdateBy) {
+    let begin_anew: Vec<String> = schedules
+        .iter()
+        .filter(|schedule| begins_anew(schedule, &update_by.data))
+        .filter_map(|schedule| relation_id::read(schedule.get("_id")?))
+        .filter_map(|id| Some(format!("'{}'", Uuid::parse_str(&id).ok()?)))
+        .collect();
+    if !begin_anew.is_empty() {
+        let last_run = format!(
+            r#"CASE WHEN "_id" IN ({}) THEN NULL ELSE "lastRunAt" END"#,
+            begin_anew.join(", ")
+        );
+        update_by
+            .row_write_sql
+            .insert("lastRunAt".to_string(), last_run);
+    }
+}
+
 /// The hooks of `CloudOffHoursSchedule`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CloudOffHoursScheduleHooks;
@@ -184,7 +233,7 @@ impl ModelHooks for CloudOffHoursScheduleHooks {
     /// itself (the start it is compared with is read by the form, which writes both).
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let data = &mut update_by.data;
@@ -201,6 +250,12 @@ impl ModelHooks for CloudOffHoursScheduleHooks {
             written.insert(column.to_string(), value);
         }
         assert_fits(&written)?;
+        let compared = [&["_id", ACCOUNT][..], &SWITCHES, &TAG].concat();
+        let schedules = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select_of(&compared))
+            .await?;
+        forget_last_runs(&schedules, &mut update_by);
         Ok(OnUpdate::new(update_by))
     }
 }
