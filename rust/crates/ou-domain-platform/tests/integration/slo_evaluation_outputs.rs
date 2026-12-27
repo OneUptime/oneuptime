@@ -42,11 +42,13 @@ use ou_domain_platform::security_data_hooks::slo_left_open::{
 use ou_domain_platform::security_data_hooks::{
     register_model_hooks as register_platform_hooks, SecurityDataHookDeps,
 };
+use ou_domain_platform::slo_metric_counting::count_recent_metric_events;
 use ou_domain_platform::slo_metrics::{
     SLO_BURN_RATE_METRIC, SLO_ERROR_BUDGET_REMAINING_PERCENT_METRIC,
     SLO_ERROR_BUDGET_REMAINING_SECONDS_METRIC, SLO_METRICS, SLO_SLI_PERCENT_METRIC,
     SLO_STATUS_METRIC, SLO_TARGET_PERCENT_METRIC,
 };
+use ou_domain_platform::state::{SloMetricKind, SloMetricQueryConfig};
 use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -3446,5 +3448,126 @@ async fn an_slo_that_changed() -> TestResult {
     let evaluated = run_job(&deps).await?;
     assert_eq!(evaluated.records_processed, 1, "{}", evaluated.summary);
     assert_eq!(told(measured), 2);
+    Ok(())
+}
+
+/// Live ClickHouse release-check counting via `count_recent_metric_events`: empty/reversed
+/// bounds return `(0, 0)`, cumulative counter increases count good vs total in `[from, to)`,
+/// and `service_version` narrows counts to one `resource.service.version`.
+#[tokio::test]
+async fn count_recent_metric_events_counts_counter_increases_and_service_version() -> TestResult {
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let project_id = Uuid::new_v4();
+    let checkout = Uuid::new_v4();
+    let config = SloMetricQueryConfig {
+        metric_name: "HTTP.Server.Requests".to_string(),
+        kind: SloMetricKind::Counter,
+        good_filter: Some("http.response.status_code:<500".to_string()),
+        good_at_or_under: None,
+        filter: None,
+    };
+    let now = Utc::now();
+    let from = now - Duration::minutes(15);
+
+    // Boundary cases: no services or inverted range return (0, 0) without querying.
+    assert_eq!(
+        count_recent_metric_events(
+            &ch,
+            &project_id.to_string(),
+            &[],
+            &config,
+            (from, now),
+            None
+        )
+        .await?,
+        (0, 0)
+    );
+    assert_eq!(
+        count_recent_metric_events(
+            &ch,
+            &project_id.to_string(),
+            &[checkout.to_string()],
+            &config,
+            (now, from),
+            None,
+        )
+        .await?,
+        (0, 0)
+    );
+
+    let point = |attributes, minutes_ago, value| MetricPoint {
+        service_id: checkout,
+        name: "http.server.requests",
+        kind: "Sum",
+        temporality: "Cumulative",
+        attributes,
+        minutes_ago,
+        value,
+        count: "NULL",
+        bucket_counts: "[]",
+        explicit_bounds: "[]",
+    };
+    seed_metric_points(
+        &ch,
+        project_id,
+        &[
+            // v1: good increases by 40 (10 -> 50), bad increases by 10 (5 -> 15).
+            point(
+                "map('http.response.status_code', '200', 'resource.service.version', '1.0.0')",
+                20,
+                "10",
+            ),
+            point(
+                "map('http.response.status_code', '200', 'resource.service.version', '1.0.0')",
+                5,
+                "50",
+            ),
+            point(
+                "map('http.response.status_code', '503', 'resource.service.version', '1.0.0')",
+                20,
+                "5",
+            ),
+            point(
+                "map('http.response.status_code', '503', 'resource.service.version', '1.0.0')",
+                5,
+                "15",
+            ),
+            // v2: good increases by 20 (0 -> 20).
+            point(
+                "map('http.response.status_code', '200', 'resource.service.version', '2.0.0')",
+                20,
+                "0",
+            ),
+            point(
+                "map('http.response.status_code', '200', 'resource.service.version', '2.0.0')",
+                4,
+                "20",
+            ),
+        ],
+    )
+    .await?;
+
+    let services = [checkout.to_string()];
+    let (all_good, all_total) = count_recent_metric_events(
+        &ch,
+        &project_id.to_string(),
+        &services,
+        &config,
+        (from, now),
+        None,
+    )
+    .await?;
+    assert_eq!((all_good, all_total), (60, 70));
+
+    let (v2_good, v2_total) = count_recent_metric_events(
+        &ch,
+        &project_id.to_string(),
+        &services,
+        &config,
+        (from, now),
+        Some("2.0.0"),
+    )
+    .await?;
+    assert_eq!((v2_good, v2_total), (20, 20));
     Ok(())
 }

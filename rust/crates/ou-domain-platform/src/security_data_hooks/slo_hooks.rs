@@ -465,47 +465,11 @@ impl ModelHooks for SloValidationAndCleanupHooks {
 // ServiceLevelObjectiveBurnRateRule Hooks
 // ============================================================================
 
-fn validate_burn_rate_rule_fields(data: &PgRow) -> Result<(), DbError> {
-    if let Some(v) = data.get("burnRateThreshold").filter(|v| !v.is_null()) {
-        let n = v
-            .as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-            .ok_or_else(|| {
-                DbError::BadData("burnRateThreshold must be a number greater than 0.".to_string())
-            })?;
-        if !n.is_finite() || n <= 0.0 {
-            return Err(DbError::BadData(
-                "burnRateThreshold must be greater than 0.".to_string(),
-            ));
-        }
-    }
-    let long_w = data.get("longWindowInMinutes").and_then(Value::as_i64);
-    let short_w = data.get("shortWindowInMinutes").and_then(Value::as_i64);
-    if let Some(lw) = long_w {
-        if lw <= 0 {
-            return Err(DbError::BadData(
-                "longWindowInMinutes must be a positive whole number.".to_string(),
-            ));
-        }
-    }
-    if let Some(sw) = short_w {
-        if sw <= 0 {
-            return Err(DbError::BadData(
-                "shortWindowInMinutes must be a positive whole number.".to_string(),
-            ));
-        }
-    }
-    if let (Some(lw), Some(sw)) = (long_w, short_w) {
-        if sw > lw {
-            return Err(DbError::BadData(
-                "shortWindowInMinutes cannot be greater than longWindowInMinutes.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Hooks for `ServiceLevelObjectiveBurnRateRule` (`#14461`).
+///
+/// Field validation (`burnRateThreshold`, `longWindowInMinutes`, `shortWindowInMinutes`,
+/// templates, and output flags) is owned by `ou-model-hooks` (`settings_checks::slo_records`),
+/// which runs before additional hooks on both create and update.
 #[derive(Debug, Clone)]
 pub struct SloBurnRateRuleHooks {
     deps: SecurityDataHookDeps,
@@ -520,15 +484,6 @@ impl SloBurnRateRuleHooks {
 
 #[async_trait]
 impl ModelHooks for SloBurnRateRuleHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_burn_rate_rule_fields(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
@@ -551,7 +506,6 @@ impl ModelHooks for SloBurnRateRuleHooks {
         ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        validate_burn_rate_rule_fields(&update_by.data)?;
         before_sources_update(ctx, SourceKind::BurnRateRule, update_by).await
     }
 
@@ -596,26 +550,11 @@ impl ModelHooks for SloBurnRateRuleHooks {
 // ServiceLevelObjectiveErrorBudgetPolicyTier Hooks
 // ============================================================================
 
-fn validate_policy_tier_fields(data: &PgRow) -> Result<(), DbError> {
-    if let Some(v) = data.get("thresholdPercentage").filter(|v| !v.is_null()) {
-        let n = v
-            .as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-            .ok_or_else(|| {
-                DbError::BadData(
-                    "thresholdPercentage must be a number between 0 and 100.".to_string(),
-                )
-            })?;
-        if !n.is_finite() || !(0.0..=100.0).contains(&n) {
-            return Err(DbError::BadData(
-                "thresholdPercentage must be between 0 and 100.".to_string(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Hooks for `ServiceLevelObjectiveErrorBudgetPolicyTier` (`#14461`).
+///
+/// Field validation (`thresholdPercentage`, `name`, `whatWeDo`, templates, and per-SLO
+/// threshold uniqueness) is owned by `ou-model-hooks` (`settings_checks::slo_records`),
+/// which runs before additional hooks on both create and update.
 #[derive(Debug, Clone)]
 pub struct SloErrorBudgetPolicyTierHooks {
     deps: SecurityDataHookDeps,
@@ -630,15 +569,6 @@ impl SloErrorBudgetPolicyTierHooks {
 
 #[async_trait]
 impl ModelHooks for SloErrorBudgetPolicyTierHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        validate_policy_tier_fields(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
@@ -661,7 +591,6 @@ impl ModelHooks for SloErrorBudgetPolicyTierHooks {
         ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        validate_policy_tier_fields(&update_by.data)?;
         before_sources_update(ctx, SourceKind::PolicyTier, update_by).await
     }
 
