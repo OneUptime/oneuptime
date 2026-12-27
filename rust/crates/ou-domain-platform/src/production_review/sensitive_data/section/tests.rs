@@ -1554,3 +1554,27 @@ async fn live_pg_sensitive_data_section_reads_custom_types_stores_telemetry_rum_
         .is_none()));
     Ok(())
 }
+
+#[test]
+fn provider_of_resource_classifies_aws_azure_gcp_and_unknown_types() {
+    assert_eq!(provider_of_resource("aws_s3_bucket"), Some(provider::AWS));
+    assert_eq!(provider_of_resource("AWS::S3::Bucket"), Some(provider::AWS));
+    assert_eq!(
+        provider_of_resource("azurerm_storage_account"),
+        Some(provider::AZURE)
+    );
+    assert_eq!(
+        provider_of_resource("Microsoft.Storage/storageAccounts"),
+        Some(provider::AZURE)
+    );
+    assert_eq!(
+        provider_of_resource("azure_sql_server"),
+        Some(provider::AZURE)
+    );
+    assert_eq!(
+        provider_of_resource("google_storage_bucket"),
+        Some(provider::GCP)
+    );
+    assert_eq!(provider_of_resource("gcp_sql_db"), Some(provider::GCP));
+    assert_eq!(provider_of_resource("digitalocean_spaces"), None);
+}

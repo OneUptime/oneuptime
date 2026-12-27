@@ -1474,4 +1474,65 @@ mod tests {
         let filters = build_metric_scrub_filters("person-name", "customer_name", None, None);
         assert!(filters.is_empty());
     }
+
+    #[test]
+    fn legacy_fallback_candidate_covers_builtins_sensitive_keys_custom_and_refusal() {
+        let log_body = ScrubTarget {
+            signal: ScrubRuleSignal::Log,
+            field: ScrubbedField::Body,
+            key: None,
+        };
+        let email = plan_legacy_fallback_candidate("email-address", "body", &log_body);
+        assert!(email.is_ok(), "{email:?}");
+        if let Ok(candidate) = email {
+            assert_eq!(candidate.pattern_type, "email");
+            assert_eq!(candidate.scrub_action, "mask");
+            assert_eq!(candidate.fields_to_scrub, "body");
+        }
+
+        let ip = plan_legacy_fallback_candidate("ip-address", "body", &log_body);
+        assert!(ip.is_ok(), "{ip:?}");
+        if let Ok(candidate) = ip {
+            assert_eq!(candidate.pattern_type, "ipAddress");
+            assert_eq!(candidate.scrub_action, "redact");
+        }
+
+        let log_secret_attr = ScrubTarget {
+            signal: ScrubRuleSignal::Log,
+            field: ScrubbedField::Attributes,
+            key: Some("password".to_string()),
+        };
+        let sensitive_log =
+            plan_legacy_fallback_candidate("person-name", "attributes.password", &log_secret_attr);
+        assert!(sensitive_log.is_ok(), "{sensitive_log:?}");
+        if let Ok(candidate) = sensitive_log {
+            assert_eq!(candidate.pattern_type, "sensitiveKeys");
+            assert_eq!(candidate.fields_to_scrub, "attributes");
+        }
+
+        let span_secret_attr = ScrubTarget {
+            signal: ScrubRuleSignal::Trace,
+            field: ScrubbedField::Attributes,
+            key: Some("password".to_string()),
+        };
+        let sensitive_span =
+            plan_legacy_fallback_candidate("person-name", "attributes.password", &span_secret_attr);
+        assert!(sensitive_span.is_ok(), "{sensitive_span:?}");
+        if let Ok(candidate) = sensitive_span {
+            assert_eq!(candidate.pattern_type, "sensitiveKeys");
+            assert_eq!(candidate.fields_to_scrub, "all");
+        }
+
+        // Built-in data type without a built-in pattern type falls back to a custom regex.
+        let token = plan_legacy_fallback_candidate("github-token", "body", &log_body);
+        assert!(token.is_ok(), "{token:?}");
+        if let Ok(candidate) = token {
+            assert_eq!(candidate.pattern_type, "custom");
+            assert!(candidate.custom_regex.is_some());
+        }
+
+        // Context-only type on body cannot be scrubbed without hiding non-sensitive data.
+        let refused = plan_legacy_fallback_candidate("person-name", "body", &log_body);
+        assert!(matches!(refused, Err(DbError::BadData(_))));
+    }
 }
