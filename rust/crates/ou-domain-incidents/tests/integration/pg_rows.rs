@@ -374,8 +374,9 @@ async fn an_incident_node_s_tables_refuse_is_not_written() -> TestResult {
     };
     assert_eq!(
         store.upsert_incident(elsewhere).await,
-        Err(DomainError::ServiceUnavailable(
-            ou_domain_incidents::pg::STORE_UNAVAILABLE_MESSAGE.to_string()
+        Err(DomainError::BadData(
+            "This request references Project that does not exist. Please check the request and try again."
+                .to_string()
         ))
     );
     assert!(store.get_incident(INCIDENT).await?.is_none());
