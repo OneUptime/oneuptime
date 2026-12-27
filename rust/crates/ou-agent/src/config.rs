@@ -174,7 +174,7 @@ pub fn parse_collector_list(raw: &str) -> Result<Vec<CollectorKind>, ConfigError
 }
 
 /// Backward-compatible `config.json` schema used by `agents/InfrastructureAgent`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostConfigFile {
     /// Server monitor secret key.
     #[serde(default)]
@@ -194,6 +194,33 @@ pub struct HostConfigFile {
     /// Optional proxy password.
     #[serde(default)]
     pub proxy_password: String,
+}
+
+impl std::fmt::Debug for HostConfigFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostConfigFile")
+            .field(
+                "secret_key",
+                &if self.secret_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("oneuptime_url", &self.oneuptime_url)
+            .field("proxy_url", &self.proxy_url)
+            .field("proxy_port", &self.proxy_port)
+            .field("proxy_username", &self.proxy_username)
+            .field(
+                "proxy_password",
+                &if self.proxy_password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .finish()
+    }
 }
 
 impl HostConfigFile {
@@ -1358,5 +1385,46 @@ mod tests {
             Some(".svc,.cluster.local,localhost")
         );
         Ok(())
+    }
+
+    #[test]
+    fn debug_output_redacts_agent_credentials() {
+        let host_cfg = HostConfigFile {
+            secret_key: "host-secret-key-111".to_string(),
+            oneuptime_url: "https://oneuptime.example.com".to_string(),
+            proxy_url: "http://proxy.internal".to_string(),
+            proxy_port: "8080".to_string(),
+            proxy_username: "proxy-user".to_string(),
+            proxy_password: "proxy-secret-pw-222".to_string(),
+        };
+        let host_dbg = format!("{host_cfg:?}");
+        assert!(host_dbg.contains("[REDACTED]"));
+        assert!(!host_dbg.contains("host-secret-key-111"));
+        assert!(!host_dbg.contains("proxy-secret-pw-222"));
+
+        let pve_cfg = crate::proxmox::ProxmoxClientConfig {
+            candidates: vec!["https://pve.internal:8006".to_string()],
+            token_id: Some("monitoring@pve!oneuptime".to_string()),
+            token_secret: Some("pve-secret-token-333".to_string()),
+            verify_tls: true,
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let pve_dbg = format!("{pve_cfg:?}");
+        assert!(pve_dbg.contains("[REDACTED]"));
+        assert!(!pve_dbg.contains("pve-secret-token-333"));
+
+        let report = crate::host::ServerMonitorReport {
+            secret_key: "monitor-secret-key-444".to_string(),
+            basic_infrastructure_metrics: crate::host::BasicInfrastructureMetrics::default(),
+            request_received_at: "2026-01-01T00:00:00.000Z".to_string(),
+            only_check_request_received_at: false,
+            processes: None,
+            watched_processes: None,
+            hostname: "web-01".to_string(),
+            agent_version: "18.8.0".to_string(),
+        };
+        let report_dbg = format!("{report:?}");
+        assert!(report_dbg.contains("[REDACTED]"));
+        assert!(!report_dbg.contains("monitor-secret-key-444"));
     }
 }

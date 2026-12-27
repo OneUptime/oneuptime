@@ -234,7 +234,7 @@ pub fn parse_monitors_due_hint(headers: &HeaderMap) -> MonitorsDueHint {
 }
 
 /// Control-plane HTTP client for talking to OneUptime's `/probe-ingest` routes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProbeApiClient {
     ingest_base_url: String,
     oneuptime_base_url: String,
@@ -251,6 +251,25 @@ pub struct ProbeApiClient {
     trusted_cas: TrustedCas,
     proxy: ProbeProxy,
     recent_problems: ProbeRecentProblemsTracker,
+}
+
+impl std::fmt::Debug for ProbeApiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeApiClient")
+            .field("ingest_base_url", &self.ingest_base_url)
+            .field("probe_key", &"[REDACTED]")
+            .field(
+                "register_probe_key",
+                &self.register_probe_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("probe_name", &self.probe_name)
+            .field("probe_description", &self.probe_description)
+            .field("probe_version", &self.probe_version)
+            .field("gzip_refused_for", &self.gzip_refused_for)
+            .field("slow_request_threshold", &self.slow_request_threshold)
+            .field("request_timeout", &self.request_timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProbeApiClient {

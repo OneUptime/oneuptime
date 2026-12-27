@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const MAX_REPLY_BYTES: usize = 64 * 1024 * 1024;
 
 /// What a connection needs.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RespConnectOptions {
     pub host: String,
     pub port: u16,
@@ -24,6 +24,26 @@ pub struct RespConnectOptions {
     pub password: String,
     pub tls: super::net::DatabaseTlsOptions,
     pub client_name: String,
+}
+
+impl std::fmt::Debug for RespConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RespConnectOptions")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("tls", &self.tls)
+            .field("client_name", &self.client_name)
+            .finish()
+    }
 }
 
 /// One reply, or the server's error.
@@ -269,5 +289,23 @@ mod tests {
             b"*3\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n$10\r\nmax memory\r\n".to_vec()
         );
         Ok(())
+    }
+
+    #[test]
+    fn resp_connect_options_debug_redacts_password() {
+        let opts = RespConnectOptions {
+            host: "redis.internal".to_string(),
+            port: 6379,
+            username: "default".to_string(),
+            password: "super-secret-redis-pw".to_string(),
+            tls: super::super::net::DatabaseTlsOptions {
+                mode: super::super::settings::DatabaseTlsMode::Off,
+                ca: None,
+            },
+            client_name: "oneuptime".to_string(),
+        };
+        let dbg = format!("{opts:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("super-secret-redis-pw"));
     }
 }

@@ -162,7 +162,7 @@ pub fn derive_pve_identity(id: &str) -> PveIdentityAttributes {
 }
 
 /// Configuration for [`ProxmoxClient`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProxmoxClientConfig {
     /// Candidate node host/URLs in failover priority order (`PVE_HOST`, then `PVE_NODES`).
     pub candidates: Vec<String>,
@@ -174,6 +174,21 @@ pub struct ProxmoxClientConfig {
     pub verify_tls: bool,
     /// Per-request timeout.
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for ProxmoxClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxmoxClientConfig")
+            .field("candidates", &self.candidates)
+            .field("token_id", &self.token_id)
+            .field(
+                "token_secret",
+                &self.token_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("verify_tls", &self.verify_tls)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// Native Proxmox VE REST API client with quorum-aware failover.

@@ -603,7 +603,7 @@ pub fn normalize_watched_processes(raw: &WatchedProcesses) -> WatchedProcesses {
 }
 
 /// Exact JSON body inside `{"serverMonitorResponse": ...}`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMonitorReport {
     /// Monitor secret key.
@@ -625,6 +625,27 @@ pub struct ServerMonitorReport {
     /// Agent version string.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent_version: String,
+}
+
+impl std::fmt::Debug for ServerMonitorReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerMonitorReport")
+            .field("secret_key", &"[REDACTED]")
+            .field(
+                "basic_infrastructure_metrics",
+                &self.basic_infrastructure_metrics,
+            )
+            .field("request_received_at", &self.request_received_at)
+            .field(
+                "only_check_request_received_at",
+                &self.only_check_request_received_at,
+            )
+            .field("processes", &self.processes)
+            .field("watched_processes", &self.watched_processes)
+            .field("hostname", &self.hostname)
+            .field("agent_version", &self.agent_version)
+            .finish()
+    }
 }
 
 /// Wire envelope posted to `/server-monitor/response/ingest/<secret_key>`.

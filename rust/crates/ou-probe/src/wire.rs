@@ -160,7 +160,7 @@ fn parse_datetime_value(val: &Value) -> Option<DateTime<Utc>> {
 /// Field declaration order is **protocol-critical**: `"probeKey"` MUST be first
 /// and `"probeId"` MUST be second so `ProbeReportOpening` can read credentials
 /// from the leading bytes of large uploads without parsing the full JSON payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeAuthBody {
     /// Shared secret key (`"probeKey"` — MUST be serialized first).
     #[serde(rename = "probeKey")]
@@ -174,6 +174,17 @@ pub struct ProbeAuthBody {
     /// Semantic version string of this probe build.
     #[serde(rename = "probeVersion")]
     pub probe_version: String,
+}
+
+impl std::fmt::Debug for ProbeAuthBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeAuthBody")
+            .field("probe_key", &"[REDACTED]")
+            .field("probe_id", &self.probe_id)
+            .field("probe_capabilities", &self.probe_capabilities)
+            .field("probe_version", &self.probe_version)
+            .finish()
+    }
 }
 
 impl ProbeAuthBody {

@@ -48,7 +48,7 @@ pub(super) const CLICKHOUSE_FOREIGN_ENGINES: &[&str] = &[
 ];
 
 /// Parsed ClickHouse HTTP connection (`ClickHouseConnection` in `ClickHouseHttpApi.ts`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ClickHouseConnection {
     /// Whether HTTPS is used.
     pub secure: bool,
@@ -62,6 +62,26 @@ pub struct ClickHouseConnection {
     pub password: String,
     /// Optional single database filter.
     pub database: Option<String>,
+}
+
+impl std::fmt::Debug for ClickHouseConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClickHouseConnection")
+            .field("secure", &self.secure)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field(
+                "password",
+                &if self.password.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("database", &self.database)
+            .finish()
+    }
 }
 
 pub(super) fn is_valid_clickhouse_host(host: &str) -> bool {

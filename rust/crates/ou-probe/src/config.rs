@@ -102,7 +102,7 @@ pub struct ProbeHelmDeployment {
 }
 
 /// Complete validated probe configuration matching `packages/Probe/Config.ts`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeConfig {
     /// Base OneUptime URL (`ONEUPTIME_URL` or `PROBE_INGEST_URL` stripped of `/probe-ingest`).
     pub oneuptime_base_url: String,
@@ -319,6 +319,47 @@ pub struct ProbeConfig {
     pub proxy: ProbeProxy,
     /// Non-fatal configuration warnings collected while parsing.
     pub warnings: Vec<ConfigWarning>,
+}
+
+impl std::fmt::Debug for ProbeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn header_names(headers: &BTreeMap<String, String>) -> Vec<&str> {
+            headers.keys().map(String::as_str).collect()
+        }
+        f.debug_struct("ProbeConfig")
+            .field("oneuptime_base_url", &self.oneuptime_base_url)
+            .field("probe_ingest_url", &self.probe_ingest_url)
+            .field("probe_id", &self.probe_id)
+            .field("probe_key", &"[REDACTED]")
+            .field(
+                "register_probe_key",
+                &self.register_probe_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("probe_name", &self.probe_name)
+            .field("hostname", &self.hostname)
+            .field("bind_host", &self.bind_host)
+            .field("port", &self.port)
+            .field("probe_version", &self.probe_version)
+            .field(
+                "browser_runner_key",
+                &self.browser_runner_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("otlp_headers_keys", &header_names(&self.otlp_headers))
+            .field(
+                "otlp_traces_headers_keys",
+                &header_names(&self.otlp_traces_headers),
+            )
+            .field(
+                "otlp_metrics_headers_keys",
+                &header_names(&self.otlp_metrics_headers),
+            )
+            .field(
+                "otlp_logs_headers_keys",
+                &header_names(&self.otlp_logs_headers),
+            )
+            .field("warnings", &self.warnings)
+            .finish_non_exhaustive()
+    }
 }
 
 struct MonitoringSettings {
@@ -2127,6 +2168,73 @@ mod tests {
         assert_eq!(oob.discovery_progress_interval_ms, 30_000);
         assert_eq!(oob.discovery_reverse_dns_budget_ms, 0);
         assert_eq!(oob.discovery_netbios_max_hosts, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn debug_output_redacts_probe_and_connector_credentials(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-redact-1"),
+            ("PROBE_KEY", "probe-secret-key-999"),
+            ("REGISTER_PROBE_KEY", "register-secret-key-888"),
+            ("PROBE_BROWSER_RUNNER_KEY", "runner-secret-key-777"),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                "x-oneuptime-token=otlp-secret-hdr-666",
+            ),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(cfg_dbg.contains("[REDACTED]"));
+        for secret in [
+            "probe-secret-key-999",
+            "register-secret-key-888",
+            "runner-secret-key-777",
+            "otlp-secret-hdr-666",
+        ] {
+            assert!(!cfg_dbg.contains(secret), "leaked {secret} in {cfg_dbg}");
+        }
+
+        let client = crate::client::ProbeApiClient::new(&cfg)?;
+        let client_dbg = format!("{client:?}");
+        assert!(client_dbg.contains("[REDACTED]"));
+        assert!(!client_dbg.contains("probe-secret-key-999"));
+        assert!(!client_dbg.contains("register-secret-key-888"));
+
+        let auth_body = crate::wire::ProbeAuthBody {
+            probe_key: "wire-secret-key-555".to_string(),
+            probe_id: "probe-redact-1".to_string(),
+            probe_capabilities: Vec::new(),
+            probe_version: "18.8.0".to_string(),
+        };
+        let auth_dbg = format!("{auth_body:?}");
+        assert!(auth_dbg.contains("[REDACTED]"));
+        assert!(!auth_dbg.contains("wire-secret-key-555"));
+
+        let search_conn = crate::data_security::SearchConnection {
+            base_url: "https://search.internal:9200".to_string(),
+            is_https: true,
+            authorization: Some("Basic c2VjcmV0OnBhc3M=".to_string()),
+            danger_accept_invalid_certs: false,
+            ca_certificate_pem: None,
+        };
+        let search_dbg = format!("{search_conn:?}");
+        assert!(search_dbg.contains("[REDACTED]"));
+        assert!(!search_dbg.contains("c2VjcmV0OnBhc3M="));
+
+        let ch_conn = crate::data_observability::ClickHouseConnection {
+            secure: true,
+            host: "ch.internal".to_string(),
+            port: 8443,
+            user: "reader".to_string(),
+            password: "clickhouse-secret-pw-444".to_string(),
+            database: Some("default".to_string()),
+        };
+        let ch_dbg = format!("{ch_conn:?}");
+        assert!(ch_dbg.contains("[REDACTED]"));
+        assert!(!ch_dbg.contains("clickhouse-secret-pw-444"));
         Ok(())
     }
 }
