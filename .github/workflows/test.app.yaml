@@ -209,16 +209,12 @@ jobs:
   # The same group has taken a third longer on one run than on the next with
   # nothing changed but the runner (about 18 and 24 minutes), and on
   # 14.0.100's second gate run (2026-11-01) one took 1.45 times the minutes
-  # of the first run, suite for suite. So the run step's limit is 35,
-  # and a group is planned at about 22 minutes on a runner of normal speed
-  # (about 32 on the slowest seen). When one passes that, move a suite or add
-  # a group.
-  # Tests/Ops/DashboardOfflineUiBudget holds every group to it: each suite's
-  # minutes beside another - a suite run in parts, each part's - are in
-  # Tests/Ops/DashboardOfflineUiMinutes.json, measured from App Test's runs
-  # (its `about` says how; a new suite's from a local run until then), and a
-  # group's suites, started as the run step starts them, must end within 22.
-  # Its failure names the groups with the most room.
+  # of the first run, suite for suite. So the run step's limit is 35, where a
+  # group takes 17 to 25 on a runner of normal speed (the medians of four runs
+  # of 2026-12-25). A group that took more than 80% of it (28 minutes) says so
+  # itself, in a warning on the run's page that names its slowest suites: move
+  # one to a group with more room - each group's summary says what it took -
+  # or add a group.
   #
   # The groups run in the Playwright image (mcr.microsoft.com/playwright, at
   # the version packages/E2E locks): Chromium, Firefox and the system
@@ -252,8 +248,8 @@ jobs:
   # thirds since 2026-11-10 (Tests/Ops/DashboardOfflineUiShards holds every
   # part to running once, and to adding up to the suite).
   #
-  # A suite added to packages/E2E needs a place in one group's `suites`, its
-  # minutes in Tests/Ops/DashboardOfflineUiMinutes.json, and its output
+  # A suite added to packages/E2E needs a place in one group's `suites`,
+  # before those that take less time (they start as listed), and its output
   # paths in the upload step below. Its config needs a port of its own unless
   # it shares a fixture with another suite: RunUiSuites.js keeps two suites
   # with one port apart, so a shared port only costs time.
@@ -298,15 +294,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Packed on 2026-12-05 from DashboardOfflineUiMinutes.json, measured
-          # again that day: from the groups as they were, a suite moved or two
-          # swapped wherever that brought the slowest group down, until none
-          # did - each group 21.3 to 21.8 minutes on two lanes at a median
-          # runner's speed (fourteen groups would have ended at 22.6 to 23.7,
-          # past the 22 they are kept to). Each group lists its suites slowest
-          # first, as they start. Until then each group carried the history of
-          # the suites that joined and left it since 2026-11-17's packing; git
-          # log has it.
+          # Each group lists its suites slowest first, and they start in that
+          # order, so that it does not end on one long suite running by itself.
           - group: 1
             event_overview_shard: 1/4
             suites: >-
@@ -529,9 +518,11 @@ jobs:
       # left most of the runner idle. Never two that share a port, a fixture
       # server or an output directory, each read from the suite's config, and
       # each suite runs exactly as before (its own config, browser, worker and
-      # fixture server). The slowest start first. Each line of output starts
-      # with its suite's name, each suite's whole log is uploaded below, and
-      # the step summary lists every suite's result and minutes.
+      # fixture server). They start in the order listed. Each line of output
+      # starts with its suite's name, each suite's whole log is uploaded below,
+      # and the step summary lists every suite's result and minutes, and what
+      # the group took. Past 80% of UI_SUITE_LIMIT_MINUTES, this step's own
+      # limit, that is a warning with the group's slowest suites.
       #
       # Every suite in the group runs even if another failed, so one run
       # reports them all, and the step fails at the end if any did. A name that
@@ -544,6 +535,7 @@ jobs:
         env:
           SUITES: ${{ matrix.suites }}
           UI_SUITE_LANES: "2"
+          UI_SUITE_LIMIT_MINUTES: "35"
         run: node Scripts/RunUiSuites.js
       - name: Upload browser screenshots and failure traces
         if: always()

@@ -1104,9 +1104,7 @@ async function openEscalatedPastTimeline(
  * (OnCallTimelineEmptyLevel); here, that it is drawn whole and readable in
  * the phone's cards, the layout where a chip has least room, in both themes.
  *
- * On the phone only: the suite's laptop half runs in a Dashboard Offline UI
- * group already at its 22-minute budget (Tests/Ops/DashboardOfflineUiBudget,
- * 2026-11-04), and the chip is the same element in the laptop's table row.
+ * On the phone only: the chip is the same element in the laptop's table row.
  */
 test.describe("On-call logs: a run escalated past a level", () => {
   let pageErrors: Array<string> = [];
