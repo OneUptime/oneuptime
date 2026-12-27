@@ -339,6 +339,18 @@ async fn reader_of(caller: &RequestCaller) -> Result<CallerContext, AnalyticsApi
         .await
 }
 
+/// The reader who asks AI for something about the exceptions: refused, before anything is read,
+/// while Exceptions is switched off on this server (`ServerProductRoutes.refuseWhileOff`).
+async fn asker_of(
+    state: &TelemetryExceptionAiState,
+    caller: &RequestCaller,
+) -> Result<CallerContext, AiRouteError> {
+    let reader = reader_of(caller).await?;
+    let exceptions = ProductKey::Exceptions;
+    state.products.assert_product_is_on(exceptions).await?;
+    Ok(reader)
+}
+
 /// The reader, held to the exceptions they may read (`TelemetryExceptionService`'s read
 /// permissions): the project, and the services, they may read them in.
 fn authorize(
@@ -373,8 +385,9 @@ async fn fix_readiness(
     caller: &RequestCaller,
     id: &str,
 ) -> Result<Value, AiRouteError> {
+    let reader = reader_of(caller).await?;
     let (_, exception) =
-        read_exception(state, caller, id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
+        read_exception(state, reader, id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
     let readiness = state
         .readiness
         .exception_readiness(exception.project_id, exception.trace())
@@ -382,15 +395,14 @@ async fn fix_readiness(
     Ok(readiness.to_json())
 }
 
-/// The exception `id` as its reader may read it, and who the reader is; `missing` for one that
-/// is not there, or that they may not read.
+/// The exception `id` as `reader` may read it, and what they may do; `missing` for one that is
+/// not there, or that they may not read.
 async fn read_exception(
     state: &TelemetryExceptionAiState,
-    caller: &RequestCaller,
+    reader: CallerContext,
     id: &str,
     missing: &str,
 ) -> Result<(InteractionProps, ExceptionToFix), AiRouteError> {
-    let reader = reader_of(caller).await?;
     let exception_id = read_exception_id(id)?;
     let (reader, project_id, scope) = authorize(reader)?;
     let project = project_uuid(&project_id)?;
@@ -463,8 +475,9 @@ async fn create_ai_agent_task(
     body: Option<Json<Value>>,
 ) -> Response {
     let created = async {
+        let asker = asker_of(&state, &caller).await?;
         let (props, exception) =
-            read_exception(&state, &caller, &id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
+            read_exception(&state, asker, &id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
         let task_type = read_task_type(body.as_ref().and_then(|body| body.get("taskType")))?;
         let run_id = state.fixes()?.start(&props, &exception, task_type).await?;
         Ok::<_, AiRouteError>(json!({
@@ -487,13 +500,9 @@ async fn get_ai_agent_task(
     Path(id): Path<String>,
 ) -> Response {
     let tasks = async {
-        let (props, exception) = read_exception(
-            &state,
-            &caller,
-            &id,
-            TELEMETRY_EXCEPTION_NOT_FOUND_OR_NO_ACCESS_MESSAGE,
-        )
-        .await?;
+        let reader = reader_of(&caller).await?;
+        let missing = TELEMETRY_EXCEPTION_NOT_FOUND_OR_NO_ACCESS_MESSAGE;
+        let (props, exception) = read_exception(&state, reader, &id, missing).await?;
         let tasks = state
             .fixes()?
             .latest_tasks(&props, exception.project_id, exception.id)
@@ -518,18 +527,10 @@ async fn similar_ai_check(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let reader = match reader_of(&caller).await {
+    let reader = match asker_of(&state, &caller).await {
         Ok(reader) => reader,
-        Err(error) => return AiRouteError::from(error).into_answer(),
+        Err(error) => return error.into_answer(),
     };
-    // Refused before anything is read (`ServerProductRoutes.refuseWhileOff`).
-    if let Err(error) = state
-        .products
-        .assert_product_is_on(ProductKey::Exceptions)
-        .await
-    {
-        return AiRouteError::from(error).into_answer();
-    }
     let exception_id = match read_exception_id(&id) {
         Ok(exception_id) => exception_id,
         Err(error) => return AiRouteError::from(error).into_answer(),
@@ -782,18 +783,10 @@ async fn ai_explanation(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let reader = match reader_of(&caller).await {
+    let reader = match asker_of(&state, &caller).await {
         Ok(reader) => reader,
-        Err(error) => return AiRouteError::from(error).into_answer(),
+        Err(error) => return error.into_answer(),
     };
-    // Refused before anything is read (`ServerProductRoutes.refuseWhileOff`).
-    if let Err(error) = state
-        .products
-        .assert_product_is_on(ProductKey::Exceptions)
-        .await
-    {
-        return AiRouteError::from(error).into_answer();
-    }
     let exception_id = match read_exception_id(&id) {
         Ok(exception_id) => exception_id,
         Err(error) => return AiRouteError::from(error).into_answer(),
@@ -1652,17 +1645,10 @@ async fn ai_digest(
     RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let reader = match reader_of(&caller).await {
+    let reader = match asker_of(&state, &caller).await {
         Ok(reader) => reader,
-        Err(error) => return AiRouteError::from(error).into_answer(),
+        Err(error) => return error.into_answer(),
     };
-    if let Err(error) = state
-        .products
-        .assert_product_is_on(ProductKey::Exceptions)
-        .await
-    {
-        return AiRouteError::from(error).into_answer();
-    }
     // `digestWithAI`: the project, from the request, before the run.
     if reader.tenant_id.as_deref().is_none_or(str::is_empty) {
         return AiRouteError::from(AnalyticsApiError::BadData(
