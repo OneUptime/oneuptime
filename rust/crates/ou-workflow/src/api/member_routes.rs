@@ -227,7 +227,7 @@ pub async fn start_run_by_hand(
     let wf = store
         .get_workflow(&ask.workflow_id)
         .await?
-        .filter(|wf| wf.project_id == member.project_id)
+        .filter(|wf| same_project_id(&wf.project_id, &member.project_id))
         .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
     let access = RunByHand {
         props,
@@ -393,7 +393,7 @@ pub(super) async fn run_again(
         .get_log(workflow_log_id)
         .await
         .map_err(error_answer)?
-        .filter(|run| run.project_id == member.project_id)
+        .filter(|run| same_project_id(&run.project_id, &member.project_id))
         .ok_or_else(not_authorized_for_project)?;
     assert_may_run(&member)?;
     let wf = workflow_in_project(state, &member, &run.workflow_id).await?;

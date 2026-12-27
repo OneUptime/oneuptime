@@ -3287,3 +3287,90 @@ const NODE_HUNTRESS_STORE_DOWN: &str = r#"{"message":"OneUptime cannot take Hunt
 
 /// The time Node received each event at: its `now`.
 const NODE_HUNTRESS_RECEIVED_AT: &str = "2026-10-09T10:00:00.000Z";
+
+// ou-base-api lowercases validated tenant UUIDs on `member.project_id`, so workflow member routes
+// must accept uppercase, mixed-case, and whitespace-padded representations of the same project UUID
+// in headers, query parameters, and request bodies (#21234).
+#[tokio::test]
+async fn member_routes_accept_uppercase_and_mixed_case_project_uuids() -> TestResult {
+    let project_lower = "a1b2c3d4-e5f6-4111-8111-abcdef123456";
+    let project_upper = "A1B2C3D4-E5F6-4111-8111-ABCDEF123456";
+    let project_mixed = "a1B2c3D4-E5f6-4111-8111-AbCdEf123456";
+    let other_project_upper = "B2C3D4E5-F6A7-4222-8222-BCDEF1234567";
+
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    let state = Arc::new(WorkflowState::in_memory(
+        TEST_CLUSTER_KEY,
+        Arc::clone(&store),
+        Arc::clone(&queue),
+        models,
+    ));
+    state.register_member_token(
+        "tok-uuid",
+        AuthenticatedMember {
+            user_id: "user-1".to_string(),
+            project_id: project_lower.to_string(),
+            can_run_workflows: true,
+            can_edit_workflows: true,
+            can_read_logs: true,
+        },
+    );
+    let mut wf = make_wf("wf-uuid", "manual");
+    wf.project_id = project_lower.to_string();
+    store.upsert_workflow(wf);
+    let app = build_router(state);
+
+    for (label, req) in [
+        (
+            "uppercase tenantid header",
+            post("/workflow/manual/run/wf-uuid")
+                .header(header::AUTHORIZATION, "Bearer tok-uuid")
+                .header("tenantid", project_upper)
+                .body(Body::from("{}"))?,
+        ),
+        (
+            "uppercase projectid header",
+            post("/workflow/manual/run/wf-uuid")
+                .header(header::AUTHORIZATION, "Bearer tok-uuid")
+                .header("projectid", project_upper)
+                .body(Body::from("{}"))?,
+        ),
+        (
+            "uppercase query tenantid",
+            post(&format!(
+                "/workflow/manual/run/wf-uuid?tenantid={project_upper}"
+            ))
+            .header(header::AUTHORIZATION, "Bearer tok-uuid")
+            .body(Body::from("{}"))?,
+        ),
+        (
+            "mixed-case body projectId",
+            post("/workflow/manual/run/wf-uuid")
+                .header(header::AUTHORIZATION, "Bearer tok-uuid")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"projectId":"{project_mixed}"}}"#)))?,
+        ),
+    ] {
+        let resp = send(&app, req).await?;
+        assert_eq!(
+            resp.status,
+            StatusCode::OK,
+            "{label}: unexpected status {} body={}",
+            resp.status,
+            String::from_utf8_lossy(&resp.body)
+        );
+    }
+
+    let wrong = send(
+        &app,
+        post("/workflow/manual/run/wf-uuid")
+            .header(header::AUTHORIZATION, "Bearer tok-uuid")
+            .header("tenantid", other_project_upper)
+            .body(Body::from("{}"))?,
+    )
+    .await?;
+    assert_eq!(wrong.status, StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}

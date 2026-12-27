@@ -505,7 +505,7 @@ fn member_from_interaction_props(props: &InteractionProps) -> Option<Authenticat
         .clone()
         .or_else(|| props.api_key_id.clone())
         .unwrap_or_else(|| "api".to_owned());
-    let project_id = props.tenant_id.clone().unwrap_or_default();
+    let project_id = props.normalized_tenant_id().unwrap_or_default();
 
     let can_write = !props.is_read_only_credential;
     if props.is_root || props.is_master_admin {
@@ -616,10 +616,26 @@ fn assert_project_member(
             PROJECT_ID_REQUIRED_MESSAGE,
         ));
     };
-    if project_id != member.project_id {
+    if !same_project_id(&project_id, &member.project_id) {
         return Err(not_authorized_for_project());
     }
     Ok(member)
+}
+
+/// Whether two project IDs refer to the same project: RFC 4122 UUIDs compare canonically
+/// (ignoring case and surrounding whitespace, matching `ou-base-api`'s normalized `tenant_id`),
+/// while non-UUID synthetic IDs compare literally.
+pub(super) fn same_project_id(requested: &str, member_project: &str) -> bool {
+    if requested == member_project {
+        return true;
+    }
+    match (
+        Uuid::parse_str(requested.trim()),
+        Uuid::parse_str(member_project.trim()),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// `ProjectMiddleware.getProjectId`: the first of the query's `tenantid`, the `tenantid`
@@ -701,7 +717,7 @@ async fn workflow_in_project(
         .await
         .map_err(error_answer)?;
     workflow
-        .filter(|wf| wf.project_id == member.project_id)
+        .filter(|wf| same_project_id(&wf.project_id, &member.project_id))
         .ok_or_else(not_authorized_for_project)
 }
 
