@@ -692,8 +692,6 @@ async fn authenticate_mcp_delegation(
     if project.as_ref().is_some_and(|p| p.is_blocked) {
         return Err(project_blocked());
     }
-    resolver.project_is_active(&claims.project_id);
-    resolver.person_is_active(&claims.user_id);
 
     let Some(tenant_perms) = resolver
         .get_user_tenant_permissions(&claims.user_id, &claims.project_id)
@@ -704,6 +702,8 @@ async fn authenticate_mcp_delegation(
                 .to_string(),
         ));
     };
+    resolver.project_is_active(&claims.project_id);
+    resolver.person_is_active(&claims.user_id);
     let mut global_perms = resolver
         .get_user_global_permissions(&claims.user_id)
         .await?;
@@ -885,7 +885,9 @@ async fn authenticate_session(
                 return Err(DbError::SsoRequired(SSO_REQUIRED_MESSAGE.to_string()));
             }
         }
-        resolver.project_is_active(tid);
+        if tenant_perms.is_some() || session.is_master_admin {
+            resolver.project_is_active(tid);
+        }
         props.tenant_id = Some(tid.clone());
         props.current_plan = project.current_plan;
         props.is_subscription_unpaid = project.is_subscription_unpaid;
@@ -2962,6 +2964,40 @@ mod tests {
             authenticate_request(&resolver, &request(headers)).await?;
             assert_eq!(resolver.take_active(), active, "{headers:?}");
         }
+        // A signed-in user who is not a member of P3 does not mark P3 active via tenantid,
+        // while a master admin does.
+        const P3: &str = "33333333-3333-4333-8333-444444444444";
+        resolver.add_project(ProjectAuthState {
+            project_id: P3.into(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Growth),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let in_other = (HEADER_PROJECT_ID, HeaderValue::from_static(P3));
+        authenticate_request(&resolver, &request(&[session.clone(), in_other.clone()])).await?;
+        assert_eq!(resolver.take_active(), &[U1]);
+        let admin_session = ("authorization", bearer(&resolver, U1, true)?);
+        authenticate_request(&resolver, &request(&[admin_session, in_other])).await?;
+        assert_eq!(resolver.take_active(), &[U1, P3]);
+        // An MCP delegation token for a project the user is no longer a member of does not mark
+        // that project active.
+        resolver.add_mcp_token(
+            "removed",
+            McpDelegationClaims {
+                grant_id: "88888888-8888-4888-8888-888888888888".into(),
+                client_id: "claude".into(),
+                client_name: "Claude Desktop".into(),
+                user_id: U1.into(),
+                project_id: P3.into(),
+                can_write: true,
+            },
+        );
+        let removed_client = (HEADER_MCP_DELEGATION, HeaderValue::from_static("removed"));
+        let removed_err = authenticate_request(&resolver, &request(&[removed_client])).await;
+        assert!(removed_err.is_err());
+        assert!(resolver.take_active().is_empty());
+
         resolver.block_user(U1);
         let refused = authenticate_request(&resolver, &request(&[session, in_project])).await;
         assert!(refused.is_err());
