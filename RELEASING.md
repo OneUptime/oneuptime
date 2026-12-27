@@ -319,6 +319,12 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   run's build over the release's files, whose SHA-256s the package managers
   recorded. A run whose `draft-github-release` has the step "Look for this
   version's published release" is safe to re-run.
+- `finalize-github-release` failed with "GitHub refused to create tag": `main`'s
+  `.github/workflows` changed after the release was cut, and GitHub can refuse
+  the run's token a tag at a commit whose workflows differ from `main`'s. It
+  refuses a person none: publish the draft from the Releases page, which makes
+  the tag at the run's commit. Then `gh run rerun <run id> --failed`: the job
+  finds the release published, and the jobs after it go on.
 - `test-previous-release-on-new-schema` failed, and `push-release-tags` waits
   for it. It runs the release before (the newest release tag below `VERSION`)
   as a Helm rollout and a rollback run it: on a new database with its own smoke

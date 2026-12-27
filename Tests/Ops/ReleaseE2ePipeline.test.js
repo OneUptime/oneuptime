@@ -451,25 +451,19 @@ describe(`${TEST_RELEASE}: a started run finishes`, () => {
   });
 
   /*
-   * generate-build-number creates a tag through the API, which can be
-   * refused - it was, once, while a newer push changed the workflows - and
-   * every job waiting for it is skipped when it fails. Only a job that reads
-   * the number may wait for it, so a failed counter costs that job, not the
-   * run's images and e2e.
+   * A run outlives the pushes after it, and GitHub refuses the workflow token
+   * a tag at its commit once one of them has changed a workflow (run
+   * 37040970616). No job reads a build number here, so none makes that tag.
    */
-  test.each(jobs)(
-    "%s waits for generate-build-number only if it reads the build number",
-    (_name, job) => {
-      const needs = needsOf(job);
-      const reads = JSON.stringify(job.steps || []).includes(
-        "needs.generate-build-number.outputs",
-      );
-
-      expect({
-        waits: needs.includes("generate-build-number"),
-      }).toEqual({ waits: reads });
-    },
-  );
+  test("makes no tag: its token only reads the repository, and no job overrides it", () => {
+    expect(workflow.permissions.contents).toBe("read");
+    expect(
+      jobs.filter(([, job]) => {
+        return job.permissions !== undefined;
+      }),
+    ).toEqual([]);
+    expect(read(TEST_RELEASE)).not.toContain("generate-build-number");
+  });
 });
 
 describe.each([TEST_RELEASE, RELEASE])(
@@ -724,17 +718,17 @@ describe(`${TEST_RELEASE}: each e2e job waits for exactly the images it runs`, (
 
 /**
  * Runs an actions/github-script step's script as the action does - the body
- * of an async function of `github` and `context` - with each ${{ }}
+ * of an async function of `github`, `context` and `core` - with each ${{ }}
  * expression in it replaced from `expressions`. An expression with no value
  * there throws, rather than reaching the script as literal text.
  * `setTimeout`, if given, stands in for the global one the script waits on.
  * @param {object} step
- * @param {{github: object, context: object, expressions: Object<string, string>, setTimeout?: Function}} scope
+ * @param {{github: object, context: object, core?: object, expressions: Object<string, string>, setTimeout?: Function}} scope
  * @returns {Promise<unknown>}
  */
 function runGithubScript(
   step,
-  { github, context, expressions, setTimeout = global.setTimeout },
+  { github, context, core, expressions, setTimeout = global.setTimeout },
 ) {
   const script = step.with.script.replace(
     /\$\{\{\s*(.+?)\s*\}\}/g,
@@ -749,12 +743,203 @@ function runGithubScript(
     return undefined;
   }).constructor;
 
-  return new AsyncFunction("github", "context", "setTimeout", script)(
+  return new AsyncFunction("github", "context", "core", "setTimeout", script)(
     github,
     context,
+    core,
     setTimeout,
   );
 }
+
+/*
+ * The build number is the highest build-number-<n> tag and one more, held by
+ * a tag the job makes. onyxmueller/build-tag-number made it at the run's
+ * commit, which GitHub refuses the workflow token when main has changed a
+ * workflow since the release was cut: 18.7.3's run skipped every job that
+ * reads the number (50127089163).
+ */
+describe(`${RELEASE}: the build number's tag is made where the workflow token may make one`, () => {
+  const step = readYaml(RELEASE).jobs["generate-build-number"].steps.find(
+    ({ id }) => {
+      return id === "buildnumber";
+    },
+  );
+  const COUNTERS = ["refs/tags/build-number-9", "refs/tags/build-number-10"];
+
+  /*
+   * The step on a GitHub with the tags `refs`, which answers the first tags it
+   * is asked to make with the statuses in `refusals`, and whose main is at
+   * the next of `heads` each time it is asked.
+   */
+  const takeNumber = async ({
+    refs = COUNTERS,
+    heads = ["main-1"],
+    refusals = [],
+    deleteRef = jest.fn().mockResolvedValue({}),
+  } = {}) => {
+    const repository = { owner: "OneUptime", repo: "oneuptime" };
+    const listMatchingRefs = jest.fn();
+    const asked = [];
+    const waits = [];
+    const core = { setOutput: jest.fn(), warning: jest.fn() };
+    const github = {
+      paginate: async (list, options) => {
+        expect(list).toBe(listMatchingRefs);
+        expect(options).toEqual({ ...repository, ref: "tags/build-number-" });
+        return refs.map((ref) => {
+          return { ref };
+        });
+      },
+      rest: {
+        git: {
+          listMatchingRefs,
+          deleteRef,
+          createRef: async ({ ref, sha }) => {
+            const status = refusals[asked.length];
+
+            asked.push(`${ref} at ${sha}`);
+            if (status) {
+              throw Object.assign(new Error(`GitHub said ${status}`), {
+                status,
+              });
+            }
+          },
+        },
+        repos: {
+          get: async () => {
+            return { data: { default_branch: "main" } };
+          },
+          getBranch: async ({ branch }) => {
+            expect(branch).toBe("main");
+            return { data: { commit: { sha: heads[waits.length] } } };
+          },
+        },
+      },
+    };
+    const failed = await runGithubScript(step, {
+      github,
+      context: { repo: repository, sha: "the-release-commit" },
+      core,
+      expressions: {},
+      setTimeout: (resolve, ms) => {
+        waits.push(ms);
+        resolve();
+      },
+    }).then(
+      () => {
+        return null;
+      },
+      (error) => {
+        return error.message;
+      },
+    );
+
+    return {
+      asked,
+      failed,
+      waits,
+      number: core.setOutput.mock.calls,
+      deleted: deleteRef.mock.calls.map(([{ ref }]) => {
+        return ref;
+      }),
+      warnings: core.warning.mock.calls.flat(),
+    };
+  };
+
+  test("at main's head, never at the run's own commit, one above the highest, whose tags it removes", async () => {
+    expect(await takeNumber()).toEqual({
+      asked: ["refs/tags/build-number-11 at main-1"],
+      failed: null,
+      waits: [],
+      number: [["build_number", "11"]],
+      deleted: ["tags/build-number-9", "tags/build-number-10"],
+      warnings: [],
+    });
+  });
+
+  test("the first number is 1, and a tag that only looks like a counter is let be", async () => {
+    expect(
+      await takeNumber({ refs: ["refs/tags/build-number-of-ios"] }),
+    ).toMatchObject({
+      asked: ["refs/tags/build-number-1 at main-1"],
+      number: [["build_number", "1"]],
+      deleted: [],
+    });
+  });
+
+  test("422, another run took the number first: the next one", async () => {
+    expect(
+      await takeNumber({ refusals: [422, 422], heads: ["a", "a", "a"] }),
+    ).toMatchObject({
+      asked: [
+        "refs/tags/build-number-11 at a",
+        "refs/tags/build-number-12 at a",
+        "refs/tags/build-number-13 at a",
+      ],
+      failed: null,
+      waits: [2000, 4000],
+      number: [["build_number", "13"]],
+    });
+  });
+
+  test("403, main changed a workflow since its head was read: the same number at its new head", async () => {
+    expect(
+      await takeNumber({ refusals: [403], heads: ["old", "new"] }),
+    ).toMatchObject({
+      asked: [
+        "refs/tags/build-number-11 at old",
+        "refs/tags/build-number-11 at new",
+      ],
+      failed: null,
+      number: [["build_number", "11"]],
+    });
+  });
+
+  test.each([
+    ["the fifth refusal", [403, 422, 403, 422, 403], 5],
+    ["an answer that no other try mends", [401], 1],
+  ])(
+    "%s fails the job, with no number and every counter kept",
+    async (_what, refusals, tries) => {
+      const result = await takeNumber({ refusals, heads: Array(5).fill("a") });
+
+      expect(result.asked).toHaveLength(tries);
+      expect(result).toMatchObject({
+        failed: `GitHub said ${refusals[tries - 1]}`,
+        number: [],
+        deleted: [],
+      });
+    },
+  );
+
+  test("a counter GitHub does not remove costs a warning, not the number", async () => {
+    expect(
+      await takeNumber({
+        deleteRef: jest.fn().mockRejectedValueOnce(new Error("not now")),
+      }),
+    ).toMatchObject({
+      failed: null,
+      number: [["build_number", "11"]],
+      warnings: ["Could not delete refs/tags/build-number-9: not now"],
+    });
+  });
+
+  test("it is the one ref a workflow's script makes, and none uses an action that tags its run's commit", () => {
+    const making = fs
+      .readdirSync(path.join(REPO_ROOT, WORKFLOWS_DIR))
+      .flatMap((file) => {
+        return (
+          read(`${WORKFLOWS_DIR}/${file}`).match(
+            /\bcreateRef\b|build-tag-number|\bgit tag\b|git\/refs/g,
+          ) || []
+        ).map((found) => {
+          return `${WORKFLOWS_DIR}/${file}: ${found}`;
+        });
+      });
+
+    expect(making).toEqual([`${RELEASE}: createRef`]);
+  });
+});
 
 /*
  * A draft release has no tag. GitHub cuts it when finalize-github-release

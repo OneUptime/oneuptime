@@ -27,27 +27,10 @@ on:
       - "main"
 
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 jobs:
-  # The build number is read by infrastructure-agent-deploy alone, so it is the
-  # only job that waits for this one. The image builds used to as well, so a
-  # failed counter (it creates a tag through the API, which can be refused)
-  # skipped the whole run, e2e included.
-  generate-build-number:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      build_number: ${{ steps.buildnumber.outputs.build_number }}
-    steps:
-      - name: Generate build number
-        id: buildnumber
-        uses: onyxmueller/build-tag-number@v1.0.2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - run: echo "Build number is ${{ steps.buildnumber.outputs.build_number }}"
-
   read-version:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -2286,7 +2286,11 @@ checkout at the triggering commit, never `ref: ${{ github.ref }}` (a branch
 checkout fetches the branch tip as of when the job starts, so a run outliving a
 newer push would build the newer commit); `CI_PIPELINE_ID` on every job in any
 workflow that runs prerun, so `Scripts/Install/configure.sh` never `git pull`s;
-and a job waiting for `generate-build-number` only if it reads the number.
+and a token that only reads the repository, as the run makes no tag. GitHub can
+refuse the workflow token a ref at a commit whose workflows differ from main's,
+so the tag of release.yml's build number points at main's head: its script is
+run against a GitHub that refuses it (403) or has given the number to another
+run (422).
 
 The SaaS and self-hosted e2e jobs of both workflows run as shards
 (`E2E_SHARD`, `packages/E2E/Sharding`): shards 1..N for an N that
