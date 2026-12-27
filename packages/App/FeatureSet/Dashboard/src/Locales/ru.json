@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "Отключённый монитор не проверяется и не открывает инциденты и оповещения, пока его снова не включат. Его открытые инциденты и оповещения, для которых настроено автоустранение, устраняются.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "Отключённый пайплайн больше не преобразует новые журналы: они сохраняются такими, какими пришли.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "Отключённый пайплайн больше не преобразует новые спаны: они сохраняются такими, какими пришли.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "Отключённый playbook не запускается сам. Его по-прежнему можно запустить вручную из дела.",
   "A disabled playbook runs neither by itself nor by hand.": "Отключённый плейбук не запускается ни сам, ни вручную.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "Отключённый зонд перестаёт проверять этот монитор и остаётся в списке, чтобы его можно было снова включить.",
   "A disabled rule names nothing, and the next rule is tried.": "Отключённое правило ничего не называет, и проверяется следующее правило.",

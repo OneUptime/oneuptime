@@ -898,7 +898,6 @@
   "A disabled monitor is not checked, and opens no incidents or alerts, until it is enabled again. Its open incidents and alerts that are set to auto-resolve are resolved.": "مانیتور غیرفعال بررسی نمی‌شود و تا وقتی دوباره فعال نشود هیچ حادثه یا هشداری باز نمی‌کند. حادثه‌ها و هشدارهای باز آن که روی حل خودکار تنظیم شده‌اند، برطرف می‌شوند.",
   "A disabled pipeline no longer transforms new logs: they are stored as they arrive.": "خط لوله غیرفعال دیگر لاگ‌های جدید را تغییر نمی‌دهد: آن‌ها همان‌طور که می‌رسند ذخیره می‌شوند.",
   "A disabled pipeline no longer transforms new spans: they are stored as they arrive.": "خط لوله غیرفعال دیگر اسپن‌های جدید را تغییر نمی‌دهد: آن‌ها همان‌طور که می‌رسند ذخیره می‌شوند.",
-  "A disabled playbook does not run on its own. It can still be run by hand from a case.": "پلی‌بوک غیرفعال خودبه‌خود اجرا نمی‌شود. همچنان می‌توان آن را از یک پرونده به‌صورت دستی اجرا کرد.",
   "A disabled playbook runs neither by itself nor by hand.": "پلی‌بوک غیرفعال نه خودش اجرا می‌شود و نه دستی.",
   "A disabled probe stops checking this monitor, and stays on the list to be enabled again.": "پراب غیرفعال بررسی این مانیتور را متوقف می‌کند و برای فعال‌سازی دوباره در فهرست می‌ماند.",
   "A disabled rule names nothing, and the next rule is tried.": "قاعده غیرفعال هیچ چیزی را نام‌گذاری نمی‌کند و قاعده بعدی امتحان می‌شود.",

@@ -164,7 +164,7 @@ export default class SecurityPlaybook extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Enabled",
     description:
-      "Whether the playbook runs on its own. A disabled playbook can still be run by hand from a case.",
+      "Whether the playbook can run. A disabled playbook runs neither by itself nor by hand. A run that has started goes on.",
     defaultValue: true,
     isDefaultValueColumn: true,
   })
