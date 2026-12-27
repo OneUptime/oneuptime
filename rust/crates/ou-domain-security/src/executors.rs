@@ -26,6 +26,7 @@ pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required."
 /// Registers the jobs, over those of the same name registered before. A step that asks OneUptime
 /// AI to fix a Data Security case's code has nothing to ask with: see
 /// [`register_executors_with_code_tasks`].
+#[cfg(any(test, feature = "testkit"))]
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     register(registry, SecurityResponseExecutor::new(deps.clone()));
 }
@@ -81,16 +82,10 @@ impl SecurityResponseExecutor {
     }
 
     /// Overrides the HTTP transport used by external product containment steps (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_containment_transport(mut self, transport: Arc<dyn ConnectorTransport>) -> Self {
         self.containment_transport = Some(transport);
-        self
-    }
-
-    /// Overrides the cloud SDK clients used by data store response steps (for tests).
-    #[must_use]
-    pub fn with_clouds(mut self, clouds: Arc<Clouds>) -> Self {
-        self.clouds = Some(clouds);
         self
     }
 

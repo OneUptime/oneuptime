@@ -86,43 +86,45 @@ pub use closed_loop_events::{
 #[cfg(any(test, feature = "testkit"))]
 pub use consent::InMemoryProjectDirectory;
 pub use consent::ProjectDirectory;
+#[cfg(any(test, feature = "testkit"))]
+pub use data_security_tools::DATA_SECURITY_READ_TOOL_NAMES;
 pub use data_security_tools::{
     data_security_api_key_refusal, is_data_security_tool, is_deleting_call,
-    is_mutating_data_security_tool, DATA_SECURITY_ACTION_RUN_PATH, DATA_SECURITY_READ_TOOL_NAMES,
-    DATA_SECURITY_TOOL_NAMES, DATA_SECURITY_WRITE_TOOL_NAMES,
+    is_mutating_data_security_tool, DATA_SECURITY_ACTION_RUN_PATH, DATA_SECURITY_TOOL_NAMES,
+    DATA_SECURITY_WRITE_TOOL_NAMES,
 };
-pub use data_table_tools::{
-    is_data_table_tool, GET_DATA_TABLE_FRESHNESS_TOOL_NAME, GET_DATA_TABLE_LINEAGE_TOOL_NAME,
-};
+pub use data_table_tools::{GET_DATA_TABLE_FRESHNESS_TOOL_NAME, GET_DATA_TABLE_LINEAGE_TOOL_NAME};
 pub use docs_tools::{
     is_docs_tool, McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection, READ_DOCS_TOOL_NAME,
     SEARCH_DOCS_TOOL_NAME,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use event_broadcaster::StaticWebhookDnsResolver;
 pub use event_broadcaster::{
     default_webhook_ssrf_policy, is_retryable_agent_webhook_status, sign_agent_webhook_payload,
-    validate_webhook_url, verify_agent_webhook_signature, webhook_dedupe_cache_key,
-    webhook_store_cache_key, AgentEventWebhookStore, AgentWebhookDeliveryResult, BroadcasterLimits,
+    validate_webhook_url, webhook_dedupe_cache_key, webhook_store_cache_key,
+    AgentEventWebhookStore, AgentWebhookDeliveryResult, BroadcasterLimits,
     CacheAgentEventWebhookStore, CiFailureInput, CodeFaultInsightInput, DeployRegressionInput,
     FixProductionVerdict, FixVerdictInput, McpEventBroadcaster, McpEventPublishResult,
-    McpSseSubscribeRefusal, McpSseSubscription, RegisterWebhookRequest, StaticWebhookDnsResolver,
-    SystemWebhookDnsResolver, WebhookDnsResolver, WebhookRegistrationError,
-    AGENT_WEBHOOK_DEDUPE_NAMESPACE, AGENT_WEBHOOK_DEDUPE_TTL_SECONDS,
-    AGENT_WEBHOOK_DELIVERY_HEADER, AGENT_WEBHOOK_EVENT_HEADER, AGENT_WEBHOOK_MAX_ATTEMPTS,
-    AGENT_WEBHOOK_REQUEST_TIMEOUT_MS, AGENT_WEBHOOK_RETRY_DELAYS_MS,
-    AGENT_WEBHOOK_SIGNATURE_HEADER, AGENT_WEBHOOK_STORE_NAMESPACE, AGENT_WEBHOOK_STORE_TTL_SECONDS,
-    AGENT_WEBHOOK_TIMESTAMP_HEADER, AGENT_WEBHOOK_USER_AGENT, DEFAULT_MAX_SSE_QUEUE_PER_SUBSCRIBER,
+    McpSseSubscribeRefusal, McpSseSubscription, RegisterWebhookRequest, SystemWebhookDnsResolver,
+    WebhookDnsResolver, WebhookRegistrationError, AGENT_WEBHOOK_DEDUPE_NAMESPACE,
+    AGENT_WEBHOOK_DEDUPE_TTL_SECONDS, AGENT_WEBHOOK_MAX_ATTEMPTS, AGENT_WEBHOOK_REQUEST_TIMEOUT_MS,
+    AGENT_WEBHOOK_RETRY_DELAYS_MS, AGENT_WEBHOOK_STORE_NAMESPACE, AGENT_WEBHOOK_STORE_TTL_SECONDS,
+    AGENT_WEBHOOK_USER_AGENT, DEFAULT_MAX_SSE_QUEUE_PER_SUBSCRIBER,
     DEFAULT_MAX_SSE_SUBSCRIBERS_PER_PROJECT, DEFAULT_MAX_TOTAL_SSE_SUBSCRIBERS,
     DEFAULT_MAX_WEBHOOK_SUBSCRIPTIONS_PER_PROJECT, MCP_EVENTS_REDIS_CHANNEL,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use oauth::validate_redirect_uri;
 pub use oauth::{
     is_loopback_redirect_uri, parse_basic_client_auth, redirect_uri_matches, redirect_uri_problem,
-    validate_redirect_uri, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
-    BearerChallenge, CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata,
-    LiveAccessChecker, LiveUserAccess, McpOAuthConfig, McpOAuthScope, McpOAuthSecret,
-    McpOAuthServer, McpOAuthStore, McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter,
-    OAuthError, OAuthGrantRecord, OAuthParameters, ParamValue, Pkce, RateLimitRefusal,
-    RegisterClientResponse, RegisteredOAuthClient, RevocationParams, StoredOAuthToken,
-    SystemCimdDnsLookup, TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
+    AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams, BearerChallenge,
+    CimdDnsLookup, CimdResolver, ClientAuthMethod, ClientMetadata, LiveAccessChecker,
+    LiveUserAccess, McpOAuthConfig, McpOAuthScope, McpOAuthSecret, McpOAuthServer, McpOAuthStore,
+    McpOAuthTokenType, McpRateLimitBucket, McpRateLimiter, OAuthError, OAuthGrantRecord,
+    OAuthParameters, ParamValue, Pkce, RateLimitRefusal, RegisterClientResponse,
+    RegisteredOAuthClient, RevocationParams, StoredOAuthToken, SystemCimdDnsLookup,
+    TokenEndpointParams, TokenEndpointResponse, ACCESS_TOKEN_TTL_SECS,
     AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX, AUTH_CODE_TTL_SECS, AUTH_REQUEST_TTL_SECS,
     BASIC_CLIENT_CHALLENGE, CIMD_DEFAULT_CACHE_TTL_SECS, CIMD_FAILURE_CACHE_TTL_SECS,
     CIMD_FETCH_TIMEOUT_SECS, CIMD_MAX_CACHE_ENTRIES, CIMD_MAX_CACHE_TTL_SECS,
@@ -141,15 +143,17 @@ pub use pg_store::{
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
     PgProjectDirectory, PgProjectEventAccessGuard,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use server::HEADER_MCP_SESSION_ID;
 pub use server::{
     build_mcp_router, decode_bounded_body, mcp_server_version, negotiate_protocol_version,
     negotiate_response_format, parse_json_body, read_bounded_body, reads_mcp_body_as_json,
     resolve_client_ip, ApiKeyIdentity, ApiKeyVerificationError, ApiKeyVerifier, BodyRefusal,
     McpAuditEntry, McpAuditStore, McpCredential, McpState, ProjectEventAccessGuard,
     ProtocolNegotiationOutcome, ResponseFormat, DEFAULT_TRUSTED_PROXY_HOPS,
-    HEADER_MCP_PROTOCOL_VERSION, HEADER_MCP_SESSION_ID, HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR,
-    JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR,
-    LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE, MAX_MCP_BODY_BYTES, MCP_EVENTS_HEARTBEAT_SECS,
+    HEADER_MCP_PROTOCOL_VERSION, HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR,
+    LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE, MCP_EVENTS_HEARTBEAT_SECS,
     MCP_EVENTS_READ_PERMISSIONS, MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME,
     MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT, SUPPORTED_PROTOCOL_VERSIONS,
 };
@@ -158,9 +162,11 @@ pub use server::{InMemoryApiKeyVerifier, InMemoryMcpAuditStore};
 pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 pub use setup_tools::{is_setup_tool, SETUP_TOOL_NAMES};
 pub use toolbox::{SharedToolReads, StatusPageAddresses};
+#[cfg(any(test, feature = "testkit"))]
+pub use toolsets::CORE_TOOLSET_MAX_BYTES;
 pub use toolsets::{
     normalize_toolset_name, parse_toolsets_param, unknown_toolsets_message, AVAILABLE_TOOLSETS,
-    CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES,
+    CORE_TOOL_NAMES,
 };
 pub use workflow_runs::{McpWorkflowRuns, WorkflowRunAsk, WorkflowRunRefusal};
 

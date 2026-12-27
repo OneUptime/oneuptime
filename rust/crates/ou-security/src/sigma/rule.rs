@@ -2,7 +2,9 @@
 //! header, each wrong thing refused in the words the rule's form shows.
 
 use super::watchlists::{read_placeholder, WATCHLIST_MODIFIER};
-use super::yaml::{load_all, YamlValue};
+#[cfg(any(test, feature = "testkit"))]
+use super::yaml::load_all;
+use super::yaml::YamlValue;
 use super::{
     SigmaConditionNode, SigmaFieldRequirement, SigmaLevel, SigmaQuantifier, SigmaRule,
     SigmaSelection, SigmaValue, SIGMA_SUPPORTED_MODIFIERS,
@@ -455,6 +457,7 @@ pub(super) fn parse_document(document: &YamlValue) -> Result<SigmaRule, String> 
 /// # Errors
 ///
 /// What is wrong with it, in the words the rule's form shows.
+#[cfg(any(test, feature = "testkit"))]
 pub fn parse_rule(yaml: &str) -> Result<SigmaRule, String> {
     if js_trim(yaml).is_empty() {
         return Err("Sigma rule: YAML is empty.".to_owned());

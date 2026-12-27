@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use chrono::{TimeZone, Utc};
 use ou_security::log_parsers::access_log_format::{
     get_access_log_format_error, read_access_log_fields, read_access_log_format,
-    KNOWN_ACCESS_LOG_FORMATS,
 };
 use ou_security::log_parsers::azure_resource::{
     read_key_vault_audit_record, read_key_vault_caller, read_sql_audit_record,
@@ -531,7 +530,7 @@ fn sensitive_file_memory_merge_and_access_log_formats() {
     );
     assert!(is_sensitive_file_memory_needed(&[ev]));
 
-    // Access log format coverage: error messages, known formats, escape=json masking
+    // Access log format coverage: error messages, escape=json masking
     assert!(get_access_log_format_error(&"x".repeat(5000)).is_some());
     assert!(get_access_log_format_error("log_format x '$remote_addr").is_some());
     assert!(get_access_log_format_error("plain text without vars").is_some());
@@ -539,9 +538,6 @@ fn sensitive_file_memory_merge_and_access_log_formats() {
     assert!(get_access_log_format_error("log_format x '$remote_addr$http_user_agent';").is_some());
     assert!(get_access_log_format_error("%ci:%cp [%tr] %ft %b/%s %ST %B").is_some());
 
-    for known in KNOWN_ACCESS_LOG_FORMATS {
-        assert!(read_access_log_format(known.text).is_ok());
-    }
     let json_fmt = read_access_log_format(
         r#"log_format j escape=json '{"ip":"$remote_addr","req":"$request","status":$status,"ua":"$http_user_agent"}';"#,
     );

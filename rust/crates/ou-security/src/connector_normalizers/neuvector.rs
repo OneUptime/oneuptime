@@ -227,6 +227,7 @@ static COMPILED_THREAT_PATTERNS: LazyLock<Vec<(Option<Regex>, &'static str, &'st
     });
 
 /// Whether every threat pattern compiled: what a test holds them to.
+#[cfg(any(test, feature = "testkit"))]
 pub fn threat_patterns_compile() -> bool {
     COMPILED_THREAT_PATTERNS
         .iter()

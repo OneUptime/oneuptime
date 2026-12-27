@@ -150,6 +150,7 @@ impl HttpRequest {
     }
 
     /// The header `name`, whatever its case.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn header_value(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()

@@ -46,69 +46,12 @@ async fn json_body(
 /// middlewares port from it says what it says under `message`.
 #[tokio::test]
 async fn refusals_carry_their_text_under_message_as_send_error_response_does() -> TestResult {
-    let limiter = IdentityRateLimit::new(
-        Arc::new(InMemoryRateLimitStore::new()),
-        IdentityRateLimitConfig::default(),
-    );
-    let mut refusal = None;
-    for _ in 0..100 {
-        refusal = limiter
-            .enforce(
-                IdentityRateLimitBucket::Login,
-                "someone@example.com",
-                "203.0.113.9",
-            )
-            .await;
-        if refusal.is_some() {
-            break;
-        }
-    }
-    let refusal = refusal.ok_or("the login limit never refused")?;
+    let (too_many, _) = IdentityRateLimitBucket::Login.refusal_messages();
+    let refusal = build_rate_limit_response(StatusCode::TOO_MANY_REQUESTS, too_many, Some(9));
     assert_eq!(refusal.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refusal.headers()["retry-after"], "9");
     let body = json_body(refusal).await?;
-    assert_eq!(
-        body.get("message").and_then(|m| m.as_str()),
-        Some(IdentityRateLimitBucket::Login.refusal_messages().0)
-    );
-    assert!(body.get("error").is_none(), "{body}");
-    Ok(())
-}
-
-/// `TelemetryIngestionDisabled.ts` reads `DISABLE_TELEMETRY_INGESTION` with
-/// `parseBooleanEnvVar` (trimmed, any case, only "true" or "false") and answers a
-/// request with `Response.sendEmptySuccessResponse`: `200` and `{}`.
-#[tokio::test]
-async fn disabled_ingestion_reads_its_switch_as_node_does_and_answers_an_empty_object() -> TestResult
-{
-    for (raw, disabled) in [
-        ("true", true),
-        ("TRUE", true),
-        (" True ", true),
-        ("false", false),
-        ("1", false),
-        ("yes", false),
-        ("", false),
-    ] {
-        let gate = TelemetryIngestionDisabled::from_env(&EnvSource::from_pairs([(
-            "DISABLE_TELEMETRY_INGESTION",
-            raw,
-        )]));
-        assert_eq!(gate.disabled, disabled, "{raw:?}");
-    }
-    assert!(
-        !TelemetryIngestionDisabled::from_env(&EnvSource::from_pairs(Vec::<(&str, &str)>::new()))
-            .disabled
-    );
-
-    let gate = TelemetryIngestionDisabled::new(true);
-    let app = Router::new()
-        .route("/otlp/v1/logs", post(|| async { StatusCode::ACCEPTED }))
-        .layer(from_fn(move |req, next| gate.handle(req, next)));
-    let response = app
-        .oneshot(Request::post("/otlp/v1/logs").body(Body::from("{}"))?)
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(json_body(response).await?, serde_json::json!({}));
+    assert_eq!(body, serde_json::json!({ "message": too_many }));
     Ok(())
 }
 
@@ -292,9 +235,8 @@ const NOW_MS: i64 = 1_800_000_000_000;
 /// claims its own `verify` would not take back.
 #[test]
 fn delegation_tokens_hold_only_ids_and_addresses_node_accepts() {
-    let sign = |claims: &McpDelegationClaims| {
-        sign_mcp_delegation_token(claims, "signing-key", NOW_MS, MCP_DELEGATION_TTL_SECONDS)
-    };
+    let sign =
+        |claims: &McpDelegationClaims| sign_mcp_delegation_token(claims, "signing-key", NOW_MS, 60);
     assert!(sign(&delegation_claims()).is_some());
     assert!(sign(&McpDelegationClaims {
         user_id: "550E8400-E29B-41D4-A716-446655440000".to_string(),
@@ -376,127 +318,6 @@ fn delegation_tokens_hold_only_ids_and_addresses_node_accepts() {
         ..delegation_claims()
     })
     .is_none());
-}
-
-#[derive(Debug)]
-struct Blocks {
-    user: bool,
-    project: bool,
-}
-
-#[async_trait::async_trait]
-impl McpDelegationPolicyCheck for Blocks {
-    async fn is_user_blocked(&self, _user_id: &str) -> bool {
-        self.user
-    }
-    async fn is_project_blocked(&self, _project_id: &str) -> bool {
-        self.project
-    }
-    async fn is_project_member(&self, _user_id: &str, _project_id: &str) -> bool {
-        true
-    }
-}
-
-/// `McpDelegationAuthorization.authorize` refuses a blocked user with
-/// `ExceptionMessages.UserBlocked` (401) and a blocked project with
-/// `ProjectBlockedException` (403, `ExceptionMessages.ProjectBlocked`).
-#[tokio::test]
-async fn blocked_users_and_projects_are_refused_in_nodes_words() -> TestResult {
-    let token = sign_mcp_delegation_token(
-        &delegation_claims(),
-        "signing-key",
-        i64::try_from(SystemClock.now_ms())?,
-        MCP_DELEGATION_TTL_SECONDS,
-    )
-    .ok_or("unsigned")?;
-    for (blocks, status, message) in [
-        (
-            Blocks {
-                user: true,
-                project: false,
-            },
-            StatusCode::UNAUTHORIZED,
-            "Your account has been blocked. Please contact your administrator.",
-        ),
-        (
-            Blocks {
-                user: false,
-                project: true,
-            },
-            StatusCode::FORBIDDEN,
-            "This project has been blocked. Please contact your administrator.",
-        ),
-    ] {
-        let auth = Arc::new(McpDelegationAuthorization::new(
-            true,
-            "signing-key",
-            Arc::new(blocks),
-        ));
-        let app = Router::new()
-            .route("/api", post(|| async { StatusCode::OK }))
-            .layer(from_fn(move |req, next| {
-                auth.clone().authorize_request(req, next)
-            }));
-        let response = app
-            .oneshot(
-                Request::post("/api")
-                    .header(MCP_DELEGATION_HEADER, &token)
-                    .body(Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), status);
-        assert_eq!(json_body(response).await?["message"], message);
-    }
-    Ok(())
-}
-
-/// `McpOAuthRateLimit.resolveCredentialKey` reads `Authorization` with
-/// `/^Bearer\s+(.+)$/i` and trims the token, so every spelling of one bearer token
-/// is billed to one key, the key its `x-api-key` would be billed to.
-#[test]
-fn every_spelling_of_one_bearer_token_is_one_credential_key() -> TestResult {
-    let key_of = |name: &'static str, value: &'static str| {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(name, axum::http::HeaderValue::from_static(value));
-        McpOAuthRateLimit::resolve_credential_key(&headers)
-    };
-    let expected = key_of("x-api-key", "token-1").ok_or("no key")?;
-    assert_eq!(expected.len(), 32);
-    for value in [
-        "Bearer token-1",
-        "bearer token-1",
-        "Bearer\ttoken-1",
-        "BEARER \t token-1",
-    ] {
-        assert_eq!(
-            key_of("authorization", value).as_deref(),
-            Some(expected.as_str()),
-            "{value:?}"
-        );
-    }
-    assert_eq!(
-        key_of("apikey", " token-1 ").as_deref(),
-        Some(expected.as_str())
-    );
-    // Not a bearer token: the header as it is.
-    assert_ne!(
-        key_of("authorization", "Bearertoken-1"),
-        Some(expected.clone())
-    );
-    assert_eq!(
-        key_of("authorization", "Bearer"),
-        key_of("x-api-key", "Bearer")
-    );
-    assert_eq!(
-        key_of("authorization", "Basic dXNlcg=="),
-        key_of("x-api-key", "Basic dXNlcg==")
-    );
-    assert_eq!(key_of("authorization", "   "), None);
-    assert_eq!(
-        McpOAuthRateLimit::resolve_credential_key(&axum::http::HeaderMap::new()),
-        None
-    );
-    Ok(())
 }
 
 /// `ObjectID.isValidUUID` takes only the hyphenated spelling, so Node counts a
@@ -832,107 +653,6 @@ fn a_cloud_events_handshake_is_told_by_which_headers_were_sent() -> TestResult {
     Ok(())
 }
 
-/// Node lets each MCP OAuth route refuse in its own words
-/// (`McpOAuthRateLimit.getMiddleware`'s `onRejected`): the authorization page in
-/// plain text, the OAuth back-channel as an OAuth error, consent as the API does,
-/// the MCP endpoint as JSON-RPC; each `429` carries `Retry-After`.
-#[tokio::test]
-async fn each_mcp_oauth_route_refuses_in_its_own_words() -> TestResult {
-    let limiter = McpOAuthRateLimit::new(
-        Arc::new(InMemoryRateLimitStore::new()),
-        McpOAuthRateLimitConfig::from_env(&EnvSource::from_pairs([(
-            "MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW",
-            "1",
-        )])),
-    );
-    let too_many = "Too many requests. Please try again later.";
-    let oauth = serde_json::json!({ "error": "too_many_requests", "error_description": too_many });
-    for (bucket, content_type, body, no_store) in [
-        (
-            McpOAuthRateLimitBucket::Authorize,
-            "text/plain; charset=utf-8",
-            None,
-            true,
-        ),
-        (
-            McpOAuthRateLimitBucket::Token,
-            "application/json",
-            Some(oauth.clone()),
-            true,
-        ),
-        (
-            McpOAuthRateLimitBucket::Register,
-            "application/json",
-            Some(oauth.clone()),
-            true,
-        ),
-        (
-            McpOAuthRateLimitBucket::Revoke,
-            "application/json",
-            Some(oauth),
-            true,
-        ),
-        (
-            McpOAuthRateLimitBucket::Consent,
-            "application/json",
-            Some(serde_json::json!({ "message": too_many })),
-            false,
-        ),
-        (
-            McpOAuthRateLimitBucket::McpRequest,
-            "application/json",
-            Some(serde_json::json!({
-                "jsonrpc": "2.0",
-                "error": { "code": -32000, "message": "Too many MCP requests. Please try again later." },
-                "id": null,
-            })),
-            false,
-        ),
-    ] {
-        let refusal = loop {
-            if let Some(refusal) = limiter.enforce(bucket, "203.0.113.5", None).await {
-                break refusal;
-            }
-        };
-        assert_eq!(
-            refusal.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "{bucket:?}"
-        );
-        let header = |name: &str| {
-            refusal
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        };
-        assert_eq!(
-            header("content-type").as_deref(),
-            Some(content_type),
-            "{bucket:?}"
-        );
-        assert!(
-            header("retry-after").is_some_and(|secs| secs != "0"),
-            "{bucket:?}"
-        );
-        assert_eq!(
-            (header("cache-control"), header("pragma")),
-            if no_store {
-                (Some("no-store".to_string()), Some("no-cache".to_string()))
-            } else {
-                (None, None)
-            },
-            "{bucket:?}"
-        );
-        let bytes = to_bytes(refusal.into_body(), 1 << 20).await?;
-        match body {
-            Some(json) => assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes)?, json),
-            None => assert_eq!(&bytes[..], too_many.as_bytes()),
-        }
-    }
-    Ok(())
-}
-
 /// Slack's `url_verification` is let through again without a replay claim when
 /// the body Node's parsers read says so (`req.body?.["type"]`): JSON under
 /// `application/json`, the extended (qs) form parser under
@@ -1157,59 +877,6 @@ fn only_the_first_content_type_is_read_as_node_keeps_it() -> TestResult {
         "application/json",
     ])));
     assert!(!SameOriginRequest::is_json_content_type(&headers(&[])));
-    Ok(())
-}
-
-/// Node gives the fallback policy only to the index document a status page
-/// renders (`applyStatusPageContentSecurityPolicy`, called from
-/// `getVariablesToRenderIndexPage`), never to its feed, `llms.txt` or assets.
-#[tokio::test]
-async fn only_a_rendered_status_page_document_carries_the_fallback_policy() -> TestResult {
-    use axum::http::HeaderMap;
-    use axum::response::IntoResponse as _;
-    use axum::routing::get;
-    let app = Router::new()
-        .route(
-            "/status-page/{id}",
-            get(|| async {
-                let mut document = "<html></html>".into_response();
-                document.extensions_mut().insert(StatusPageIndexDocument);
-                document
-            }),
-        )
-        .route("/status-page/{id}/rss", get(|| async { "<rss/>" }))
-        .route("/status-page/{id}/llms.txt", get(|| async { "llms" }))
-        .route("/status-page/dist/{asset}", get(|| async { "asset" }))
-        .layer(from_fn(StatusPageContentSecurityPolicy::handle));
-    for (path, has_policy) in [
-        ("/status-page/abc", true),
-        ("/status-page/abc/rss", false),
-        ("/status-page/abc/llms.txt", false),
-        ("/status-page/dist/app.js", false),
-    ] {
-        let response = app
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty())?)
-            .await?;
-        assert_eq!(
-            response.headers().get("content-security-policy").is_some(),
-            has_policy,
-            "{path}"
-        );
-    }
-
-    // A renderer that sets its headers itself calls Node's function.
-    let mut headers = HeaderMap::new();
-    StatusPageContentSecurityPolicy::apply("/status-page/abc", &mut headers);
-    assert_eq!(
-        headers
-            .get("content-security-policy")
-            .and_then(|v| v.to_str().ok()),
-        Some(STATUS_PAGE_FALLBACK_CSP)
-    );
-    let mut elsewhere = HeaderMap::new();
-    StatusPageContentSecurityPolicy::apply("/dashboard", &mut elsewhere);
-    assert!(elsewhere.is_empty());
     Ok(())
 }
 

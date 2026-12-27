@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
@@ -31,7 +35,7 @@ uuid.workspace = true
 axum.workspace = true
 # What starts Code's tasks, for the step that asks OneUptime AI to fix a case's code.
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
-ou-base-api.workspace = true
+ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache.workspace = true
 # The test ClickHouse, for the steps that read threat intel and security events.
 ou-db-ch = { workspace = true, features = ["testing"] }
@@ -40,11 +44,13 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform", features = ["testing"] }
 # A CA made as the tests run, for the CA certificate a Send Webhook step holds.
+ou-domain-security = { path = ".", features = ["testkit"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
 # The tools OneUptime AI reads with, as the server's app installs them.
 ou-mcp.workspace = true
 ou-testkit.workspace = true
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 parking_lot.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 url.workspace = true

@@ -1098,11 +1098,6 @@ pub fn read_client_address_reading(text: &str) -> (String, Option<ScrubbedAddres
     (String::new(), scrubbed)
 }
 
-/// `readClientAddress`.
-pub fn read_client_address(text: &str) -> String {
-    read_client_address_reading(text).0
-}
-
 struct LineClient {
     ip: String,
     scrubbed: Option<(ScrubbedAddress, ScrubbedAddressPlace)>,

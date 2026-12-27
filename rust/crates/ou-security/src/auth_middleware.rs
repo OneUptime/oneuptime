@@ -1,10 +1,8 @@
 //! Authentication and inbound webhook signature verification middleware for
 //! OneUptime Axum services:
 //! - `ClusterKeyAuthorization` (internal service-to-service key verification)
-//! - `McpDelegationAuthorization` (`v1.<b64url>.<sig>` signed MCP delegation tokens)
+//! - `McpDelegationClaims` (`v1.<b64url>.<sig>` signed MCP delegation tokens)
 //! - `SlackAuthorization` (`v0=` HMAC-SHA256 + timestamp + atomic replay guard)
-//! - `WhatsAppAuthorization` (`sha256=` HMAC-SHA256)
-//! - `TelemetryIngestionDisabled` (`200` short-circuit when ingestion is disabled)
 
 use crate::client_ip::ClientIpResolver;
 use crate::node_text::{is_hyphenated_uuid, is_javascript_space};
@@ -12,16 +10,14 @@ use crate::rate_limit::{
     build_rate_limit_response, Clock, InMemoryRateLimitStore, RateLimitStore, SystemClock,
     WrongClusterKeyLimit,
 };
-use async_trait::async_trait;
 use axum::body::{to_bytes, Body};
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Request, Response, StatusCode, Uri};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::IntoResponse;
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ou_config::EnvSource;
 use ou_crypto::{derive_purpose_key, timing_safe_equal};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use percent_encoding::percent_decode_str;
@@ -33,17 +29,11 @@ use subtle::ConstantTimeEq;
 /// (`ClusterKeyAuthorization.ts`).
 const INSTALLATION_CLUSTER_KEY_LABEL: &str = "oneuptime-installation-cluster-key";
 
-/// Request header carrying an MCP OAuth API delegation token.
-pub const MCP_DELEGATION_HEADER: &str = "x-oneuptime-mcp-delegation";
-
 /// Key derivation label for MCP delegation tokens (`McpDelegationToken.ts`).
 pub const MCP_DELEGATION_KEY_LABEL: &str = "oneuptime:mcp:oauth:api-delegation-token:v1";
 
 /// Maximum length of a signed MCP delegation token.
 pub const MCP_DELEGATION_MAX_LENGTH: usize = 4096;
-
-/// Default lifetime of an MCP delegation token (60 seconds).
-pub const MCP_DELEGATION_TTL_SECONDS: u64 = 60;
 
 /// Maximum future clock skew permitted on `issued_at_ms` (5 minutes).
 pub const MCP_DELEGATION_MAX_CLOCK_SKEW_MS: i64 = 5 * 60 * 1000;
@@ -56,8 +46,6 @@ pub const SLACK_MAX_REQUEST_AGE_SECONDS: i64 = 5 * 60;
 pub const SLACK_REPLAY_CACHE_PREFIX: &str = "slack-request-replay-";
 
 const MAX_WEBHOOK_VERIFY_BODY_BYTES: usize = 50 * 1024 * 1024;
-const MULTI_TENANT_QUERY_HEADER: &str = "is-multi-tenant-query";
-const API_KEY_HEADER: &str = "apikey";
 
 /// Whether one `name=value` pair of a query string names the cluster key, as
 /// `namesClusterKey` (`ClusterKeyAuthorization.ts`) judges the top-level name `qs`
@@ -374,7 +362,7 @@ impl ClusterKeyAuthorization {
 }
 
 // ============================================================================
-// 2. McpDelegationAuthorization
+// 2. MCP delegation tokens
 // ============================================================================
 
 /// Verified claims carried inside a signed `v1.<b64url>.<sig>` MCP delegation token.
@@ -418,56 +406,10 @@ struct McpTokenClaimsWire {
     w: bool,
 }
 
-/// Verified delegation context attached to request extensions by `McpDelegationAuthorization`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpDelegationContext {
-    /// Pinned project/tenant ID from the token (never from caller headers).
-    pub tenant_id: String,
-    /// Acting user ID.
-    pub user_id: String,
-    /// Acting user email.
-    pub user_email: String,
-    /// Acting user name.
-    pub user_name: String,
-    /// OAuth grant ID.
-    pub grant_id: String,
-    /// OAuth client ID.
-    pub client_id: String,
-    /// OAuth client name.
-    pub client_name: String,
-    /// Always `false`: delegated MCP calls never assume master-admin authority.
-    pub is_master_admin: bool,
-    /// `true` when `!claims.can_write`.
-    pub is_read_only: bool,
-}
-
-/// Pluggable database/cache policy check for MCP delegated requests.
-#[async_trait]
-pub trait McpDelegationPolicyCheck: Send + Sync + std::fmt::Debug {
-    /// Returns `true` if `user_id` is blocked (`401`).
-    async fn is_user_blocked(&self, user_id: &str) -> bool;
-    /// Returns `true` if `project_id` is blocked (`403`).
-    async fn is_project_blocked(&self, project_id: &str) -> bool;
-    /// Returns `true` if `user_id` still belongs to `project_id` (`401` if false).
-    async fn is_project_member(&self, user_id: &str, project_id: &str) -> bool;
-}
-
 /// Default permissive policy check (for unit tests or deployments checking membership downstream).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AllowAllMcpPolicyCheck;
-
-#[async_trait]
-impl McpDelegationPolicyCheck for AllowAllMcpPolicyCheck {
-    async fn is_user_blocked(&self, _user_id: &str) -> bool {
-        false
-    }
-    async fn is_project_blocked(&self, _project_id: &str) -> bool {
-        false
-    }
-    async fn is_project_member(&self, _user_id: &str, _project_id: &str) -> bool {
-        true
-    }
-}
 
 /// Signs an MCP delegation token (`v1.<b64url(json)>.<b64url(hmac-sha256)>`).
 /// Returns `None` if the encoded token exceeds `MCP_DELEGATION_MAX_LENGTH` or fails verification.
@@ -586,133 +528,6 @@ fn is_valid_email(email: &str) -> bool {
     ou_config::js::is_valid_email_strict(email)
 }
 
-/// Axum middleware enforcing `x-oneuptime-mcp-delegation` authorization rules.
-#[derive(Clone)]
-pub struct McpDelegationAuthorization {
-    enabled: bool,
-    token_signing_key: String,
-    policy: Arc<dyn McpDelegationPolicyCheck>,
-    clock: Arc<dyn Clock>,
-}
-
-/// The key delegation tokens are signed with is a secret: it is not printed.
-impl std::fmt::Debug for McpDelegationAuthorization {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpDelegationAuthorization")
-            .field("enabled", &self.enabled)
-            .finish_non_exhaustive()
-    }
-}
-
-impl McpDelegationAuthorization {
-    /// Creates a new `McpDelegationAuthorization` middleware configuration.
-    pub fn new(
-        enabled: bool,
-        token_signing_key: impl Into<String>,
-        policy: Arc<dyn McpDelegationPolicyCheck>,
-    ) -> Self {
-        Self {
-            enabled,
-            token_signing_key: token_signing_key.into(),
-            policy,
-            clock: Arc::new(SystemClock),
-        }
-    }
-
-    /// Overrides the clock source for deterministic expiry / clock-skew testing.
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
-    }
-
-    /// Returns `true` if the request carries `x-oneuptime-mcp-delegation`.
-    pub fn has_delegation_token(headers: &HeaderMap) -> bool {
-        headers.contains_key(MCP_DELEGATION_HEADER)
-    }
-
-    /// Axum middleware handler enforcing MCP delegation authentication & tenant pinning.
-    pub async fn authorize_request(
-        self: Arc<Self>,
-        mut req: Request<Body>,
-        next: Next,
-    ) -> Response<Body> {
-        const INVALID_MSG: &str = "The MCP delegation token is invalid or has expired.";
-
-        if !self.enabled {
-            return json_error(StatusCode::UNAUTHORIZED, INVALID_MSG);
-        }
-
-        if req.headers().contains_key(API_KEY_HEADER) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "A request cannot carry both an API key and an MCP delegation token.",
-            );
-        }
-
-        let values: Vec<&HeaderValue> = req
-            .headers()
-            .get_all(MCP_DELEGATION_HEADER)
-            .iter()
-            .collect();
-        if values.len() != 1 {
-            return json_error(StatusCode::UNAUTHORIZED, INVALID_MSG);
-        }
-        let Ok(raw_token) = values[0].to_str() else {
-            return json_error(StatusCode::UNAUTHORIZED, INVALID_MSG);
-        };
-
-        let now_ms = i64::try_from(self.clock.now_ms()).unwrap_or(i64::MAX);
-        let Some(claims) = verify_mcp_delegation_token(raw_token, &self.token_signing_key, now_ms)
-        else {
-            return json_error(StatusCode::UNAUTHORIZED, INVALID_MSG);
-        };
-
-        if self.policy.is_user_blocked(&claims.user_id).await {
-            return json_error(
-                StatusCode::UNAUTHORIZED,
-                "Your account has been blocked. Please contact your administrator.",
-            );
-        }
-
-        if self.policy.is_project_blocked(&claims.project_id).await {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "This project has been blocked. Please contact your administrator.",
-            );
-        }
-
-        if !self
-            .policy
-            .is_project_member(&claims.user_id, &claims.project_id)
-            .await
-        {
-            return json_error(
-                StatusCode::UNAUTHORIZED,
-                "You are no longer a member of the project this MCP client is connected to.",
-            );
-        }
-
-        // Strip multi-tenant query header so downstream readers cannot widen scope.
-        req.headers_mut()
-            .remove(HeaderName::from_static(MULTI_TENANT_QUERY_HEADER));
-
-        let ctx = McpDelegationContext {
-            tenant_id: claims.project_id,
-            user_id: claims.user_id,
-            user_email: claims.user_email,
-            user_name: claims.user_name,
-            grant_id: claims.grant_id,
-            client_id: claims.client_id,
-            client_name: claims.client_name,
-            is_master_admin: false,
-            is_read_only: !claims.can_write,
-        };
-        req.extensions_mut().insert(ctx);
-
-        next.run(req).await
-    }
-}
-
 // ============================================================================
 // 3. SlackAuthorization
 // ============================================================================
@@ -762,6 +577,7 @@ impl SlackAuthorization {
     }
 
     /// Overrides the clock source for deterministic timestamp freshness tests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
@@ -785,6 +601,7 @@ impl SlackAuthorization {
     }
 
     /// Computes a valid `v0=<64-hex>` Slack signature over `v0:{timestamp}:{raw_body}`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn sign_body(signing_secret: &str, timestamp_secs: i64, raw_body: &[u8]) -> String {
         let mut msg = format!("v0:{timestamp_secs}:").into_bytes();
         msg.extend_from_slice(raw_body);
@@ -932,130 +749,5 @@ fn is_slack_url_verification(headers: &axum::http::HeaderMap, raw_body: &[u8]) -
             )
         }
         _ => false,
-    }
-}
-
-// ============================================================================
-// 4. WhatsAppAuthorization
-// ============================================================================
-
-/// Meta WhatsApp Cloud API webhook signature (`X-Hub-Signature-256`) middleware.
-#[derive(Clone)]
-pub struct WhatsAppAuthorization {
-    app_secret: Option<String>,
-}
-
-/// Meta's app secret is not printed.
-impl std::fmt::Debug for WhatsAppAuthorization {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WhatsAppAuthorization")
-            .field("has_app_secret", &self.app_secret.is_some())
-            .finish()
-    }
-}
-
-impl WhatsAppAuthorization {
-    /// Creates a new `WhatsAppAuthorization` verifier.
-    ///
-    /// The secret is trimmed, unlike Node's, for the reason `SlackAuthorization::new`
-    /// gives: whitespace around it is no part of the secret Meta signs with.
-    pub fn new(app_secret: Option<String>) -> Self {
-        Self {
-            app_secret: app_secret
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-        }
-    }
-
-    /// Computes a valid `sha256=<64-hex>` header value for `raw_body`.
-    pub fn sign_body(app_secret: &str, raw_body: &[u8]) -> String {
-        format!(
-            "sha256={}",
-            hex::encode(hmac_sha256_bytes(app_secret.as_bytes(), raw_body))
-        )
-    }
-
-    /// Axum middleware validating `x-hub-signature-256` in constant time.
-    pub async fn authorize_request(
-        self: Arc<Self>,
-        req: Request<Body>,
-        next: Next,
-    ) -> Response<Body> {
-        let (parts, body) = req.into_parts();
-
-        let Some(sig_raw) = parts
-            .headers
-            .get("x-hub-signature-256")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty())
-        else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Missing X-Hub-Signature-256 header.",
-            );
-        };
-
-        let Some(provided) = sig_raw.strip_prefix("sha256=").and_then(hex_digest) else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "WhatsApp webhook signature verification failed.",
-            );
-        };
-
-        let Some(ref secret) = self.app_secret else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Meta WhatsApp App Secret is not configured.",
-            );
-        };
-
-        let Ok(raw_body) = to_bytes(body, MAX_WEBHOOK_VERIFY_BODY_BYTES).await else {
-            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large.");
-        };
-
-        let expected_bytes = hmac_sha256_bytes(secret.as_bytes(), &raw_body);
-        if !bool::from(provided.ct_eq(&expected_bytes)) {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "WhatsApp webhook signature verification failed.",
-            );
-        }
-
-        let rebuilt = Request::from_parts(parts, Body::from(raw_body));
-        next.run(rebuilt).await
-    }
-}
-
-// ============================================================================
-// 5. TelemetryIngestionDisabled
-// ============================================================================
-
-/// Short-circuit middleware returning `200 OK` and `{}` when telemetry ingestion is
-/// disabled (`DISABLE_TELEMETRY_INGESTION=true`), preventing client retries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TelemetryIngestionDisabled {
-    /// Whether telemetry ingestion is currently disabled.
-    pub disabled: bool,
-}
-
-impl TelemetryIngestionDisabled {
-    /// Creates a new `TelemetryIngestionDisabled` gate.
-    pub fn new(disabled: bool) -> Self {
-        Self { disabled }
-    }
-
-    /// `DISABLE_TELEMETRY_INGESTION` of `env`: `true`, in any case, disables
-    /// ingestion; anything else, such as `1`, leaves the default, enabled.
-    pub fn from_env(env: &EnvSource) -> Self {
-        Self::new(env.is_switch_on("DISABLE_TELEMETRY_INGESTION"))
-    }
-
-    /// Axum middleware that short-circuits with `200 OK` and `{}` when disabled, as
-    /// `Response.sendEmptySuccessResponse` does.
-    pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
-        if self.disabled {
-            return (StatusCode::OK, Json(serde_json::json!({}))).into_response();
-        }
-        next.run(req).await
     }
 }

@@ -741,8 +741,16 @@ pub fn build_trace_security_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log_parsers::client_address_trust::NO_TRUSTED_PROXIES;
     use serde_json::json;
+
+    /// `NO_TRUSTED_PROXIES`: only what every project trusts, the private addresses.
+    const NO_TRUSTED_PROXIES: TrustedProxies = TrustedProxies {
+        blocks: Vec::new(),
+        untrusted_blocks: Vec::new(),
+        trusts_private_addresses: None,
+        reads_access_log_forwarded_for: None,
+        access_log_format: None,
+    };
 
     const SERVICE_ID: &str = "0192f1a0-0000-7000-8000-00000000c001";
 

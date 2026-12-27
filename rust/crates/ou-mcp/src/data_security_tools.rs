@@ -61,6 +61,7 @@ pub const DATA_SECURITY_TOOL_NAMES: [&str; 10] = [
 ];
 
 /// The two read-only Data Security tools.
+#[cfg(any(test, feature = "testkit"))]
 pub const DATA_SECURITY_READ_TOOL_NAMES: [&str; 2] =
     ["query_data_security_proposals", "draft_data_security_rule"];
 

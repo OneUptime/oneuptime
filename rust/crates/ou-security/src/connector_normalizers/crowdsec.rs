@@ -137,6 +137,7 @@ const GO_TIME_STRING: &str = r"^([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}:
 static GO_TIME: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(GO_TIME_STRING).ok());
 
 /// Whether the Go time pattern compiled: what a test holds it to.
+#[cfg(any(test, feature = "testkit"))]
 pub fn go_time_pattern_compiles() -> bool {
     GO_TIME.is_some()
 }

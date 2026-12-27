@@ -34,11 +34,6 @@ pub const DATA_TABLE_LINEAGE_PATH: &str = "/api/data-observability/tables/lineag
 const DEFAULT_LINEAGE_DEPTH: i64 = 3;
 const MAX_LINEAGE_DEPTH: i64 = 5;
 
-/// Whether this module runs the tool `name`.
-pub fn is_data_table_tool(name: &str) -> bool {
-    name == GET_DATA_TABLE_FRESHNESS_TOOL_NAME || name == GET_DATA_TABLE_LINEAGE_TOOL_NAME
-}
-
 /// The tools, as Node's `WORKFLOW_TOOL_DEFINITIONS` describes them. They are read-only, so they
 /// have `readOnlyToolAnnotations()`.
 pub fn data_table_tool_descriptors() -> Vec<McpToolDescriptor> {

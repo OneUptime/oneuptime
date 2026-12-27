@@ -4,12 +4,11 @@
 //! - `SameOriginRequest` (`Sec-Fetch-Site` + `Origin` + page-script header + JSON checks)
 //! - `CorsConfig` & `cors_middleware` (with CloudEvents `OPTIONS` bypass)
 //! - `StatusPageContentSecurityPolicy`
-//! - `RedirectTarget` (same-origin redirect validation + raw query preservation)
 
 pub(super) use crate::node_env::{parse_boolean, parse_whole_number, Least};
 pub(super) use axum::body::Body;
 pub(super) use axum::http::{
-    header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
+    header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode,
 };
 pub(super) use axum::middleware::Next;
 pub(super) use axum::response::IntoResponse;
@@ -868,12 +867,6 @@ pub enum GzipBodyError {
 /// Node's `NO_BREAK_SPACE`, between a number and its unit.
 const NO_BREAK_SPACE: char = '\u{a0}';
 
-/// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
-/// 50 MiB, and `getTooLargeForRouteMessage` below it.
-pub fn request_body_too_large_message(limit: usize) -> String {
-    too_large_message(limit)
-}
-
 /// Node's JSON `413 Payload Too Large` refusal (`StartServer.ts` /
 /// `RequestBodyRefusal.ts`): `{"error": ...}` with `Connection: close`.
 pub fn request_body_too_large_response(limit: usize) -> Response<Body> {
@@ -1244,6 +1237,7 @@ impl GzipRequestBody {
 
     /// Streams an Axum HTTP `Body` of gzip, enforcing compressed cap, decompressed cap, and
     /// incremental JSON value count chunk-by-chunk.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn inflate_body(
         &self,
         body: Body,

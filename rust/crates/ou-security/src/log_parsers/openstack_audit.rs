@@ -23,9 +23,6 @@ use super::log_line::{
 use super::ocsf::OcsfSeverity;
 use crate::normalized_event::NormalizedEvent;
 
-/// Vendor name stamped on OpenStack audit events (`OPENSTACK_AUDIT_VENDOR`).
-pub const OPENSTACK_AUDIT_VENDOR: &str = "OpenStack";
-
 /// Logger prefix written by `oslo.messaging`'s `log` driver
 /// (`OPENSTACK_NOTIFICATION_LOGGER_PREFIX`).
 pub const OPENSTACK_NOTIFICATION_LOGGER_PREFIX: &str = "oslo.messaging.notification.";

@@ -496,15 +496,6 @@ pub struct TrustedProxies {
     pub access_log_format: Option<super::access_log_format::AccessLogFormat>,
 }
 
-/// `NO_TRUSTED_PROXIES`: only what every project trusts, the private addresses.
-pub const NO_TRUSTED_PROXIES: TrustedProxies = TrustedProxies {
-    blocks: Vec::new(),
-    untrusted_blocks: Vec::new(),
-    trusts_private_addresses: None,
-    reads_access_log_forwarded_for: None,
-    access_log_format: None,
-};
-
 /// The most addresses and ranges a project's Trusted Proxies hold.
 pub const MAX_TRUSTED_PROXIES: usize = 500;
 

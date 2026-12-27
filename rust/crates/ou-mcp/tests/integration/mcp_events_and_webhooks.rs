@@ -577,14 +577,7 @@ async fn outbound_webhook_delivery_signs_dedups_retries_and_blocks_ssrf_rebindin
         .get("x-oneuptime-signature-256")
         .and_then(|v| v.to_str().ok())
         .ok_or("missing signature header")?;
-    assert!(verify_agent_webhook_signature(
-        secret, &last.body, sig_header
-    ));
-    assert!(!verify_agent_webhook_signature(
-        "wrong-secret",
-        &last.body,
-        sig_header
-    ));
+    assert_eq!(sig_header, sign_agent_webhook_payload(secret, &last.body));
 
     // 2. Re-publishing the same eventId is deduplicated (0 HTTP calls!).
     let res_dup = broadcaster

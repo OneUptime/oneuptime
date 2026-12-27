@@ -91,15 +91,6 @@ fn caller_of(record: &JsObject) -> String {
     String::new()
 }
 
-/// Whether a diagnostic record's category is one this parser reads
-/// (`isAzureSecurityRecordCategory`).
-pub fn is_azure_security_record_category(category: &str) -> bool {
-    let value = js_lower(js_trim(category));
-    AZURE_ACTIVITY_CATEGORIES.contains(&value.as_str())
-        || ENTRA_ALL_CATEGORIES.contains(&value.as_str())
-        || ENTRA_FAILURE_CATEGORIES.contains(&value.as_str())
-}
-
 /// How a record names its category in a log line (`azureCategoryMarkers`). Lowercase.
 pub fn azure_category_markers(category: &str) -> [String; 4] {
     let value = js_lower(category);

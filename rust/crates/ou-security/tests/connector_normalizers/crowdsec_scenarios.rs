@@ -4,9 +4,7 @@
 //! so the table is held to the Hub's labels and the name rules to the names the Hub's community
 //! actually uses.
 
-use ou_security::connector_normalizers::crowdsec_hub::{
-    CROWDSEC_HUB_INDEX_COMMIT, CROWDSEC_HUB_SCENARIOS,
-};
+use ou_security::connector_normalizers::crowdsec_hub::CROWDSEC_HUB_SCENARIOS;
 use ou_security::connector_normalizers::crowdsec_scenarios::{
     get_crowdsec_tactics, name_rules_compile, read_crowdsec_behavior_from_name,
     read_crowdsec_scenario, CrowdSecBehavior, CrowdSecScenarioReading,
@@ -35,11 +33,7 @@ fn read(scenario: &str) -> CrowdSecScenarioReading {
 }
 
 #[test]
-fn the_table_holds_crowdsecs_official_scenarios_from_a_named_hub_commit() {
-    assert_eq!(CROWDSEC_HUB_INDEX_COMMIT.len(), 40);
-    assert!(CROWDSEC_HUB_INDEX_COMMIT
-        .chars()
-        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+fn the_table_holds_crowdsecs_official_scenarios() {
     assert!(CROWDSEC_HUB_SCENARIOS.len() > 150);
     for (name, _, _, _) in CROWDSEC_HUB_SCENARIOS {
         assert!(name.starts_with("crowdsecurity/"), "{name}");

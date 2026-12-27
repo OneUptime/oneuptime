@@ -123,6 +123,7 @@ impl fmt::Debug for PgMcpBackend {
 
 impl PgMcpBackend {
     /// Creates a PostgreSQL MCP tool backend backed by `service`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(service: Arc<PgService>) -> Self {
         Self {
             service,

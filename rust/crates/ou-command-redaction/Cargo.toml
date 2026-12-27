@@ -14,6 +14,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 fancy-regex.workspace = true
@@ -21,5 +25,6 @@ ou-resource-policy.workspace = true
 
 [dev-dependencies]
 # The fixtures the TypeScript redactors wrote (Scripts/RustCodegen/GenerateOutputRedactionFixtures.js).
+ou-command-redaction = { path = ".", features = ["testkit"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -8,9 +8,8 @@ use ou_security::log_parsers::log_line::{
     SECURITY_LOG_RESOURCE_ID_ATTRIBUTE, SECURITY_LOG_RESOURCE_TYPE_ATTRIBUTE,
 };
 use ou_security::log_parsers::{
-    matches_security_log_prefilter, parse_security_log_line, ported_security_log_formats,
-    security_log_prefilter, SecurityLogFormat, SecurityLogLine, SECURITY_LOG_FORMATS,
-    SECURITY_LOG_FORMAT_ATTRIBUTE,
+    matches_security_log_prefilter, parse_security_log_line, security_log_prefilter,
+    SecurityLogFormat, SecurityLogLine, SECURITY_LOG_FORMATS, SECURITY_LOG_FORMAT_ATTRIBUTE,
 };
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{json, Value};
@@ -169,31 +168,12 @@ fn every_format_has_its_name_vendor_product_and_example() {
 }
 
 #[test]
-fn each_ported_formats_example_line_is_one_the_parsers_read_as_that_format() {
-    for format in ported_security_log_formats() {
+fn each_formats_example_line_is_one_the_parsers_read_as_that_format() {
+    for format in SECURITY_LOG_FORMATS {
         let events = parse(format.example());
 
         assert!(!events.is_empty(), "{format}");
         assert_eq!(format_of(&events[0]), format.as_str());
-    }
-}
-
-#[test]
-fn the_formats_not_ported_make_no_event_yet() {
-    for format in SECURITY_LOG_FORMATS {
-        if ported_security_log_formats().contains(&format) {
-            continue;
-        }
-
-        for event in parse(format.example()) {
-            assert!(
-                ported_security_log_formats()
-                    .iter()
-                    .any(|ported| ported.as_str() == format_of(&event)),
-                "{format}'s example made a {} event",
-                format_of(&event)
-            );
-        }
     }
 }
 

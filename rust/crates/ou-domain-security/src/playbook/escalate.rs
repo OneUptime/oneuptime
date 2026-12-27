@@ -26,9 +26,6 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// A case's timeline line of an incident declared for it (`IncidentDeclared`).
-pub const EVENT_INCIDENT_DECLARED: &str =
-    ou_domain_platform::security_case_incident_links::EVENT_INCIDENT_DECLARED;
 /// What a policy run about an incident pages people with (`UserNotificationEventType`).
 const INCIDENT_CREATED: &str = "Incident Created";
 /// Why a policy run a step started waits (`OnCallDutyPolicyStatus.Scheduled`), and what it says.

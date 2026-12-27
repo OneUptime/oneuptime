@@ -4,16 +4,19 @@ use async_trait::async_trait;
 use http::{HeaderMap, Method, StatusCode};
 use moka::future::Cache as MokaCache;
 use ou_base_api::SsoEvidence;
-use ou_cache::{record_moka_eviction, CacheBackend};
+use ou_cache::record_moka_eviction;
+#[cfg(any(test, feature = "testkit"))]
+use ou_cache::CacheBackend;
 use ou_db_pg::UserPermission;
 use ou_http_kit::{send_pinned_request, AllowlistEntry, RetryConfig, SsrfPolicy};
 use ou_runtime::app_metrics::cache::{
     count_cache_eviction, count_cache_lookups, CacheOutcome, CacheTier, EvictionReason,
 };
+#[cfg(any(test, feature = "testkit"))]
+use ou_security::CacheRateLimitStore;
 use ou_security::{
-    count_client_request, seconds_until_window_end, window_index_for, CacheRateLimitStore,
-    ClientCounterSpec, FixedCounterSpec, McpOAuthRateLimit, McpOAuthRateLimitConfig,
-    RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+    count_client_request, seconds_until_window_end, window_index_for, ClientCounterSpec,
+    FixedCounterSpec, McpOAuthRateLimitConfig, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -141,6 +144,7 @@ impl CimdResolver {
     }
 
     /// Configures a custom DNS resolver and SSRF allowlist (intended for local mock server tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_test_transport(
         mut self,
         dns: Arc<dyn CimdDnsLookup>,
@@ -358,12 +362,12 @@ pub use ou_security::McpOAuthRateLimitBucket as McpRateLimitBucket;
 /// Counted by ou-security's `count_client_request` (Node's `ClientRateLimitCounter`) in a
 /// `RateLimitStore`, whose increments are atomic, under Node's keys
 /// (`mcpoauth:rl:<bucket>:<client>:<window>`), each kept for two windows from the write that made
-/// it. The budgets are ou-security's (`McpOAuthRateLimit::bucket_limits`), and the
+/// it. The budgets are ou-security's (`McpOAuthRateLimitConfig::bucket_limits`), and the
 /// `MCP_REQUEST_RATE_LIMIT_*` settings are read as Node reads them.
 #[derive(Debug)]
 pub struct McpRateLimiter {
     store: Arc<dyn RateLimitStore>,
-    budgets: McpOAuthRateLimit,
+    budgets: McpOAuthRateLimitConfig,
     overrides: RwLock<HashMap<McpRateLimitBucket, u64>>,
 }
 
@@ -371,6 +375,7 @@ impl McpRateLimiter {
     /// Counts in `cache`, one increment at a time within this process. Replicas that share one
     /// cache need its lock as well, to count as one: give them `with_store` and a
     /// `CacheRateLimitStore::new`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
         Self::with_store(
             Arc::new(CacheRateLimitStore::from_cache(cache)),
@@ -381,7 +386,7 @@ impl McpRateLimiter {
     /// Counts in `store`, with `config`'s window and limits for `POST /mcp`.
     pub fn with_store(store: Arc<dyn RateLimitStore>, config: McpOAuthRateLimitConfig) -> Self {
         Self {
-            budgets: McpOAuthRateLimit::new(Arc::clone(&store), config),
+            budgets: config,
             store,
             overrides: RwLock::new(HashMap::new()),
         }
@@ -390,6 +395,7 @@ impl McpRateLimiter {
     /// Overrides the per-address limit of `bucket`, so a test can reach it in a few requests.
     /// Node's budgets are fixed (only `POST /mcp`'s are settings), and so are these unless this
     /// is called.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn set_limit_override(&self, bucket: McpRateLimitBucket, limit: u64) {
         self.overrides.write().insert(bucket, limit);
     }
@@ -410,7 +416,7 @@ impl McpRateLimiter {
         let limit = self.overrides.read().get(&bucket).copied().unwrap_or(limit);
         let now_ms = self.store.now_ms();
         let window = window_index_for(now_ms, window_seconds);
-        let prefix = format!("{}{}:", McpOAuthRateLimit::KEY_PREFIX, bucket.as_str());
+        let prefix = format!("mcpoauth:rl:{}:", bucket.as_str());
         let credential_counters: Vec<FixedCounterSpec<McpRateLimitBucket>> = per_key_limit
             .zip(credential_key)
             .map(|(limit, key)| FixedCounterSpec {

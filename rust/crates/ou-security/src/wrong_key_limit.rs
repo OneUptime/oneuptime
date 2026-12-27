@@ -31,11 +31,15 @@
 
 use crate::auth_middleware::hmac_sha256_bytes;
 use crate::client_ip::{get_ipv6_network_rate_limit, is_private_network_address, RateLimitClient};
+#[cfg(any(test, feature = "testkit"))]
+use crate::rate_limit::build_rate_limit_response;
 use crate::rate_limit::{
-    build_rate_limit_response, seconds_until_window_end, window_index_for, DistinctRefusal,
-    InMemoryRateLimitStore, RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
+    seconds_until_window_end, window_index_for, DistinctRefusal, InMemoryRateLimitStore,
+    RateLimitStore, RATE_LIMIT_TTL_MULTIPLIER,
 };
+#[cfg(any(test, feature = "testkit"))]
 use axum::body::Body;
+#[cfg(any(test, feature = "testkit"))]
 use axum::http::{Response, StatusCode};
 use ou_config::setup::is_shipped_secret_value;
 use ou_crypto::derive_purpose_key;
@@ -179,11 +183,6 @@ impl WrongKeyLimit {
             subject,
         )
         .await
-    }
-
-    /// Seconds left in the current window, at least one.
-    pub fn seconds_until_window_end(&self) -> u64 {
-        seconds_until_window_end(self.store.now_ms(), self.spec.window_seconds)
     }
 
     /// The clock the windows are counted on (the store's).
@@ -531,6 +530,7 @@ impl WrongComponentKeyLimit {
     }
 
     /// Overrides how long a count may take before the key is compared without it.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_count_timeout(mut self, timeout: Duration) -> Self {
         self.probe.count_timeout = timeout;
@@ -698,6 +698,7 @@ impl WrongComponentKeyLimit {
 
     /// A refused request's answer (`answerRefusal`): 429, when the client may try again in
     /// `Retry-After`, and what to do in the body.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn refusal_response(kind: ComponentKeyKind, refusal: &WrongKeyRefusal) -> Response<Body> {
         build_rate_limit_response(
             StatusCode::TOO_MANY_REQUESTS,

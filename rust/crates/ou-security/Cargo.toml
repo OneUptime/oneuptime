@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -41,6 +45,9 @@ url.workspace = true
 yaml-rust2.workspace = true
 
 [dev-dependencies]
+ou-cache = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-security = { path = ".", features = ["testkit"] }
 tower.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
