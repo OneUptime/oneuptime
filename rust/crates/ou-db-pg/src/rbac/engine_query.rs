@@ -338,8 +338,12 @@ impl RbacEngine {
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
         let accepted = Self::table_permissions(table, op);
-        if let Some(msg) = find_table_block_refusal(held, accepted, op, table.singular_name) {
-            return Err(self.deny(props, msg));
+        if let Some(clause) = held.block_clause(accepted) {
+            let (verb, record) = (op.verb(), table.singular_name);
+            return Err(self.deny(
+                props,
+                format!("You are not authorized to {verb} {record} because {clause}."),
+            ));
         }
         Ok(())
     }
@@ -360,17 +364,11 @@ impl RbacEngine {
         }
         let read_accepted = table.read_permissions();
         let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
-        if let Some((blocked_perm, teams)) = held.find_table_wide_block(read_accepted) {
-            let title = permission_display_title(&blocked_perm);
-            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+        if let Some(clause) = held.block_clause(read_accepted) {
+            let (verb, record) = (op.verb(), table.singular_name);
             return Err(self.deny(
                 props,
-                format!(
-                    "You are not authorized to {} {} because you may not read it: {}.",
-                    op.verb(),
-                    table.singular_name,
-                    block_refusal_clause(title, &team_refs)
-                ),
+                format!("You are not authorized to {verb} {record} because you may not read it: {clause}."),
             ));
         }
         if !held.is_granted_any(read_accepted, read_wc) {
@@ -914,17 +912,14 @@ impl RbacEngine {
         held: &HeldPermissions,
     ) -> Result<bool, DbError> {
         let parent_read = parent.read_permissions();
-        if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
-            let title = permission_display_title(&blocked);
-            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+        if let Some(clause) = held.block_clause(parent_read) {
             return Err(self.deny(
                 props,
                 format!(
-                    "You are not authorized to {} {}. It is read through its {}, and {}.",
+                    "You are not authorized to {} {}. It is read through its {}, and {clause}.",
                     op.verb(),
                     table.singular_name,
-                    parent.singular_name,
-                    block_refusal_clause(title, &team_refs)
+                    parent.singular_name
                 ),
             ));
         }
