@@ -39,11 +39,11 @@ Mallarna, efter den kategori som väljaren listar dem under:
 | --- | --- |
 | Övervakning och APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | Incidenthantering | Incident Dashboard, Alert Dashboard |
-| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| Infrastruktur | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **Rekommenderade** innehåller Monitor Dashboard, Incident Dashboard, Alert Dashboard, Kubernetes Dashboard, Hosts Dashboard och Metrics Dashboard. En mall är en utgångspunkt, inte en koppling: när instrumentpanelen är skapad ändrar du den som du vill. Mallen uppdaterar den inte senare.
 
-Varje infrastrukturmall visar bara sin egen sorts resurs, genom sin variabels [Resurstyp](/docs/dashboards/variables#telemetry-attribute): en Docker Swarm Dashboard i ett projekt utan swarm förblir tom, och säger det, i stället för att visa behållarna och loggarna från allt annat.
+Varje infrastrukturmall visar bara sin egen sorts resurs, genom sin variabels [Resurstyp](/docs/dashboards/variables#telemetry-attribute): en Docker Swarm Dashboard i ett projekt utan swarm förblir tom, och säger det, i stället för att visa behållarna och loggarna från allt annat. Undantaget är listan över ändringar av konton, grupper och principer på en Active Directory Dashboard: den visar säkerhetshändelserna i hela ditt projekt.
 
 ## Redigera och spara
 

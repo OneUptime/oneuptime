@@ -39,11 +39,11 @@
 | --- | --- |
 | پایش و APM | Monitor Dashboard, Metrics Dashboard, OneUptime Dashboard, Logs Overview Dashboard, APM & Traces Dashboard, Exceptions & Errors Dashboard, Real User Monitoring Dashboard, SLO Dashboard |
 | واکنش به حوادث | Incident Dashboard, Alert Dashboard |
-| زیرساخت | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
+| زیرساخت | Kubernetes Dashboard, Kubernetes Cost Dashboard, Hosts Dashboard, Active Directory Dashboard, Proxmox Dashboard, VMware Dashboard, XCP-ng Dashboard, OpenStack Dashboard, Ceph Dashboard, Storage Array Dashboard, Docker Swarm Dashboard, Network Dashboard |
 
 **پیشنهادی** شامل Monitor Dashboard، Incident Dashboard، Alert Dashboard، Kubernetes Dashboard، Hosts Dashboard و Metrics Dashboard است. قالب یک نقطه آغاز است، نه یک پیوند: وقتی داشبورد ساخته شد، هر طور که می‌خواهید تغییرش دهید. بعداً هیچ چیز آن را از روی قالب به‌روز نمی‌کند.
 
-هر قالب زیرساخت، از راه [نوع منبع](/docs/dashboards/variables#telemetry-attribute) متغیرش، فقط منابعی از نوع خودش را نشان می‌دهد: یک Docker Swarm Dashboard در پروژه‌ای بدون swarm خالی می‌ماند و این را می‌گوید، به‌جای اینکه کانتینرها و لاگ‌های هر چیز دیگری را نشان دهد.
+هر قالب زیرساخت، از راه [نوع منبع](/docs/dashboards/variables#telemetry-attribute) متغیرش، فقط منابعی از نوع خودش را نشان می‌دهد: یک Docker Swarm Dashboard در پروژه‌ای بدون swarm خالی می‌ماند و این را می‌گوید، به‌جای اینکه کانتینرها و لاگ‌های هر چیز دیگری را نشان دهد. استثنا در Active Directory Dashboard فهرست تغییرات حساب‌ها، گروه‌ها و سیاست‌هاست: این فهرست رویدادهای امنیتی کل پروژهٔ شما را نشان می‌دهد.
 
 ## ویرایش و ذخیره
 

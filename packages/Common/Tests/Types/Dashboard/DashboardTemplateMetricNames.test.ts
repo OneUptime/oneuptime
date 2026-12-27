@@ -23,10 +23,15 @@ import { getAllStorageArrayMetrics } from "../../../Types/Monitor/StorageArrayMe
 import { getAllVMwareMetrics } from "../../../Types/Monitor/VMwareMetricCatalog";
 import { getAllXcpNgMetrics } from "../../../Types/Monitor/XcpNgMetricCatalog";
 import {
+  HOST_SERVICE_STATES,
+  HostServiceKind,
+} from "../../../Types/Monitor/HostServiceMonitors";
+import {
   WebVitalDefinition,
   WebVitalDefinitions,
 } from "../../../Types/Rum/WebVitals";
 import SloMetricType from "../../../Types/ServiceLevelObjective/SloMetricType";
+import { WINDOWS_DIRECTORY_COUNTERS } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
 
 /*
  * A widget that asks for a metric by a name nobody sends stays empty, and
@@ -136,6 +141,17 @@ const SENT_TO: Partial<Record<DashboardTemplateType, () => Array<string>>> = {
   [DashboardTemplateType.KubernetesCost]: costMetrics,
   [DashboardTemplateType.Host]: () => {
     return [...namesOf(getAllHostMetrics()), ...OPENTELEMETRY_METRICS];
+  },
+  // What the default collector config of a Windows host reads there.
+  [DashboardTemplateType.ActiveDirectory]: () => {
+    return [
+      ...WINDOWS_DIRECTORY_COUNTERS.map(
+        (counter: { metric: string }): string => {
+          return counter.metric;
+        },
+      ),
+      HOST_SERVICE_STATES[HostServiceKind.WindowsService].metricName,
+    ];
   },
   [DashboardTemplateType.Proxmox]: () => {
     return namesOf(getAllProxmoxMetrics());

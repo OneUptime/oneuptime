@@ -28,6 +28,7 @@ const EXPECTED: Record<string, DashboardResourceScope | null> = {
   [DashboardTemplateType.KubernetesCost]:
     DashboardResourceScope.KubernetesCluster,
   [DashboardTemplateType.Host]: DashboardResourceScope.Host,
+  [DashboardTemplateType.ActiveDirectory]: DashboardResourceScope.Host,
   [DashboardTemplateType.Proxmox]: DashboardResourceScope.ProxmoxCluster,
   [DashboardTemplateType.VMware]: DashboardResourceScope.VMwareVCenter,
   [DashboardTemplateType.XcpNg]: DashboardResourceScope.XcpNgPool,
@@ -153,42 +154,46 @@ describe("the Monitor template", () => {
   });
 });
 
-describe("the Hosts template's charts by host", () => {
-  test("group by the key its Host variable names hosts by: a resource attribute's stored key, which every host's row carries", () => {
-    const config: DashboardViewConfig = getTemplateConfig(
-      DashboardTemplateType.Host,
-    )!;
-    const hostKey: string | undefined = (config.variables || []).find(
-      (variable: DashboardVariable) => {
-        return variable.name === "host";
-      },
-    )?.attributeKey;
+describe.each([
+  [DashboardTemplateType.Host, 6],
+  [DashboardTemplateType.ActiveDirectory, 5],
+])(
+  "the %s template's charts by host",
+  (type: DashboardTemplateType, charts: number) => {
+    test("group by the key its Host variable names hosts by: a resource attribute's stored key, which every host's row carries", () => {
+      const config: DashboardViewConfig = getTemplateConfig(type)!;
+      const hostKey: string | undefined = (config.variables || []).find(
+        (variable: DashboardVariable) => {
+          return variable.name === "host";
+        },
+      )?.attributeKey;
 
-    expect(hostKey).toBe("resource.host.name");
+      expect(hostKey).toBe("resource.host.name");
 
-    const groupings: Array<Array<string>> = config.components.flatMap(
-      (component: DashboardBaseComponent): Array<Array<string>> => {
-        const args: {
-          metricQueryConfig?: {
-            metricQueryData?: { groupByAttributeKeys?: Array<string> };
+      const groupings: Array<Array<string>> = config.components.flatMap(
+        (component: DashboardBaseComponent): Array<Array<string>> => {
+          const args: {
+            metricQueryConfig?: {
+              metricQueryData?: { groupByAttributeKeys?: Array<string> };
+            };
+          } = (component.arguments || {}) as unknown as {
+            metricQueryConfig?: {
+              metricQueryData?: { groupByAttributeKeys?: Array<string> };
+            };
           };
-        } = (component.arguments || {}) as unknown as {
-          metricQueryConfig?: {
-            metricQueryData?: { groupByAttributeKeys?: Array<string> };
-          };
-        };
-        const keys: Array<string> =
-          args.metricQueryConfig?.metricQueryData?.groupByAttributeKeys || [];
+          const keys: Array<string> =
+            args.metricQueryConfig?.metricQueryData?.groupByAttributeKeys || [];
 
-        return keys.length > 0 ? [keys] : [];
-      },
-    );
+          return keys.length > 0 ? [keys] : [];
+        },
+      );
 
-    // Every "by Host" chart, never a bare host.name that no row carries.
-    expect(groupings.length).toBeGreaterThanOrEqual(6);
+      // Every "by Host" chart, never a bare host.name that no row carries.
+      expect(groupings.length).toBeGreaterThanOrEqual(charts);
 
-    for (const keys of groupings) {
-      expect(keys).toEqual([hostKey]);
-    }
-  });
-});
+      for (const keys of groupings) {
+        expect(keys).toEqual([hostKey]);
+      }
+    });
+  },
+);
