@@ -142,7 +142,7 @@ export interface ServerAlertDestinationRow {
 
 export interface ServerAlertDestinationTestResult {
   took: boolean;
-  // What the receiver or the server said when it was not taken.
+  // Why it was not taken, or what did not go as it would have to in an outage.
   said: string | null;
 }
 
