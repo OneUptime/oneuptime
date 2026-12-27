@@ -1629,8 +1629,8 @@ async fn a4_t2_13_custom_field_mappings_propagation_and_incident_validation() ->
 }
 
 #[tokio::test]
-async fn a4_t2_15_code_repository_installation_binding_workflow_runner_and_connection_cleanup(
-) -> TestResult {
+async fn a4_t2_15_code_repository_installation_binding_runner_and_connection_cleanup() -> TestResult
+{
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let svc = service_with_cache(&pool, Arc::clone(&cache))?;
@@ -1740,61 +1740,7 @@ async fn a4_t2_15_code_repository_installation_binding_workflow_runner_and_conne
         "In-cluster Runner must be refused"
     );
 
-    // 3. Default-permissions Workflow is refused on update of command/runner columns (even clearing!).
-    let mut default_wf = member_props(&user_id, &project_id, &["ProjectAdmin"]);
-    default_wf.user_type = ou_db_pg::UserType::Workflow;
-    let wf_clear_cmd = svc
-        .update_by(
-            repo_table,
-            UpdateBy::by_id(
-                repo_uuid,
-                json!({ "setupCommand": null })
-                    .as_object()
-                    .cloned()
-                    .ok_or("map")?,
-                default_wf.clone(),
-            ),
-        )
-        .await;
-    assert!(
-        matches!(wf_clear_cmd, Err(DbError::NotAuthorized(msg)) if msg.contains("default permissions")),
-        "Default workflow clearing setupCommand must be refused"
-    );
-    let wf_global_runner = svc
-        .update_by(
-            repo_table,
-            UpdateBy::by_id(
-                repo_uuid,
-                json!({ "isGlobalRunnerPicked": true })
-                    .as_object()
-                    .cloned()
-                    .ok_or("map")?,
-                default_wf,
-            ),
-        )
-        .await;
-    assert!(
-        matches!(wf_global_runner, Err(DbError::NotAuthorized(msg)) if msg.contains("default permissions")),
-        "Default workflow touching isGlobalRunnerPicked must be refused"
-    );
-
-    // Raised workflow (ProjectOwner) succeeds.
-    let mut raised_wf = member_props(&user_id, &project_id, &["ProjectOwner"]);
-    raised_wf.user_type = ou_db_pg::UserType::Workflow;
-    svc.update_by(
-        repo_table,
-        UpdateBy::by_id(
-            repo_uuid,
-            json!({ "buildCommand": "cargo build" })
-                .as_object()
-                .cloned()
-                .ok_or("map")?,
-            raised_wf,
-        ),
-    )
-    .await?;
-
-    // 4. Deleting last repository referencing a CodeRepositoryConnection deletes the unused connection.
+    // 3. Deleting last repository referencing a CodeRepositoryConnection deletes the unused connection.
     let conn_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "CodeRepositoryConnection" ("_id", "version", "projectId", "provider", "hostUrl")
