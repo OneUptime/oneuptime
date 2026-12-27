@@ -7,10 +7,14 @@ use crate::grouping::{
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::writes_with_record::WritesWithRecord;
+use ou_db_pg::MONOTONIC_UPDATED_AT_SQL;
 use ou_model_hooks::record_entries::display_number;
 use ou_model_hooks::service_references::find_as_caller;
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgExecutor;
+
+/// Monotonic millisecond `updatedAt` expression for aliased `UPDATE "{ep_table}" e` queries.
+const MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL: &str = "GREATEST(date_trunc('milliseconds', clock_timestamp()), COALESCE(date_trunc('milliseconds', e.\"updatedAt\") + interval '1 millisecond', date_trunc('milliseconds', clock_timestamp())))";
 
 // ============================================================================
 // Episode Member Feed Hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`)
@@ -308,7 +312,7 @@ pub(super) async fn count_episode_records(
                    "{last_col}" = GREATEST(COALESCE(e."{last_col}", $3), $3),
                    "title" = COALESCE($4, e."title"),
                    "description" = COALESCE($5, e."description"),
-                   "updatedAt" = NOW(),
+                   "updatedAt" = {MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL},
                    "version" = e."version" + 1
                FROM (SELECT "title", "description" FROM "{ep_table}" WHERE "_id" = $1) old
                WHERE e."_id" = $1 AND e."deletedAt" IS NULL
@@ -329,7 +333,7 @@ pub(super) async fn count_episode_records(
                SET "{count_col}" = $2,
                    "title" = COALESCE($3, e."title"),
                    "description" = COALESCE($4, e."description"),
-                   "updatedAt" = NOW(),
+                   "updatedAt" = {MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL},
                    "version" = e."version" + 1
                FROM (SELECT "{count_col}" AS "count", "title", "description"
                      FROM "{ep_table}" WHERE "_id" = $1) old
@@ -729,7 +733,7 @@ pub(crate) async fn sync_episode_after_member_change(
                "{sev_col}" = COALESCE($4, "{sev_col}"),
                "title" = COALESCE($5, "title"),
                "description" = COALESCE($6, "description"),
-               "updatedAt" = NOW(),
+               "updatedAt" = {MONOTONIC_UPDATED_AT_SQL},
                "version" = "version" + 1
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
     )))

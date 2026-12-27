@@ -3,6 +3,11 @@ use crate::pg::pg_err;
 use crate::rules::RuleSubject;
 use std::collections::BTreeSet;
 
+/// Monotonic millisecond `updatedAt` expression for episode `UPDATE ... e` statements so
+/// interleaved member-count or flapping writes never move `updatedAt` backwards behind a
+/// concurrent severity raise (`MONOTONIC_UPDATED_AT_SQL`).
+const MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL: &str = "GREATEST(date_trunc('milliseconds', clock_timestamp()), COALESCE(date_trunc('milliseconds', e.\"updatedAt\") + interval '1 millisecond', date_trunc('milliseconds', clock_timestamp())))";
+
 pub(super) async fn load_pg_join_map(
     pool: &PgPool,
     table: &str,
@@ -685,7 +690,7 @@ pub(super) async fn attach_members_in_tx(
                "{all_res_col}" = NULL,
                "title" = COALESCE($4, e."title"),
                "description" = COALESCE($5, e."description"),
-               "updatedAt" = NOW(),
+               "updatedAt" = {monotonic_updated_at},
                "version" = e."version" + 1
            FROM (SELECT "title", "description", "{all_res_col}" AS "allResolvedAt"
                  FROM "{ep_table}" WHERE "_id" = $1) old
@@ -697,6 +702,7 @@ pub(super) async fn attach_members_in_tx(
         count_col = meta.ep_count_col,
         last_col = meta.ep_last_added_col,
         all_res_col = meta.all_resolved_col,
+        monotonic_updated_at = MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL,
     )))
     .bind(episode_id)
     .bind(count_i32)
@@ -776,17 +782,17 @@ pub(super) async fn evaluate_pg_alert_flapping_in_tx(
     if recent_members < threshold_i64 {
         return Ok(EpisodeFlapping::default());
     }
-    let had_ended: Option<bool> = sqlx::query_scalar(
+    let had_ended: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "AlertEpisode" e
            SET "isFlapping" = TRUE,
                "flappingDetectedAt" = $2,
                "flappingResolvedAt" = NULL,
-               "updatedAt" = NOW(),
+               "updatedAt" = {MONOTONIC_ALIASED_EPISODE_UPDATED_AT_SQL},
                "version" = e."version" + 1
            FROM (SELECT "flappingResolvedAt" FROM "AlertEpisode" WHERE "_id" = $1) old
            WHERE e."_id" = $1 AND e."deletedAt" IS NULL
-           RETURNING old."flappingResolvedAt" IS NOT NULL"#,
-    )
+           RETURNING old."flappingResolvedAt" IS NOT NULL"#
+    )))
     .bind(episode_id)
     .bind(now)
     .fetch_optional(&mut **tx)

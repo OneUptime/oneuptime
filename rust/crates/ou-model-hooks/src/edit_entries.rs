@@ -17,10 +17,12 @@ use crate::js;
 use crate::record_entries::{RecordEntry, RecordFeeds, RecordName};
 use crate::report_schedule::{read_stored_recurring, IntervalType, Recurring};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, relation_id, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 /// The most custom fields an entry names, and the longest value it shows of one.
 const MAX_CUSTOM_FIELDS: usize = 20;
@@ -508,6 +510,105 @@ pub(crate) fn keep_written(row: &mut PgRow, written: &PgRow) {
     });
 }
 
+/// The columns an edit writes, carried with its owed line: picked relation ids (such as an
+/// episode's severity) keep the id this write wrote so a later concurrent write cannot replace it
+/// before this write's feed entry is built, while other columns keep only their names.
+pub(crate) fn carried_written(record: WorkspaceEventType, written: &PgRow) -> PgRow {
+    let picked = edits_of(record).map(|edits| edits.picked).unwrap_or(&[]);
+    written
+        .iter()
+        .map(|(column, value)| {
+            let is_picked = picked
+                .iter()
+                .any(|item| item.column == column || item.relation == column);
+            let carried = if is_picked {
+                match relation_id::read(value) {
+                    Some(id) if !id.is_empty() => Value::String(id),
+                    _ => Value::String(String::new()),
+                }
+            } else {
+                Value::Null
+            };
+            (column.clone(), carried)
+        })
+        .collect()
+}
+
+/// What a carried `written` row says was written for a `picked` relation: `Some(Some(id))` for a
+/// concrete target id, `Some(None)` when explicitly cleared, and `None` when not carried (or a
+/// legacy `null` placeholder).
+fn written_picked_id(written: &PgRow, picked: &Picked) -> Option<Option<String>> {
+    for key in [picked.column, picked.relation] {
+        let Some(value) = written.get(key) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        if value.as_str() == Some("") {
+            return Some(None);
+        }
+        if let Some(id) = relation_id::read(value) {
+            return Some(Some(id));
+        }
+    }
+    None
+}
+
+/// Replaces any `picked` relation on `after` whose value in Postgres was already overwritten by a
+/// later concurrent update with the exact target row that this update wrote.
+async fn resolve_written_picked(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    edits: &Edits,
+    written: &PgRow,
+    after: &mut PgRow,
+    root: &InteractionProps,
+) -> Result<(), DbError> {
+    for picked in edits.picked {
+        let Some(target) = written_picked_id(written, picked) else {
+            continue;
+        };
+        let Some(target_id) = target else {
+            after.remove(picked.relation);
+            continue;
+        };
+        let already_matches = after
+            .get(picked.relation)
+            .and_then(|row| row.get("_id"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.eq_ignore_ascii_case(&target_id));
+        if already_matches || Uuid::parse_str(&target_id).is_err() {
+            continue;
+        }
+        let Some(target_table) = table
+            .relations()
+            .iter()
+            .find(|rel| rel.property_name == picked.relation)
+            .and_then(|rel| find_table(rel.target_table))
+        else {
+            continue;
+        };
+        let mut select = columns(&["_id", "name", "projectId"]);
+        if edits.severity_entry_type.is_some() {
+            select.insert("color".to_string(), json!(true));
+        }
+        let query = Map::from_iter([("_id".to_string(), json!(target_id))]);
+        let found = service
+            .find_by(target_table, query, Some(&select), None, 0, 1, root, false)
+            .await?;
+        match found.rows.into_iter().next() {
+            Some(row) => {
+                after.insert(picked.relation.to_string(), Value::Object(row));
+            }
+            None => {
+                after.remove(picked.relation);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A related record's id and name.
 type Related<'a> = (&'a str, &'a str);
 
@@ -614,7 +715,8 @@ fn resource_changes(
     feeds: &RecordFeeds,
     record: &WorkspaceRecord,
     before: &PgRow,
-    after: &PgRow,
+    after_written: &PgRow,
+    after_full: &PgRow,
     said: &mut Said,
 ) {
     let Some(table) = record.event_type.table().and_then(find_table) else {
@@ -623,9 +725,9 @@ fn resource_changes(
     let changed: Vec<String> = select_affected(table)
         .into_iter()
         .map(|(list, _)| list)
-        .filter(|list| is_list_changed(before, after, list))
+        .filter(|list| is_list_changed(before, after_written, list))
         .collect();
-    let affected = affected_lines(&feeds.dashboard_url, &record.project_id, after);
+    let affected = affected_lines(&feeds.dashboard_url, &record.project_id, after_full);
     let affected = if !affected.is_empty() && !changed.is_empty() {
         affected.join("\n")
     } else if changed.iter().any(|list| list != "monitors") {
@@ -890,28 +992,37 @@ impl RecordFeeds {
         let Some(mut after) = found.rows.into_iter().next() else {
             return Ok(None);
         };
-        if is_late {
-            keep_written(&mut after, written);
-        }
-        let after = &after;
+        resolve_written_picked(service, table, edits, written, &mut after, &root).await?;
+        let mut before_written = before.clone();
+        keep_written(&mut before_written, written);
+        let mut after_written = after.clone();
+        keep_written(&mut after_written, written);
+        let after_full = if is_late { &after_written } else { &after };
         let mut said = Said::default();
-        text_changes(edits, before, after, &mut said);
-        list_changes(edits, before, after, &mut said);
+        text_changes(edits, &before_written, &after_written, &mut said);
+        list_changes(edits, &before_written, &after_written, &mut said);
         if let Some(table) = edits.custom_fields {
-            if before.get("customFields") != after.get("customFields") {
+            if before_written.get("customFields") != after_written.get("customFields") {
                 let fields = custom_fields(service, table, &record.project_id).await?;
-                custom_field_changes(&fields, before, after, &mut said);
+                custom_field_changes(&fields, &before_written, &after_written, &mut said);
             }
         }
-        picked_changes(edits, before, after, &mut said);
+        picked_changes(edits, &before_written, &after_written, &mut said);
         if edits.tells_resources {
-            resource_changes(self, record, before, after, &mut said);
+            resource_changes(
+                self,
+                record,
+                &before_written,
+                &after_written,
+                after_full,
+                &mut said,
+            );
         }
         if edits.tells_monitors {
-            monitor_changes(self, record, before, after, &mut said);
+            monitor_changes(self, record, &before_written, &after_written, &mut said);
         }
         if edits.has_monitor_status {
-            monitor_status_changes(before, after, &mut said);
+            monitor_status_changes(&before_written, &after_written, &mut said);
         }
         if said.kinds.is_empty() {
             return Ok(None);
@@ -928,7 +1039,7 @@ impl RecordFeeds {
         let severity = edits
             .severity_entry_type
             .filter(|_| said.kinds == [WorkspaceUpdateKind::SeverityChanges])
-            .and_then(|entry_type| severity_entry(entry_type, edits, after));
+            .and_then(|entry_type| severity_entry(entry_type, edits, &after_written));
         let entry = if let Some(entry) = severity {
             entry
         } else {
@@ -1194,7 +1305,7 @@ mod tests {
             text_changes(&MAINTENANCE, &before, after, &mut said);
             list_changes(&MAINTENANCE, &before, after, &mut said);
             picked_changes(&MAINTENANCE, &before, after, &mut said);
-            resource_changes(&feeds, &record, &before, after, &mut said);
+            resource_changes(&feeds, &record, &before, after, after, &mut said);
             said.sections
         };
 
@@ -1354,5 +1465,56 @@ mod tests {
         let rec = RecordName::new("Incident", "#7", "https://ou.test/i");
         assert!(postmortem_note(&rec, true).contains("updated"));
         assert!(postmortem_note(&rec, false).contains("cleared"));
+    }
+
+    #[test]
+    fn carried_written_keeps_picked_ids_and_omits_other_column_values() {
+        let sev_id = "11111111-2222-3333-4444-555555555555";
+        let carried = carried_written(
+            WorkspaceEventType::AlertEpisode,
+            &row(json!({
+                "title": "Very long title",
+                "alertSeverityId": sev_id,
+                "description": "Large markdown body",
+            })),
+        );
+        assert_eq!(
+            carried,
+            row(json!({
+                "title": null,
+                "alertSeverityId": sev_id,
+                "description": null,
+            }))
+        );
+
+        let cleared = carried_written(
+            WorkspaceEventType::ScheduledMaintenance,
+            &row(json!({
+                "changeMonitorStatusToId": null,
+                "title": "Window",
+            })),
+        );
+        assert_eq!(
+            cleared,
+            row(json!({
+                "changeMonitorStatusToId": "",
+                "title": null,
+            }))
+        );
+        assert_eq!(
+            written_picked_id(&cleared, &MAINTENANCE.picked[0]),
+            Some(None)
+        );
+        assert_eq!(
+            written_picked_id(
+                &row(json!({ "changeMonitorStatusToId": null })),
+                &MAINTENANCE.picked[0]
+            ),
+            None
+        );
+        assert_eq!(
+            written_picked_id(&carried, &ALERT_EPISODE.picked[0]),
+            Some(Some(sev_id.to_string()))
+        );
     }
 }
