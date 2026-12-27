@@ -668,7 +668,7 @@ pub(super) async fn forward_destination(
     // row's to say, until a run has passed it.
     let written = sqlx::query(
         r#"UPDATE "SecurityEventDestination"
-           SET "cursor" = $2, "lastAttemptAt" = $3, "lastError" = $5,
+           SET "cursor" = $2::text, "lastAttemptAt" = $3, "lastError" = $5,
                "lastSendResult" = $4 || jsonb_build_object('turnedOff', jsonb_path_query_array(
                    COALESCE("lastSendResult", '{}'),
                    '$.turnedOff[*] ? (!exists (@.to) || @.to > $place)',

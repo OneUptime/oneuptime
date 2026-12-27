@@ -767,7 +767,7 @@ pub(super) async fn ensure_security_case_settings(
                    "alertByTelegram", "alertByWebhook", "alertBySlack", "alertByMicrosoftTeams",
                    "alertByMattermost", "alertByCustomChannel", "createdByActorType"
                )
-               SELECT $1, NOW(), NOW(), 1, $2, $3, $4,
+               SELECT $1, NOW(), NOW(), 1, $2, $3, $4::text,
                       TRUE, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE,
                       'System'
                WHERE NOT EXISTS (

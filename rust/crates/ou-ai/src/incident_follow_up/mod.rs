@@ -66,7 +66,7 @@ const MAX_INCIDENTS: usize = 5;
 const DUE_INCIDENTS: &str = r#"
 WITH candidate AS (
     SELECT "_id" FROM "Incident"
-     WHERE "projectId" = $1 AND "createdAt" BETWEEN $2 - make_interval(mins => $3) AND $2
+     WHERE "projectId" = $1 AND "createdAt" BETWEEN $2::timestamptz - make_interval(mins => $3) AND $2
     UNION
     SELECT "triggeredByIncidentId" FROM "AIRun"
      WHERE "projectId" = $1 AND "ruleWaitMinutes" IS NOT NULL AND "deletedAt" IS NULL

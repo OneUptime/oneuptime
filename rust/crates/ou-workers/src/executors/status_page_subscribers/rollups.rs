@@ -409,7 +409,7 @@ impl BatchEnd {
         sqlx::query(
             r#"WITH ended AS (
                    UPDATE "UserNotificationEmailRollupBatch"
-                   SET "status" = $2,
+                   SET "status" = $2::text,
                        "itemCount" = $3,
                        "statusMessage" = $4,
                        "sentAt" = CASE WHEN $2 = 'Sent' THEN NOW() ELSE "sentAt" END,
