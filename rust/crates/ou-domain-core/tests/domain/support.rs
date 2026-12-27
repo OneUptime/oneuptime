@@ -30,6 +30,7 @@ pub use ou_domain_core::{
 use ou_security::ManualClock;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -582,6 +583,18 @@ impl Reply {
             (status, message),
             "body: {}",
             self.json
+        );
+    }
+
+    /// Asserts the answer is a 429 that says `message`, and in `Retry-After` how many seconds to
+    /// wait: as many as `wait` allows.
+    #[track_caller]
+    pub fn assert_refused_for(&self, wait: RangeInclusive<u64>, message: &str) {
+        self.assert_error(StatusCode::TOO_MANY_REQUESTS, message);
+        let told = self.header("retry-after").map(str::parse::<u64>);
+        assert!(
+            matches!(&told, Some(Ok(told)) if wait.contains(told)),
+            "Retry-After: {told:?}"
         );
     }
 

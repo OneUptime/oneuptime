@@ -157,16 +157,12 @@ pub(super) async fn telegram_resend_verification_code(
     // once.
     let now_ms = state.now_ms();
     let issued = telegram_token_issued_at_ms(&channel.verification_token);
-    let wait_seconds = resend_retry_after_seconds(
+    assert_resend_cooldown_is_over(
+        &state,
         issued.filter(|issued| *issued <= now_ms && !channel.is_verified),
         now_ms,
-        state.config.verification_resend_cooldown_seconds,
-    );
-    if wait_seconds > 0 {
-        return Err(DomainError::TooManyRequests(format!(
-            "Please wait {wait_seconds} seconds before rotating the Telegram verification code."
-        )));
-    }
+        "rotating the Telegram verification code",
+    )?;
     renew_code(&state, &channel).await?;
     Ok(Json(json!({})))
 }
