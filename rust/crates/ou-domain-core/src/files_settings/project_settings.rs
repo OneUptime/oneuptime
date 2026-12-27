@@ -404,12 +404,7 @@ pub(crate) async fn assert_may_finish_github_connect_for_ids(
     project_id: &str,
     user_id: &str,
 ) -> Result<(), DomainError> {
-    let started = GitHubConnectStateRecord {
-        project_id: project_id.to_string(),
-        user_id: user_id.to_string(),
-        expires_at_ms: 0,
-    };
-    let props = started_by_props(state, &started)
+    let props = started_by_props(state, project_id, user_id)
         .await?
         .ok_or_else(github_connect_refusal)?;
     assert_on_plan(state, &props, PlanType::Growth)?;
@@ -426,10 +421,10 @@ pub(crate) async fn assert_may_finish_github_connect_for_ids(
 /// blocked, they are blocked, or they are no longer a member.
 pub(super) async fn started_by_props(
     state: &CoreDomainState,
-    started: &GitHubConnectStateRecord,
+    project_id: &str,
+    user_id: &str,
 ) -> Result<Option<InteractionProps>, DomainError> {
     let auth = state.auth.as_ref();
-    let (project_id, user_id) = (started.project_id.as_str(), started.user_id.as_str());
     let Some(project) = auth.get_project(project_id).await? else {
         return Ok(None);
     };

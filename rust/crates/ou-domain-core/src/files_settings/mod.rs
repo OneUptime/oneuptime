@@ -10,8 +10,7 @@ pub(super) use crate::project_defaults::projects_choose_call_voice;
 pub(super) use crate::reauthentication;
 pub(super) use crate::sign_in_clearing;
 pub(super) use crate::state::{
-    CoreDomainState, GitHubConnectStateRecord, GlobalConfigState, ServerAlertDestination,
-    StoredFileRecord, UserRecord,
+    CoreDomainState, GlobalConfigState, ServerAlertDestination, StoredFileRecord, UserRecord,
 };
 pub(super) use crate::users::iso_millis;
 pub(super) use crate::{

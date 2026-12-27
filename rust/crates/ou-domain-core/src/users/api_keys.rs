@@ -308,4 +308,98 @@ mod tests {
         assert!(reset(Uuid::new_v4().to_string()).await.is_err());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn reset_api_key_pg_fallback_without_records_service(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        let key_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+               VALUES ($1, 'Acme Key Reset', $2, 1)"#,
+        )
+        .bind(project)
+        .bind(format!("acme-key-{}", &project.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "password", "isEmailVerified",
+               "isMasterAdmin", "isBlocked", "enableTwoFactorAuth", "version")
+               VALUES ($1, 'keyowner@acme.test', 'Key Owner', $2, 'hash', true, false, false, false, 1)"#,
+        )
+        .bind(owner)
+        .bind(format!("keyowner-{}", &owner.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ApiKey" ("_id", "projectId", "name", "slug", "apiKey", "apiKeyHint", "expiresAt", "version")
+               VALUES ($1, $2, 'CI Key', $3, 'old-secret-hash', 'old1', now() + interval '30 days', 1)"#,
+        )
+        .bind(key_id)
+        .bind(project)
+        .bind(format!("ci-key-{}", &key_id.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("api-keys-pg-fallback-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: project.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Growth),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_user_global_permissions(
+            owner.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![project.to_string()],
+                global_permissions: vec!["CurrentUser".into(), "User".into()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            owner.to_string(),
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let session = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: owner.to_string(),
+            session_id: Some("sess-pg".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        // Deliberately leave state.records = None to exercise pg_service_for_api_key fallback.
+        let store: Arc<dyn CoreStore> = Arc::new(crate::PgCoreStore::new(pool.clone()));
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth as Arc<dyn AuthResolver>,
+            store,
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {session}").parse()?);
+        headers.insert("tenantid", project.to_string().parse()?);
+
+        let resp = reset_api_key(
+            State(state),
+            Path(key_id.to_string()),
+            headers,
+            Query(HashMap::new()),
+        )
+        .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let stored_hash: String =
+            sqlx::query_scalar(r#"SELECT "apiKey" FROM "ApiKey" WHERE "_id" = $1"#)
+                .bind(key_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_ne!(stored_hash, "old-secret-hash");
+        Ok(())
+    }
 }

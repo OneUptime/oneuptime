@@ -15,8 +15,8 @@ use ou_db_pg::{InteractionProps, Slug};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AcmeChallengeRecord, CustomFieldDefinitionEntry, CustomFieldRecordEntry, DomainError,
-    DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
-    GitHubInstallationRepository, InMemoryCoreStore, SettingsStore, StoredFileRecord,
+    DomainRecord, GitHubCodeRepositoryRecord, GitHubInstallationRepository, InMemoryCoreStore,
+    SettingsStore, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -600,30 +600,6 @@ impl SettingsStore for TwinStore {
                 .push((event_name.to_string(), payload.clone()));
         }
         pg.record_github_webhook(event_name, payload).await
-    }
-
-    async fn save_github_connect_state(
-        &self,
-        state_hash: &str,
-        record: GitHubConnectStateRecord,
-    ) -> Result<(), DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .save_github_connect_state(state_hash, record)
-                .await;
-        };
-        pg.save_github_connect_state(state_hash, record).await
-    }
-
-    async fn take_github_connect_state(
-        &self,
-        state_hash: &str,
-    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().take_github_connect_state(state_hash).await;
-        };
-        pg.take_github_connect_state(state_hash).await
     }
 
     async fn bind_project_github_installation(

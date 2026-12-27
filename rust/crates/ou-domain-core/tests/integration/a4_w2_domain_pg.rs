@@ -1417,9 +1417,6 @@ async fn a4_t6_12_github_webhook_fetches_api_repos_and_sets_production_review_an
     }
     #[async_trait]
     impl GitHubClient for ApiCountingGitHubClient {
-        async fn list_installation_choices(&self, _: &str) -> Result<Vec<Value>, DomainError> {
-            Ok(Vec::new())
-        }
         async fn verify_user_controls_installation(
             &self,
             _: &str,

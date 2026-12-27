@@ -283,14 +283,6 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     }
     #[async_trait]
     impl GitHubClient for DynamicGitHubClient {
-        async fn list_installation_choices(
-            &self,
-            user_id: &str,
-        ) -> Result<Vec<Value>, DomainError> {
-            InMemoryGitHubClient
-                .list_installation_choices(user_id)
-                .await
-        }
         async fn list_installations_for_oauth_code(
             &self,
             oauth_code: &str,

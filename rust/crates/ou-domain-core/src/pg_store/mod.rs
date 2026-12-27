@@ -28,7 +28,6 @@ pub use users::{
 };
 
 use crate::shown_image_access::build_pg_service;
-use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
@@ -39,16 +38,11 @@ use ou_db_pg::{
     RehashOnUse,
 };
 use ou_schema_ir::PgTableDescriptor;
-use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// Key prefix for GitHub connect states stored in Valkey (`CacheBackend`).
-pub const GITHUB_CONNECT_STATE_KEY_PREFIX: &str = "ou-domain-core:github-connect-state:";
 
 /// What a caller is told when the database cannot be read or written: the
 /// words ou-auth's identity store answers with.
@@ -110,9 +104,6 @@ pub struct PgCoreStore {
     atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
     /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
     clickhouse: Option<Arc<ClickHouseClient>>,
-    /// Fallback in-process store for GitHub connect states when no shared
-    /// cache is configured (unit tests).
-    github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
 }
 
 impl std::fmt::Debug for PgCoreStore {
@@ -138,7 +129,6 @@ impl PgCoreStore {
             cache: None,
             atomic_cache: None,
             clickhouse: None,
-            github_connect_states: Arc::default(),
         }
     }
 

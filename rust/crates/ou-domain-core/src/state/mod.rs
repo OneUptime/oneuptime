@@ -949,13 +949,7 @@ impl CloudConnectionClient for UnconfiguredProviders {
 
 #[cfg(not(any(test, feature = "testkit")))]
 #[async_trait]
-impl GitHubClient for UnconfiguredProviders {
-    async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
-        Err(DomainError::BadData(
-            "GitHub App integration is not configured on this server.".to_string(),
-        ))
-    }
-}
+impl GitHubClient for UnconfiguredProviders {}
 
 #[cfg(test)]
 mod tests {

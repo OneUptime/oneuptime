@@ -237,7 +237,6 @@ workspace-ask-to-connect-run
 identity-sign-up-attempt
 log-level
 microsoft-teams-ai-answer-project
-ou-domain-core:github-connect-state
 reauthentication:confirmed
 
 == May be lost: where probes, clouds, monitors and servers stand, which they report again

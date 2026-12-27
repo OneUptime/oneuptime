@@ -17,17 +17,15 @@
 
 use super::{
     failed, flag, id_of, nonempty, not_written, required_id, table, text, uuid_text, PgCoreStore,
-    GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE,
 };
 use crate::shown_image_access;
 use crate::state::{
     AcmeChallengeRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
-    GitHubInstallationRepository, SettingsStore, StoredFileRecord,
+    CustomFieldRecordEntry, DomainRecord, GitHubCodeRepositoryRecord, GitHubInstallationRepository,
+    SettingsStore, StoredFileRecord,
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::Utc;
 use ou_config::each_once;
 use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
@@ -35,7 +33,6 @@ use ou_db_pg::{InteractionProps, CUSTOM_FIELD_RECORD_KINDS};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Each custom field definition table by the path of its API, with the
@@ -95,10 +92,6 @@ const MAPPING_TARGETS: [(&str, &str); 3] = [
 /// resource it names (`LIMIT_PER_PROJECT`).
 const COUNTED_VALUES: i64 = 1000;
 const LISTED_COPIERS: i64 = 10_000;
-
-/// How many GitHub connections this server keeps started at once: when
-/// full, the one that runs out soonest gives way.
-const STARTED_GITHUB_CONNECTIONS: usize = 10_000;
 
 /// A stored file's columns, bytes and all.
 const FILE_COLUMNS: &str = r#"SELECT "_id", "projectId", "createdByUserId", "imageAccessToken",
@@ -566,69 +559,6 @@ impl SettingsStore for PgCoreStore {
         }
     }
 
-    async fn save_github_connect_state(
-        &self,
-        state_hash: &str,
-        record: GitHubConnectStateRecord,
-    ) -> Result<(), DomainError> {
-        if let Some(cache) = &self.cache {
-            let key = format!("{GITHUB_CONNECT_STATE_KEY_PREFIX}{state_hash}");
-            let remaining_ms = record
-                .expires_at_ms
-                .saturating_sub(Utc::now().timestamp_millis())
-                .max(1_000);
-            let ttl = Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(600_000));
-            let serialized = serde_json::to_string(&record).map_err(|err| {
-                tracing::warn!(error = %err, "Failed to serialize GitHub connect state");
-                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
-            })?;
-            cache.set(&key, serialized, ttl).await.map_err(|err| {
-                tracing::warn!(error = %err, "Failed to store GitHub connect state in cache");
-                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
-            })?;
-            return Ok(());
-        }
-        let mut started = self.github_connect_states.lock();
-        if started.len() >= STARTED_GITHUB_CONNECTIONS && !started.contains_key(state_hash) {
-            let soonest = started
-                .iter()
-                .min_by_key(|(_, kept)| kept.expires_at_ms)
-                .map(|(hash, _)| hash.clone());
-            if let Some(soonest) = soonest {
-                started.remove(&soonest);
-            }
-        }
-        started.insert(state_hash.to_string(), record);
-        Ok(())
-    }
-
-    async fn take_github_connect_state(
-        &self,
-        state_hash: &str,
-    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
-        let key = format!("{GITHUB_CONNECT_STATE_KEY_PREFIX}{state_hash}");
-        if let Some(atomic) = &self.atomic_cache {
-            let raw = atomic.take(&key).await.map_err(|err| {
-                tracing::warn!(error = %err, "Failed to take GitHub connect state from cache");
-                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
-            })?;
-            return Ok(raw.and_then(|json| serde_json::from_str(&json).ok()));
-        }
-        if let Some(cache) = &self.cache {
-            let raw = cache.get(&key).await.map_err(|err| {
-                tracing::warn!(error = %err, "Failed to read GitHub connect state from cache");
-                DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
-            })?;
-            if raw.is_some() {
-                if let Err(err) = cache.delete(&key).await {
-                    tracing::warn!(error = %err, "Failed to delete GitHub connect state from cache");
-                }
-            }
-            return Ok(raw.and_then(|json| serde_json::from_str(&json).ok()));
-        }
-        Ok(self.github_connect_states.lock().remove(state_hash))
-    }
-
     async fn bind_project_github_installation(
         &self,
         project_id: &str,
@@ -726,7 +656,6 @@ impl SettingsStore for PgCoreStore {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::Arc;
 
     #[test]
     fn an_id_a_value_holds_is_nodes_hyphenated_uuid() {
@@ -795,51 +724,6 @@ mod tests {
         ] {
             assert_eq!(uninstalled_installation(event, &payload), None, "{payload}");
         }
-    }
-
-    #[tokio::test]
-    async fn pg_store_settings_github_connect_state_cache_and_atomic_paths_coverage_push(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let rec = GitHubConnectStateRecord {
-            project_id: Uuid::new_v4().to_string(),
-            user_id: Uuid::new_v4().to_string(),
-            expires_at_ms: Utc::now().timestamp_millis() + 60_000,
-        };
-        // 1. Plain cache (non-atomic)
-        let cache = Arc::new(ou_cache::LocalCacheBackend::new(32));
-        let store_cached = PgCoreStore::new(pool.clone()).with_cache(cache);
-        store_cached
-            .save_github_connect_state("h-cache", rec.clone())
-            .await?;
-        let taken = store_cached.take_github_connect_state("h-cache").await?;
-        assert!(taken.is_some());
-        assert!(store_cached
-            .take_github_connect_state("h-cache")
-            .await?
-            .is_none());
-
-        // 2. Atomic cache
-        let atomic = Arc::new(ou_cache::LocalCacheBackend::new(32));
-        let store_atomic = PgCoreStore::new(pool.clone())
-            .with_cache(Arc::clone(&atomic) as Arc<dyn ou_cache::CacheBackend>)
-            .with_atomic_cache(atomic);
-        store_atomic
-            .save_github_connect_state("h-atomic", rec.clone())
-            .await?;
-        let taken_a = store_atomic.take_github_connect_state("h-atomic").await?;
-        assert!(taken_a.is_some());
-
-        // 3. In-memory fallback without cache
-        let store_mem = PgCoreStore::new(pool);
-        store_mem.save_github_connect_state("h-mem", rec).await?;
-        assert!(store_mem
-            .take_github_connect_state("h-mem")
-            .await?
-            .is_some());
-        Ok(())
     }
 
     #[test]

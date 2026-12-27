@@ -232,25 +232,6 @@ impl SettingsStore for InMemoryCoreStore {
         Ok(())
     }
 
-    async fn save_github_connect_state(
-        &self,
-        state_hash: &str,
-        record: GitHubConnectStateRecord,
-    ) -> Result<(), DomainError> {
-        self.inner
-            .write()
-            .github_connect_states
-            .insert(state_hash.to_string(), record);
-        Ok(())
-    }
-
-    async fn take_github_connect_state(
-        &self,
-        state_hash: &str,
-    ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
-        Ok(self.inner.write().github_connect_states.remove(state_hash))
-    }
-
     async fn bind_project_github_installation(
         &self,
         project_id: &str,

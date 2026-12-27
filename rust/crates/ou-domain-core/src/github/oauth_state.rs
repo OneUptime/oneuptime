@@ -1,7 +1,7 @@
 //! Browser-bound OAuth state token helpers and redirect builders for GitHub App connect.
 
 use super::*;
-use crate::state::{CoreDomainState, GitHubConnectStateRecord, GitHubUserInstallation};
+use crate::state::{CoreDomainState, GitHubUserInstallation};
 use crate::DomainError;
 use aws_lc_rs::rand as aws_rand;
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
@@ -167,24 +167,15 @@ pub(super) async fn create_oauth_state(
     let key = format!("{WORKSPACE_OAUTH_STATE_PREFIX}{state_hash}");
     let ttl = Duration::from_secs(WORKSPACE_OAUTH_STATE_TTL_SECS);
 
-    if let Some(cache) = state.cache.as_ref() {
-        cache
-            .set(&key, serialized, ttl)
-            .await
-            .map_err(|err| DomainError::Internal(format!("saving oauth state: {err}")))?;
-    } else {
-        state
-            .store
-            .save_github_connect_state(
-                &state_hash,
-                GitHubConnectStateRecord {
-                    project_id: project_id.to_string(),
-                    user_id: user_id.to_string(),
-                    expires_at_ms,
-                },
-            )
-            .await?;
-    }
+    let Some(cache) = state.cache.as_ref() else {
+        return Err(DomainError::ServiceUnavailable(
+            "Cache is unavailable; cannot start GitHub OAuth flow.".to_string(),
+        ));
+    };
+    cache
+        .set(&key, serialized, ttl)
+        .await
+        .map_err(|err| DomainError::Internal(format!("saving oauth state: {err}")))?;
 
     Ok((oauth_state, set_cookie))
 }

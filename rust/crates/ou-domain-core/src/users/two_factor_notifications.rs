@@ -2000,7 +2000,8 @@ mod coverage_push_tests {
     use crate::pg_store::PgCoreStore;
     use crate::state::{CoreDomainConfig, UserRecord};
     use crate::{CoreStore, UserStore};
-    use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+    use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 
     #[tokio::test]
     async fn two_factor_backup_codes_and_custom_channel_person_pg_coverage_push(
@@ -2076,6 +2077,169 @@ mod coverage_push_tests {
         )
         .await?;
         assert_eq!(r2.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_delete_notification_method_pg_pool_fallback_soft_deletes_method_and_rules(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let admin_id = Uuid::new_v4();
+        let member_id = Uuid::new_v4();
+        let team_id = Uuid::new_v4();
+        let email_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+               VALUES ($1, 'Notify Admin Del', $2, 1)"#,
+        )
+        .bind(project_id)
+        .bind(format!("notify-del-{}", &project_id.to_string()[..8]))
+        .execute(&pool)
+        .await?;
+        for (uid, email, name, slug_prefix) in [
+            (admin_id, "admin-del@acme.test", "Admin Del", "admin-del"),
+            (
+                member_id,
+                "member-del@acme.test",
+                "Member Del",
+                "member-del",
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "User" ("_id", "email", "name", "slug", "password", "isEmailVerified",
+                   "isMasterAdmin", "isBlocked", "enableTwoFactorAuth", "version")
+                   VALUES ($1, $2, $3, $4, 'hash', true, false, false, false, 1)"#,
+            )
+            .bind(uid)
+            .bind(email)
+            .bind(name)
+            .bind(format!("{slug_prefix}-{}", &uid.to_string()[..8]))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version")
+               VALUES ($1, $2, 'Ops', 'ops-del', 1)"#,
+        )
+        .bind(team_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for uid in [admin_id, member_id] {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version")
+                   VALUES ($1, $2, $3, $4, true, 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(team_id)
+            .bind(uid)
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "UserEmail" (
+                   "_id", "projectId", "userId", "email", "isVerified", "isAddedByAdmin",
+                   "verificationCode", "verificationFailedAttempts", "version"
+               ) VALUES ($1, $2, $3, 'member-del@acme.test', true, true, '000000', 0, 1)"#,
+        )
+        .bind(email_id)
+        .bind(project_id)
+        .bind(member_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationRule" (
+                   "_id", "projectId", "userId", "userEmailId", "ruleType",
+                   "notifyAfterMinutes", "repeatEveryMinutes", "pushNotificationLevel", "version"
+               ) VALUES ($1, $2, $3, $4, 'When incident created', 0, 0, 'Critical', 1)"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .bind(member_id)
+        .bind(email_id)
+        .execute(&pool)
+        .await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("admin-del-pg-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: project_id.to_string(),
+            is_blocked: false,
+            current_plan: None,
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        auth.set_user_global_permissions(
+            admin_id.to_string(),
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.to_string()],
+                global_permissions: vec!["CurrentUser".into(), "User".into()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            admin_id.to_string(),
+            project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let tok = auth.sign_user_jwt(&UserSessionClaims {
+            user_id: admin_id.to_string(),
+            session_id: Some("sess-admin-del".into()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+        // Deliberately leave state.records = None to exercise the PgPool fallback path.
+        let store: Arc<dyn CoreStore> = Arc::new(PgCoreStore::new(pool.clone()));
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth as Arc<dyn AuthResolver>,
+            store,
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {tok}").parse()?,
+        );
+        headers.insert("tenantid", project_id.to_string().parse()?);
+
+        let _ = admin_delete_notification_method(
+            State(state),
+            Path((
+                member_id.to_string(),
+                "email".to_string(),
+                email_id.to_string(),
+            )),
+            headers,
+            Query(HashMap::new()),
+        )
+        .await?;
+
+        let email_deleted: bool = sqlx::query_scalar(
+            r#"SELECT "deletedAt" IS NOT NULL FROM "UserEmail" WHERE "_id" = $1"#,
+        )
+        .bind(email_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(email_deleted, "UserEmail must be soft-deleted");
+
+        let rule_deleted: bool = sqlx::query_scalar(
+            r#"SELECT "deletedAt" IS NOT NULL FROM "UserNotificationRule" WHERE "_id" = $1"#,
+        )
+        .bind(rule_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            rule_deleted,
+            "linked UserNotificationRule must be soft-deleted"
+        );
         Ok(())
     }
 }

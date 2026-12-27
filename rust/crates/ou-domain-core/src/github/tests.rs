@@ -1,6 +1,9 @@
 use super::oauth_state::*;
 use super::*;
-use crate::state::{GitHubAppConfig, GitHubInstallationRepository};
+use crate::not_served::{
+    NotServed, MONITOR_REFRESH_NOT_SERVED_MESSAGE, TXT_CHECK_NOT_SERVED_MESSAGE,
+};
+use crate::state::{DomainVerifier, GitHubAppConfig, GitHubInstallationRepository, ProbeNotifier};
 use crate::DomainError;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -661,9 +664,6 @@ mod live_client_tests {
         struct WebhookTestGitHubClient(std::sync::Mutex<Vec<GitHubInstallationRepository>>);
         #[async_trait::async_trait]
         impl GitHubClient for WebhookTestGitHubClient {
-            async fn list_installation_choices(&self, _: &str) -> Result<Vec<Value>, DomainError> {
-                Ok(Vec::new())
-            }
             async fn verify_user_controls_installation(
                 &self,
                 _: &str,
@@ -897,5 +897,64 @@ mod live_client_tests {
             }
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_oauth_state_returns_service_unavailable_without_cache() {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth: Arc<dyn AuthResolver> = Arc::new(InMemoryAuthResolver::new("gh-no-cache"));
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth,
+            store as Arc<dyn CoreStore>,
+        );
+        state.cache = None;
+        state.atomic_cache = None;
+
+        let err = oauth_state::create_oauth_state(
+            &state,
+            &HeaderMap::new(),
+            WorkspaceOAuthFlow::GitHubAppInstall,
+            "proj-1",
+            "user-1",
+            Vec::new(),
+        )
+        .await
+        .err();
+        assert!(
+            matches!(err, Some(DomainError::ServiceUnavailable(_))),
+            "expected ServiceUnavailable when cache is missing, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn not_served_providers_refuse_domain_probe_and_github_methods() {
+        let txt = NotServed.check_txt("acme.test", "tok", 0).await.err();
+        assert!(
+            matches!(txt, Some(DomainError::BadData(ref m)) if m == TXT_CHECK_NOT_SERVED_MESSAGE),
+            "{txt:?}"
+        );
+        let refresh = NotServed
+            .trigger_monitor_refresh("proj-1", "mon-1")
+            .await
+            .err();
+        assert!(
+            matches!(refresh, Some(DomainError::BadData(ref m)) if m == MONITOR_REFRESH_NOT_SERVED_MESSAGE),
+            "{refresh:?}"
+        );
+        assert!(matches!(
+            NotServed.list_installations_for_oauth_code("code").await,
+            Err(DomainError::ServiceUnavailable(_))
+        ));
+        assert!(matches!(
+            NotServed
+                .verify_user_controls_installation("code", "100")
+                .await,
+            Err(DomainError::ServiceUnavailable(_))
+        ));
+        assert!(matches!(
+            NotServed.list_installation_repositories("100").await,
+            Err(DomainError::ServiceUnavailable(_))
+        ));
     }
 }
