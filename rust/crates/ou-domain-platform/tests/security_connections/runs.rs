@@ -14,13 +14,15 @@ use ou_domain_platform::security_connections::run_executor::{
 };
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_detection::SecurityDetectionAndOpsExecutor;
-use ou_security_connectors::iso;
+use ou_domain_platform::testing::refused_writes::{refuse_inserts, REFUSED};
 use ou_security_connectors::testing::{answer, path_of, query_of, FakeApi};
+use ou_security_connectors::{iso, CheckStatus, ConnectorSettings, Provider};
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor as _};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use uuid::Uuid;
 
 const BUSY: &str =
@@ -740,6 +742,217 @@ async fn a_queued_test_checks_the_product_and_imports_nothing() -> TestResult {
     assert_eq!(
         server.connection(connection).await?["lastPolledAt"],
         Value::Null
+    );
+    Ok(())
+}
+
+/// Covers previously unrun paths in `security_connections`:
+/// 1. `tester::test` failing fast on invalid connector settings without contacting upstream.
+/// 2. `poller::sweep_late` importing late-arriving records on a beat-crossing Entra ID poll, and
+///    recording a warning + incomplete `lateSweep` without stalling the cursor when the sweep fails.
+/// 3. `run_executor::{expire_locked, enqueue_due_connections}` expiring a stale run and recording
+///    `lastError` when queuing a scheduled poll is refused.
+#[tokio::test]
+async fn late_sweep_invalid_settings_test_and_enqueue_refusal_paths() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+
+    // 1. Invalid connector settings -> configuration Fail, authentication Skip, 0 upstream requests.
+    let untouched_api =
+        FakeApi::new(|_, _| Ok(answer(500, &json!({ "error": "should not call" }))));
+    let invalid = ConnectorSettings {
+        provider: Provider::MicrosoftEntraId,
+        config: serde_json::Map::new(),
+        secrets: serde_json::Map::new(),
+        alerting_only: false,
+        blocking: None,
+    };
+    let report = server
+        .connections(&untouched_api)
+        .test(&invalid, None, false)
+        .await;
+    assert_eq!(report.status, CheckStatus::Fail);
+    assert!(untouched_api.requests().is_empty());
+    assert!(report
+        .checks
+        .iter()
+        .any(|c| c.key == "configuration" && c.status == CheckStatus::Fail));
+    assert!(report
+        .checks
+        .iter()
+        .any(|c| c.key == "authentication" && c.status == CheckStatus::Skip));
+
+    // 2. Microsoft Entra ID poll crossing a 60-minute late-sweep beat -> runs `sweep_late`.
+    let entra_id = server
+        .connect(
+            "microsoft-entra-id",
+            json!({
+                "tenantId": "11111111-1111-4111-8111-111111111111",
+                "clientId": "22222222-2222-4222-8222-222222222222"
+            }),
+            json!({ "clientSecret": "entra-test-secret-value" }),
+        )
+        .await?;
+    let initial_cursor = iso(minutes_ago(75));
+    server
+        .change(entra_id, &format!(r#""cursor" = '{initial_cursor}'"#))
+        .await?;
+
+    let sign_in_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let fail_late_sweep = std::sync::Arc::new(AtomicBool::new(false));
+    let calls_hook = std::sync::Arc::clone(&sign_in_calls);
+    let fail_hook = std::sync::Arc::clone(&fail_late_sweep);
+    let entra_api = FakeApi::new(move |req, _| {
+        if req.url.contains("/oauth2/v2.0/token") {
+            return Ok(answer(
+                200,
+                &json!({ "access_token": "entra-tok", "expires_in": 3600 }),
+            ));
+        }
+        if req.url.contains("/auditLogs/signIns") {
+            let call = calls_hook.fetch_add(1, Ordering::SeqCst);
+            if call % 2 == 1 {
+                if fail_hook.load(Ordering::SeqCst) {
+                    return Ok(answer(
+                        500,
+                        &json!({ "error": { "message": "late sweep unavailable" } }),
+                    ));
+                }
+                return Ok(answer(
+                    200,
+                    &json!({
+                        "value": [{
+                            "id": "late-signin-1",
+                            "createdDateTime": iso(minutes_ago(120)),
+                            "userPrincipalName": "late@acme.com",
+                            "ipAddress": "203.0.113.22",
+                            "appDisplayName": "Portal",
+                            "status": { "errorCode": 0 }
+                        }]
+                    }),
+                ));
+            }
+            let uid = if call == 0 {
+                "main-signin-1"
+            } else {
+                "main-signin-2"
+            };
+            return Ok(answer(
+                200,
+                &json!({
+                    "value": [{
+                        "id": uid,
+                        "createdDateTime": iso(minutes_ago(5)),
+                        "userPrincipalName": "alice@acme.com",
+                        "ipAddress": "203.0.113.21",
+                        "appDisplayName": "Portal",
+                        "status": { "errorCode": 0 }
+                    }]
+                }),
+            ));
+        }
+        Ok(answer(200, &json!({ "value": [] })))
+    });
+    let connections = server.connections(&entra_api);
+
+    // 2a. Successful late sweep imports the late sign-in alongside the main window sign-in.
+    let first_tick = tick(&server, &connections).await?;
+    assert_eq!(first_tick.queued, 1);
+    let runs = server.runs(entra_id).await?;
+    let first_result = &runs[0]["result"];
+    assert_eq!(
+        first_result["lateSweep"]["complete"],
+        json!(true),
+        "{first_result}"
+    );
+    assert_eq!(
+        first_result["lateSweep"]["ingestedCount"],
+        json!(1),
+        "{first_result}"
+    );
+    assert!(
+        first_result["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["key"] == json!("late-sweep") && c["status"] == json!("pass")),
+        "{first_result}"
+    );
+    assert_eq!(server.events().await?.len(), 2);
+
+    // 2b. Failing late sweep records warning + incomplete `lateSweep`, while still advancing cursor.
+    let reset_cursor = iso(minutes_ago(75));
+    server
+        .change(
+            entra_id,
+            &format!(
+                r#""cursor" = '{reset_cursor}', "lastPolledAt" = NOW() - INTERVAL '10 minutes'"#
+            ),
+        )
+        .await?;
+    fail_late_sweep.store(true, Ordering::SeqCst);
+    let second_tick = tick(&server, &connections).await?;
+    assert_eq!(second_tick.queued, 1);
+    let runs = server.runs(entra_id).await?;
+    let second_result = &runs[1]["result"];
+    assert_eq!(
+        second_result["lateSweep"]["complete"],
+        json!(false),
+        "{second_result}"
+    );
+    assert!(
+        second_result["lateSweep"]["error"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "{second_result}"
+    );
+    assert!(
+        second_result["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|w| w
+                .as_str()
+                .is_some_and(|s| s.contains("were not read again for ones made readable late"))),
+        "{second_result}"
+    );
+    let updated_conn = server.connection(entra_id).await?;
+    assert_ne!(text(&updated_conn, "cursor"), reset_cursor);
+
+    // Disable Entra so only the Okta connection is due next.
+    server.change(entra_id, r#""isEnabled" = false"#).await?;
+
+    // 3. Stale running run expires + refused run insert records `lastError` on the connection.
+    let okta_id = server.connect_okta().await?;
+    let stale_run = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityEventConnectionRun"
+               ("_id", "version", "projectId", "securityEventConnectionId", "type", "status",
+                "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'poll', 'running',
+                   NOW() - INTERVAL '30 minutes', NOW() - INTERVAL '30 minutes')"#,
+    )
+    .bind(stale_run)
+    .bind(server.project)
+    .bind(okta_id)
+    .execute(&server.pool)
+    .await?;
+
+    refuse_inserts(&server.pool, "SecurityEventConnectionRun", "", 1, REFUSED).await?;
+    let failed_tick = connections.enqueue_due_connections().await?;
+    assert_eq!(failed_tick.expired, 1, "{failed_tick:?}");
+    assert_eq!(failed_tick.failed, 1, "{failed_tick:?}");
+
+    let expired_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "SecurityEventConnectionRun" WHERE "_id" = $1"#)
+            .bind(stale_run)
+            .fetch_one(&server.pool)
+            .await?;
+    assert_eq!(expired_status, "failed");
+
+    let okta_conn = server.connection(okta_id).await?;
+    assert!(
+        text(&okta_conn, "lastError").starts_with("Scheduler could not queue a poll:"),
+        "{okta_conn}"
     );
     Ok(())
 }

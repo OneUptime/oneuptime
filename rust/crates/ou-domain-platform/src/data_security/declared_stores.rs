@@ -544,4 +544,55 @@ mod tests {
         assert!(!same_list(Some(&json!(["a"])), &["a", "b"]));
         assert!(!same_list(None, &["a"]));
     }
+
+    #[tokio::test]
+    async fn create_handles_insert_refusal_and_concurrent_race(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, 'DeclaredTest', $2, NOW(), NOW())"#,
+        )
+        .bind(project)
+        .bind(format!("decl-{}", project.simple()))
+        .execute(&pool)
+        .await?;
+
+        let service = PgService::new(
+            std::sync::Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            ou_db_pg::PgServiceConfig::default(),
+        );
+        let dashboard = DashboardUrl::from_env(&ou_config::EnvSource::default());
+        let stores = Declare {
+            service: &service,
+            pool: &pool,
+            clickhouse: None,
+            dashboard: &dashboard,
+        };
+        let info = DECLARED_STORES[0];
+        let now = Utc::now();
+
+        // Missing project FK refuses insert with no existing row -> Err.
+        let failed = stores.create(Uuid::new_v4(), &info, now).await;
+        assert!(failed.is_err(), "expected create failure, got {failed:?}");
+
+        // First create succeeds; a second create that hits a unique/insert refusal while the
+        // row already exists returns Ok(DeclaredChange::Unchanged).
+        let created = stores.create(project, &info, now).await;
+        assert_eq!(created, Ok(DeclaredChange::Created));
+        sqlx::raw_sql(
+            r#"CREATE OR REPLACE FUNCTION refuse_dup_store() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN RAISE EXCEPTION 'duplicate store' USING ERRCODE = '23505'; END $$;
+               CREATE TRIGGER refuse_dup_store BEFORE INSERT ON "DataStore"
+               FOR EACH ROW EXECUTE FUNCTION refuse_dup_store();"#,
+        )
+        .execute(&pool)
+        .await?;
+        let raced = stores.create(project, &info, now).await;
+        assert_eq!(raced, Ok(DeclaredChange::Unchanged));
+        Ok(())
+    }
 }

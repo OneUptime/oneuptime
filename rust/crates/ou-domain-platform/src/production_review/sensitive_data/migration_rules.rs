@@ -1680,5 +1680,21 @@ mod tests {
         );
         assert_eq!(read_property_name("  readonly"), None);
         assert_eq!(read_property_name("const x = 1"), None);
+
+        // Quoted, backticked, bracketed, unclosed, and over-long SQL identifiers (`read_sql_name`).
+        for (raw, expected) in [
+            ("  \"ssn\" ", Some("ssn")),
+            ("`customer_email`", Some("customer_email")),
+            ("[phone_number]", Some("phone_number")),
+            ("bare$col ", Some("bare$col")),
+            ("\"unclosed", None),
+            ("", None),
+        ] {
+            let units = JsString::from(raw);
+            let parsed = read_sql_name(units.as_js(), 0);
+            assert_eq!(parsed.as_ref().map(|s| s.name.as_str()), expected, "{raw}");
+        }
+        let too_long = JsString::from(format!("\"{}\"", "a".repeat(122)));
+        assert_eq!(read_sql_name(too_long.as_js(), 0), None);
     }
 }

@@ -327,3 +327,95 @@ async fn the_code_that_declares_a_group_is_told_to_who_may_read_its_repository()
     }
     Ok(())
 }
+
+/// A follow-up Code task turn (`AIRun.codeTaskId` pointing to the first turn) resolves the
+/// Data Security issues fixed from its first turn — and a follow-up whose first turn is gone
+/// yields no match for a label-scoped reader.
+#[tokio::test]
+async fn follow_up_code_task_resolves_issues_from_first_turn_or_hides_when_missing() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let label = Uuid::new_v4().to_string();
+    let (held, _) = platform
+        .member_with(&[("ReadDataSecurityIssue", &[label.clone()][..])])
+        .await?;
+    let (eu, us, ap) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (g_live, g_orphan) = (Uuid::new_v4(), Uuid::new_v4());
+    let (i1, i2, i3, i4, i5, i6) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let (first_turn, reply_turn) = (Uuid::new_v4(), Uuid::new_v4());
+    let (deleted_turn, orphan_reply) = (Uuid::new_v4(), Uuid::new_v4());
+    let facts = r#"{"cause": "Tags", "checkId": "public-store", "tag": ["module", "static-site"],
+                    "tagRole": "Module", "tags": [["module", "static-site"]], "provider": "aws",
+                    "storeKind": "AWS S3 Bucket"}"#;
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                   VALUES ('{label}', 1, '{{project}}', 'eu', 'eu', '#000000')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                                            "provider", "region", "cloudTags")
+                   VALUES ('{eu}', 1, '{{project}}', 'exports-eu', 'a', 'AWS S3 Bucket', 'aws', 'eu-west-1',
+                           '{{"module": "static-site"}}'),
+                          ('{us}', 1, '{{project}}', 'exports-us', 'b', 'AWS S3 Bucket', 'aws', 'eu-west-1',
+                           '{{"module": "static-site"}}'),
+                          ('{ap}', 1, '{{project}}', 'exports-ap', 'c', 'AWS S3 Bucket', 'aws', 'ap-south-1',
+                           '{{"module": "static-site"}}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId")
+                   VALUES ('{eu}', '{label}'), ('{us}', '{label}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssueGroup" ("_id", "version", "projectId", "groupKey", "checkId",
+                                                         "cause", "facts", "issueCount", "openIssueCount", "codeTaskId")
+                   VALUES ('{g_live}', 1, '{{project}}', 'public-store|aws|tag:module=live', 'public-store',
+                           'Tags', '{facts}', 3, 3, '{reply_turn}'),
+                          ('{g_orphan}', 1, '{{project}}', 'public-store|aws|tag:module=orphan', 'public-store',
+                           'Tags', '{facts}', 3, 3, '{orphan_reply}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "issueKey",
+                                                    "checkId", "title", "severity", "status", "dataSecurityIssueGroupId")
+                   VALUES ('{i1}', 1, '{{project}}', '{eu}', 'i1', 'public-store', 'Public', 'High', 'Open', '{g_live}'),
+                          ('{i2}', 1, '{{project}}', '{us}', 'i2', 'public-store', 'Public', 'High', 'Open', '{g_live}'),
+                          ('{i5}', 1, '{{project}}', '{ap}', 'i5', 'public-store', 'Public', 'High', 'Open', '{g_live}'),
+                          ('{i3}', 1, '{{project}}', '{eu}', 'i3', 'public-store', 'Public', 'High', 'Open', '{g_orphan}'),
+                          ('{i4}', 1, '{{project}}', '{us}', 'i4', 'public-store', 'Public', 'High', 'Open', '{g_orphan}'),
+                          ('{i6}', 1, '{{project}}', '{ap}', 'i6', 'public-store', 'Public', 'High', 'Open', '{g_orphan}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeTaskId",
+                                        "codeFixTaskType", "taskContext", "deletedAt")
+                   VALUES ('{first_turn}', 1, '{{project}}', 'CodeFix', 'Completed', NULL, 'FixInfrastructureCode',
+                           '{{"infrastructureFix": {{"groupId": "{g_live}", "request": "Turn off public access.", "stores": [{{"name": "exports-eu", "issueId": "{i1}"}}]}}}}', NULL),
+                          ('{reply_turn}', 1, '{{project}}', 'CodeFix', 'Completed', '{first_turn}', NULL, NULL, NULL),
+                          ('{deleted_turn}', 1, '{{project}}', 'CodeFix', 'Completed', NULL, 'FixInfrastructureCode',
+                           '{{"infrastructureFix": {{"groupId": "{g_orphan}", "request": "Turn off public access.", "stores": [{{"name": "exports-eu", "issueId": "{i3}"}}]}}}}', NOW()),
+                          ('{orphan_reply}', 1, '{{project}}', 'CodeFix', 'Completed', '{deleted_turn}', NULL, NULL, NULL)"#
+            ),
+        ])
+        .await?;
+
+    let (status, list) = platform
+        .post_api(&held, "/data-security/issue-groups", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let live = group_of(&list, g_live).ok_or("live group")?;
+    assert_eq!(live["fix"], json!({ "taskId": "", "state": "hidden" }));
+    let orphan = group_of(&list, g_orphan).ok_or("orphan group")?;
+    assert!(
+        orphan.get("fix").is_none(),
+        "orphan follow-up whose first turn was deleted must have no fix: {orphan}"
+    );
+    Ok(())
+}

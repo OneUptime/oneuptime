@@ -8,6 +8,7 @@ use crate::data_security::content_scan::model_files::test_helpers::{
 use crate::data_security::content_scan::sampler::ContentScanResult;
 use crate::data_security::content_scan::setup::ScanSetup;
 use chrono::Duration;
+use serde_json::json;
 use std::collections::HashMap;
 
 mod left_out;
@@ -225,4 +226,20 @@ async fn finalize_sample_runs_synthetic_onnx_model_on_log_body_only() -> TestRes
     assert!(!result.fingerprints.contains_key("person-name"));
     assert!(!result.fingerprints.contains_key("postal-address"));
     Ok(())
+}
+
+#[test]
+fn read_count_parses_integers_floats_strings_and_rejects_invalid_values() {
+    assert_eq!(read_count(None), 0);
+    assert_eq!(read_count(Some(&json!(null))), 0);
+    assert_eq!(read_count(Some(&json!(true))), 0);
+    assert_eq!(read_count(Some(&json!(42u64))), 42);
+    assert_eq!(read_count(Some(&json!(-5))), 0);
+    assert_eq!(read_count(Some(&json!(12.9))), 12);
+    assert_eq!(read_count(Some(&json!(-12.9))), 0);
+    assert_eq!(read_count(Some(&json!(" 99 "))), 99);
+    assert_eq!(read_count(Some(&json!(" 17.8 "))), 17);
+    assert_eq!(read_count(Some(&json!("-3.5"))), 0);
+    assert_eq!(read_count(Some(&json!("NaN"))), 0);
+    assert_eq!(read_count(Some(&json!("not-a-number"))), 0);
 }
