@@ -634,10 +634,7 @@ impl MetricRollupRouter {
                     stmt.push_identifier(&self.database);
                     stmt.push_sql(".MetricItemV3 WHERE TRUE");
                     stmt.append(non_time_filter);
-                    stmt.push_sql(" AND time >= ");
-                    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
-                    stmt.push_sql(" AND time < ");
-                    stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    push_edge(&mut stmt, "time", edge);
                     stmt.push_sql(&format!(
                         " AND retentionDate >= now() AND {METRIC_ROW_HAS_RECORDED_VALUE_SQL} GROUP BY bucketTime"
                     ));

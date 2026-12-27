@@ -134,10 +134,7 @@ impl SpanProjectionRouter {
                     s.push_identifier(&self.database);
                     s.push_sql(".SpanItemV3 WHERE TRUE");
                     s.append(&non_time_where);
-                    s.push_sql(" AND startTime >= ");
-                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
-                    s.push_sql(" AND startTime < ");
-                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    push_edge(&mut s, "startTime", edge);
                     s.push_sql(" AND retentionDate >= now()");
                 }
                 s.push_sql(")");
@@ -405,10 +402,7 @@ impl LogProjectionRouter {
                     s.push_identifier(&self.database);
                     s.push_sql(".LogItemV3 WHERE TRUE");
                     s.append(&non_time_where);
-                    s.push_sql(" AND time >= ");
-                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.from));
-                    s.push_sql(" AND time < ");
-                    s.push_param(ChParamType::DateTime, format_clickhouse_datetime(edge.to));
+                    push_edge(&mut s, "time", edge);
                     s.push_sql(" AND retentionDate >= now()");
                 }
                 s.push_sql(")");
