@@ -3,7 +3,7 @@
 //! and the probe that sends the body read it here, so both take the same bodies.
 
 use indexmap::IndexMap;
-use serde_json::{Number, Value};
+use serde_json::Value;
 
 /// How deep lists and objects may be nested.
 const MAX_DEPTH: usize = 128;
@@ -102,9 +102,7 @@ impl<'a> Json5Parser<'a> {
                 self.pos += 4;
                 Ok("null".to_string())
             }
-            Some('+' | '-' | '.' | '0'..='9') => {
-                self.parse_number().map(|number| number.to_string())
-            }
+            Some('+' | '-' | '.' | '0'..='9') => self.parse_number(),
             _ => Err("Unexpected token in JSON5".to_string()),
         };
         self.depth -= 1;
@@ -297,109 +295,74 @@ impl<'a> Json5Parser<'a> {
         Err("Unterminated string in JSON5".to_string())
     }
 
-    fn parse_number(&mut self) -> Result<Value, String> {
-        let sign = match self.peek() {
-            Some('+') => {
-                self.bump();
-                1i8
-            }
-            Some('-') => {
-                self.bump();
-                -1i8
-            }
-            _ => 1i8,
-        };
+    /// The number that comes next, as JSON has it: a hexadecimal one in decimal, and any other as
+    /// it is written, without a `+` before it and with a digit on each side of its point.
+    fn parse_number(&mut self) -> Result<String, String> {
+        let sign = if self.peek() == Some('-') { "-" } else { "" };
+        if matches!(self.peek(), Some('+' | '-')) {
+            self.bump();
+        }
         if self.rest().starts_with("0x") || self.rest().starts_with("0X") {
             self.pos += 2;
-            let start = self.pos;
-            while self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
-                self.bump();
-            }
-            if self.pos == start {
+            let digits = self.take_digits(|c| c.is_ascii_hexdigit());
+            if digits.is_empty() {
                 return Err("Invalid hex literal in JSON5".to_string());
             }
-            let hex_digits = &self.src[start..self.pos];
-            let unsigned = u64::from_str_radix(hex_digits, 16)
+            let number = u64::from_str_radix(digits, 16)
                 .map_err(|_| "Hex literal overflow in JSON5".to_string())?;
-            if sign < 0 {
-                let signed = -(unsigned as i128);
-                if let Ok(v) = i64::try_from(signed) {
-                    return Ok(Value::Number(Number::from(v)));
-                }
-                let f = signed as f64;
-                return Number::from_f64(f)
-                    .map(Value::Number)
-                    .ok_or_else(|| "Non-finite hex number in JSON5".to_string());
-            }
-            return Ok(Value::Number(Number::from(unsigned)));
+            return Ok(format!("{sign}{number}"));
         }
 
-        let start = self.pos;
-        let mut saw_digit = false;
-        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-            saw_digit = true;
-            self.bump();
-        }
-        let mut is_float = false;
+        let whole = self.take_digits(|c| c.is_ascii_digit());
+        let mut number = match whole.trim_start_matches('0') {
+            "" => format!("{sign}0"),
+            whole => format!("{sign}{whole}"),
+        };
         if self.peek() == Some('.') {
-            is_float = true;
             self.bump();
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                saw_digit = true;
-                self.bump();
+            let fraction = self.take_digits(|c| c.is_ascii_digit());
+            if whole.is_empty() && fraction.is_empty() {
+                return Err("Invalid number in JSON5".to_string());
             }
-        }
-        if !saw_digit {
+            number.push('.');
+            number.push_str(if fraction.is_empty() { "0" } else { fraction });
+        } else if whole.is_empty() {
             return Err("Invalid number in JSON5".to_string());
         }
-        if matches!(self.peek(), Some('e' | 'E')) {
-            is_float = true;
+        if let Some(times @ ('e' | 'E')) = self.peek() {
             self.bump();
-            if matches!(self.peek(), Some('+' | '-')) {
+            number.push(times);
+            if let Some(sign @ ('+' | '-')) = self.peek() {
                 self.bump();
+                number.push(sign);
             }
-            let exp_start = self.pos;
-            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
-                self.bump();
-            }
-            if self.pos == exp_start {
+            let power = self.take_digits(|c| c.is_ascii_digit());
+            if power.is_empty() {
                 return Err("Missing exponent digits in JSON5 number".to_string());
             }
+            number.push_str(power);
         }
-        let raw = &self.src[start..self.pos];
-        let mut normalized = String::with_capacity(raw.len() + 3);
-        if sign < 0 {
-            normalized.push('-');
+        if number.parse().is_ok_and(f64::is_finite) {
+            Ok(number)
+        } else {
+            Err("Non-finite number in JSON5".to_string())
         }
-        if raw.starts_with('.') {
-            normalized.push('0');
-        }
-        normalized.push_str(raw);
-        if raw.ends_with('.') {
-            normalized.push('0');
-        }
-        if !is_float {
-            if let Ok(i) = normalized.parse::<i64>() {
-                return Ok(Value::Number(Number::from(i)));
-            }
-            if sign > 0 {
-                if let Ok(u) = normalized.parse::<u64>() {
-                    return Ok(Value::Number(Number::from(u)));
-                }
-            }
-        }
-        let f: f64 = normalized
-            .parse()
-            .map_err(|_| "Invalid float in JSON5".to_string())?;
-        Number::from_f64(f)
-            .map(Value::Number)
-            .ok_or_else(|| "Non-finite number in JSON5".to_string())
+    }
+
+    /// The characters that come next and are digits.
+    fn take_digits(&mut self, is_digit: impl Fn(char) -> bool) -> &'a str {
+        let rest = self.rest();
+        let end = rest.find(|c: char| !is_digit(c)).unwrap_or(rest.len());
+        let digits = &rest[..end];
+        self.pos += digits.len();
+        digits
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Number;
 
     #[test]
     fn every_kind_of_value_is_read_and_a_broken_text_is_refused() -> Result<(), String> {
@@ -418,6 +381,15 @@ mod tests {
         // As JSON, with its fields in the order they are written in, each once.
         let (_, json) = parse("{b: 1.5, 'a\"': {d: 'x\\n', c: [+1, null,]}, b: 0x10, e: {}}")?;
         assert_eq!(json, r#"{"b":16,"a\"":{"d":"x\n","c":[1,null]},"e":{}}"#);
+
+        // #20705: with its numbers as they are written.
+        let (_, json) = parse(
+            "[+1.50, .5, 5., 5.e3, 1E-2, 007, -0, 12345678901234567890123, -0xFFFFFFFFFFFFFFFF]",
+        )?;
+        assert_eq!(
+            json,
+            "[1.50,0.5,5.0,5.0e3,1E-2,7,-0,12345678901234567890123,-18446744073709551615]"
+        );
 
         // Large unsigned and huge negative hex
         assert!(parse("18446744073709551615").is_ok());
@@ -441,6 +413,8 @@ mod tests {
             "0xFFFFFFFFFFFFFFFFF",
             ".",
             "1e",
+            "1e400",
+            "+",
             "@",
         ] {
             assert!(parse(bad).is_err(), "expected error for {bad}");

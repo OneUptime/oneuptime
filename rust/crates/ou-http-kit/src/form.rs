@@ -5,9 +5,14 @@
 //! A field has the names of all that it is in, so a form can be far larger than its body. It is
 //! counted as it is written, and one of more than [`MAX_FORM_MB`] is not made.
 
+use std::collections::HashMap;
+
 use ou_config::js::is_whitespace;
-use ou_config::js_json::{js_to_string, stringify, JsObject, JsValue};
+use ou_config::js_json::{
+    compact, js_to_string, parse_with_numbers_as_texts, stringify, JsObject, JsValue,
+};
 use ou_config::TextRoom;
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use url::form_urlencoded;
 
@@ -44,6 +49,22 @@ pub fn multipart_form(body: &JsValue) -> Result<MultipartForm, FormTooLarge> {
         content_type,
         body: form.text,
     })
+}
+
+/// [`multipart_form`] of the object that a JSON text writes, each number in it as it is written
+/// there. `None` when it writes none, and when the form takes more than [`MAX_FORM_MB`].
+pub fn multipart_form_of_text(json: &str) -> Option<MultipartForm> {
+    let written: HashMap<String, &RawValue> = serde_json::from_str(json).ok()?;
+    let JsValue::Object(mut body) = parse_with_numbers_as_texts(json)? else {
+        return None;
+    };
+    for (name, value) in written {
+        // In the JSON that such a field holds, a number is no text.
+        if body.get(&name).is_some_and(|read| holds_json(&name, read)) {
+            body.insert(name, compact(value.get())?.into());
+        }
+    }
+    multipart_form(&body.into()).ok()
 }
 
 /// [`multipart_form`] of an object of a script. What is bytes in it is
@@ -209,9 +230,14 @@ fn bytes_in(value: &JsValue) -> Option<Vec<u8>> {
     object.get("data")?.as_array()?.iter().map(byte).collect()
 }
 
+/// Whether a field holds its value, a list or an object, as JSON: a name that ends in `{}` asks
+/// for that.
+fn holds_json(name: &str, value: &JsValue) -> bool {
+    value.is_object_like() && name.trim_matches(is_whitespace).ends_with("{}")
+}
+
 /// Gives `add` the name of each field and what it holds. One within another has the names of both,
-/// `a[b]`, and the items of a list of single values are `a[]` each. A name that ends in `{}` asks
-/// for its value as JSON. What is null is left out.
+/// `a[b]`, and the items of a list of single values are `a[]` each. What is null is left out.
 fn add_fields<E>(
     body: &JsValue,
     bytes_of: BytesOf,
@@ -225,7 +251,7 @@ fn add_fields<E>(
             .filter(|items| name.ends_with("[]") || !items.iter().any(is_nested));
         if let Some(bytes) = bytes_of(value) {
             add(name, Held::Bytes(bytes))?;
-        } else if value.is_object_like() && name.ends_with("{}") {
+        } else if holds_json(name, value) {
             add(name, Held::Text(&stringify(value)))?;
         } else if let Some(items) = single_items {
             let name = format!("{}[]", without_brackets(name));
@@ -374,6 +400,26 @@ mod tests {
         let empty = multipart_form(&JsValue::Array(Vec::new()))?;
         assert_eq!(empty.body, format!("--{}--\r\n", boundary_of(&empty)));
         Ok(())
+    }
+
+    /// #20705.
+    #[test]
+    fn the_form_of_a_text_has_its_numbers_as_they_are_written() {
+        let text = r#"{"id": 12345678901234567890, "rate": 1.50, "of": [2.0, {"n": 1e3}],
+            "raw{}": {"id": [12345678901234567890]}, "as{}": "a text", "10": 7}"#;
+        let form = multipart_form_of_text(text);
+        // The same form of texts.
+        let texts = r#"{"id": "12345678901234567890", "rate": "1.50", "of": ["2.0", {"n": "1e3"}],
+            "raw{}": "{\"id\":[12345678901234567890]}", "as{}": "a text", "10": "7"}"#;
+        let of_texts = multipart_form(&parse(texts).unwrap_or_default()).ok();
+        assert!(form.is_some());
+        assert_eq!(form, of_texts);
+
+        for no_form in ["[1]", "7", "{"] {
+            assert_eq!(multipart_form_of_text(no_form), None);
+        }
+        let too_large = format!(r#"{{"a":"{}"}}"#, "x".repeat(MAX_FORM_MB * 1024 * 1024));
+        assert_eq!(multipart_form_of_text(&too_large), None);
     }
 
     #[test]

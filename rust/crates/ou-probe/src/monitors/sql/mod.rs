@@ -19,7 +19,7 @@ use crate::monitors::answers_memory;
 use crate::monitors::custom_code::js_number_to_string;
 use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
-use ou_config::{TextRoom, TextTooLong};
+use ou_config::{js_json, TextRoom, TextTooLong};
 use ou_http_kit::{connect_in_turn, most_telling};
 use serde_json::{Map, Value};
 use std::error::Error;
@@ -753,57 +753,14 @@ pub(crate) fn js_iso_string(dt: DateTime<Utc>) -> String {
 }
 
 /// A JSON cell as the TS probe's drivers parsed it (`JSON.parse`) and `coerceCell` reported
-/// it: a scalar as itself, an object or array as its `JSON.stringify` text.
+/// it: a scalar as itself, an object or array as its `JSON.stringify` text, with every number the
+/// one that the database has.
 pub(crate) fn json_cell(text: &[u8]) -> Option<Value> {
     let text = std::str::from_utf8(text).ok()?;
     match serde_json::from_str::<Value>(text).ok()? {
-        Value::Object(_) | Value::Array(_) => Some(Value::String(js_json_compact(text))),
+        Value::Object(_) | Value::Array(_) => js_json::compact(text).map(Value::String),
         scalar => Some(scalar),
     }
-}
-
-/// `JSON.stringify(JSON.parse(text))` for valid JSON `text`: keys stay in order,
-/// whitespace goes, and strings and numbers are written as JavaScript writes them.
-/// (JavaScript also moves integer-like keys first and keeps one of repeated keys.)
-fn js_json_compact(text: &str) -> String {
-    let mut compact = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let token_len = match first {
-            '"' => json_string_len(rest),
-            '-' | '0'..='9' => rest
-                .find(|c: char| !matches!(c, '-' | '+' | '.' | 'e' | 'E' | '0'..='9'))
-                .unwrap_or(rest.len()),
-            _ => first.len_utf8(),
-        };
-        let (token, tail) = rest.split_at(token_len);
-        match first {
-            '"' => {
-                let value = serde_json::from_str::<String>(token).unwrap_or_default();
-                compact.push_str(&serde_json::to_string(&value).unwrap_or_default());
-            }
-            '-' | '0'..='9' => {
-                compact.push_str(&js_number_to_string(token.parse().unwrap_or_default()));
-            }
-            ' ' | '\t' | '\n' | '\r' => {}
-            _ => compact.push_str(token),
-        }
-        rest = tail;
-    }
-    compact
-}
-
-/// The length of the JSON string token (quotes included) that `text` starts with.
-fn json_string_len(text: &str) -> usize {
-    let mut escaped = false;
-    text.char_indices()
-        .skip(1)
-        .find(|&(_, c)| {
-            let closes = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            closes
-        })
-        .map_or(text.len(), |(at, _)| at + 1)
 }
 
 /// A number as the TS probe's drivers gave it to JavaScript: a whole number stays whole,
@@ -1225,6 +1182,10 @@ mod tests {
             Some(json!(
                 r#"{"s":"é/\n","n":0,"e":1000,"big":1e+21,"small":1e-7}"#
             ))
+        );
+        assert_eq!(
+            json_cell(br#"{"id": 12345678901234567890, "10": 1.0}"#),
+            Some(json!(r#"{"10":1,"id":12345678901234567890}"#))
         );
         assert_eq!(json_cell(b"[ ]"), Some(json!("[]")));
         assert_eq!(json_cell(b"42"), Some(json!(42)));

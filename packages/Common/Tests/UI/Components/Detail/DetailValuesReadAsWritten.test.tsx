@@ -296,6 +296,43 @@ describe("the other values a Detail card draws as written", () => {
     );
   });
 
+  test("a JSON text is set on lines of its own, with each number as written", () => {
+    const jsonField: Field<Item> = {
+      key: "path",
+      title: "Response Body",
+      fieldType: FieldType.JSON,
+    };
+
+    const codeOf: (value: string) => string | null | undefined = (
+      value: string,
+    ): string | null | undefined => {
+      const container: HTMLElement = renderDetail(
+        "en",
+        { path: value },
+        jsonField,
+      );
+      const code: string | null | undefined =
+        container.querySelector("pre code")?.textContent;
+      cleanup();
+      return code;
+    };
+
+    expect(codeOf('{"id":12345678901234567890,"of":[1.50,{}],"ok":true}')).toBe(
+      [
+        "{",
+        '  "id": 12345678901234567890,',
+        '  "of": [',
+        "    1.50,",
+        "    {}",
+        "  ],",
+        '  "ok": true',
+        "}",
+      ].join("\n"),
+    );
+    // What is no JSON is shown as it came.
+    expect(codeOf("one line")).toBe("one line");
+  });
+
   test("a dictionary's keys and values read as written", () => {
     const container: HTMLElement = renderIn(
       "fa",

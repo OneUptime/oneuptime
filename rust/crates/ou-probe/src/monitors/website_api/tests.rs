@@ -134,8 +134,8 @@ async fn a_json_object_is_sent_as_a_multipart_form() -> Result<(), crate::test_s
         execute_http_monitor(&config).await
     };
 
-    let object =
-        r#"{user: "zoë", code: "{{monitorSecrets.CODE}}", home: {city: "Oslo"}, tags: [1, 2]}"#;
+    let object = r#"{user: "zoë", code: "{{monitorSecrets.CODE}}", home: {city: "Oslo"},
+        tags: [1, 2.50], id: 123456789012345678901}"#;
     let sent = send(ApiRequestBody::JsonText(object.to_string())).await;
     assert!(sent.is_online, "{}", sent.failure_cause);
     let (content_type, body) = received.lock().pop().ok_or("nothing was sent")?;
@@ -158,7 +158,8 @@ async fn a_json_object_is_sent_as_a_multipart_form() -> Result<(), crate::test_s
             ("code", code),
             ("home[city]", "Oslo"),
             ("tags[]", "1"),
-            ("tags[]", "2"),
+            ("tags[]", "2.50"),
+            ("id", "123456789012345678901"),
         ]
     );
 

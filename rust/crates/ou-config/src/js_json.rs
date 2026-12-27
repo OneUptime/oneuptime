@@ -3,8 +3,9 @@
 //! A [`JsValue`] has its fields in the order JavaScript lists them: an object's integer keys
 //! first, in ascending order, then the rest as written, a repeated key keeping its first place
 //! and its last value. That order decides how a value is written again, as text a person reads
-//! or a criterion compares. Numbers are doubles, as JavaScript's are. A lone surrogate escape
-//! (`\ud800`), which Rust text cannot hold, is read as U+FFFD.
+//! or a criterion compares. Numbers are doubles, as JavaScript's are; [`compact`] and
+//! [`parse_with_numbers_as_texts`] are for JSON that is handed on, whose long numbers must not
+//! change. A lone surrogate escape (`\ud800`), which Rust text cannot hold, is read as U+FFFD.
 //!
 //! What another program sent, and is read into `serde_json`'s values, goes through [`from_slice`]
 //! or [`from_str`].
@@ -669,12 +670,29 @@ pub fn parse(text: &str) -> Option<JsValue> {
 
 /// [`parse`], `None` also for JSON that nests more than `levels` objects and arrays.
 pub fn parse_levels(text: &str, levels: usize) -> Option<JsValue> {
+    parse_numbers(text, levels, |number| {
+        number.parse().ok().map(JsValue::Number)
+    })
+}
+
+/// [`parse`], with each number as the text that it is written as: a double changes a long one.
+pub fn parse_with_numbers_as_texts(text: &str) -> Option<JsValue> {
+    parse_numbers(text, MAX_DEPTH, |number| Some(number.into()))
+}
+
+/// [`parse_levels`], with what `number` makes of the text of each number.
+fn parse_numbers<'a>(
+    text: &'a str,
+    levels: usize,
+    number: impl FnMut(&'a str) -> Option<JsValue>,
+) -> Option<JsValue> {
     let mut parser = Parser {
         text,
         bytes: text.as_bytes(),
         position: 0,
         depth: 0,
         levels,
+        number,
     };
 
     parser.skip_white_space();
@@ -688,15 +706,16 @@ pub fn parse_levels(text: &str, levels: usize) -> Option<JsValue> {
     Some(value)
 }
 
-struct Parser<'a> {
+struct Parser<'a, N> {
     text: &'a str,
     bytes: &'a [u8],
     position: usize,
     depth: usize,
     levels: usize,
+    number: N,
 }
 
-impl Parser<'_> {
+impl<'a, N: FnMut(&'a str) -> Option<JsValue>> Parser<'a, N> {
     fn skip_white_space(&mut self) {
         while let Some(byte) = self.bytes.get(self.position) {
             if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
@@ -954,22 +973,78 @@ impl Parser<'_> {
             }
         }
 
-        self.text
-            .get(start..self.position)?
-            .parse::<f64>()
-            .ok()
-            .map(JsValue::Number)
+        let text: &'a str = self.text;
+        (self.number)(text.get(start..self.position)?)
     }
 }
 
 /// `JSON.stringify(value)`.
 pub fn stringify(value: &JsValue) -> String {
-    write_value(value, false)
+    write_value(value, false, json_number_text)
 }
 
 /// `JSON.stringify(value, null, 2)`.
 pub fn stringify_indented(value: &JsValue) -> String {
-    write_value(value, true)
+    write_value(value, true, json_number_text)
+}
+
+/// `JSON.stringify(JSON.parse(text))`, `None` where it throws, with every number the one that
+/// `text` writes: one that a double changes stays as it is written.
+pub fn compact(text: &str) -> Option<String> {
+    let mut numbers = Vec::new();
+    // Each number is its place among them.
+    let value = parse_numbers(text, MAX_DEPTH, |number| {
+        numbers.push(number);
+        Some(JsValue::Number((numbers.len() - 1) as f64))
+    })?;
+    Some(write_value(&value, false, |place| {
+        same_number_text(numbers.get(place as usize).copied().unwrap_or_default())
+    }))
+}
+
+/// A number as `JSON.stringify` writes it.
+fn json_number_text(number: f64) -> String {
+    if number.is_finite() {
+        number_to_string(number)
+    } else {
+        "null".to_owned()
+    }
+}
+
+/// The number `written` as `JSON.stringify` writes it where that is the same number, and as it is
+/// written where not.
+fn same_number_text(written: &str) -> String {
+    let short = written.parse().map(json_number_text).unwrap_or_default();
+    if short == written || decimal(&short).is_some_and(|short| Some(short) == decimal(written)) {
+        short
+    } else {
+        written.to_owned()
+    }
+}
+
+/// A decimal number as its digits, without the zeros around them, and the power of ten that they
+/// are taken times: `1500`, `1500.0` and `1.5e3` are one. `None` for what is no number, and for a
+/// power past all counting.
+fn decimal(number: &str) -> Option<(String, i64)> {
+    let (mantissa, power) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (sign, whole) = match whole.strip_prefix('-') {
+        Some(whole) => ("-", whole),
+        None => ("", whole),
+    };
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let kept = digits.trim_end_matches('0');
+    if kept.is_empty() {
+        return Some((String::new(), 0));
+    }
+    let zeros = (digits.len() - kept.len()) as i64;
+    let power = power.parse::<i64>().ok()?;
+    let power = power.checked_add(zeros - fraction.len() as i64)?;
+    Some((format!("{sign}{kept}"), power))
 }
 
 /// A list or an object that is being written: what is left of it.
@@ -978,9 +1053,9 @@ enum Unwritten<'v> {
     Object(Entries<'v>),
 }
 
-/// `value` as JSON; when it `is_indented`, each item on a line of its own. In a loop of its own,
-/// for the reason that [`crate::js_remade`] names.
-fn write_value(value: &JsValue, is_indented: bool) -> String {
+/// `value` as JSON, a number in it as `number_text` writes it; when it `is_indented`, each item on
+/// a line of its own. In a loop of its own, for the reason that [`crate::js_remade`] names.
+fn write_value(value: &JsValue, is_indented: bool, number_text: impl Fn(f64) -> String) -> String {
     let new_line = |out: &mut String, level: usize| {
         if is_indented {
             out.push('\n');
@@ -997,8 +1072,7 @@ fn write_value(value: &JsValue, is_indented: bool) -> String {
         match value {
             JsValue::Null => out.push_str("null"),
             JsValue::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-            JsValue::Number(number) if !number.is_finite() => out.push_str("null"),
-            JsValue::Number(number) => out.push_str(&number_to_string(*number)),
+            JsValue::Number(number) => out.push_str(&number_text(*number)),
             JsValue::String(text) => write_string(&mut out, text),
             JsValue::Array(items) => {
                 out.push('[');
@@ -1114,6 +1188,60 @@ mod tests {
             value.as_ref().map(stringify).as_deref(),
             Some(r#"{"a":"x\"y\\z\n\u0001é😀","n":[1.5,1e+21,0,null,true]}"#)
         );
+    }
+
+    /// #20705: a number that a double holds is written as JavaScript writes it, and any other as
+    /// it came.
+    #[test]
+    fn json_is_made_compact_without_changing_a_number() {
+        for (written, short) in [
+            ("0", "0"),
+            ("-7", "-7"),
+            ("41.0", "41"),
+            ("1.50", "1.5"),
+            ("-0.0", "0"),
+            ("1E3", "1000"),
+            ("1500e-3", "1.5"),
+            ("0.0000001", "1e-7"),
+            ("1.7976931348623157E308", "1.7976931348623157e+308"),
+            ("9007199254740992", "9007199254740992"),
+            // The first whole number that no double holds.
+            ("9007199254740993", "9007199254740993"),
+            ("12345678901234567890", "12345678901234567890"),
+            ("-12345678901234567890.0", "-12345678901234567890.0"),
+            (
+                "1234567890123456789012345678901",
+                "1234567890123456789012345678901",
+            ),
+            ("3.141592653589793238", "3.141592653589793238"),
+            ("1e400", "1e400"),
+            ("1e-400", "1e-400"),
+            ("1e99999999999999999999", "1e99999999999999999999"),
+            ("0e99999999999999999999", "0"),
+        ] {
+            assert_eq!(compact(written).as_deref(), Some(short), "{written}");
+        }
+        assert_eq!(
+            compact(r#" { "b" : [ 12345678901234567890 , 2.0 ], "2": "\ud83d", "a" : null, "b": [
+                { "id" : 12345678901234567891, "12345678901234567890" : true } ] } "#)
+            .as_deref(),
+            Some("{\"2\":\"\u{fffd}\",\"b\":[{\"id\":12345678901234567891,\"12345678901234567890\":true}],\"a\":null}")
+        );
+        assert_eq!(compact(r#""12.0""#).as_deref(), Some(r#""12.0""#));
+        for refused in ["", "one", "[1,]", "01"] {
+            assert_eq!(compact(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_read_as_the_texts_that_they_are_written_as() {
+        let value =
+            parse_with_numbers_as_texts(r#"{"id":12345678901234567890,"n":[1.50,"2",null]}"#);
+        assert_eq!(
+            value,
+            Some(json!({"id": "12345678901234567890", "n": ["1.50", "2", null]}).into())
+        );
+        assert_eq!(parse_with_numbers_as_texts("[1.]"), None);
     }
 
     #[test]
