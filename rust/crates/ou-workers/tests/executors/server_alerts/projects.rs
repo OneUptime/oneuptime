@@ -24,7 +24,7 @@ enum Stands {
 
 /// The project, answering the server as OneUptime's API does.
 #[derive(Debug, Clone)]
-struct Project {
+pub(super) struct Project {
     /// Its alerts as they were asked for, and where each stands now.
     alerts: Vec<(Value, Stands)>,
     /// Its most severe alert severity is archived.
@@ -62,7 +62,15 @@ fn listed(record: Option<Value>) -> (StatusCode, Value) {
 }
 
 impl Project {
-    fn answer(&mut self, received: &Received) -> (StatusCode, Value) {
+    /// The on-call policy its alerts should start was deleted.
+    pub(super) fn without_its_policy() -> Self {
+        Self {
+            policy: None,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn answer(&mut self, received: &Received) -> (StatusCode, Value) {
         let (query, data) = (&received.body["query"], &received.body["data"]);
         let route = received.path.trim_start_matches("/api/");
         if self.refuses.contains(&route) {

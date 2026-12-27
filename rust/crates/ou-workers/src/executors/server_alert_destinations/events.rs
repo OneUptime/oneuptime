@@ -161,10 +161,14 @@ pub fn from_finding_message(
         .collect()
 }
 
+/// What the key of an outage of one of the server's own subjects begins with; the key of a finding
+/// of OneUptime Health does not.
+pub const OUTAGE_KEY_PREFIX: &str = "outage:";
+
 /// What an outage of one of the server's own subjects is keyed by at a
 /// destination (`getOutageEventKey`).
 pub fn outage_event_key(subject: ServerAlertSubject) -> String {
-    format!("outage:{}", subject.name())
+    format!("{OUTAGE_KEY_PREFIX}{}", subject.name())
 }
 
 /// The event a message about one of the server's own subjects is
@@ -203,7 +207,7 @@ pub fn from_subject_message(
 pub struct SubjectEventMessage<'a> {
     /// What it is about.
     pub subject: ServerAlertSubject,
-    /// It works again.
+    /// It works again, or is not there any more.
     pub is_working: bool,
     /// It fails still, a day on.
     pub is_reminder: bool,

@@ -59,14 +59,13 @@ use crate::cron::{HandlerError, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
 use crate::execution::JobDeadline;
 use crate::executors::health_record::{run_with_instance_health_lease, SERVER_ALERTS_LEASE};
 use crate::executors::server_alert_destinations::{
-    outage_event_key, reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
-    ServerAlertDestinationSender, SubjectEventMessage, TellDestinations,
+    reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
+    ServerAlertDestinationSender, TellDestinations, OUTAGE_KEY_PREFIX,
     SERVER_ALERT_DESTINATIONS_STATE_KEY,
 };
 use crate::executors::server_alert_subjects::{
-    after_sending as subject_after_sending, is_told_by_capacity_email, plan as subject_plan,
-    raise_global_probes_behind_alarm, read_subject_signals, read_subject_states,
-    subject_state_json, text as subject_text, SubjectSignals, SubjectStates,
+    is_outage_over, raise_global_probes_behind_alarm, read_subject_signals, read_subject_states,
+    subject_state_json, tell_subjects, SubjectSignals, SubjectStates,
 };
 use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
@@ -1451,6 +1450,18 @@ pub struct FindingsTold {
     pub has_state_changed: bool,
     /// The messages a channel took.
     pub messages_told: u64,
+    /// The findings that are open now, by key; none when that is not known.
+    pub open: Option<BTreeSet<String>>,
+}
+
+impl FindingsTold {
+    /// Whether what a destination has open under a finding's `key` is over: the finding is not
+    /// open, and nobody was told that it is.
+    fn is_over(&self, key: &str) -> bool {
+        let told = self.state.get(key).map(|told| told.told);
+        self.open.as_ref().is_some_and(|open| !open.contains(key))
+            && told != Some(ServerAlertCondition::Failing)
+    }
 }
 
 /// How a message goes out (`TellFindings`' `send`): the server's name, the
@@ -1508,9 +1519,15 @@ pub async fn tell_findings(
                 state: stored,
                 has_state_changed: false,
                 messages_told: 0,
+                open: None,
             };
         }
     };
+    // Of more periods than are read at once, those left out may be open too.
+    let open = (i64::try_from(periods.len()).unwrap_or(i64::MAX) < MAX_PERIODS).then(|| {
+        let open = periods.iter().filter(|period| period.closed_at.is_none());
+        open.map(|period| period.finding_key.clone()).collect()
+    });
     let channels = settings.channels_for(ServerAlertSubject::HealthFindings, sending);
     let plan = plan(&periods, &stored, &channels, now);
     let mut state = plan.state;
@@ -1589,116 +1606,12 @@ pub async fn tell_findings(
         state,
         has_state_changed,
         messages_told,
-    }
-}
-
-/// What telling the server's own subjects did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubjectsTold {
-    /// What was told of each subject told here, to keep.
-    pub state: SubjectStates,
-    /// It changed.
-    pub has_state_changed: bool,
-    /// The messages a channel took.
-    pub messages_told: u64,
-}
-
-/// Tells master admins what the server runs on stopped, or works again
-/// (`tellMasterAdmins`, its subjects' part): each message through each of
-/// its channels in turn - each master admin's own email only when nothing
-/// else took it, and not while a capacity email of the Workers' own speaks
-/// for it - and answers the state to keep.
-pub async fn tell_subjects(
-    pool: &PgPool,
-    signals: &SubjectSignals,
-    stored: &SubjectStates,
-    settings: &ServerAlertSettings,
-    out: FindingAlertsOut<'_>,
-    destinations: &mut TellDestinations<'_>,
-    now: DateTime<Utc>,
-) -> SubjectsTold {
-    let plan = subject_plan(signals, stored, settings, now);
-    let mut state = plan.state;
-    let mut has_state_changed = plan.has_state_changed;
-    let mut messages_told = 0;
-
-    for message in &plan.messages {
-        let (title, body) = subject_text(message, out.server_name, signals, now);
-        let body = link_see_why(&body, out.health_url);
-        let mut sent_through: Vec<ServerAlertChannel> = Vec::new();
-        for channel in &message.channels {
-            let took = match channel {
-                ServerAlertChannel::Push => {
-                    let tag = outage_event_key(message.subject);
-                    let push = out.senders.push(&title, &body, HEALTH_OVERVIEW_PATH, &tag);
-                    push.await
-                }
-                ServerAlertChannel::Sms => match settings.sms_number.as_deref() {
-                    Some(number) => out.senders.sms(number, &body).await,
-                    None => false,
-                },
-                ServerAlertChannel::Email => match settings.admin_notification_email.as_deref() {
-                    Some(email) => out.senders.email(email, &title, &body).await,
-                    None => false,
-                },
-                ServerAlertChannel::Destinations => {
-                    destinations
-                        .tell_subject(&SubjectEventMessage {
-                            subject: message.subject,
-                            is_working: message.condition == ServerAlertCondition::Working,
-                            is_reminder: message.is_reminder,
-                            since: message.since.as_deref(),
-                            title: &title,
-                            body: &body,
-                        })
-                        .await
-                }
-                ServerAlertChannel::MasterAdmins => {
-                    // Each master admin's own email only when nothing else took it.
-                    if !sent_through.is_empty() {
-                        continue;
-                    }
-                    // A capacity email said it to them already: told. Not a
-                    // reminder, which a capacity email says once.
-                    if !message.is_reminder
-                        && is_told_by_capacity_email(pool, message.subject, message.condition, now)
-                            .await
-                    {
-                        true
-                    } else {
-                        email_master_admins(pool, out.senders, &title, &body).await
-                    }
-                }
-            };
-            if took {
-                sent_through.push(*channel);
-            }
-        }
-
-        // The only trace that an outage reached nobody.
-        if sent_through.is_empty() {
-            tracing::warn!(
-                operator_notice = true,
-                "Master admins could not be told that {} is {}: no channel took the message. It is tried again within the hour.",
-                message.subject.name(),
-                message.condition.name()
-            );
-        } else {
-            messages_told += 1;
-        }
-        state = subject_after_sending(&state, message, !sent_through.is_empty(), now);
-        has_state_changed = true;
-    }
-
-    SubjectsTold {
-        state,
-        has_state_changed,
-        messages_told,
+        open,
     }
 }
 
 /// Each master admin's own email, one by one: taken when any of them took it.
-async fn email_master_admins(
+pub(super) async fn email_master_admins(
     pool: &PgPool,
     senders: &dyn ServerAlertSenders,
     title: &str,
@@ -1828,8 +1741,8 @@ pub async fn tell_master_admins(
 /// `destination_sender`: first what a destination did not take when it
 /// cleared, resolved again; then what the server runs on that stopped or
 /// works again, and the findings, through every channel master admins
-/// chose; what was told, and what each destination has open, kept when it
-/// changed.
+/// chose; then what a destination still has open although it is over; what
+/// was told, and what each destination has open, kept when it changed.
 pub async fn tell_master_admins_with(
     deps: &ExecutorDeps,
     senders: &dyn ServerAlertSenders,
@@ -1933,6 +1846,18 @@ pub async fn tell_master_admins_as(
         now,
     )
     .await;
+
+    // What is over, though nobody was told that it goes on: left open by an older version, or
+    // opened without all it needed, which does not count as told.
+    destinations
+        .resolve_over(&|key| {
+            if key.starts_with(OUTAGE_KEY_PREFIX) {
+                is_outage_over(key, &subjects.state, &signals)
+            } else {
+                told.is_over(key)
+            }
+        })
+        .await;
 
     if subjects.has_state_changed || told.has_state_changed || destinations.has_state_changed() {
         let open = destinations.has_open().then(|| destinations.to_json());

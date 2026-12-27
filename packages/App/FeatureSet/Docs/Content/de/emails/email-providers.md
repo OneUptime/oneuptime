@@ -311,6 +311,8 @@ Ein OneUptime-Projekt erhält für jedes Problem eine Warnung mit dem höchsten 
 
 Ein Ziel, das eine Nachricht nicht annimmt, hindert kein anderes daran, sie zu erhalten. Hat ein Ziel sie angenommen, erhält die eigene E-Mail der Master-Admins sie nicht. Eine Behebung, die ein Ziel nicht annimmt, wird 5 Minuten später erneut gesendet. **Test senden** in der Zeile eines Ziels sendet ihm einen Test, der sofort behoben wird, wo er einen Vorfall oder eine Warnung öffnet, und sagt, ob er angekommen ist und, falls nicht, was der Empfänger geantwortet hat. Er sagt auch, wenn eine Warnung ohne ihr Label oder ohne ihre Bereitschaftsrichtlinie geöffnet werden musste, weil diese archiviert oder nicht mehr da ist. Eine solche Warnung alarmiert womöglich niemanden, daher erhält die eigene E-Mail der Master-Admins die Nachricht ebenfalls.
 
+Wenn Sie etwas löschen oder ausschalten, das gestört ist, etwa eine globale Sonde, ist das Problem ebenfalls vorbei: Jedes Ziel behebt, was es dazu offen hat, und sagt, warum. Niemandem wird gemeldet, dass es wieder funktioniert.
+
 #### Die Ereignisse eines Webhooks
 
 Jedes Ereignis ist ein `POST` mit JSON:

@@ -1,5 +1,6 @@
 //! Server alert condition evaluation and notification scheduling.
 
+use super::gone::*;
 use super::signals::*;
 use super::wording::*;
 use super::*;
@@ -178,6 +179,7 @@ pub fn condition(
         ServerAlertSubject::Backups => signals
             .backups
             .as_ref()
+            .filter(|signal| signal.is_set_up)
             .map(|signal| condition_of(signal.is_failing)),
         _ => None,
     }
@@ -196,9 +198,11 @@ pub struct SubjectMessage {
     pub is_reminder: bool,
     /// Since when master admins were first told it fails (a reminder's).
     pub since: Option<String>,
-    /// Of a thing told of one by one, the ones it names: the global probes
-    /// that stopped, or that report again (`about`).
+    /// Of a subject made of several things, those it is about: the ones that
+    /// fail, or the global probes that report again (`about`).
     pub about: Option<Vec<String>>,
+    /// It is over because it was deleted or switched off, not because it works again.
+    pub is_gone: bool,
 }
 
 /// What to tell, and the state with any first look noted (`ServerAlertPlan`).
@@ -230,15 +234,11 @@ pub fn first_look(subject: ServerAlertSubject, condition: ServerAlertCondition) 
     }
 }
 
-/// Whether an hour has gone by since it was last told or tried (`isDue`).
+/// Whether an hour has gone by since it was last tried, or told where no try was kept (`isDue`).
+/// One that is over because it was deleted or switched off was told later than it was tried: only
+/// the alert destinations heard of that, so it holds nothing back that master admins are to hear.
 pub fn is_due(told: &SubjectState, now: DateTime<Utc>) -> bool {
-    let last = [
-        parse(told.told_at.as_deref()),
-        parse(told.tried_at.as_deref()),
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+    let last = parse(told.tried_at.as_deref()).or_else(|| parse(told.told_at.as_deref()));
     last.is_none_or(|last| now - last >= SERVER_ALERT_MIN_INTERVAL)
 }
 
@@ -289,6 +289,31 @@ pub fn plan(
     let mut messages = Vec::new();
     let mut has_state_changed = false;
     for subject in SUBJECTS_TOLD {
+        let gone = state.get(subject.name()).cloned().filter(|told| {
+            told.told == ServerAlertCondition::Failing
+                && is_gone(subject, told.about.as_deref(), signals)
+        });
+        if let Some(told) = gone {
+            let is_told_there = told.told_at.is_some()
+                && settings
+                    .channels_for(subject, &signals.sending)
+                    .contains(&ServerAlertChannel::Destinations);
+            if !is_told_there {
+                state.insert(subject.name(), over_without_a_word(told));
+                has_state_changed = true;
+            } else if is_message_due(&told, ServerAlertCondition::Working, now) {
+                messages.push(SubjectMessage {
+                    subject,
+                    condition: ServerAlertCondition::Working,
+                    channels: vec![ServerAlertChannel::Destinations],
+                    is_reminder: false,
+                    since: None,
+                    about: told.about,
+                    is_gone: true,
+                });
+            }
+            continue;
+        }
         let Some(condition) = condition(subject, signals) else {
             continue;
         };
@@ -303,8 +328,7 @@ pub fn plan(
         };
         // A thing told of one by one (#12953): a global probe that stopped
         // since the last message is a change too, and those named that are
-        // gone since are kept no more - when none named is back, it is over
-        // without a word.
+        // gone since are kept no more.
         let notice = notice_of(subject, &told, signals);
         let tells = notice.as_ref().is_some_and(|notice| notice.tell.is_some());
         // Failing still, a day after it was told: told once more, unless a
@@ -313,26 +337,16 @@ pub fn plan(
         let is_reminder =
             !tells && is_reminder_due(&told, condition, now) && is_reminded_daily(subject, signals);
         if let Some(notice) = &notice {
-            let kept = if tells || told.told == condition {
-                SubjectState {
-                    about: if told.told == ServerAlertCondition::Failing {
-                        Some(notice.keep.clone())
-                    } else {
-                        told.about.clone()
+            let kept = Some(notice.keep.clone());
+            if told.told == ServerAlertCondition::Failing && told.about != kept {
+                let about = kept;
+                state.insert(
+                    subject.name(),
+                    SubjectState {
+                        about,
+                        ..told.clone()
                     },
-                    ..told.clone()
-                }
-            } else {
-                SubjectState {
-                    told: condition,
-                    told_at: told.told_at.clone(),
-                    tried_at: told.tried_at.clone(),
-                    about: None,
-                    since: None,
-                }
-            };
-            if kept != told {
-                state.insert(subject.name(), kept);
+                );
                 has_state_changed = true;
             }
             if !tells && !is_reminder {
@@ -359,14 +373,16 @@ pub fn plan(
             } else {
                 None
             },
-            // A reminder names the global probes still stopped again.
-            about: notice.and_then(|notice| {
-                if is_reminder {
-                    Some(notice.keep)
-                } else {
-                    notice.tell
+            about: match notice {
+                // A reminder names the global probes still stopped again.
+                Some(notice) if is_reminder => Some(notice.keep),
+                Some(notice) => notice.tell,
+                None if condition == ServerAlertCondition::Failing => {
+                    failing_things(subject, signals)
                 }
-            }),
+                None => None,
+            },
+            is_gone: false,
         });
     }
     SubjectPlan {
@@ -388,6 +404,16 @@ pub fn after_sending(
     let mut state = state.clone();
     let at = iso(now);
     let previous = state.get(message.subject.name()).cloned();
+    if message.is_gone && took {
+        if let Some(previous) = previous {
+            let over = SubjectState {
+                told_at: Some(at),
+                ..over_without_a_word(previous)
+            };
+            state.insert(message.subject.name(), over);
+        }
+        return state;
+    }
     let next = if took {
         let since = match (message.condition, &previous) {
             (ServerAlertCondition::Working, _) => None,
@@ -404,7 +430,7 @@ pub fn after_sending(
             }
             (ServerAlertCondition::Failing, _) => Some(at.clone()),
         };
-        // Told failing, every global probe named so far (#12953).
+        // Told failing, every one it was about so far (#12953).
         let about = message
             .about
             .as_ref()

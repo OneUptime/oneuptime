@@ -311,6 +311,8 @@ Et OneUptime-projekt får en advarsel for hvert problem, med projektets højeste
 
 En destination, der ikke tager imod en besked, forhindrer ingen anden i at få den. Når én destination har taget imod den, får masteradministratorernes egen e-mail den ikke. En besked om, at problemet er løst, sendes igen 5 minutter senere til en destination, der ikke tog imod den. **Send test** i en destinations række sender den en test, der løses med det samme dér, hvor den åbner en hændelse eller en advarsel, og siger, om den kom frem, og hvis ikke, hvad modtageren svarede. Den siger også, når en advarsel måtte åbnes uden sin etiket eller uden sin vagtpolitik, fordi den er arkiveret eller væk. Sådan en advarsel tilkalder måske ingen, så masteradministratorernes egen e-mail får også beskeden.
 
+Når du sletter noget, der er i stykker, eller slår det fra, for eksempel en global sonde, er problemet også ovre: hver destination løser det, den har åbent om det, og siger hvorfor. Ingen får at vide, at det virker igen.
+
 #### En webhooks begivenheder
 
 Hver begivenhed er en `POST` med JSON:
