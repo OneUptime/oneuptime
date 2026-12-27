@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "Um episódio de incidente continua sem resolução {{duration}} após a confirmação.",
   "An incident is still not resolved after it was acknowledged.": "Um incidente continua sem resolução após a confirmação.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "Um incidente continua sem resolução {{duration}} após a confirmação.",
+  "An incident that affected services you're subscribed to is over.": "Um incidente que afetou serviços em que você está inscrito terminou.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "Um proprietário de {{project}} apagou as configurações de login salvas na sua conta do {{product}}.",
   "Announcement": "Anúncio",
   "Announcement - {{title}}": "Anúncio - {{title}}",

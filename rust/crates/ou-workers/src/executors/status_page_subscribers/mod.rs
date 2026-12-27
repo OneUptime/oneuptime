@@ -534,6 +534,18 @@ impl SubscriberNotificationJobKind {
         }
     }
 
+    /// The column of its row that names the state the message tells of: the one the record moved to,
+    /// or the one a note was posted with.
+    const fn state_column(self) -> Option<&'static str> {
+        match self {
+            Self::IncidentStateChanged | Self::EpisodeStateChanged => Some("incidentStateId"),
+            Self::ScheduledMaintenanceStateChanged => Some("scheduledMaintenanceStateId"),
+            Self::IncidentNoteCreated => Some("postedWithIncidentStateId"),
+            Self::ScheduledMaintenanceNoteCreated => Some("postedWithScheduledMaintenanceStateId"),
+            _ => None,
+        }
+    }
+
     /// The message is the first about its record: it says that there is one.
     const fn is_of_new_record(self) -> bool {
         matches!(
@@ -656,6 +668,8 @@ struct EventNotificationPayload {
     state_color: Option<String>,
     /// The message tells of the state: it is a state change, or a note posted with one.
     is_new_state: bool,
+    /// The message is the first about an incident or an episode that is over: it says so.
+    is_over: bool,
     note: Option<MessageValue>,
     /// Only in the message that publishes it: see `postmortem_in`.
     postmortem: Option<MessageValue>,
@@ -711,8 +725,8 @@ impl EventNotificationPayload {
     }
 
     /// That state, when this message tells of it.
-    fn new_state(&self, translator: &ServerTranslator) -> Option<String> {
-        self.is_new_state.then(|| self.state(translator))
+    fn told_state(&self, translator: &ServerTranslator) -> Option<String> {
+        (self.is_new_state || self.is_over).then(|| self.state(translator))
     }
 
     /// The severity in words, `none` for an event that has none.

@@ -309,7 +309,7 @@ flowchart TB
   - aucun canal Slack ou Microsoft Teams n'est créé pour lui ;
   - ses moniteurs gardent leur statut et continuent d'être surveillés, quoi que dise **Changer le statut du moniteur en** ;
   - aucun SLA n'est démarré pour lui.
-- **Ce qui se passe quand même :** les règles de confidentialité, de propriétaire, d'étiquettes et d'astreinte s'exécutent, ses propriétaires sont ajoutés et prévenus de sa création, l'entrée **Incident créé** est écrite dans son fil d'activité et publiée dans les canaux Slack et Microsoft Teams que nomment vos règles, et les abonnés de la page de statut sont prévenus quand **Notifier les abonnés de la page de statut** est activé et que l'incident s'affiche sur leur page de statut. Un incident déjà terminé reste une nouvelle pour eux.
+- **Ce qui se passe quand même :** les règles de confidentialité, de propriétaire, d'étiquettes et d'astreinte s'exécutent, ses propriétaires sont ajoutés et prévenus de sa création, l'entrée **Incident créé** est écrite dans son fil d'activité et publiée dans les canaux Slack et Microsoft Teams que nomment vos règles, et les abonnés de la page de statut sont prévenus quand **Notifier les abonnés de la page de statut** est activé et que l'incident s'affiche sur leur page de statut. Un incident déjà terminé reste une nouvelle pour eux, et leur message dit qu'il est terminé.
 
 Les alertes, les épisodes d'alerte et les épisodes d'incident suivent la même règle : ce qui est créé déjà pris en compte n'alerte personne, et ce qui est créé résolu n'est en plus ni regroupé, ni remédié, ni examiné par l'IA, et n'a pas de canal à lui. Un incident ou une alerte dans l'état de création — l'état par défaut, et celui de tout incident qu'ouvre un moniteur — déclenche tout comme avant.
 

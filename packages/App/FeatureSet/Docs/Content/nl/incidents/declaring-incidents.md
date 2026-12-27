@@ -309,7 +309,7 @@ flowchart TB
   - er wordt geen Slack- of Microsoft Teams-kanaal voor aangemaakt;
   - zijn monitoren houden hun status en blijven bewaakt, wat **Monitorstatus wijzigen naar** ook zegt;
   - er wordt geen SLA voor gestart.
-- **Wat nog wel gebeurt:** privacy-, eigenaars-, label- en bereikbaarheidsregels worden uitgevoerd, zijn eigenaren worden toegevoegd en krijgen bericht dat het is aangemaakt, het item **Incident aangemaakt** wordt in zijn feed geschreven en geplaatst in de Slack- en Microsoft Teams-kanalen die je regels noemen, en de abonnees van de statuspagina krijgen bericht als **Statuspagina-abonnees op de hoogte stellen** aanstaat en het incident op hun statuspagina verschijnt. Een incident dat al voorbij is, is voor hen nog steeds nieuws.
+- **Wat nog wel gebeurt:** privacy-, eigenaars-, label- en bereikbaarheidsregels worden uitgevoerd, zijn eigenaren worden toegevoegd en krijgen bericht dat het is aangemaakt, het item **Incident aangemaakt** wordt in zijn feed geschreven en geplaatst in de Slack- en Microsoft Teams-kanalen die je regels noemen, en de abonnees van de statuspagina krijgen bericht als **Statuspagina-abonnees op de hoogte stellen** aanstaat en het incident op hun statuspagina verschijnt. Een incident dat al voorbij is, is voor hen nog steeds nieuws, en hun bericht zegt dat het voorbij is.
 
 Waarschuwingen, waarschuwingsepisodes en incidentepisodes volgen dezelfde regel: een die al bevestigd wordt aangemaakt, roept niemand op, en een die opgelost wordt aangemaakt, wordt bovendien niet gegroepeerd, hersteld of door AI onderzocht, en krijgt geen eigen kanaal. Een incident of waarschuwing in de aanmaakstatus — de standaard, en elk incident dat een monitor opent — zet alles in gang zoals voorheen.
 

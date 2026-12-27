@@ -112,14 +112,15 @@ async fn an_incident_starts_in_its_projects_created_state_with_the_next_number()
     let held = column(&pool, "Incident", "createdNotificationHeldAt", &incident);
     assert_eq!(held.await?, None);
 
-    // Its first state, from when it was declared, its owners told already.
+    // Its first state, from when it was declared, its owners and subscribers told with the
+    // incident itself.
     let timeline = incident_timeline(&pool, &incident).await?;
     assert_eq!(
         timeline,
         [(
             CREATED.to_string(),
             Some(true),
-            Some("Pending".to_string()),
+            Some("Success".to_string()),
             None,
             declared_at,
             None
@@ -249,7 +250,7 @@ async fn a_timeline_row_moves_its_incident_on_never_back_or_to_where_it_is() -> 
             (
                 CREATED.to_string(),
                 Some(true),
-                pending.clone(),
+                Some("Success".to_string()),
                 None,
                 at("2026-01-01T10:00:00Z")?,
                 Some(at("2026-01-01T11:00:00Z")?)

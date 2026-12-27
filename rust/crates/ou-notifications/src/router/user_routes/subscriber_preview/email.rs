@@ -25,7 +25,9 @@ use crate::email_preheader;
 use crate::email_service::{EmailSendError, MailService};
 use crate::email_settings::EmailServer;
 use crate::email_templates::EmailEnvelope;
-use crate::subscriber_messages::{DefaultNames, MessageValue, SubscriberEmail, TemplateValues};
+use crate::subscriber_messages::{
+    state_heading, DefaultNames, MessageValue, SubscriberEmail, TemplateValues,
+};
 
 /// The page's own template for an email: the newest of those linked to it.
 const TEMPLATE: &str = r#"SELECT t."templateName", COALESCE(t."emailSubject", ''), t."templateBody"
@@ -206,7 +208,12 @@ impl Writer<'_> {
             Some(note) => ("note", &note.text),
         };
         let words = MessageValue::of_markdown(markdown);
+        let over = incident.over.as_ref().map(|state| {
+            let name = DefaultNames::IncidentStates.in_language(&state.name, translator);
+            (name, state.color.as_str())
+        });
         let preheader = email_preheader::build([
+            over.as_ref().map(|(state, _)| state.as_str()),
             Some(severity.as_str()),
             Some(&page.resources.text),
             Some(&words.text),
@@ -235,6 +242,14 @@ impl Writer<'_> {
         for (name, color) in template_variables("incidentSeverity", Some(&incident.severity.color))
         {
             values.insert(name, json!(color));
+        }
+        if let Some((state, color)) = over {
+            let title = state_heading(&page.resources, &state, translator);
+            values.insert("emailTitle".to_owned(), json!(title));
+            for (name, color) in template_variables("incidentState", Some(color)) {
+                values.insert(name, json!(color));
+            }
+            values.insert("incidentState".to_owned(), json!(state));
         }
         let rows = incident.custom_fields.rows(&page.timezones);
         if !rows.is_empty() {

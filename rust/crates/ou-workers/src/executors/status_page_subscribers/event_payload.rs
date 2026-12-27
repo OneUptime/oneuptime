@@ -11,7 +11,7 @@ use super::sending::{
 };
 use super::skip_reasons::{is_in_first_state, is_over, reason_to_skip, skip_pending_row};
 use super::turn::{Ended, Turn};
-use super::waiting::{is_due, waiting_query, Found, Waiting};
+use super::waiting::{is_due, says_it_is_over, waiting_query, Found, Waiting};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -607,7 +607,7 @@ pub(super) async fn load_event_payload(
     let id = addition.as_ref().map_or(id, |(record_id, ..)| *record_id);
     let payload = match kind.subject() {
         Subject::Incident => load_incident_event_payload(pool, kind, id, project_id).await?,
-        Subject::Episode => load_episode_event_payload(pool, id, project_id).await?,
+        Subject::Episode => load_episode_event_payload(pool, kind, id, project_id).await?,
         Subject::Maintenance => {
             load_scheduled_maintenance_event_payload(pool, id, project_id, now).await?
         }
@@ -645,18 +645,13 @@ type Addition = (
 /// Reads the [`Addition`] of a notification about a note or a new state. A note says the state
 /// it was posted with; its later versions tell of no change.
 fn addition_query(kind: SubscriberNotificationJobKind) -> Option<String> {
-    use SubscriberNotificationJobKind as Kind;
-    let state = match kind {
-        Kind::IncidentStateChanged | Kind::EpisodeStateChanged => r#"said."incidentStateId""#,
-        Kind::ScheduledMaintenanceStateChanged => r#"said."scheduledMaintenanceStateId""#,
-        Kind::IncidentNoteCreated => r#"said."postedWithIncidentStateId""#,
-        Kind::ScheduledMaintenanceNoteCreated => r#"said."postedWithScheduledMaintenanceStateId""#,
-        Kind::EpisodeNoteCreated
-        | Kind::IncidentNoteUpdated
-        | Kind::EpisodeNoteUpdated
-        | Kind::ScheduledMaintenanceNoteUpdated => "NULL",
-        _ => return None,
-    };
+    let (table, record) = (kind.meta().table, kind.record_column());
+    if record == "_id" {
+        return None;
+    }
+    let state = kind
+        .state_column()
+        .map_or("NULL".to_owned(), |column| format!(r#"said."{column}""#));
     let states = match kind.subject() {
         Subject::Maintenance => "ScheduledMaintenanceState",
         _ => "IncidentState",
@@ -666,7 +661,6 @@ fn addition_query(kind: SubscriberNotificationJobKind) -> Option<String> {
     } else {
         r#"said."note", COALESCE(said."postedAt", said."createdAt")"#
     };
-    let (table, record) = (kind.meta().table, kind.record_column());
     Some(format!(
         r#"SELECT said."{record}", {note}, state."name", state."color"
            FROM "{table}" said
@@ -683,24 +677,26 @@ async fn load_incident_event_payload(
 ) -> Result<Option<EventNotificationPayload>, sqlx::Error> {
     // Any other message about the incident does not read the postmortem: it may be a draft.
     let is_postmortem = kind == SubscriberNotificationJobKind::IncidentPostmortemPublished;
-    let row = sqlx::query(
+    let over = says_it_is_over(kind, "i", "s");
+    let sql = format!(
         r#"SELECT i."title", i."description", i."incidentNumber",
                   i."isVisibleOnStatusPage", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
                   COALESCE(i."isScopedToStatusPages", FALSE) AS "isScopedToStatusPages",
                   i."statusPagesNotifiedOnCreation",
                   COALESCE(i."showPostmortemOnStatusPage", FALSE) AS "showPostmortemOnStatusPage",
                   CASE WHEN $2 THEN i."postmortemNote" END AS "postmortemNote", i."customFields",
-                  s."name" AS "stateName", s."color" AS "stateColor",
+                  s."name" AS "stateName", s."color" AS "stateColor", {over} AS "isOver",
                   sev."name" AS "sevName", sev."color" AS "sevColor"
            FROM "Incident" i
            LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
            LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
-           WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#,
-    )
-    .bind(id)
-    .bind(is_postmortem)
-    .fetch_optional(pool)
-    .await?;
+           WHERE i."_id" = $1 AND i."deletedAt" IS NULL"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(is_postmortem)
+        .fetch_optional(pool)
+        .await?;
     let Some(r) = row else { return Ok(None) };
     let visible: bool = r.try_get("isVisibleOnStatusPage").unwrap_or(false);
     let is_private: bool = r.try_get("isPrivate").unwrap_or(false);
@@ -789,6 +785,7 @@ async fn load_incident_event_payload(
         severity_color: sev_color,
         state_name,
         state_color,
+        is_over: r.try_get("isOver")?,
         postmortem: postmortem_note.as_deref().map(MessageValue::of_markdown),
         incident_labels,
         incident_custom_fields,
@@ -804,22 +801,25 @@ async fn load_incident_event_payload(
 
 async fn load_episode_event_payload(
     pool: &PgPool,
+    kind: SubscriberNotificationJobKind,
     id: Uuid,
     project_id: Uuid,
 ) -> Result<Option<EventNotificationPayload>, sqlx::Error> {
-    let row = sqlx::query(
+    let over = says_it_is_over(kind, "e", "s");
+    let sql = format!(
         r#"SELECT e."title", e."description",
                   e."isVisibleOnStatusPage", COALESCE(e."isPrivate", FALSE) AS "isPrivate",
-                  s."name" AS "stateName", s."color" AS "stateColor",
+                  s."name" AS "stateName", s."color" AS "stateColor", {over} AS "isOver",
                   sev."name" AS "sevName", sev."color" AS "sevColor"
            FROM "IncidentEpisode" e
            LEFT JOIN "IncidentState" s ON s."_id" = e."currentIncidentStateId" AND s."deletedAt" IS NULL
            LEFT JOIN "IncidentSeverity" sev ON sev."_id" = e."incidentSeverityId" AND sev."deletedAt" IS NULL
-           WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
+           WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     let Some(r) = row else { return Ok(None) };
     let visible: bool = r.try_get("isVisibleOnStatusPage").unwrap_or(false);
     let is_private: bool = r.try_get("isPrivate").unwrap_or(false);
@@ -850,6 +850,7 @@ async fn load_episode_event_payload(
         severity_color: sev_color,
         state_name,
         state_color,
+        is_over: r.try_get("isOver")?,
         incident_reaches: Some(members.reaches),
         episode_id: Some(id),
         ..EventNotificationPayload::default()

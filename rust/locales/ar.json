@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "هناك حلقة حوادث لم تُحل بعد مرور {{duration}} على الإقرار بها.",
   "An incident is still not resolved after it was acknowledged.": "هناك حادثة لم تُحل بعد رغم الإقرار بها.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "هناك حادثة لم تُحل بعد مرور {{duration}} على الإقرار بها.",
+  "An incident that affected services you're subscribed to is over.": "انتهت حادثة أثّرت في الخدمات التي اشتركت فيها.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "مسح أحد مالكي {{project}} إعدادات تسجيل الدخول المحفوظة في حسابك على {{product}}.",
   "Announcement": "إعلان",
   "Announcement - {{title}}": "إعلان - {{title}}",

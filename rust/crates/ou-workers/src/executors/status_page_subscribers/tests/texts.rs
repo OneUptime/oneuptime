@@ -9,6 +9,7 @@ use crate::executors::status_page_subscribers::own_texts::{own_chat, own_sms};
 use crate::executors::status_page_subscribers::webhook_body::webhook_body;
 use crate::executors::status_page_subscribers::SubscriberNotificationJobKind as Kind;
 use ou_markdown::email::render_email_markdown;
+use ou_notifications::handlebars::escape_html;
 use ou_notifications::slack::markdown_to_webhook_text;
 use ou_notifications::subscriber_messages::ResourcesInWords;
 use ou_notifications::telephony_config::is_gsm7_outside_links;
@@ -238,8 +239,8 @@ fn every_email_has_the_subject_it_had_in_node() {
 }
 
 /// OneUptime's own email of every kind names the event, what it affects and what the team wrote,
-/// and a state only when the event moved to it (#17082). The line an inbox shows after the
-/// subject says what is new (#17205).
+/// and a state only when the event moved to it (#17082), or of maintenance that it tells of for the
+/// first time. The line an inbox shows after the subject says what is new (#17205).
 #[test]
 fn every_email_says_what_happened_and_what_is_new() -> TestResult {
     let page = page_dated_in(&json!(["America/New_York", "UTC"]));
@@ -321,7 +322,7 @@ fn every_email_says_what_happened_and_what_is_new() -> TestResult {
             Kind::ScheduledMaintenanceCreated,
             false,
             "Checkout is down · Dec 19, 2026, 9:00 PM EST, Dec 20, 2026, 2:00 AM UTC · Orders fail. · Acme Status",
-            &[resources, description, starts],
+            &[resources, description, starts, "Ongoing"],
         ),
         (
             Kind::ScheduledMaintenanceNoteCreated,
@@ -373,8 +374,125 @@ fn every_email_says_what_happened_and_what_is_new() -> TestResult {
             assert!(html.contains(said), "{kind:?} does not say {said}: {html}");
         }
         for state in ["Resolved", "Ongoing"] {
-            let is_new = is_new_state && payload.state_name.as_deref() == Some(state);
-            assert_eq!(html.contains(state), is_new, "{kind:?}: {html}");
+            let is_told = is_new_state || kind == Kind::ScheduledMaintenanceCreated;
+            let is_told = is_told && payload.state_name.as_deref() == Some(state);
+            assert_eq!(html.contains(state), is_told, "{kind:?}: {html}");
+        }
+    }
+    Ok(())
+}
+
+/// #20881: what is over when subscribers hear of it for the first time is told as over, not as
+/// new: in OneUptime's own email, text message and chat message. Their filters go by the start of
+/// the subject, which stays.
+#[test]
+fn what_is_over_is_not_told_as_new() -> TestResult {
+    let page = page_dated_in(&json!(["UTC"]));
+    let affected = core_and_website();
+    let english = ServerTranslator::for_reader(Some("en"));
+    for kind in [Kind::IncidentCreated, Kind::EpisodeCreated] {
+        let said = |is_over: bool, state: &str| -> TestResult<[String; 5]> {
+            let payload = EventNotificationPayload {
+                is_over,
+                state_name: Some(state.to_owned()),
+                ..event(kind)
+            };
+            let event = EventOnPage::new(kind, &payload, &page, &affected);
+            let email = own_email(&event, UNSUBSCRIBE, &english);
+            let template = email.template_type.as_deref().ok_or("no template")?;
+            let preheader = email.vars["preheader"].as_str().unwrap_or_default();
+            Ok([
+                email.subject.clone(),
+                preheader.to_owned(),
+                render_email_template(template, &Value::Object(email.vars.clone()))?,
+                own_sms(&event, UNSUBSCRIBE, &english),
+                own_chat(&event, UNSUBSCRIBE, &english).into_string(),
+            ])
+        };
+        let new = "A new incident has been reported that may affect the services you&#x27;re subscribed to.";
+        let over = "An incident that affected services you&#x27;re subscribed to is over.";
+        // A state of the project's own that comes after Resolved is told by its name.
+        for state in ["Resolved", "Reviewed & closed"] {
+            let [subject, preheader, html, sms, chat] = said(true, state)?;
+            assert_eq!(subject, "[Incident] Checkout is down", "{kind:?}");
+            let line = format!(
+                "{state} · Major Incident · Core: API; Website · Orders fail. · Acme Status"
+            );
+            assert_eq!(preheader, line, "{kind:?}");
+            let in_html = state.replace('&', "&amp;");
+            let heading = format!(">Incident on Core: API; Website is {in_html}</h1>");
+            for told in [
+                heading.as_str(),
+                over,
+                "Checkout is down",
+                "Current State",
+                &in_html,
+                "#10b981",
+                "Major Incident",
+                "Orders <strong>fail</strong>.",
+            ] {
+                assert!(html.contains(told), "{kind:?} does not say {told}: {html}");
+            }
+            for untold in ["New Incident", new] {
+                assert!(!html.contains(untold), "{kind:?} says {untold}: {html}");
+            }
+            let text = format!(
+                "Incident Checkout is down on Acme Status is {state}. \
+                 Details: https://status.acme.test/incidents/7. Unsub: {UNSUBSCRIBE}"
+            );
+            assert_eq!(sms, text, "{kind:?}");
+            assert!(chat.contains("**Status:** "), "{kind:?}: {chat}");
+            assert!(chat.contains(state), "{kind:?}: {chat}");
+        }
+
+        let [subject, preheader, html, sms, chat] = said(false, "Acknowledged")?;
+        assert_eq!(subject, "[Incident] Checkout is down", "{kind:?}");
+        assert!(preheader.starts_with("Major Incident · "), "{preheader}");
+        for told in [">New Incident: Checkout is down</h1>", new] {
+            assert!(html.contains(told), "{kind:?} does not say {told}: {html}");
+        }
+        let text = "Incident Checkout is down (Major Incident) on Acme Status. Impact: ";
+        assert!(sms.starts_with(text), "{sms}");
+        for text in [preheader, html, sms, chat] {
+            for untold in ["Acknowledged", "Current State", "Status:**", " is over"] {
+                assert!(!text.contains(untold), "{kind:?} says {untold}: {text}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// #20881: it is told in every language a status page has.
+#[test]
+fn what_is_over_is_told_in_every_language() -> TestResult {
+    let page = page_dated_in(&json!(["UTC"]));
+    let affected = core_and_website();
+    for language in [
+        "de", "fr", "es", "it", "pt", "nl", "da", "no", "sv", "ru", "ja", "ko", "zh-CN", "zh-TW",
+        "hi", "fa", "ar",
+    ] {
+        let translator = ServerTranslator::for_reader(Some(language));
+        for kind in [Kind::IncidentCreated, Kind::EpisodeCreated] {
+            let payload = EventNotificationPayload {
+                is_over: true,
+                ..event(kind)
+            };
+            let event = EventOnPage::new(kind, &payload, &page, &affected);
+            let mut email = own_email(&event, UNSUBSCRIBE, &translator);
+            let template = email.template_type.as_deref().ok_or("no template")?;
+            email
+                .vars
+                .insert("emailLanguage".to_owned(), json!(language));
+            let html = render_email_template(template, &Value::Object(email.vars))?;
+            for words in [
+                "An incident that affected services you're subscribed to is over.",
+                "Current State",
+                "Resolved",
+            ] {
+                assert!(translator.has_translation(words), "{language}: {words}");
+                let told = escape_html(&translator.translate_text(words));
+                assert!(html.contains(&told), "{language} lacks {told}: {html}");
+            }
         }
     }
     Ok(())

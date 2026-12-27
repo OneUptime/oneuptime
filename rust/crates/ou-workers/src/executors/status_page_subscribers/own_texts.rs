@@ -20,8 +20,9 @@ pub(super) fn own_sms(
     translator: &ServerTranslator,
 ) -> String {
     let payload = event.payload;
-    let state = payload.new_state(translator);
+    let state = payload.told_state(translator);
     let sentences: &[&str] = match event.kind {
+        Kind::IncidentCreated | Kind::EpisodeCreated if state.is_some() => &[INCIDENT_IS_IN_STATE],
         Kind::IncidentCreated | Kind::EpisodeCreated => {
             &["Incident {{title}} ({{severity}}) on {{statusPageName}}. Impact: {{resources}}."]
         }
@@ -104,7 +105,7 @@ pub(super) fn own_chat(
     if payload.severity_name.is_some() {
         detail("Severity:", &payload.severity("", translator));
     }
-    if let Some(state) = payload.new_state(translator) {
+    if let Some(state) = payload.told_state(translator) {
         detail("Status:", &state);
     }
 

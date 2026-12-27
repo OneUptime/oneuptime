@@ -15,10 +15,11 @@ use uuid::Uuid;
 use super::custom_fields::CustomFields;
 use super::database;
 use super::request::IncidentDraft;
+use crate::subscriber_messages::is_over_condition;
 
-/// A severity, and the colour the project gave it.
+/// A severity or a state, and the colour the project gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Severity {
+pub(super) struct Named {
     pub(super) name: String,
     pub(super) color: String,
 }
@@ -41,7 +42,9 @@ pub(super) struct Incident {
     pub(super) description: String,
     /// The name of its state, which only a note's email names.
     pub(super) state: String,
-    pub(super) severity: Severity,
+    /// That state, of one that is declared when it is over: its email says so.
+    pub(super) over: Option<Named>,
+    pub(super) severity: Named,
     /// The names of its labels, in their order.
     pub(super) labels: Vec<String>,
     pub(super) custom_fields: CustomFields,
@@ -61,13 +64,18 @@ impl Incident {
     ) -> Result<Self, DbError> {
         let severity = match draft.severity_id {
             Some(id) => severity(pool, project_id, id).await?,
-            None => Severity::default(),
+            None => Named::default(),
+        };
+        let over = match draft.state_id {
+            Some(id) => state_if_over(pool, project_id, id).await?,
+            None => None,
         };
         let labels = labels(pool, project_id, &draft.label_ids).await?;
         let stored = values_when_declared(service, project_id, props, draft).await?;
         Ok(Self {
             title: draft.title.clone(),
             description: description_for_visitors(Some(&draft.description)),
+            over,
             severity,
             labels,
             custom_fields: CustomFields::read(pool, project_id, &stored).await?,
@@ -117,7 +125,8 @@ impl Incident {
             title: text("title")?,
             description: description_for_visitors(description.as_deref()),
             state: text("state")?,
-            severity: Severity {
+            over: None,
+            severity: Named {
                 name: text("severity")?,
                 color: text("severityColor")?,
             },
@@ -129,7 +138,7 @@ impl Incident {
     }
 }
 
-async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Severity, DbError> {
+async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Named, DbError> {
     let severity: Option<(String, String)> = sqlx::query_as(
         r#"SELECT COALESCE("name", ''), COALESCE("color", '') FROM "IncidentSeverity"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -142,7 +151,31 @@ async fn severity(pool: &PgPool, project_id: Uuid, id: Uuid) -> Result<Severity,
     let (name, color) = severity.ok_or_else(|| {
         DbError::BadData("This incident severity was not found in this project.".to_owned())
     })?;
-    Ok(Severity { name, color })
+    Ok(Named { name, color })
+}
+
+/// The state `id`, when an incident in it is over.
+async fn state_if_over(
+    pool: &PgPool,
+    project_id: Uuid,
+    id: Uuid,
+) -> Result<Option<Named>, DbError> {
+    let is_over = is_over_condition("state");
+    let sql = format!(
+        r#"SELECT COALESCE(state."name", ''), COALESCE(state."color", ''), {is_over}
+           FROM "IncidentState" state
+           WHERE state."_id" = $1 AND state."projectId" = $2 AND state."deletedAt" IS NULL"#
+    );
+    let state: Option<(String, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(database)?;
+    let (name, color, is_over) = state.ok_or_else(|| {
+        DbError::BadData("This incident state was not found in this project.".to_owned())
+    })?;
+    Ok(is_over.then_some(Named { name, color }))
 }
 
 async fn labels(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<Vec<String>, DbError> {

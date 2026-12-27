@@ -58,7 +58,7 @@ fn created(subject: Subject) -> TestResult<Kind> {
 
 /// Something that happened to `record` at `at` and waits to be told: it moved to the state
 /// `word`, or a note says `word`.
-async fn happened(
+pub(super) async fn happened(
     shop: &Subscribed,
     kind: Kind,
     record: Uuid,
@@ -77,7 +77,7 @@ async fn happened(
 }
 
 /// Writes the notification of `kind` of the row `id` down as `status`.
-async fn is_now(shop: &Subscribed, kind: Kind, id: Uuid, status: &str) -> TestResult {
+pub(super) async fn is_now(shop: &Subscribed, kind: Kind, id: Uuid, status: &str) -> TestResult {
     let meta = kind.meta();
     let sql = format!(
         r#"UPDATE "{}" SET "{}" = $2 WHERE "_id" = $1"#,

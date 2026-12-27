@@ -6,6 +6,7 @@
 
 use super::sending::{asks_for_everybody, Notification, Place, Progress};
 use super::{JobMetadata, SubscriberNotificationJobKind as Kind};
+use ou_notifications::subscriber_messages::is_over_condition;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
 use sqlx::Row;
@@ -160,6 +161,30 @@ fn waits_for_older(kind: Kind) -> String {
         });
     let older: Vec<String> = older.collect();
     format!("({})", older.join(" OR "))
+}
+
+/// Whether the notification of `kind` that there is the record `row` has to say that it is over,
+/// as its state, the row `state`, does. Not while another one is on its way that tells of a state:
+/// what follows would read as if the record were open again.
+pub(super) fn says_it_is_over(kind: Kind, row: &str, state: &str) -> String {
+    if !matches!(kind, Kind::IncidentCreated | Kind::EpisodeCreated) {
+        return "FALSE".to_owned();
+    }
+    let of_a_state = Kind::ALL.into_iter().filter_map(|other| {
+        let column = other.state_column()?;
+        (other.subject() == kind.subject()).then(|| {
+            format!(
+                r#"AND NOT EXISTS (SELECT 1 FROM "{table}" later
+                     WHERE later."{record}" = {row}."_id" AND later."{column}" IS NOT NULL
+                       AND {is_on_its_way})"#,
+                table = other.meta().table,
+                record = other.record_column(),
+                is_on_its_way = is_on_its_way(other, "later", "now()"),
+            )
+        })
+    });
+    let none_is_on_its_way: String = of_a_state.collect();
+    format!("({} {none_is_on_its_way})", is_over_condition(state))
 }
 
 /// The place of a notification among those about its record: that of the new record is the first,

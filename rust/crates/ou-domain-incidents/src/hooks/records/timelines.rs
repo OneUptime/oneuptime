@@ -79,7 +79,12 @@ impl ModelHooks for TimelineHooks {
         name_who_changed_state(ctx, dashboard, &mut create_by, &project_id, said).await?;
         let data = &mut create_by.data;
         let placed = place_line(ctx, names.timeline(), data, side_effects, false).await?;
-        if self.record == Record::Incident {
+        // An incident's first state is told by the message about the new incident itself
+        // (`first_state_row`), so keep its root-written `Success` instead of queueing a second
+        // state-change notification.
+        let is_told_with_record = create_by.props.is_root
+            && data.get("subscriberNotificationStatus") == Some(&json!("Success"));
+        if self.record == Record::Incident && !is_told_with_record {
             let is_told_by_note =
                 is_told_by_its_note(ctx, names.kind, &project_id, &placed.side_effects).await?;
             let skipped = SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE;
@@ -441,10 +446,16 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         )
         .await?;
         let placed = place_line(ctx, spec, data, side_effects, false).await?;
-        let is_told_by_note =
-            is_told_by_its_note(ctx, spec.kind, &project_id, &placed.side_effects).await?;
-        let skipped = SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE;
-        decide_subscribers_of_line(data, skipped, is_told_by_note);
+        // A maintenance event's first state is told by the message about the event itself, so keep
+        // its root-written `Success` instead of queueing a second state-change notification.
+        let is_told_with_record = create_by.props.is_root
+            && data.get("subscriberNotificationStatus") == Some(&json!("Success"));
+        if !is_told_with_record {
+            let is_told_by_note =
+                is_told_by_its_note(ctx, spec.kind, &project_id, &placed.side_effects).await?;
+            let skipped = SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE;
+            decide_subscribers_of_line(data, skipped, is_told_by_note);
+        }
         Ok(OnCreate::with_carry_forward(
             create_by,
             CarryForward::new(placed),

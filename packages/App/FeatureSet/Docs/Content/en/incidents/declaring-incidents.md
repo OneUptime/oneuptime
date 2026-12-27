@@ -309,7 +309,7 @@ flowchart TB
   - no Slack or Microsoft Teams channel is created for it;
   - its monitors keep their status and keep being monitored, whatever **Change Monitor Status to** says;
   - no SLA is started for it.
-- **What still happens:** privacy, owner, label and on-call rules run, its owners are added and told that it was created, the **Incident Created** entry is written to its feed and posted to the Slack and Microsoft Teams channels your rules name, and status page subscribers are told when **Notify Status Page Subscribers** is on and the incident shows on their status page. An incident that is already over is still news to them.
+- **What still happens:** privacy, owner, label and on-call rules run, its owners are added and told that it was created, the **Incident Created** entry is written to its feed and posted to the Slack and Microsoft Teams channels your rules name, and status page subscribers are told when **Notify Status Page Subscribers** is on and the incident shows on their status page. An incident that is already over is still news to them, and their message says that it is over.
 
 Alerts, alert episodes and incident episodes follow the same rule: one created already acknowledged pages no one, and one created resolved is also not grouped, remediated or investigated by AI, and gets no channel of its own. An incident or alert in the created state — the default, and every one a monitor opens — sets off everything as before.
 

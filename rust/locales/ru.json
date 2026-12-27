@@ -109,6 +109,7 @@
   "An incident episode is still not resolved {{duration}} after it was acknowledged.": "Эпизод инцидента всё ещё не решён через {{duration}} после подтверждения.",
   "An incident is still not resolved after it was acknowledged.": "Инцидент всё ещё не решён после подтверждения.",
   "An incident is still not resolved {{duration}} after it was acknowledged.": "Инцидент всё ещё не решён через {{duration}} после подтверждения.",
+  "An incident that affected services you're subscribed to is over.": "Инцидент, который затронул сервисы, на которые вы подписаны, завершён.",
   "An owner of {{project}} cleared the sign-in settings saved on your {{product}} account.": "Один из владельцев проекта {{project}} удалил настройки входа, сохранённые в вашей учётной записи {{product}}.",
   "Announcement": "Объявление",
   "Announcement - {{title}}": "Объявление - {{title}}",
