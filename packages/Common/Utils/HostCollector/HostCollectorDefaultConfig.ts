@@ -591,12 +591,12 @@ service:
 /*
  * The event logs of the security tools a Windows host may have - Sysmon,
  * Microsoft Defender and PowerShell - which Security Events reads for
- * what an attack leaves (Utils/SecurityEvent/LogParsers/WindowsEventLogParser).
+ * what an attack leaves (ou-security's log_parsers::windows).
  * A host without one runs all the same: ignore_channel_errors keeps the
  * collector going and logs a warning, where a channel that does not exist
  * would otherwise stop it and send nothing at all.
  */
-export const WINDOWS_SECURITY_TOOL_CHANNELS: ReadonlyArray<{
+const WINDOWS_SECURITY_TOOL_CHANNELS: ReadonlyArray<{
   receiver: string;
   channel: string;
 }> = [
@@ -627,20 +627,18 @@ ${WINDOWS_SECURITY_TOOL_CHANNELS.map(
 
 /*
  * WHAT THE DEFAULT READS OF THE SECURITY LOG (#12454): the events Security
- * Events reads (WindowsEventLogParser), and no others. On a domain
- * controller, a file server or a Remote Desktop host the Security log is
- * tens to hundreds of events a second, most of them ones nothing in
+ * Events reads (ou-security's log_parsers::windows), and no others. On a
+ * domain controller, a file server or a Remote Desktop host the Security log
+ * is tens to hundreds of events a second, most of them ones nothing in
  * OneUptime reads: network and service logons (4624's logon types 3 and 5),
- * logoffs (4634, 4647), special privileges (4672), Kerberos tickets (4768,
- * 4769), object access (4656, 4658, 4663, 5145) and the Windows Filtering
+ * logoffs (4634), special privileges (4672), Kerberos tickets (4768, 4769),
+ * object access (4656, 4658, 4663, 5145) and the Windows Filtering
  * Platform's connections (5156, 5158). The collector rendered each one on
  * the host, and OneUptime stored it as a log.
  *
- * The event ids are the parser's, written out here rather than imported:
- * this module is also the Dashboard's, and the parser would bring the date
- * and query libraries it reads events with into every page that shows a
- * default. The tests hold the two equal, so an event the parser learns to
- * read fails them until the query asks for it too.
+ * The server's tests hold the ids equal to the ones its reader knows
+ * (ou-ingest's windows_security_log), so an event the reader learns to read
+ * fails them until the query asks for it too.
  *
  * Windows refuses an expression past a certain complexity
  * (ERROR_EVT_FILTER_TOO_COMPLEX), so the ids are asked for a few to a
@@ -664,12 +662,10 @@ const SIGN_IN_SUCCESS_EVENT_ID: number = 4624;
  * remote interactive (Remote Desktop) and the cached ones. Network (3),
  * batch (4), service (5) and unlock (7) logons stay on the host.
  */
-export const WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES: ReadonlyArray<number> = [
-  2, 8, 9, 10, 11, 12, 13,
-];
+const SIGN_IN_LOGON_TYPES: ReadonlyArray<number> = [2, 8, 9, 10, 11, 12, 13];
 
-// Of the Security log, the other events Security Events reads, by the provider that writes them.
-export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
+// Of the Security log, the events Security Events reads whatever they hold, by the provider that writes them.
+const SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
   provider: string;
   eventIds: ReadonlyArray<number>;
 }> = [
@@ -677,6 +673,7 @@ export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
     provider: SECURITY_AUDITING_PROVIDER,
     eventIds: [
       4625, // A sign-in failed.
+      4647, // A person signed out.
       4648, // A sign-in with explicit credentials.
       4688, // A process started.
       4697, // A service installed.
@@ -685,6 +682,9 @@ export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
       4700, // enabled,
       4701, // disabled,
       4702, // or changed.
+      4706, // A trust to another domain added,
+      4707, // removed,
+      4716, // or changed.
       4719, // The audit policy changed.
       4720, // An account created,
       4722, // enabled,
@@ -696,6 +696,7 @@ export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
       4729, // or removed from one.
       4732, // A member added to a local security group,
       4733, // or removed from one.
+      4739, // The password or lockout policy changed.
       4740, // An account locked out.
       4756, // A member added to a universal security group,
       4757, // or removed from one.
@@ -710,6 +711,19 @@ export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
    * whole.
    */
   { provider: "Microsoft-Windows-Eventlog", eventIds: [1102] },
+];
+
+/*
+ * What a domain controller writes all day and Security Events reads seldom
+ * (#14351), asked for by what the event holds: a use of the directory (4662)
+ * that copies the domain, a service ticket (4769) in RC4, whose password can
+ * be cracked from it, and a change in the directory (5136, 5137, 5141) of a
+ * group policy or of what policies are linked to.
+ */
+const DIRECTORY_SELECTS: ReadonlyArray<string> = [
+  `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and EventID=4662] and EventData[Data[@Name='AccessMask']='0x100' and Data[@Name='ObjectType']='%{19195a5b-6da0-11d0-afd3-00c04fd930c9}']]`,
+  `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and EventID=4769] and EventData[Data[@Name='TicketEncryptionType']='0x17']]`,
+  `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and (EventID=5136 or EventID=5137 or EventID=5141)] and EventData[Data[@Name='ObjectClass']='groupPolicyContainer' or Data[@Name='AttributeLDAPDisplayName']='gPLink']]`,
 ];
 
 // The most event ids one Select asks for, and the most logon types: 9 or 10 comparisons each.
@@ -738,7 +752,7 @@ function fewAtATime(
 
 function getSecurityLogSelects(): Array<string> {
   const selects: Array<string> = fewAtATime(
-    WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES,
+    SIGN_IN_LOGON_TYPES,
     LOGON_TYPES_PER_SELECT,
     (logonType: number): string => {
       return `Data[@Name='LogonType']='${logonType}'`;
@@ -747,7 +761,7 @@ function getSecurityLogSelects(): Array<string> {
     return `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and EventID=${SIGN_IN_SUCCESS_EVENT_ID}] and EventData[${someLogonTypes}]]`;
   });
 
-  for (const { provider, eventIds } of WINDOWS_SECURITY_LOG_EVENT_IDS) {
+  for (const { provider, eventIds } of SECURITY_LOG_EVENT_IDS) {
     for (const someIds of fewAtATime(
       eventIds,
       EVENT_IDS_PER_SELECT,
@@ -759,7 +773,7 @@ function getSecurityLogSelects(): Array<string> {
     }
   }
 
-  return selects;
+  return [...selects, ...DIRECTORY_SELECTS];
 }
 
 // The Security log's query, as the windows_event_log receiver takes it (a structured XML query).
@@ -777,17 +791,34 @@ export const WINDOWS_SECURITY_LOG_QUERY: string = [
  * The Security log's receiver as every Windows config OneUptime writes or
  * hands out carries it, below its own `windows_event_log/security:` line
  * (or `windowseventlog/security:`, the manual guide's name for it).
+ *
+ * The filter drops what its expression says yes to: what the query, which
+ * knows no part of a text, had to let through. Domain controllers copy the
+ * domain from each other, with an event for each right they use, and hand
+ * out tickets for computers, whose passwords nobody cracks: the names of
+ * both end in $. Microsoft Entra Connect makes itself an account to copy
+ * the domain with, MSOL_ and more.
  */
 export const WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS: string = `    # Not the whole Security log: only the events Security Events reads.
-    # To read every event, put "channel: Security" in place of the query:
-    # the receiver takes one or the other, never both.
+    # To read every event, put "channel: Security" in place of the query
+    # and the operators: the receiver takes a channel or a query, never both.
     query: |
 ${WINDOWS_SECURITY_LOG_QUERY.split("\n")
   .map((line: string): string => {
     return `      ${line}`;
   })
   .join("\n")}
-    start_at: end`;
+    start_at: end
+    # Copies of the domain by domain controllers and by Microsoft Entra
+    # Connect, and tickets for computers, stay on the host.
+    operators:
+      - type: filter
+        expr: >-
+          body.event_id.id == 4662
+          and (not ((body.event_data?.Properties ?? "") contains "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")
+          or (body.event_data?.SubjectUserName ?? "") matches "^MSOL_|[$]$")
+          or body.event_id.id == 4769
+          and (body.event_data?.ServiceName ?? "") matches "^krbtgt|[$]$"`;
 
 /*
  * What a domain controller writes when something is wrong with the directory

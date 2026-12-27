@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * THE LOG EXAMPLES OF THE GUIDE "HOST OPENTELEMETRY COLLECTOR".
+ * WHAT THE GUIDE "HOST OPENTELEMETRY COLLECTOR" READS OF LOGS.
  *
  * People paste them into their collector as they stand, so what they say has
  * to fit the lines they are for (issues #20463, #20460). The guide is read in
@@ -30,19 +30,27 @@ const LANGUAGES = fs.readdirSync(CONTENT).filter((language) => {
   );
 });
 
-/** The receiver of this name, as the guide's example of it configures it. */
-function receiverOf(language, name) {
-  const page = fs.readFileSync(
+function pageOf(language) {
+  return fs.readFileSync(
     path.join(CONTENT, language, "telemetry/host-otel-collector.md"),
     "utf8",
   );
-  const examples = [...page.matchAll(/^```yaml\n([\s\S]*?)^```$/gm)]
-    .map((fence) => {
+}
+
+/** The guide's YAML examples: snippets, and whole configs, which have a title. */
+function examplesOf(language) {
+  return [...pageOf(language).matchAll(/^```yaml.*\n([\s\S]*?)^```$/gm)].map(
+    (fence) => {
       return fence[1];
-    })
-    .filter((example) => {
-      return example.includes(`  ${name}:\n    include:`);
-    });
+    },
+  );
+}
+
+/** The receiver of this name, as the guide's example of it configures it. */
+function receiverOf(language, name) {
+  const examples = examplesOf(language).filter((example) => {
+    return example.includes(`  ${name}:\n    include:`);
+  });
 
   expect(examples).toHaveLength(1);
 
@@ -122,5 +130,59 @@ describe.each(LANGUAGES)("a log file, in %s", (language) => {
 
     expect("2026-11-26 12:00:01 ERROR failed").toMatch(start);
     expect("\tat App.run(App.java:42)").not.toMatch(start);
+  });
+});
+
+/**
+ * Of the Security log, the guide's config reads what OneUptime's default does
+ * (#12454, #14351): the rest is most of a domain controller's log, and
+ * nothing in OneUptime reads it.
+ */
+describe.each(LANGUAGES)("the Windows event logs, in %s", (language) => {
+  /** The settings of the one receiver of this name in `text`, comments and all. */
+  const settingsOf = (text, name) => {
+    const [, settings, ...others] = text.split(`\n  ${name}:\n`);
+
+    expect(others).toEqual([]);
+
+    return settings.split("\n\n")[0];
+  };
+
+  test("the Security log is read as by the default that the server sends", () => {
+    const sent = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../rust/crates/ou-ingest/src/host_collector/defaults/windows.yaml",
+      ),
+      "utf8",
+    );
+
+    expect(settingsOf(pageOf(language), "windowseventlog/security")).toBe(
+      settingsOf(sent, "windows_event_log/security"),
+    );
+  });
+
+  // The receiver refuses both, and the collector stops.
+  test("every receiver of the guide has a channel or a query, and never both", () => {
+    const receivers = examplesOf(language)
+      .map((example) => {
+        const document = yaml.load(example);
+
+        return Object.entries(document?.receivers || document || {});
+      })
+      .flat()
+      .filter(([name]) => {
+        return /^windows_?event_?log(\/|$)/.test(name);
+      });
+
+    // The Windows config's three, and the two snippets.
+    expect(receivers).toHaveLength(5);
+
+    for (const [name, receiver] of receivers) {
+      expect([name, "channel" in receiver !== "query" in receiver]).toEqual([
+        name,
+        true,
+      ]);
+    }
   });
 });

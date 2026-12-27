@@ -4,9 +4,8 @@
 //! `Utils/SecurityEvent/SecurityTemplateRecords.ts`, and
 //! `Utils/SecurityEvent/RecommendedDetectionRules.ts`).
 //!
-//! Loaded once from [`security_rule_library.json`], generated directly from the
-//! canonical Node library so every Sigma YAML, threshold, interval, recommended
-//! membership, and response step matches Node byte-for-byte.
+//! Loaded once from `security_rule_library.json`, a copy of the Dashboard's library that its test
+//! `RustSecurityRuleLibrary.test.ts` holds equal and writes.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_db_pg::PgRow;
@@ -268,8 +267,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_loads_all_97_rules_and_27_recommended_with_setup_test() {
-        assert_eq!(all_library_rules().len(), 97);
+    fn every_rule_of_the_library_is_read_and_27_are_recommended() {
+        assert_eq!(all_library_rules().len(), 103);
         assert_eq!(recommended_library_rules().len(), 27);
         let setup_rule = library_rule_by_id(SETUP_TEST_DETECTION_RULE_ID);
         assert!(setup_rule.is_some());

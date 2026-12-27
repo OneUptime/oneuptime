@@ -73,4 +73,5 @@ mod texts_that_are_no_utf8;
 mod turn2_parity;
 mod wal_handoff;
 mod wave3b_live_clickhouse_protocols;
+mod windows_security_log;
 mod wire_and_auth;

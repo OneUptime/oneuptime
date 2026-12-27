@@ -207,6 +207,28 @@ const SECURITY_4648_INSERTS: &[&str] = &[
     "IpAddress",
     "IpPort",
 ];
+const SECURITY_4647_INSERTS: &[&str] = &[
+    "TargetUserSid",
+    "TargetUserName",
+    "TargetDomainName",
+    "TargetLogonId",
+];
+const SECURITY_4662_INSERTS: &[&str] = &[
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "ObjectServer",
+    "ObjectType",
+    "ObjectName",
+    "OperationType",
+    "HandleId",
+    "AccessList",
+    "AccessMask",
+    "Properties",
+    "AdditionalInfo",
+    "AdditionalInfo2",
+];
 const SECURITY_4688_INSERTS: &[&str] = &[
     "SubjectUserSid",
     "SubjectUserName",
@@ -248,6 +270,31 @@ const SECURITY_4702_INSERTS: &[&str] = &[
     "RpcCallClientLocality",
     "FQDN",
 ];
+/// A trust added (4706); of one removed (4707) Windows writes the first six.
+const SECURITY_4706_INSERTS: &[&str] = &[
+    "DomainName",
+    "DomainSid",
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "TdoType",
+    "TdoDirection",
+    "TdoAttributes",
+    "SidFilteringEnabled",
+];
+const SECURITY_4716_INSERTS: &[&str] = &[
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "DomainName",
+    "DomainSid",
+    "TdoType",
+    "TdoDirection",
+    "TdoAttributes",
+    "SidFilteringEnabled",
+];
 const SECURITY_4719_INSERTS: &[&str] = &[
     "SubjectUserSid",
     "SubjectUserName",
@@ -257,6 +304,8 @@ const SECURITY_4719_INSERTS: &[&str] = &[
     "SubcategoryId",
     "SubcategoryGuid",
     "AuditPolicyChanges",
+    "ClientProcessId",
+    "ClientProcessStartKey",
 ];
 const SECURITY_4720_INSERTS: &[&str] = &[
     "TargetUserName",
@@ -286,6 +335,53 @@ const SECURITY_4720_INSERTS: &[&str] = &[
     "SidHistory",
     "LogonHours",
 ];
+const SECURITY_4739_INSERTS: &[&str] = &[
+    "DomainPolicyChanged",
+    "DomainName",
+    "DomainSid",
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "PrivilegeList",
+    "MinPasswordAge",
+    "MaxPasswordAge",
+    "ForceLogoff",
+    "LockoutThreshold",
+    "LockoutObservationWindow",
+    "LockoutDuration",
+    "PasswordProperties",
+    "MinPasswordLength",
+    "PasswordHistoryLength",
+    "MachineAccountQuota",
+    "MixedDomainMode",
+    "DomainBehaviorVersion",
+    "OemInformation",
+];
+/// Older versions of Windows write fewer: the first eleven, or thirteen.
+const SECURITY_4769_INSERTS: &[&str] = &[
+    "TargetUserName",
+    "TargetDomainName",
+    "ServiceName",
+    "ServiceSid",
+    "TicketOptions",
+    "TicketEncryptionType",
+    "IpAddress",
+    "IpPort",
+    "Status",
+    "LogonGuid",
+    "TransmittedServices",
+    "RequestTicketHash",
+    "ResponseTicketHash",
+    "AccountSupportedEncryptionTypes",
+    "AccountAvailableKeys",
+    "ServiceSupportedEncryptionTypes",
+    "ServiceAvailableKeys",
+    "DCSupportedEncryptionTypes",
+    "DCAvailableKeys",
+    "ClientAdvertizedEncryptionTypes",
+    "SessionKeyEncryptionType",
+];
 const SECURITY_4771_INSERTS: &[&str] = &[
     "TargetUserName",
     "TargetSid",
@@ -309,6 +405,39 @@ const SECURITY_4781_INSERTS: &[&str] = &[
     "SubjectDomainName",
     "SubjectLogonId",
     "PrivilegeList",
+];
+const SECURITY_5136_INSERTS: &[&str] = &[
+    "OpCorrelationID",
+    "AppCorrelationID",
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "DSName",
+    "DSType",
+    "ObjectDN",
+    "ObjectGUID",
+    "ObjectClass",
+    "AttributeLDAPDisplayName",
+    "AttributeSyntaxOID",
+    "AttributeValue",
+    "OperationType",
+];
+/// An object of the directory deleted (5141); of one created (5137) Windows writes all but the
+/// last.
+const SECURITY_5141_INSERTS: &[&str] = &[
+    "OpCorrelationID",
+    "AppCorrelationID",
+    "SubjectUserSid",
+    "SubjectUserName",
+    "SubjectDomainName",
+    "SubjectLogonId",
+    "DSName",
+    "DSType",
+    "ObjectDN",
+    "ObjectGUID",
+    "ObjectClass",
+    "TreeDelete",
 ];
 const EVENTLOG_104_INSERTS: &[&str] = &[
     "SubjectUserName",
@@ -451,11 +580,15 @@ pub fn get_string_insert_names(
     let (names, min_count): (&'static [&'static str], usize) = match (lower.as_str(), event_id) {
         ("microsoft-windows-security-auditing", 4624) => (SECURITY_4624_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4625) => (SECURITY_4625_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 4647) => (SECURITY_4647_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 4662) => (SECURITY_4662_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4688) => (SECURITY_4688_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4648) => (SECURITY_4648_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4697) => (SECURITY_4697_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4698..=4701) => (SCHEDULED_TASK, 1),
         ("microsoft-windows-security-auditing", 4702) => (SECURITY_4702_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 4706 | 4707) => (SECURITY_4706_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 4716) => (SECURITY_4716_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4719) => (SECURITY_4719_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4720) => (SECURITY_4720_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4722 | 4723 | 4724 | 4725 | 4726 | 4740 | 4767) => {
@@ -464,8 +597,12 @@ pub fn get_string_insert_names(
         ("microsoft-windows-security-auditing", 4728 | 4729 | 4732 | 4733 | 4756 | 4757) => {
             (GROUP_MEMBER_CHANGE, 1)
         }
+        ("microsoft-windows-security-auditing", 4739) => (SECURITY_4739_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 4769) => (SECURITY_4769_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4771) => (SECURITY_4771_INSERTS, 1),
         ("microsoft-windows-security-auditing", 4781) => (SECURITY_4781_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 5136) => (SECURITY_5136_INSERTS, 1),
+        ("microsoft-windows-security-auditing", 5137 | 5141) => (SECURITY_5141_INSERTS, 1),
         ("microsoft-windows-eventlog", 1102) => (SUBJECT, 1),
         ("microsoft-windows-eventlog", 104) => (EVENTLOG_104_INSERTS, 1),
         ("service control manager", 7045) => (SCM_7045_INSERTS, 1),

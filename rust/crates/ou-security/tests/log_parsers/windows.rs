@@ -1,5 +1,6 @@
 //! Parity and coverage suite for `ou_security::log_parsers::windows` and `windows_record`
-//! (#16237): Windows Security Auditing (4624/4625/4648/4688/4697-4702/4719/4720-4781),
+//! (#16237): Windows Security Auditing (4624/4625/4648/4688/4697-4702/4719/4720-4781, and a domain's
+//! own in `windows_security_log.rs`),
 //! Eventlog (104/1102), Service Control Manager (7040/7045), Sysmon (1-29),
 //! Microsoft Defender (1006-1015/1116-1122/5001/5007/5010/5012), PowerShell (4104),
 //! Fluent Bit `StringInserts`, and XML entity decoding.
@@ -43,7 +44,7 @@ fn windows_helpers_prefilter_groups_and_common_name_cover_all_forms() {
     assert_eq!(common_name_of("plain-account"), "plain-account");
 
     let groups = windows_prefilter_groups();
-    assert_eq!(groups.len(), 7);
+    assert_eq!(groups.len(), 9);
     assert!(groups.iter().any(|g| !g.none_of.is_empty()));
 
     for noisy in NOISY_LOGON_TYPES {
