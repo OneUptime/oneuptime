@@ -949,10 +949,10 @@ impl PgOnCallStore {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        type PersonRow = (Uuid, Option<String>, Option<String>, Option<String>);
-        let rows: Vec<PersonRow> = sqlx::query_as(
+        type Text = Option<String>;
+        let rows: Vec<(Uuid, Text, Text, Text, Text)> = sqlx::query_as(
             r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), '')),
-                      NULLIF(btrim("email"), ''), NULLIF(btrim("timezone"), '')
+                      NULLIF(btrim("email"), ''), NULLIF(btrim("timezone"), ''), "clockFormat"
                FROM "User" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
         )
         .bind(&ids)
@@ -961,11 +961,12 @@ impl PgOnCallStore {
         .map_err(failed)?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, email, timezone)| {
+            .map(|(id, name, email, timezone, clock_format)| {
                 let person = PersonInWords {
                     name,
                     email,
                     timezone,
+                    clock_format,
                 };
                 (id.to_string(), person)
             })

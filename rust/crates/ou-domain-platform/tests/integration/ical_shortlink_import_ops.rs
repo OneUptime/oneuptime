@@ -2821,6 +2821,82 @@ async fn on_call_feeds_show_each_schedules_shifts_to_come_from_its_layers() -> T
     Ok(())
 }
 
+/// A personal feed writes its times on the clock its person chose, from the next time it is
+/// read. Without a choice they are on the 24-hour one, and so they are in every feed that others
+/// read. On PostgreSQL.
+#[tokio::test]
+async fn a_personal_feed_is_on_the_clock_its_person_chose() -> TestResult {
+    let (database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    ensure_project(&pool, project).await?;
+    let ola = oncall_member(&pool, project, "Ola Oncall", Some("Europe/Oslo")).await?;
+    let now = dt(2026, 3, 10, 12, 0, 0)?;
+    let since = now - Duration::days(30);
+    let (primary, _) = schedule_with_layer(&pool, project, "Primary", since, &[ola]).await?;
+    let router = common::router(feeds_on(&pool, now));
+    let (person, tenant) = (ola.to_string(), project.to_string());
+    let auth = user_headers(&person, &tenant);
+    let mut feeds = Vec::new();
+    for made in [
+        "feed/rotate".to_string(),
+        format!("schedule-feed/{primary}/publish"),
+        "project-feed/publish".to_string(),
+    ] {
+        let path = format!("/api/on-call-calendar/{made}");
+        let answer = send_json(&router, Method::POST, &path, &auth, &json!({})).await?;
+        feeds.push(feed_path(&answer)?);
+    }
+    let tomorrow = shift_uid(primary, now + Duration::days(1));
+    let twenty_four = "Shift: Mar 11, 2026, 12:00 UTC → Mar 12, 2026, 12:00 UTC";
+    let in_oslo = "Shift in Europe/Oslo (your zone): Mar 11, 2026,";
+    for (clock, mine) in [
+        (
+            None,
+            [
+                twenty_four.to_string(),
+                format!("{in_oslo} 13:00 CET → Mar 12, 2026, 13:00 CET"),
+            ],
+        ),
+        (
+            Some("12-hour"),
+            [
+                "Shift: Mar 11, 2026, 12:00 PM UTC → Mar 12, 2026, 12:00 PM UTC".to_string(),
+                format!("{in_oslo} 1:00 PM CET → Mar 12, 2026, 1:00 PM CET"),
+            ],
+        ),
+        (
+            Some("24-hour"),
+            [
+                twenty_four.to_string(),
+                format!("{in_oslo} 13:00 CET → Mar 12, 2026, 13:00 CET"),
+            ],
+        ),
+    ] {
+        sqlx::query(r#"UPDATE "User" SET "clockFormat" = $2 WHERE "_id" = $1"#)
+            .bind(ola)
+            .bind(clock)
+            .execute(&pool)
+            .await?;
+        let mut told = Vec::new();
+        for feed in &feeds {
+            let answer = send(&router, Method::GET, feed, &[], None).await?;
+            assert_eq!(answer.status, StatusCode::OK);
+            let body = ics_unfold(&answer.text()?);
+            told.push(description_of(&event_of(&body, &tomorrow)?)?);
+        }
+        for line in mine {
+            assert!(told[0].contains(&line), "{clock:?}: {}", told[0]);
+        }
+        for shared in &told[1..] {
+            assert!(shared.contains(twenty_four), "{clock:?}: {shared}");
+        }
+    }
+
+    pool.close().await;
+    drop(database);
+    Ok(())
+}
+
 /// The event `uid` names in `body`, from its `BEGIN:VEVENT` to its `END:VEVENT`.
 fn event_of(body: &str, uid: &str) -> TestResult<String> {
     let at = body

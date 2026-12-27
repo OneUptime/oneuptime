@@ -540,11 +540,11 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(HashMap::new())
     }
 
-    /// The time zone `user_id` reads times in, when they chose one.
-    async fn timezone_of(&self, user_id: &str) -> Result<Option<String>, DomainError> {
+    /// `user_id`, who reads a time in the zone and on the clock they chose.
+    async fn reader_of(&self, user_id: &str) -> Result<PersonInWords, DomainError> {
         let user_id = user_id.to_lowercase();
         let mut people = self.read_people(std::slice::from_ref(&user_id)).await?;
-        Ok(people.remove(&user_id).and_then(|person| person.timezone))
+        Ok(people.remove(&user_id).unwrap_or_default())
     }
 
     /// Resolves user profiles (`_id`, `name`, `email`, `profilePictureId`) for `user_ids`
@@ -721,6 +721,8 @@ pub struct PersonInWords {
     pub email: Option<String>,
     /// The time zone they chose.
     pub timezone: Option<String>,
+    /// The clock they chose ("24-hour").
+    pub clock_format: Option<String>,
 }
 
 impl PersonInWords {
@@ -1822,6 +1824,7 @@ impl OnCallStore for InMemoryOnCallStore {
                     name: first_filled([&name, &email]),
                     email: first_filled([&email, ""]),
                     timezone: None,
+                    clock_format: None,
                 };
                 (id, person)
             })

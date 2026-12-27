@@ -934,6 +934,7 @@ fn call_keypad_paging_run_text_and_subscriber_audience_parser_cover_all_branches
     let tr = ServerTranslator::for_reader(None);
     let reader = PassOnReader {
         timezone: None,
+        clock_format: None,
         now,
     };
     for result in [

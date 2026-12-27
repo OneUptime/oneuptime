@@ -1026,6 +1026,7 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(CalendarFeedFacts {
             owner_exists: true,
             owner_timezone: None,
+            owner_clock_format: None,
             project_exists: true,
             project_name: None,
             filter_schedule_name: schedule_filter.and_then(|id| {

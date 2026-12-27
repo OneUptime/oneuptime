@@ -2,10 +2,10 @@
 //! woke up has to go by, who is not signed in (Node's `OnCallNotificationContext`).
 
 use crate::live_notifications::in_one_line;
-use crate::node_dates::date_in_timezone;
+use crate::node_dates::date_for_reader;
 use crate::policy_runs::execute_pending::PendingRecordKind;
+use crate::state::PersonInWords;
 use chrono::{DateTime, Utc};
-use ou_i18n::dates::{Clock, DateShape};
 use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::email_color;
 use ou_workers::affected_resources::{
@@ -75,13 +75,13 @@ pub(super) fn shortened(description: &str) -> String {
     }
 }
 
-/// What the pages tell of a record, its times on the clock of `timezone`. Empty for one that is
-/// gone.
+/// What the pages tell of a record, its times in the zone and on the clock of `reader`. Empty for
+/// one that is gone.
 pub(super) async fn read_details(
     pool: &PgPool,
     project_id: Uuid,
     (kind, record_id): (PendingRecordKind, Uuid),
-    timezone: Option<&str>,
+    reader: &PersonInWords,
 ) -> Result<Vec<Detail>, sqlx::Error> {
     let (side, table, since) = match kind {
         PendingRecordKind::Incident => ("Incident", "Incident", "Declared At"),
@@ -126,9 +126,8 @@ pub(super) async fn read_details(
     let text = |column: &str| row.try_get::<Option<String>, _>(column);
     let time = |column: &str| -> Result<Option<String>, sqlx::Error> {
         let at: Option<DateTime<Utc>> = row.try_get(column)?;
-        let shape = DateShape::day_and_time(Clock::TwelveHour);
-        let zone = timezone.unwrap_or("UTC");
-        Ok(at.map(|at| date_in_timezone(at, zone, shape, DEFAULT_LANGUAGE)))
+        let (zone, clock) = (reader.timezone.as_deref(), reader.clock_format.as_deref());
+        Ok(at.map(|at| date_for_reader(at, zone, clock, DEFAULT_LANGUAGE)))
     };
     let resources = match kind {
         PendingRecordKind::Incident => {

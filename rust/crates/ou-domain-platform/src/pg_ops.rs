@@ -987,17 +987,18 @@ impl PgPlatformStore {
                 let Some(user_uuid) = feed.user_id.as_deref().and_then(id_of) else {
                     return Ok(facts);
                 };
-                let owner: Option<(Option<String>,)> = sqlx::query_as(
-                    r#"SELECT "timezone" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                let owner: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    r#"SELECT "timezone", "clockFormat" FROM "User"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(user_uuid)
                 .fetch_optional(self.pool())
                 .await
                 .map_err(failed)?;
                 facts.owner_exists = owner.is_some();
-                facts.owner_timezone = owner
-                    .and_then(|(zone,)| zone)
-                    .filter(|zone| !zone.is_empty());
+                let (timezone, clock_format) = owner.unwrap_or_default();
+                facts.owner_timezone = timezone.filter(|zone| !zone.is_empty());
+                facts.owner_clock_format = clock_format;
                 if let Some(filter) = filter_uuid {
                     // Only a schedule of the feed's own project is ever named.
                     let named: Option<(Option<String>,)> = sqlx::query_as(

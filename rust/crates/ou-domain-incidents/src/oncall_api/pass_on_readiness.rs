@@ -114,11 +114,8 @@ pub(super) async fn get_pass_on_options(
     let (project_id, user_id, kind, rid) =
         page_caller(&state, &headers, &record_type, &record_id).await?;
     let runs = runs_of_person(&state, &project_id, kind, &rid, &user_id).await?;
-    let timezone = state.oncall_store.timezone_of(&user_id).await?;
-    let words = PassOnWords::on_screen(PassOnReader {
-        timezone: timezone.as_deref(),
-        now: state.clock.now(),
-    });
+    let reader = state.oncall_store.reader_of(&user_id).await?;
+    let words = PassOnWords::on_screen(PassOnReader::new(&reader, state.clock.now()));
     let mut pages = Vec::new();
     for run in runs.open {
         let engine = &state.escalation_engine;
@@ -167,7 +164,7 @@ pub(super) async fn post_pass_on(
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let escalate_to = read_escalate_to(&body)?;
     let text_of = |field: &str| body.get(field).and_then(Value::as_str);
-    let timezone = state.oncall_store.timezone_of(&user_id).await?;
+    let reader = state.oncall_store.reader_of(&user_id).await?;
     let mut runs = runs_of_person(&state, &project_id, kind, &rid, &user_id).await?;
     if let Some(raw) = text_of("executionLogId") {
         let named = parse_uuid(raw, "Invalid execution log ID.")?;
@@ -216,10 +213,7 @@ pub(super) async fn post_pass_on(
     } else {
         answers.extend(not_available);
     }
-    let words = PassOnWords::on_screen(PassOnReader {
-        timezone: timezone.as_deref(),
-        now: state.clock.now(),
-    });
+    let words = PassOnWords::on_screen(PassOnReader::new(&reader, state.clock.now()));
     for answer in &mut answers {
         answer.sentence = Some(words.answer(answer, None));
     }
