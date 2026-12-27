@@ -25,8 +25,8 @@ use crate::cloud_marketplace_adapters::{
     MarketplacePurchase, MarketplacePurchaseFacts, PurchaseStatus,
 };
 use crate::cloud_marketplace_usage::{
-    clip, purchase_of, rotate, select_purchases, CloudMarketplaceBilling, MarketplaceRunResult,
-    ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
+    clip, opt_purchase_of, purchases_of, rotate, select_purchases, CloudMarketplaceBilling,
+    MarketplaceRunResult, ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
 };
 use crate::marketplace_api::{iso_millis, MarketplaceApiError};
 use crate::pg_marketplace::one_billing_change_at_a_time;
@@ -479,19 +479,19 @@ macro_rules! select_installations {
     };
 }
 
-fn installation_of(row: &sqlx::postgres::PgRow) -> VercelInstallation {
-    VercelInstallation {
-        id: row.get("_id"),
-        installation_id: row.get("installationId"),
-        vercel_account_id: row.get("vercelAccountId"),
-        account_name: row.get("accountName"),
-        access_token: row.get("accessToken"),
-        status: row.get("status"),
-        delete_requested_at: row.get("deleteRequestedAt"),
-        invoiced_until: row.get("invoicedUntil"),
-        last_billing_error: row.get("lastBillingError"),
-        created_at: row.get("createdAt"),
-    }
+fn installation_of(row: &sqlx::postgres::PgRow) -> Result<VercelInstallation, sqlx::Error> {
+    Ok(VercelInstallation {
+        id: row.try_get("_id")?,
+        installation_id: row.try_get("installationId")?,
+        vercel_account_id: row.try_get("vercelAccountId")?,
+        account_name: row.try_get("accountName")?,
+        access_token: row.try_get("accessToken")?,
+        status: row.try_get("status")?,
+        delete_requested_at: row.try_get("deleteRequestedAt")?,
+        invoiced_until: row.try_get("invoicedUntil")?,
+        last_billing_error: row.try_get("lastBillingError")?,
+        created_at: row.try_get("createdAt")?,
+    })
 }
 
 impl VercelInstallation {
@@ -576,11 +576,16 @@ impl VercelBilling<'_> {
         .fetch_all(self.marketplace.pool)
         .await
         .map_err(said)?;
+        let installations = rows
+            .iter()
+            .map(installation_of)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(said)?;
         let result = rotate(
             self.marketplace.cache,
             job_name,
             deadline,
-            rows.iter().map(installation_of).collect(),
+            installations,
             |installation| installation.id.to_string(),
             billing_failed,
             |installation| async move {
@@ -607,7 +612,7 @@ impl VercelBilling<'_> {
             .fetch_optional(self.marketplace.pool)
             .await
             .map_err(said)?;
-        Ok(row.as_ref().map(installation_of))
+        row.as_ref().map(installation_of).transpose().map_err(said)
     }
 
     /// The team uninstalled OneUptime (`requestDeletion`): its resources' telemetry stops at
@@ -1026,7 +1031,7 @@ impl VercelBilling<'_> {
         .fetch_optional(self.marketplace.pool)
         .await
         .map_err(said)?;
-        Ok(row.as_ref().and_then(purchase_of))
+        opt_purchase_of(row.as_ref()).map_err(said)
     }
 
     /// The installation's resources (`VercelMarketplaceResources.listPurchases`), the newest
@@ -1042,7 +1047,7 @@ impl VercelBilling<'_> {
         .fetch_all(self.marketplace.pool)
         .await
         .map_err(said)?;
-        Ok(rows.iter().filter_map(purchase_of).collect())
+        purchases_of(&rows).map_err(said)
     }
 
     /// The production domain of a Vercel project of the installation, as Vercel lists the
@@ -1259,7 +1264,7 @@ impl VercelBilling<'_> {
         .fetch_optional(self.marketplace.pool)
         .await
         .map_err(said)?;
-        let Some(purchase) = row.as_ref().and_then(purchase_of) else {
+        let Some(purchase) = opt_purchase_of(row.as_ref()).map_err(said)? else {
             return Ok(());
         };
         let facts = MarketplacePurchaseFacts {
@@ -1301,7 +1306,7 @@ impl VercelBilling<'_> {
         .fetch_optional(self.marketplace.pool)
         .await
         .map_err(said)?;
-        let Some(purchase) = row.as_ref().and_then(purchase_of) else {
+        let Some(purchase) = opt_purchase_of(row.as_ref()).map_err(said)? else {
             return Ok(());
         };
         let Some(vercel_plan) = vercel_plan_id_of(self.marketplace.plans, plan_id) else {
@@ -1340,7 +1345,7 @@ impl VercelBilling<'_> {
         .fetch_all(self.marketplace.pool)
         .await
         .map_err(said)?;
-        let ended = rows.iter().filter_map(purchase_of);
+        let ended = purchases_of(&rows).map_err(said)?.into_iter();
         for (purchase, project_id) in
             ended.filter_map(|ended| ended.project_id.map(|id| (ended, id)))
         {
@@ -1863,6 +1868,45 @@ mod tests {
             .group_by_plan(&unnamed, vec![hour("price_retired", 1)].into_iter());
         assert_eq!(grouped[0].vercel_plan_id, "free");
         assert_eq!(grouped[0].plan, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installation_row_reader_handles_nullable_columns_and_errors_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let id = Uuid::new_v4();
+        let inst_id = format!("icfg_null_{}", id.simple());
+        sqlx::query(
+            r#"INSERT INTO "VercelMarketplaceInstallation" (
+                   "_id", "version", "installationId", "status",
+                   "vercelAccountId", "accountName", "accessToken",
+                   "deleteRequestedAt", "invoicedUntil", "lastBillingError"
+               ) VALUES ($1, 1, $2, 'Active', NULL, NULL, NULL, NULL, NULL, NULL)"#,
+        )
+        .bind(id)
+        .bind(&inst_id)
+        .execute(&pool)
+        .await?;
+
+        let row = sqlx::query(select_installations!(r#""_id" = $1"#))
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        let parsed = installation_of(&row)?;
+        assert_eq!(parsed.id, id);
+        assert_eq!(parsed.installation_id, inst_id);
+        assert!(parsed.vercel_account_id.is_none());
+        assert!(parsed.account_name.is_none());
+        assert!(parsed.access_token.is_none());
+        assert!(parsed.delete_requested_at.is_none());
+        assert!(parsed.invoiced_until.is_none());
+        assert!(parsed.last_billing_error.is_none());
+
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        assert!(installation_of(&bad_row).is_err());
         Ok(())
     }
 }
