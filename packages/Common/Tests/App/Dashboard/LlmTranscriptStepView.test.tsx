@@ -650,6 +650,22 @@ describe("failures, unrecorded answers, activity and instructions", () => {
 
     expect(element).toHaveTextContent("The AI's instructions changed");
     expect(element.querySelector("details")).not.toHaveAttribute("open");
+    expect(screen.queryByTestId("llm-step-cut-off")).not.toBeInTheDocument();
+  });
+
+  test("changed instructions of which only the start was sent say so", () => {
+    const element: HTMLElement = renderStep(
+      makeStep(LlmTranscriptStepType.Instructions, {
+        text: "You are now a",
+        cutOff: true,
+      }),
+    );
+
+    expect(
+      within(element.querySelector("details") as HTMLElement).getByTestId(
+        "llm-step-cut-off",
+      ),
+    ).toHaveTextContent("The rest was cut off before it reached OneUptime.");
   });
 });
 

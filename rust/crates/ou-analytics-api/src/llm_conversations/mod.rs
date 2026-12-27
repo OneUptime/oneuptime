@@ -428,6 +428,8 @@ pub struct LlmTranscript {
     /// Initial system prompt, and what the app told the AI beside it when the question behind that
     /// did not arrive (`""` if none).
     pub instructions: String,
+    /// Whether the end of the system prompt is missing: its client cut it off.
+    pub instructions_cut_off: bool,
     /// One-line title (first user question, max 140 chars).
     pub title: String,
     /// Conversation start epoch ms.

@@ -260,6 +260,8 @@ pub struct LlmCallContent {
     pub prompt_name: String,
     /// System prompt sent outside chat history.
     pub system_instructions: String,
+    /// Whether the end of it is missing: the client cut it off.
+    pub instructions_cut_off: bool,
     /// Input messages sent to the model.
     pub input: Vec<LlmMessage>,
     /// Output choices returned by the model.

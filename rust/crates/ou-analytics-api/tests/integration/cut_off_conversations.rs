@@ -292,21 +292,58 @@ fn what_an_app_told_the_ai_stands_beside_the_question_it_came_with() {
 }
 
 #[test]
+fn instructions_that_were_cut_off_say_so() {
+    let whole = "You are a shop assistant. Be brief.";
+    let start = "You are a shop assistant. Be";
+    let cut_off = cut_off_after(&json!(whole), "Be");
+    let called = |at: i64, instructions: &str| {
+        let attributes = json!({
+            "gen_ai.system_instructions": instructions,
+            "gen_ai.input.messages": json!([said("user", "What is in docs?")]).to_string(),
+            "gen_ai.output.messages": json!([said("model", "Two files.")]).to_string(),
+        });
+        call(at, LlmCallKind::Answer, &attributes)
+    };
+    for (sent, read, is_cut_off) in [
+        (json!(whole).to_string(), whole, false),
+        (cut_off.clone(), start, true),
+    ] {
+        // Every call sends them again.
+        let calls = [called(1, &sent), called(5, &sent)];
+        let transcript = json!(build_transcript(&calls, &[]));
+        assert_eq!(transcript["instructions"], read);
+        assert_eq!(transcript["instructionsCutOff"], is_cut_off);
+        assert!(shown(&calls).iter().all(|step| !step.2), "{sent}");
+    }
+
+    // Those that replace others are a step of the conversation.
+    let changed = [called(1, "Be kind."), called(5, &cut_off)];
+    let transcript = json!(build_transcript(&changed, &[]));
+    assert_eq!(transcript["instructions"], "Be kind.");
+    assert_eq!(transcript["instructionsCutOff"], false);
+    let replaced = ("instructions".to_string(), start.to_string(), true);
+    assert!(shown(&changed).contains(&replaced));
+}
+
+#[test]
 fn what_an_app_told_the_ai_can_be_read_where_the_question_was_cut_off() {
     let history = json!([{
         "role": "user",
         "parts": [{ "text": session_context("Friday") }, { "text": "What is in docs?" }],
     }]);
     let sent = "Today's date is Friday";
-    let called = |at: i64, says: &str| {
+    let called = |at: i64, instructions: &str, says: &str| {
         let attributes = json!({
-            "gen_ai.system_instructions": "Be brief.",
+            "gen_ai.system_instructions": instructions,
             "gen_ai.input.messages": cut_off_after(&history, sent),
             "gen_ai.output.messages": json!([said("model", says)]).to_string(),
         });
         call(at, LlmCallKind::Answer, &attributes)
     };
-    let calls = [called(1, "Two files."), called(5, "It is open.")];
+    let calls = [
+        called(1, "Be brief.", "Two files."),
+        called(5, "Be brief.", "It is open."),
+    ];
     assert_eq!(
         shown(&calls),
         steps(&[
@@ -316,14 +353,15 @@ fn what_an_app_told_the_ai_can_be_read_where_the_question_was_cut_off() {
             ("assistant", "It is open.", false),
         ])
     );
-    let transcript = json!(build_transcript(&calls, &[]));
-    assert_eq!(transcript["title"], "");
     let context = session_context("Friday");
     let arrived = context.split(".\n</").next().unwrap_or_default();
-    assert_eq!(
-        transcript["instructions"],
-        format!("Be brief.\n\n{arrived}")
-    );
+    let instructions = cut_off_after(&json!("Be brief. Be kind."), "Be");
+    let told_less = [called(1, &instructions, "Two files.")];
+    for (calls, told) in [(&calls[..], "Be brief."), (&told_less[..], "Be brief. Be…")] {
+        let transcript = json!(build_transcript(calls, &[]));
+        assert_eq!(transcript["title"], "");
+        assert_eq!(transcript["instructions"], format!("{told}\n\n{arrived}"));
+    }
 }
 
 fn question_id(number: usize) -> String {
