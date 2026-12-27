@@ -52,34 +52,27 @@ pub use fit::{
     TRUNCATED_TEXT_NOTE_PLAIN,
 };
 pub use guards::{
-    clamp_markdown_image_width, cut_to_length, floor_char_boundary, get_base64_runs,
-    get_inline_image_type_of_base64, get_marked_definition_address_start, get_marked_line_work,
-    get_marked_link_end, has_over_long_line, has_video_file_extension, hold_back_base64_data,
-    hold_back_over_long_lines_for, hold_back_over_long_runs, hold_back_over_long_text,
-    hold_back_over_long_text_for, hold_back_slow_markdown, is_base64_byte, is_continuation_line,
-    is_data_url, may_hold_back, measure_slow_markdown_runs, parse_inline_image_data_uri,
-    parse_markdown_image_size, parse_markdown_image_width, parse_markdown_video_url,
-    resolve_video_mime_type, sniff_raster_image_magic, Base64Run, ChatInlineImage,
+    cut_to_length, floor_char_boundary, get_base64_runs, get_inline_image_type_of_base64,
+    get_marked_definition_address_start, has_video_file_extension, hold_back_base64_data,
+    hold_back_over_long_lines, hold_back_over_long_runs, hold_back_over_long_text,
+    hold_back_slow_markdown, is_base64_byte, is_continuation_line, is_data_url, may_hold_back,
+    parse_inline_image_data_uri, parse_markdown_image_size, parse_markdown_image_width,
+    parse_markdown_video_url, sniff_raster_image_magic, Base64Run, ChatInlineImage,
     ChatInlineImages, ChatMarkdownPiece, ChatMarkdownSplit, DataUrlUse, DataUrlUseKind,
     InlineImageDataUri, InlineImageMimeType, LinkDefinition, MarkdownDataUrlUses, MarkdownDataUrls,
-    MarkedLineWork, OverLongTextParser, ParagraphLine, ParsedMarkdownImageSize,
-    ParsedMarkdownVideoUrl, SlowMarkdownLimits, SlowMarkdownRun, CHAT_IMAGE_PLACEHOLDER,
-    EMAIL_SLOW_MARKDOWN_LIMITS, HELD_BASE64_MIN_LENGTH, MARKDOWN_UPLOADING_VIDEO_URL_PREFIX,
+    ParagraphLine, ParsedMarkdownImageSize, ParsedMarkdownVideoUrl, SlowMarkdownRun,
+    CHAT_IMAGE_PLACEHOLDER, HELD_BASE64_MIN_LENGTH, MARKDOWN_UPLOADING_VIDEO_URL_PREFIX,
     MARKED_LIST_LINE_SHARE, MARKED_MASKED_ITEM_SHARE, MARKED_TAIL_READING_SHARE,
     MAX_DATA_URL_USE_TEXT_LENGTH, MAX_LABEL_LENGTH, MAX_MARKDOWN_IMAGE_WIDTH_PX,
     MAX_MARKED_LABEL_LENGTH, MAX_OPEN_LABELS, MIN_MARKDOWN_IMAGE_WIDTH_PX,
     OVER_LONG_GROUP_MIN_LENGTH, OVER_LONG_LINE_KEPT_LENGTH, OVER_LONG_LINE_LENGTH,
-    OVER_LONG_RUN_LENGTH, SLACK_SLOW_MARKDOWN_LIMITS, SLOW_MARKDOWN_MAX_INLINE_WORK,
-    SLOW_MARKDOWN_MAX_NESTING_DEPTH, SLOW_MARKDOWN_MIN_LENGTH, VIDEO_FILE_EXTENSIONS,
-    VIEWER_SLOW_MARKDOWN_LIMITS,
+    OVER_LONG_RUN_LENGTH, SLOW_MARKDOWN_MAX_INLINE_WORK, SLOW_MARKDOWN_MAX_NESTING_DEPTH,
+    SLOW_MARKDOWN_MIN_LENGTH, VIDEO_FILE_EXTENSIONS,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use guards::{
-    get_inline_character_count, get_word_punctuation_work, is_markdown_video_url,
-    with_markdown_image_size, with_markdown_video_fragment,
+    get_marked_line_work, get_marked_link_end, measure_slow_markdown_runs, MarkedLineWork,
 };
-#[cfg(any(test, feature = "testkit"))]
-pub use guards::{hold_back_over_long_lines, is_inline_image_data_uri_prefix};
 pub use named_links::with_addresses_in_place;
 pub use plain::{convert_to_plain_text, first_paragraphs, links_as_labels};
 pub use visitors::{description_for_visitors, FIRST_COMMANDS_HEADING, OPENSTACK_REACH_HEADING};

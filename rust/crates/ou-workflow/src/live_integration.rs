@@ -21,7 +21,7 @@ use ou_http_kit::{
     outbound_user_agent, BoundedResponse, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
     TlsOptions,
 };
-use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
+use ou_markdown::{fit_text_to_length, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::email::MailTransport;
 use ou_notifications::email_service::MailService;
@@ -74,8 +74,6 @@ use crate::types::WorkflowError;
 use crate::webhook_target::WebhookTarget;
 use crate::zabbix::run_zabbix_update_problem;
 
-/// Maximum Discord webhook message length (Discord API hard limit).
-pub const DISCORD_MAX_MESSAGE_CHARS: usize = 2_000;
 /// Maximum Mattermost webhook message length (Mattermost API hard limit).
 pub const MATTERMOST_MAX_MESSAGE_CHARS: usize = 16_383;
 /// How long Slack, Microsoft Teams or Discord may take to answer a webhook.
@@ -979,7 +977,8 @@ impl LiveIntegrationBackend {
             }
             StepMessage::Teams(message) => self.send_to_teams(project_id, message, time_left).await,
             StepMessage::Discord { text, webhook_url } => {
-                let text = fit_text_to_length(text, DISCORD_MAX_MESSAGE_CHARS, TRUNCATED_TEXT_NOTE);
+                let text =
+                    fit_text_to_length(text, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE);
                 let message = json!({ "content": text });
                 self.post_to_chat_webhook("Discord", webhook_url, &message, time_left)
                     .await

@@ -3,9 +3,8 @@
 
 use super::{
     advance_utf16, char_at, get_character_end, get_escape_end, is_ascii_letter, is_line_terminator,
-    is_space_or_tab, is_whitespace, retreat_utf16, OverLongTextParser, CUT_SEARCH_LENGTH,
-    MAX_CROSSING_LINK_TEXTS, MAX_KEPT_SEPARATOR_LENGTH, MAX_LABEL_LENGTH, MAX_SCHEME_LENGTH,
-    OVER_LONG_LINE_KEPT_LENGTH,
+    is_space_or_tab, is_whitespace, retreat_utf16, CUT_SEARCH_LENGTH, MAX_CROSSING_LINK_TEXTS,
+    MAX_KEPT_SEPARATOR_LENGTH, MAX_LABEL_LENGTH, MAX_SCHEME_LENGTH, OVER_LONG_LINE_KEPT_LENGTH,
 };
 use std::collections::HashMap;
 
@@ -291,68 +290,7 @@ pub(super) struct LinkTextReading<'a> {
     pub(super) line_end: usize,
 }
 
-pub(super) fn read_link_text_as_remark(
-    reading: &LinkTextReading<'_>,
-    mut is_read: impl FnMut() -> bool,
-) -> Option<LinkTextAcross> {
-    let text = reading.text;
-    let bytes = text.as_bytes();
-    let mut code_spans = CodeSpanSearch::new(text, reading.line_end);
-    let mut depth = 0usize;
-    let mut plain_before = reading.from;
-    let mut plain_after: Option<usize> = None;
-    let mut is_past_cut = false;
-    let mut index = reading.from;
-
-    while index < reading.end {
-        if !is_past_cut && index >= reading.cut {
-            if !is_read() {
-                return None;
-            }
-            is_past_cut = true;
-        }
-
-        if depth == 0 && !is_image_bracket(text, index) {
-            if index <= reading.cut {
-                plain_before = index;
-            }
-            if index >= reading.cut && plain_after.is_none() {
-                plain_after = Some(index);
-            }
-        }
-
-        let b = bytes[index];
-        if b == b'\\' {
-            index = get_escape_end(text, index, reading.line_end);
-            continue;
-        }
-        if b == b'`' {
-            index = code_spans.past_backticks(index);
-            continue;
-        }
-        if b == b'[' {
-            depth += 1;
-        } else if b == b']' {
-            if depth == 0 {
-                return (index >= reading.cut).then(|| LinkTextAcross {
-                    close: index,
-                    plain_before,
-                    plain_after: plain_after.unwrap_or(index),
-                });
-            }
-            if bytes.get(index + 1) == Some(&b'(') {
-                return None;
-            }
-            depth -= 1;
-        }
-
-        index = get_character_end(text, index);
-    }
-
-    None
-}
-
-pub(super) fn read_link_text_as_marked(
+pub(super) fn read_link_text(
     reading: &LinkTextReading<'_>,
     mut is_read: impl FnMut() -> bool,
 ) -> Option<LinkTextAcross> {
@@ -472,24 +410,7 @@ pub(super) fn read_link_text_as_marked(
     })
 }
 
-pub(super) fn read_link_text(
-    reading: &LinkTextReading<'_>,
-    parser: OverLongTextParser,
-    is_read: impl FnMut() -> bool,
-) -> Option<LinkTextAcross> {
-    match parser {
-        OverLongTextParser::Remark => read_link_text_as_remark(reading, is_read),
-        OverLongTextParser::Marked => read_link_text_as_marked(reading, is_read),
-    }
-}
-
-fn reads_as_link_text(
-    text: &str,
-    from: usize,
-    close: usize,
-    line_end: usize,
-    parser: OverLongTextParser,
-) -> bool {
+fn reads_as_link_text(text: &str, from: usize, close: usize, line_end: usize) -> bool {
     let reading = LinkTextReading {
         text,
         from,
@@ -497,7 +418,7 @@ fn reads_as_link_text(
         end: (close + 1).min(line_end),
         line_end,
     };
-    read_link_text(&reading, parser, || true).is_some_and(|read| read.close == close)
+    read_link_text(&reading, || true).is_some_and(|read| read.close == close)
 }
 
 /// Where the `]` closing a reference's label starting at `from` is (at most
@@ -584,7 +505,6 @@ pub(super) struct FindLinkTextAcrossArgs<'a> {
     pub(super) cut: usize,
     pub(super) end: usize,
     pub(super) line_end: usize,
-    pub(super) parser: OverLongTextParser,
 }
 
 pub(super) fn find_link_text_across(args: &FindLinkTextAcrossArgs<'_>) -> Option<LinkAcross> {
@@ -601,7 +521,7 @@ pub(super) fn find_link_text_across(args: &FindLinkTextAcrossArgs<'_>) -> Option
             end: args.end,
             line_end: args.line_end,
         };
-        let read = read_link_text(&reading, args.parser, || {
+        let read = read_link_text(&reading, || {
             read_past_cut += 1;
             read_past_cut <= MAX_CROSSING_LINK_TEXTS
         });
@@ -676,7 +596,6 @@ pub(super) struct ReferenceAcrossEndArgs<'a> {
     pub(super) position: usize,
     pub(super) middle_end: usize,
     pub(super) line_end: usize,
-    pub(super) parser: OverLongTextParser,
 }
 
 pub(super) fn get_reference_across_end(
@@ -711,13 +630,7 @@ pub(super) fn get_reference_across_end(
             if read_label_close(text, text_open + 1, label_part) == Some(label_part - 1) {
                 return Some(ReferenceAcrossEnd::KeepFrom(last_closed_start));
             }
-        } else if reads_as_link_text(
-            text,
-            text_open + 1,
-            label_part - 1,
-            args.line_end,
-            args.parser,
-        ) {
+        } else if reads_as_link_text(text, text_open + 1, label_part - 1, args.line_end) {
             return Some(ReferenceAcrossEnd::FullText {
                 text_start: last_closed_start,
                 text_close: label_part - 1,

@@ -875,8 +875,6 @@ pub const MICROSOFT_TEAMS_INCOMING_WEBHOOK_BUDGET_IN_BYTES: usize = 24 * 1024;
 /// Truncation note appended to shortened Teams Markdown blocks.
 pub const MICROSOFT_TEAMS_TRUNCATED_TEXT_NOTE: &str =
     "\n\n_… (truncated — see OneUptime for the full text)_";
-const TEAMS_DEFAULT_TEXT_NOTE: &str =
-    "…\n\n_This reply was shortened to fit in Microsoft Teams. Open OneUptime to see everything._";
 
 /// Maximum single inline image bytes in a Teams Adaptive Card (`1 MiB`).
 pub const TEAMS_MAX_IMAGE_BYTES: usize = 1024 * 1024;
@@ -1070,50 +1068,5 @@ impl MicrosoftTeamsMessageSize {
         }
 
         fitted
-    }
-
-    /// Fits a plain-text Teams reply to `budget_in_bytes` UTF-16 bytes, as Node's
-    /// `MicrosoftTeamsMessageSize.fitTextToBudget`: cut at the last line break
-    /// that fits (anywhere after the first character), else mid-line - never
-    /// inside a surrogate pair - and followed by the note when the note fits.
-    pub fn fit_text_to_budget(
-        text: &str,
-        budget_in_bytes: usize,
-        truncation_note: Option<&str>,
-    ) -> String {
-        if Self::get_size_in_bytes(text) <= budget_in_bytes {
-            return text.to_owned();
-        }
-        let max_units = budget_in_bytes / 2;
-        let requested_note = truncation_note.unwrap_or(TEAMS_DEFAULT_TEXT_NOTE);
-        let note = if utf16_len(requested_note) <= max_units {
-            requested_note
-        } else {
-            ""
-        };
-        let max_len = max_units.saturating_sub(utf16_len(note));
-        // The last line break at or before `max_len` (Node:
-        // `text.lastIndexOf("\n", maxLength)`, used when it is past 0), and
-        // where the first character that does not fit starts. The text is
-        // longer than `max_len`, so the loop always stops at that character.
-        let mut units = 0usize;
-        let mut last_line_break = 0usize;
-        let mut end = text.len();
-        for (idx, ch) in text.char_indices() {
-            if ch == '\n' {
-                last_line_break = idx;
-            }
-            units += ch.len_utf16();
-            if units > max_len {
-                end = idx;
-                break;
-            }
-        }
-        let kept = if last_line_break > 0 {
-            &text[..last_line_break]
-        } else {
-            &text[..end]
-        };
-        format!("{}{note}", kept.trim_end())
     }
 }

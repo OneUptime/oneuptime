@@ -21,7 +21,7 @@ use ou_notifications::email_words::{
     WordValue, WordValues, MEANING_KEYS,
 };
 use ou_notifications::handlebars::{render, Template};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -312,6 +312,16 @@ fn the_installation_is_named_as_nodes() -> TestResult {
             case["output"].as_str(),
             "{case}"
         );
+    }
+    // JavaScript's `trim` takes a byte order mark away and leaves a next-line character.
+    for (url, link) in [
+        ("\u{FEFF}https://x/a\u{FEFF}", Some("https://x/a")),
+        ("https://x/a\u{85}", Some("https://x/a\u{85}")),
+        ("\u{85}https://x/a", None),
+    ] {
+        let vars = json!({ "detailsUrl": url });
+        let vars = vars.as_object().ok_or("vars")?;
+        assert_eq!(record_link(vars).as_deref(), link, "{url:?}");
     }
     Ok(())
 }

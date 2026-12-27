@@ -1,11 +1,9 @@
 //! `marked`-specific line and list-item work accounting for `SlowMarkdown`
 //! (`Common/Utils/Markdown/SlowMarkdown.ts`, issues #7228, #7598, #7599).
 
-use super::{
-    get_fence_opening, is_ascii_punctuation, is_space_or_tab, is_whitespace_or_nothing,
-    is_word_char_at, starts_with_www, Fence, InlineCounting,
-};
+use super::{get_fence_opening, is_space_or_tab, Fence};
 use crate::fit::utf16_len;
+use crate::unicode::is_js_word_char;
 use ou_config::js::is_whitespace as is_js_whitespace;
 
 /// Cost of one masked item (`[label](...)`, `[ref]`, `<...>`, `\p`) as a share
@@ -21,6 +19,7 @@ pub const MARKED_TAIL_READING_SHARE: usize = 8;
 pub const MARKED_LIST_LINE_SHARE: usize = 2;
 
 /// What one line costs `marked` as the first line of its unit (`getMarkedLineWork`).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarkedLineWork {
     /// Characters `marked` looks ahead from through the rest of the unit.
@@ -52,6 +51,15 @@ impl UnitWork {
             may_define: true,
         }
     }
+
+    /// What the unit costs when it is `length` UTF-16 code units long.
+    pub(super) fn cost(&self, length: usize) -> usize {
+        let masked = self.masked_items.saturating_mul(length);
+        self.characters
+            .saturating_mul(length)
+            .saturating_add(masked.div_ceil(MARKED_MASKED_ITEM_SHARE))
+            .saturating_add(self.work)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +88,13 @@ const fn is_line_terminator(ch: char) -> bool {
 
 fn char_at(text: &str, index: usize) -> char {
     text[index..].chars().next().unwrap_or('\0')
+}
+
+const fn is_whitespace_or_nothing(ch: Option<char>) -> bool {
+    matches!(
+        ch,
+        None | Some(' ' | '\t' | '\n' | '\r' | '\u{A0}' | '\u{3000}')
+    )
 }
 
 fn advance_utf16_clamped(text: &str, from: usize, units: usize, end: usize) -> usize {
@@ -352,6 +367,7 @@ fn read_link_tail(text: &str, open: usize, end: usize, reading: &mut TailReading
 }
 
 /// Where the link or image whose `[` is at `open` ends for `marked`, or `None`.
+#[cfg(any(test, feature = "testkit"))]
 pub fn get_marked_link_end(text: &str, open: usize, end: usize) -> Option<usize> {
     let close =
         read_closed_label(text, open, end).or_else(|| read_closed_link_label(text, open, end))?;
@@ -433,13 +449,7 @@ pub fn get_marked_definition_address_start(text: &str, start: usize, end: usize)
     (title_end >= end).then_some(address_start)
 }
 
-pub(super) fn read_marked_line(
-    text: &str,
-    start: usize,
-    end: usize,
-    counting: InlineCounting,
-    unit: &mut UnitWork,
-) {
+pub(super) fn read_marked_line(text: &str, start: usize, end: usize, unit: &mut UnitWork) {
     unit.may_define =
         unit.may_define && get_marked_definition_address_start(text, start, end).is_some();
     if unit.may_define {
@@ -489,7 +499,7 @@ pub(super) fn read_marked_line(
         } else if uncounted_close == Some(index) {
             uncounted_close = outer_uncounted_close;
             outer_uncounted_close = None;
-        } else if ascii_byte.is_some_and(is_ascii_punctuation) {
+        } else if ch.is_ascii_punctuation() {
             word_punctuation += 1;
         }
 
@@ -532,11 +542,8 @@ pub(super) fn read_marked_line(
                 let can_neither =
                     is_whitespace_or_nothing(before) && is_whitespace_or_nothing(after);
                 let is_inside_word = b == b'_'
-                    && !counting.count_word_underscores
-                    && index > start
-                    && run_end < end
-                    && is_word_char_at(text, start, index, false)
-                    && is_word_char_at(text, run_end, end, true);
+                    && before.is_some_and(is_js_word_char)
+                    && after.is_some_and(is_js_word_char);
                 if !can_neither && !is_inside_word {
                     unit.characters += run_end - index;
                 }
@@ -631,17 +638,6 @@ pub(super) fn read_marked_line(
                     inline_from = index + 1 + escaped_len;
                 }
             }
-            Some(b)
-                if counting.count_url_literals
-                    && (b == b'@'
-                        || (b == b':'
-                            && next == Some(b'/')
-                            && index + 2 < end
-                            && bytes[index + 2] == b'/')
-                        || ((b | 0x20) == b'w' && starts_with_www(bytes, index, end))) =>
-            {
-                unit.characters += 1;
-            }
             _ => {}
         }
 
@@ -653,25 +649,10 @@ pub(super) fn read_marked_line(
 
 /// What the line `text[start..end]` costs `marked` as the first line of its
 /// unit, matching Node's `getMarkedLineWork`.
-pub fn get_marked_line_work(
-    text: &str,
-    start: usize,
-    end: usize,
-    count_url_literals: bool,
-    count_word_underscores: bool,
-) -> MarkedLineWork {
+#[cfg(any(test, feature = "testkit"))]
+pub fn get_marked_line_work(text: &str, start: usize, end: usize) -> MarkedLineWork {
     let mut unit = UnitWork::new();
-    read_marked_line(
-        text,
-        start,
-        end,
-        InlineCounting {
-            count_url_literals,
-            count_word_underscores,
-            count_as_marked: true,
-        },
-        &mut unit,
-    );
+    read_marked_line(text, start, end, &mut unit);
     MarkedLineWork {
         characters: unit.characters,
         masked_items: unit.masked_items,

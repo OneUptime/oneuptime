@@ -1,10 +1,9 @@
 //! Parity tests ported from Node's `OverLongText.test.ts` (#7229, #7600) and
-//! `OverLongTextLinkTexts.test.ts` (#8238, #8668) for both `Marked` and `Remark`.
+//! `OverLongTextLinkTexts.test.ts` (#8238, #8668), read as `marked` reads links.
 
 use ou_markdown::{
-    has_over_long_line, hold_back_over_long_lines, hold_back_over_long_lines_for,
-    hold_back_over_long_runs, hold_back_over_long_text, is_continuation_line, may_hold_back,
-    OverLongTextParser, OVER_LONG_GROUP_MIN_LENGTH, OVER_LONG_LINE_KEPT_LENGTH,
+    hold_back_over_long_lines, hold_back_over_long_runs, hold_back_over_long_text,
+    is_continuation_line, may_hold_back, OVER_LONG_GROUP_MIN_LENGTH, OVER_LONG_LINE_KEPT_LENGTH,
     OVER_LONG_LINE_LENGTH, OVER_LONG_RUN_LENGTH,
 };
 
@@ -56,18 +55,14 @@ fn split_tokens(held_text: &str) -> Vec<String> {
     parts
 }
 
-fn hold_back_for(text: &str, parser: OverLongTextParser) -> HeldLine {
+fn hold_back(text: &str) -> HeldLine {
     let mut held: Vec<String> = Vec::new();
-    let held_text = hold_back_over_long_lines_for(
-        text,
-        |piece: &str| {
-            let resolved = put_back(piece, &held);
-            let id = held.len();
-            held.push(resolved);
-            format!("\u{E005}{id}\u{E006}")
-        },
-        parser,
-    );
+    let held_text = hold_back_over_long_lines(text, |piece: &str| {
+        let resolved = put_back(piece, &held);
+        let id = held.len();
+        held.push(resolved);
+        format!("\u{E005}{id}\u{E006}")
+    });
     assert_eq!(
         put_back(&held_text, &held),
         text,
@@ -99,13 +94,10 @@ fn limits_and_predicates_match_node() {
     assert!(!may_hold_back(""));
     assert!(!may_hold_back(&"a".repeat(65_536)));
     assert!(may_hold_back(&"a".repeat(65_537)));
-    assert!(!has_over_long_line(&"a".repeat(65_536)));
-    assert!(!has_over_long_line(&format!(
-        "{}\n{}",
-        "a".repeat(65_536),
-        "b".repeat(65_536)
-    )));
-    assert!(has_over_long_line(&format!("x\n{}\ny", "a".repeat(65_537))));
+    let two_lines = format!("{}\n{}", "a".repeat(65_536), "b".repeat(65_536));
+    assert_eq!(hold_back(&two_lines).in_view, [two_lines.as_str()]);
+    let one_too_long = format!("x\n{}\ny", "a".repeat(65_537));
+    assert_eq!(hold_back(&one_too_long).held.len(), 1);
 }
 
 #[test]
@@ -141,7 +133,7 @@ fn link_and_definition_across_start_cut_keep_delimiters_in_view_7229() {
         ),
     ];
     for (line, addr_end, between, end) in &cases {
-        let held = hold_back_for(line, OverLongTextParser::Marked);
+        let held = hold_back(line);
         let addr_end_idx = line[OVER_LONG_LINE_KEPT_LENGTH..]
             .find(addr_end)
             .map_or(0, |r| OVER_LONG_LINE_KEPT_LENGTH + r);
@@ -159,7 +151,7 @@ fn link_and_definition_across_start_cut_keep_delimiters_in_view_7229() {
 
     // Link ending inside middle keeps "), " in view; title ending keeps '") ' in view.
     let ending_title = format!("[Run]({address} \"Checkout failed\") and then {words}");
-    let h_title = hold_back_for(&ending_title, OverLongTextParser::Marked);
+    let h_title = hold_back(&ending_title);
     assert_eq!(
         &h_title.in_view[..3],
         &[
@@ -172,20 +164,20 @@ fn link_and_definition_across_start_cut_keep_delimiters_in_view_7229() {
     assert_eq!(h_title.held.len(), 3);
 
     let ending_link = format!("[Run]({address}), then {words}");
-    let h_link = hold_back_for(&ending_link, OverLongTextParser::Marked);
+    let h_link = hold_back(&ending_link);
     assert_eq!(h_link.in_view[1], "), ");
 
     // Bare address and autolink across start cut
     let bare = format!("See {address}. Then {words}");
-    let h_bare = hold_back_for(&bare, OverLongTextParser::Marked);
+    let h_bare = hold_back(&bare);
     assert_eq!(h_bare.in_view[1], ". ");
     let auto = format!("See <{address}> and {words}");
-    let h_auto = hold_back_for(&auto, OverLongTextParser::Marked);
+    let h_auto = hold_back(&auto);
     assert_eq!(h_auto.in_view[1], "> ");
 
     // Whitespace longer than 64 chars keeps 64 in view and holds rest.
     let long_ws = format!("[Run]({address}{}\"{title}\")", " ".repeat(100));
-    let h_ws = hold_back_for(&long_ws, OverLongTextParser::Marked);
+    let h_ws = hold_back(&long_ws);
     assert_eq!(h_ws.in_view[1], " ".repeat(64));
     assert!(h_ws.held[1].starts_with(&format!("{}\"Checkout", " ".repeat(36))));
 
@@ -194,7 +186,7 @@ fn link_and_definition_across_start_cut_keep_delimiters_in_view_7229() {
         "{}[Run]({address} \"{title}\")",
         "x".repeat(OVER_LONG_LINE_KEPT_LENGTH - 5)
     );
-    let h_sc = hold_back_for(&split_close, OverLongTextParser::Marked);
+    let h_sc = hold_back(&split_close);
     assert!(h_sc.in_view[0].ends_with("[Run]("));
     assert_eq!(h_sc.held[0], address);
     assert_eq!(h_sc.in_view[1], " \"");
@@ -207,7 +199,7 @@ fn link_and_definition_across_start_cut_keep_delimiters_in_view_7229() {
         "b".repeat(OVER_LONG_LINE_KEPT_LENGTH - start_prefix.len() - 1),
         "b".repeat(2000)
     );
-    let h_em = hold_back_for(&emoji_line, OverLongTextParser::Marked);
+    let h_em = hold_back(&emoji_line);
     assert!(h_em.in_view[0].ends_with(&format!("b\\{emoji}")));
     assert_eq!(h_em.held[0], "b".repeat(2000));
 }
@@ -228,7 +220,7 @@ fn link_and_bare_address_across_end_cut_keep_openings_7229_7600() {
         (format!("<{address}> now"), "<https:"),
     ] {
         let line = format!("{words} see {link}");
-        let held = hold_back_for(&line, OverLongTextParser::Marked);
+        let held = hold_back(&line);
         assert_eq!(held.in_view[1], opening, "{link:.40}");
         assert_eq!(held.held.len(), 2);
     }
@@ -236,7 +228,7 @@ fn link_and_bare_address_across_end_cut_keep_openings_7229_7600() {
     // Link text over 1 KB across end cut keeps "[" and "](" in view.
     let long_text = "run ".repeat(300);
     let text_line = format!("{words} see [{long_text}]({address}) now");
-    let h_text = hold_back_for(&text_line, OverLongTextParser::Marked);
+    let h_text = hold_back(&text_line);
     assert_eq!(&h_text.in_view[1..3], &["[".to_owned(), "](".to_owned()]);
     assert_eq!(h_text.held[1], long_text);
 
@@ -249,55 +241,42 @@ fn link_and_bare_address_across_end_cut_keep_openings_7229_7600() {
         ("HTTPS://Example.COM/", " HTTPS://Example.COM/"),
     ] {
         let line = format!("{filler}see {start}{} now", "a".repeat(2000));
-        let held = hold_back_for(&line, OverLongTextParser::Marked);
+        let held = hold_back(&line);
         assert_eq!(held.in_view[1], expected_view, "{start}");
         assert_eq!(held.held.len(), 2);
     }
 
     // Bare address inside a word keeps scheme in view, prefix stays held.
     let inside_word = format!("{filler}see xhttps://example.com/{} now", "a".repeat(2000));
-    let h_iw = hold_back_for(&inside_word, OverLongTextParser::Marked);
+    let h_iw = hold_back(&inside_word);
     assert_eq!(h_iw.in_view[1], "https://example.com/");
     assert!(h_iw.held[0].ends_with("see x"));
 }
 
 #[test]
-fn marked_vs_remark_nested_brackets_code_spans_refs_and_unmatched_brackets_8238_8668() {
+fn nested_brackets_code_spans_refs_and_unmatched_brackets_8238_8668() {
     let filler = "log line text ".repeat(5000);
     let runs = "run ".repeat(400);
 
-    // Nested 1 deep: BOTH Marked and Remark keep `[` in view and extend past nested `]`.
+    // Nested 1 deep: `[` stays in view, and the nested `]` is passed.
     let nested1 = format!("{filler}see [run [42 {runs}run] x](/runs/42) now");
     let nested1_close = nested1.find("run] x").map_or(0, |p| p + 4);
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        let held = hold_back_for(&nested1, parser);
-        assert_eq!(held.in_view[1], "[");
-        assert_eq!(held.in_view[2], &nested1[nested1_close..]);
-    }
+    let held = hold_back(&nested1);
+    assert_eq!(held.in_view[1], "[");
+    assert_eq!(held.in_view[2], &nested1[nested1_close..]);
 
-    // Nested 2 deep: Marked reads NO link (1 held piece); Remark keeps `[` and runs past both `]`.
+    // Nested 2 deep: no link is read (1 held piece).
     let nested2 = format!("{filler}see [run [a [42 {runs}run] b] x](/runs/42) now");
-    let nested2_close = nested2.find("run] b]").map_or(0, |p| p + 7);
-    assert_eq!(
-        hold_back_for(&nested2, OverLongTextParser::Marked)
-            .held
-            .len(),
-        1
-    );
-    let h_remark = hold_back_for(&nested2, OverLongTextParser::Remark);
-    assert_eq!(h_remark.in_view[1], "[");
-    assert_eq!(h_remark.in_view[2], &nested2[nested2_close..]);
+    assert_eq!(hold_back(&nested2).held.len(), 1);
 
-    // Code spans of 1, 2, and 3 backticks across start & end cuts for both parsers.
+    // Code spans of 1, 2, and 3 backticks across start & end cuts.
     for ticks in ["`", "``", "```"] {
         let at_end = format!("{filler}see [run {ticks}code {runs}code{ticks} x](/runs/42) now");
         let at_start = format!("[run {ticks}code {runs}code{ticks} x](/runs/42) {filler}");
-        for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-            let h_end = hold_back_for(&at_end, parser);
-            assert_eq!(h_end.in_view[2], " x](/runs/42) now", "{ticks} {parser:?}");
-            let h_start = hold_back_for(&at_start, parser);
-            assert_eq!(h_start.in_view[0], "[run ", "{ticks} {parser:?}");
-        }
+        let h_end = hold_back(&at_end);
+        assert_eq!(h_end.in_view[2], " x](/runs/42) now", "{ticks}");
+        let h_start = hold_back(&at_start);
+        assert_eq!(h_start.in_view[0], "[run ", "{ticks}");
     }
 
     // Full, collapsed, and shortcut references across start & end cuts.
@@ -305,25 +284,16 @@ fn marked_vs_remark_nested_brackets_code_spans_refs_and_unmatched_brackets_8238_
     let end_pad = format!(" {}now", "z ".repeat(400));
     let shortcut_end = format!("{filler}see [{label}]{end_pad}\n\n[{label}]: /runs/42");
     let open = shortcut_end.find(&format!("[{label}]")).unwrap_or(0);
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        let held = hold_back_for(&shortcut_end, parser);
-        assert_eq!(
-            held.in_view.last().map(String::as_str),
-            Some(&shortcut_end[open..]),
-            "{parser:?}"
-        );
-    }
+    let held = hold_back(&shortcut_end);
+    assert_eq!(
+        held.in_view.last().map(String::as_str),
+        Some(&shortcut_end[open..]),
+    );
 
     let collapsed_start = format!("{}[{label}][] {filler}", "x ".repeat(400));
     let collapsed_end = collapsed_start.find("][]").map_or(0, |p| p + 3);
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        let held = hold_back_for(&collapsed_start, parser);
-        assert_eq!(
-            held.in_view[0],
-            &collapsed_start[..collapsed_end],
-            "{parser:?}"
-        );
-    }
+    let held = hold_back(&collapsed_start);
+    assert_eq!(held.in_view[0], &collapsed_start[..collapsed_end],);
 
     // #8668: unmatched `]` in middle closes kept start's `[` and stays in view;
     // unmatched `[` in middle paired with kept end's `]` stays in view.
@@ -333,39 +303,30 @@ fn marked_vs_remark_nested_brackets_code_spans_refs_and_unmatched_brackets_8238_
         "x ".repeat(100)
     );
     let closer = close_in_middle.find(']').unwrap_or(0);
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        let held = hold_back_for(&close_in_middle, parser);
-        assert_eq!(
-            held.in_view[0],
-            &close_in_middle[..OVER_LONG_LINE_KEPT_LENGTH]
-        );
-        assert_eq!(held.in_view[1], "]");
-        assert_eq!(
-            held.held[0],
-            &close_in_middle[OVER_LONG_LINE_KEPT_LENGTH..closer]
-        );
-    }
+    let held = hold_back(&close_in_middle);
+    assert_eq!(
+        held.in_view[0],
+        &close_in_middle[..OVER_LONG_LINE_KEPT_LENGTH]
+    );
+    assert_eq!(held.in_view[1], "]");
+    assert_eq!(
+        held.held[0],
+        &close_in_middle[OVER_LONG_LINE_KEPT_LENGTH..closer]
+    );
 
     let open_in_middle = format!(
         "see [a {}{filler}[c {}] then](/x) now",
         "x ".repeat(600),
         "y ".repeat(600)
     );
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        let held = hold_back_for(&open_in_middle, parser);
-        assert_eq!(held.in_view.len(), 3);
-        assert_eq!(held.in_view[1], "[");
-        assert!(held.held[1].starts_with("c y y"));
-    }
+    let held = hold_back(&open_in_middle);
+    assert_eq!(held.in_view.len(), 3);
+    assert_eq!(held.in_view[1], "[");
+    assert!(held.held[1].starts_with("c y y"));
 
     // Code span outside any link across start/end cuts is held back whole.
     let outside_code_start = format!("see ``code {runs}code`` and `x` {filler}");
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        assert_eq!(
-            hold_back_for(&outside_code_start, parser).in_view[0],
-            "see "
-        );
-    }
+    assert_eq!(hold_back(&outside_code_start).in_view[0], "see ");
 
     // Escape right at end cut stays whole in view.
     let escape_end = format!(
@@ -374,12 +335,7 @@ fn marked_vs_remark_nested_brackets_code_spans_refs_and_unmatched_brackets_8238_
         "b".repeat(OVER_LONG_LINE_KEPT_LENGTH - 1)
     );
     let bs = escape_end.rfind('\\').unwrap_or(0);
-    for parser in [OverLongTextParser::Marked, OverLongTextParser::Remark] {
-        assert_eq!(
-            hold_back_for(&escape_end, parser).in_view[1],
-            &escape_end[bs..]
-        );
-    }
+    assert_eq!(hold_back(&escape_end).in_view[1], &escape_end[bs..]);
 }
 
 #[test]
