@@ -424,7 +424,7 @@ async fn tell_not_scheduled(
     let now = Utc::now();
     store
         .save_log(WorkflowLogRecord {
-            id: Uuid::new_v4().to_string(),
+            id: Uuid::now_v7().to_string(),
             project_id: workflow.project_id.clone(),
             workflow_id: workflow.id.clone(),
             workflow_status: WorkflowStatus::NotScheduled,
