@@ -46,7 +46,6 @@ use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::not_ported::NOT_PORTED_JOBS;
 use ou_workers::testing::run_owed_notices;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -523,9 +522,6 @@ async fn owners_are_told_who_on_call_cannot_be_paged_and_why() -> TestResult {
     let registry = jobs(&deps);
     let spec = find_job_spec(WEEKLY_READINESS_DIGEST, false).ok_or("the job's spec")?;
     assert!(registry.runs(spec));
-    assert!(NOT_PORTED_JOBS
-        .iter()
-        .all(|entry| entry.job != WEEKLY_READINESS_DIGEST));
     let context = WorkerJobContext::new(
         WEEKLY_READINESS_DIGEST,
         spec.queue,

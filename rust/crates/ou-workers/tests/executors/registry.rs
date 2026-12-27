@@ -1,8 +1,7 @@
 //! Verification that `DomainExecutorRegistry::all_ported(&deps)` and
-//! `register_executors` cover every core job but those `ou-domain-incidents`
-//! owns and those a domain crate runs (`RUN_BY_A_DOMAIN_CRATE`), run each but
-//! those the not-ported register says are not run (`ou_workers::not_ported`),
-//! and activate `OwnerNotifications:Dispatch`.
+//! `register_executors` run every core job but those `ou-domain-incidents`
+//! owns and those a domain crate runs (`RUN_BY_A_DOMAIN_CRATE`), and activate
+//! `OwnerNotifications:Dispatch`.
 
 use crate::fixtures::{deps, TestResult};
 use ou_config::EnvSource;
@@ -13,7 +12,6 @@ use ou_workers::catalog::{
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
-use ou_workers::not_ported::{is_not_run, not_ported_job, Gap};
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
 use parking_lot::Mutex;
@@ -26,11 +24,9 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 /// `register_executors` keeps the dedicated per-job overrides and registers
-/// domain executors covering every core job (`DomainExecutorRegistry::all_ported`);
-/// of them, those the not-ported register says are not run are neither
-/// scheduled nor taken.
+/// domain executors covering every core job (`DomainExecutorRegistry::all_ported`).
 #[tokio::test]
-async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() -> TestResult {
+async fn all_ported_runs_every_core_job_but_those_of_the_domain_crates() -> TestResult {
     ou_testkit::trace_everything();
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
     let (deps, _cache) = deps(&pool, Vec::new());
@@ -63,8 +59,7 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     // `DomainExecutorRegistry::all_ported(&deps)` covers every `ou-workers`-owned core job
     // and intentionally refuses the 12 `ou-domain-incidents`-owned on-call jobs with
     // `NoRustExecutor` so a server missing `ou-domain-incidents` never silently marks
-    // pages done without sending notifications (`#14397` Finding 7). It runs none of the
-    // jobs the not-ported register says are not run, whatever executes them.
+    // pages done without sending notifications (`#14397` Finding 7).
     let all_ported = DomainExecutorRegistry::all_ported(&deps);
     let core = core_job_catalog();
     assert_eq!(core.len(), CORE_JOB_COUNT);
@@ -72,23 +67,16 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
         let is_domain_crates = REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name)
             || is_run_by_a_domain_crate(spec.name);
         assert_eq!(
-            all_ported.has_executor(spec),
+            all_ported.runs(spec),
             !is_domain_crates,
             "unexpected executor registration state for core job {} (domain {})",
             spec.name,
             spec.domain
         );
-        assert_eq!(
-            all_ported.runs(spec),
-            !is_domain_crates && !is_not_run(spec.name),
-            "core job {} runs unless it is not ported",
-            spec.name
-        );
     }
 
     // Initializing a WorkerRuntime catalog with `all_ported` registers the jobs it runs,
-    // reports the 12 `ou-domain-incidents`-owned jobs and those not ported as unported, and
-    // activates `OwnerNotifications:Dispatch`!
+    // names those the domain crates own, and activates `OwnerNotifications:Dispatch`!
     let env = EnvSource::from_pairs([
         ("APP_VERSION", "18.7.0"),
         ("WORKER_QUEUES", "all"),
@@ -98,33 +86,26 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     let jobs_outside_the_catalog = all_ported.extra_jobs().len();
     let report = runtime.init_catalog(all_ported).await?;
 
-    let unported: Vec<&str> = core
+    let of_domain_crates: Vec<&str> = core
         .iter()
         .map(|spec| spec.name)
         .filter(|name| {
-            REPLACED_BY_DOMAIN_INCIDENTS.contains(name)
-                || is_run_by_a_domain_crate(name)
-                || is_not_run(name)
+            REPLACED_BY_DOMAIN_INCIDENTS.contains(name) || is_run_by_a_domain_crate(name)
         })
         .collect();
-    assert!(unported.len() > REPLACED_BY_DOMAIN_INCIDENTS.len());
+    assert!(of_domain_crates.len() > REPLACED_BY_DOMAIN_INCIDENTS.len());
     assert_eq!(
         report.catalog.catalog_jobs_registered,
-        CORE_JOB_COUNT - unported.len() + jobs_outside_the_catalog
+        CORE_JOB_COUNT - of_domain_crates.len() + jobs_outside_the_catalog
     );
-    let unported_names: Vec<&str> = report.catalog.unported.iter().map(|u| u.job_name).collect();
-    assert_eq!(unported_names, unported);
-    assert_eq!(runtime.unported_jobs().len(), unported.len());
-    let owner_jobs_not_ported = core
+    assert_eq!(report.catalog.without_executor, of_domain_crates);
+    let owner_jobs_of_domain_crates = core
         .iter()
-        .filter(|spec| {
-            spec.kind == JobKind::OwnerDispatched
-                && (is_not_run(spec.name) || is_run_by_a_domain_crate(spec.name))
-        })
+        .filter(|spec| spec.kind == JobKind::OwnerDispatched && is_run_by_a_domain_crate(spec.name))
         .count();
     assert_eq!(
         report.catalog.dispatched_owner_jobs,
-        65 - owner_jobs_not_ported
+        65 - owner_jobs_of_domain_crates
     );
     assert!(
         runtime
@@ -198,9 +179,9 @@ impl Internet {
 /// internet calls (every client of this process is sent to a stand-in for
 /// the internet, which notes what each asks), and all core jobs execute
 /// against the live baseline schema without SQL errors or `NoRustExecutor`
-/// fallbacks, but those not run that refuse, naming their issue. The update
-/// check, which asks GitHub on startup as Node's did, is switched off here
-/// (`DISABLE_UPDATE_CHECK`); `update_check.rs` runs it against a stand-in.
+/// fallbacks. The update check, which asks GitHub on startup as Node's did,
+/// is switched off here (`DISABLE_UPDATE_CHECK`); `update_check.rs` runs it
+/// against a stand-in.
 #[tokio::test]
 async fn all_354_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
     // Before anything here makes a client.
@@ -266,21 +247,6 @@ async fn all_354_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
             run.await
         };
 
-        // A job the not-ported register says is not run is neither scheduled nor taken; one
-        // whose stand-in would write what is not true refuses instead, naming its issue.
-        if let (Err(err), Some(entry)) = (&res, not_ported_job(spec.name)) {
-            if entry.gap == Gap::NotRun {
-                assert!(
-                    err.to_string().contains(&format!("#{}", entry.issue)),
-                    "job {} refused without naming #{}: {err}",
-                    spec.name,
-                    entry.issue
-                );
-                assert!(!is_startup, "a start-up job {} refused", spec.name);
-                executed += 1;
-                continue;
-            }
-        }
         let ok = res.map_err(|err| format!("job {} ({}) failed: {err}", spec.name, spec.domain))?;
         assert!(
             !ok.summary.is_empty(),

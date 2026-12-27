@@ -30,7 +30,6 @@ pub mod kubernetes_compliance;
 pub mod monitor_destination;
 pub mod monitor_resources;
 pub mod network_settings;
-pub mod not_ported;
 pub mod notices_on_their_way;
 pub mod owed_notices;
 pub mod owner_dispatch;
@@ -67,8 +66,7 @@ pub mod workspace_summary;
 /// The executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
 /// [`register_executors`]. A job no file registers keeps the registry's
-/// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
-/// run, whatever is registered for it.
+/// default.
 pub mod executors {
     pub mod ai_agent_status;
     pub mod ai_and_platform;
@@ -149,9 +147,6 @@ pub use crate::run_history::PgRunRecorder;
 /// through `deps`. The domain crates (`ou-domain-incidents`,
 /// `ou-domain-core`, `ou-telemetry-jobs`, `ou-domain-platform`) then register
 /// their own per-job executors over them (`registry.register_job(...)`).
-/// Registering an executor does not make a job run: one that
-/// [`not_ported::NOT_PORTED_JOBS`] says is not ported is neither scheduled
-/// nor run.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     executors::on_call::register(registry, deps);
     executors::incidents::register(registry, deps);

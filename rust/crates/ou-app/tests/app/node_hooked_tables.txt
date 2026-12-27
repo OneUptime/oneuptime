@@ -2,7 +2,7 @@
 # the last Node release) overrides a model hook: onBeforeCreate, onCreateSuccess,
 # onBeforeUpdate, onUpdateSuccess, onBeforeDelete, onDeleteSuccess, onBeforeFind and
 # the rest. tests/app/not_ported.rs checks that this server registers hooks of its
-# own for each, or that ou_app::not_ported::NOT_PORTED_HOOKS or the test says why not.
+# own for each, or says why not.
 AIAgent
 AIAgentTaskPullRequest
 AIConversation

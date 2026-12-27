@@ -106,7 +106,7 @@ fn assert_has_its_providers_time(call: &AiLogRequest) {
 }
 
 #[tokio::test]
-async fn all_fourteen_data_security_ai_jobs_are_registered_and_out_of_not_ported() -> TestResult {
+async fn all_fourteen_data_security_ai_jobs_are_registered() -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());
     };
@@ -121,22 +121,6 @@ async fn all_fourteen_data_security_ai_jobs_are_registered_and_out_of_not_ported
         assert!(is_run_by_a_domain_crate(job), "{job}");
         assert!(!workers_only.runs(spec), "{job}");
         assert!(composed.runs(spec), "{job}");
-    }
-
-    for ported in [
-        "DataSecurity:DecideDataTypes",
-        "DataSecurity:DiscoverDataTypes",
-        "DataSecurity:DraftRecords",
-        "DataSecurity:DraftRecordsOfProcessing",
-        "DataSecurity:JudgeFindings",
-        "DataSecurity:ProposeTelemetryFixes",
-        "DataSecurity:SuggestFieldTypes",
-        "DataSecurity:TuneScans",
-    ] {
-        assert!(
-            !ou_workers::not_ported::is_not_run(ported),
-            "{ported} must not be in NOT_PORTED_JOBS"
-        );
     }
     Ok(())
 }

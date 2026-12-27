@@ -5,7 +5,7 @@ use super::*;
 use crate::bullmq_cutover::NodeWorkers;
 use crate::catalog::{
     core_job_catalog, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
-    DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec, UnportedJob,
+    DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec,
 };
 use crate::cron::{
     run_handler, BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
@@ -405,8 +405,6 @@ pub struct WorkerRuntime {
     pub(crate) owner_dispatcher: Arc<OwnerNotificationDispatcher>,
     pub(crate) basic_cron: Arc<BasicCronRegistry>,
     pub(crate) boot: Arc<BootCoordinator>,
-    pub(crate) unported: Mutex<Vec<UnportedJob>>,
-    pub(crate) partly_ported: Mutex<Vec<&'static not_ported::NotPortedJob>>,
     pub(crate) also_worked: Mutex<Vec<QueueName>>,
     pub(crate) named_queues: Mutex<Vec<NamedQueueBinding>>,
     pub(crate) rounds: driver::Rounds,
@@ -451,8 +449,6 @@ impl WorkerRuntime {
             owner_dispatcher,
             basic_cron: Arc::new(BasicCronRegistry::new()),
             boot: Arc::new(BootCoordinator::new()),
-            unported: Mutex::new(Vec::new()),
-            partly_ported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
             named_queues: Mutex::new(Vec::new()),
             rounds: driver::Rounds::default(),
@@ -630,13 +626,12 @@ impl WorkerRuntime {
             &self.config.worker_queues,
             self.config.cron_stagger_enabled,
         );
-        *self.unported.lock() = catalog.unported.clone();
-        *self.partly_ported.lock() = catalog.partly_ported.clone();
-        if !catalog.unported.is_empty() {
-            tracing::warn!("{}", catalog::unported_words(&catalog.unported));
-        }
-        if !catalog.partly_ported.is_empty() {
-            tracing::warn!("{}", catalog::partly_ported_words(&catalog.partly_ported));
+        if !catalog.without_executor.is_empty() {
+            tracing::warn!(
+                "{} jobs of the catalog have no executor here, so this server neither schedules nor runs them: {}. A run of one that is queued waits for a worker that can run it, and fails after 30 minutes if none takes it.",
+                catalog.without_executor.len(),
+                catalog.without_executor.join(", ")
+            );
         }
 
         // Claim active schedules on schedule-claimed queues for rolling-upgrade safety.
@@ -733,11 +728,6 @@ impl WorkerRuntime {
     }
 
     /// Starts the local `ServerAlerts:Standby` 1-minute `BasicCron` timer outside the queue subsystem.
-    ///
-    /// Not while the not-ported register says the standby is not run
-    /// ([`not_ported::is_not_run`]): it would run, every minute, a check that
-    /// is not ported either. The start-up log names it with the other jobs
-    /// that are not run.
     pub fn start_server_alerts_standby<F, Fut>(
         &self,
         check_store: Arc<dyn ServerAlertsCheckStore>,
@@ -748,9 +738,6 @@ impl WorkerRuntime {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
-        if not_ported::is_not_run(SERVER_ALERTS_STANDBY_JOB_NAME) {
-            return Ok(());
-        }
         let runner = Arc::new(run_locked_alert_check);
         let task = FnBasicCronTask::new(SERVER_ALERTS_STANDBY_JOB_NAME, move || {
             let store = Arc::clone(&check_store);
@@ -1006,13 +993,12 @@ impl WorkerRuntime {
                 .await?;
             }
             UnknownJobAction::FailedUnrecoverable { reason } => {
-                let reason = self.no_executor_words(&job_name, reason);
-                say_job_failed(queue, &job_name, claimed.id, &reason);
-                note_failure("WorkerJobError", &reason, "");
+                say_job_failed(queue, &job_name, claimed.id, reason);
+                note_failure("WorkerJobError", reason, "");
                 let failure = job_failures::unrun_failure(
                     queue,
                     claimed,
-                    &reason,
+                    reason,
                     (Duration::ZERO, Duration::ZERO),
                 );
                 self.tell_end(queue, claimed.id, || {
@@ -1404,40 +1390,6 @@ impl WorkerRuntime {
         }
     }
 
-    /// The jobs of the catalog this server does not run, as
-    /// [`Self::init_catalog`] found them: those it has no executor for, and
-    /// those whose work is not ported ([`not_ported::Gap::NotRun`]). Never
-    /// scheduled, never taken.
-    pub fn unported_jobs(&self) -> Vec<UnportedJob> {
-        self.unported.lock().clone()
-    }
-
-    /// The jobs of the catalog that run here and do less than Node's did
-    /// ([`not_ported::Gap::Partial`]), as [`Self::init_catalog`] found them.
-    pub fn partly_ported_jobs(&self) -> Vec<&'static not_ported::NotPortedJob> {
-        self.partly_ported.lock().clone()
-    }
-
-    /// What a job no worker ran fails with: for a catalog job this server
-    /// does not run, that first (with the issue that tracks its port, when
-    /// the register names one), then `reason`.
-    pub(crate) fn no_executor_words(&self, job_name: &str, reason: &str) -> String {
-        let unported = self
-            .unported
-            .lock()
-            .iter()
-            .find(|job| job.job_name == job_name)
-            .map(|job| job.issue);
-        match unported {
-            Some(Some(issue)) => format!(
-                "{job_name} is not ported to Rust yet ({}). {reason}",
-                not_ported::issue_url(issue)
-            ),
-            Some(None) => format!("no Rust executor for {job_name}. {reason}"),
-            None => reason.to_string(),
-        }
-    }
-
     /// Computes combined waiting + delayed queue backlog across the queues worked by this process
     /// (excluding active/running jobs, and excluding the queues that insert into ClickHouse while
     /// the runtime's cache says ClickHouse pushes back: [`backlog_of`]).
@@ -1642,7 +1594,7 @@ mod unit_tests {
             .await?
             .is_none());
 
-        // 3. start_server_alerts_standby registers BasicCron (or skips if not_ported).
+        // 3. start_server_alerts_standby registers BasicCron.
         let check_store = Arc::new(crate::cron::CacheServerAlertsCheckStore::new(Arc::new(
             LocalCacheBackend::new(16),
         )));

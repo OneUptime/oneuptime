@@ -36,12 +36,6 @@
 //! The project billing hooks (`getProjectBillingHooks`) are the module's
 //! model hooks on `Project` for a delete, and [`EnterpriseModule::project_billing_hooks`]
 //! for a marketplace-billed project's plan change, which core's plan change tells.
-//!
-//! Not here yet, each with the port of its area: the module's worker jobs
-//! (Node's `registerWorkerJobs`; until then the background jobs report each
-//! Enterprise job as unported, and neither schedule nor take it) and the
-//! seeding of help and support from the configuration
-//! (`seedHelpAndSupportFromConfiguration`).
 
 use std::fmt;
 use std::sync::Arc;

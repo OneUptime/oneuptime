@@ -6,9 +6,8 @@
 //! `OwnerNotifications:Dispatch`, 1 `BasicCron` `ServerAlerts:Standby`, plus
 //! the other scheduled crons and one-off `JobDictionary` handlers; none with
 //! `allowOverlap = true`). A job is scheduled and run only when an executor
-//! is registered for it and [`crate::not_ported::NOT_PORTED_JOBS`] does not
-//! say its work is not done here: the others are listed in the start-up log
-//! and in `/api/runtime-info`, never recorded as a success.
+//! is registered for it: the others are listed in the start-up log, never
+//! recorded as a success.
 //! - Enterprise Edition job specifications live exclusively in `ee/Rust/ou-ee` and are
 //!   injected at boot via [`DomainExecutorRegistry::register_extra_jobs`]. When
 //!   `ee_enabled == false`, Community Edition registers no-op placeholder handlers for the
@@ -19,7 +18,6 @@ use crate::cron::{
     cron_time, CronOptions, CronRegistrationOutcome, HandlerError, JobDictionary, WorkerJobContext,
     WorkerJobHandler,
 };
-use crate::not_ported::{self, NotPortedJob};
 use crate::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use crate::queues::{QueueName, WorkerQueuesSetting};
 use async_trait::async_trait;
@@ -806,9 +804,9 @@ impl DomainExecutorRegistry {
     }
 
     /// A server's registry: a job runs only with an executor registered for
-    /// it or its domain. The others are unported: the catalog neither
-    /// schedules nor takes them, and one resolved anyway fails with
-    /// "no Rust executor for <job>" rather than being reported done.
+    /// it or its domain. The catalog neither schedules nor takes the others,
+    /// and one resolved anyway fails with "no Rust executor for <job>" rather
+    /// than being reported done.
     pub fn ported_only() -> Self {
         Self {
             default_executor: Arc::new(NoRustExecutor),
@@ -839,9 +837,8 @@ impl DomainExecutorRegistry {
     }
 
     /// A registry with `ou-workers`' own executors ([`crate::register_executors`])
-    /// on [`Self::ported_only`]: the jobs the domain crates own, and those
-    /// [`crate::not_ported::NOT_PORTED_JOBS`] says are not run, do not run
-    /// on it. `OwnerNotifications:Dispatch` is activated on catalog
+    /// on [`Self::ported_only`]: the jobs the domain crates own do not run on
+    /// it. `OwnerNotifications:Dispatch` is activated on catalog
     /// initialization when an owner job runs.
     pub fn all_ported(deps: &crate::ExecutorDeps) -> Self {
         let mut registry = Self::ported_only();
@@ -850,16 +847,9 @@ impl DomainExecutorRegistry {
     }
 
     /// Whether `spec` runs here: an executor is registered for it or its
-    /// domain, or the default runs jobs, and the job's work is done here
-    /// (it is no [`crate::not_ported::Gap::NotRun`] entry of [`crate::not_ported::NOT_PORTED_JOBS`]).
+    /// domain, or the default runs jobs. A domain's executor is none for the
+    /// jobs a domain crate runs ([`RUN_BY_A_DOMAIN_CRATE`]).
     pub fn runs(&self, spec: &JobSpec) -> bool {
-        !not_ported::is_not_run(spec.name) && self.has_executor(spec)
-    }
-
-    /// Whether an executor is registered for `spec` or its domain, or the
-    /// default runs jobs, whatever the register says of the job. A domain's
-    /// executor is none for the jobs a domain crate runs ([`RUN_BY_A_DOMAIN_CRATE`]).
-    pub fn has_executor(&self, spec: &JobSpec) -> bool {
         self.default_runs
             || self.by_job.contains_key(spec.name)
             || (self.by_domain.contains_key(&spec.domain) && !is_run_by_a_domain_crate(spec.name))
@@ -982,7 +972,7 @@ impl WorkerJobHandler for CommunityEnterprisePlaceholderHandler {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRegistrationSummary {
     /// Total catalog specs registered (the core ones, and those of the
-    /// Enterprise Edition with it, less the [`Self::unported`] ones).
+    /// Enterprise Edition with it, less those of [`Self::without_executor`]).
     pub catalog_jobs_registered: usize,
     /// Number of recurring cron jobs actively scheduled on this process.
     pub scheduled_active: usize,
@@ -998,93 +988,15 @@ pub struct CatalogRegistrationSummary {
     pub enterprise_placeholders: usize,
     /// Scheduled jobs requesting `runOnStartup`: `(job_name, queue, raw_schedule)`.
     pub startup_candidates: Vec<(String, QueueName, String)>,
-    /// The jobs with no executor here, or whose work is not done here
-    /// ([`crate::not_ported::Gap::NotRun`]), in catalog order: neither registered, scheduled
-    /// nor taken.
-    pub unported: Vec<UnportedJob>,
-    /// The jobs that run here and do less than Node's did ([`crate::not_ported::Gap::Partial`]),
-    /// in catalog order.
-    pub partly_ported: Vec<&'static NotPortedJob>,
-}
-
-/// A catalog job this server does not run: it has no executor here, or its
-/// work is not ported ([`crate::not_ported::Gap::NotRun`]). It is not scheduled, and a run of it
-/// someone queues is handed back for a worker that runs it, and fails when
-/// none takes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnportedJob {
-    /// The job's name, as Node's `RunCron` and `JobDictionary` know it.
-    pub job_name: &'static str,
-    /// The queue its runs go to.
-    pub queue: QueueName,
-    /// Its schedule as Node writes it, `None` for a job run once when queued.
-    pub schedule: Option<&'static str>,
-    /// The issue that tracks its port, when the register names it.
-    pub issue: Option<u32>,
-    /// What Node did that this server does not, when the register names it.
-    pub missing: Option<&'static str>,
-}
-
-impl UnportedJob {
-    /// `spec`, which does not run here, with what the register says of it.
-    fn of(spec: &'static JobSpec, is_development: bool) -> Self {
-        let entry = not_ported::not_ported_job(spec.name);
-        Self {
-            job_name: spec.name,
-            queue: spec.queue,
-            schedule: spec.schedule_for(is_development),
-            issue: entry.map(|entry| entry.issue),
-            missing: entry.map(|entry| entry.missing),
-        }
-    }
-}
-
-/// `names`, grouped by the issue that tracks them: `#14403: A, B; C` with
-/// the names no issue tracks last.
-fn by_issue<'a>(jobs: impl Iterator<Item = (&'a str, Option<u32>)>) -> String {
-    let mut groups: Vec<(Option<u32>, Vec<&str>)> = Vec::new();
-    for (name, issue) in jobs {
-        match groups.iter_mut().find(|(group, _)| *group == issue) {
-            Some((_, names)) => names.push(name),
-            None => groups.push((issue, vec![name])),
-        }
-    }
-    groups.sort_by_key(|(issue, _)| (issue.is_none(), *issue));
-    groups
-        .into_iter()
-        .map(|(issue, names)| match issue {
-            Some(issue) => format!("#{issue}: {}", names.join(", ")),
-            None => names.join(", "),
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-/// The line [`crate::WorkerRuntime::init_catalog`] logs once for the jobs
-/// this server does not run, with the issues that track them.
-pub(crate) fn unported_words(unported: &[UnportedJob]) -> String {
-    format!(
-        "{} jobs are not ported to Rust yet, so this server neither schedules nor runs them (by the issue that tracks each): {}. A run of one that is queued waits for a worker that can run it, and fails after 30 minutes if none takes it.",
-        unported.len(),
-        by_issue(unported.iter().map(|job| (job.job_name, job.issue)))
-    )
-}
-
-/// The line [`crate::WorkerRuntime::init_catalog`] logs once for the jobs
-/// that run here and do less than Node's did.
-pub(crate) fn partly_ported_words(partly: &[&'static NotPortedJob]) -> String {
-    format!(
-        "{} jobs run, but do less than Node's did (by the issue that tracks each; /api/runtime-info says what each leaves out): {}.",
-        partly.len(),
-        by_issue(partly.iter().map(|job| (job.job, Some(job.issue))))
-    )
+    /// The names of the jobs with no executor here, in catalog order: neither registered,
+    /// scheduled nor taken.
+    pub without_executor: Vec<&'static str>,
 }
 
 /// Registers the OneUptime worker job catalog (the core jobs, with the Enterprise
 /// ones when `ee_enabled` and placeholders for them otherwise) into `dictionary`, but for
 /// the jobs this server does not run ([`DomainExecutorRegistry::runs`]): those
-/// are listed in the summary's `unported`, neither scheduled nor taken.
+/// are listed in the summary's `without_executor`, neither scheduled nor taken.
 pub fn register_catalog(
     dictionary: &JobDictionary,
     executors: Arc<DomainExecutorRegistry>,
@@ -1103,8 +1015,7 @@ pub fn register_catalog(
         metadata_only_jobs: 0,
         enterprise_placeholders: 0,
         startup_candidates: Vec::new(),
-        unported: Vec::new(),
-        partly_ported: Vec::new(),
+        without_executor: Vec::new(),
     };
 
     let specs: Vec<&'static JobSpec> = core_job_catalog()
@@ -1120,11 +1031,8 @@ pub fn register_catalog(
 
     for spec in specs {
         if !executors.runs(spec) {
-            summary.unported.push(UnportedJob::of(spec, is_development));
+            summary.without_executor.push(spec.name);
             continue;
-        }
-        if let Some(entry) = not_ported::not_ported_job(spec.name) {
-            summary.partly_ported.push(entry);
         }
         summary.catalog_jobs_registered += 1;
         let handler: Arc<dyn WorkerJobHandler> = Arc::new(CatalogJobHandler {
@@ -1323,11 +1231,7 @@ mod tests {
                 Some((node_ms, true)),
                 "{name}: Node ran it as a one-off job under {node_ms} ms"
             );
-            // One this release does not run yet is not in the dictionary: the
-            // day it runs, it runs under its catalog limit.
-            if !crate::not_ported::is_not_run(name) {
-                assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
-            }
+            assert_eq!(dict.timeout_ms(name), node_ms, "{name}");
         }
     }
 

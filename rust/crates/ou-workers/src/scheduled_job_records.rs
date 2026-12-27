@@ -1,9 +1,6 @@
 //! The scheduled jobs this process registers, each with the record its runs
 //! left in PostgreSQL, as OneUptime Health reads them (#14399, Node's
 //! `AdminHealthScheduledJobs.ts` and `ScheduledJobRuns.read`).
-//!
-//! A job [`crate::not_ported::NOT_PORTED_JOBS`] says is not run is not
-//! registered, so it is not one that stopped running.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

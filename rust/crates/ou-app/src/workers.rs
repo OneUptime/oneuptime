@@ -3,9 +3,7 @@
 //! Workers feature set runs them on BullMQ.
 //!
 //! They start once the boot's steps are done, with the executors of the 351
-//! core jobs but those `ou_workers::not_ported` says are not run (which are
-//! neither scheduled nor taken, and are named in the start-up log and
-//! `/api/runtime-info`), all 5 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
+//! core jobs, all 5 background queue consumers (`MarketingEvent`, `AuditLogWrite`,
 //! `RecordCreatedFollowUp`, `AIInvestigation`, `Telemetry`),
 //! `ou-monitor`'s `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 //! `IncomingRequestMonitor:CheckHeartbeat` sweep, `Workflow` / `Runbook` job
@@ -650,8 +648,7 @@ async fn register_ai_and_code_executors(
 
 /// Starts the background jobs of `composition`'s server on its PostgreSQL job
 /// queue (its tables made: [`ensure_queue`]) and active cache/lock backend:
-/// the core executors but those of the jobs `ou_workers::not_ported` says are
-/// not run, all 5 background queue consumers, `ou-monitor`'s
+/// the core executors, all 5 background queue consumers, `ou-monitor`'s
 /// `MonitorIngest` / `TelemetryMonitorEvaluation` consumers and
 /// `IncomingRequestMonitor:CheckHeartbeat`, `Workflow` / `Runbook` executors,
 /// `PgRunRecorder`, the

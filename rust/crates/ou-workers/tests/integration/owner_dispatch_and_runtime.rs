@@ -18,7 +18,6 @@ use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
     ProcessRegistry, ScheduledJobOutcome, UnknownJobAction,
 };
-use ou_workers::not_ported::is_not_run;
 use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_notification_run_key,
     DispatchedOwnerNotificationJob, InMemoryOwnerProbeRunner, InMemoryProductGate,
@@ -39,15 +38,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
-
-/// How many core jobs matching `filter` the not-ported register says are not
-/// run: the server neither registers, schedules nor dispatches them.
-fn not_run_core_jobs(filter: impl Fn(&JobSpec) -> bool) -> usize {
-    core_job_catalog()
-        .iter()
-        .filter(|spec| filter(spec) && is_not_run(spec.name))
-        .count()
-}
 
 #[test]
 fn complete_catalog_inventory_invariants_without_ee_specs() -> Result<(), String> {
@@ -412,15 +402,8 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
             .get_handler(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME)
     )
     .contains("CatalogJobHandler"));
-    // The register's jobs that are not run are neither registered nor dispatched.
-    assert_eq!(
-        init_report.catalog.catalog_jobs_registered,
-        CORE_JOB_COUNT - not_run_core_jobs(|_| true)
-    );
-    assert_eq!(
-        init_report.catalog.dispatched_owner_jobs,
-        65 - not_run_core_jobs(|spec| spec.kind == JobKind::OwnerDispatched)
-    );
+    assert_eq!(init_report.catalog.catalog_jobs_registered, CORE_JOB_COUNT);
+    assert_eq!(init_report.catalog.dispatched_owner_jobs, 65);
     assert_eq!(init_report.catalog.enterprise_placeholders, 20);
     assert!(!init_report.startup_jobs_enqueued.is_empty());
     assert!(init_report.startup_jobs_deduplicated.is_empty());
@@ -834,11 +817,7 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
         Utc::now() - ChronoDuration::minutes(10),
         || async { Ok(()) },
     )?;
-    // Not while the register says the standby is not run.
-    assert_eq!(
-        runtime.basic_cron().run_now("ServerAlerts:Standby").await,
-        !is_not_run("ServerAlerts:Standby")
-    );
+    assert!(runtime.basic_cron().run_now("ServerAlerts:Standby").await);
     runtime.basic_cron().shutdown_all();
 
     // 8. Enterprise-enabled WorkerRuntime::in_memory smoke check with injected extra specs
@@ -863,14 +842,11 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     let ee_init = ee_rt.init_catalog(ee_reg).await?;
     assert_eq!(
         ee_init.catalog.catalog_jobs_registered,
-        CORE_JOB_COUNT + EXTRA_TEST_SPECS.len() - not_run_core_jobs(|_| true)
+        CORE_JOB_COUNT + EXTRA_TEST_SPECS.len()
     );
     assert_eq!(ee_init.catalog.enterprise_placeholders, 0);
-    // critical-worker only schedules the 20 WorkerCritical crons, but those not run!
-    assert_eq!(
-        ee_rt.dictionary().active_schedules().len(),
-        20 - not_run_core_jobs(|spec| spec.queue == QueueName::WorkerCritical)
-    );
+    // critical-worker only schedules the 20 WorkerCritical crons!
+    assert_eq!(ee_rt.dictionary().active_schedules().len(), 20);
     // Excluded queue returns Ok(None) once booted
     ee_rt.boot(true, true, &NoopBootMigrationHooks, &[]).await?;
     assert_eq!(ee_rt.process_next_job(QueueName::Worker).await?, None);
@@ -1091,7 +1067,7 @@ async fn only_schedule_claimed_queues_get_their_schedules_claimed() -> TestResul
 }
 
 /// A server with no executors schedules none of the catalog's jobs, not even
-/// OwnerNotifications:Dispatch, and lists them all as unported.
+/// OwnerNotifications:Dispatch, and names them all.
 #[tokio::test]
 async fn a_server_with_no_executors_schedules_none_of_the_catalog() -> TestResult {
     let runtime = WorkerRuntime::in_memory(worker_config(&[]));
@@ -1099,9 +1075,8 @@ async fn a_server_with_no_executors_schedules_none_of_the_catalog() -> TestResul
         .init_catalog(ou_workers::catalog::DomainExecutorRegistry::ported_only())
         .await?;
     assert_eq!(report.catalog.catalog_jobs_registered, 0);
-    assert_eq!(report.catalog.unported.len(), CORE_JOB_COUNT);
+    assert_eq!(report.catalog.without_executor.len(), CORE_JOB_COUNT);
     assert!(runtime.dictionary().active_schedules().is_empty());
-    assert_eq!(runtime.unported_jobs(), report.catalog.unported);
     Ok(())
 }
 
