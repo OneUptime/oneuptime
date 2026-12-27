@@ -101,14 +101,13 @@ impl AuthResolverSessions {
 }
 
 fn db_error_to_session_exception(error: &DbError) -> (ExceptionCode, String) {
-    let code = match error {
-        DbError::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
-        DbError::NotAuthorized(_) | DbError::Forbidden(_) => ExceptionCode::NotAuthorizedException,
-        DbError::BadData(_) => ExceptionCode::BadDataException,
-        DbError::NotFound(_) => ExceptionCode::NotFoundException,
-        _ => ExceptionCode::ServerException,
-    };
-    (code, error.to_string())
+    match error {
+        DbError::Database(why) => {
+            tracing::error!(error = %why, "session check failed in the database");
+            (ExceptionCode::ServerException, String::new())
+        }
+        other => (other.exception_code(), other.to_string()),
+    }
 }
 
 #[async_trait]
@@ -318,12 +317,16 @@ mod tests {
             ExceptionCode::NotAuthenticatedException
         );
         assert_eq!(
+            db_error_to_session_exception(&DbError::PaymentRequired("p".to_owned())).0,
+            ExceptionCode::PaymentRequiredException
+        );
+        assert_eq!(
             db_error_to_session_exception(&DbError::NotAuthorized("b".to_owned())).0,
             ExceptionCode::NotAuthorizedException
         );
         assert_eq!(
             db_error_to_session_exception(&DbError::Forbidden("c".to_owned())).0,
-            ExceptionCode::NotAuthorizedException
+            ExceptionCode::ForbiddenException
         );
         assert_eq!(
             db_error_to_session_exception(&DbError::BadData("d".to_owned())).0,
@@ -334,8 +337,32 @@ mod tests {
             ExceptionCode::NotFoundException
         );
         assert_eq!(
-            db_error_to_session_exception(&DbError::Database("f".to_owned())).0,
-            ExceptionCode::ServerException
+            db_error_to_session_exception(&DbError::TenantNotFound("t".to_owned())).0,
+            ExceptionCode::TenantNotFoundException
         );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::SsoRequired("s".to_owned())).0,
+            ExceptionCode::SsoAuthorizationException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::Conflict("x".to_owned())).0,
+            ExceptionCode::ConflictException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::TooManyRequests("r".to_owned())).0,
+            ExceptionCode::TooManyRequestsException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::ServiceUnavailable("u".to_owned())).0,
+            ExceptionCode::ServiceUnavailableException
+        );
+        assert_eq!(
+            db_error_to_session_exception(&DbError::QueryTimeout("q".to_owned())).0,
+            ExceptionCode::QueryTimeoutException
+        );
+        let (db_code, db_msg) =
+            db_error_to_session_exception(&DbError::Database("raw sql error".to_owned()));
+        assert_eq!(db_code, ExceptionCode::ServerException);
+        assert!(db_msg.is_empty(), "database detail leaked: {db_msg}");
     }
 }

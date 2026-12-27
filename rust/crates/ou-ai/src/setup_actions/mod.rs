@@ -255,11 +255,14 @@ impl From<DbError> for ActionFailure {
             return Self::NotAuthorized(message);
         }
         match error {
-            DbError::NotAuthorized(_) | DbError::NotAuthenticated(_) => {
+            DbError::NotAuthorized(_) | DbError::NotAuthenticated(_) | DbError::Forbidden(_) => {
                 Self::NotAuthorized(message)
             }
             DbError::PaymentRequired(_) => Self::PaymentRequired(message),
-            DbError::BadData(_) | DbError::NameTaken { .. } => Self::BadData(message),
+            DbError::Conflict(_) => Self::Conflict(message),
+            DbError::BadData(_) | DbError::NameTaken { .. } | DbError::ValueTaken { .. } => {
+                Self::BadData(message)
+            }
             _ => Self::Failed(message),
         }
     }
@@ -882,6 +885,28 @@ mod tests {
         assert_eq!(refusal, ToolRefusal::TeamBlock);
         assert!(text.contains("on some labels"), "{text}");
         assert!(text.ends_with("refuses it everywhere."), "{text}");
+    }
+
+    #[test]
+    fn action_failure_from_db_error_preserves_conflict_value_taken_and_forbidden() {
+        assert!(matches!(
+            ActionFailure::from(DbError::Conflict("already running".into())),
+            ActionFailure::Conflict(ref m) if m == "already running"
+        ));
+        assert!(matches!(
+            ActionFailure::from(DbError::ValueTaken {
+                message: "already exists".into(),
+                key_columns: vec!["slug".into()],
+                constraint: None,
+                field: Some("slug".into()),
+                taken_by: None,
+            }),
+            ActionFailure::BadData(ref m) if m == "already exists"
+        ));
+        assert!(matches!(
+            ActionFailure::from(DbError::Forbidden("project blocked".into())),
+            ActionFailure::NotAuthorized(ref m) if m == "project blocked"
+        ));
     }
 }
 
