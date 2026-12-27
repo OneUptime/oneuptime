@@ -27,14 +27,13 @@ pub mod telemetry_signals;
 mod valkey_counters;
 pub mod wrong_key_limit;
 
+#[cfg(any(test, feature = "testkit"))]
+pub use auth_middleware::AllowAllMcpPolicyCheck;
 pub use auth_middleware::{
     installation_cluster_key, sign_mcp_delegation_token, verify_mcp_delegation_token,
-    AllowAllMcpPolicyCheck, ClusterKeyAuthorization, McpDelegationAuthorization,
-    McpDelegationClaims, McpDelegationContext, McpDelegationPolicyCheck, SlackAuthorization,
-    SlackRequestOutcomeHook, TelemetryIngestionDisabled, WhatsAppAuthorization,
-    MCP_DELEGATION_HEADER, MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS,
-    MCP_DELEGATION_MAX_LENGTH, MCP_DELEGATION_TTL_SECONDS, SLACK_MAX_REQUEST_AGE_SECONDS,
-    SLACK_REPLAY_CACHE_PREFIX,
+    ClusterKeyAuthorization, McpDelegationClaims, SlackAuthorization, SlackRequestOutcomeHook,
+    MCP_DELEGATION_KEY_LABEL, MCP_DELEGATION_MAX_CLOCK_SKEW_MS, MCP_DELEGATION_MAX_LENGTH,
+    SLACK_MAX_REQUEST_AGE_SECONDS, SLACK_REPLAY_CACHE_PREFIX,
 };
 pub use client_ip::{
     canonicalize_ip, get_embedded_ipv4, get_ipv6_network_64, get_ipv6_network_rate_limit,
@@ -44,30 +43,29 @@ pub use client_ip::{
 };
 pub use http_guards::{
     is_compatible_ingest_path, is_ingest_request_path, is_json_body_content_type,
-    reads_body_after_authentication, request_body_limit_for_path, request_body_too_large_message,
-    request_body_too_large_response, CaptchaError, CaptchaVerifier, CorsConfig, GzipBodyError,
-    GzipRequestBody, JsonElementLimit, JsonElementTally, JsonElementTallyCount, RedirectTarget,
-    RedirectTargetError, RequestBodyLimit, SameOriginRequest, StatusPageContentSecurityPolicy,
-    StatusPageIndexDocument, CAPTCHA_TIMEOUT, CLOUD_EVENTS_ALLOWED_ORIGIN_HEADER,
-    CLOUD_EVENTS_ALLOWED_RATE_HEADER, CLOUD_EVENTS_REQUEST_ORIGIN_HEADER, CORS_EXPOSED_HEADERS,
-    CORS_PREFLIGHT_MAX_AGE_SECONDS, DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES,
-    DOCS_REPORT_REQUEST_BODY_BYTES, HCAPTCHA_VERIFY_URL, LARGE_REQUEST_BODY_BYTES,
-    LARGE_REQUEST_BODY_JSON_VALUES, MCP_OAUTH_REQUEST_BODY_BYTES, OPAMP_MESSAGE_MAX_BYTES,
-    REPORT_REQUEST_BODY_JSON_VALUES, STATUS_PAGE_FALLBACK_CSP,
+    reads_body_after_authentication, request_body_limit_for_path, request_body_too_large_response,
+    CaptchaError, CaptchaVerifier, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
+    JsonElementTally, JsonElementTallyCount, RequestBodyLimit, SameOriginRequest,
+    StatusPageContentSecurityPolicy, CAPTCHA_TIMEOUT, CLOUD_EVENTS_REQUEST_ORIGIN_HEADER,
+    CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS, DEFAULT_REQUEST_BODY_BYTES,
+    DEFAULT_REQUEST_BODY_JSON_VALUES, DOCS_REPORT_REQUEST_BODY_BYTES, HCAPTCHA_VERIFY_URL,
+    LARGE_REQUEST_BODY_BYTES, LARGE_REQUEST_BODY_JSON_VALUES, MCP_OAUTH_REQUEST_BODY_BYTES,
+    OPAMP_MESSAGE_MAX_BYTES, REPORT_REQUEST_BODY_JSON_VALUES, STATUS_PAGE_FALLBACK_CSP,
 };
 /// The rate limit metrics (`oneuptime.rate_limit.rejected.count`, `.unavailable.count`), for the
 /// limiters that count in a store of their own rather than with [`count_client_request`].
 pub use ou_runtime::app_metrics::access::{
     count_rate_limit_refusal, count_rate_limit_unavailable, RateLimitGranularity,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use rate_limit::ManualClock;
 pub use rate_limit::{
-    build_rate_limit_response, count_client_request, mcp_oauth_rate_limit_middleware,
-    resolve_subscriber_notification_user_key, sanitize_key_segment, seconds_until_window_end,
-    window_index_for, CacheRateLimitStore, ClientCounterSpec, Clock, CounterRefusal,
-    DistinctRefusal, FixedCounterSpec, FormRateLimit, FormRateLimitBucket, FormRateLimitConfig,
-    FormRateLimitScope, IdentityBucketConfig, IdentityRateLimit, IdentityRateLimitBucket,
-    IdentityRateLimitConfig, IdentityRateLimitScope, InMemoryRateLimitStore, ManualClock,
-    McpOAuthRateLimit, McpOAuthRateLimitBucket, McpOAuthRateLimitConfig,
+    build_rate_limit_response, count_client_request, resolve_subscriber_notification_user_key,
+    sanitize_key_segment, seconds_until_window_end, window_index_for, CacheRateLimitStore,
+    ClientCounterSpec, Clock, CounterRefusal, DistinctRefusal, FixedCounterSpec, FormRateLimit,
+    FormRateLimitBucket, FormRateLimitConfig, FormRateLimitScope, IdentityBucketConfig,
+    IdentityRateLimit, IdentityRateLimitBucket, IdentityRateLimitConfig, IdentityRateLimitScope,
+    InMemoryRateLimitStore, McpOAuthRateLimitBucket, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
     OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope, RateLimitDecision,

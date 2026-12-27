@@ -170,6 +170,7 @@ static COMPILED_NAME_RULES: LazyLock<Vec<(CrowdSecBehavior, Option<Regex>)>> =
     });
 
 /// Whether every name rule compiled: what a test holds them to.
+#[cfg(any(test, feature = "testkit"))]
 pub fn name_rules_compile() -> bool {
     COMPILED_NAME_RULES.iter().all(|(_, rule)| rule.is_some())
 }

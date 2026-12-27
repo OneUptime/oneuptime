@@ -823,17 +823,6 @@ pub fn clear_event_user_scrubbed(attributes: &mut Map<String, Value>, role: Scru
     }
 }
 
-/// `readHashedEventUser`: what a Hash rule left of an event's user of `role`, when the vault
-/// named them; empty otherwise.
-pub fn read_hashed_event_user(attributes: &Map<String, Value>, role: ScrubbedUserRole) -> String {
-    attribute_text(attributes, hashed_user_attribute(role)).to_owned()
-}
-
-/// `isEventUserErased`: whether an erasure request put the token back for `role`.
-pub fn is_event_user_erased(attributes: &Map<String, Value>, role: ScrubbedUserRole) -> bool {
-    attribute_text(attributes, erased_user_attribute(role)) == USER_ERASED_ON_REQUEST
-}
-
 /// `nameHashedEventUser`: names `event`'s user of `role` as `named` behind `hashed`, swaps the
 /// observable, updates `enduser.id` when principal matches `hashed`, clears the scrubbed marker,
 /// and preserves `hashed_as` + source signal/field.

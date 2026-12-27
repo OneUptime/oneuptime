@@ -116,11 +116,6 @@ pub fn read_status_code(value: &str) -> i32 {
     }
 }
 
-/// `readStatusCode` of a number.
-pub fn read_status_code_number(value: f64) -> i32 {
-    read_status_code(&js_number_to_string(value))
-}
-
 /// The longest delay a time-based SQL injection is believed to ask for (`MAX_REQUESTED_DELAY_SECONDS`).
 pub const MAX_REQUESTED_DELAY_SECONDS: f64 = 300.0;
 

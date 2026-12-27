@@ -322,6 +322,7 @@ async fn rules_of(pool: &PgPool, project_id: Uuid) -> Result<Arc<Vec<ScreenedRul
 
 /// Forgets the rules this process screens with; a test that changes them does not wait for
 /// their time to pass.
+#[cfg(any(test, feature = "testkit"))]
 pub fn forget_rules() {
     RULES.lock().clear();
 }

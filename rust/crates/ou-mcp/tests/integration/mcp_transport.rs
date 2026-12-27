@@ -8,6 +8,7 @@ use axum::Router;
 use http_body_util::BodyExt as _;
 use ou_db_pg::UserPermission;
 use ou_mcp::*;
+use ou_security::DEFAULT_REQUEST_BODY_BYTES;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
@@ -302,7 +303,7 @@ async fn a_request_body_is_refused_as_nodes_body_parser_refuses_it() -> TestResu
     );
     // Too large sent as it is, or once inflated (a zip bomb): over the ordinary 1 MB.
     let too_large = "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.";
-    let big = vec![b' '; MAX_MCP_BODY_BYTES + 1];
+    let big = vec![b' '; DEFAULT_REQUEST_BODY_BYTES + 1];
     let reply = call(
         &app,
         Method::POST,
@@ -385,7 +386,7 @@ async fn a_request_body_is_held_to_the_apps_ordinary_limit() -> TestResult {
         StatusCode::PAYLOAD_TOO_LARGE,
         "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once.".to_string(),
     );
-    let reply = post_rpc(&app, vec![b' '; 3 * MAX_MCP_BODY_BYTES]).await?;
+    let reply = post_rpc(&app, vec![b' '; 3 * DEFAULT_REQUEST_BODY_BYTES]).await?;
     assert_eq!(refusal_of(&reply), too_large);
 
     // A body whose client stops sending part-way.
@@ -1767,7 +1768,7 @@ async fn refusals_come_in_nodes_order_and_words() -> TestResult {
     .await?;
     assert_eq!(reply.status, StatusCode::NOT_ACCEPTABLE);
     // Unread, but still held to the limit.
-    let big = vec![b' '; MAX_MCP_BODY_BYTES + 1];
+    let big = vec![b' '; DEFAULT_REQUEST_BODY_BYTES + 1];
     let reply = call(
         &app,
         Method::POST,

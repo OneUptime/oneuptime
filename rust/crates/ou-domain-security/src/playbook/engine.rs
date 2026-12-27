@@ -266,6 +266,7 @@ impl Ending {
 ///
 /// When its status cannot be read or written. A step that fails ends the run as failed, and says
 /// why on it.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String> {
     execute_run_with(deps, run_id, None, None).await
 }
@@ -276,6 +277,7 @@ pub async fn execute_run(deps: &ExecutorDeps, run_id: Uuid) -> Result<(), String
 /// # Errors
 ///
 /// When its status cannot be read or written.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn execute_run_with(
     deps: &ExecutorDeps,
     run_id: Uuid,
@@ -291,6 +293,7 @@ pub async fn execute_run_with(
 /// # Errors
 ///
 /// When its status cannot be read or written.
+#[cfg(any(test, feature = "testkit"))]
 pub async fn execute_run_with_policy(
     deps: &ExecutorDeps,
     run_id: Uuid,

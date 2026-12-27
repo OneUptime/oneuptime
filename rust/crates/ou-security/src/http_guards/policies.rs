@@ -87,6 +87,7 @@ impl CaptchaVerifier {
     }
 
     /// Overrides the verification endpoint URL (useful for local mock testing).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_verify_url(mut self, url: impl Into<String>) -> Self {
         self.verify_url = url.into();
         self
@@ -310,12 +311,6 @@ pub const CORS_PREFLIGHT_MAX_AGE_SECONDS: u64 = 86_400;
 /// CloudEvents 1.0 abuse-protection request origin header.
 pub const CLOUD_EVENTS_REQUEST_ORIGIN_HEADER: &str = "webhook-request-origin";
 
-/// CloudEvents 1.0 abuse-protection response allowed-origin header.
-pub const CLOUD_EVENTS_ALLOWED_ORIGIN_HEADER: &str = "webhook-allowed-origin";
-
-/// CloudEvents 1.0 abuse-protection response allowed-rate header.
-pub const CLOUD_EVENTS_ALLOWED_RATE_HEADER: &str = "webhook-allowed-rate";
-
 /// CORS middleware configuration matching `CorsOptions.ts` + `CorsMiddleware.ts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CorsConfig {
@@ -345,37 +340,6 @@ impl CorsConfig {
         method == Method::OPTIONS
             && headers.contains_key(CLOUD_EVENTS_REQUEST_ORIGIN_HEADER)
             && !headers.contains_key("access-control-request-method")
-    }
-
-    /// Builds the CloudEvents 1.0 `OPTIONS` validation `200 OK` response echoing a
-    /// validated DNS hostname in `WebHook-Allowed-Origin`, or `None` if invalid.
-    pub fn cloud_events_validation_response(headers: &HeaderMap) -> Option<Response<Body>> {
-        let origin = single_header(headers, CLOUD_EVENTS_REQUEST_ORIGIN_HEADER)?;
-        if !is_valid_hostname(&origin) {
-            return None;
-        }
-        let origin_val = HeaderValue::from_str(&origin).ok()?;
-        let mut resp = Response::new(Body::empty());
-        *resp.status_mut() = StatusCode::OK;
-        resp.headers_mut().insert(
-            HeaderName::from_static(CLOUD_EVENTS_ALLOWED_ORIGIN_HEADER),
-            origin_val,
-        );
-        resp.headers_mut().insert(
-            HeaderName::from_static(CLOUD_EVENTS_ALLOWED_RATE_HEADER),
-            HeaderValue::from_static("*"),
-        );
-        resp.headers_mut().insert(
-            header::ALLOW,
-            HeaderValue::from_static("GET, POST, OPTIONS"),
-        );
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        resp.headers_mut().insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        Some(resp)
     }
 
     /// Whether an `OPTIONS` request to a path of Splunk's HTTP Event Collector is no browser's
@@ -448,34 +412,6 @@ impl CorsConfig {
     }
 }
 
-pub(super) fn single_header(headers: &HeaderMap, name: &str) -> Option<String> {
-    let values: Vec<&HeaderValue> = headers.get_all(name).iter().collect();
-    if values.len() != 1 {
-        return None;
-    }
-    values[0]
-        .to_str()
-        .ok()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-pub(super) fn is_valid_hostname(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
 // ============================================================================
 // 5. StatusPageContentSecurityPolicy
 // ============================================================================
@@ -489,12 +425,6 @@ pub const STATUS_PAGE_FALLBACK_CSP: &str =
 /// `/status-page/*`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatusPageContentSecurityPolicy;
-
-/// Marks a response as the index document a status page renders, the one Node
-/// renders through `getVariablesToRenderIndexPage`. Only a response carrying it
-/// is given the fallback policy by [`StatusPageContentSecurityPolicy::handle`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct StatusPageIndexDocument;
 
 impl StatusPageContentSecurityPolicy {
     /// Returns `true` iff `path` is `/status-page`, `/status-page/`, or `/status-page/*`.
@@ -516,84 +446,5 @@ impl StatusPageContentSecurityPolicy {
                 HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
             );
         }
-    }
-
-    /// Axum middleware giving the fallback policy to the index document a status
-    /// page renders (a response marked [`StatusPageIndexDocument`]) at a
-    /// `/status-page*` path, and to nothing else.
-    pub async fn handle(req: Request<Body>, next: Next) -> Response<Body> {
-        let path = req.uri().path().to_string();
-        let mut resp = next.run(req).await;
-        if resp.extensions().get::<StatusPageIndexDocument>().is_some() {
-            Self::apply(&path, resp.headers_mut());
-        }
-        resp
-    }
-}
-
-// ============================================================================
-// 6. RedirectTarget
-// ============================================================================
-
-/// Errors returned when validating an untrusted redirect target.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum RedirectTargetError {
-    /// Redirect target was empty, external, protocol-relative, contained backslashes,
-    /// control characters, or a dangerous scheme.
-    #[error("unsafe redirect target: {0}")]
-    UnsafeTarget(&'static str),
-}
-
-/// Safe same-origin redirect validation and raw query preservation (`RedirectTarget.ts`).
-#[derive(Debug, Clone, Copy)]
-pub struct RedirectTarget;
-
-impl RedirectTarget {
-    /// Validates that `target` is a safe same-origin relative path starting with a single `/`.
-    ///
-    /// Rejects:
-    /// - empty targets
-    /// - control characters (`<= 0x1f` or `0x7f`)
-    /// - backslashes (`\`)
-    /// - scheme-relative URLs (`//evil.com`)
-    /// - absolute URLs / dangerous schemes (`https://evil.com`, `javascript:`, `data:`)
-    pub fn validate_same_origin(target: &str) -> Result<String, RedirectTargetError> {
-        if target.is_empty() {
-            return Err(RedirectTargetError::UnsafeTarget("empty redirect target"));
-        }
-        if target.bytes().any(|b| b <= 0x1f || b == 0x7f) {
-            return Err(RedirectTargetError::UnsafeTarget(
-                "control characters are not allowed",
-            ));
-        }
-        if target.contains('\\') {
-            return Err(RedirectTargetError::UnsafeTarget(
-                "backslashes are not allowed",
-            ));
-        }
-        if !target.starts_with('/') {
-            return Err(RedirectTargetError::UnsafeTarget(
-                "redirect must start with '/'",
-            ));
-        }
-        if target.starts_with("//") {
-            return Err(RedirectTargetError::UnsafeTarget(
-                "scheme-relative redirects are not allowed",
-            ));
-        }
-        Ok(target.to_string())
-    }
-
-    /// Appends the raw query string from `original_url` verbatim to `target`
-    /// (`RedirectTarget.withQueryOf` parity).
-    pub fn with_query_of(original_url: &str, target: &str) -> String {
-        let Some((_, query)) = original_url.split_once('?') else {
-            return target.to_string();
-        };
-        if query.is_empty() {
-            return target.to_string();
-        }
-        let sep = if target.contains('?') { '&' } else { '?' };
-        format!("{target}{sep}{query}")
     }
 }

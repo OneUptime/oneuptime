@@ -6,14 +6,12 @@
 //! index wrote them. A scenario not listed is read by its name
 //! ([`read_crowdsec_scenario`](super::crowdsec_scenarios::read_crowdsec_scenario)).
 //!
-//! Generated from Node's table (the Hub's `.index.json` at the commit below, the official
-//! `crowdsecurity/*` scenarios only; the CrowdSec Hub is MIT-licensed,
-//! <https://github.com/crowdsecurity/hub>). Regenerate both together; do not edit by hand.
+//! Generated from Node's table (the Hub's `.index.json` at commit
+//! 99e0fb1e8973f862ce1a628033e9dbccec5fa34e, the official `crowdsecurity/*` scenarios only; the
+//! CrowdSec Hub is MIT-licensed, <https://github.com/crowdsecurity/hub>). Regenerate both
+//! together; do not edit by hand.
 
 use super::crowdsec_scenarios::CrowdSecBehavior;
-
-/// The Hub index commit the table was generated from.
-pub const CROWDSEC_HUB_INDEX_COMMIT: &str = "99e0fb1e8973f862ce1a628033e9dbccec5fa34e";
 
 /// A scenario of the Hub's: its name, behaviour family, techniques (`T1110`, `T1595.003`) and
 /// the Hub's own name for it ("SSH Bruteforce").

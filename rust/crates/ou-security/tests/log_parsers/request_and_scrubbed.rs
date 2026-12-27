@@ -8,20 +8,20 @@ use ou_security::log_parsers::client_address_trust::{
 use ou_security::log_parsers::json::{parse as parse_js, JsValue};
 use ou_security::log_parsers::request_outcome::{
     apply_request_assessment, assess_request_trace, did_request_wait_as_asked,
-    find_database_evidence, find_server_span, read_requested_delay_seconds,
-    read_status_code_number, request_span_attributes_read, RequestTraceException, RequestTraceSpan,
+    find_database_evidence, find_server_span, read_requested_delay_seconds, read_status_code,
+    request_span_attributes_read, RequestTraceException, RequestTraceSpan,
     SecurityEventRequestOutcome, SPAN_STATUS_ERROR,
 };
 use ou_security::log_parsers::scrubbed::{
     clear_address_scrubbed, clear_event_user_scrubbed, erased_user_attribute, find_all_hash_tokens,
     find_hash_token, get_signal_of_scrubbed_address_place, hashed_user_attribute,
     hashed_user_source_attributes, is_address_vault_token, is_current_scrub_hash_token,
-    is_event_user_erased, locate_hashed_user_field, mark_address_scrubbed,
-    mark_event_user_scrubbed, name_address_scrub_rule, name_hashed_event_user, read_event_user,
-    read_event_users, read_hashed_event_user, read_hidden_event_user, read_scrubbed_address,
-    read_scrubbed_value, ScrubPlaceholderKind, ScrubbedAddress, ScrubbedAddressKind,
-    ScrubbedAddressPlace, ScrubbedAddressRole, ScrubbedAddressSignal, ScrubbedUser,
-    ScrubbedUserRole, HASHED_USER_BODY_FIELD, REQUEST_USER_ATTRIBUTE, USER_ERASED_ON_REQUEST,
+    locate_hashed_user_field, mark_address_scrubbed, mark_event_user_scrubbed,
+    name_address_scrub_rule, name_hashed_event_user, read_event_user, read_event_users,
+    read_hidden_event_user, read_scrubbed_address, read_scrubbed_value, ScrubPlaceholderKind,
+    ScrubbedAddress, ScrubbedAddressKind, ScrubbedAddressPlace, ScrubbedAddressRole,
+    ScrubbedAddressSignal, ScrubbedUser, ScrubbedUserRole, HASHED_USER_BODY_FIELD,
+    REQUEST_USER_ATTRIBUTE,
 };
 use ou_security::log_parsers::web_attack::{
     request_attributes, WebAttackKind, WEB_ATTACK_KIND_ATTRIBUTE, WEB_ATTACK_PAYLOAD_ATTRIBUTE,
@@ -55,8 +55,15 @@ fn span(
 
 #[test]
 fn request_outcome_delay_span_lookup_database_evidence_and_trace_application() {
-    assert_eq!(read_status_code_number(200.0), 200);
-    assert_eq!(read_status_code_number(f64::NAN), 0);
+    for (text, status) in [
+        ("200", 200),
+        (" 404 ", 404),
+        ("NaN", 0),
+        ("99", 0),
+        ("600", 0),
+    ] {
+        assert_eq!(read_status_code(text), status, "{text}");
+    }
     let keys = request_span_attributes_read();
     assert!(keys.contains(&"http.response.status_code"));
     assert!(keys.contains(&"db.query.text"));
@@ -378,8 +385,10 @@ fn scrubbed_addresses_users_tokens_rules_and_vault_naming() {
         Some("alice@corp.example")
     );
     assert_eq!(
-        read_hashed_event_user(&ev.attributes, ScrubbedUserRole::Principal),
-        tok1
+        ev.attributes
+            .get(hashed_user_attribute(ScrubbedUserRole::Principal))
+            .and_then(Value::as_str),
+        Some(tok1)
     );
     assert!(ev.observables.contains(&"alice@corp.example".to_owned()));
     assert!(!ev.observables.contains(&tok1.to_owned()));
@@ -397,14 +406,6 @@ fn scrubbed_addresses_users_tokens_rules_and_vault_naming() {
     );
     name_hashed_event_user(&mut ev, ScrubbedUserRole::Target, tok2, "bob@corp.example");
     assert_eq!(ev.target_user, "bob@corp.example");
-    ev.attributes.insert(
-        erased_user_attribute(ScrubbedUserRole::Target).to_owned(),
-        Value::String(USER_ERASED_ON_REQUEST.to_owned()),
-    );
-    assert!(is_event_user_erased(
-        &ev.attributes,
-        ScrubbedUserRole::Target
-    ));
     clear_event_user_scrubbed(&mut ev.attributes, ScrubbedUserRole::Target);
 
     // locate_hashed_user_field: exact attr, body, substring attr, missing

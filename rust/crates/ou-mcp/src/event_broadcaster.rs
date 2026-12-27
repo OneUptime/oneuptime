@@ -29,7 +29,6 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Sha256;
-use subtle::ConstantTimeEq;
 use url::Url;
 use uuid::Uuid;
 
@@ -55,14 +54,6 @@ pub const AGENT_WEBHOOK_DEDUPE_NAMESPACE: &str = "mcp-agent-webhook-delivery";
 /// Delivery deduplication TTL in Valkey (24 hours).
 pub const AGENT_WEBHOOK_DEDUPE_TTL_SECONDS: u64 = 24 * 60 * 60;
 
-/// HMAC-SHA256 signature header (`sha256=<hex>`).
-pub const AGENT_WEBHOOK_SIGNATURE_HEADER: &str = "X-OneUptime-Signature-256";
-/// Event type header.
-pub const AGENT_WEBHOOK_EVENT_HEADER: &str = "X-OneUptime-Event";
-/// Event delivery ID header.
-pub const AGENT_WEBHOOK_DELIVERY_HEADER: &str = "X-OneUptime-Delivery";
-/// Event ISO-8601 timestamp header.
-pub const AGENT_WEBHOOK_TIMESTAMP_HEADER: &str = "X-OneUptime-Timestamp";
 /// Outbound webhook `User-Agent` header.
 pub const AGENT_WEBHOOK_USER_AGENT: &str = "OneUptime-MCP-EventWebhook/1.0";
 
@@ -115,19 +106,6 @@ pub fn sign_agent_webhook_payload(secret: &str, body: &str) -> String {
         }
         Err(_) => "sha256=".to_string(),
     }
-}
-
-/// Verifies `X-OneUptime-Signature-256` in constant time (`verifyAgentWebhookSignature`).
-pub fn verify_agent_webhook_signature(secret: &str, body: &str, signature_header: &str) -> bool {
-    if secret.is_empty() || signature_header.trim().is_empty() {
-        return false;
-    }
-    let expected = sign_agent_webhook_payload(secret, body);
-    let actual = signature_header.trim();
-    if expected.len() != actual.len() {
-        return false;
-    }
-    bool::from(expected.as_bytes().ct_eq(actual.as_bytes()))
 }
 
 fn normalize_project_key(project_id: &str) -> String {
@@ -184,11 +162,13 @@ impl WebhookDnsResolver for SystemWebhookDnsResolver {
 }
 
 /// Deterministic DNS resolver for tests (maps hostnames to fixed IPs without network access).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default, Clone)]
 pub struct StaticWebhookDnsResolver {
     records: HashMap<String, Vec<IpAddr>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl StaticWebhookDnsResolver {
     /// Creates an empty static DNS table.
     pub fn new() -> Self {
@@ -202,6 +182,7 @@ impl StaticWebhookDnsResolver {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl WebhookDnsResolver for StaticWebhookDnsResolver {
     async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
@@ -601,11 +582,6 @@ impl std::fmt::Debug for McpSseSubscription {
 }
 
 impl McpSseSubscription {
-    /// Unique identifier for this SSE subscriber.
-    pub fn subscriber_id(&self) -> &str {
-        &self.subscriber_id
-    }
-
     /// Number of events dropped due to subscriber backpressure.
     pub fn dropped_count(&self) -> u64 {
         self.dropped_count.load(Ordering::Relaxed)
@@ -706,6 +682,7 @@ impl McpEventBroadcaster {
     }
 
     /// Replaces the webhook persistence store.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_webhook_store(mut self, store: Arc<dyn AgentEventWebhookStore>) -> Self {
         self.webhook_store = store;
         self
@@ -718,6 +695,7 @@ impl McpEventBroadcaster {
     }
 
     /// Overrides the DNS resolver used by webhook SSRF validation (production defaults to OS DNS).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_dns_resolver(mut self, resolver: Arc<dyn WebhookDnsResolver>) -> Self {
         self.dns_resolver = resolver;
         self
@@ -736,6 +714,7 @@ impl McpEventBroadcaster {
     }
 
     /// Overrides outbound webhook retry delays (defaults to `[1000ms, 4000ms]`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
         self.retry_delays = delays;
         self
@@ -752,11 +731,6 @@ impl McpEventBroadcaster {
         let trimmed = url.into().trim().trim_end_matches('/').to_string();
         self.dashboard_client_url = (!trimmed.is_empty()).then_some(trimmed);
         self
-    }
-
-    /// Returns this replica's unique origin identifier (used to ignore own Pub/Sub echoes).
-    pub fn origin_instance_id(&self) -> &str {
-        &self.origin_instance_id
     }
 
     /// Returns the number of active SSE subscribers (overall or for a single `project_id`).
@@ -1682,6 +1656,20 @@ mod tests {
     use serde_json::json;
     use tokio::net::TcpListener;
 
+    impl McpSseSubscription {
+        /// Unique identifier for this SSE subscriber.
+        fn subscriber_id(&self) -> &str {
+            &self.subscriber_id
+        }
+    }
+
+    impl McpEventBroadcaster {
+        /// Returns this replica's unique origin identifier (used to ignore own Pub/Sub echoes).
+        fn origin_instance_id(&self) -> &str {
+            &self.origin_instance_id
+        }
+    }
+
     #[derive(Debug)]
     struct FailingPubSub;
 
@@ -1756,20 +1744,10 @@ mod tests {
 
     #[tokio::test]
     async fn signature_dns_url_validation_and_broadcaster_basics_cover_all_error_branches() {
-        assert!(!verify_agent_webhook_signature("", "body", "sha256=abc"));
-        assert!(!verify_agent_webhook_signature("secret", "body", "   "));
-        assert!(!verify_agent_webhook_signature(
-            "secret",
-            "body",
-            "sha256=short"
-        ));
-        let sig = sign_agent_webhook_payload("my-secret", "payload");
-        assert!(verify_agent_webhook_signature("my-secret", "payload", &sig));
-        assert!(!verify_agent_webhook_signature(
-            "other-secret",
-            "payload",
-            &sig
-        ));
+        assert_eq!(
+            sign_agent_webhook_payload("my-secret", "payload"),
+            "sha256=17a6a0f1aa8488df37ff73cb6df60ccafe1b24f84f14bec3f7163bf8bd68d6fc"
+        );
         assert!(is_retryable_agent_webhook_status(408));
         assert!(is_retryable_agent_webhook_status(429));
         assert!(is_retryable_agent_webhook_status(503));

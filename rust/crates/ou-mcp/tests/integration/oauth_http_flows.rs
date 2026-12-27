@@ -2333,11 +2333,12 @@ async fn one_credential_is_counted_wherever_it_comes_from() -> TestResult {
     ));
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
     let mut statuses = Vec::new();
-    // The same key, from three addresses and in three spellings (resolveCredentialKey).
+    // The same key, from four addresses and in four spellings (resolveCredentialKey).
     for (address, name, value) in [
         ("198.51.100.1", "x-api-key", "key-1"),
         ("198.51.100.2", "authorization", "BEARER  key-1"),
         ("198.51.100.3", "apikey", "key-1"),
+        ("198.51.100.4", "authorization", "Bearer\tkey-1"),
     ] {
         let (status, _, _) = send(
             &h.app,
@@ -2358,6 +2359,7 @@ async fn one_credential_is_counted_wherever_it_comes_from() -> TestResult {
         statuses,
         [
             StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS,
             StatusCode::TOO_MANY_REQUESTS,
             StatusCode::TOO_MANY_REQUESTS
         ]

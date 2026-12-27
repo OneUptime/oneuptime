@@ -7,9 +7,12 @@ use crate::catalog::InMemoryMcpBackend;
 use crate::catalog::{
     McpCatalog, McpToolAccess, McpToolBackend, ToolExecutionContext, WritePolicy,
 };
+#[cfg(any(test, feature = "testkit"))]
 use crate::closed_loop_events::McpClosedLoopEvent;
 use crate::consent::ProjectDirectory;
-use crate::event_broadcaster::{McpEventBroadcaster, McpEventPublishResult};
+use crate::event_broadcaster::McpEventBroadcaster;
+#[cfg(any(test, feature = "testkit"))]
+use crate::event_broadcaster::McpEventPublishResult;
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, BearerChallenge,
     McpOAuthSecret, McpOAuthServer, McpRateLimitBucket, OAuthError, RateLimitRefusal,
@@ -35,12 +38,12 @@ use ou_base_api::AuthResolver;
 #[cfg(any(test, feature = "testkit"))]
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::UserPermission;
+#[cfg(any(test, feature = "testkit"))]
 use ou_http_kit::sign_oneuptime_webhook;
 use ou_security::qs::FormRefusal;
 use ou_security::{
     CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit, JsonElementTally,
     RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
-    DEFAULT_REQUEST_BODY_BYTES,
 };
 use ou_wire::{
     build_error_response, is_valid_request_id, read_whole_numbers, ErrorField, ExceptionCode,
@@ -85,11 +88,6 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
 ];
 /// Latest protocol revision spoken by this server.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
-/// The most a JSON-RPC request body may be by default, as sent and once inflated (`1 MiB`: the
-/// App's ordinary limit, `ORDINARY_REQUEST_BODY_LIMIT`, which also holds it to 100,000 JSON
-/// values; [`McpState::with_request_body_limit`] sets another, as `REQUEST_BODY_MAX_BYTES` and
-/// `REQUEST_BODY_MAX_JSON_VALUES` do in Node).
-pub const MAX_MCP_BODY_BYTES: usize = DEFAULT_REQUEST_BODY_BYTES;
 /// SSE heartbeat comment interval on `GET /mcp/events` (`25 seconds`).
 pub const MCP_EVENTS_HEARTBEAT_SECS: u64 = 25;
 /// SSE client reconnect delay hint on `GET /mcp/events` (`5000 ms`).
@@ -98,6 +96,7 @@ pub const MCP_EVENTS_RETRY_MS: u64 = 5_000;
 /// Header name for MCP protocol version negotiation.
 pub const HEADER_MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
 /// Header name for optional MCP session lifecycle tracking.
+#[cfg(any(test, feature = "testkit"))]
 pub const HEADER_MCP_SESSION_ID: &str = "mcp-session-id";
 /// Header name for legacy OneUptime project/master API keys.
 pub const HEADER_X_API_KEY: &str = "x-api-key";
@@ -947,6 +946,7 @@ impl McpState {
     }
 
     /// Overrides the SSE heartbeat comment interval on `GET /mcp/events` (default 25s).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_sse_heartbeat_interval(mut self, interval: Duration) -> Self {
         self.sse_heartbeat_interval = interval.max(Duration::from_millis(10));
         self
@@ -972,12 +972,14 @@ impl McpState {
     }
 
     /// Returns a snapshot of recorded audit entries.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn audit_entries(&self) -> Vec<McpAuditEntry> {
         self.audit_log.read().iter().cloned().collect()
     }
 
     /// Publishes a closed-loop event through [`McpEventBroadcaster`] to local SSE streams,
     /// sibling replicas over Valkey Pub/Sub, and matching signed outbound webhooks.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn publish_closed_loop_event(
         &self,
         event: McpClosedLoopEvent,
@@ -986,6 +988,7 @@ impl McpState {
     }
 
     /// Computes a signed webhook payload header using `ou-http-kit::sign_oneuptime_webhook`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn sign_webhook_payload(secret: &str, body: &[u8]) -> String {
         sign_oneuptime_webhook(secret, body)
     }

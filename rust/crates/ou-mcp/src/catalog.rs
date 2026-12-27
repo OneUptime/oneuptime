@@ -516,7 +516,9 @@ pub struct McpCatalog {
     /// The tools OneUptime's MCP server offers that this one does not offer yet, each with why:
     /// never listed, and refused when called.
     not_offered: BTreeMap<String, WaitsOn>,
+    #[cfg(any(test, feature = "testkit"))]
     pg_mcp_table_count: usize,
+    #[cfg(any(test, feature = "testkit"))]
     ch_mcp_table_count: usize,
 }
 
@@ -580,7 +582,9 @@ impl McpCatalog {
             tools,
             by_name,
             not_offered,
+            #[cfg(any(test, feature = "testkit"))]
             pg_mcp_table_count: records.len(),
+            #[cfg(any(test, feature = "testkit"))]
             ch_mcp_table_count: telemetry.len(),
         }
     }
@@ -592,6 +596,7 @@ impl McpCatalog {
     }
 
     /// The names of OneUptime's MCP tools that this server does not offer yet, sorted.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn tools_not_offered_yet(&self) -> Vec<&str> {
         self.not_offered.keys().map(String::as_str).collect()
     }
@@ -602,11 +607,13 @@ impl McpCatalog {
     }
 
     /// Number of `@EnableMCP` Postgres tables compiled from `ou-schema-ir`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn pg_mcp_table_count(&self) -> usize {
         self.pg_mcp_table_count
     }
 
     /// Number of `@EnableMCP` ClickHouse tables compiled from `ou-schema-ir`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn ch_mcp_table_count(&self) -> usize {
         self.ch_mcp_table_count
     }

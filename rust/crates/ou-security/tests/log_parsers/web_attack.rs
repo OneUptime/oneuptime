@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use ou_security::log_parsers::access_log_format::{
     get_access_log_format_error, read_access_log_format, AccessLogFormatProblem,
-    KNOWN_ACCESS_LOG_FORMATS, MAX_ACCESS_LOG_FORMAT_LENGTH,
+    MAX_ACCESS_LOG_FORMAT_LENGTH,
 };
 use ou_security::log_parsers::client_address_trust::{
     get_address_slot_text, read_client_address_evidence, resolve_client_address,
@@ -34,6 +34,16 @@ use ou_security::log_parsers::{
 use serde_json::{json, Map, Value};
 
 use super::common::{line_of_spec, log_line, node_json, web_lines};
+
+/// nginx's own `main` format, as its configuration writes it.
+const NGINX_MAIN_FORMAT: &str = r#"log_format main '$remote_addr - $remote_user [$time_local] "$request" '
+                '$status $body_bytes_sent "$http_referer" '
+                '"$http_user_agent" "$http_x_forwarded_for"';"#;
+/// ingress-nginx's `upstreaminfo` format.
+const INGRESS_NGINX_FORMAT: &str = r#"log_format upstreaminfo '$remote_addr - $remote_user [$time_local] "$request" '
+    '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+    '$request_length $request_time [$proxy_upstream_name] [$proxy_alternative_upstream_name] $upstream_addr '
+    '$upstream_response_length $upstream_response_time $upstream_status $req_id';"#;
 
 #[test]
 fn each_web_line_is_one_web_attack_and_passes_the_prefilter() {
@@ -329,12 +339,12 @@ fn what_an_access_log_format_refuses_and_why() {
         assert_eq!(read_access_log_format(text), Err(AccessLogFormatProblem::HaproxyFormat), "{text}");
     }
 
-    for known in KNOWN_ACCESS_LOG_FORMATS {
+    for known in [NGINX_MAIN_FORMAT, INGRESS_NGINX_FORMAT] {
         assert!(
-            matches!(read_access_log_format(known.text), Ok(Some(_))),
-            "{}",
-            known.key
+            matches!(read_access_log_format(known), Ok(Some(_))),
+            "{known}"
         );
+        assert_eq!(get_access_log_format_error(known), None);
     }
 
     assert!(matches!(
@@ -350,10 +360,6 @@ fn what_an_access_log_format_refuses_and_why() {
         Err(AccessLogFormatProblem::NoField)
     );
 
-    assert_eq!(
-        get_access_log_format_error(KNOWN_ACCESS_LOG_FORMATS[0].text),
-        None
-    );
     assert_eq!(get_access_log_format_error(""), None);
     assert_eq!(
         get_access_log_format_error("option httplog").as_deref(),

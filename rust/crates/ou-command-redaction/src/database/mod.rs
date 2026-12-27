@@ -804,6 +804,7 @@ pub(super) fn looks_like_statement_units(text: &[u16]) -> bool {
 
 /// Node's `looksLikeSqlStatement`: does this text start (after white space, "(" and comments)
 /// like a statement?
+#[cfg(any(test, feature = "testkit"))]
 pub fn looks_like_sql_statement(text: &str) -> bool {
     looks_like_statement_units(&units_of(text))
 }

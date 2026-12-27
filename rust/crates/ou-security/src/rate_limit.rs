@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "testkit"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -44,18 +45,18 @@ mod feed_and_notification_limiters;
 pub use auth_limiters::{
     FormRateLimit, FormRateLimitBucket, FormRateLimitConfig, FormRateLimitScope,
     IdentityBucketConfig, IdentityRateLimit, IdentityRateLimitBucket, IdentityRateLimitConfig,
-    IdentityRateLimitScope, McpOAuthRateLimit, McpOAuthRateLimitBucket, McpOAuthRateLimitConfig,
+    IdentityRateLimitScope, McpOAuthRateLimitBucket, McpOAuthRateLimitConfig,
 };
 pub use feed_and_notification_limiters::{
-    mcp_oauth_rate_limit_middleware, resolve_subscriber_notification_user_key,
-    OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
-    OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
-    PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope, SecurityBlocklistFeedRateLimit,
-    SecurityBlocklistFeedRateLimitScope, SubscriberNotificationPreviewRateLimit,
-    SubscriberNotificationRateLimitScope, SubscriberNotificationTestSendRateLimit,
-    VerificationBucketConfig, VerificationCodeRateLimit, VerificationCodeRateLimitBucket,
-    VerificationCodeRateLimitConfig, VerificationCodeRateLimitScope, WrongClusterKeyLimit,
-    WrongClusterKeyRefusal, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+    resolve_subscriber_notification_user_key, OnCallCalendarFeedRateLimit,
+    OnCallCalendarFeedRateLimitConfig, OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit,
+    PublicDashboardRateLimitBucket, PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope,
+    SecurityBlocklistFeedRateLimit, SecurityBlocklistFeedRateLimitScope,
+    SubscriberNotificationPreviewRateLimit, SubscriberNotificationRateLimitScope,
+    SubscriberNotificationTestSendRateLimit, VerificationBucketConfig, VerificationCodeRateLimit,
+    VerificationCodeRateLimitBucket, VerificationCodeRateLimitConfig,
+    VerificationCodeRateLimitScope, WrongClusterKeyLimit, WrongClusterKeyRefusal,
+    SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
 
 /// Fixed-window TTL multiplier so boundary requests never observe a prematurely evicted key.
@@ -98,11 +99,13 @@ impl Clock for SystemClock {
 }
 
 /// Controllable clock for unit and integration tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 pub struct ManualClock {
     now_ms: AtomicU64,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl ManualClock {
     /// Creates a manual clock initialized to `initial_ms`.
     pub fn new(initial_ms: u64) -> Self {
@@ -122,6 +125,7 @@ impl ManualClock {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Clock for ManualClock {
     fn now_ms(&self) -> u64 {
         self.now_ms.load(Ordering::SeqCst)
@@ -243,6 +247,7 @@ impl InMemoryRateLimitStore {
     }
 
     /// Returns the stored expiry timestamp in milliseconds for `key`, if live (for testing).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn counter_expires_at_ms(&self, key: &str) -> Option<u64> {
         let now = self.clock.now_ms();
         self.counters
@@ -519,6 +524,7 @@ impl CacheRateLimitStore {
     }
 
     /// Overrides the clock source for deterministic testing.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
@@ -1058,18 +1064,6 @@ async fn count_uncounted_client_request<S: Copy>(
     }
 
     Ok(None)
-}
-
-/// The token of an `Authorization` value `/^Bearer\s+(.+)$/i` matches, trimmed, as
-/// `McpOAuthRateLimit.resolveCredentialKey` reads it; `None` for any other value.
-fn bearer_token(authorization: &str) -> Option<&str> {
-    let scheme = authorization.get(..6)?;
-    let rest = authorization.get(6..)?;
-    let token = rest.trim();
-    (scheme.eq_ignore_ascii_case("bearer")
-        && rest.starts_with(char::is_whitespace)
-        && !token.is_empty())
-    .then_some(token)
 }
 
 /// Builds a standardized HTTP 429 (`Retry-After`) or 503 JSON error response, in the

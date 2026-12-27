@@ -26,9 +26,6 @@ use crate::record_reading::SecurityRecordReading;
 const AUTHENTICATION: i32 = 3002;
 const API_ACTIVITY: i32 = 6003;
 
-/// The product name stamped on Google Cloud Audit Logs events.
-pub const GOOGLE_CLOUD_AUDIT_PRODUCT_NAME: &str = "Google Cloud Audit Logs";
-
 /// How an `AuditLog` payload names its type (`AUDIT_LOG_TYPE_MARKER`).
 pub const AUDIT_LOG_TYPE_MARKER: &str = "google.cloud.audit.auditlog";
 

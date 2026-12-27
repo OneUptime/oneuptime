@@ -47,9 +47,7 @@ pub mod web_attack;
 pub mod windows;
 pub mod windows_record;
 
-pub use client_address_trust::{
-    to_trusted_proxies, NetworkAddressBlock, TrustedProxies, NO_TRUSTED_PROXIES,
-};
+pub use client_address_trust::{to_trusted_proxies, NetworkAddressBlock, TrustedProxies};
 pub use format::{
     SecurityLogFormat, SECURITY_LOG_FORMATS, SECURITY_LOG_FORMAT_ATTRIBUTE,
     SECURITY_LOG_ID_ATTRIBUTE, SECURITY_LOG_SOURCE_ATTRIBUTE, SECURITY_LOG_SOURCE_VALUE,
@@ -86,11 +84,6 @@ const PARSERS: [LogLineParser; 13] = [
     sudo::parse,
     web_attack::parse,
 ];
-
-/// Every format [`parse_security_log_line`] reads (all 15 `SecurityLogFormat` variants).
-pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
-    &SECURITY_LOG_FORMATS
-}
 
 /// `SecurityLogParser.parse`: the security events one log line holds.
 pub fn parse_security_log_line(line: &SecurityLogLine) -> Vec<NormalizedEvent> {

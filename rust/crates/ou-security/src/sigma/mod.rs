@@ -24,6 +24,7 @@ use crate::log_parsers::js::{js_number_to_string, js_string_to_number};
 use std::collections::BTreeMap;
 use std::fmt;
 
+#[cfg(any(test, feature = "testkit"))]
 pub use rule::parse_rule;
 pub use rule_set::{parse_definition, SigmaRuleIndex};
 pub use watchlists::{SigmaWatchlist, SigmaWatchlists};

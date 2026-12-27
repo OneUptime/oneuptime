@@ -1,12 +1,7 @@
 //! Identity, public form, and MCP OAuth fixed-window rate limiters.
 
 use crate::node_text::{is_hyphenated_uuid, js_trim};
-use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
-use axum::response::IntoResponse;
-use axum::Json;
 use ou_config::EnvSource;
-use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -294,6 +289,7 @@ impl IdentityRateLimit {
     }
 
     /// Returns the bucket configuration for `bucket`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn bucket_config(&self, bucket: IdentityRateLimitBucket) -> IdentityBucketConfig {
         self.config.bucket(bucket)
     }
@@ -361,33 +357,6 @@ impl IdentityRateLimit {
                 is_first_rejection_in_window: refusal.is_first_refusal_in_window,
             },
             Err(_) => RateLimitDecision::CounterUnavailable,
-        }
-    }
-
-    /// Evaluates a request and returns `None` when allowed or `Some(Response)` (`429`/`503`).
-    /// Identity routes always fail closed (`503`) on store outage.
-    pub async fn enforce(
-        &self,
-        bucket: IdentityRateLimitBucket,
-        account_key: &str,
-        client_ip: &str,
-    ) -> Option<Response<Body>> {
-        let (msg_429, msg_503) = bucket.refusal_messages();
-        match self.consume(bucket, account_key, client_ip).await {
-            RateLimitDecision::Allowed => None,
-            RateLimitDecision::RateLimited {
-                retry_after_seconds,
-                ..
-            } => Some(build_rate_limit_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                msg_429,
-                Some(retry_after_seconds),
-            )),
-            RateLimitDecision::CounterUnavailable => Some(build_rate_limit_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                msg_503,
-                None,
-            )),
         }
     }
 }
@@ -628,42 +597,6 @@ impl FormRateLimit {
         }
     }
 
-    /// Enforces `Read` (fail-open) or `Submit` (fail-closed `503`).
-    pub async fn enforce(
-        &self,
-        bucket: FormRateLimitBucket,
-        form_key: &str,
-        client_ip: &str,
-    ) -> Option<Response<Body>> {
-        match self.consume(bucket, form_key, client_ip).await {
-            RateLimitDecision::Allowed => None,
-            RateLimitDecision::RateLimited {
-                retry_after_seconds,
-                ..
-            } => {
-                let msg = match bucket {
-                    FormRateLimitBucket::Read => "Too many requests. Please try again later.",
-                    FormRateLimitBucket::Submit => {
-                        "Too many submissions from your network. Please wait a few minutes and try again."
-                    }
-                };
-                Some(build_rate_limit_response(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    msg,
-                    Some(retry_after_seconds),
-                ))
-            }
-            RateLimitDecision::CounterUnavailable => match bucket {
-                FormRateLimitBucket::Read => None, // fail-open
-                FormRateLimitBucket::Submit => Some(build_rate_limit_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Submissions cannot be accepted right now. Please try again in a few minutes.",
-                    None,
-                )),
-            },
-        }
-    }
-
     /// Post-validation per-form hourly submission ceiling (`60/form/hr`, fail-closed `503`).
     pub async fn reserve_form_submission(
         &self,
@@ -725,10 +658,10 @@ impl FormRateLimit {
 }
 
 // ============================================================================
-// 3. McpOAuthRateLimit (`mcpoauth:rl:`, 15m)
+// 3. The limits of the MCP server (`McpOAuthRateLimit.ts`)
 // ============================================================================
 
-/// Buckets for `McpOAuthRateLimit`.
+/// What the MCP server counts requests of apart from each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum McpOAuthRateLimitBucket {
     /// `authorize` (300/15m, fail-open).
@@ -770,7 +703,7 @@ impl McpOAuthRateLimitBucket {
     }
 }
 
-/// Configuration for `McpOAuthRateLimit`.
+/// The limits of the MCP server that are settings: those of `POST /mcp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpOAuthRateLimitConfig {
     /// Window for `McpRequest` (default `900s`).
@@ -808,29 +741,6 @@ impl McpOAuthRateLimitConfig {
             ),
         }
     }
-}
-
-/// MCP OAuth & JSON-RPC rate limiter (`mcpoauth:rl:`).
-#[derive(Debug, Clone)]
-pub struct McpOAuthRateLimit {
-    /// Redis/store key prefix (`"mcpoauth:rl:"`).
-    pub key_prefix: &'static str,
-    store: Arc<dyn RateLimitStore>,
-    config: McpOAuthRateLimitConfig,
-}
-
-impl McpOAuthRateLimit {
-    /// Exact key prefix matching `McpOAuthRateLimit.ts`.
-    pub const KEY_PREFIX: &'static str = "mcpoauth:rl:";
-
-    /// Creates a new `McpOAuthRateLimit`.
-    pub fn new(store: Arc<dyn RateLimitStore>, config: McpOAuthRateLimitConfig) -> Self {
-        Self {
-            key_prefix: Self::KEY_PREFIX,
-            store,
-            config,
-        }
-    }
 
     /// Returns `(window_seconds, per_ip_limit, optional_per_key_limit)`.
     pub fn bucket_limits(&self, bucket: McpOAuthRateLimitBucket) -> (u64, u64, Option<u64>) {
@@ -841,185 +751,10 @@ impl McpOAuthRateLimit {
             McpOAuthRateLimitBucket::Revoke => (15 * 60, 600, None),
             McpOAuthRateLimitBucket::Consent => (15 * 60, 600, None),
             McpOAuthRateLimitBucket::McpRequest => (
-                self.config.mcp_request_window_seconds,
-                self.config.mcp_request_per_ip,
-                Some(self.config.mcp_request_per_key),
+                self.mcp_request_window_seconds,
+                self.mcp_request_per_ip,
+                Some(self.mcp_request_per_key),
             ),
         }
     }
-
-    /// Derives a 32-hex-char SHA-256 identifier from `x-api-key`, `apikey`, or
-    /// `Authorization: Bearer <token>` so raw credentials are never written to Redis keys.
-    pub fn resolve_credential_key(headers: &HeaderMap) -> Option<String> {
-        let single = |name: &str| -> Option<String> {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        };
-
-        let credential = match single("x-api-key").or_else(|| single("apikey")) {
-            Some(key) => key,
-            None => {
-                let auth = single("authorization")?;
-                bearer_token(&auth).unwrap_or(&auth).to_string()
-            }
-        };
-        let digest = hex::encode(Sha256::digest(credential.as_bytes()));
-        Some(digest[..32].to_string())
-    }
-
-    /// Consumes one request in `bucket` for `client_ip` and optional hashed `credential_key`.
-    pub async fn consume(
-        &self,
-        bucket: McpOAuthRateLimitBucket,
-        client_ip: &str,
-        credential_key: Option<&str>,
-    ) -> RateLimitDecision<McpOAuthRateLimitBucket> {
-        let (window_seconds, ip_limit, per_key_limit) = self.bucket_limits(bucket);
-        let now_ms = self.store.now_ms();
-        let window_idx = window_index_for(now_ms, window_seconds);
-        let ttl = window_seconds.saturating_mul(RATE_LIMIT_TTL_MULTIPLIER);
-        let b = bucket.as_str();
-
-        let mut fixed = Vec::new();
-        if let (Some(key_limit), Some(cred)) = (per_key_limit, credential_key) {
-            fixed.push(FixedCounterSpec {
-                scope: bucket,
-                key: format!("{}{b}:key:{cred}:{window_idx}", self.key_prefix),
-                limit: key_limit,
-            });
-        }
-
-        let counters = [ClientCounterSpec {
-            scope: bucket,
-            limit: ip_limit,
-            ipv6_network_limit: None,
-            key_prefix: format!("{}{b}:", self.key_prefix),
-            window_index: window_idx,
-        }];
-
-        match count_client_request(self.store.as_ref(), client_ip, ttl, &fixed, &counters).await {
-            Ok(None) => RateLimitDecision::Allowed,
-            Ok(Some(refusal)) => RateLimitDecision::RateLimited {
-                scope: refusal.scope,
-                retry_after_seconds: seconds_until_window_end(now_ms, window_seconds),
-                ipv6_network_64: refusal.ipv6_network_64,
-                is_first_rejection_in_window: refusal.is_first_refusal_in_window,
-            },
-            Err(_) => RateLimitDecision::CounterUnavailable,
-        }
-    }
-
-    /// Enforces the bucket (`Register` fails closed `503`; all others fail open),
-    /// refusing as the route Node mounts the bucket on refuses
-    /// (`McpOAuthRateLimit.getMiddleware`'s `onRejected`):
-    ///
-    /// - `Authorize`: the authorization page's plain text, never stored
-    ///   (`rejectAuthorization` in `OAuthRoutes.ts`);
-    /// - `Token`, `Register`, `Revoke`: the OAuth back-channel's
-    ///   `{ error, error_description }`, never stored (`rejectAsOAuthError`);
-    /// - `Consent`: the API's own `{ message }` (`rejectAsApiError`);
-    /// - `McpRequest`: a JSON-RPC error (`RouteHandler.ts`).
-    ///
-    /// A `429` carries `Retry-After`, which Node's middleware sets before the
-    /// route refuses. Only `Register` fails closed, and its route refuses as the
-    /// OAuth back-channel does.
-    pub async fn enforce(
-        &self,
-        bucket: McpOAuthRateLimitBucket,
-        client_ip: &str,
-        credential_key: Option<&str>,
-    ) -> Option<Response<Body>> {
-        match self.consume(bucket, client_ip, credential_key).await {
-            RateLimitDecision::Allowed => None,
-            RateLimitDecision::RateLimited {
-                retry_after_seconds,
-                ..
-            } => {
-                let mut refusal = mcp_oauth_too_many_requests(bucket);
-                refusal.headers_mut().insert(
-                    header::RETRY_AFTER,
-                    HeaderValue::from(retry_after_seconds.max(1)),
-                );
-                Some(refusal)
-            }
-            RateLimitDecision::CounterUnavailable => bucket.fails_closed().then(|| {
-                mcp_oauth_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "temporarily_unavailable",
-                    "The authorization server is temporarily unavailable. Please try again later.",
-                )
-            }),
-        }
-    }
-}
-
-/// What every MCP OAuth route says when it refuses for too many requests
-/// (`TOO_MANY_REQUESTS_DESCRIPTION` in `OAuthRoutes.ts`).
-pub(super) const MCP_OAUTH_TOO_MANY_REQUESTS: &str = "Too many requests. Please try again later.";
-
-/// The `429` the route `bucket` is mounted on answers in Node, without its
-/// `Retry-After`.
-pub(super) fn mcp_oauth_too_many_requests(bucket: McpOAuthRateLimitBucket) -> Response<Body> {
-    match bucket {
-        McpOAuthRateLimitBucket::Authorize => {
-            let mut refusal = (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                MCP_OAUTH_TOO_MANY_REQUESTS,
-            )
-                .into_response();
-            set_oauth_no_store(refusal.headers_mut());
-            refusal
-        }
-        McpOAuthRateLimitBucket::Token
-        | McpOAuthRateLimitBucket::Register
-        | McpOAuthRateLimitBucket::Revoke => mcp_oauth_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_requests",
-            MCP_OAUTH_TOO_MANY_REQUESTS,
-        ),
-        McpOAuthRateLimitBucket::Consent => build_rate_limit_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            MCP_OAUTH_TOO_MANY_REQUESTS,
-            None,
-        ),
-        McpOAuthRateLimitBucket::McpRequest => (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({
-                "jsonrpc": "2.0",
-                "error": {
-                    "code": -32000,
-                    "message": "Too many MCP requests. Please try again later.",
-                },
-                "id": null,
-            })),
-        )
-            .into_response(),
-    }
-}
-
-/// An OAuth back-channel error as `OAuthHttp.sendError` answers it: its
-/// `{ error, error_description }`, never stored.
-pub(super) fn mcp_oauth_error(
-    status: StatusCode,
-    error: &str,
-    description: &str,
-) -> Response<Body> {
-    let mut refusal = (
-        status,
-        Json(serde_json::json!({ "error": error, "error_description": description })),
-    )
-        .into_response();
-    set_oauth_no_store(refusal.headers_mut());
-    refusal
-}
-
-/// `OAuthHttp.setNoStore`.
-pub(super) fn set_oauth_no_store(headers: &mut HeaderMap) {
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
 }

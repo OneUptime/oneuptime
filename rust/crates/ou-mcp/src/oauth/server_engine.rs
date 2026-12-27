@@ -7,7 +7,9 @@ use base64::engine::DecodePaddingMode;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::StatusCode;
 use ou_base_api::SsoEvidence;
-use ou_security::{sign_mcp_delegation_token, verify_mcp_delegation_token, McpDelegationClaims};
+#[cfg(any(test, feature = "testkit"))]
+use ou_security::verify_mcp_delegation_token;
+use ou_security::{sign_mcp_delegation_token, McpDelegationClaims};
 #[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1339,6 +1341,7 @@ impl McpOAuthServer {
 
     /// The claims of a `McpDelegationToken` this server minted, read as the API reads them
     /// (`McpDelegationToken.verify`): one that is not, or is no longer, current is refused.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn verify_delegation_token(
         &self,
         raw_token: &str,

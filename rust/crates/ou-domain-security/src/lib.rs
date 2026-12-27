@@ -9,7 +9,9 @@ pub mod automatic_response;
 pub mod executors;
 pub mod playbook;
 
-pub use executors::{register_executors, register_executors_with_code_tasks};
+#[cfg(any(test, feature = "testkit"))]
+pub use executors::register_executors;
+pub use executors::register_executors_with_code_tasks;
 
 use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};

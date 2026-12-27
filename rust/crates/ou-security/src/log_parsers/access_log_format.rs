@@ -765,28 +765,3 @@ pub fn read_access_log_fields(
 
     Some(fields)
 }
-
-/// A format people use, as its configuration writes it (`KNOWN_ACCESS_LOG_FORMATS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KnownAccessLogFormat {
-    /// Its key.
-    pub key: &'static str,
-    /// Its name.
-    pub name: &'static str,
-    /// Its text.
-    pub text: &'static str,
-}
-
-/// nginx's main format and ingress-nginx's upstreaminfo.
-pub const KNOWN_ACCESS_LOG_FORMATS: [KnownAccessLogFormat; 2] = [
-    KnownAccessLogFormat {
-        key: "nginx-main",
-        name: "nginx main",
-        text: "log_format main '$remote_addr - $remote_user [$time_local] \"$request\" '\n                '$status $body_bytes_sent \"$http_referer\" '\n                '\"$http_user_agent\" \"$http_x_forwarded_for\"';",
-    },
-    KnownAccessLogFormat {
-        key: "ingress-nginx-upstreaminfo",
-        name: "ingress-nginx upstreaminfo",
-        text: "log_format upstreaminfo '$remote_addr - $remote_user [$time_local] \"$request\" '\n    '$status $body_bytes_sent \"$http_referer\" \"$http_user_agent\" '\n    '$request_length $request_time [$proxy_upstream_name] [$proxy_alternative_upstream_name] $upstream_addr '\n    '$upstream_response_length $upstream_response_time $upstream_status $req_id';",
-    },
-];

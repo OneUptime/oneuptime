@@ -36,13 +36,6 @@ pub const AZURE_STORAGE_PRODUCT_NAME: &str = "Azure Storage";
 /// Product name stamped on Azure SQL events (`AZURE_SQL_PRODUCT_NAME`).
 pub const AZURE_SQL_PRODUCT_NAME: &str = "Azure SQL";
 
-/// The products Azure resource audit log events carry (`AZURE_RESOURCE_LOG_PRODUCT_NAMES`).
-pub const AZURE_RESOURCE_LOG_PRODUCT_NAMES: [&str; 3] = [
-    AZURE_KEY_VAULT_PRODUCT_NAME,
-    AZURE_STORAGE_PRODUCT_NAME,
-    AZURE_SQL_PRODUCT_NAME,
-];
-
 /// Which of the three Azure resource audit log services a record belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AzureResourceLogService {
@@ -195,11 +188,6 @@ pub fn get_azure_resource_log_service(record: &JsObject) -> Option<AzureResource
         return Some(AzureResourceLogService::Sql);
     }
     None
-}
-
-/// `isAzureResourceLogRecord`.
-pub fn is_azure_resource_log_record(record: &JsObject) -> bool {
-    get_azure_resource_log_service(record).is_some()
 }
 
 // ---------- deterministic record UID ----------

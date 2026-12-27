@@ -832,6 +832,7 @@ pub fn redirect_uri_matches(requested: &str, registered: &str) -> bool {
 
 /// Validates a redirect URI for registration: the URI itself, or `invalid_redirect_uri`
 /// saying why not.
+#[cfg(any(test, feature = "testkit"))]
 pub fn validate_redirect_uri(uri: &str) -> Result<String, OAuthError> {
     match redirect_uri_problem(uri) {
         None => Ok(uri.to_string()),

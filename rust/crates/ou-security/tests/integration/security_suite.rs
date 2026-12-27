@@ -4,8 +4,8 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::response::IntoResponse;
-use axum::routing::{get, options, post};
-use axum::{Extension, Router};
+use axum::routing::{get, post};
+use axum::Router;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -22,6 +22,17 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tower::ServiceExt as _;
+
+/// Whether an attempt is one too many, which says when the next is taken.
+fn is_over_limit<S>(decision: &RateLimitDecision<S>) -> bool {
+    matches!(
+        decision,
+        RateLimitDecision::RateLimited {
+            retry_after_seconds: 1..,
+            ..
+        }
+    )
+}
 
 #[derive(Debug)]
 struct FailingRateLimitStore;
@@ -540,27 +551,18 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
             .per_account_limit,
         2
     );
-    assert!(id_rl
-        .enforce(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1")
-        .await
-        .is_none());
-    assert!(id_rl
-        .enforce(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1")
-        .await
-        .is_none());
-    let resp429 = id_rl
-        .enforce(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1")
-        .await
-        .ok_or("expected 429")?;
-    assert_eq!(resp429.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(resp429.headers().contains_key(header::RETRY_AFTER));
+    let login = || id_rl.consume(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1");
+    assert_eq!(login().await, RateLimitDecision::Allowed);
+    assert_eq!(login().await, RateLimitDecision::Allowed);
+    assert!(is_over_limit(&login().await));
 
     let id_fail = IdentityRateLimit::new(failing.clone(), IdentityRateLimitConfig::default());
-    let resp503 = id_fail
-        .enforce(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1")
-        .await
-        .ok_or("expected 503")?;
-    assert_eq!(resp503.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        id_fail
+            .consume(IdentityRateLimitBucket::Login, "u@e.co", "203.0.113.1")
+            .await,
+        RateLimitDecision::CounterUnavailable
+    );
 
     // 2. FormRateLimit (read fail-open, submit fail-closed, post-validation, file bytes, fallback env)
     let form_env = EnvSource::from_pairs([
@@ -588,25 +590,11 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
     );
     assert_eq!(FormRateLimit::resolve_custom_domain_key(None), "invalid");
 
-    assert!(form_rl
-        .enforce(FormRateLimitBucket::Read, "k:a", "203.0.113.2")
-        .await
-        .is_none());
-    let f_read_429 = form_rl
-        .enforce(FormRateLimitBucket::Read, "k:a", "203.0.113.2")
-        .await
-        .ok_or("429")?;
-    assert_eq!(f_read_429.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    assert!(form_rl
-        .enforce(FormRateLimitBucket::Submit, "k:a", "203.0.113.2")
-        .await
-        .is_none());
-    let f_sub_429 = form_rl
-        .enforce(FormRateLimitBucket::Submit, "k:a", "203.0.113.2")
-        .await
-        .ok_or("429")?;
-    assert_eq!(f_sub_429.status(), StatusCode::TOO_MANY_REQUESTS);
+    for bucket in [FormRateLimitBucket::Read, FormRateLimitBucket::Submit] {
+        let ask = || form_rl.consume(bucket, "k:a", "203.0.113.2");
+        assert_eq!(ask().await, RateLimitDecision::Allowed);
+        assert!(is_over_limit(&ask().await), "{bucket:?}");
+    }
 
     // Post-validation per-form ceiling
     assert_eq!(
@@ -649,19 +637,13 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         RateLimitDecision::Allowed
     );
 
-    // Form fail-open on Read vs fail-closed 503 on Submit / reserve
+    // A form whose counter cannot be reached
     let form_fail = FormRateLimit::new(failing.clone(), FormRateLimitConfig::default());
-    assert!(form_fail
-        .enforce(FormRateLimitBucket::Read, "k:a", "203.0.113.2")
-        .await
-        .is_none());
     assert_eq!(
         form_fail
-            .enforce(FormRateLimitBucket::Submit, "k:a", "203.0.113.2")
-            .await
-            .ok_or("503")?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+            .consume(FormRateLimitBucket::Submit, "k:a", "203.0.113.2")
+            .await,
+        RateLimitDecision::CounterUnavailable
     );
     assert_eq!(
         form_fail.reserve_form_submission(Some(share_uuid)).await,
@@ -674,100 +656,23 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         RateLimitDecision::CounterUnavailable
     );
 
-    // 3. McpOAuthRateLimit (all 6 buckets, Register fail-closed, credential SHA-256 keying + Axum middleware)
-    let mcp_env = EnvSource::from_pairs([
+    // 3. The limits of the MCP server's six buckets
+    let mcp_limits = McpOAuthRateLimitConfig::from_env(&EnvSource::from_pairs([
         ("MCP_REQUEST_RATE_LIMIT_PER_IP_PER_WINDOW", "10"),
         ("MCP_REQUEST_RATE_LIMIT_PER_KEY_PER_WINDOW", "2"),
-    ]);
-    let mcp_rl = Arc::new(McpOAuthRateLimit::new(
-        store.clone(),
-        McpOAuthRateLimitConfig::from_env(&mcp_env),
-    ));
-    let _ = McpOAuthRateLimitConfig::default();
-    for b in [
-        McpOAuthRateLimitBucket::Authorize,
-        McpOAuthRateLimitBucket::Token,
-        McpOAuthRateLimitBucket::Register,
-        McpOAuthRateLimitBucket::Revoke,
-        McpOAuthRateLimitBucket::Consent,
-        McpOAuthRateLimitBucket::McpRequest,
+    ]));
+    for (bucket, limits) in [
+        (McpOAuthRateLimitBucket::Authorize, (900, 300, None)),
+        (McpOAuthRateLimitBucket::Token, (900, 1200, None)),
+        (McpOAuthRateLimitBucket::Register, (900, 60, None)),
+        (McpOAuthRateLimitBucket::Revoke, (900, 600, None)),
+        (McpOAuthRateLimitBucket::Consent, (900, 600, None)),
+        (McpOAuthRateLimitBucket::McpRequest, (900, 10, Some(2))),
     ] {
-        assert!(!b.as_str().is_empty());
-        let (w, lim, _) = mcp_rl.bucket_limits(b);
-        assert!(w > 0 && lim > 0);
+        assert_eq!(mcp_limits.bucket_limits(bucket), limits, "{bucket:?}");
+        let is_registration = bucket == McpOAuthRateLimitBucket::Register;
+        assert_eq!(bucket.fails_closed(), is_registration, "{bucket:?}");
     }
-    let mut h_api = HeaderMap::new();
-    h_api.insert("x-api-key", HeaderValue::from_static("secret-key"));
-    let k1 = McpOAuthRateLimit::resolve_credential_key(&h_api).ok_or("cred key")?;
-    assert_eq!(k1.len(), 32);
-    let mut h_bearer = HeaderMap::new();
-    h_bearer.insert(
-        "authorization",
-        HeaderValue::from_static("Bearer secret-key"),
-    );
-    assert_eq!(
-        McpOAuthRateLimit::resolve_credential_key(&h_bearer),
-        Some(k1.clone())
-    );
-    let mut h_raw_auth = HeaderMap::new();
-    h_raw_auth.insert("authorization", HeaderValue::from_static("raw-token"));
-    assert!(McpOAuthRateLimit::resolve_credential_key(&h_raw_auth).is_some());
-    assert_eq!(
-        McpOAuthRateLimit::resolve_credential_key(&HeaderMap::new()),
-        None
-    );
-
-    // Axum middleware test for McpRequest per-key limit (limit 2)
-    let mcp_clone = mcp_rl.clone();
-    let app = Router::new()
-        .route("/mcp", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            mcp_oauth_rate_limit_middleware(
-                mcp_clone.clone(),
-                McpOAuthRateLimitBucket::McpRequest,
-                ClientIpResolver::default(),
-                req,
-                next,
-            )
-        }));
-    for expected in [
-        StatusCode::OK,
-        StatusCode::OK,
-        StatusCode::TOO_MANY_REQUESTS,
-    ] {
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri("/mcp")
-            .header("x-forwarded-for", "203.0.113.9")
-            .header("apikey", "mcp-key-1")
-            .body(Body::empty())?;
-        let resp = app.clone().oneshot(req).await?;
-        assert_eq!(resp.status(), expected);
-    }
-    let mcp_fail = McpOAuthRateLimit::new(failing.clone(), McpOAuthRateLimitConfig::default());
-    assert!(mcp_fail
-        .enforce(McpOAuthRateLimitBucket::Authorize, "203.0.113.1", None)
-        .await
-        .is_none());
-    // Only registration fails closed, and refuses as the OAuth back-channel does.
-    let unavailable = mcp_fail
-        .enforce(McpOAuthRateLimitBucket::Register, "203.0.113.1", None)
-        .await
-        .ok_or("503")?;
-    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(unavailable.headers().get("retry-after").is_none());
-    assert_eq!(
-        unavailable.headers().get("cache-control"),
-        Some(&HeaderValue::from_static("no-store"))
-    );
-    let body = axum::body::to_bytes(unavailable.into_body(), 1 << 16).await?;
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&body)?,
-        serde_json::json!({
-            "error": "temporarily_unavailable",
-            "error_description": "The authorization server is temporarily unavailable. Please try again later.",
-        })
-    );
 
     // 4. OnCallCalendarFeedRateLimit
     let valid_token = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789_"; // 43 chars
@@ -856,45 +761,17 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         PublicDashboardRateLimitBucket::MasterPassword,
         PublicDashboardRateLimitBucket::StatusPageMasterPassword,
     ] {
-        assert!(pd_rl.enforce(bucket, "id:x", "203.0.113.6").await.is_none());
-        assert_eq!(
-            pd_rl
-                .enforce(bucket, "id:x", "203.0.113.6")
-                .await
-                .ok_or("429")?
-                .status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
+        let ask = || pd_rl.consume(bucket, "id:x", "203.0.113.6");
+        assert_eq!(ask().await, RateLimitDecision::Allowed);
+        assert!(is_over_limit(&ask().await), "{bucket:?}");
     }
     let pd_fail =
         PublicDashboardRateLimit::new(failing.clone(), PublicDashboardRateLimitConfig::default());
-    assert!(pd_fail
-        .enforce(PublicDashboardRateLimitBucket::Read, "id:x", "203.0.113.6")
-        .await
-        .is_none());
     assert_eq!(
         pd_fail
-            .enforce(
-                PublicDashboardRateLimitBucket::MasterPassword,
-                "id:x",
-                "203.0.113.6"
-            )
-            .await
-            .ok_or("503")?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        pd_fail
-            .enforce(
-                PublicDashboardRateLimitBucket::StatusPageMasterPassword,
-                "id:x",
-                "203.0.113.6"
-            )
-            .await
-            .ok_or("503")?
-            .status(),
-        StatusCode::SERVICE_UNAVAILABLE
+            .consume(PublicDashboardRateLimitBucket::Read, "id:x", "203.0.113.6")
+            .await,
+        RateLimitDecision::CounterUnavailable
     );
 
     // 6. SubscriberNotificationPreviewRateLimit (60/10m, fail-open)
@@ -995,28 +872,23 @@ async fn all_eight_rate_limiters_and_wrong_cluster_key_limit(
         VerificationCodeRateLimitBucket::Resend,
         VerificationCodeRateLimitBucket::Add,
     ] {
-        assert!(vc_rl.enforce(b, "i1", "u1", "203.0.113.7").await.is_none());
-        assert_eq!(
-            vc_rl
-                .enforce(b, "i1", "u1", "203.0.113.7")
-                .await
-                .ok_or("429")?
-                .status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
+        let ask = || vc_rl.consume(b, "i1", "u1", "203.0.113.7");
+        assert_eq!(ask().await, RateLimitDecision::Allowed);
+        assert!(is_over_limit(&ask().await), "{b:?}");
     }
-    assert!(VerificationCodeRateLimit::new(
-        failing.clone(),
-        VerificationCodeRateLimitConfig::default()
-    )
-    .enforce(
-        VerificationCodeRateLimitBucket::Verify,
-        "i1",
-        "u1",
-        "203.0.113.7"
-    )
-    .await
-    .is_none());
+    let vc_fail =
+        VerificationCodeRateLimit::new(failing.clone(), VerificationCodeRateLimitConfig::default());
+    assert_eq!(
+        vc_fail
+            .consume(
+                VerificationCodeRateLimitBucket::Verify,
+                "i1",
+                "u1",
+                "203.0.113.7"
+            )
+            .await,
+        RateLimitDecision::CounterUnavailable
+    );
 
     // 9. WrongClusterKeyLimit (10 distinct/IP, 100/IPv6 /64, private IPs exempt, fail-open)
     let wkl = WrongClusterKeyLimit::new(store.clone());
@@ -1206,28 +1078,8 @@ async fn cluster_key_authorization_middleware_enforces_all_invariants(
     Ok(())
 }
 
-#[derive(Debug)]
-struct CustomMcpPolicy {
-    user_blocked: bool,
-    project_blocked: bool,
-    is_member: bool,
-}
-
-#[async_trait]
-impl McpDelegationPolicyCheck for CustomMcpPolicy {
-    async fn is_user_blocked(&self, _user_id: &str) -> bool {
-        self.user_blocked
-    }
-    async fn is_project_blocked(&self, _project_id: &str) -> bool {
-        self.project_blocked
-    }
-    async fn is_project_member(&self, _user_id: &str, _project_id: &str) -> bool {
-        self.is_member
-    }
-}
-
 #[tokio::test]
-async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
+async fn delegation_tokens_and_slack_signatures_are_checked(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let clock = Arc::new(ManualClock::new(1_700_000_000_000));
     let signing_key = "mcp-test-signing-key";
@@ -1242,13 +1094,8 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
         can_write: false,
     };
 
-    let token = sign_mcp_delegation_token(
-        &claims,
-        signing_key,
-        1_700_000_000_000,
-        MCP_DELEGATION_TTL_SECONDS,
-    )
-    .ok_or("sign token")?;
+    let token = sign_mcp_delegation_token(&claims, signing_key, 1_700_000_000_000, 60)
+        .ok_or("sign token")?;
     assert_eq!(
         verify_mcp_delegation_token(&token, signing_key, 1_700_000_030_000),
         Some(claims.clone())
@@ -1282,125 +1129,6 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
         sign_mcp_delegation_token(&bad_claims, signing_key, 1_700_000_000_000, 60),
         None
     );
-
-    // Middleware happy path: pins tenant_id, forces is_master_admin=false, is_read_only=true, strips is-multi-tenant-query
-    let mcp_auth = Arc::new(
-        McpDelegationAuthorization::new(true, signing_key, Arc::new(AllowAllMcpPolicyCheck))
-            .with_clock(clock.clone()),
-    );
-    let mcp_auth_c = mcp_auth.clone();
-    let mcp_app = Router::new()
-        .route(
-            "/api/incident",
-            get(
-                |headers: HeaderMap, Extension(ctx): Extension<McpDelegationContext>| async move {
-                    assert!(!headers.contains_key("is-multi-tenant-query"));
-                    assert_eq!(ctx.tenant_id, "22222222-2222-2222-2222-222222222222");
-                    assert!(!ctx.is_master_admin);
-                    assert!(ctx.is_read_only);
-                    StatusCode::OK
-                },
-            ),
-        )
-        .layer(from_fn(move |req, next| {
-            mcp_auth_c.clone().authorize_request(req, next)
-        }));
-
-    let ok_req = Request::builder()
-        .uri("/api/incident")
-        .header(MCP_DELEGATION_HEADER, &token)
-        .header("is-multi-tenant-query", "true")
-        .body(Body::empty())?;
-    assert!(McpDelegationAuthorization::has_delegation_token(
-        ok_req.headers()
-    ));
-    assert_eq!(
-        mcp_app.clone().oneshot(ok_req).await?.status(),
-        StatusCode::OK
-    );
-
-    // Combining apikey + delegation -> 400
-    let dual_req = Request::builder()
-        .uri("/api/incident")
-        .header(MCP_DELEGATION_HEADER, &token)
-        .header("apikey", "k")
-        .body(Body::empty())?;
-    assert_eq!(
-        mcp_app.clone().oneshot(dual_req).await?.status(),
-        StatusCode::BAD_REQUEST
-    );
-
-    // Missing / repeated / invalid token -> 401
-    let no_tok = Request::builder()
-        .uri("/api/incident")
-        .body(Body::empty())?;
-    assert_eq!(
-        mcp_app.clone().oneshot(no_tok).await?.status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let bad_tok = Request::builder()
-        .uri("/api/incident")
-        .header(MCP_DELEGATION_HEADER, "v1.bad.sig")
-        .body(Body::empty())?;
-    assert_eq!(
-        mcp_app.clone().oneshot(bad_tok).await?.status(),
-        StatusCode::UNAUTHORIZED
-    );
-
-    // Disabled -> 401; blocked user -> 401; blocked project -> 403; non-member -> 401
-    for (enabled, policy, expected_status) in [
-        (
-            false,
-            CustomMcpPolicy {
-                user_blocked: false,
-                project_blocked: false,
-                is_member: true,
-            },
-            StatusCode::UNAUTHORIZED,
-        ),
-        (
-            true,
-            CustomMcpPolicy {
-                user_blocked: true,
-                project_blocked: false,
-                is_member: true,
-            },
-            StatusCode::UNAUTHORIZED,
-        ),
-        (
-            true,
-            CustomMcpPolicy {
-                user_blocked: false,
-                project_blocked: true,
-                is_member: true,
-            },
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            true,
-            CustomMcpPolicy {
-                user_blocked: false,
-                project_blocked: false,
-                is_member: false,
-            },
-            StatusCode::UNAUTHORIZED,
-        ),
-    ] {
-        let gate = Arc::new(
-            McpDelegationAuthorization::new(enabled, signing_key, Arc::new(policy))
-                .with_clock(clock.clone()),
-        );
-        let app = Router::new()
-            .route("/x", get(|| async { StatusCode::OK }))
-            .layer(from_fn(move |req, next| {
-                gate.clone().authorize_request(req, next)
-            }));
-        let req = Request::builder()
-            .uri("/x")
-            .header(MCP_DELEGATION_HEADER, &token)
-            .body(Body::empty())?;
-        assert_eq!(app.oneshot(req).await?.status(), expected_status);
-    }
 
     // SlackAuthorization
     let replay_store = Arc::new(InMemoryRateLimitStore::with_clock(clock.clone()));
@@ -1579,121 +1307,11 @@ async fn mcp_delegation_slack_whatsapp_and_telemetry_disabled_middleware(
         StatusCode::SERVICE_UNAVAILABLE
     );
 
-    // WhatsAppAuthorization
-    let wa = Arc::new(WhatsAppAuthorization::new(Some("wa-secret".to_string())));
-    let wa_c = wa.clone();
-    let wa_app = Router::new()
-        .route("/wa", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            wa_c.clone().authorize_request(req, next)
-        }));
-    let wa_sig = WhatsAppAuthorization::sign_body("wa-secret", b"hello-wa");
-    assert_eq!(
-        wa_app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/wa")
-                    .header("x-hub-signature-256", &wa_sig)
-                    .body(Body::from("hello-wa"))?,
-            )
-            .await?
-            .status(),
-        StatusCode::OK
-    );
-    for bad_hdr in [
-        None,
-        Some("md5=123"),
-        Some("sha256=short"),
-        Some(&format!("sha256={}", "a".repeat(64))),
-    ] {
-        let mut b = Request::builder().method(Method::POST).uri("/wa");
-        if let Some(h) = bad_hdr {
-            b = b.header("x-hub-signature-256", h);
-        }
-        assert_eq!(
-            wa_app
-                .clone()
-                .oneshot(b.body(Body::from("hello-wa"))?)
-                .await?
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
-    }
-    let wa_missing_sec = Arc::new(WhatsAppAuthorization::new(None));
-    let wa_missing_app = Router::new()
-        .route("/wa", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            wa_missing_sec.clone().authorize_request(req, next)
-        }));
-    assert_eq!(
-        wa_missing_app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/wa")
-                    .header("x-hub-signature-256", &wa_sig)
-                    .body(Body::from("hello-wa"))?,
-            )
-            .await?
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-
-    // TelemetryIngestionDisabled
-    let disabled_hits = Arc::new(AtomicUsize::new(0));
-    let dh = disabled_hits.clone();
-    let gate_on = TelemetryIngestionDisabled::from_env(&EnvSource::from_pairs([(
-        "DISABLE_TELEMETRY_INGESTION",
-        "true",
-    )]));
-    assert!(gate_on.disabled);
-    let app_dis = Router::new()
-        .route(
-            "/otlp",
-            post(move || {
-                let c = dh.clone();
-                async move {
-                    c.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::ACCEPTED
-                }
-            }),
-        )
-        .layer(from_fn(move |req, next| gate_on.handle(req, next)));
-    let r = app_dis
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/otlp")
-                .body(Body::from("data"))?,
-        )
-        .await?;
-    assert_eq!(r.status(), StatusCode::OK);
-    assert_eq!(disabled_hits.load(Ordering::SeqCst), 0);
-
-    let gate_off = TelemetryIngestionDisabled::new(false);
-    let app_en = Router::new()
-        .route("/otlp", post(|| async { StatusCode::ACCEPTED }))
-        .layer(from_fn(move |req, next| gate_off.handle(req, next)));
-    assert_eq!(
-        app_en
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/otlp")
-                    .body(Body::empty())?
-            )
-            .await?
-            .status(),
-        StatusCode::ACCEPTED
-    );
-
     Ok(())
 }
 
 // ============================================================================
-// 4. HTTP Guards Tests (Gzip, JsonTally, Captcha, SameOrigin, CORS, CSP, Redirect)
+// 4. HTTP Guards Tests (Gzip, JsonTally, Captcha, SameOrigin, CORS, CSP)
 // ============================================================================
 
 #[tokio::test]
@@ -1891,8 +1509,7 @@ async fn gzip_request_body_and_json_element_tally() -> Result<(), Box<dyn std::e
 }
 
 #[tokio::test]
-async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn captcha_same_origin_cors_and_csp_guards() -> Result<(), Box<dyn std::error::Error>> {
     // 1. CaptchaVerifier against mock Axum hCaptcha endpoint
     let mock_hcaptcha = Router::new().route(
         "/siteverify",
@@ -2033,231 +1650,29 @@ async fn captcha_same_origin_cors_csp_and_redirect_guards() -> Result<(), Box<dy
         Some("app.oneuptime.com")
     ));
 
-    // 3. CorsConfig + CloudEvents OPTIONS bypass
-    let cors_cfg = CorsConfig::default();
-    let cors_app = Router::new()
-        .route("/api/test", get(|| async { StatusCode::OK }))
-        .route(
-            "/mcp",
-            get(|| async { [(header::ACCESS_CONTROL_EXPOSE_HEADERS, "WWW-Authenticate")] }),
-        )
-        .route(
-            "/webhook",
-            options(|headers: HeaderMap| async move {
-                CorsConfig::cloud_events_validation_response(&headers)
-                    .unwrap_or_else(|| StatusCode::BAD_REQUEST.into_response())
-            }),
-        )
-        .layer(from_fn(move |req, next| cors_cfg.clone().handle(req, next)));
-
-    // Browser preflight OPTIONS -> 204 reflecting Access-Control-Request-Headers + max-age 86400 + exposed headers
-    let preflight = cors_app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::OPTIONS)
-                .uri("/api/test")
-                .header("access-control-request-method", "POST")
-                .header(
-                    "access-control-request-headers",
-                    "X-Custom-One, Authorization",
-                )
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        preflight
-            .headers()
-            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
-            .and_then(|v| v.to_str().ok()),
-        Some("X-Custom-One, Authorization")
-    );
-    assert_eq!(
-        preflight
-            .headers()
-            .get(header::ACCESS_CONTROL_MAX_AGE)
-            .and_then(|v| v.to_str().ok()),
-        Some("86400")
-    );
-    assert_eq!(
-        preflight.headers().get(header::ACCESS_CONTROL_EXPOSE_HEADERS).and_then(|v| v.to_str().ok()),
-        Some("x-oneuptime-replay-directive, x-oneuptime-replay-config-epoch, x-oneuptime-replay-reason, Retry-After, x-oneuptime-fields-left-out, x-oneuptime-write-warning, x-request-id")
-    );
-
-    // A route that says itself what it exposes is not written over
-    let own = cors_app
-        .clone()
-        .oneshot(Request::builder().uri("/mcp").body(Body::empty())?)
-        .await?;
-    let exposed: Vec<_> = own
-        .headers()
-        .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
-        .iter()
-        .collect();
-    assert_eq!(exposed, ["WWW-Authenticate"]);
-
-    // Normal GET carries exposed headers
-    let normal = cors_app
-        .clone()
-        .oneshot(Request::builder().uri("/api/test").body(Body::empty())?)
-        .await?;
-    assert_eq!(normal.status(), StatusCode::OK);
-    assert!(normal
-        .headers()
-        .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
-
-    // CloudEvents OPTIONS validation bypasses CORS and echoes WebHook-Allowed-Origin
-    let ce = cors_app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::OPTIONS)
-                .uri("/webhook")
-                .header("webhook-request-origin", "eventgrid.azure.net")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(ce.status(), StatusCode::OK);
-    assert_eq!(
-        ce.headers()
-            .get(CLOUD_EVENTS_ALLOWED_ORIGIN_HEADER)
-            .and_then(|v| v.to_str().ok()),
-        Some("eventgrid.azure.net")
-    );
-    assert_eq!(
-        ce.headers()
-            .get(CLOUD_EVENTS_ALLOWED_RATE_HEADER)
-            .and_then(|v| v.to_str().ok()),
-        Some("*")
-    );
-
-    // Invalid CloudEvents hostname rejected
-    let bad_ce = cors_app
-        .oneshot(
-            Request::builder()
-                .method(Method::OPTIONS)
-                .uri("/webhook")
-                .header("webhook-request-origin", "bad host/evil")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(bad_ce.status(), StatusCode::BAD_REQUEST);
-
-    // 4. StatusPageContentSecurityPolicy, on the index documents status pages render
-    let document = || async {
-        let mut rendered = StatusCode::OK.into_response();
-        rendered.extensions_mut().insert(StatusPageIndexDocument);
-        rendered
-    };
-    let csp_app = Router::new()
-        .route("/status-page", get(document))
-        .route("/status-page/", get(document))
-        .route("/status-page/{slug}", get(document))
-        .route("/status-pages", get(document))
-        .route("/dashboard", get(document))
-        .layer(from_fn(StatusPageContentSecurityPolicy::handle));
-
-    for path in ["/status-page", "/status-page/", "/status-page/my-org"] {
-        let r = csp_app
-            .clone()
-            .oneshot(Request::builder().uri(path).body(Body::empty())?)
-            .await?;
-        assert_eq!(
-            r.headers()
-                .get(header::CONTENT_SECURITY_POLICY)
-                .and_then(|v| v.to_str().ok()),
-            Some(STATUS_PAGE_FALLBACK_CSP),
-            "{path}"
-        );
-    }
-    for path in ["/status-pages", "/dashboard"] {
-        let r = csp_app
-            .clone()
-            .oneshot(Request::builder().uri(path).body(Body::empty())?)
-            .await?;
-        assert!(
-            !r.headers().contains_key(header::CONTENT_SECURITY_POLICY),
-            "{path}"
-        );
-    }
-
-    // 5. RedirectTarget
-    assert_eq!(
-        RedirectTarget::validate_same_origin("/docs/intro"),
-        Ok("/docs/intro".to_string())
-    );
-    for bad in [
-        "",
-        "//evil.com",
-        "https://evil.com",
-        "javascript:alert(1)",
-        "/\\evil.com",
-        "/ok\r\nX-Injected: 1",
-        "/ok\x7f",
-        "relative",
+    // 4. StatusPageContentSecurityPolicy, by the path of the page
+    for (path, has_policy) in [
+        ("/status-page", true),
+        ("/status-page/", true),
+        ("/status-page/my-org", true),
+        ("/status-pages", false),
+        ("/dashboard", false),
     ] {
-        assert!(RedirectTarget::validate_same_origin(bad).is_err(), "{bad}");
+        let mut headers = HeaderMap::new();
+        StatusPageContentSecurityPolicy::apply(path, &mut headers);
+        let policy = headers.get(header::CONTENT_SECURITY_POLICY);
+        assert_eq!(policy.is_some(), has_policy, "{path}");
+        assert!(
+            policy.is_none_or(|policy| policy == STATUS_PAGE_FALLBACK_CSP),
+            "{path}"
+        );
     }
-    assert_eq!(
-        RedirectTarget::with_query_of("/old?utm_source=x&a=1%202", "/new"),
-        "/new?utm_source=x&a=1%202"
-    );
-    assert_eq!(
-        RedirectTarget::with_query_of("/old?b=2", "/new?a=1"),
-        "/new?a=1&b=2"
-    );
-    assert_eq!(RedirectTarget::with_query_of("/old", "/new"), "/new");
-    assert_eq!(RedirectTarget::with_query_of("/old?", "/new"), "/new");
 
     Ok(())
 }
 
 #[tokio::test]
 async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Long >64-byte secrets exercise RFC 2104 key hashing branch in auth_middleware
-    let long_secret = "s".repeat(80);
-    let wa_long_sig = WhatsAppAuthorization::sign_body(&long_secret, b"payload");
-    let wa_long = Arc::new(WhatsAppAuthorization::new(Some(long_secret.clone())));
-    let wa_app = Router::new()
-        .route("/wa", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            wa_long.clone().authorize_request(req, next)
-        }));
-    assert_eq!(
-        wa_app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/wa")
-                    .header("x-hub-signature-256", wa_long_sig)
-                    .body(Body::from("payload"))?
-            )
-            .await?
-            .status(),
-        StatusCode::OK
-    );
-
-    // Non-UTF-8 MCP delegation header & bad envelope fields
-    let mcp = Arc::new(McpDelegationAuthorization::new(
-        true,
-        "sig-key",
-        Arc::new(AllowAllMcpPolicyCheck),
-    ));
-    let mcp_c = mcp.clone();
-    let mcp_app = Router::new()
-        .route("/m", get(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            mcp_c.clone().authorize_request(req, next)
-        }));
-    let bad_utf8_req = Request::builder()
-        .uri("/m")
-        .header(MCP_DELEGATION_HEADER, HeaderValue::from_bytes(&[0xff])?)
-        .body(Body::empty())?;
-    assert_eq!(
-        mcp_app.oneshot(bad_utf8_req).await?.status(),
-        StatusCode::UNAUTHORIZED
-    );
     assert_eq!(
         verify_mcp_delegation_token(
             "v1.bad!chars.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -2425,14 +1840,12 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         &Method::OPTIONS,
         &repeated_origin
     ));
-    assert!(CorsConfig::cloud_events_validation_response(&repeated_origin).is_none());
 
     let mut bad_host = HeaderMap::new();
     bad_host.insert(
         "webhook-request-origin",
         HeaderValue::from_static("-bad.example.com"),
     );
-    assert!(CorsConfig::cloud_events_validation_response(&bad_host).is_none());
 
     // 7. ClientIp non-IP & IPv4-mapped canonicalization + sanitize_key_segment
     assert_eq!(get_embedded_ipv4("1.2.3.4"), None);
@@ -2544,15 +1957,6 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         &h_ftp,
         Some("https://app.oneuptime.com")
     ));
-    assert!(CorsConfig::cloud_events_validation_response(&{
-        let mut h = HeaderMap::new();
-        h.insert(
-            "webhook-request-origin",
-            HeaderValue::from_str(&"a".repeat(260))?,
-        );
-        h
-    })
-    .is_none());
 
     // 9. CacheRateLimitStore distributed lock contention timeout + Slack/WhatsApp oversize & timestamp overflow
     let locked_backend = Arc::new(LocalCacheBackend::new(1_000));
@@ -2603,24 +2007,6 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
         )
         .await?;
     assert_eq!(r_slack_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
-
-    let wa_mw = Arc::new(WhatsAppAuthorization::new(Some("wa-sec".to_string())));
-    let wa_app = Router::new()
-        .route("/w", post(|| async { StatusCode::OK }))
-        .layer(from_fn(move |req, next| {
-            let mw = wa_mw.clone();
-            async move { mw.authorize_request(req, next).await }
-        }));
-    let r_wa_big = wa_app
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/w")
-                .header("x-hub-signature-256", format!("sha256={}", "b".repeat(64)))
-                .body(Body::from(vec![b'b'; 50 * 1024 * 1024 + 16]))?,
-        )
-        .await?;
-    assert_eq!(r_wa_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     // CorsConfig preflight without Access-Control-Request-Headers
     let cors = CorsConfig::default();
@@ -2842,36 +2228,6 @@ async fn an_expose_headers_list_that_is_no_header_value_is_left_out() -> TestRes
     assert!(!answer
         .headers()
         .contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
-    Ok(())
-}
-
-/// `PublicDashboardRateLimit` refuses a master password it cannot count with
-/// `ServiceUnavailableException("Unable to verify the password right now. Please
-/// try again shortly.")`, sent by `sendErrorResponse`.
-#[tokio::test]
-async fn an_uncounted_master_password_is_refused_in_nodes_words() -> TestResult {
-    let limiter = PublicDashboardRateLimit::new(
-        Arc::new(FailingRateLimitStore),
-        PublicDashboardRateLimitConfig::default(),
-    );
-    for bucket in [
-        PublicDashboardRateLimitBucket::MasterPassword,
-        PublicDashboardRateLimitBucket::StatusPageMasterPassword,
-    ] {
-        let refused = limiter
-            .enforce(bucket, "id:x", "203.0.113.6")
-            .await
-            .ok_or("an uncounted master password was let through")?;
-        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: serde_json::Value =
-            serde_json::from_slice(&to_bytes(refused.into_body(), 1024).await?)?;
-        assert_eq!(
-            body,
-            serde_json::json!({
-                "message": "Unable to verify the password right now. Please try again shortly."
-            })
-        );
-    }
     Ok(())
 }
 

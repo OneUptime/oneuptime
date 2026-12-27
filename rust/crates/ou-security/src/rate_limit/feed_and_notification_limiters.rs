@@ -1,14 +1,12 @@
 //! Calendar feed, blocklist feed, public dashboard, subscriber notification, verification code, and wrong-cluster-key rate limiters.
 
-use crate::client_ip::ClientIpResolver;
 use crate::node_env::{parse_whole_number, Least};
 use crate::node_text::{is_hyphenated_uuid, js_trim};
 use crate::wrong_key_limit::{
     count_different_wrong_keys, WrongKeyLimitSpec, WrongKeyRefusal, WRONG_KEY_COUNT_TIMEOUT,
 };
 use axum::body::Body;
-use axum::http::{Request, Response, StatusCode};
-use axum::middleware::Next;
+use axum::http::{Response, StatusCode};
 use ou_config::EnvSource;
 use sha2::Sha256;
 use std::sync::atomic::AtomicU64;
@@ -534,44 +532,6 @@ impl PublicDashboardRateLimit {
             Err(_) => RateLimitDecision::CounterUnavailable,
         }
     }
-
-    /// Enforces the bucket (`Read`/`PromQl` fail-open; master-password buckets fail-closed `503`).
-    pub async fn enforce(
-        &self,
-        bucket: PublicDashboardRateLimitBucket,
-        resource_key: &str,
-        client_ip: &str,
-    ) -> Option<Response<Body>> {
-        match self.consume(bucket, resource_key, client_ip).await {
-            RateLimitDecision::Allowed => None,
-            RateLimitDecision::RateLimited {
-                retry_after_seconds,
-                ..
-            } => {
-                let msg = if bucket.fails_closed() {
-                    "Too many password attempts. Please try again later."
-                } else {
-                    "Too many requests. Please try again later."
-                };
-                Some(build_rate_limit_response(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    msg,
-                    Some(retry_after_seconds),
-                ))
-            }
-            RateLimitDecision::CounterUnavailable => {
-                if bucket.fails_closed() {
-                    Some(build_rate_limit_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Unable to verify the password right now. Please try again shortly.",
-                        None,
-                    ))
-                } else {
-                    None
-                }
-            }
-        }
-    }
 }
 
 fn is_valid_domain_name(value: &str) -> bool {
@@ -1022,27 +982,6 @@ impl VerificationCodeRateLimit {
             Err(_) => RateLimitDecision::CounterUnavailable,
         }
     }
-
-    /// Enforces the verification code limiter (fails open on store outage).
-    pub async fn enforce(
-        &self,
-        bucket: VerificationCodeRateLimitBucket,
-        item_key: &str,
-        user_key: &str,
-        client_ip: &str,
-    ) -> Option<Response<Body>> {
-        match self.consume(bucket, item_key, user_key, client_ip).await {
-            RateLimitDecision::Allowed | RateLimitDecision::CounterUnavailable => None,
-            RateLimitDecision::RateLimited {
-                retry_after_seconds,
-                ..
-            } => Some(build_rate_limit_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                bucket.refusal_message(),
-                Some(retry_after_seconds),
-            )),
-        }
-    }
 }
 
 // ============================================================================
@@ -1131,28 +1070,4 @@ impl WrongClusterKeyLimit {
         .await
         .refusal()
     }
-}
-
-/// Composable Axum middleware helper applying `McpOAuthRateLimit` to an Axum route.
-pub async fn mcp_oauth_rate_limit_middleware(
-    limiter: Arc<McpOAuthRateLimit>,
-    bucket: McpOAuthRateLimitBucket,
-    ip_resolver: ClientIpResolver,
-    req: Request<Body>,
-    next: Next,
-) -> Response<Body> {
-    let client_ip = ip_resolver
-        .resolve_from_request(&req)
-        .unwrap_or_else(|| "unknown".to_string());
-    let cred = if matches!(bucket, McpOAuthRateLimitBucket::McpRequest) {
-        McpOAuthRateLimit::resolve_credential_key(req.headers())
-    } else {
-        None
-    };
-
-    if let Some(rejection) = limiter.enforce(bucket, &client_ip, cred.as_deref()).await {
-        return rejection;
-    }
-
-    next.run(req).await
 }

@@ -569,11 +569,11 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     // Critical UX/Token Budget Invariant: default `core` profile <= 60 tools AND < 64 KiB serialized!
     let core_tools = catalog.list_tools(None, WritePolicy::default());
     assert!(
-        core_tools.len() <= CORE_TOOLSET_MAX_TOOLS,
+        core_tools.len() <= 60,
         "core profile had {} tools (> 60)",
         core_tools.len()
     );
-    assert!(CORE_TOOL_NAMES.len() <= CORE_TOOLSET_MAX_TOOLS);
+    assert!(CORE_TOOL_NAMES.len() <= 60);
     let core_wire: Vec<Value> = core_tools.iter().map(|t| t.to_mcp_wire_json()).collect();
     let core_bytes = serde_json::to_vec(&json!({ "tools": core_wire }))?.len();
     assert!(

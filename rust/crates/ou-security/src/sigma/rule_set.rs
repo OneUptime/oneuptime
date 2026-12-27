@@ -282,13 +282,6 @@ pub fn minimum_count(comparisons: &[SigmaComparison]) -> i64 {
         .fold(1, i64::max)
 }
 
-/// Whether a count meets every comparison (`countMeetsComparisons`).
-pub fn count_meets(count: i64, comparisons: &[SigmaComparison]) -> bool {
-    comparisons
-        .iter()
-        .all(|comparison| comparison.operator.holds(count, comparison.value))
-}
-
 /// Whether a correlation is one of its type (`validateCorrelationShape`).
 fn check_shape(correlation: &SigmaCorrelation) -> Result<(), String> {
     use SigmaComparisonOperator::{Eq, Gte};
@@ -780,6 +773,13 @@ impl SigmaRuleIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a count meets every comparison (`countMeetsComparisons`).
+    fn count_meets(count: i64, comparisons: &[SigmaComparison]) -> bool {
+        comparisons
+            .iter()
+            .all(|comparison| comparison.operator.holds(count, comparison.value))
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

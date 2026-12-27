@@ -63,6 +63,11 @@ uuid.workspace = true
 
 [dev-dependencies]
 # The paused clock lets a test outlive a cached metadata document without waiting.
+ou-ai = { version = "18.8.0", path = "../ou-ai", features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-security = { workspace = true, features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }

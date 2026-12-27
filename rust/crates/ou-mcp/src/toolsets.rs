@@ -30,9 +30,8 @@ pub const AVAILABLE_TOOLSETS: &[&str] = &[
     "all",
 ];
 
-/// The most tools the `core` toolset may hold.
-pub const CORE_TOOLSET_MAX_TOOLS: usize = 60;
 /// The most bytes the list of the `core` toolset may take.
+#[cfg(any(test, feature = "testkit"))]
 pub const CORE_TOOLSET_MAX_BYTES: usize = 64 * 1024;
 
 /// The toolset a name means, `intelligence` and `ai` being older names of two.
@@ -89,7 +88,7 @@ pub fn unknown_toolsets_message(invalid: &[String]) -> String {
 }
 
 /// The curated `core` toolset: what everyday work with incidents, monitors and on-call needs, in
-/// at most [`CORE_TOOLSET_MAX_TOOLS`] tools.
+/// at most 60 tools.
 pub const CORE_TOOL_NAMES: &[&str] = &[
     // To find one's way, and to read what the others do not (8)
     "oneuptime_help",

@@ -4309,6 +4309,7 @@ name = "ou-command-redaction"
 version = "18.8.0"
 dependencies = [
  "fancy-regex",
+ "ou-command-redaction",
  "ou-config",
  "ou-resource-policy",
  "serde",
@@ -4745,6 +4746,7 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-incidents",
  "ou-domain-platform",
+ "ou-domain-security",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
@@ -5794,6 +5796,7 @@ dependencies = [
  "ou-http-kit",
  "ou-network-events",
  "ou-runtime",
+ "ou-security",
  "parking_lot",
  "percent-encoding",
  "regex-automata",
