@@ -448,7 +448,7 @@ export default class VMwareVCenter extends BaseModel {
     type: TableColumnType.Number,
     title: "Datacenter Count",
     description:
-      "Cached count of vSphere datacenters reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries datacenter metrics.",
+      "Cached count of vSphere datacenters reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public datacenterCount?: number = undefined;
@@ -476,7 +476,7 @@ export default class VMwareVCenter extends BaseModel {
     type: TableColumnType.Number,
     title: "Cluster Count",
     description:
-      "Cached count of vSphere clusters reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries cluster metrics.",
+      "Cached count of vSphere clusters reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public clusterCount?: number = undefined;
@@ -503,8 +503,7 @@ export default class VMwareVCenter extends BaseModel {
     volatile: true,
     type: TableColumnType.Number,
     title: "Host Count",
-    description:
-      "Cached count of ESXi hosts reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries host metrics.",
+    description: "Cached count of ESXi hosts reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public hostCount?: number = undefined;
@@ -532,7 +531,7 @@ export default class VMwareVCenter extends BaseModel {
     type: TableColumnType.Number,
     title: "VM Count",
     description:
-      "Cached count of virtual machines (excluding VM templates) reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries virtual machine metrics.",
+      "Cached count of virtual machines (excluding VM templates) reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public vmCount?: number = undefined;
@@ -587,8 +586,7 @@ export default class VMwareVCenter extends BaseModel {
     volatile: true,
     type: TableColumnType.Number,
     title: "Datastore Count",
-    description:
-      "Cached count of datastores reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries datastore metrics.",
+    description: "Cached count of datastores reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public datastoreCount?: number = undefined;
@@ -616,7 +614,7 @@ export default class VMwareVCenter extends BaseModel {
     type: TableColumnType.Number,
     title: "Resource Pool Count",
     description:
-      "Cached count of resource pools reported through this vCenter. Written by the ingest snapshot scan; only updated when a batch carries resource pool metrics.",
+      "Cached count of resource pools reported through this vCenter.",
     serverOwned: ServerOwned.Always,
   })
   public resourcePoolCount?: number = undefined;
