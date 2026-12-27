@@ -1983,3 +1983,29 @@ async fn read_names_by_index(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_snmp_target_handles_empty_ip_and_unresolvable_hosts() {
+        assert_eq!(default_table_max_rows(), 200);
+        assert!(resolve_snmp_target("   ", 161, Duration::from_secs(1))
+            .await
+            .is_err());
+        assert_eq!(
+            resolve_snmp_target("[::1]", 161, Duration::from_secs(1)).await,
+            Ok(SocketAddr::new(IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]), 161))
+        );
+        let unresolved = resolve_snmp_target(
+            "nonexistent.invalid.oneuptime.test",
+            161,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(unresolved
+            .err()
+            .is_some_and(|(msg, _)| msg.contains("nonexistent.invalid.oneuptime.test")));
+    }
+}

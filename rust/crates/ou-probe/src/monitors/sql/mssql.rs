@@ -739,6 +739,8 @@ mod tests {
     use tiberius::time::{Date, DateTime2, DateTimeOffset, SmallDateTime, Time};
     use tiberius::xml::XmlData;
     use tiberius::Uuid;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
     use tracing::{error, info};
 
     const INT: [u8; 2] = [0x26, 4];
@@ -1457,5 +1459,41 @@ mod tests {
 
         let krb = kerberos_error("GSSAPI Error: KDC unreachable)", "", "sql.corp", 1433);
         assert!(krb.contains("MSSQLSvc/sql.corp:1433"));
+    }
+
+    #[tokio::test]
+    async fn prelogin_inspecting_stream_handles_empty_and_partial_early_eof(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Peer closes immediately without sending any bytes.
+        let empty_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let empty_addr = empty_listener.local_addr()?;
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = empty_listener.accept().await {
+                drop(stream);
+            }
+        });
+        let tcp_empty = TcpStream::connect(empty_addr).await?;
+        let mut inspecting_empty =
+            PreloginInspectingStream::new(tcp_empty, true, Arc::new(Mutex::new(None)));
+        let mut buf = Vec::new();
+        inspecting_empty.read_to_end(&mut buf).await?;
+        assert!(buf.is_empty());
+
+        // 2. Peer sends 4 bytes (< 8-byte TDS header) and closes early.
+        let partial_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let partial_addr = partial_listener.local_addr()?;
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = partial_listener.accept().await {
+                let _ = stream.write_all(&[0x04, 0x01, 0x00, 0x20]).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        let tcp_partial = TcpStream::connect(partial_addr).await?;
+        let mut inspecting_partial =
+            PreloginInspectingStream::new(tcp_partial, true, Arc::new(Mutex::new(None)));
+        let mut partial_buf = Vec::new();
+        inspecting_partial.read_to_end(&mut partial_buf).await?;
+        assert_eq!(partial_buf, vec![0x04, 0x01, 0x00, 0x20]);
+        Ok(())
     }
 }

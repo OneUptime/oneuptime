@@ -2402,4 +2402,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn run_single_attempt_without_endpoint_returns_configuration_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let client = BrowserRunnerClient::new(None, 2, false);
+        let runs = SyntheticRuns::new(&[BrowserType::Chromium], &[ScreenSizeType::Desktop]);
+        let secrets = BTreeMap::new();
+        let check = SyntheticCheck {
+            script: "return {};",
+            runs: &runs,
+            timeout: Duration::from_secs(5),
+            totp_secrets: &secrets,
+            retry_count_on_error: 0,
+            limit: None,
+        };
+        let mut totp = TotpCodeIssuer::new(BTreeMap::new());
+        let (resp, retry) = client
+            .run_single_attempt(
+                SyntheticRunTarget {
+                    check,
+                    browser_type: BrowserType::Chromium,
+                    screen_size_type: ScreenSizeType::Desktop,
+                    max_screenshot_bytes: 1_000_000,
+                },
+                &mut totp,
+            )
+            .await?;
+        assert!(matches!(retry, Retry::Never));
+        assert!(resp
+            .script_error
+            .as_deref()
+            .is_some_and(|e| e.contains("PROBE_BROWSER_RUNNER_URL")));
+        Ok(())
+    }
 }

@@ -552,9 +552,15 @@ pub async fn resolve_pinned_addresses(
         detail: err.to_string(),
     })?;
 
+    filter_resolved_addresses(clean, lookup.map(|sock| sock.ip()))
+}
+
+fn filter_resolved_addresses(
+    clean: &str,
+    ips: impl IntoIterator<Item = IpAddr>,
+) -> Result<Vec<IpAddr>, ResolveAddressError> {
     let mut addresses: Vec<IpAddr> = Vec::new();
-    for sock in lookup {
-        let ip = sock.ip();
+    for ip in ips {
         if is_forbidden_collector_ip(ip) {
             return Err(ResolveAddressError::ForbiddenAddress {
                 host: clean.to_string(),
@@ -1427,5 +1433,26 @@ mod tests {
             "expected ConnectionRefused, got {refused:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn filter_resolved_addresses_deduplicates_rejects_forbidden_and_empty() {
+        let ip1 = IpAddr::from([10, 0, 0, 5]);
+        let ip2 = IpAddr::from([10, 0, 0, 6]);
+        assert_eq!(
+            filter_resolved_addresses("host.lan", [ip1, ip1, ip2]),
+            Ok(vec![ip1, ip2])
+        );
+        assert!(matches!(
+            filter_resolved_addresses("host.lan", [ip1, IpAddr::from([169, 254, 169, 254])]),
+            Err(ResolveAddressError::ForbiddenAddress { ip: Some(_), .. })
+        ));
+        assert!(matches!(
+            filter_resolved_addresses("host.lan", std::iter::empty()),
+            Err(ResolveAddressError::NotFound {
+                code: "EAI_NODATA",
+                ..
+            })
+        ));
     }
 }
