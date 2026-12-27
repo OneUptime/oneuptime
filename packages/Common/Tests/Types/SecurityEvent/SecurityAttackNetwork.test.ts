@@ -18,10 +18,11 @@ import {
   readSecurityAttackNetwork,
 } from "../../../Types/SecurityEvent/SecurityAttackNetwork";
 import SecurityEventRequestOutcome from "../../../Types/SecurityEvent/SecurityEventRequestOutcome";
-import { CLOUDFLARE_ATTRIBUTES } from "../../../Utils/SecurityEvent/Connectors/CloudflareNormalizer";
 import NetworkAddressBlockUtil from "../../../Utils/NetworkTraffic/NetworkAddressBlock";
 import escapeRegExp from "../../../Utils/RegExpEscape";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * CAMPAIGNS BY NETWORK (#10354): a rotating attacker's addresses on one row
@@ -623,9 +624,17 @@ describe("a network row's requests", () => {
     ).toEqual({ asnValues: ["14061", "AS14061"], addressGlobs: [] });
   });
 
-  test("the ASN's attribute is the one Cloudflare's events carry it in", () => {
-    expect(SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE).toBe(
-      CLOUDFLARE_ATTRIBUTES.asn,
+  test("the ASN's attribute is the one Rust's Cloudflare normalizer writes it in", () => {
+    const cloudflareNormalizer: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-security/src/connector_normalizers/cloudflare.rs",
+      ),
+      "utf8",
+    );
+
+    expect(cloudflareNormalizer).toContain(
+      `("${SECURITY_ATTACK_NETWORK_ASN_ATTRIBUTE}", "clientAsn")`,
     );
   });
 

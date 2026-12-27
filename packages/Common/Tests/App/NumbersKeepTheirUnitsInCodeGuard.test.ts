@@ -93,8 +93,6 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "a template's description, stored for an operator to edit",
   "packages/Common/Utils/Suggestions/TracePerformanceFixSuggestion.ts":
     "the API's refusal, in the words the docs quote",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/FlowSignals.ts":
-    "a security signal's message, stored by the server's scan",
   "packages/Common/Utils/Slo/SloFeedMarkdown.ts":
     "an SLO feed item the server writes and stores as Markdown",
   "packages/Common/Utils/AuditLog/AuditLogValues.ts":
@@ -1402,10 +1400,6 @@ const WORDS_AS_WRITTEN: Readonly<Record<string, string>> = {
     "a timeout as the probe writes it into a stored cause, read back by its English",
   "packages/Common/Types/DataSecurity/ScanWarningDuration.ts":
     "a duration as a scan writes it into a stored warning, read back by its English; a page draws it through formatScanDuration, held",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/AuditLogSignals.ts":
-    "a security signal's message, stored by the server's scan",
-  "packages/Common/Utils/SecurityEvent/TelemetryScan/RumSignals.ts":
-    "a security signal's message, stored by the server's scan",
   "packages/Common/Utils/VideoCall/TranscriptText.ts":
     "a transcript's length, written into its feed item and the AI's prompt",
   "packages/Common/Types/Monitor/MessageQueueAlertTemplates.ts":

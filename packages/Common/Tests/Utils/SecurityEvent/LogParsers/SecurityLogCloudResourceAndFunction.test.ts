@@ -17,11 +17,6 @@ import {
   readLogCloudResource,
   readLogFunction,
 } from "../../../../Utils/SecurityEvent/LogParsers/SecurityLogLine";
-import {
-  TRACE_SCAN_ATTRIBUTES_READ,
-  TraceScanSpan,
-  buildTraceSecurityEvents,
-} from "../../../../Utils/SecurityEvent/TelemetryScan/TraceSignals";
 import { SSH_LINES, WEB_LINES, logLine } from "./LogParserFixtures";
 
 /*
@@ -231,75 +226,6 @@ describe("every event read from a function's or a resource's line carries them",
     ).toBeUndefined();
     expect(
       events[0]!.attributes[SECURITY_LOG_FUNCTION_ATTRIBUTE],
-    ).toBeUndefined();
-  });
-});
-
-describe("every event read from a function's span carries it (#9780)", () => {
-  function span(attributes: Record<string, string>): TraceScanSpan {
-    return {
-      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
-      spanId: "00f067aa0ba902b7",
-      parentSpanId: "",
-      sessionId: "",
-      name: "GET /items",
-      kind: "SPAN_KIND_SERVER",
-      durationMs: 12,
-      startTime: new Date("2026-11-18T10:00:00.000Z"),
-      serviceId: SERVICE_ID,
-      serviceType: "OpenTelemetry",
-      isLlmSpan: false,
-      llmUserMessagePreview: "",
-      llmUserId: "",
-      llmSystem: "",
-      llmRequestModel: "",
-      llmOperation: "",
-      attributes,
-    };
-  }
-
-  test("the trace scan reads the two attributes of every span it reads", () => {
-    expect(TRACE_SCAN_ATTRIBUTES_READ).toEqual(
-      expect.arrayContaining([
-        SECURITY_LOG_ROW_CLOUD_RESOURCE_KEY,
-        SECURITY_LOG_ROW_FUNCTION_KEY,
-      ]),
-    );
-  });
-
-  test("an attack in a request a Lambda answered: its function and its cloud resource", () => {
-    const events: Array<NormalizedSecurityEvent> = buildTraceSecurityEvents(
-      span({
-        "url.full": "https://api.example/items?id=1%27%20or%201%3D1--",
-        [SERVERLESS_FUNCTION_NAME_FILTER]: "checkout",
-        [STORED_CLOUD_RESOURCE_ID_ATTRIBUTE]: FUNCTION_ARN,
-      }),
-    );
-
-    expect(events).toHaveLength(1);
-    expect(events[0]!.attributes[SECURITY_LOG_FUNCTION_ATTRIBUTE]).toBe(
-      "checkout",
-    );
-    expect(events[0]!.attributes[SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE]).toBe(
-      FUNCTION_ARN,
-    );
-    // Still filed under its service, as before.
-    expect(events[0]!.attributes[SECURITY_LOG_RESOURCE_ID_ATTRIBUTE]).toBe(
-      SERVICE_ID,
-    );
-  });
-
-  test("a span of no function carries neither", () => {
-    const events: Array<NormalizedSecurityEvent> = buildTraceSecurityEvents(
-      span({ "url.full": "https://api.example/items?id=1%27%20or%201%3D1--" }),
-    );
-
-    expect(events).toHaveLength(1);
-    expect(
-      events[0]!.attributes[SECURITY_LOG_FUNCTION_ATTRIBUTE],
-    ).toBeUndefined();
-    expect(
-      events[0]!.attributes[SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE],
     ).toBeUndefined();
   });
 });

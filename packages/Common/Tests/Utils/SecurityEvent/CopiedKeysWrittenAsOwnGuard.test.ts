@@ -46,12 +46,6 @@ interface CopiedFromKnownKeys {
 
 export const COPIES_OF_KNOWN_KEYS: ReadonlyArray<CopiedFromKnownKeys> = [
   {
-    file: "Common/Utils/SecurityEvent/Destinations/SiemEventMappers.ts",
-    target: "result",
-    keyedBy:
-      "compact() drops the empty fields of the mappers' own object literals: the keys are written in the code",
-  },
-  {
     file: "Common/Utils/SecurityEvent/SecurityEventSearch.ts",
     target: "query",
     keyedBy:
