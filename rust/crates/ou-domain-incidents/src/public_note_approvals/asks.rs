@@ -43,15 +43,10 @@ const EVENT_REQUESTED: &str = "Send notification when a public note is waiting f
 pub(super) const EVENT_DECIDED: &str =
     "Send notification when a public note I sent for approval is approved or rejected";
 
-/// What an approval message's link to the note says.
-fn view_in_product() -> String {
-    format!("View in {}", installation_brand().name())
-}
-
 /// The button that opens the record's public notes.
 pub(super) fn link_button(notes_url: &str) -> PostButton {
     PostButton {
-        title: view_in_product(),
+        title: installation_brand().view_in_product(),
         action_id: OPEN_IN_ONEUPTIME.to_string(),
         value: String::new(),
         url: Some(notes_url.to_string()),
@@ -158,7 +153,7 @@ impl Ask {
             )],
         };
         without_buttons.push(PostBlock::LinkButton {
-            title: view_in_product(),
+            title: installation_brand().view_in_product(),
             action_id: OPEN_IN_ONEUPTIME.to_string(),
             url: notes_url.clone(),
         });

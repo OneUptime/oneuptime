@@ -561,18 +561,19 @@ pub fn push_monitor_status_changed(
     }
 }
 
-/// `createMonitorCreatedNotification`: "OneUptime: New Monitor Created", opening no page.
-pub fn push_monitor_created(monitor_name: &str, monitor_id: &str) -> OwnerPush {
+/// `createMonitorCreatedNotification`: "OneUptime: New Monitor Created".
+pub fn push_monitor_created(monitor_name: &str, view_link: &str, monitor_id: &str) -> OwnerPush {
     OwnerPush {
         title: "OneUptime: New Monitor Created".to_string(),
         body: format!("New monitor was created: {monitor_name}"),
-        url: None,
+        url: Some(view_link.to_string()).filter(|url| !url.is_empty()),
         tag: Some("monitor-created".to_string()),
         require_interaction: false,
         data: record_data(&[
             ("type", "monitor-created"),
             ("monitorId", monitor_id),
             ("monitorName", monitor_name),
+            ("url", view_link),
         ]),
     }
 }
@@ -799,9 +800,9 @@ mod tests {
         assert_eq!(note.title, "Private Note Added: Incident #7 - DB down");
         assert_eq!(note.tag.as_deref(), Some("incident-note-posted"));
         assert!(note.require_interaction);
-        let created = push_monitor_created("API", "m");
+        let created = push_monitor_created("API", "https://x/m", "m");
         assert_eq!(created.body, "New monitor was created: API");
-        assert_eq!(created.url, None);
+        assert_eq!(created.url.as_deref(), Some("https://x/m"));
         assert_eq!(created.tag.as_deref(), Some("monitor-created"));
         assert!(!created.require_interaction);
     }

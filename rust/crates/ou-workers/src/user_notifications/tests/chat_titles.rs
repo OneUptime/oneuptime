@@ -1,5 +1,6 @@
 //! What a direct message in Slack, Microsoft Teams or Mattermost says of a record: its title as it
-//! was typed, and on a phone its first line in words (#17804).
+//! was typed, a link to the record that no title can change, and on a phone its first line in words
+//! (#17804, #20916).
 
 use super::workspace_dm_refusals::{OnCall, ACCOUNT, BOT_TOKEN};
 use crate::test_helpers::seed_row;
@@ -15,6 +16,9 @@ type TestResult = Result<(), TestError>;
 
 /// A title that somebody typed into a public form.
 const TITLE: &str = "db_main_1 is *slow*, [see here](https://example.com/x) <!channel>";
+
+/// Where the notice's push leads.
+const PAGE: &str = "https://oneuptime.example.com/dashboard/p/incidents/i?tab=notes&n=(1)";
 
 #[tokio::test]
 async fn a_title_reads_in_a_direct_message_as_it_was_typed() -> TestResult {
@@ -56,7 +60,7 @@ async fn a_title_reads_in_a_direct_message_as_it_was_typed() -> TestResult {
         call_message: String::new(),
         push_title: format!("New: {TITLE}"),
         push_body: String::new(),
-        push_url: None,
+        push_url: Some(PAGE.to_string()),
         whatsapp: None,
         telegram_html: None,
         workspace_markdown: None,
@@ -89,7 +93,9 @@ async fn a_title_reads_in_a_direct_message_as_it_was_typed() -> TestResult {
     // broken by a character that nobody sees.
     let title =
         "db_main_1 is \\*slow\\*, \\[see here\\](https://example.com/x) \\<\u{2060}!channel>";
-    let markdown = format!("🔔 **\\[Incident\\] {title}**\n\nOneUptime: {title} was created.");
+    let link = "[View in OneUptime](https://oneuptime.example.com/dashboard/p/incidents/i?tab=notes&n=%281%29)";
+    let markdown =
+        format!("🔔 **\\[Incident\\] {title}**\n\nOneUptime: {title} was created.\n\n{link}");
     let message = posted("/api/v4/posts")?;
     assert_eq!(message["message"], json!(markdown));
 
@@ -100,11 +106,12 @@ async fn a_title_reads_in_a_direct_message_as_it_was_typed() -> TestResult {
 
     // Slack's own text knows no backslash, and writes `&`, `<` and `>` as HTML does.
     let title = "db_main_1 is *slow*, [see here](https://example.com/x) &lt;\u{2060}!channel&gt;";
+    let link = "<https://oneuptime.example.com/dashboard/p/incidents/i?tab=notes&amp;n=%281%29|View in OneUptime>";
     let message = posted("/chat.postMessage")?;
     assert_eq!(
         message["blocks"][0]["text"]["text"],
         json!(format!(
-            "🔔 *[Incident] {title}*\n\nOneUptime: {title} was created."
+            "🔔 *[Incident] {title}*\n\nOneUptime: {title} was created.\n\n{link}"
         ))
     );
     assert_eq!(message["text"], json!(format!("🔔 [Incident] {title}")));
