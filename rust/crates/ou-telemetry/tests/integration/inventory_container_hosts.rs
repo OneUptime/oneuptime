@@ -344,24 +344,24 @@ async fn assert_captured_rows(
     for container in &CAPTURED {
         let Some(row) = rows
             .iter()
-            .find(|row| row.get::<String, _>("name") == container.name)
+            .find(|row| row.try_get::<String, _>("name").ok().as_deref() == Some(container.name))
         else {
             return Err(format!("no row for {}", container.name).into());
         };
-        assert_eq!(row.get::<String, _>("kind"), "Container");
+        assert_eq!(row.try_get::<String, _>("kind")?, "Container");
         assert_eq!(
-            row.get::<Option<String>, _>("containerId").as_deref(),
+            row.try_get::<Option<String>, _>("containerId")?.as_deref(),
             Some(container.id)
         );
         assert_eq!(
-            row.get::<Option<String>, _>("imageName").as_deref(),
+            row.try_get::<Option<String>, _>("imageName")?.as_deref(),
             Some("postgres:16")
         );
         assert_eq!(
-            row.get::<Option<String>, _>("state").as_deref(),
+            row.try_get::<Option<String>, _>("state")?.as_deref(),
             Some("running")
         );
-        let labels: Option<Value> = row.get("labels");
+        let labels: Option<Value> = row.try_get("labels")?;
         let expected: Option<Value> = (!container.labels.is_empty()).then(|| {
             Value::Object(
                 container
@@ -372,25 +372,25 @@ async fn assert_captured_rows(
             )
         });
         assert_eq!(labels, expected, "{}'s labels", container.name);
-        let cpu: Option<f64> = row.get("cpu");
+        let cpu: Option<f64> = row.try_get("cpu")?;
         assert!(
             cpu.is_some_and(|cpu| (cpu - container.cpu).abs() < 1e-12),
             "docker_stats sends the CPU in percent under the fraction unit: {cpu:?}"
         );
         assert_eq!(
-            row.get::<Option<i64>, _>("latestMemoryBytes"),
+            row.try_get::<Option<i64>, _>("latestMemoryBytes")?,
             container.memory.parse::<i64>().ok()
         );
         assert_eq!(
-            rfc3339(row.get("metricsUpdatedAt")).as_deref(),
+            rfc3339(row.try_get("metricsUpdatedAt")?).as_deref(),
             Some(CAPTURE_OBSERVED_AT)
         );
         assert_eq!(
-            rfc3339(row.get("lastSeenAt")).as_deref(),
+            rfc3339(row.try_get("lastSeenAt")?).as_deref(),
             Some(CAPTURE_OBSERVED_AT)
         );
         assert_eq!(
-            row.get::<Option<DateTime<Utc>>, _>("resourceCreationTimestamp"),
+            row.try_get::<Option<DateTime<Utc>>, _>("resourceCreationTimestamp")?,
             Some(captured_started_at(container)),
             "{}'s start is the scrape time less its uptime",
             container.name
@@ -452,11 +452,11 @@ async fn an_older_reading_never_regresses_a_newer_row_and_long_values_are_clampe
     let rows = container_rows(&h.pool, "DockerResource", "dockerHostId", &host_id).await?;
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rfc3339(rows[0].get("lastSeenAt")).as_deref(),
+        rfc3339(rows[0].try_get("lastSeenAt")?).as_deref(),
         Some(CAPTURE_OBSERVED_AT)
     );
     assert_eq!(
-        rows[0].get::<Option<i64>, _>("latestMemoryBytes"),
+        rows[0].try_get::<Option<i64>, _>("latestMemoryBytes")?,
         container.memory.parse::<i64>().ok()
     );
 
@@ -511,7 +511,7 @@ async fn the_snapshot_throttle_writes_an_unchanged_container_once_a_window() -> 
     let host_id = h.host_id("DockerHost").await?;
     let rows = container_rows(&h.pool, "DockerResource", "dockerHostId", &host_id).await?;
     assert_eq!(
-        rows[0].get::<Option<i64>, _>("latestMemoryBytes"),
+        rows[0].try_get::<Option<i64>, _>("latestMemoryBytes")?,
         Some(24_289_280)
     );
     // Another run of the container (a new id): written at once.
@@ -527,9 +527,14 @@ async fn the_snapshot_throttle_writes_an_unchanged_container_once_a_window() -> 
     )])
     .await?;
     let rows = container_rows(&h.pool, "DockerResource", "dockerHostId", &host_id).await?;
-    assert_eq!(rows[0].get::<Option<i64>, _>("latestMemoryBytes"), Some(77));
     assert_eq!(
-        rows[0].get::<Option<String>, _>("containerId").as_deref(),
+        rows[0].try_get::<Option<i64>, _>("latestMemoryBytes")?,
+        Some(77)
+    );
+    assert_eq!(
+        rows[0]
+            .try_get::<Option<String>, _>("containerId")?
+            .as_deref(),
         Some(restarted.id)
     );
     snapshot_throttle::configure(0, None);
@@ -575,14 +580,14 @@ async fn a_docker_snapshot_lists_containers_images_networks_and_volumes() -> Tes
     let summary: Vec<(String, String, Option<String>, Option<String>)> = rows
         .iter()
         .map(|row| {
-            (
-                row.get("kind"),
-                row.get("name"),
-                row.get("containerId"),
-                row.get("state"),
-            )
+            Ok::<_, sqlx::Error>((
+                row.try_get("kind")?,
+                row.try_get("name")?,
+                row.try_get("containerId")?,
+                row.try_get("state")?,
+            ))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     assert_eq!(
         summary,
         vec![
@@ -609,13 +614,17 @@ async fn a_docker_snapshot_lists_containers_images_networks_and_volumes() -> Tes
     );
     let web = rows
         .iter()
-        .find(|row| row.get::<String, _>("name") == "web");
+        .find(|row| row.try_get::<String, _>("name").ok().as_deref() == Some("web"));
     assert_eq!(
-        web.and_then(|row| row.get::<Option<Value>, _>("labels")),
+        web.map(|row| row.try_get::<Option<Value>, _>("labels"))
+            .transpose()?
+            .flatten(),
         Some(json!({ "tier": "front" }))
     );
     assert_eq!(
-        web.and_then(|row| rfc3339(row.get("resourceCreationTimestamp")))
+        web.map(|row| row.try_get("resourceCreationTimestamp"))
+            .transpose()?
+            .and_then(rfc3339)
             .as_deref(),
         Some("2024-01-15T10:30:00+00:00")
     );

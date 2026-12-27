@@ -342,12 +342,12 @@ async fn evidence_is_a_file_of_the_project_stamped_as_it_is_or_a_link() -> TestR
         .bind(&b"captured packets"[..])
         .fetch_one(&pool)
         .await?;
-    assert_eq!(kept.get::<String, _>("sha256"), hash);
-    assert_eq!(kept.get::<i64, _>("size"), 16);
-    assert_eq!(kept.get::<String, _>("name"), "dump.pcap");
-    assert_eq!(kept.get::<String, _>("fileName"), "dump.pcap");
+    assert_eq!(kept.try_get::<String, _>("sha256")?, hash);
+    assert_eq!(kept.try_get::<i64, _>("size")?, 16);
+    assert_eq!(kept.try_get::<String, _>("name")?, "dump.pcap");
+    assert_eq!(kept.try_get::<String, _>("fileName")?, "dump.pcap");
     assert_eq!(
-        kept.get::<String, _>("fileType"),
+        kept.try_get::<String, _>("fileType")?,
         "application/vnd.tcpdump.pcap"
     );
     let link = project

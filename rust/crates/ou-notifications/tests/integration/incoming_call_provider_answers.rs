@@ -292,7 +292,10 @@ impl Hotline {
         .bind(item)
         .fetch_one(&self.pool)
         .await?;
-        Ok((row.get("status"), row.get("dialDurationInSeconds")))
+        Ok((
+            row.try_get("status")?,
+            row.try_get("dialDurationInSeconds")?,
+        ))
     }
 }
 
@@ -371,11 +374,17 @@ async fn vonage_is_answered_with_nccos_and_its_events_move_the_policy_on() -> Te
     );
     let log = hotline.call_log().await?;
     assert_eq!(
-        log.get::<String, _>("callerPhoneNumber"),
+        log.try_get::<String, _>("callerPhoneNumber")?,
         format!("+{CALLER}")
     );
-    assert_eq!(log.get::<String, _>("routingPhoneNumber"), hotline.number);
-    assert_eq!(log.get::<String, _>("callProviderCallId"), "vonage-call-1");
+    assert_eq!(
+        log.try_get::<String, _>("routingPhoneNumber")?,
+        hotline.number
+    );
+    assert_eq!(
+        log.try_get::<String, _>("callProviderCallId")?,
+        "vonage-call-1"
+    );
 
     // Still ringing: no result, nothing moves.
     let ringing = send(
@@ -419,9 +428,9 @@ async fn vonage_is_answered_with_nccos_and_its_events_move_the_policy_on() -> Te
         ("NoAnswer".to_string(), Some(15))
     );
     let escalated = hotline.call_log().await?;
-    assert_eq!(escalated.get::<String, _>("status"), "Escalated");
+    assert_eq!(escalated.try_get::<String, _>("status")?, "Escalated");
     assert_eq!(
-        escalated.get::<Option<i32>, _>("currentEscalationRuleOrder"),
+        escalated.try_get::<Option<i32>, _>("currentEscalationRuleOrder")?,
         Some(2)
     );
 
@@ -435,9 +444,9 @@ async fn vonage_is_answered_with_nccos_and_its_events_move_the_policy_on() -> Te
     assert_eq!(answered.json()?, json!([]));
     assert_eq!(hotline.attempt(&second_item).await?.0, "Connected");
     let completed = hotline.call_log().await?;
-    assert_eq!(completed.get::<String, _>("status"), "Completed");
+    assert_eq!(completed.try_get::<String, _>("status")?, "Completed");
     assert_eq!(
-        completed.get::<Option<Uuid>, _>("answeredByUserId"),
+        completed.try_get::<Option<Uuid>, _>("answeredByUserId")?,
         Some(hotline.responders[1])
     );
     Ok(())
@@ -489,10 +498,13 @@ async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_o
     );
     let log = hotline.call_log().await?;
     assert_eq!(
-        log.get::<String, _>("callerPhoneNumber"),
+        log.try_get::<String, _>("callerPhoneNumber")?,
         format!("+{CALLER}")
     );
-    assert_eq!(log.get::<String, _>("callProviderCallId"), "plivo-call-1");
+    assert_eq!(
+        log.try_get::<String, _>("callProviderCallId")?,
+        "plivo-call-1"
+    );
 
     // Busy: the next responder.
     let busy = BTreeMap::from([
@@ -544,9 +556,9 @@ async fn plivo_is_answered_with_plivo_xml_and_its_dial_reports_move_the_policy_o
         ("CallerHungUp".to_string(), Some(7))
     );
     let log = hotline.call_log().await?;
-    assert_eq!(log.get::<String, _>("status"), "CallerHungUp");
+    assert_eq!(log.try_get::<String, _>("status")?, "CallerHungUp");
     assert!(log
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("endedAt")
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("endedAt")?
         .is_some());
     Ok(())
 }

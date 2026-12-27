@@ -325,7 +325,10 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
     .bind(project)
     .fetch_all(&pool)
     .await?;
-    let titles: Vec<String> = alerts.iter().map(|r| r.get("title")).collect();
+    let titles: Vec<String> = alerts
+        .iter()
+        .map(|r| r.try_get("title"))
+        .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
         titles,
         vec![
@@ -334,21 +337,21 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
         ]
     );
     for alert in &alerts {
-        let fingerprint: String = alert.get("seriesFingerprint");
+        let fingerprint: String = alert.try_get("seriesFingerprint")?;
         assert!(
             fingerprint.starts_with(&format!("detection-rule:{each}:")),
             "{fingerprint}"
         );
         assert!(alert
-            .get::<Option<Uuid>, _>("currentAlertStateId")
+            .try_get::<Option<Uuid>, _>("currentAlertStateId")?
             .is_some());
-        assert!(alert.get::<Option<i32>, _>("alertNumber").is_some());
+        assert!(alert.try_get::<Option<i32>, _>("alertNumber")?.is_some());
         assert_eq!(
-            alert.get::<Option<bool>, _>("isCreatedAutomatically"),
+            alert.try_get::<Option<bool>, _>("isCreatedAutomatically")?,
             Some(true)
         );
         assert_eq!(
-            alert.get::<Option<String>, _>("rootCause").as_deref(),
+            alert.try_get::<Option<String>, _>("rootCause")?.as_deref(),
             Some("Sigma detection rule \"Failed sign-in\" matched security events.")
         );
     }
@@ -397,7 +400,10 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
     .bind(project)
     .fetch_all(&pool)
     .await?;
-    let keys: Vec<String> = cases.iter().map(|r| r.get("groupingKey")).collect();
+    let keys: Vec<String> = cases
+        .iter()
+        .map(|r| r.try_get("groupingKey"))
+        .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(
         keys,
         vec![
@@ -407,36 +413,37 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
     );
     for case in &cases {
         assert_eq!(
-            case.get::<Option<String>, _>("source").as_deref(),
+            case.try_get::<Option<String>, _>("source")?.as_deref(),
             Some("Detection Rule")
         );
-        assert!(case.get::<Option<i32>, _>("caseNumber").is_some());
+        assert!(case.try_get::<Option<i32>, _>("caseNumber")?.is_some());
         // A high Sigma level opens the case at the project's high priority.
-        assert_eq!(case.get::<String, _>("priority"), "High");
+        assert_eq!(case.try_get::<String, _>("priority")?, "High");
     }
     let joined: i32 = cases[1]
-        .get::<Option<i32>, _>("detectionCount")
+        .try_get::<Option<i32>, _>("detectionCount")?
         .unwrap_or(0);
     assert_eq!(joined, 2);
+    let second_case_id: Uuid = cases[1].try_get("_id")?;
     let detections = sqlx::query(
         r#"SELECT "detectionRuleId", "eventCount", "fireCount", "recentFiringKeys", "matchedEvents", "eventUid"
            FROM "SecurityDetection" WHERE "projectId" = $1 AND "securityCaseId" = $2"#,
     )
     .bind(project)
-    .bind(cases[1].get::<Uuid, _>("_id"))
+    .bind(second_case_id)
     .fetch_all(&pool)
     .await?;
     assert_eq!(detections.len(), 2);
     for detection in &detections {
-        assert_eq!(detection.get::<Option<i32>, _>("eventCount"), Some(3));
-        let kept: Option<Value> = detection.get("matchedEvents");
+        assert_eq!(detection.try_get::<Option<i32>, _>("eventCount")?, Some(3));
+        let kept: Option<Value> = detection.try_get("matchedEvents")?;
         let events = kept
             .as_ref()
             .and_then(|k| k.get("events"))
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         assert_eq!(events, 3, "the detection keeps the events it matched");
-        let keys: Option<Value> = detection.get("recentFiringKeys");
+        let keys: Option<Value> = detection.try_get("recentFiringKeys")?;
         assert!(keys
             .as_ref()
             .and_then(Value::as_array)
@@ -446,7 +453,7 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
         r#"SELECT "securityCaseFeedEventType" FROM "SecurityCaseFeed"
            WHERE "securityCaseId" = $1 ORDER BY "createdAt""#,
     )
-    .bind(cases[1].get::<Uuid, _>("_id"))
+    .bind(second_case_id)
     .fetch_all(&pool)
     .await?;
     assert!(feed.contains(&"CaseOpened".to_string()), "{feed:?}");
@@ -479,23 +486,25 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
         }
     };
     let ran = rule_row(each).await?;
-    let judged_until: Option<DateTime<Utc>> = ran.get("lastEvaluatedAt");
+    let judged_until: Option<DateTime<Utc>> = ran.try_get("lastEvaluatedAt")?;
     let expected_until = now - Duration::seconds(120);
     assert!(judged_until.is_some_and(|at| (at - expected_until).num_seconds().abs() <= 1));
     assert!(ran
-        .get::<Option<DateTime<Utc>>, _>("evaluatingUntil")
+        .try_get::<Option<DateTime<Utc>>, _>("evaluatingUntil")?
         .is_none());
-    assert!(ran.get::<Option<String>, _>("lastError").is_none());
-    assert!(ran.get::<Option<DateTime<Utc>>, _>("lastMatchAt").is_some());
+    assert!(ran.try_get::<Option<String>, _>("lastError")?.is_none());
+    assert!(ran
+        .try_get::<Option<DateTime<Utc>>, _>("lastMatchAt")?
+        .is_some());
     let failed = rule_row(correlation).await?;
     assert!(failed
-        .get::<Option<DateTime<Utc>>, _>("lastEvaluatedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastEvaluatedAt")?
         .is_none());
     assert!(failed
-        .get::<Option<DateTime<Utc>>, _>("lastFailedAt")
+        .try_get::<Option<DateTime<Utc>>, _>("lastFailedAt")?
         .is_some());
     assert_eq!(
-        failed.get::<Option<String>, _>("lastError").as_deref(),
+        failed.try_get::<Option<String>, _>("lastError")?.as_deref(),
         Some("Sigma correlation \"Spray\": an event_count correlation needs a condition, such as `gte: 10`.")
     );
     // The workflows that wait for a rule heard that it matched, and why one failed.
@@ -659,8 +668,8 @@ async fn a_stretch_judged_again_after_a_stop_does_each_firing_once() -> TestResu
     .bind(rule)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(detection.get::<Option<i32>, _>("fireCount"), Some(1));
-    assert_eq!(detection.get::<Option<i32>, _>("eventCount"), Some(1));
+    assert_eq!(detection.try_get::<Option<i32>, _>("fireCount")?, Some(1));
+    assert_eq!(detection.try_get::<Option<i32>, _>("eventCount")?, Some(1));
     assert_eq!(
         count(
             &pool,
