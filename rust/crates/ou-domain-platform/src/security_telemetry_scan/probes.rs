@@ -720,6 +720,9 @@ pub async fn examine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_security::telemetry_signals::probe_job::{
+        ProbeJobProtocol, ProbeJobService, ProbeJobTarget, ProbeWork,
+    };
 
     fn probe(kind: OneUptimeProbeKind, id: Uuid, addresses: &[&str]) -> OneUptimeProbe {
         OneUptimeProbe {
@@ -787,5 +790,82 @@ mod tests {
             [5, 2]
         );
         assert!(plan_reads(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn split_scan_handles_none_empty_and_configured_probe_jobs() {
+        let row = PortScanRow {
+            src_ip: "10.0.0.5".to_string(),
+            dst_ip: "10.0.0.20".to_string(),
+            ports: 3,
+            sample_ports: vec![8080, 22, 443],
+            ..PortScanRow::default()
+        };
+        let empty_dest = Destinations::default();
+
+        // Missing job -> None (reported as unread).
+        let no_job = Check {
+            row: &row,
+            probe: None,
+            job: None,
+        };
+        assert_eq!(split_scan(&no_job, &empty_dest), None);
+
+        // Empty job -> every port counts as `other`, sample sorted ascending.
+        let empty_job = Check {
+            row: &row,
+            probe: None,
+            job: Some(ProbeJob::default()),
+        };
+        let split_empty = split_scan(&empty_job, &empty_dest);
+        assert_eq!(
+            split_empty.as_ref().map(|s| (s.own_work, s.other)),
+            Some((0, 3))
+        );
+        assert_eq!(
+            split_empty.map(|s| s.sample_other),
+            Some(vec![
+                "22".to_string(),
+                "443".to_string(),
+                "8080".to_string()
+            ])
+        );
+
+        // Configured job matching TCP 443 -> splits own vs other when reached destinations exist.
+        let mut job = ProbeJob::default();
+        job.add_target(&ProbeJobTarget {
+            host: "10.0.0.20".to_string(),
+            services: vec![ProbeJobService::new(
+                ProbeJobProtocol::Tcp,
+                443,
+                ProbeWork::Monitor,
+            )],
+        });
+        let configured = Check {
+            row: &row,
+            probe: None,
+            job: Some(job),
+        };
+        assert_eq!(split_scan(&configured, &empty_dest), None);
+
+        let mut dest = Destinations::default();
+        dest.scans.insert(
+            statements::scan_key(&row.src_ip, &row.dst_ip),
+            vec![
+                ProbeScanDestination {
+                    dst_port: 443,
+                    dst_name: String::new(),
+                    protocol: 6,
+                },
+                ProbeScanDestination {
+                    dst_port: 22,
+                    dst_name: String::new(),
+                    protocol: 6,
+                },
+            ],
+        );
+        let split = split_scan(&configured, &dest);
+        assert_eq!(split.as_ref().map(|s| (s.own_work, s.other)), Some((1, 2)));
+        assert_eq!(split.map(|s| s.sample_other), Some(vec!["22".to_string()]));
     }
 }

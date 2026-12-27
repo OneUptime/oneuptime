@@ -186,5 +186,26 @@ mod tests {
             action_title(ActionKind::HandToPeople, ActionStatus::Done, None, None),
             "Handed the case to people"
         );
+        for kind in [
+            ActionKind::TakeCase,
+            ActionKind::SetPriority,
+            ActionKind::MarkStepDone,
+            ActionKind::MarkContained,
+            ActionKind::BlockAddress,
+            ActionKind::ContainAccount,
+            ActionKind::ContainHost,
+            ActionKind::DeclareIncident,
+            ActionKind::RequestCodeFix,
+            ActionKind::CloseCase,
+            ActionKind::LiftBlock,
+            ActionKind::OfferRuleException,
+            ActionKind::StepForPeople,
+            ActionKind::HandToPeople,
+        ] {
+            for status in [ActionStatus::Done, ActionStatus::Asked, ActionStatus::Left] {
+                let title = action_title(kind, status, Some("target-1"), Some("Benign"));
+                assert!(!title.is_empty(), "{kind:?} {status:?}");
+            }
+        }
     }
 }

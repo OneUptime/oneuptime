@@ -893,4 +893,97 @@ mod tests {
         let listed = to_trusted_proxies("10.0.1.57");
         assert!(get_case_unvouched_addresses(Some(&matches), Some(&listed)).is_empty());
     }
+
+    #[test]
+    fn fallback_lookup_builds_indicator_cidr_recorded_event_and_named_entities() {
+        let now = Utc::now();
+        let first = Some(now - Duration::minutes(10));
+        let last = Some(now - Duration::minutes(2));
+
+        // Threat Intel with IPv4 CIDR and IPv6 CIDR includes arrayExists range check.
+        let v4_lookup = build_fallback_lookup(
+            &DetectionLookupInput {
+                source: "Threat Intel",
+                group_value: "198.51.100.0/24",
+                entities: &[],
+                event_uid: "",
+                first_seen_at: first,
+                last_seen_at: last,
+            },
+            now,
+        );
+        assert_eq!(
+            v4_lookup.as_ref().map(|l| (l.basis, l.exclude_findings)),
+            Some((SecurityCaseMatchBasis::Indicator, true))
+        );
+        let v4_sql = v4_lookup.map(|l| l.condition.sql).unwrap_or_default();
+        assert!(
+            v4_sql.contains("arrayExists") && v4_sql.contains("toUInt8(120)"),
+            "{v4_sql}"
+        );
+
+        let v6_cond = indicator_condition("2001:db8::/48");
+        assert!(
+            v6_cond.sql.contains("arrayExists") && v6_cond.sql.contains("toUInt8(48)"),
+            "{}",
+            v6_cond.sql
+        );
+        let single_cond = indicator_condition("203.0.113.5");
+        assert!(
+            !single_cond.sql.contains("arrayExists"),
+            "{}",
+            single_cond.sql
+        );
+
+        // Connected Product matches by eventUid without excluding findings.
+        let prod_lookup = build_fallback_lookup(
+            &DetectionLookupInput {
+                source: "Connected Product",
+                group_value: "",
+                entities: &[],
+                event_uid: "evt-123",
+                first_seen_at: first,
+                last_seen_at: last,
+            },
+            now,
+        );
+        assert_eq!(
+            prod_lookup.as_ref().map(|l| (l.basis, l.exclude_findings)),
+            Some((SecurityCaseMatchBasis::RecordedEvent, false))
+        );
+        assert!(prod_lookup
+            .map(|l| l.condition.sql)
+            .unwrap_or_default()
+            .contains("eventUid = "));
+
+        // Named entities falls back to detection entities when group_value is empty.
+        let entities = vec![SecurityEntity::new(ENTITY_IP_ADDRESS, "203.0.113.8")];
+        let named_lookup = build_fallback_lookup(
+            &DetectionLookupInput {
+                source: "Rule",
+                group_value: "",
+                entities: &entities,
+                event_uid: "",
+                first_seen_at: first,
+                last_seen_at: last,
+            },
+            now,
+        );
+        assert_eq!(
+            named_lookup.as_ref().map(|l| l.basis),
+            Some(SecurityCaseMatchBasis::NamedEntities)
+        );
+        assert!(build_fallback_lookup(
+            &DetectionLookupInput {
+                source: "Rule",
+                group_value: "   ",
+                entities: &[],
+                event_uid: "",
+                first_seen_at: first,
+                last_seen_at: last,
+            },
+            now,
+        )
+        .is_none());
+    }
 }

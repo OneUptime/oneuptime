@@ -362,6 +362,19 @@ mod tests {
             Some(&vec!["AS14061".to_string(), "AS16509".to_string()])
         );
         assert_eq!(asns.get("198.51.100.7"), None);
+
+        let now = Utc::now();
+        let flat_spellings: Vec<String> = spellings.values().flatten().cloned().collect();
+        let stmt = asns_statement(
+            "oneuptime",
+            Uuid::nil(),
+            &flat_spellings,
+            (now - Duration::days(30), now),
+        );
+        assert!(stmt.sql.contains("groupUniqArray(5)"), "{}", stmt.sql);
+        assert!(stmt.sql.contains(".SecurityEventItemV1"), "{}", stmt.sql);
+        assert!(stmt.sql.contains("principalIp IN "), "{}", stmt.sql);
+        assert!(stmt.sql.contains("GROUP BY address LIMIT "), "{}", stmt.sql);
     }
 
     #[test]

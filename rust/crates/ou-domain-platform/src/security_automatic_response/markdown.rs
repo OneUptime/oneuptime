@@ -466,6 +466,18 @@ mod tests {
             "⚠️ The Scanners policy did not block `35.205.11.131`: your automatic response policies reached your project's limit of 50 automatic blocks an hour, so they stopped. Your security owners were paged: an attack this large needs a person."
         );
         assert_eq!(
+            limit_markdown("Challenge", "35.205.11.131", "Scanners", 1, (false, false)).as_str(),
+            "⚠️ The Scanners policy did not challenge `35.205.11.131`: your automatic response policies reached your project's limit of 1 automatic block an hour, so they stopped. OneUptime could not page your security owners: make sure the project has a Security Admin or a Project Owner who can be paged."
+        );
+        assert_eq!(
+            limit_markdown("Challenge", "35.205.11.131", "Scanners", 50, (false, true)).as_str(),
+            "🧪 Trial run: the Scanners policy would not have challenged `35.205.11.131`: it would have reached your project's limit of 50 automatic blocks an hour, and paged your security owners."
+        );
+        assert_eq!(
+            limit_markdown("Block", "35.205.11.131", "Scanners", 50, (true, true)).as_str(),
+            "🧪 Trial run: the Scanners policy would not have blocked `35.205.11.131`: it would have reached your project's limit of 50 automatic blocks an hour, and paged your security owners."
+        );
+        assert_eq!(
             join_names(&[
                 "a".to_string(),
                 " ".to_string(),
