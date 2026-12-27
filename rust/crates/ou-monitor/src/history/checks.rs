@@ -11,6 +11,7 @@ use crate::criteria::filter_type;
 use crate::criteria::nearness::Nearness;
 use crate::criteria_types::MetricOutcome;
 use chrono::{DateTime, Utc};
+use ou_model_hooks::monitoring_interval::interval_in_ms;
 use ou_monitor_text::evaluation_sentence::EvaluationText;
 use uuid::Uuid;
 
@@ -137,7 +138,7 @@ impl CheckJudgement {
 impl<'a> JudgedCheck<'a> {
     /// How often the monitor is checked, when it has a schedule.
     pub(super) fn scheduled_interval_ms(&self) -> Option<i64> {
-        crate::schedule::interval_in_ms(self.monitoring_interval?, self.now)
+        interval_in_ms(self.monitoring_interval?, self.now)
     }
 
     /// The checks of the step in `window`, whichever probe made them.

@@ -3,6 +3,7 @@
 //! `Common/Utils/XcpNg/XcpNgBackupOverdue.ts`, and
 //! `Common/Utils/XcpNg/XcpNgHighAvailability.ts` at `9d77202ce4e`).
 
+use crate::cron::{read, read_days, read_months, read_weekdays, CronParseError, SHORT_NAMES};
 use crate::xcp_ng_events::types::XcpNgBackupSchedule;
 use chrono::{DateTime, Datelike, Offset, TimeZone, Utc};
 use ou_tz::Tz;
@@ -19,158 +20,46 @@ pub const XCP_NG_BACKUP_MIN_GRACE_SECONDS: i64 = 60 * 60;
 /// Fractional share of a VM's backup interval added as grace (`XCP_NG_BACKUP_GRACE_SHARE`).
 pub const XCP_NG_BACKUP_GRACE_SHARE: f64 = 0.25;
 
-const MONTH_NAMES: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-];
-const DAY_NAMES: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
-/// Parsed 5-field cron schedule (`XcpNgCronSpec`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct XcpNgCronSpec {
-    pub minutes: Vec<u8>,
-    pub hours: Vec<u8>,
-    pub days_of_month: BTreeSet<u8>,
-    pub months: BTreeSet<u8>,
-    pub days_of_week: BTreeSet<u8>,
-    pub any_day_of_month: bool,
-    pub any_day_of_week: bool,
+/// The times that a Xen Orchestra schedule names (`XcpNgCronSpec`).
+struct BackupCron {
+    minutes: BTreeSet<u32>,
+    hours: BTreeSet<u32>,
+    days_of_month: BTreeSet<u32>,
+    months: BTreeSet<u32>,
+    weekdays: BTreeSet<u32>,
 }
 
-fn read_field_value(text: &str, names: Option<&[&str]>, name_base: u8) -> Option<u8> {
-    if text.is_empty() {
-        return None;
-    }
-    if text.bytes().all(|b| b.is_ascii_digit()) {
-        return text.parse::<u8>().ok();
-    }
-    let lowered = text.to_ascii_lowercase();
-    let idx = names?.iter().position(|&n| n == lowered)?;
-    u8::try_from(idx).ok()?.checked_add(name_base)
-}
-
-fn parse_cron_field(
-    text: &str,
-    min: u8,
-    max: u8,
-    names: Option<&[&str]>,
-    name_base: u8,
-) -> Option<BTreeSet<u8>> {
-    let mut values = BTreeSet::new();
-    for item in text.split(',') {
-        if item.is_empty() {
-            return None;
-        }
-        let parts: Vec<&str> = item.split('/').collect();
-        if parts.len() > 2 {
-            return None;
-        }
-        let range_text = parts[0];
-        let step_text = parts.get(1).copied();
-        let step: u8 = match step_text {
-            Some(s) => {
-                if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                let parsed = s.parse::<u8>().ok()?;
-                if parsed < 1 {
-                    return None;
-                }
-                parsed
-            }
-            None => 1,
-        };
-
-        let (start, end) = if range_text == "*" {
-            (min, max)
-        } else {
-            let bounds: Vec<&str> = range_text.split('-').collect();
-            if bounds.len() > 2 {
-                return None;
-            }
-            let first = read_field_value(bounds[0], names, name_base)?;
-            let last = if let Some(bound_end) = bounds.get(1) {
-                read_field_value(bound_end, names, name_base)?
-            } else if step_text.is_some() {
-                max
-            } else {
-                first
-            };
-            (first, last)
-        };
-
-        if start < min || end > max || start > end {
-            return None;
-        }
-        let mut val = start;
-        loop {
-            values.insert(val);
-            match val.checked_add(step) {
-                Some(next) if next <= end => val = next,
-                _ => break,
-            }
-        }
-    }
-
-    if values.is_empty() {
-        None
-    } else {
-        Some(values)
-    }
-}
-
-/// Parses a 5-field Xen Orchestra cron expression (`parseXcpNgCron`).
-pub fn parse_xcp_ng_cron(cron: &str) -> Option<XcpNgCronSpec> {
+/// Reads a five-field Xen Orchestra cron expression (`parseXcpNgCron`).
+fn parse_backup_cron(cron: &str) -> Result<BackupCron, CronParseError> {
     let fields: Vec<&str> = cron.split_whitespace().collect();
-    if fields.len() != 5 {
-        return None;
-    }
-
-    let minutes = parse_cron_field(fields[0], 0, 59, None, 0)?;
-    let hours = parse_cron_field(fields[1], 0, 23, None, 0)?;
-    let days_of_month = parse_cron_field(fields[2], 1, 31, None, 1)?;
-    let months = parse_cron_field(fields[3], 1, 12, Some(&MONTH_NAMES), 1)?;
-    let week_days = parse_cron_field(fields[4], 0, 7, Some(&DAY_NAMES), 0)?;
-
-    let days_of_week: BTreeSet<u8> = week_days
-        .into_iter()
-        .map(|d| if d == 7 { 0 } else { d })
-        .collect();
-
-    let any_day_of_month = days_of_month.len() == 31;
-    let any_day_of_week = days_of_week.len() == 7;
-
-    Some(XcpNgCronSpec {
-        minutes: minutes.into_iter().collect(),
-        hours: hours.into_iter().collect(),
-        days_of_month,
-        months,
-        days_of_week,
-        any_day_of_month,
-        any_day_of_week,
+    let [minute, hour, days, month, weekdays] = *fields.as_slice() else {
+        let found = fields.len();
+        return Err(CronParseError::InvalidFieldCount { found });
+    };
+    let weekdays = read_weekdays(weekdays, SHORT_NAMES)?;
+    Ok(BackupCron {
+        minutes: read(minute, 0, 59, "minute", None)?,
+        hours: read(hour, 0, 23, "hour", None)?,
+        days_of_month: read_days(days)?,
+        months: read_months(month, SHORT_NAMES)?,
+        weekdays: weekdays.into_iter().map(|day| day % 7).collect(),
     })
 }
 
-fn runs_on_day(spec: &XcpNgCronSpec, day_ms: i64) -> bool {
+fn runs_on_day(cron: &BackupCron, day_ms: i64) -> bool {
     let Some(dt) = DateTime::<Utc>::from_timestamp_millis(day_ms) else {
         return false;
     };
-    let month = u8::try_from(dt.month()).unwrap_or(0);
-    if !spec.months.contains(&month) {
+    if !cron.months.contains(&dt.month()) {
         return false;
     }
-    let dom = u8::try_from(dt.day()).unwrap_or(0);
-    let dow = u8::try_from(dt.weekday().num_days_from_sunday()).unwrap_or(0);
-    let matches_dom = spec.days_of_month.contains(&dom);
-    let matches_dow = spec.days_of_week.contains(&dow);
-
-    if !spec.any_day_of_month && !spec.any_day_of_week {
-        matches_dom || matches_dow
-    } else if !spec.any_day_of_month {
-        matches_dom
-    } else if !spec.any_day_of_week {
-        matches_dow
+    let is_named = cron.days_of_month.contains(&dt.day());
+    let is_weekday_named = cron.weekdays.contains(&dt.weekday().num_days_from_sunday());
+    // Where both fields name some days only, a day that either names will do.
+    if cron.days_of_month.len() == 31 || cron.weekdays.len() == 7 {
+        is_named && is_weekday_named
     } else {
-        true
+        is_named || is_weekday_named
     }
 }
 
@@ -212,14 +101,14 @@ impl ZoneOffset {
 }
 
 /// Lists scheduled run instants after `now_ms` (`listXcpNgScheduleRuns`).
-pub fn list_xcp_ng_schedule_runs(
+fn list_xcp_ng_schedule_runs(
     cron: &str,
     timezone: Option<&str>,
     now_ms: i64,
     horizon_ms: Option<i64>,
     max: Option<usize>,
 ) -> Option<(Vec<i64>, bool)> {
-    let spec = parse_xcp_ng_cron(cron)?;
+    let cron = parse_backup_cron(cron).ok()?;
     let zone = ZoneOffset::parse(timezone)?;
 
     let max_runs = max.unwrap_or(MAX_RUNS_PER_SCHEDULE);
@@ -236,9 +125,9 @@ pub fn list_xcp_ng_schedule_runs(
 
     let mut day_start = wall_now.div_euclid(DAY_MS).saturating_mul(DAY_MS);
     while day_start <= wall_end {
-        if runs_on_day(&spec, day_start) {
-            for &hour in &spec.hours {
-                for &minute in &spec.minutes {
+        if runs_on_day(&cron, day_start) {
+            for &hour in &cron.hours {
+                for &minute in &cron.minutes {
                     let wall = day_start
                         .saturating_add(i64::from(hour) * HOUR_MS)
                         .saturating_add(i64::from(minute) * MINUTE_MS);
@@ -423,7 +312,7 @@ mod tests {
             "* * * * 9",
             "a * * * *",
         ] {
-            assert!(parse_xcp_ng_cron(bad).is_none(), "expected None for {bad}");
+            assert!(parse_backup_cron(bad).is_err(), "read {bad}");
         }
         // Valid cron with dom+dow union, dom-only, step, range-with-step
         let from = DateTime::parse_from_rfc3339("2026-04-01T00:00:00Z")
@@ -436,10 +325,6 @@ mod tests {
             "*/30 1-3 * * *",
             "5-25/10 0 * * 0",
         ] {
-            assert!(
-                parse_xcp_ng_cron(expr).is_some(),
-                "expected Some for {expr}"
-            );
             let runs = list_xcp_ng_schedule_runs(
                 expr,
                 Some("UTC"),

@@ -2,13 +2,14 @@
 //! partial-error reporting (`CronRunReport`), rollout-deduplicated `runOnStartup`,
 //! rolling-upgrade `UnknownWorkerJob` handling, and boot/migration gating.
 
-use crate::cron::{run_handler, CronExpression, HandlerError, WorkerJobContext, WorkerJobHandler};
+use crate::cron::{run_handler, HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::queue_backends::{QUICK_ANSWER_LIMIT, RENEWED_AGAIN_AFTER};
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::cron::CronExpression;
 use ou_runtime::app_metrics::cron as cron_metrics;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

@@ -5,7 +5,7 @@
 //! What a probe's last check shows the people who may read it, and how it hears of a
 //! "Test Monitor" run.
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, TimeDelta, Timelike, Utc, Weekday};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::InteractionProps;
@@ -399,6 +399,36 @@ async fn a_new_interval_is_saved_only_together_with_the_next_check() -> TestResu
     let hint = hint.as_deref().and_then(ProbePendingWork::from_json_str);
     let hint = hint.ok_or("the probe was told nothing")?;
     assert_eq!(hint.flags.get(feature::MONITORS), Some(&true));
+    Ok(())
+}
+
+/// A monitor keeps its schedule as it was written, and is next checked when that schedule says.
+#[tokio::test]
+async fn a_monitor_is_next_checked_on_the_day_its_schedule_names() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let monitor = world.add_monitor("Website").await?;
+    let probe = world.add_probe("connected", false).await?;
+    let row = world.on(monitor, probe);
+    let row = world.create(ROW, row, &world.as_owner()).await?;
+    let check = (ROW, "nextPingAt", row);
+    for (schedule, hour) in [("@monthly", 0), ("0 0 9 L * ?", 9), ("0 9 * * MON#2", 9)] {
+        world.check_every(monitor, schedule).await?;
+        let (interval, next) = world.next_check(monitor, check).await?;
+        assert_eq!(interval, schedule);
+        let time = (next.hour(), next.minute(), next.second());
+        assert_eq!(time, (hour, 0, 0), "{schedule}: {next}");
+        let is_its_day = match schedule {
+            "@monthly" => next.day() == 1,
+            "0 0 9 L * ?" => (next + TimeDelta::days(1)).day() == 1,
+            _ => next.weekday() == Weekday::Mon && (8..=14).contains(&next.day()),
+        };
+        assert!(is_its_day, "{schedule}: {next}");
+    }
+
+    let refused = world.check_every(monitor, "0 9 * * MON#6").await;
+    assert!(refused.is_err(), "{refused:?}");
+    let (interval, _) = world.next_check(monitor, check).await?;
+    assert_eq!(interval, "0 9 * * MON#2");
     Ok(())
 }
 

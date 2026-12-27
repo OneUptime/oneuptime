@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::evaluation_events::{status_kept, StatusKeptFor};
-use crate::schedule::interval_in_ms;
+use ou_model_hooks::monitoring_interval::interval_in_ms;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 

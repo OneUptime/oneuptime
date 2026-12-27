@@ -28,7 +28,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::promql_loki::PromqlEvaluator;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
-use ou_model_hooks::resource_defaults::telemetry_next_run_at;
+use ou_model_hooks::monitoring_interval::telemetry_next_run_at;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;

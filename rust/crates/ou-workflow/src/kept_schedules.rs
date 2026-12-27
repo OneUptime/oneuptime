@@ -3,7 +3,7 @@
 //! stayed there until somebody took it, and stayed as it was while the schedule could not be read.
 
 use chrono::{DateTime, Utc};
-use ou_workers::cron::CronExpression;
+use ou_model_hooks::cron::CronExpression;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;

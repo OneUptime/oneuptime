@@ -36,8 +36,7 @@ pub use records::{
 };
 pub use schedule::{
     get_backup_grace_seconds, get_backup_job_interval_seconds, get_ha_verdict,
-    is_vm_backup_overdue, list_xcp_ng_schedule_runs, parse_xcp_ng_cron, XcpNgCronSpec,
-    XcpNgHaVerdict, XcpNgHaVerdictSource,
+    is_vm_backup_overdue, XcpNgHaVerdict, XcpNgHaVerdictSource,
 };
 pub use store::{
     assign_pools_to_connection_pg, attach_events_jobs, attach_events_jobs_pg,

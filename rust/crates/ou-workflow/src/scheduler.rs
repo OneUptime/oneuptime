@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_config::js_json::{JsObject, JsValue};
 use ou_config::TextRoom;
-use ou_workers::cron::CronExpression;
+use ou_model_hooks::cron::CronExpression;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -123,7 +123,7 @@ impl WorkflowScheduler {
         pattern: &str,
         due_at: DateTime<Utc>,
     ) -> Result<(), WorkflowError> {
-        let Ok(cron) = read_cron(pattern, pattern) else {
+        let Ok(asked) = read_cron(pattern, pattern) else {
             return Ok(());
         };
         // Again where a tick kept something else in between, until it is as it should be.
@@ -132,16 +132,13 @@ impl WorkflowScheduler {
                 return Ok(());
             };
             let had = &workflow.kept;
-            let has_another = had
-                .schedule
-                .as_deref()
-                .is_some_and(|had| had != cron.as_str());
+            let has_another = had.cron().is_some_and(|had| had != asked.cron);
             let is_kept = had.next_run_at.is_some_and(|next| next <= due_at);
             if has_another || is_kept || workflow.saved_at > due_at {
                 return Ok(());
             }
             let is_named = match read_schedule(store, &workflow).await? {
-                Some(Ok(named)) => named.as_str() == cron.as_str(),
+                Some(Ok(named)) => named.cron == asked.cron,
                 // It goes on by the one it had.
                 Some(Err(_)) => true,
                 None => false,
@@ -150,7 +147,7 @@ impl WorkflowScheduler {
                 return Ok(());
             }
             let kept = KeptSchedule {
-                schedule: Some(cron.as_str().to_string()),
+                schedule: Some(asked.text.clone()),
                 next_run_at: Some(due_at),
                 unread: had.unread.clone(),
             };
@@ -335,11 +332,12 @@ async fn schedule_from(
     match read_schedule(store, workflow).await? {
         None => return Ok(KeptSchedule::default()),
         Some(Err(why)) => kept.unread = Some(why),
-        Some(Ok(cron)) => {
+        Some(Ok(named)) => {
             kept.unread = None;
-            if kept.schedule.as_deref() != Some(cron.as_str()) {
-                kept.next_run_at = cron.next_after(since);
-                kept.schedule = Some(cron.as_str().to_string());
+            // One that only reads in other words now, as `@hourly` and `0 * * * *`, goes on.
+            if kept.cron().as_ref() != Some(&named.cron) {
+                kept.next_run_at = named.cron.next_after(since);
+                kept.schedule = Some(named.text);
             }
         }
     }
@@ -522,12 +520,20 @@ pub(crate) fn schedule_named(
         .or_else(|| of(&graph.trigger_node()?.arguments))
 }
 
+/// A schedule that could be read.
+struct NamedSchedule {
+    /// Its text, with its variables filled in.
+    text: String,
+    /// When it is due.
+    cron: CronExpression,
+}
+
 /// When `workflow` runs, its schedule read with its variables filled in, or why it cannot be read,
 /// in Node's words (`QueueWorkflow.resolveScheduleCron`). `None` for one that names no schedule.
 async fn read_schedule(
     store: &dyn WorkflowStore,
     workflow: &ScheduledWorkflow,
-) -> Result<Option<Result<CronExpression, String>>, WorkflowError> {
+) -> Result<Option<Result<NamedSchedule, String>>, WorkflowError> {
     let Some(raw) = &workflow.schedule else {
         return Ok(None);
     };
@@ -571,24 +577,19 @@ fn fill_in_variables(raw: &str, variables: &[WorkflowVariable]) -> Result<String
 }
 
 /// The schedule `raw`, which reads `resolved` with its variables filled in, or why it is none.
-fn read_cron(raw: &str, resolved: &str) -> Result<CronExpression, String> {
-    CronExpression::parse_as_shown(normalize_cron_alias(resolved)).map_err(|why| {
-        let resolved_note = match resolved == raw {
-            true => String::new(),
-            false => format!(" (resolved to \"{resolved}\")"),
-        };
-        format!("The schedule \"{raw}\"{resolved_note} is not a valid cron expression. {why}")
-    })
-}
-
-fn normalize_cron_alias(cron: &str) -> &str {
-    match cron.trim() {
-        "@yearly" | "@annually" => "0 0 1 1 *",
-        "@monthly" => "0 0 1 * *",
-        "@weekly" => "0 0 * * 0",
-        "@daily" | "@midnight" => "0 0 * * *",
-        "@hourly" => "0 * * * *",
-        other => other,
+fn read_cron(raw: &str, resolved: &str) -> Result<NamedSchedule, String> {
+    let text = resolved.trim().to_string();
+    match CronExpression::parse_as_shown(&text) {
+        Ok(cron) => Ok(NamedSchedule { text, cron }),
+        Err(why) => {
+            let resolved_note = match resolved == raw {
+                true => String::new(),
+                false => format!(" (resolved to \"{resolved}\")"),
+            };
+            Err(format!(
+                "The schedule \"{raw}\"{resolved_note} is not a valid cron expression. {why}"
+            ))
+        }
     }
 }
 
@@ -599,7 +600,7 @@ mod tests {
     use crate::types::{WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowVariableType};
     use async_trait::async_trait;
     use chrono::TimeZone;
-    use ou_workers::cron::CronParseError;
+    use ou_model_hooks::cron::CronParseError;
     use serde_json::json;
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1103,16 +1104,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn covers_aliases_graph_fallback_global_withholding_and_blocked_project(
+    async fn covers_graph_fallback_global_withholding_and_blocked_project(
     ) -> Result<(), WorkflowError> {
-        assert_eq!(normalize_cron_alias("@yearly"), "0 0 1 1 *");
-        assert_eq!(normalize_cron_alias("@annually"), "0 0 1 1 *");
-        assert_eq!(normalize_cron_alias("@monthly"), "0 0 1 * *");
-        assert_eq!(normalize_cron_alias("@weekly"), "0 0 * * 0");
-        assert_eq!(normalize_cron_alias("@daily"), "0 0 * * *");
-        assert_eq!(normalize_cron_alias("@midnight"), "0 0 * * *");
-        assert_eq!(normalize_cron_alias("@hourly"), "0 * * * *");
-
         let store = InMemoryWorkflowStore::default();
         let queue = InMemoryWorkflowQueue::default();
 

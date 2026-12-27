@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, DurationRound, TimeDelta, TimeZone, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, DurationRound, NaiveDate, TimeDelta, TimeZone, Timelike, Utc, Weekday,
+};
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
@@ -424,6 +426,36 @@ async fn started(store: &Store, now: DateTime<Utc>) -> Fallible<Vec<String>> {
 /// A daily schedule whose next time is about twelve hours away.
 fn daily() -> String {
     format!("0 {} * * *", (Utc::now().hour() + 12) % 24)
+}
+
+/// A weekday that a schedule names once a month is not that day of every week.
+#[tokio::test]
+async fn a_workflow_for_one_friday_of_a_month_runs_on_that_friday() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let service = serve(&store).await?;
+    let project = seed_project(&store.pool).await?;
+    let mut ids = Vec::new();
+    for schedule in ["0 9 * * FRIL", "0 9 * * FRI#2", "0 9 L * *"] {
+        ids.push(save_scheduled(&service, &project, schedule, schedule).await?);
+    }
+    let mut days = Vec::new();
+    for kept in kept(&store, &ids).await? {
+        days.push(kept.next_run_at.ok_or("no next run")?.date_naive());
+    }
+    let (last_friday, second_friday, last_day) = (days[0], days[1], days[2]);
+    for friday in [last_friday, second_friday] {
+        assert_eq!(friday.weekday(), Weekday::Fri, "{friday}");
+    }
+    let days_of = |day: NaiveDate| u32::from(day.num_days_in_month());
+    assert!(
+        last_friday.day() + 7 > days_of(last_friday),
+        "{last_friday}"
+    );
+    assert!((8..=14).contains(&second_friday.day()), "{second_friday}");
+    assert_eq!(last_day.day(), days_of(last_day));
+    Ok(())
 }
 
 /// A schedule that can be read no more leaves its workflow the one it had, whether the variable it

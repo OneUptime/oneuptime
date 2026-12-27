@@ -74,7 +74,6 @@ use ou_monitor::receiving_coverage::{
     get_latest_overlapping_end, ReceivingCoverage, ReceivingGap, ReceivingGapReason,
 };
 use ou_monitor::records::MonitorRecords;
-use ou_monitor::schedule::next_execution;
 use ou_monitor::subscription_confirmation::{
     apply_fields_to_keep, find as find_sub_confirmation, get_fields_to_keep,
     has_expired as sub_confirmation_expired, IncomingRequestSubscriptionConfirmation,
@@ -1638,12 +1637,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     // --- 10. Final crisp public-API tail checks: schedule Dec wrap, active_hours dayRestrictionTimes,
     //         criteria PQ/revoked/ESP, monitor_log Debug + non-object + persist_server_monitor_response,
     //         probe_store hints + cached auth, incoming_secrets cap, IPv6 unspecified/multicast flows ---
-    let dec15 = Utc
-        .with_ymd_and_hms(2026, 12, 15, 12, 0, 0)
-        .single()
-        .ok_or("dec")?;
-    assert!(next_execution("0 0 1 1 *", dec15).is_some());
-    assert!(next_execution("1-10/2 * * * *", dec15).is_some());
     let _ = is_criteria_active(
         &obj(
             json!({ "activeHours": { "dayRestrictionTimes": { "startTime": "09:00", "endTime": "17:00" } } }),

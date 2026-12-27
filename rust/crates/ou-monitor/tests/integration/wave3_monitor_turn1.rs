@@ -66,7 +66,6 @@ use ou_monitor::probe_extras::{
 };
 use ou_monitor::probe_store::{PgProbeStore, StoredProbe};
 use ou_monitor::records::{MonitorRecords, RecordKind};
-use ou_monitor::schedule::next_execution;
 use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, ProbeStatusMonitorEvaluator, ProbeStatusMonitorSweepExecutor,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
@@ -886,22 +885,6 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     assert!(hide_vals.contains(&json!("tok_global_123")));
     assert!(hide_vals.contains(&json!("lbl_val_789")));
     assert!(!hide_vals.contains(&json!("OTHER_PROJECT_SECRET_MUST_NEVER_LEAK")));
-
-    // 4. Extended cron expressions: month names, day names, ?, L, FRIL.
-    let base = Utc
-        .with_ymd_and_hms(2026, 2, 1, 0, 0, 0)
-        .single()
-        .ok_or("valid date")?;
-    let last_day_feb = next_execution("0 12 L FEB ?", base).ok_or("L FEB")?;
-    assert_eq!(
-        last_day_feb.format("%Y-%m-%d %H:%M").to_string(),
-        "2026-02-28 12:00"
-    );
-    let last_fri_feb = next_execution("30 9 ? FEB FRIL", base).ok_or("FRIL")?;
-    assert_eq!(
-        last_fri_feb.format("%Y-%m-%d %H:%M").to_string(),
-        "2026-02-27 09:30"
-    );
 
     // 5. Selective URL redaction keeps safe query params while masking sensitive ones.
     assert_eq!(

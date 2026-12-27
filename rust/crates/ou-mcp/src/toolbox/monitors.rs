@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_ai::read_widgets::{Column, ReadCard, ReadWidget, Shown};
 use ou_ai::setup_actions::words::{term, text as said, Sentence};
 use ou_db_pg::PgRow;
-use ou_monitor::schedule::{next_execution, normalize_interval};
+use ou_model_hooks::monitoring_interval::next_check_after;
 use serde_json::{json, Map, Value};
 
 use super::args::Args;
@@ -171,12 +171,10 @@ fn is_first_check_overdue(monitor: &PgRow, now: DateTime<Utc>) -> bool {
     {
         return false;
     }
-    let runs = text(monitor, "monitoringInterval")
-        .and_then(|interval| normalize_interval(&interval))
-        .and_then(|cron| {
-            let first = next_execution(&cron, created_at)?;
-            Some((first, next_execution(&cron, first)? - first))
-        });
+    let runs = text(monitor, "monitoringInterval").and_then(|interval| {
+        let first = next_check_after(&interval, created_at)?;
+        Some((first, next_check_after(&interval, first)? - first))
+    });
     // A schedule nobody can read is a run a minute.
     let (due, spacing) = runs.unwrap_or((created_at + Duration::minutes(1), Duration::minutes(1)));
     now - due > (spacing * 2).max(Duration::minutes(5))

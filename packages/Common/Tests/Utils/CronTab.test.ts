@@ -57,6 +57,7 @@ describe("CronTab", () => {
       "15,45 * * * *",
       "0 0 * * MON",
       "0 0 1 JAN *",
+      "0 0 1 APRIL *",
       "0 0 * * 7",
       "*/15 9-17 * * MON-FRI",
       "30 2 * * * ", // trailing space
@@ -85,6 +86,8 @@ describe("CronTab", () => {
       "abc * * * *", // not a number
       "5-1 * * * *", // reversed range
       "* * * * FUN", // bad day name
+      "0 9 * * FRIL", // one Friday of a month, not every one
+      "0 9 * * FRI#2",
     ];
 
     test.each(invalidExpressions)(

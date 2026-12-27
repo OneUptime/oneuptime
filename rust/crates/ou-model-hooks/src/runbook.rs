@@ -23,6 +23,7 @@
 
 use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
+use crate::cron::CronExpression;
 use crate::js;
 use crate::runbook_access::{reaches_runbook, takes_labels_away, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
 use crate::runbook_step_ids::settle_step_ids;
@@ -30,7 +31,8 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{
-    DateTime, Datelike, Days, Duration as ChronoDuration, LocalResult, Offset, TimeZone, Utc,
+    DateTime, Datelike, Days, Duration as ChronoDuration, LocalResult, NaiveDate, Offset, TimeZone,
+    Utc,
 };
 use ou_db_pg::relation_id;
 use ou_db_pg::{
@@ -43,7 +45,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Default timezone used when a runbook schedule does not name one.
@@ -73,13 +75,6 @@ pub const RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH: usize = 43;
 const STEP_SECRET_IN_STEP_MESSAGE: &str = "keeps a key, a password or a kubeconfig in the step itself, where everyone who may read this runbook could read it. Keep it in a secret runbook variable and pick that variable in the step.";
 
 const STEP_NAMES_REMOVED_CREDENTIAL_MESSAGE: &str = "names a runbook credential, and runbook credentials were removed. An SSH or kubectl step signs in with a secret runbook variable: give the step a script and pick the variable (for SSH, the host, user and the variable holding its key or password; for kubectl, the variable holding its kubeconfig). On the runbook's Steps page, Turn into a script step does this for a step written with a credential.";
-
-/// The names a cron expression may use for months, from January.
-pub const MONTH_NAMES: &[&str] = &[
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-];
-/// The names a cron expression may use for days of the week, from Sunday.
-pub const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /// How far ahead a next run is searched: covers leap years even across non-leap century boundaries.
 const MAX_DAYS_SEARCHED: u64 = 366 * 8 + 2;
@@ -293,13 +288,9 @@ pub fn normalize_runbook_schedule_cron(cron: &str) -> String {
 /// evaluation in an IANA timezone (`RunbookSchedule.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiveFieldCron {
-    minutes: BTreeSet<u32>,
-    hours: BTreeSet<u32>,
-    days_of_month: BTreeSet<u32>,
-    months: BTreeSet<u32>,
-    days_of_week: BTreeSet<u32>,
-    dom_is_wildcard: bool,
-    dow_is_wildcard: bool,
+    cron: CronExpression,
+    /// Whether both its day fields name some days only: then a day that either names will do.
+    names_both_days: bool,
 }
 
 impl FiveFieldCron {
@@ -307,50 +298,32 @@ impl FiveFieldCron {
     pub fn parse(expression: &str) -> Result<Self, String> {
         let normalized = normalize_runbook_schedule_cron(expression);
         let fields: Vec<&str> = normalized.split(' ').filter(|s| !s.is_empty()).collect();
-        if fields.len() != 5 {
+        let [_, _, days, _, weekdays] = *fields.as_slice() else {
             return Err(format!(
                 "A runbook schedule has five fields - minute, hour, day of month, month and day of week - and this one has {}. Runbooks run at most once a minute, so there is no seconds field.",
                 fields.len()
             ));
-        }
-
-        let (minutes, _) = parse_cron_field(fields[0], 0, 59, "minute", None)?;
-        let (hours, _) = parse_cron_field(fields[1], 0, 23, "hour", None)?;
-        let (days_of_month, dom_is_wildcard) =
-            parse_cron_field(fields[2], 1, 31, "day of month", None)?;
-        let (months, _) = parse_cron_field(fields[3], 1, 12, "month", Some(MONTH_NAMES))?;
-        let (raw_dow, dow_is_wildcard) =
-            parse_cron_field(fields[4], 0, 7, "day of week", Some(DAY_NAMES))?;
-        let days_of_week: BTreeSet<u32> = raw_dow
-            .into_iter()
-            .map(|v| if v == 7 { 0 } else { v })
-            .collect();
-
+        };
+        let names_some = |field: &str| !matches!(field, "*" | "?");
         Ok(Self {
-            minutes,
-            hours,
-            days_of_month,
-            months,
-            days_of_week,
-            dom_is_wildcard,
-            dow_is_wildcard,
+            cron: CronExpression::parse_as_shown(&normalized).map_err(|why| why.to_string())?,
+            names_both_days: names_some(days) && names_some(weekdays),
         })
     }
 
-    fn matches_day(&self, day_of_month: u32, day_of_week: u32) -> bool {
-        let dom_ok = self.days_of_month.contains(&day_of_month);
-        let dow_ok = self.days_of_week.contains(&day_of_week);
-        if !self.dom_is_wildcard && !self.dow_is_wildcard {
-            dom_ok || dow_ok
+    fn matches_day(&self, date: NaiveDate) -> bool {
+        let (is_named, is_weekday_named) = self.cron.names_day(date);
+        if self.names_both_days {
+            is_named || is_weekday_named
         } else {
-            dom_ok && dow_ok
+            is_named && is_weekday_named
         }
     }
 
     /// Computes the earliest UTC instant strictly after `after` matching this 5-field cron on
     /// `tz`'s wall clock (`getNextRunbookRun`).
     pub fn next_run_in_tz(&self, after: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
-        let runs_every_hour = self.hours.len() == 24;
+        let runs_every_hour = self.cron.hours.len() == 24;
         let first_date = after
             .with_timezone(&tz)
             .date_naive()
@@ -375,14 +348,12 @@ impl FiveFieldCron {
                 }
             }
 
-            if !self.months.contains(&date.month())
-                || !self.matches_day(date.day(), date.weekday().num_days_from_sunday())
-            {
+            if !self.cron.months.contains(&date.month()) || !self.matches_day(date) {
                 continue;
             }
 
-            for &hour in &self.hours {
-                for &minute in &self.minutes {
+            for &hour in &self.cron.hours {
+                for &minute in &self.cron.minutes {
                     let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
                         continue;
                     };
@@ -421,140 +392,6 @@ impl FiveFieldCron {
 
         best
     }
-}
-
-fn is_digits_only(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn parse_cron_value(
-    raw: &str,
-    min: u32,
-    max: u32,
-    field_name: &str,
-    names: Option<&[&str]>,
-) -> Result<u32, String> {
-    let token = js::trim(raw).to_ascii_lowercase();
-    let value = if is_digits_only(&token) {
-        token.parse::<u32>().map_err(|_| {
-            format!("Invalid {field_name} field: \"{raw}\" is out of range ({min}-{max}).")
-        })?
-    } else if let Some(names) = names {
-        let prefix: String = token.chars().take(3).collect();
-        let idx = names
-            .iter()
-            .position(|&name| name == prefix)
-            .ok_or_else(|| {
-                format!("Invalid {field_name} field: \"{raw}\" is not a recognized value.")
-            })?;
-        u32::try_from(idx)
-            .ok()
-            .and_then(|i| i.checked_add(min))
-            .ok_or_else(|| {
-                format!("Invalid {field_name} field: \"{raw}\" is not a recognized value.")
-            })?
-    } else {
-        return Err(format!(
-            "Invalid {field_name} field: \"{raw}\" is not a number."
-        ));
-    };
-
-    if value < min || value > max {
-        return Err(format!(
-            "Invalid {field_name} field: \"{value}\" is out of range ({min}-{max})."
-        ));
-    }
-
-    Ok(value)
-}
-
-/// The values between `min` and `max` a cron field names, and whether it is a bare `*`, or why it
-/// cannot be read, naming it `field_name` (`CronTab.parseField`). `names` are the words it may use
-/// for its values, from `min` up, known by their first three letters.
-pub fn parse_cron_field(
-    field: &str,
-    min: u32,
-    max: u32,
-    field_name: &str,
-    names: Option<&[&str]>,
-) -> Result<(BTreeSet<u32>, bool), String> {
-    let is_wildcard = field == "*";
-    let mut values = BTreeSet::new();
-
-    for raw_term in field.split(',') {
-        let term = js::trim(raw_term);
-        if term.is_empty() {
-            return Err(format!(
-                "Invalid {field_name} field: empty value in \"{field}\"."
-            ));
-        }
-
-        let parts: Vec<&str> = term.split('/').collect();
-        if parts.len() > 2 {
-            return Err(format!(
-                "Invalid {field_name} field: \"{term}\" has too many \"/\" separators."
-            ));
-        }
-        let range_part = parts[0];
-        let step_part = parts.get(1).copied();
-
-        let step = match step_part {
-            None => 1u32,
-            Some(raw_step) => {
-                if !is_digits_only(raw_step) {
-                    return Err(format!(
-                        "Invalid {field_name} field: step \"{raw_step}\" must be a positive number."
-                    ));
-                }
-                // Digits alone, so one that is no `u32` is past every field's end.
-                let parsed = raw_step.parse::<u32>().unwrap_or(u32::MAX);
-                if parsed == 0 {
-                    return Err(format!(
-                        "Invalid {field_name} field: step must be greater than 0."
-                    ));
-                }
-                parsed
-            }
-        };
-
-        let (range_start, range_end) = if range_part == "*" {
-            (min, max)
-        } else if range_part.contains('-') {
-            let bounds: Vec<&str> = range_part.split('-').collect();
-            if bounds.len() != 2 {
-                return Err(format!(
-                    "Invalid {field_name} field: malformed range \"{range_part}\"."
-                ));
-            }
-            let start = parse_cron_value(bounds[0], min, max, field_name, names)?;
-            let end = parse_cron_value(bounds[1], min, max, field_name, names)?;
-            if start > end {
-                return Err(format!(
-                    "Invalid {field_name} field: range start ({start}) is greater than range end ({end})."
-                ));
-            }
-            (start, end)
-        } else {
-            let start = parse_cron_value(range_part, min, max, field_name, names)?;
-            let end = if step_part.is_some() { max } else { start };
-            (start, end)
-        };
-
-        let mut v = range_start;
-        while v <= range_end {
-            values.insert(v);
-            match v.checked_add(step) {
-                Some(next) => v = next,
-                None => break,
-            }
-        }
-    }
-
-    if values.is_empty() {
-        return Err(format!("Invalid {field_name} field: \"{field}\"."));
-    }
-
-    Ok((values, is_wildcard))
 }
 
 /// Validates a `scheduleCron` JSON value and returns its normalized 5-field expression
@@ -1515,6 +1352,41 @@ mod tests {
                 .ok_or("expected second pass instant")?
         );
 
+        Ok(())
+    }
+
+    /// The days of its schedule are those of its own time zone.
+    #[test]
+    fn a_runbook_runs_on_the_days_its_schedule_names() -> TestResult {
+        let berlin: Tz = "Europe/Berlin".parse()?;
+        for (schedule, runs) in [
+            ("0 9 * * FRI", ["2026-06-05T07:00Z", "2026-06-12T07:00Z"]),
+            ("0 9 * * FRIL", ["2026-06-26T07:00Z", "2026-07-31T07:00Z"]),
+            (
+                "0 9 * * friday#2",
+                ["2026-06-12T07:00Z", "2026-07-10T07:00Z"],
+            ),
+            ("0 0 L * *", ["2026-06-29T22:00Z", "2026-07-30T22:00Z"]),
+            ("0 9 ? * MON", ["2026-06-08T07:00Z", "2026-06-15T07:00Z"]),
+            ("0 9 1 * ?", ["2026-07-01T07:00Z", "2026-08-01T07:00Z"]),
+            // Where both fields name days, a day that either names will do.
+            ("0 9 5 * MON", ["2026-06-05T07:00Z", "2026-06-08T07:00Z"]),
+        ] {
+            let cron = FiveFieldCron::parse(schedule)?;
+            let mut after = "2026-06-02T00:00:00Z".parse()?;
+            for run in runs {
+                let next = cron.next_run_in_tz(after, berlin).ok_or("never")?;
+                assert_eq!(
+                    next.format("%Y-%m-%dT%H:%MZ").to_string(),
+                    run,
+                    "{schedule}"
+                );
+                after = next;
+            }
+        }
+        for refused in ["0 9 * * FRI#6", "0 0 0 9 * *", "@daily"] {
+            assert!(FiveFieldCron::parse(refused).is_err(), "{refused}");
+        }
         Ok(())
     }
 

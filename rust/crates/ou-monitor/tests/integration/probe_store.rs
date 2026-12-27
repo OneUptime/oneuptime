@@ -3,16 +3,16 @@
 //! (which rows are due, the locks, the next-ping times, the fetch limit);
 //! pending counts; monitor test claims.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Timelike, Utc, Weekday};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::monitoring_interval::next_check_after;
 use ou_monitor::claimed_monitor::PROBE_MONITOR_STEPS_VERSION;
 use ou_monitor::probe_store::{
     canonical_address, canonical_version, claim_limit, handed_out_everything_due,
     monitors_due_header, read_synthetic_limit, reported_version_of, synthetic_claim_limit,
     GlobalProbeRegistration, MonitorClaim, PgProbeStore, ProbeHeartbeat,
 };
-use ou_monitor::schedule::next_execution;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -880,7 +880,7 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, every_five_row).await?;
     let last = last.ok_or("handed out")?;
     assert!(last >= now - Duration::seconds(1));
-    assert_eq!(next, next_execution("*/5 * * * *", last));
+    assert_eq!(next, next_check_after("*/5 * * * *", last));
     for row in [no_interval_row, unreadable_row] {
         let (last, next) = pings_of(pool, row).await?;
         assert_eq!(next, last.map(|last| last + Duration::minutes(1)));
@@ -888,7 +888,7 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, cadence_row).await?;
     assert_eq!(
         next,
-        last.and_then(|last| next_execution("*/10 * * * *", last))
+        last.and_then(|last| next_check_after("*/10 * * * *", last))
     );
     assert_eq!(pings_of(pool, later_row).await?.0, None);
 
@@ -930,7 +930,7 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, every_five_row).await?;
     assert_eq!(
         next,
-        last.and_then(|last| next_execution("*/5 * * * *", last))
+        last.and_then(|last| next_check_after("*/5 * * * *", last))
     );
 
     // When it next comes due: the earliest of the rows it may be handed.
@@ -971,6 +971,73 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
         .await?
         .monitors
         .is_empty());
+    Ok(())
+}
+
+/// A monitor keeps each schedule that its save accepts, and is handed out at that schedule's times.
+#[tokio::test]
+async fn a_claimed_monitor_is_due_again_when_its_schedule_says() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let status_id = monitor_status(pool, project_id).await?;
+    let probe_id = probe(pool, "k1", "P1", true).await?;
+    let mut rows = Vec::new();
+    for schedule in [
+        "@hourly",
+        "@weekly",
+        "0 0 9 ? * MON",
+        "0 9 L * *",
+        "0 9 * * FRI#2",
+    ] {
+        let seed = MonitorSeed {
+            id: Uuid::new_v4(),
+            project_id,
+            status_id,
+            monitor_type: "Port",
+            interval: Some(schedule),
+            steps: Value::Null,
+        };
+        let monitor_id = monitor(pool, seed).await?;
+        rows.push(monitor_probe(pool, project_id, probe_id, monitor_id, None).await?);
+    }
+    // The second claim knows the schedules, and writes the next times in its own statement.
+    for claim in ["first", "second"] {
+        sqlx::query(r#"UPDATE "MonitorProbe" SET "nextPingAt" = $1"#)
+            .bind(Utc::now() - Duration::minutes(1))
+            .execute(pool)
+            .await?;
+        let probe_id = probe_id.to_string();
+        let claimed = fx.store.claim_monitors(&probe_id, 100, None).await?;
+        assert_eq!(claimed.monitors.len(), rows.len(), "{claim}");
+        let mut due = Vec::new();
+        for row in &rows {
+            let (last, next) = pings_of(pool, *row).await?;
+            due.push((last.ok_or("not handed out")?, next.ok_or("never again")?));
+        }
+        let (last, hourly) = due[0];
+        assert!(hourly - last <= Duration::hours(1), "{claim}: {hourly}");
+        assert_eq!((hourly.minute(), hourly.second()), (0, 0), "{claim}");
+        let days: Vec<_> = due[1..]
+            .iter()
+            .map(|(_, next)| (next.weekday(), next.hour(), next.minute()))
+            .collect();
+        assert_eq!(days[0], (Weekday::Sun, 0, 0), "{claim}");
+        assert_eq!(days[1], (Weekday::Mon, 9, 0), "{claim}");
+        assert_eq!(days[3], (Weekday::Fri, 9, 0), "{claim}");
+        let (last_day, second_friday) = (due[3].1, due[4].1);
+        assert_eq!(
+            (last_day + Duration::days(1)).day(),
+            1,
+            "{claim}: {last_day}"
+        );
+        assert!(
+            (8..=14).contains(&second_friday.day()),
+            "{claim}: {second_friday}"
+        );
+    }
     Ok(())
 }
 

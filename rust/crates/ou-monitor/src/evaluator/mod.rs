@@ -77,7 +77,6 @@ use crate::records::{
     Resolution, Resolving,
 };
 use crate::retry_hints::has_recovery_condition;
-use crate::schedule::interval_in_ms;
 use crate::stored_check::{with_fewer_series, CheckToKeep};
 use crate::telemetry_monitor::telemetry_query;
 use async_trait::async_trait;
@@ -94,6 +93,7 @@ use ou_domain_core::monitors_probes::{
 use ou_domain_core::{CoreDomainState, DomainError};
 use ou_log_redaction::HiddenSecretValues;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
+use ou_model_hooks::monitoring_interval::interval_in_ms;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
