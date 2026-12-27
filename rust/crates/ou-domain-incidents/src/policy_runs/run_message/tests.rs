@@ -1,5 +1,5 @@
-use super::reading::{LevelRow, NotificationRow, RecordRow, RunRow, RunRows, StepRow};
-use super::run::OnCallRun;
+use super::reading::{BesideRows, LevelRow, NotificationRow, RecordRow, RunRow, RunRows, StepRow};
+use super::run::{OnCallRun, RecordTaken};
 use crate::policy_runs::page_endings::page_answered_message;
 use ou_db_pg::workspace_messaging::OnCallRunEnding;
 use ou_model_hooks::DashboardUrl;
@@ -12,7 +12,8 @@ use uuid::{uuid, Uuid};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// Runs, and what Node's `OnCallPolicyRunMessage` and `OnCallPolicyRunMessageView` said of each:
-/// written by running them.
+/// written by running them. Of a run that reached nobody a phone shows who paged too, which Node
+/// left out.
 const RUNS: &str = include_str!("../../../tests/fixtures/on_call_runs.json");
 
 const RUN: Uuid = uuid!("00000000-0000-4000-8000-000000000002");
@@ -93,6 +94,7 @@ impl Case {
             notifications: self.notifications,
             record: self.record,
             is_somebody_on_it: self.is_somebody_on_it,
+            beside: BesideRows::default(),
         };
         (self.name, rows, self.says)
     }
@@ -278,5 +280,235 @@ fn a_run_says_that_its_record_was_deleted() -> TestResult {
         assert_eq!(told.ending, Some(ending), "{name}");
     }
     assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}
+
+/// The case `name` of the recorded runs, with what is on its record beside it.
+fn beside(name: &str, beside: BesideRows) -> Result<Says, Box<dyn std::error::Error>> {
+    let cases: Vec<Case> = serde_json::from_str(RUNS)?;
+    let case = cases.into_iter().find(|case| case.name == name);
+    let (_, mut rows, _) = case.ok_or("the case is recorded")?.rows();
+    rows.beside = beside;
+    let run = rows.to_run(RUN, &dashboard());
+    Ok(says(run.ok_or("it pages about a record")?, None).ok_or("nothing is said")?)
+}
+
+/// What a chat shows of `markdown`, without where its links lead.
+fn shown(markdown: &str) -> String {
+    let mut shown = String::new();
+    let mut rest = markdown;
+    while let Some((before, (_, after))) = rest
+        .split_once("](")
+        .and_then(|(before, link)| Some((before, link.split_once(')')?)))
+    {
+        shown.push_str(before);
+        rest = after;
+    }
+    (shown + rest).replace(['[', '*'], "")
+}
+
+/// The run of `pager` about the same record, in `status`, with its steps.
+fn another(
+    pager: &Value,
+    status: &str,
+    steps: &Value,
+) -> Result<(RunRow, Vec<StepRow>), serde_json::Error> {
+    let mut run = json!({ "status": status, "statusMessage": "" });
+    if let (Some(run), Some(pager)) = (run.as_object_mut(), pager.as_object()) {
+        run.extend(pager.clone());
+    }
+    Ok((
+        serde_json::from_value(run)?,
+        serde_json::from_value(steps.clone())?,
+    ))
+}
+
+/// A run says what it did itself. While somebody has the record, or another run pages somebody
+/// about it, a run that leaves nobody on it names them, and asks nobody to take it or to page.
+#[test]
+fn a_run_that_leaves_nobody_on_the_record_names_who_else_is_on_it() -> TestResult {
+    let database = json!({ "onCallDutyPolicyId": RUN, "policyName": "Database" });
+    let sent = |number: u128, name: &str, status: &str| {
+        let user = Uuid::from_u128(number);
+        json!({ "status": status, "alertSentToUserId": user, "alertSentToName": name })
+    };
+    // Cho has escalated it, and Dee has the page of another run.
+    let steps = json!([
+        sent(1, "Ben", "Notification Sent"),
+        sent(2, "Cho", "Passed On"),
+        sent(3, "Dee", "Already Paged"),
+        sent(4, "Eli", "Started"),
+    ]);
+    let paging = || another(&database, "Executing", &steps);
+    let starting = || another(&database, "Scheduled", &json!([]));
+    let observers = json!({ "policyName": "Watchers", "isObserverPage": true });
+    let watched = json!([sent(5, "Fay", "Notification Sent")]);
+    let gus = json!({ "triggeredByUserId": RUN, "triggeredByName": "Gus" });
+    let answered_by_ben = || BesideRows {
+        taken: Some(RecordTaken::Acknowledged {
+            by: Some("Ben".to_owned()),
+        }),
+        // Whoever has it comes before who is paged about it.
+        runs: paging().into_iter().collect(),
+        has_paged_somebody: true,
+    };
+    let while_others = |runs: Vec<(RunRow, Vec<StepRow>)>| BesideRows {
+        taken: None,
+        runs,
+        has_paged_somebody: true,
+    };
+    let taken = |taken: RecordTaken| BesideRows {
+        taken: Some(taken),
+        ..BesideRows::default()
+    };
+    let away = "(Ana: could not be paged (No phone number); Ben: away until {{DATE(2027-01-04T08:00:00Z, SHORT)}} at {{TIME(2027-01-04T08:00:00Z)}}; Cho: not paged; nobody was on call in schedule Primary; team SRE has no members)";
+    let by_gus = format!("⚠️ Gus could not reach anyone for Incident INC-8 {away}.");
+    let by_gus = by_gus.as_str();
+    let by_primary =
+        "⚠️ Primary paged nobody for Incident INC-8: none of its escalation rules reached anyone.";
+    let archived = "⏹️ Primary stopped paging for Incident INC-8 because the policy was archived.";
+    let policy = "no level had anybody to page";
+    let person = "a person's page reached nobody";
+
+    // The case, what is beside it, the alarm, and what is said after it, there and on a phone.
+    let cases = [
+        (
+            policy,
+            answered_by_ben(),
+            by_primary,
+            "Ben acknowledged the incident already.",
+            "Primary could not reach anyone for Incident INC-8.",
+        ),
+        (
+            person,
+            answered_by_ben(),
+            by_gus,
+            "Ben acknowledged the incident already.",
+            "Gus could not reach anyone for Incident INC-8.",
+        ),
+        (
+            person,
+            taken(RecordTaken::Acknowledged { by: None }),
+            by_gus,
+            "The incident is acknowledged already.",
+            "Gus could not reach anyone for Incident INC-8.",
+        ),
+        (
+            person,
+            taken(RecordTaken::Resolved),
+            by_gus,
+            "The incident is resolved already.",
+            "Gus could not reach anyone for Incident INC-8.",
+        ),
+        (
+            policy,
+            while_others(vec![paging()?]),
+            by_primary,
+            "Database is paging Ben and Eli.",
+            "Primary could not reach anyone for Incident INC-8.",
+        ),
+        (
+            policy,
+            while_others(vec![
+                starting()?,
+                another(&gus, "Executing", &watched)?,
+                another(&observers, "Executing", &watched)?,
+            ]),
+            by_primary,
+            "Database is still paging. Gus is paging Fay.",
+            "Primary could not reach anyone for Incident INC-8.",
+        ),
+        (
+            "the policy was archived",
+            while_others(vec![paging()?]),
+            archived,
+            "Database is paging Ben and Eli.",
+            "Primary stopped paging for Incident INC-8: the policy was archived.",
+        ),
+        (
+            "it failed part way",
+            while_others(vec![paging()?]),
+            "❌ Primary stopped paging for Incident INC-8 before anyone acknowledged: The database is down.",
+            "Database is paging Ben and Eli.",
+            "Primary stopped paging for Incident INC-8 before anyone acknowledged.",
+        ),
+        (
+            "everybody escalated it",
+            answered_by_ben(),
+            "⚠️ Everybody paged by Primary for Incident INC-8 escalated it (Ana and Ben).",
+            "Ben acknowledged the incident already.",
+            "Everybody paged by Primary for Incident INC-8 escalated it.",
+        ),
+    ];
+    for (name, rows, alarm, other, on_a_phone) in cases {
+        let told = beside(name, rows)?;
+        let ending = told.alarms.last().ok_or("it is no alarm")?;
+        assert_eq!(
+            shown(&ending.markdown),
+            format!("{alarm} {other}"),
+            "{name}"
+        );
+        assert_eq!(ending.text, format!("{on_a_phone} {other}"), "{name}");
+        let message = shown(&told.markdown);
+        assert!(!message.contains("Nobody could take"), "{name}: {message}");
+        // The message of somebody's own page ends with what an alarm of it says.
+        assert_eq!(message.contains(other), name == person, "{name}: {message}");
+        assert!(
+            !message.contains("page someone yourself"),
+            "{name}: {message}"
+        );
+    }
+    Ok(())
+}
+
+/// Nobody else is on the record: the messages ask for somebody as ever. That nobody was paged for
+/// it is said only as long as no other run paged anybody, and that nobody will be only while none
+/// waits to page.
+#[test]
+fn a_run_that_leaves_nobody_on_the_record_asks_for_somebody() -> TestResult {
+    let to_do = "Check who is on call, or page someone yourself.";
+    let policy = "no level had anybody to page";
+    let ended = || BesideRows {
+        has_paged_somebody: true,
+        ..BesideRows::default()
+    };
+    let waiting = || {
+        let pager = json!({ "onCallDutyPolicyId": RUN, "policyName": "Database" });
+        another(&pager, "Waiting", &json!([])).map(|run| BesideRows {
+            runs: vec![run],
+            ..BesideRows::default()
+        })
+    };
+    let alone = "Nobody was paged for Incident INC-8";
+    let of_policy = format!("⚠️ {alone}: no escalation rule of Primary reached anyone. {to_do}");
+    let on_a_phone = format!("{alone}: Primary could not reach anyone");
+    let archived = "⏹️ Primary stopped paging for Incident INC-8 because the policy was archived.";
+    for (name, rows, alarm, text) in [
+        (policy, BesideRows::default(), of_policy.clone(), on_a_phone.as_str()),
+        (policy, waiting()?, of_policy, on_a_phone.as_str()),
+        (
+            policy,
+            ended(),
+            format!("⚠️ Primary paged nobody for Incident INC-8: none of its escalation rules reached anyone. {to_do}"),
+            "Primary could not reach anyone for Incident INC-8",
+        ),
+        (
+            "the policy was archived",
+            ended(),
+            format!("{archived} Nobody else will be paged: someone needs to take it."),
+            "Primary stopped paging for Incident INC-8: the policy was archived",
+        ),
+        (
+            "the policy was archived",
+            waiting()?,
+            format!("{archived} Nobody else is being paged now: someone needs to take it."),
+            "Primary stopped paging for Incident INC-8: the policy was archived",
+        ),
+    ] {
+        let told = beside(name, rows)?;
+        let ending = told.alarms.last().ok_or("it is no alarm")?;
+        assert_eq!(shown(&ending.markdown), alarm, "{name}");
+        assert_eq!(ending.text, text, "{name}");
+    }
     Ok(())
 }

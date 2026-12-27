@@ -2,7 +2,8 @@
 //! run, its policy's levels, its steps and the notifications of its pages.
 
 use super::run::{
-    NotPaged, OnCallRun, PagedBy, PagedPerson, RunOutcome, RunPager, RunWait, SkippedLevel,
+    BesideRun, NotPaged, OnCallRun, OtherRun, PagedBy, PagedPerson, RecordTaken, RunOutcome,
+    RunPager, RunWait, SkippedLevel,
 };
 use crate::escalation::{NOT_A_PROJECT_MEMBER_LINE, RUN_WENT_THROUGH_EVERY_RULE_MESSAGE};
 use crate::paging_feed::channels::{channels_of_columns, is_out, CHANNEL_COLUMNS};
@@ -18,6 +19,7 @@ use crate::paging_feed::text::{
     STEP_ERROR, STEP_NOTIFICATION_SENT, STEP_PASSED_ON, STEP_SKIPPED,
 };
 use crate::pg::pg_err;
+use crate::policy_runs::acknowledgement_clocks::read_acknowledger;
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
     POLICY_ARCHIVED_STOPPED_MESSAGE, POLICY_DELETED_STOPPED_MESSAGE,
@@ -68,6 +70,7 @@ const NOT_A_PROJECT_MEMBER_PAGE: &str =
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct RunRow {
+    id: Uuid,
     project_id: Uuid,
     on_call_duty_policy_id: Option<Uuid>,
     policy_name: Option<String>,
@@ -592,6 +595,46 @@ impl Levels<'_> {
     }
 }
 
+/// What was read of the record of a run beside it.
+#[derive(Debug, Default)]
+pub(super) struct BesideRows {
+    pub(super) taken: Option<RecordTaken>,
+    /// Its other runs that are not over, each with its steps.
+    pub(super) runs: Vec<(RunRow, Vec<StepRow>)>,
+    /// Another run paged somebody, over or not.
+    pub(super) has_paged_somebody: bool,
+}
+
+impl BesideRows {
+    /// Who else is on the record. Observers are told of it, and take nothing on.
+    fn read(&self, dashboard_url: &DashboardUrl) -> BesideRun {
+        let (waiting, paging): (Vec<_>, Vec<_>) = self
+            .runs
+            .iter()
+            .filter(|(run, _)| !run.is_observer_page)
+            .partition(|(run, _)| run.status == RUN_WAITING);
+        let paging = paging.into_iter().map(|(run, steps)| {
+            let paged = Steps::of(steps).paged.into_iter().map(|(_, person)| person);
+            let has_the_page = |person: &PagedPerson| {
+                !person.passed_on && (person.times_paged > 0 || person.is_being_paged)
+            };
+            OtherRun {
+                pager: run.pager(dashboard_url),
+                people: paged
+                    .filter(has_the_page)
+                    .map(|person| person.name)
+                    .collect(),
+            }
+        });
+        BesideRun {
+            taken: self.taken.clone(),
+            paging: paging.collect(),
+            is_one_waiting: !waiting.is_empty(),
+            has_paged_somebody: self.has_paged_somebody,
+        }
+    }
+}
+
 /// What was read of a run.
 pub(super) struct RunRows {
     pub(super) run: RunRow,
@@ -601,6 +644,8 @@ pub(super) struct RunRows {
     pub(super) record: RecordRow,
     /// Whether the record is acknowledged now.
     pub(super) is_somebody_on_it: bool,
+    /// Nothing, unless the run [leaves nobody](RunOutcome::leaves_nobody) on the record.
+    pub(super) beside: BesideRows,
 }
 
 impl RunRows {
@@ -657,6 +702,7 @@ impl RunRows {
                 .into_iter()
                 .next()
                 .map(|(_, skipped, why)| (skipped, why)),
+            beside: self.beside.read(dashboard_url),
         })
     }
 
@@ -847,7 +893,8 @@ pub(super) async fn read_run(
     pool: &PgPool,
     run_id: Uuid,
 ) -> Result<Option<(RunRows, WorkspaceRecord)>, DomainError> {
-    let Some(run) = read_rows::<RunRow>(pool, RUN, run_id).await?.pop() else {
+    let of_run = runs_select(r#"e."_id" = $1"#);
+    let Some(run) = read_rows::<RunRow>(pool, &of_run, run_id).await?.pop() else {
         return Ok(None);
     };
     let Some((kind, record_id)) = run.record() else {
@@ -865,11 +912,20 @@ pub(super) async fn read_run(
     };
     let steps = read_rows(pool, STEPS, run_id).await?;
     let notifications = read_rows(pool, &notifications_select(), run_id).await?;
-    let is_somebody_on_it = run.status == RUN_COMPLETED
-        && matches!(
-            read_record_lifecycle_state(pool, run.project_id, kind.kind, record_id).await?,
-            RecordLifecycleState::Acknowledged | RecordLifecycleState::Resolved
-        );
+    let state = if run.is_over() {
+        read_record_lifecycle_state(pool, run.project_id, kind.kind, record_id).await?
+    } else {
+        RecordLifecycleState::Open
+    };
+    let is_somebody_on_it = matches!(
+        state,
+        RecordLifecycleState::Acknowledged | RecordLifecycleState::Resolved
+    );
+    let beside = if run.outcome(None, is_somebody_on_it).0.leaves_nobody() {
+        read_beside(pool, &run, kind.kind, record_id, state).await?
+    } else {
+        BesideRows::default()
+    };
     let about = WorkspaceRecord::new(
         run.project_id.to_string(),
         kind.event_type,
@@ -882,8 +938,79 @@ pub(super) async fn read_run(
         notifications,
         record,
         is_somebody_on_it,
+        beside,
     };
     Ok(Some((rows, about)))
+}
+
+/// Reads who else is on the record `record_id` of `run`, which is over; the record is in `state`.
+async fn read_beside(
+    pool: &PgPool,
+    run: &RunRow,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+    state: RecordLifecycleState,
+) -> Result<BesideRows, DomainError> {
+    let taken = match state {
+        // A policy pages again about what somebody acknowledged and did not resolve: having it is
+        // not enough then.
+        RecordLifecycleState::Acknowledged if run.page_again_number() == 0 => {
+            let who = read_acknowledger(pool, run.project_id, kind, record_id).await?;
+            let by = match who {
+                Some(user_id) => read_name(pool, user_id).await?,
+                None => None,
+            };
+            Some(RecordTaken::Acknowledged { by })
+        }
+        RecordLifecycleState::Resolved => Some(RecordTaken::Resolved),
+        RecordLifecycleState::Acknowledged
+        | RecordLifecycleState::Open
+        | RecordLifecycleState::Deleted => None,
+    };
+
+    let column = kind.run_column();
+    let not_over = format!(
+        r#"e."{column}" = $1 AND e."status" IN ('Waiting', 'Scheduled', 'Started', 'Executing')"#
+    );
+    let mut runs = Vec::new();
+    for other in read_rows::<RunRow>(pool, &runs_select(&not_over), record_id).await? {
+        let steps: Vec<StepRow> = read_rows(pool, STEPS, other.id).await?;
+        runs.push((other, steps));
+    }
+
+    let has_paged_somebody: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM "OnCallDutyPolicyExecutionLogTimeline" s
+               JOIN "OnCallDutyPolicyExecutionLog" e
+                 ON e."_id" = s."onCallDutyPolicyExecutionLogId" AND e."deletedAt" IS NULL
+              WHERE e."{column}" = $1 AND e."_id" <> $2 AND s."deletedAt" IS NULL
+                AND s."alertSentToUserId" IS NOT NULL AND s."status" NOT IN ($3, $4))"#
+    )))
+    .bind(record_id)
+    .bind(run.id)
+    .bind(STEP_SKIPPED)
+    .bind(STEP_ERROR)
+    .fetch_one(pool)
+    .await
+    .map_err(pg_err("on_call_run_message"))?;
+    Ok(BesideRows {
+        taken,
+        runs,
+        has_paged_somebody,
+    })
+}
+
+/// What somebody is called; none for somebody who is gone.
+async fn read_name(pool: &PgPool, user_id: Uuid) -> Result<Option<String>, DomainError> {
+    let name: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT COALESCE(NULLIF(btrim("name"), ''), "email") FROM "User"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("on_call_run_message"))?;
+    Ok(name.flatten())
 }
 
 /// The rows of `select`, whose one parameter is `id`.
@@ -901,7 +1028,13 @@ where
     Ok(rows.into_iter().map(|Json(row)| row).collect())
 }
 
-const RUN: &str = r#"SELECT e."projectId", e."onCallDutyPolicyId", p."name" AS "policyName",
+/// The runs that `which` names, the first started first.
+fn runs_select(which: &str) -> String {
+    format!(r#"{RUNS} WHERE {which} AND e."deletedAt" IS NULL ORDER BY e."createdAt", e."_id""#)
+}
+
+const RUNS: &str = r#"SELECT e."_id" AS "id", e."projectId", e."onCallDutyPolicyId",
+           p."name" AS "policyName",
            CASE WHEN p."repeatPolicyIfNoOneAcknowledges"
                 THEN p."repeatPolicyIfNoOneAcknowledgesNoOfTimes" END AS "repeatsAllowed",
            e."status", e."statusMessage", e."triggeredByIncidentId", e."triggeredByAlertId",
@@ -917,8 +1050,7 @@ const RUN: &str = r#"SELECT e."projectId", e."onCallDutyPolicyId", p."name" AS "
       FROM "OnCallDutyPolicyExecutionLog" e
       LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
       LEFT JOIN "User" t ON t."_id" = e."triggeredByUserId" AND t."deletedAt" IS NULL
-      LEFT JOIN "User" a ON a."_id" = e."acknowledgedByUserId" AND a."deletedAt" IS NULL
-     WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#;
+      LEFT JOIN "User" a ON a."_id" = e."acknowledgedByUserId" AND a."deletedAt" IS NULL"#;
 
 const LEVELS: &str = r#"SELECT l."_id" AS "id", l."order", l."name", l."escalateAfterInMinutes"
       FROM "OnCallDutyPolicyEscalationRule" l

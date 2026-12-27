@@ -13,10 +13,12 @@
 //! ```
 //!
 //! An alarm is a message of its own, for when somebody has to act: a level that reached nobody,
-//! and an ending that leaves nobody on the record.
+//! and an ending that leaves nobody on the record. A run speaks for itself: whoever has the record,
+//! or is paged about it by another run, is named in place of what to do.
 
 use super::run::{
-    NotPaged, OnCallRun, PagedBy, PagedPerson, RunOutcome, RunPager, RunWait, SkippedLevel,
+    NotPaged, OnCallRun, OtherRun, PagedBy, PagedPerson, RecordTaken, RunOutcome, RunPager,
+    RunWait, SkippedLevel,
 };
 use crate::paging_feed::run_text::page_again_place_with_last;
 use chrono::{DateTime, Utc};
@@ -351,6 +353,41 @@ impl Headline {
     }
 }
 
+impl RunPager {
+    /// Who or what pages: first in a sentence, or inside one.
+    fn words(&self, in_sentence: bool) -> Words {
+        match self {
+            Self::Policy { name, url } => Words::link(name, url),
+            Self::Workflow { name, url } => {
+                let name = match url {
+                    Some(url) => Words::link(name, url),
+                    None => Words::bold(name),
+                };
+                let sentence = if in_sentence {
+                    "workflow {}"
+                } else {
+                    "Workflow {}"
+                };
+                Words::said(sentence, &[&name])
+            }
+            Self::Person { name } => Words::bold(name),
+            Self::Product => Words::text(installation_brand().name()),
+        }
+    }
+}
+
+/// "**Database** is paging Ben and Cho."
+fn other_run(run: &OtherRun) -> Words {
+    let by = run.pager.words(false);
+    if run.people.is_empty() {
+        return Words::said("{} is still paging.", &[&by]);
+    }
+    Words::said(
+        "{} is paging {}.",
+        &[&by, &Words::listed_up_to(&texts(&run.people))],
+    )
+}
+
 impl OnCallRun {
     /// The message, as Markdown. Where somebody paged from a chat it `names_record`: there the
     /// record's title is what the page is about, and nothing else says it.
@@ -390,7 +427,7 @@ impl OnCallRun {
             parts.push(Words::said("- {}", &[&Words::joined(&people, "\n- ")]));
         }
         if self.is_direct() && self.outcome == RunOutcome::NobodyReached {
-            parts.push(Words::said(WHEN_NOBODY_WAS_REACHED, &[]));
+            parts.push(self.what_is_left(WHEN_NOBODY_WAS_REACHED));
         }
         // The page that lists them is deleted with the record.
         if self.outcome != RunOutcome::RecordDeleted {
@@ -456,24 +493,38 @@ impl OnCallRun {
             .then_some(team.as_str())
     }
 
-    /// Who or what pages: first in a sentence, or inside one.
-    fn pager(&self, in_sentence: bool) -> Words {
-        match &self.pager {
-            RunPager::Policy { name, url } => Words::link(name, url),
-            RunPager::Workflow { name, url } => {
-                let name = match url {
-                    Some(url) => Words::link(name, url),
-                    None => Words::bold(name),
-                };
-                let sentence = if in_sentence {
-                    "workflow {}"
-                } else {
-                    "Workflow {}"
-                };
-                Words::said(sentence, &[&name])
+    /// Who has the record, or is paged about it by another run: then nobody else has to be found.
+    fn who_else_is_on_it(&self) -> Option<Words> {
+        let noun = &Words::text(self.record_noun);
+        match &self.beside.taken {
+            Some(RecordTaken::Acknowledged { by: Some(name) }) => Some(Words::said(
+                "{} acknowledged the {} already.",
+                &[&Words::bold(name), noun],
+            )),
+            Some(RecordTaken::Acknowledged { by: None }) => {
+                Some(Words::said("The {} is acknowledged already.", &[noun]))
             }
-            RunPager::Person { name } => Words::bold(name),
-            RunPager::Product => Words::text(installation_brand().name()),
+            Some(RecordTaken::Resolved) => {
+                Some(Words::said("The {} is resolved already.", &[noun]))
+            }
+            None => {
+                let others: Vec<Words> = self.beside.paging.iter().map(other_run).collect();
+                (!others.is_empty()).then(|| Words::joined(&others, " "))
+            }
+        }
+    }
+
+    /// Who else is on the record, or what somebody has to do as nobody is.
+    fn what_is_left(&self, to_do: &str) -> Words {
+        self.who_else_is_on_it()
+            .unwrap_or_else(|| Words::said(to_do, &[]))
+    }
+
+    /// The line a notification shows of an alarm: `what` happened, and who else is on the record.
+    fn on_a_phone(&self, what: &str) -> String {
+        match self.who_else_is_on_it() {
+            Some(other) => format!("{what}. {}", other.plain),
+            None => what.to_string(),
         }
     }
 
@@ -487,8 +538,8 @@ impl OnCallRun {
 
     /// Its first line: how the run stands.
     fn headline(&self) -> Headline {
-        let who = &self.pager(false);
-        let by = &self.pager(true);
+        let who = &self.pager.words(false);
+        let by = &self.pager.words(true);
         let record = &self.record();
         let team = self
             .team_of_everyone()
@@ -581,10 +632,14 @@ impl OnCallRun {
             ),
             RunOutcome::EverybodyPassedOn => Headline::same(
                 "⚠️",
-                Words::said(
-                    "Nobody could take {}: everybody paged by {} escalated it",
-                    &[record, by],
-                ),
+                if self.who_else_is_on_it().is_some() {
+                    Words::said("Everybody paged by {} for {} escalated it", &[by, record])
+                } else {
+                    Words::said(
+                        "Nobody could take {}: everybody paged by {} escalated it",
+                        &[record, by],
+                    )
+                },
             ),
             RunOutcome::NobodyReached => Headline::same(
                 "⚠️",
@@ -831,7 +886,7 @@ impl OnCallRun {
         let level = Words::text(level);
         let what = Words::said(
             "{} paged nobody at {} for {}",
-            &[&self.pager(false), &level, &self.record()],
+            &[&self.pager.words(false), &level, &self.record()],
         );
         let why = in_brackets(reasons);
         let (markdown, text) = match moved_on_to {
@@ -859,8 +914,8 @@ impl OnCallRun {
 
     /// An ending that leaves nobody on the record.
     fn ending_alarm(&self) -> Option<OnCallRunAlarm> {
-        let who = &self.pager(false);
-        let by = &self.pager(true);
+        let who = &self.pager.words(false);
+        let by = &self.pager.words(true);
         let record = &self.record();
         let paged = &self.paged_names();
         let repeated = match self.repeat_number {
@@ -903,48 +958,84 @@ impl OnCallRun {
                 ),
                 self.headline().plain,
             ),
-            RunOutcome::EverybodyPassedOn => (
-                Words::said(
-                    "⚠️ Nobody can take {}: everybody paged by {} escalated it ({}). Someone needs to take it.",
-                    &[record, by, paged],
+            RunOutcome::EverybodyPassedOn => match self.who_else_is_on_it() {
+                Some(other) => {
+                    let what = Words::said(
+                        "Everybody paged by {} for {} escalated it",
+                        &[by, record],
+                    );
+                    (
+                        Words::said("⚠️ {} ({}). {}", &[&what, paged, &other]),
+                        self.on_a_phone(&what.plain),
+                    )
+                }
+                None => (
+                    Words::said(
+                        "⚠️ Nobody can take {}: everybody paged by {} escalated it ({}). Someone needs to take it.",
+                        &[record, by, paged],
+                    ),
+                    Words::said("Nobody can take {}: someone needs to take it", &[record]).plain,
                 ),
-                Words::said("Nobody can take {}: someone needs to take it", &[record]).plain,
-            ),
-            RunOutcome::NobodyReached => (
-                if self.is_direct() {
-                    let why = self
-                        .not_paged
-                        .iter()
-                        .filter_map(|not_paged| reason(not_paged, true))
-                        .collect();
-                    Words::said(
-                        "⚠️ Nobody was paged for {}: {} could not reach anyone{}. {}",
-                        &[
-                            record,
-                            by,
-                            &in_brackets(why),
-                            &Words::text(WHEN_NOBODY_WAS_REACHED),
-                        ],
-                    )
-                } else {
-                    Words::said(
-                        "⚠️ Nobody was paged for {}: no escalation rule of {} reached anyone. {}",
-                        &[record, who, &Words::text(WHEN_NOBODY_WAS_REACHED)],
-                    )
-                },
-                Words::said("Nobody was paged for {}", &[record]).plain,
-            ),
+            },
+            RunOutcome::NobodyReached => self.reached_nobody_alarm(who, by, record),
             RunOutcome::Failed => self.failure_alarm(who, record),
-            RunOutcome::PolicyArchived => (
-                Words::said(
-                    "⏹️ {} stopped paging for {} because the policy was archived. Nobody else will be paged: someone needs to take it.",
-                    &[who, record],
-                ),
-                self.headline().plain,
-            ),
+            RunOutcome::PolicyArchived => {
+                let to_do = if self.beside.is_one_waiting {
+                    "Nobody else is being paged now: someone needs to take it."
+                } else {
+                    "Nobody else will be paged: someone needs to take it."
+                };
+                (
+                    Words::said(
+                        "⏹️ {} stopped paging for {} because the policy was archived. {}",
+                        &[who, record, &self.what_is_left(to_do)],
+                    ),
+                    self.on_a_phone(&self.headline().plain),
+                )
+            }
             _ => return None,
         };
         Some(alarm(ENDING_ALARM, markdown, text))
+    }
+
+    /// It paged nobody. That nobody was paged for the record is said only where no other run paged
+    /// anybody about it either.
+    fn reached_nobody_alarm(&self, who: &Words, by: &Words, record: &Words) -> (Words, String) {
+        let why = &if self.is_direct() {
+            let not_paged = self.not_paged.iter();
+            in_brackets(not_paged.filter_map(|one| reason(one, true)).collect())
+        } else {
+            Words::text("")
+        };
+        let left = &self.what_is_left(WHEN_NOBODY_WAS_REACHED);
+        if self.beside.has_paged_somebody || self.who_else_is_on_it().is_some() {
+            let what = Words::said("{} could not reach anyone for {}", &[who, record]);
+            let markdown = if self.is_direct() {
+                Words::said("⚠️ {}{}. {}", &[&what, why, left])
+            } else {
+                Words::said(
+                    "⚠️ {} paged nobody for {}: none of its escalation rules reached anyone. {}",
+                    &[who, record, left],
+                )
+            };
+            return (markdown, self.on_a_phone(&what.plain));
+        }
+        let markdown = if self.is_direct() {
+            Words::said(
+                "⚠️ Nobody was paged for {}: {} could not reach anyone{}. {}",
+                &[record, by, why, left],
+            )
+        } else {
+            Words::said(
+                "⚠️ Nobody was paged for {}: no escalation rule of {} reached anyone. {}",
+                &[record, who, left],
+            )
+        };
+        let text = Words::said(
+            "Nobody was paged for {}: {} could not reach anyone",
+            &[record, by],
+        );
+        (markdown, text.plain)
     }
 
     /// It went wrong before anybody was paged, or part way.
@@ -955,14 +1046,16 @@ impl OnCallRun {
             let stopped = self.stopped_paging(who, record);
             Words::said("{} before anyone acknowledged", &[&stopped])
         };
-        let sentence = match self.outcome_detail.as_deref() {
-            None => "❌ {}. Page someone yourself.",
-            Some(detail) if detail.ends_with(['.', '!', '?']) => "❌ {}: {} Page someone yourself.",
-            Some(_) => "❌ {}: {}. Page someone yourself.",
+        let detail = match self.outcome_detail.as_deref() {
+            None => Words::said(".", &[]),
+            Some(detail) if detail.ends_with(['.', '!', '?']) => {
+                Words::said(": {}", &[&Words::text(detail)])
+            }
+            Some(detail) => Words::said(": {}.", &[&Words::text(detail)]),
         };
-        let detail = Words::text(self.outcome_detail.as_deref().unwrap_or_default());
-        let markdown = Words::said(sentence, &[&what, &detail]);
-        (markdown, what.plain)
+        let left = self.what_is_left("Page someone yourself.");
+        let markdown = Words::said("❌ {}{} {}", &[&what, &detail, &left]);
+        (markdown, self.on_a_phone(&what.plain))
     }
 }
 

@@ -61,6 +61,45 @@ impl RunOutcome {
             .find(|(_, known)| *known == name)
             .map(|(outcome, _)| *outcome)
     }
+
+    /// Whether the run is over without anybody it paged who could still take the record: whether
+    /// somebody has to depends on who else is on it.
+    pub(super) const fn leaves_nobody(self) -> bool {
+        matches!(
+            self,
+            Self::NobodyReached | Self::EverybodyPassedOn | Self::PolicyArchived | Self::Failed
+        )
+    }
+}
+
+/// What became of the record of a run, whoever its other runs page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RecordTaken {
+    Acknowledged {
+        /// By whom, where that is known.
+        by: Option<String>,
+    },
+    Resolved,
+}
+
+/// Another run that pages about the record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OtherRun {
+    pub(super) pager: RunPager,
+    /// Who has its page now; nobody, where it has reached nobody yet.
+    pub(super) people: Vec<String>,
+}
+
+/// Who is on the record of a run beside the people of the run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct BesideRun {
+    pub(super) taken: Option<RecordTaken>,
+    /// The other runs that page people now who can take it.
+    pub(super) paging: Vec<OtherRun>,
+    /// Another one waits for its hours, or for OneUptime AI, before it does.
+    pub(super) is_one_waiting: bool,
+    /// Another one paged somebody, now or before.
+    pub(super) has_paged_somebody: bool,
 }
 
 /// Who or what pages.
@@ -189,6 +228,8 @@ pub(super) struct OnCallRun {
     pub(super) not_paged: Vec<NotPaged>,
     /// The first level that reached nobody, once it is over, and why.
     pub(super) level_without_reach: Option<(SkippedLevel, Vec<NotPaged>)>,
+    /// Read only of a run that [leaves nobody](RunOutcome::leaves_nobody).
+    pub(super) beside: BesideRun,
 }
 
 impl OnCallRun {

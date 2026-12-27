@@ -10,7 +10,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Each kind of record, and what a message calls the first one of the project.
-const RECORDS: [(Kind, &str); 4] = [
+pub(crate) const RECORDS: [(Kind, &str); 4] = [
     (Kind::Incident, "Incident #1"),
     (Kind::Alert, "Alert #1"),
     (Kind::IncidentEpisode, "Incident Episode #1"),
@@ -18,7 +18,7 @@ const RECORDS: [(Kind, &str); 4] = [
 ];
 
 /// Has the messages of on-call runs kept as they are drawn in the project's Slack.
-fn slack_of(w: &OnCallWorld) -> Arc<RecordedChannels> {
+pub(crate) fn slack_of(w: &OnCallWorld) -> Arc<RecordedChannels> {
     let slack = RecordedChannels::connected_to(vec![WorkspaceType::Slack], Vec::new());
     let slack = Arc::new(slack);
     w.chats

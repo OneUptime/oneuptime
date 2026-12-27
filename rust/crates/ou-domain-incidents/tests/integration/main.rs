@@ -177,6 +177,7 @@ mod wave7_policy_runs_feeds_hooks_pg;
 mod wave8_hooks_delivery_rules_pg;
 mod wave9_rules_sla_privacy_overrides_pause_pg;
 mod welcome_checklist_pg;
+mod what_a_run_says_pg;
 mod what_a_save_changed_pg;
 mod which_project_pg;
 mod who_is_paged_pg;
