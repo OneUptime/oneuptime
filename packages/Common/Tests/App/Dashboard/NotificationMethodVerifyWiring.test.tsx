@@ -63,6 +63,14 @@ jest.mock("../../../UI/Utils/API/API", () => {
       post: (...args: Array<any>) => {
         return postMock(...args);
       },
+      // The incoming call list first reads the person's numbers for calls: none.
+      fetch: async () => {
+        return new HTTPResponse<JSONObject>(
+          200,
+          { data: [], count: 0, skip: 0, limit: 1 },
+          {},
+        );
+      },
       getFriendlyMessage: (error: unknown) => {
         return (
           (error as { message?: string } | undefined)?.message ||
@@ -218,6 +226,13 @@ const row: (
   return model;
 };
 
+const openList: (list: MethodList) => Promise<void> = async (
+  list: MethodList,
+): Promise<void> => {
+  render(<list.Component />);
+  await screen.findByTestId(`table-${list.tableId}`);
+};
+
 const propsOf: (list: MethodList) => ModelTableProps = (
   list: MethodList,
 ): ModelTableProps => {
@@ -309,7 +324,7 @@ afterEach(() => {
 
 describe.each(METHOD_LISTS)("$name", (list: MethodList) => {
   test("adding a number opens its verify dialog straight away", async () => {
-    render(<list.Component />);
+    await openList(list);
 
     expect(screen.queryByTestId("modal-title")).toBeNull();
 
@@ -330,7 +345,7 @@ describe.each(METHOD_LISTS)("$name", (list: MethodList) => {
   });
 
   test("Verify opens the same dialog, and the list offers no Resend Code of its own", async () => {
-    render(<list.Component />);
+    await openList(list);
 
     const actions: Array<Record<string, any>> = propsOf(list)["actionButtons"];
 
@@ -369,7 +384,7 @@ describe.each(METHOD_LISTS)("$name", (list: MethodList) => {
   });
 
   test("a verified number refreshes the list, and closing the dialog leaves it closed", async () => {
-    render(<list.Component />);
+    await openList(list);
 
     const before: string = propsOf(list)["refreshToggle"];
 

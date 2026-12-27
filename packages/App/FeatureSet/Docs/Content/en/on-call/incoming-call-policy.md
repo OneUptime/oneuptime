@@ -155,8 +155,8 @@ A rule rings a person on the number they verified for incoming calls in this pro
 
 :::steps
 1. Open **User Settings** > **Paging & Calls** > **Incoming Phone Numbers**. **Paging & Calls** is a section of the side menu that starts folded.
-2. In the **Phone Numbers for Incoming Call Routing** card, click **Add Phone Number for Incoming Call Routing** and enter the number with its country code, such as `+15551234567`.
-3. Enter the 6-digit code OneUptime sends to it by SMS, in the language you read OneUptime in, under **Verification Code**, and click **Verify**. **Send a new code** sends another one.
+2. The **Phone Number for Incoming Calls** card says which of your phones rings. Click **Add Phone Number**, or **Use Another Number** if your number for on-call calls rings now, and enter the number with its country code, such as `+15551234567`.
+3. Enter the 6-digit code OneUptime sends to it by SMS, in the language you read OneUptime in, under **Verification Code**, and click **Verify**. **Send a new code** sends another one. A number you already verified for on-call calls needs no code.
 :::
 
 Each person can have one verified number per project. To change it, delete the old number first. These numbers are separate from the phone numbers under **Notification Methods**, which on-call pages use. See [Notification Methods](/docs/notifications/notification-methods).

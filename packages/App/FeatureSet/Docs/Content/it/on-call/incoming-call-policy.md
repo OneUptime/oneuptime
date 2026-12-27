@@ -155,8 +155,8 @@ Una regola fa squillare una persona sul numero che ha verificato per le chiamate
 
 :::steps
 1. Apri **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**. **Reperibilità e chiamate** è una sezione del menu laterale che parte chiusa.
-2. Nella scheda **Numeri di telefono per l'instradamento delle chiamate in entrata**, fai clic su **Aggiungi: Numero di telefono per l'instradamento delle chiamate in entrata** e inserisci il numero con il prefisso internazionale, ad esempio `+15551234567`.
-3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS, nella lingua in cui usi OneUptime, in **Codice di verifica**, e fai clic su **Verifica**. **Invia un nuovo codice** ne invia un altro.
+2. La scheda **Numero di telefono per le chiamate in entrata** dice quale dei tuoi telefoni squilla. Fai clic su **Aggiungi numero di telefono**, o su **Usa un altro numero** se ora squilla il tuo numero per le chiamate di reperibilità, e inserisci il numero con il prefisso internazionale, ad esempio `+15551234567`.
+3. Inserisci il codice a 6 cifre che OneUptime invia al numero via SMS, nella lingua in cui usi OneUptime, in **Codice di verifica**, e fai clic su **Verifica**. **Invia un nuovo codice** ne invia un altro. Un numero che hai già verificato per le chiamate di reperibilità non richiede un codice.
 :::
 
 Ogni persona può avere un numero verificato per progetto. Per cambiarlo, elimina prima il vecchio numero. Questi numeri sono separati dai numeri di telefono in **Metodi di notifica**, usati dagli avvisi di reperibilità. Vedi [Metodi di notifica](/docs/notifications/notification-methods).

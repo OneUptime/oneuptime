@@ -155,8 +155,8 @@ Une règle fait sonner une personne sur le numéro qu'elle a vérifié pour les 
 
 :::steps
 1. Ouvrez **Paramètres utilisateur** > **Alertes d'astreinte et appels** > **Numéros de téléphone entrants**. **Alertes d'astreinte et appels** est une section du menu latéral qui commence repliée.
-2. Dans la carte **Numéros de téléphone pour le routage des appels entrants**, cliquez sur **Ajouter : Numéro de téléphone pour le routage des appels entrants** et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
-3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre.
+2. La carte **Numéro de téléphone pour les appels entrants** indique lequel de vos téléphones sonne. Cliquez sur **Ajouter un numéro de téléphone**, ou sur **Utiliser un autre numéro** si c'est votre numéro pour les appels d'astreinte qui sonne actuellement, et saisissez le numéro avec son indicatif de pays, par exemple `+15551234567`.
+3. Saisissez le code à 6 chiffres que OneUptime y envoie par SMS, dans la langue dans laquelle vous utilisez OneUptime, sous **Code de vérification**, et cliquez sur **Vérifier**. **Envoyer un nouveau code** en envoie un autre. Un numéro que vous avez déjà vérifié pour les appels d'astreinte n'a pas besoin de code.
 :::
 
 Chaque personne peut avoir un numéro vérifié par projet. Pour le changer, supprimez d'abord l'ancien numéro. Ces numéros sont distincts des numéros de téléphone sous **Méthodes de notification**, qu'utilisent les alertes d'astreinte. Voir [Méthodes de notification](/docs/notifications/notification-methods).

@@ -155,8 +155,8 @@ Uma regra faz tocar uma pessoa no número que ela verificou para chamadas recebi
 
 :::steps
 1. Abra **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos**. **Acionamentos e chamadas** é uma seção do menu lateral que começa recolhida.
-2. No cartão **Números de telefone para roteamento de chamadas recebidas**, clique em **Adicionar: Número de telefone para roteamento de chamadas recebidas** e digite o número com o código do país, por exemplo `+15551234567`.
-3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número, no idioma em que você usa o OneUptime, em **Código de verificação** e clique em **Verificar**. **Enviar um novo código** envia outro.
+2. O cartão **Número de telefone para chamadas recebidas** diz qual dos seus telefones toca. Clique em **Adicionar número de telefone**, ou em **Usar outro número** se agora toca o seu número para chamadas de plantão, e digite o número com o código do país, por exemplo `+15551234567`.
+3. Digite o código de 6 dígitos que o OneUptime envia por SMS para o número, no idioma em que você usa o OneUptime, em **Código de verificação** e clique em **Verificar**. **Enviar um novo código** envia outro. Um número que você já verificou para chamadas de plantão não precisa de código.
 :::
 
 Cada pessoa pode ter um número verificado por projeto. Para trocá-lo, exclua antes o número antigo. Esses números são separados dos números de telefone em **Métodos de notificação**, que os acionamentos de plantão usam. Veja [Métodos de notificação](/docs/notifications/notification-methods).

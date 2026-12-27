@@ -155,8 +155,8 @@ En regel ringer en person på nummeret personen har verifisert for innkommende a
 
 :::steps
 1. Åpne **Brukerinnstillinger** > **Tilkallinger og anrop** > **Innkommende telefonnumre**. **Tilkallinger og anrop** er en del av sidemenyen som starter sammenslått.
-2. Klikk på **Legg til Telefonnummer for innkommende anropsruting** i kortet **Telefonnumre for innkommende anropsruting**, og skriv inn nummeret med landskode, for eksempel `+15551234567`.
-3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS, på språket du bruker OneUptime på, under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny.
+2. Kortet **Telefonnummer for innkommende anrop** sier hvilken av telefonene dine som ringer. Klikk på **Legg til telefonnummer**, eller på **Bruk et annet nummer** hvis det nå er nummeret ditt for vaktanrop som ringer, og skriv inn nummeret med landskode, for eksempel `+15551234567`.
+3. Skriv inn den 6-sifrede koden OneUptime sender til nummeret på SMS, på språket du bruker OneUptime på, under **Verifiseringskode**, og klikk på **Verifiser**. **Send en ny kode** sender en ny. Et nummer du allerede har verifisert for vaktanrop, trenger ingen kode.
 :::
 
 Hver person kan ha ett verifisert nummer per prosjekt. For å endre det sletter du først det gamle nummeret. Disse numrene er atskilt fra telefonnumrene under **Varslingsmetoder**, som vaktvarslinger bruker. Se [Varslingsmetoder](/docs/notifications/notification-methods).

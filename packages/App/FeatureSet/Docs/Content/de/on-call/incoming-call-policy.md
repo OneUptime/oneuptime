@@ -155,8 +155,8 @@ Eine Regel lässt bei einer Person auf der Nummer klingeln, die sie in diesem Pr
 
 :::steps
 1. Öffnen Sie **Benutzereinstellungen** > **Alarmierung und Anrufe** > **Eingehende Telefonnummern**. **Alarmierung und Anrufe** ist ein Abschnitt des Seitenmenüs, der eingeklappt beginnt.
-2. Klicken Sie in der Karte **Telefonnummern für eingehende Anrufweiterleitung** auf **Telefonnummer für eingehende Anrufweiterleitung hinzufügen** und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
-3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren.
+2. Die Karte **Telefonnummer für eingehende Anrufe** sagt, welches Ihrer Telefone klingelt. Klicken Sie auf **Telefonnummer hinzufügen** oder, wenn zurzeit Ihre Nummer für Bereitschaftsanrufe klingelt, auf **Andere Nummer verwenden**, und geben Sie die Nummer mit Ländervorwahl ein, etwa `+15551234567`.
+3. Geben Sie den 6-stelligen Code, den OneUptime per SMS in der Sprache, in der Sie OneUptime nutzen, an die Nummer sendet, unter **Verifizierungscode** ein und klicken Sie auf **Verifizieren**. **Neuen Code senden** sendet einen weiteren. Eine Nummer, die Sie bereits für Bereitschaftsanrufe verifiziert haben, braucht keinen Code.
 :::
 
 Jede Person kann pro Projekt eine verifizierte Nummer haben. Um sie zu ändern, löschen Sie zuerst die alte Nummer. Diese Nummern sind getrennt von den Telefonnummern unter **Benachrichtigungsmethoden**, die die Bereitschaftsalarmierung nutzt. Siehe [Benachrichtigungsmethoden](/docs/notifications/notification-methods).
