@@ -32,9 +32,10 @@ use super::table_usage_matching::{AccessKind, SpanCalls, UsageAsset, UsageCatalo
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_db_pg::data_pipeline_runs::{has_failed_last, run_of_pipeline};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::{CreateBy, InteractionProps, PgService};
+use ou_db_pg::{CreateBy, FoundOut, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -475,6 +476,7 @@ struct KeptPipeline {
     typical_run_duration_in_seconds: Option<i64>,
     expected_run_interval_in_seconds: Option<i64>,
     circuit_breaker_stopped_at: Option<DateTime<Utc>>,
+    has_failed_last: bool,
 }
 
 impl TraceJobDiscovery<'_> {
@@ -635,7 +637,7 @@ async fn upsert_pipeline(
     let existing = sqlx::query(
         r#"SELECT "_id", "jobName", "jobNamespace", "runCount", "lastRunId", "lastRunStartedAt",
                   "typicalRunDurationInSeconds", "expectedRunIntervalInSeconds",
-                  "circuitBreakerStoppedAt"
+                  "circuitBreakerStoppedAt", "lastSuccessAt", "lastFailureAt"
            FROM "DataPipeline"
            WHERE "projectId" = $1 AND "pipelineKey" = $2 AND "deletedAt" IS NULL
            LIMIT 1"#,
@@ -670,6 +672,10 @@ async fn upsert_pipeline(
             circuit_breaker_stopped_at: opt_to_ms(
                 row.try_get("circuitBreakerStoppedAt")
                     .map_err(|e| e.to_string())?,
+            ),
+            has_failed_last: has_failed_last(
+                row.try_get("lastSuccessAt").map_err(|e| e.to_string())?,
+                row.try_get("lastFailureAt").map_err(|e| e.to_string())?,
             ),
         });
     }
@@ -708,6 +714,7 @@ async fn upsert_pipeline(
         typical_run_duration_in_seconds: None,
         expected_run_interval_in_seconds: None,
         circuit_breaker_stopped_at: None,
+        has_failed_last: false,
     })
 }
 
@@ -719,9 +726,15 @@ async fn record_run(
     ended: &mut EndedRuns,
     retention_days: i64,
 ) -> Result<(), String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let is_final = is_final_state(Some(event.event_type));
     let is_failed = is_failed_state(Some(event.event_type));
+    let ends_otherwise = if pipeline.has_failed_last {
+        event.event_type == "COMPLETE"
+    } else {
+        is_failed
+    };
+    let mut found = FoundOut::about(run_of_pipeline(project_id, pipeline.id, ends_otherwise)).await;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let existing = sqlx::query(
         r#"SELECT "_id", "state", "startedAt", "endedAt", "outputDataAssetIds"
            FROM "DataPipelineRun"
@@ -906,6 +919,7 @@ async fn record_run(
     let record_success = ends_now && event.event_type == "COMPLETE";
     let record_failure = ends_now && is_failed;
 
+    (found.read_before(&mut tx).await).map_err(|error| error.to_string())?;
     sqlx::query(
         r#"UPDATE "DataPipeline"
            SET "runCount" = COALESCE($2, "runCount"),
@@ -945,6 +959,7 @@ async fn record_run(
     .execute(&mut *tx)
     .await
     .map_err(|error| error.to_string())?;
+    (found.read_after(&mut tx).await).map_err(|error| error.to_string())?;
 
     // The metrics are written once, as the run ends.
     let owed = ends_now.then(|| OwedMetrics {
@@ -967,6 +982,7 @@ async fn record_run(
             .map_err(|error| error.to_string())?;
     }
     tx.commit().await.map_err(|error| error.to_string())?;
+    found.tell().await;
     if let (Some(owed), Some(job)) = (owed, job) {
         ended.metric_rows.extend(owed.rows);
         ended.jobs.push(job.idempotency_key);

@@ -17,6 +17,7 @@
 //! Nothing here fails: a health that cannot be written stays as it was, and
 //! the next change writes it.
 
+use crate::service::found_out::{write_found, FoundRow};
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
@@ -261,6 +262,25 @@ pub async fn monitors_with_open_public_alerts(
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
+/// The check `id` of `project_id`, for a write of how its run went. All of that moves with every
+/// run: whether the check fails now, or passes again, is told by its health ([`refresh_checks`]).
+pub fn run_of_check(project_id: Uuid, id: Uuid) -> FoundRow {
+    FoundRow {
+        table_name: "DataCheck",
+        id,
+        project_id,
+        news: &[],
+        moves_with_every_pass: &[
+            "lastRunAt",
+            "lastRunStatus",
+            "lastRunMessage",
+            "lastValue",
+            "lastSegmentCount",
+            "failingRowsSample",
+        ],
+    }
+}
+
 /// `DataCheckHealthSync.refreshChecks`: works out the health of the checks
 /// `check_ids` (of `project_id` when given) now, batch after batch, and writes
 /// each one that changed. Returns how many were written. Never fails: what
@@ -286,9 +306,10 @@ pub async fn refresh_checks(pool: &PgPool, check_ids: &[Uuid], project_id: Optio
 }
 
 /// `DataCheckHealthSync.writeHealthOf`: works out each check's health with the
-/// alerts no one is kept from, and writes those that changed. A project whose
-/// alerts cannot be read writes nothing: a failing check is never written as
-/// passing because a read failed.
+/// alerts no one is kept from, writes those that changed, and tells the
+/// workflows that wait for it and the open pages. A project whose alerts
+/// cannot be read writes nothing: a failing check is never written as passing
+/// because a read failed.
 pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize {
     let mut by_project: BTreeMap<Uuid, Vec<&CheckHealthRow>> = BTreeMap::new();
     for check in checks {
@@ -318,19 +339,32 @@ pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize 
             if check.keeps(health) {
                 continue;
             }
-            let result = sqlx::query(
+            let statement = sqlx::query(
                 r#"UPDATE "DataCheck"
                    SET "health" = $2, "healthRank" = $3,
                        "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
-                   WHERE "_id" = $1"#,
+                   WHERE "_id" = $1
+                     AND ("health" IS DISTINCT FROM $2 OR "healthRank" IS DISTINCT FROM $3)"#,
             )
             .bind(check.id)
             .bind(health.as_str())
-            .bind(health.rank())
-            .execute(pool)
-            .await;
+            .bind(health.rank());
+            let result = if check.health.is_some() {
+                let row = FoundRow {
+                    table_name: "DataCheck",
+                    id: check.id,
+                    project_id,
+                    news: &["health", "healthRank"],
+                    moves_with_every_pass: &[],
+                };
+                write_found(pool, row, statement).await
+            } else {
+                // A check from before its health was kept: it stands as it did, so that is no news.
+                let done = statement.execute(pool).await;
+                done.map(|done| done.rows_affected() > 0)
+            };
             match result {
-                Ok(_) => written += 1,
+                Ok(is_written) => written += usize::from(is_written),
                 Err(error) => tracing::error!(
                     "Data Observability: could not write the health of check {}: {error}",
                     check.id

@@ -1,8 +1,10 @@
 use super::*;
-use ou_db_pg::announce_insert;
 use ou_db_pg::column_lineage::{
     mappings_json, merge_column_mappings, read_column_mappings, ColumnMapping,
 };
+use ou_db_pg::data_check_health::run_of_check;
+use ou_db_pg::data_pipeline_runs::{has_failed_last, run_of_pipeline};
+use ou_db_pg::{announce_insert, write_found, FoundRow};
 use ou_model_hooks::resource_rules::queue_rules_of_discovered_resource;
 
 struct RecordedPipelineRun {
@@ -58,6 +60,8 @@ impl PgSecondaryFeedStore {
         outputs: &[String],
         at: DateTime<Utc>,
     ) -> Result<KeptPipeline, sqlx::Error> {
+        let project =
+            Uuid::parse_str(project_id).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
         let pipeline_key = truncate_chars(&format!("{job_namespace}/{job_name}"), 500);
         let ns_trimmed = truncate_chars(job_namespace, 500);
         let name_trimmed = truncate_chars(job_name, 500);
@@ -73,7 +77,9 @@ impl PgSecondaryFeedStore {
                       "lastRunStartedAt" AS last_run_started_at,
                       "typicalRunDurationInSeconds" AS typical_run_duration_in_seconds,
                       "expectedRunIntervalInSeconds" AS expected_run_interval_in_seconds,
-                      "circuitBreakerStoppedAt" AS circuit_breaker_stopped_at
+                      "circuitBreakerStoppedAt" AS circuit_breaker_stopped_at,
+                      "lastSuccessAt" AS last_success_at,
+                      "lastFailureAt" AS last_failure_at
                FROM "DataPipeline"
                WHERE "projectId" = $1::uuid
                  AND "pipelineKey" = $2
@@ -91,7 +97,14 @@ impl PgSecondaryFeedStore {
             let existing_outputs: Option<Value> = row.try_get("outputs")?;
             let merged_inputs = merge_dataset_labels(existing_inputs.as_ref(), inputs);
             let merged_outputs = merge_dataset_labels(existing_outputs.as_ref(), outputs);
-            sqlx::query(
+            let pipeline = FoundRow {
+                table_name: "DataPipeline",
+                id,
+                project_id: project,
+                news: &["inputs", "outputs"],
+                moves_with_every_pass: &[],
+            };
+            let statement = sqlx::query(
                 r#"UPDATE "DataPipeline"
                    SET "inputs" = $2,
                        "outputs" = $3,
@@ -105,11 +118,11 @@ impl PgSecondaryFeedStore {
             ))
             .bind(Value::Array(
                 merged_outputs.into_iter().map(Value::String).collect(),
-            ))
-            .execute(&self.pool)
-            .await?;
+            ));
+            write_found(&self.pool, pipeline, statement).await?;
             return Ok(KeptPipeline {
                 id,
+                project_id: project,
                 job_namespace: row.try_get("job_namespace")?,
                 job_name: row.try_get("job_name")?,
                 run_count: row.try_get::<Option<i32>, _>("run_count")?.unwrap_or(0),
@@ -122,6 +135,10 @@ impl PgSecondaryFeedStore {
                     .try_get::<Option<i32>, _>("expected_run_interval_in_seconds")?
                     .map(i64::from),
                 circuit_breaker_stopped_at: row.try_get("circuit_breaker_stopped_at")?,
+                has_failed_last: has_failed_last(
+                    row.try_get("last_success_at")?,
+                    row.try_get("last_failure_at")?,
+                ),
             });
         }
 
@@ -160,6 +177,7 @@ impl PgSecondaryFeedStore {
         announce_insert("DataPipeline", &[new_id]).await;
         Ok(KeptPipeline {
             id: new_id,
+            project_id: project,
             job_namespace: ns_trimmed,
             job_name: name_trimmed,
             run_count: 0,
@@ -168,6 +186,7 @@ impl PgSecondaryFeedStore {
             typical_run_duration_in_seconds: None,
             expected_run_interval_in_seconds: None,
             circuit_breaker_stopped_at: None,
+            has_failed_last: false,
         })
     }
 
@@ -484,8 +503,13 @@ impl PgSecondaryFeedStore {
         let typical_duration_i32 = typical_duration.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
         let record_success = ends_now && state_upper == "COMPLETE";
         let record_failure = ends_now && is_failed;
+        let ends_otherwise = if pipeline.has_failed_last {
+            state_upper == "COMPLETE"
+        } else {
+            is_failed
+        };
 
-        sqlx::query(
+        let statement = sqlx::query(
             r#"UPDATE "DataPipeline"
                SET "runCount" = COALESCE("runCount", 0) + $2,
                    "expectedRunIntervalInSeconds" = COALESCE($3, "expectedRunIntervalInSeconds"),
@@ -521,9 +545,9 @@ impl PgSecondaryFeedStore {
         .bind(event_time)
         .bind(record_failure)
         .bind(&recorded.stored_error)
-        .bind(ends_circuit_breaker_stop)
-        .execute(&self.pool)
-        .await?;
+        .bind(ends_circuit_breaker_stop);
+        let row = run_of_pipeline(pipeline.project_id, pipeline.id, ends_otherwise);
+        write_found(&self.pool, row, statement).await?;
 
         // Emit pipeline run metrics once, as the run ends (against typical duration BEFORE this run).
         if ends_now {
@@ -578,6 +602,9 @@ impl PgSecondaryFeedStore {
         }
         if ends_circuit_breaker_stop {
             pipeline.circuit_breaker_stopped_at = None;
+        }
+        if record_success || record_failure {
+            pipeline.has_failed_last = record_failure;
         }
 
         Ok(())
@@ -1339,7 +1366,22 @@ impl PgSecondaryFeedStore {
                 || existing.accepted_values.clone().unwrap_or(Value::Null)
                     != accepted_values.clone().unwrap_or(Value::Null);
             if changed {
-                sqlx::query(
+                let check = FoundRow {
+                    table_name: "DataCheck",
+                    id: existing.id,
+                    project_id,
+                    news: &[
+                        "name",
+                        "description",
+                        "columnName",
+                        "acceptedValues",
+                        "customSql",
+                        "dataAssetId",
+                        "dataStoreId",
+                    ],
+                    moves_with_every_pass: &[],
+                };
+                let statement = sqlx::query(
                     r#"UPDATE "DataCheck"
                        SET "name" = $2, "description" = $3, "columnName" = $4,
                            "acceptedValues" = $5, "customSql" = $6,
@@ -1354,9 +1396,8 @@ impl PgSecondaryFeedStore {
                 .bind(&accepted_values)
                 .bind(&fields.custom_sql)
                 .bind(asset_id)
-                .bind(table.data_store_id)
-                .execute(&self.pool)
-                .await?;
+                .bind(table.data_store_id);
+                write_found(&self.pool, check, statement).await?;
             }
             return Ok(kept);
         }
@@ -1429,7 +1470,7 @@ impl PgSecondaryFeedStore {
                 .message
                 .as_deref()
                 .map(|message| truncate_chars(message, MAX_LAST_RUN_MESSAGE_LENGTH));
-            let written = sqlx::query(
+            let statement = sqlx::query(
                 r#"UPDATE "DataCheck"
                    SET "lastRunAt" = $2, "lastRunStatus" = $3, "lastRunMessage" = $4,
                        "lastValue" = COALESCE($5::numeric, "lastValue"),
@@ -1440,10 +1481,9 @@ impl PgSecondaryFeedStore {
             .bind(ran_at)
             .bind(status)
             .bind(&message)
-            .bind(value)
-            .execute(&self.pool)
-            .await;
-            if let Err(error) = written {
+            .bind(value);
+            let run = run_of_check(project_id, check.id);
+            if let Err(error) = write_found(&self.pool, run, statement).await {
                 tracing::error!(
                     "Data Observability: could not record the result of dbt test {}: {error}",
                     result.unique_id

@@ -59,9 +59,6 @@ rust/crates/ou-auth/src/pg_store/sso_private.rs
 rust/crates/ou-base-api/src/pg_auth/api_keys.rs
   replace_hash: UPDATE {table} - Node: RehashOnUse.replaceHash, raw SQL
 
-rust/crates/ou-db-pg/src/data_check_health.rs
-  write_health_of: UPDATE DataCheck - Node: DataCheckHealthSync.writeHealthOf, without hooks
-
 rust/crates/ou-db-pg/src/rehash_on_use.rs
   mark_presented: DELETE {} - EncryptionSecretPendingRehash has no workflows
   replace_hash: UPDATE {} - only tests call it
@@ -293,17 +290,10 @@ rust/crates/ou-domain-incidents/src/rules/label_privacy.rs
   apply_privacy_rules: UPDATE {record} - a record that is private once written starts none
 
 rust/crates/ou-domain-platform/src/data_observability/check_alerts.rs
-  save_monitor_id: UPDATE DataCheck - Node: DataCheckAlerts.saveMonitorId, without hooks
+  save_monitor_id: UPDATE DataCheck - part of setting the check up, whose save starts them
 
 rust/crates/ou-domain-platform/src/data_observability/check_apply.rs
-  mark_managed_by_file: UPDATE DataCheck - Node: DataCheckApply.markManagedByFile, without hooks
-
-rust/crates/ou-domain-platform/src/data_observability/check_ingest.rs
-  record_check_results: UPDATE DataCheck - Node: DataCheckIngest.recordResults, without hooks
-  note: UPDATE DataCheck - Node: DataCheckIngest.recordResults, without hooks
-
-rust/crates/ou-domain-platform/src/data_observability/circuit_breaker.rs
-  record: UPDATE DataPipeline - Node: DataCircuitBreaker.record, without hooks
+  mark_managed_by_file: UPDATE DataCheck - part of the save before it, which starts them
 
 rust/crates/ou-domain-platform/src/data_observability/collection.rs
   claim_due_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
@@ -311,28 +301,18 @@ rust/crates/ou-domain-platform/src/data_observability/collection.rs
 rust/crates/ou-domain-platform/src/data_observability/database_agents.rs
   claim_due_stores_for_agent: UPDATE DataStore - only when its tables are collected next, which nobody can watch
 
-rust/crates/ou-domain-platform/src/data_observability/owed_metrics.rs
-  has_its_value: UPDATE DataCheck - Node: DataCheckIngest.recordResults, without hooks
-
 rust/crates/ou-domain-platform/src/data_observability/probe_collections.rs
   claim_due_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
 
-rust/crates/ou-domain-platform/src/data_observability/product_check.rs
-  write_product_update: UPDATE DataProduct - Node: DataProductCheck.checkProduct, without hooks
-
 rust/crates/ou-domain-platform/src/data_observability/reconciliation_compare.rs
-  run_both_at: UPDATE DataCheck - Node: DataReconciliationCompare.runBothAt, without hooks
-  compare_one: UPDATE DataReconciliation, DataReconciliation - Node: DataReconciliationCompare.compareOne, without hooks
-  write: UPDATE DataReconciliation, DataReconciliation - Node: DataReconciliationCompare.compareOne, without hooks
+  run_both_at: UPDATE DataCheck - only when it runs next, which nobody can watch
+  write: UPDATE DataReconciliation, DataReconciliation - told by note
 
 rust/crates/ou-domain-platform/src/data_observability/store_routes.rs
   collect_stores: UPDATE DataStore - only when its tables are collected next, which nobody can watch
   collect_store_now: UPDATE DataStore - the collection it asks for tells what it wrote there
-  run_check_now: UPDATE DataCheck - Node: DataObservabilityAPI, without hooks
-  run_reconciliation_now: UPDATE DataCheck - Node: DataObservabilityAPI, without hooks
-
-rust/crates/ou-domain-platform/src/data_observability/trace_job_discovery.rs
-  record_run: UPDATE DataPipeline - Node: OpenLineageIngest.recordRun, without hooks
+  run_check_now: UPDATE DataCheck - only when it runs next, which nobody can watch
+  run_reconciliation_now: UPDATE DataCheck - only when it runs next, which nobody can watch
 
 rust/crates/ou-domain-platform/src/data_security/ai/analysis.rs
   write: UPDATE DataSecurityIssue - Node: DataSecurityIssueAnalysis.write, without hooks
@@ -381,7 +361,7 @@ rust/crates/ou-domain-platform/src/data_security/telemetry/scrub_it.rs
   save_proven_scrub_it_rule: UPDATE {table_name} - the scrub rules have no workflows
 
 rust/crates/ou-domain-platform/src/kept_by_choice.rs
-  empty_failing_rows: UPDATE DataCheck - Node: DataCheckService.clearFailingRowsOfProject, without hooks
+  empty_failing_rows: UPDATE DataCheck - the project's setting is what changed, not its checks
 
 rust/crates/ou-domain-platform/src/pg_forms_security/security.rs
   resolve_or_create_case_status: INSERT SecurityCaseStatus - only for a store without PostgreSQL, as tests use
@@ -524,12 +504,6 @@ rust/crates/ou-domain-platform/src/slo_notifications.rs
 
 rust/crates/ou-ingest/src/probe_work/data_and_snmp.rs
   claim_data_security_work: UPDATE DataStore - held while it is scanned; the end of the scan tells when it is due next
-
-rust/crates/ou-ingest/src/secondary_stores/pg_pipelines.rs
-  upsert_pipeline: UPDATE DataPipeline - Node: OpenLineageIngest.upsertPipeline, without hooks
-  update_pipeline_summary_and_metrics: UPDATE DataPipeline - Node: OpenLineageIngest.recordRun, without hooks
-  upsert_dbt_test_check: UPDATE DataCheck - Node: DbtIngest.upsertTestCheck, without hooks
-  record_dbt_test_results: UPDATE DataCheck - Node: DbtIngest.recordTestResults, without hooks
 
 rust/crates/ou-model-hooks/src/custom_fields/option_renames.rs
   follow: UPDATE {} - the definitions of custom fields have no workflows

@@ -37,6 +37,7 @@ use crate::workspace_messaging::{
 use crate::{
     install_server_service, run_schema_migrations_with, rust_schema_migrations, Baseline,
     MigrationOptions, PgError, PgService, PgServiceConfig, SqlMigration, SqlxPgExecutor,
+    WorkflowTriggerEvent,
 };
 use async_trait::async_trait;
 use ou_runtime::job_places::WaitsOutside;
@@ -122,6 +123,14 @@ impl ToldWorkflows {
         self.started(table_name, "on-update")
     }
 
+    /// The same, without the changes of what only moves with every pass: those start only the
+    /// workflows that watch it.
+    pub fn news(&self, table_name: &str) -> Vec<(String, Value)> {
+        let mut events = self.events(table_name, "on-update");
+        events.retain(|event| !event.heard_only_where_watched);
+        records_of(events)
+    }
+
     /// The columns whose change started the On Update workflows of `table_name`, in turn.
     pub fn columns_updated(&self, table_name: &str) -> Vec<String> {
         (self.updated(table_name).iter())
@@ -139,11 +148,21 @@ impl ToldWorkflows {
     }
 
     fn started(&self, table_name: &str, trigger: &str) -> Vec<(String, Value)> {
-        (self.0.events().into_iter())
-            .filter(|event| event.table_name == table_name && event.trigger == trigger)
-            .map(|event| (event.record_id, Value::Object(event.data)))
-            .collect()
+        records_of(self.events(table_name, trigger))
     }
+
+    fn events(&self, table_name: &str, trigger: &str) -> Vec<WorkflowTriggerEvent> {
+        let mut events = self.0.events();
+        events.retain(|event| event.table_name == table_name && event.trigger == trigger);
+        events
+    }
+}
+
+/// The record of each event, with its columns.
+fn records_of(events: Vec<WorkflowTriggerEvent>) -> Vec<(String, Value)> {
+    (events.into_iter())
+        .map(|event| (event.record_id, Value::Object(event.data)))
+        .collect()
 }
 
 /// A project's workspaces that post nowhere: what a test's records asked to have posted, whose
