@@ -8,7 +8,7 @@
 use crate::error_text;
 use crate::migrations_18x::clickhouse::{escape_ch_literal, table_exists};
 use crate::migrations_18x::postgres_working_hours::{
-    describe_windows, read_stored_hours, StoredHoursRead, StoredWindowState,
+    describe_windows, read_weekly_windows, StoredHoursRead, StoredWindowState,
 };
 use crate::migrations_18x::ClickHouseMigrationContext;
 use chrono::{DateTime, Datelike, NaiveDateTime, Timelike, Utc};
@@ -658,18 +658,15 @@ const FILL_IN_DAYS_SQL: &str = r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "re
 
 const MOVE_ONTO_DAYS_SQL: &str = r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "restrictionTimes" = $2::jsonb, "updatedAt" = now(), "version" = "version" + 1 WHERE "_id" = $1::uuid AND "deletedAt" IS NULL AND "restrictionTimes" = $3::jsonb RETURNING "_id" AS "id""#;
 
-/// Reads a stored layer restriction in its schedule's timezone (defaulting to
-/// `"UTC"` when the schedule has no timezone), returning canonical
-/// `toDatabaseJSON` (`restrictionType` only) whenever any window changed.
+/// Reads a stored layer restriction in its schedule's timezone, or without one when the schedule
+/// has none, returning canonical `toDatabaseJSON` (`restrictionType` only) whenever any window
+/// changed.
 pub(crate) fn read_stored_layer_weekly_windows(
     raw: &Value,
     timezone: Option<&str>,
 ) -> Option<StoredHoursRead> {
-    let tz = timezone
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("UTC");
-    let mut read = read_stored_hours(raw, Some(tz))?;
+    let zone = timezone.map(str::trim).filter(|zone| !zone.is_empty());
+    let mut read = read_weekly_windows(raw, zone)?;
     if let Some(updated) = read.stored.take() {
         // Normalize to `toDatabaseJSON` (`restrictionType` without legacy typo).
         let canonical = read_stored_restriction(&updated)
@@ -856,6 +853,57 @@ mod tests {
             assert_eq!(read2.type_before, None);
             assert_eq!(read2.type_now, "Weekly");
         }
+    }
+
+    /// Set in New York on a Wednesday in January, in a release that dated a new window on the day
+    /// it was made: the start was then set, and so dated on the Sunday it names; the end was not.
+    #[test]
+    fn a_window_goes_to_the_days_it_names_as_whoever_set_it_reads_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let layer = |start: &str, end: &str| {
+            json!({
+                "_type": "RestrictionTimes",
+                "value": {
+                    "restictionType": "Weekly",
+                    "dayRestrictionTimes": null,
+                    "weeklyRestrictionTimes": [{
+                        "startDay": "Sunday",
+                        "endDay": "Monday",
+                        "startTime": {"_type": "DateTime", "value": start},
+                        "endTime": {"_type": "DateTime", "value": end}
+                    }]
+                }
+            })
+        };
+        let new_york = Some("America/New_York");
+        let (sunday_20, sunday_19_utc) = ("2026-01-05T01:00:00.000Z", "2026-01-04T19:00:00.000Z");
+        let (monday_1, wednesday_1) = ("2026-01-05T06:00:00.000Z", "2026-01-07T06:00:00.000Z");
+        // The zone of the schedule, the start and the end as stored, and as they are to be.
+        for (zone, start, end, moved) in [
+            // Sunday 20:00 in New York is a Monday in UTC. Only the end is on no Monday anywhere.
+            (None, sunday_20, wednesday_1, Some((sunday_20, monday_1))),
+            (
+                new_york,
+                sunday_20,
+                wednesday_1,
+                Some((sunday_20, monday_1)),
+            ),
+            // Nothing says that a day is wrong which is right somewhere.
+            (None, sunday_20, monday_1, None),
+            (new_york, sunday_19_utc, monday_1, None),
+        ] {
+            let read = read_stored_layer_weekly_windows(&layer(start, end), zone)
+                .ok_or("a weekly layer is read")?;
+            let window = read
+                .stored
+                .map(|stored| stored["value"]["weeklyRestrictionTimes"][0].clone());
+            let expected = moved.map(|(start, end)| {
+                layer(start, end)["value"]["weeklyRestrictionTimes"][0].clone()
+            });
+            assert_eq!(window, expected, "{zone:?} {start} {end}");
+            assert_eq!(read.pages_otherwise, moved.is_some());
+        }
+        Ok(())
     }
 
     #[test]
