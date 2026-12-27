@@ -57,11 +57,55 @@ describe("PermissionScopeNarrowing", () => {
       Permission.EditNetworkDeviceLink,
       Permission.DeleteNetworkEndpoint,
       Permission.CreateNetworkSiteLink,
-      Permission.CreateRunbookExecution,
+      Permission.ReadRunbookExecution,
     ]) {
       expect(PermissionScopeNarrowing.getNarrowedBy(permission)).toBe(
         NarrowedBy.LabelsAndOwners,
       );
+    }
+
+    /*
+     * Create and Edit Runbook Execution are about runs, which carry no labels:
+     * granted they narrow by owners only, while a block narrows by labels (#18832).
+     */
+    for (const permission of [
+      Permission.CreateRunbookExecution,
+      Permission.EditRunbookExecution,
+    ]) {
+      expect(PermissionScopeNarrowing.getNarrowedBy(permission)).toBe(
+        NarrowedBy.Owners,
+      );
+      expect(PermissionScopeNarrowing.isNarrowedByOwners(permission)).toBe(
+        true,
+      );
+      expect(PermissionScopeNarrowing.isNarrowedByLabels(permission)).toBe(
+        false,
+      );
+      expect(PermissionScopeNarrowing.getScopes(permission)).toEqual([
+        PermissionScope.All,
+        PermissionScope.Owned,
+      ]);
+
+      expect(
+        PermissionScopeNarrowing.getNarrowedBy(permission, {
+          isBlockPermission: true,
+        }),
+      ).toBe(NarrowedBy.Labels);
+      expect(
+        PermissionScopeNarrowing.isNarrowedByOwners(permission, {
+          isBlockPermission: true,
+        }),
+      ).toBe(false);
+      expect(
+        PermissionScopeNarrowing.isNarrowedByLabels(permission, {
+          isBlockPermission: true,
+        }),
+      ).toBe(true);
+      expect(
+        PermissionScopeNarrowing.getScopes(permission, {
+          isBlockPermission: true,
+        }),
+      ).toEqual([PermissionScope.All, PermissionScope.Labels]);
     }
 
     // Whoever may read network sites reads all of them, and what links them.
@@ -141,6 +185,51 @@ describe("PermissionScopeNarrowing", () => {
       expect(PermissionScopeNarrowing.getScopes(permission)).toEqual(expected);
     },
   );
+
+  test("on a block, owners narrow nothing while labels still count", () => {
+    expect(
+      PermissionScopeNarrowing.getNarrowedBy(BOTH, { isBlockPermission: true }),
+    ).toBe(NarrowedBy.Labels);
+    expect(
+      PermissionScopeNarrowing.getScopes(BOTH, { isBlockPermission: true }),
+    ).toEqual([PermissionScope.All, PermissionScope.Labels]);
+
+    expect(
+      PermissionScopeNarrowing.getNarrowedBy(LABELS_ONLY, {
+        isBlockPermission: true,
+      }),
+    ).toBe(NarrowedBy.Labels);
+    expect(
+      PermissionScopeNarrowing.getScopes(LABELS_ONLY, {
+        isBlockPermission: true,
+      }),
+    ).toEqual([PermissionScope.All, PermissionScope.Labels]);
+
+    expect(
+      PermissionScopeNarrowing.getNarrowedBy(OWNERS_ONLY, {
+        isBlockPermission: true,
+      }),
+    ).toBeNull();
+    expect(
+      PermissionScopeNarrowing.isNarrowedByAnyScope(OWNERS_ONLY, {
+        isBlockPermission: true,
+      }),
+    ).toBe(false);
+    expect(
+      PermissionScopeNarrowing.getScopes(OWNERS_ONLY, {
+        isBlockPermission: true,
+      }),
+    ).toEqual([PermissionScope.All]);
+
+    expect(
+      PermissionScopeNarrowing.getNarrowedBy(NEITHER, {
+        isBlockPermission: true,
+      }),
+    ).toBeNull();
+    expect(
+      PermissionScopeNarrowing.getScopes(NEITHER, { isBlockPermission: true }),
+    ).toEqual([PermissionScope.All]);
+  });
 
   test("a role that reaches the whole project by definition is offered All alone", () => {
     for (const permission of [
