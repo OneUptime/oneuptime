@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 अपनी Helm values में आकार बढ़ाएँ और `helm upgrade` चलाएँ: जब वॉल्यूम की StorageClass वॉल्यूम विस्तार की अनुमति देती है, तो वॉल्यूम अपनी जगह पर ही बढ़ जाता है। अपने खुद के PostgreSQL की डिस्क वहीं बढ़ाएँ जहाँ वह चलता है, फिर `externalPostgres.volumeSize` को उसके नए आकार पर सेट करें।
+
+`local-path` (जिसे k3s इस्तेमाल करता है), `hostPath` या NFS जैसा स्टोरेज वॉल्यूम को उसके आकार तक सीमित नहीं रखता: तब ऊपर का `df` उसके नीचे की डिस्क दिखाता है, जिसमें निष्कर्ष की गिनती से ज़्यादा जगह होती है। अपनी Helm values में `extraEnv` से OneUptime को उस डिस्क का आकार बताएँ, `helm upgrade` चलाएँ, और डिस्क बढ़ाने पर इसे फिर से सेट करें:
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+जब ClickHouse भी अपना डेटा उसी डिस्क पर रखता है, तो **ClickHouse डिस्क** निष्कर्ष पूरी डिस्क पर नज़र रखता है।
 :::
 
 ### PostgreSQL रेप्लिकेशन स्लॉट

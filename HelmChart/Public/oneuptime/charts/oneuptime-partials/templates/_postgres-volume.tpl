@@ -63,15 +63,19 @@ not known) and setting.
 
 {{/*
 The environment that tells the app the size of PostgreSQL's volume: none
-where it is not known. Included by oneuptime.env.runtime, beside the
-database's address.
+where it is not known, and none where the pod's merged extraEnv (ExtraEnv)
+tells it. That is how to give the size of the disk under a claim whose storage
+does not hold it to its size, such as local-path, hostPath or NFS (#18508).
+Included by oneuptime.env.runtime, beside the database's address.
 */}}
 {{- define "oneuptime.postgres.volume.env" -}}
-{{- $volume := include "oneuptime.postgres.volume" . | fromYaml -}}
+{{- if not (has "POSTGRES_VOLUME_SIZE_BYTES" (include "oneuptime.extraEnvNames" (dict "ExtraEnv" .ExtraEnv) | fromJson).names) }}
+{{- $volume := include "oneuptime.postgres.volume" . | fromYaml }}
 {{- if $volume.bytes }}
 - name: POSTGRES_VOLUME_SIZE_BYTES
   value: {{ $volume.bytes | quote }}
 - name: POSTGRES_VOLUME_SIZE_SETTING
   value: {{ $volume.setting | quote }}
+{{- end }}
 {{- end }}
 {{- end -}}

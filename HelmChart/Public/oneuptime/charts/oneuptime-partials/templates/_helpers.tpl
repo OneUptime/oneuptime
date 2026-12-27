@@ -1174,9 +1174,9 @@ own entry of such a name out of the container, so it has one entry of that
 name and extraEnv's wins, as it always did: of two entries of one name the
 kubelet keeps the last, and Kubernetes warns that it "hides previous
 definition". GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS (oneuptime.env.gracefulShutdown),
-HTTPS_PROXY, HTTP_PROXY and NO_PROXY (oneuptime.env.outboundProxy) and
-LOG_LEVEL (oneuptime.env.common, probe.yaml, global-runner.yaml; #13019) are
-left out so.
+HTTPS_PROXY, HTTP_PROXY and NO_PROXY (oneuptime.env.outboundProxy),
+POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
+(oneuptime.env.common, probe.yaml, global-runner.yaml; #13019) are left out so.
 */}}
 {{- define "oneuptime.extraEnvNames" -}}
 {{- $extraEnv := .ExtraEnv | default list -}}

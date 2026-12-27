@@ -344,6 +344,16 @@ kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowV
 ```
 
 在你的 Helm values 中調高大小，然後執行 `helm upgrade`：當 StorageClass 允許擴充磁碟區時，磁碟區會就地擴充。請在你自己的 PostgreSQL 執行的地方擴充它的磁碟，然後把 `externalPostgres.volumeSize` 設為新的大小。
+
+k3s 使用的 `local-path`、`hostPath` 或 NFS 這類儲存不會把磁碟區限制在它的大小之內：這時上面的 `df` 顯示的是磁碟區所在的磁碟，其空間比這個發現計算的更多。在你的 Helm values 中用 `extraEnv` 把這個磁碟的大小告訴 OneUptime，然後執行 `helm upgrade`；擴充磁碟時請再次設定它：
+
+```yaml title="values.yaml"
+extraEnv:
+  - name: POSTGRES_VOLUME_SIZE_BYTES
+    value: 2Ti
+```
+
+如果 ClickHouse 也把資料保存在這個磁碟上，**ClickHouse 磁碟** 發現會監看整個磁碟。
 :::
 
 ### PostgreSQL 複寫槽
