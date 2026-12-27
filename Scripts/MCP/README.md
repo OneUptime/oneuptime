@@ -140,7 +140,7 @@ Log, Metric, Span, Exception Instance, Monitor Log, Security Event, Change Event
 
 ### Workflow tools
 
-Purpose-built shortcuts for incident/alert response (`packages/App/FeatureSet/MCP/Tools/WorkflowTools.ts`):
+Purpose-built shortcuts for incident/alert response:
 
 - `acknowledge_incident`, `resolve_incident`
 - `acknowledge_alert`, `resolve_alert`
@@ -155,7 +155,7 @@ Purpose-built shortcuts for incident/alert response (`packages/App/FeatureSet/MC
 
 ### Setup tools
 
-Ask AI's setup actions, one call each, for what a person sets up rather than one table at a time (`packages/App/FeatureSet/MCP/Tools/SetupTools.ts`, #7241, #10041):
+Ask AI's setup actions, one call each, for what a person sets up rather than one table at a time (`rust/crates/ou-mcp/src/setup_tools.rs`, #7241, #10041):
 
 - `set_up_website_monitoring` — a Website monitor (or an API monitor, with `isApi`) for an address, with the criteria the website guided setup gives it: an incident when the address does not answer or answers with an error, checked from the locations a new monitor starts with. The person owns it. An address a monitor already checks gets no second one. It is open-world: the monitor checks an address outside OneUptime.
 - `set_up_service_monitor` — one of the monitors the telemetry guided setup recommends for a service that sends telemetry (`errors`, `slow_requests`, `exceptions` or `error_logs`), the one its Recommendations tab makes: it opens an alert for the team. One that reads data the project does not send yet is refused, and so is one the service has already.
@@ -360,23 +360,22 @@ To publish before the next release, run the script by hand from the repository r
 
 ## ChatGPT plugin directory
 
-[`ChatGPTPlugin/`](ChatGPTPlugin/README.md) is the package OneUptime uploads to the ChatGPT plugin directory, which ChatGPT and Codex share: the listing, five positive and three negative review test cases, and `mcp.json`, which points at `https://oneuptime.com/mcp` and signs in with OAuth for read and write access. `npm run build-chatgpt-plugin` builds the ZIP, and adds the coding agent plugin's eight skills, which ChatGPT and Codex load. Its README lists what else a submission needs: a verified developer identity, a domain-verification token served at `https://oneuptime.com/.well-known/openai-apps-challenge`, reviewer credentials for a demo project, and a demo video. `Tests/ChatGPTPlugin.test.ts` holds the package to the Agent Plugins schemas and OpenAI's limits, and checks that every tool a test case names is one this server has.
+[`ChatGPTPlugin/`](ChatGPTPlugin/README.md) is the package OneUptime uploads to the ChatGPT plugin directory, which ChatGPT and Codex share: the listing, five positive and three negative review test cases, and `mcp.json`, which points at `https://oneuptime.com/mcp` and signs in with OAuth for read and write access. `npm run build-chatgpt-plugin` builds the ZIP, and adds the coding agent plugin's eight skills, which ChatGPT and Codex load. Its README lists what else a submission needs: a verified developer identity, a domain-verification token served at `https://oneuptime.com/.well-known/openai-apps-challenge`, reviewer credentials for a demo project, and a demo video. `Tests/Ops/ChatGPTPluginPackage.test.js` holds what the listing promises to the tools a person gets, and its texts to OpenAI's limits.
 
 ## Coding agent plugin
 
-[`CodingAgentPlugin/`](CodingAgentPlugin/README.md) is the plugin OneUptime lists for coding agents in Cursor's Marketplace and the Claude directory. It holds the hosted server's address and eight skills: adding OpenTelemetry, setting up monitors and a status page, investigating an incident, using the CLI in scripts and CI, fixing a production exception, optimizing hot code from continuous profiles, triaging a deploy regression, and verifying pull requests in production. `npm run build-coding-agent-plugin` builds a folder with the Agent Plugins, Cursor and Claude manifests side by side, taking the listing's words, links and icon from `ChatGPTPlugin/`. Both directories read a plugin from a public Git repository of its own, `OneUptime/oneuptime-agent-plugin`. Each release that changes the plugin publishes it there, through the `publish-coding-agent-plugin` job in `.github/workflows/release.yml`. A maintainer creates the repository and its deploy key once, and submits it to the directories: the package's README lists those steps. `Tests/CodingAgentPlugin.test.ts` runs the build, checks the folder against the Agent Plugins schemas and each directory's rules, and checks every tool and JSON example a skill names against this server.
+[`CodingAgentPlugin/`](CodingAgentPlugin/README.md) is the plugin OneUptime lists for coding agents in Cursor's Marketplace and the Claude directory. It holds the hosted server's address and eight skills: adding OpenTelemetry, setting up monitors and a status page, investigating an incident, using the CLI in scripts and CI, fixing a production exception, optimizing hot code from continuous profiles, triaging a deploy regression, and verifying pull requests in production. `npm run build-coding-agent-plugin` builds a folder with the Agent Plugins, Cursor and Claude manifests side by side, taking the listing's words, links and icon from `ChatGPTPlugin/`. Both directories read a plugin from a public Git repository of its own, `OneUptime/oneuptime-agent-plugin`. Each release that changes the plugin publishes it there, through the `publish-coding-agent-plugin` job in `.github/workflows/release.yml`. A maintainer creates the repository and its deploy key once, and submits it to the directories: the package's README lists those steps. `Tests/Ops/CodingAgentPluginPackage.test.js` runs the build and checks the folder, and `rust/crates/ou-mcp/tests/integration/published_skills.rs` checks every tool and JSON example a skill names against this server.
 
 ## Development
 
-The MCP server lives in `packages/App/FeatureSet/MCP` and is mounted into the App service at startup (`packages/App/Index.ts`). Tests live in `packages/App/FeatureSet/MCP/Tests` and run as part of the App test suite:
+The MCP server is the crate `rust/crates/ou-mcp`, part of the `oneuptime` server. Its tests run with the other crates':
 
 ```bash
-cd packages/App
-npm install
-npx jest ./FeatureSet/MCP/Tests --runInBand
+cd rust
+cargo nextest run -p ou-mcp
 ```
 
-New models are picked up automatically: decorate a database model with `@EnableMCP` (or set `enableMCP` on an analytics model) and the tool generator creates its tools on the next start.
+A model gets its tools by itself: one with `@EnableMCP` (or `enableMCP` on an analytics model) has them once the schema is generated again.
 
 ## License
 

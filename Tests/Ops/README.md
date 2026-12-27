@@ -2821,7 +2821,7 @@ so the suite pins it:
 Each release lists OneUptime Cloud's MCP server in the official MCP Registry
 as `com.oneuptime/mcp`: release.yml's `publish-mcp-registry` job runs
 `Scripts/MCP/PublishToMcpRegistry.sh` on
-`packages/App/FeatureSet/MCP/server.json`. The suite runs the script with a
+`Scripts/MCP/server.json`. The suite runs the script with a
 fake `curl` (the registry's answers) and a fake `mcp-publisher` on PATH:
 
 - it publishes a copy of server.json at the release's version, validated,
@@ -2968,7 +2968,7 @@ server shows ChatGPT (`CORE_TOOL_NAMES` in `rust/crates/ou-mcp/src/toolsets.rs`)
 
 `npm run build-coding-agent-plugin` (`Scripts/MCP/BuildCodingAgentPlugin.js`)
 builds the folder OneUptime publishes as its plugin for coding agents, from
-`packages/App/FeatureSet/MCP/CodingAgentPlugin` and the ChatGPT package's
+`Scripts/MCP/CodingAgentPlugin` and the ChatGPT package's
 listing. The suite runs the script and reads the folder back: the three
 manifests, both server files, the README, the licence, the icon and every
 skill, and nothing else, each copied byte for byte. A rebuild replaces an
@@ -2976,8 +2976,9 @@ earlier build but keeps a clone's `.git`. A folder that is neither empty nor an
 earlier build is refused and left as it was. Every manifest carries the
 repository's `VERSION`, or the version `--version` names, and a version that is
 not major.minor.patch is refused. A relative output path lands where the
-command was typed, through npm (`INIT_CWD`) as well as node. What the plugin
-says is held by `packages/App/FeatureSet/MCP/Tests/CodingAgentPlugin.test.ts`.
+command was typed, through npm (`INIT_CWD`) as well as node. The tools and the
+arguments its skills name are held to the server by
+`rust/crates/ou-mcp/tests/integration/published_skills.rs`.
 
 ### `CodingAgentPluginRelease.test.js`
 

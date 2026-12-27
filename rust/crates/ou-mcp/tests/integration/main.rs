@@ -15,6 +15,7 @@ mod oauth_and_catalog;
 mod oauth_consent;
 mod oauth_http_flows;
 mod pg_stores;
+mod published_skills;
 mod pull_request_production_tools;
 mod rate_limit_counting;
 mod record_tool_refusals;

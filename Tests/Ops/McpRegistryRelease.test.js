@@ -5,7 +5,7 @@
  * (registry.modelcontextprotocol.io) as com.oneuptime/mcp, at each release's
  * version, once the release is published: release.yml's publish-mcp-registry
  * job runs Scripts/MCP/PublishToMcpRegistry.sh on
- * packages/App/FeatureSet/MCP/server.json.
+ * Scripts/MCP/server.json.
  *
  * The script runs here with a fake `curl`, which gives the registry's answers
  * to the lookup, and a fake `mcp-publisher` on PATH: what it publishes, at

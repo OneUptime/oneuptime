@@ -4633,7 +4633,7 @@ jobs:
 
   # Lists this release in the official MCP Registry
   # (registry.modelcontextprotocol.io), where MCP clients and directories find
-  # OneUptime Cloud's MCP server: packages/App/FeatureSet/MCP/server.json,
+  # OneUptime Cloud's MCP server: Scripts/MCP/server.json,
   # com.oneuptime/mcp, at this release's version.
   # Scripts/MCP/PublishToMcpRegistry.sh skips a version the registry already
   # has, as Scripts/NPM/PublishAllPackages.sh does on npm, so a re-run
@@ -4696,7 +4696,7 @@ jobs:
           MCP_REGISTRY_PRIVATE_KEY: ${{ secrets.MCP_REGISTRY_PRIVATE_KEY }}
         run: bash ./Scripts/MCP/PublishToMcpRegistry.sh
 
-  # The coding agent plugin (packages/App/FeatureSet/MCP/CodingAgentPlugin),
+  # The coding agent plugin (Scripts/MCP/CodingAgentPlugin),
   # in its own repository, the one the package's plugin.json names, where
   # Cursor's Marketplace and the Claude directory read it. It needs
   # finalize-github-release, so the plugin is published with the release it

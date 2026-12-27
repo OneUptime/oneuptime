@@ -3,13 +3,13 @@
 /**
  * Scripts/MCP/BuildCodingAgentPlugin.js (`npm run build-coding-agent-plugin`)
  * builds the folder OneUptime publishes as its plugin for coding agents, from
- * packages/App/FeatureSet/MCP/CodingAgentPlugin and the ChatGPT package's
+ * Scripts/MCP/CodingAgentPlugin and the ChatGPT package's
  * listing. A maintainer builds it into a clone of the plugin's repository and
  * pushes, so this holds what the build does to a folder: every file the
  * package publishes in its place, byte for byte; nothing left from an earlier
  * build, while the clone's .git stays; and no folder emptied that the build
- * did not write. What the plugin says is held by
- * packages/App/FeatureSet/MCP/Tests/CodingAgentPlugin.test.ts.
+ * did not write. The tools and the arguments its skills name are held to the
+ * server by rust/crates/ou-mcp/tests/integration/published_skills.rs.
  */
 
 const fs = require("fs");

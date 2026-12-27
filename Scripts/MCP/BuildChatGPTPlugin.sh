@@ -2,7 +2,7 @@
 #
 # Builds the ZIP OneUptime uploads to the ChatGPT plugin directory
 # (platform.openai.com/plugins), which ChatGPT and Codex share, to list its
-# hosted MCP server: the package in packages/App/FeatureSet/MCP/ChatGPTPlugin,
+# hosted MCP server: the package in Scripts/MCP/ChatGPTPlugin,
 # with plugin.json, mcp.json and assets/ at the root of the archive, and the
 # coding agent plugin's skills under skills/. The package's README says what
 # else a submission needs.
@@ -37,7 +37,7 @@ rm -f "$output"
 
 # The skills ChatGPT and Codex load from skills/ at the root of the package:
 # the coding agent plugin's, so one set of skills serves every client, held to
-# this server by packages/App/FeatureSet/MCP/Tests/CodingAgentPlugin.test.ts.
+# this server by rust/crates/ou-mcp/tests/integration/published_skills.rs.
 (cd "$SKILLS_DIRECTORY" && zip -q -X -D -r "$output" skills -x '*.DS_Store')
 
 echo "Built $output"
