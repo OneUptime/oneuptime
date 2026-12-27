@@ -40,7 +40,6 @@ function pingOnly(
     hostname,
     siteId: SITE,
     isReachable: true,
-    lastPolledAt: NOW,
     ...extra,
   };
 }

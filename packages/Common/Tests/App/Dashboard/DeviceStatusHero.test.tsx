@@ -115,9 +115,11 @@ import {
 import {
   BOUND_MONITOR_PENDING_TOOLTIP,
   MONITORING_OFF_QUALIFIER,
+  INTERFACES_NOT_READ,
   MONITOR_ARCHIVED_QUALIFIER,
   NO_MONITOR_QUALIFIER,
   NO_PROBE_QUALIFIER,
+  POLLING_OFF_QUALIFIER,
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
@@ -157,6 +159,7 @@ function device(data: {
   monitorId?: ObjectID | undefined;
   probeId?: ObjectID | undefined;
   isPollingEnabled?: boolean | undefined;
+  walkInterfaces?: boolean | undefined;
   isReachable?: boolean | undefined;
   isSnmpReachable?: boolean | undefined;
   polledJustNow?: boolean | undefined;
@@ -181,6 +184,10 @@ function device(data: {
 
   if (data.isPollingEnabled !== undefined) {
     row.isPollingEnabled = data.isPollingEnabled;
+  }
+
+  if (data.walkInterfaces !== undefined) {
+    row.walkInterfaces = data.walkInterfaces;
   }
 
   if (data.isReachable !== undefined) {
@@ -588,11 +595,10 @@ describe("the device Overview status hero", () => {
 
     /*
      * Switching polling off reaches the same dead end by the other door, and
-     * the hero has to say so: a device nobody polls on purpose still reads
-     * Pending forever, and an operator who does not see the qualifier goes
-     * looking for a probe that is already assigned.
+     * the hero has to say which: an operator who reads "No probe" goes
+     * looking for a probe that is already assigned (issue #20642).
      */
-    test("says the same when a probe is assigned but polling is switched off", async () => {
+    test("says that polling is off when a probe is assigned and polling is switched off", async () => {
       await renderHero(
         device({
           monitoringMethod: NetworkDeviceMonitoringMethod.Probe,
@@ -601,7 +607,43 @@ describe("the device Overview status hero", () => {
         }),
       );
 
-      expect(pillTexts()).toEqual(["Pending", NO_PROBE_QUALIFIER.text]);
+      expect(pillTexts()).toEqual(["Pending", POLLING_OFF_QUALIFIER.text]);
+      expect(tooltipsAfterHovering("Pending")).toContain(
+        POLLING_OFF_QUALIFIER.pendingTooltip,
+      );
+      expect(tooltipsAfterHovering(POLLING_OFF_QUALIFIER.text)).toContain(
+        POLLING_OFF_QUALIFIER.tooltip,
+      );
+      // Its walk and its ports say the same, and not that credentials miss.
+      expect(screen.getByTestId("device-status-hero-snmp")).toHaveTextContent(
+        "Not polled",
+      );
+      expect(screen.getByText("Not collected")).toHaveAttribute(
+        "title",
+        POLLING_OFF_QUALIFIER.pendingTooltip,
+      );
+    });
+  });
+
+  describe("a probe-polled device whose interfaces are not walked", () => {
+    test("counts no interfaces, and says that nothing reads them (issue #20642)", async () => {
+      await renderHero(
+        device({
+          monitoringMethod: NetworkDeviceMonitoringMethod.Probe,
+          probeId: PROBE_ID,
+          isPollingEnabled: true,
+          walkInterfaces: false,
+          isReachable: true,
+          isSnmpReachable: true,
+          polledJustNow: true,
+        }),
+      );
+
+      expect(pillTexts()).toEqual(["Up"]);
+      expect(screen.getByText("Not read")).toHaveAttribute(
+        "title",
+        INTERFACES_NOT_READ.tooltip,
+      );
     });
   });
 

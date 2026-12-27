@@ -45,6 +45,50 @@ fn quarter(hours: i64) -> Result<DateTime<Utc>, TestError> {
     Ok(DateTime::from_timestamp(seconds, 0).ok_or("no such time")?)
 }
 
+/// Issue #20642: the ports of a device are counted as long as they are walked. A walk that fails
+/// leaves the last count; once nobody asks for the walk any more there is none, and the next walk
+/// counts them again.
+#[tokio::test]
+async fn ports_are_counted_as_long_as_they_are_walked() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    let start = quarter(1)?;
+    let ports = [(1, true), (2, false), (3, false)]
+        .map(|(index, is_up)| port(index, &format!("Gi1/0/{index}"), is_up, json!({})));
+    let walked = listing(&network, &ports);
+    let not_walked = network.node["polls"]["SNMP and ping answer"].clone();
+    let failed = network.node["polls"]["SNMP does not answer, ping does"].clone();
+    let counted = [Some(3), Some(1), Some(2)];
+    for (minute, walks_ports, poll, expected) in [
+        (0, true, &walked, counted),
+        (1, true, &failed, counted),
+        (2, false, &not_walked, [None; 3]),
+        // The probe was asked to walk them before that was turned off.
+        (3, false, &walked, [None; 3]),
+        (4, true, &not_walked, [None; 3]),
+        (5, true, &walked, counted),
+    ] {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "walkInterfaces" = $2 WHERE "_id" = $1"#)
+            .bind(device)
+            .bind(walks_ports)
+            .execute(&network.pool)
+            .await?;
+        let at = start + ChronoDuration::minutes(minute);
+        network.reported(device, poll.clone(), at).await?;
+        let counts: Vec<Option<i32>> = sqlx::query_scalar(
+            r#"SELECT unnest(ARRAY["interfacesTotal", "interfacesUp", "interfacesDown"])
+               FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .fetch_all(&network.pool)
+        .await?;
+        assert_eq!(counts, expected, "after {minute} minutes");
+    }
+    Ok(())
+}
+
 /// Issue #17758: a port of which nothing changed is written once in a quarter of an hour, and
 /// one that changed at once. Issue #17756: a Fibre Channel port that is down says why, and what
 /// it was while it was up.

@@ -156,6 +156,7 @@ Les deux politiques s'accordent sur ce point, et il compte plus qu'il n'y paraî
 
 - Les équipements archivés ne votent jamais. Ils sont mis hors service : ils gardent leur site mais sont laissés de côté.
 - Les équipements qui n'ont encore jamais rien rapporté ne votent jamais. Un équipement qui attend sa première interrogation n'est pas la preuve d'une panne : il sort donc des deux côtés de la proportion, et une région à moitié intégrée est notée sur la moitié qui a répondu.
+- Un équipement que personne n'interroge, parce que son interrogation est désactivée ou qu'il n'a pas de sonde, ne vote pas non plus : ce que sa dernière interrogation a vu ne dit rien du présent. Il vote de nouveau après sa première interrogation, dès que quelque chose l'interroge à nouveau.
 - Un équipement interrogé par sonde, le cas normal, vote avec le résultat de sa dernière interrogation : joignable par ping ou par SNMP, et non selon l'ancienneté de son dernier succès. Un équipement qui répond au ping alors que son parcours SNMP échoue est joignable et vote comme tel ; le site se dit joignable, et la ligne de l'équipement indique **SNMP failing** pour que quelqu'un répare les identifiants.
 - Un équipement adossé à un moniteur, passé en remplacement par un moniteur lié sur sa page Paramètres, vote avec le statut du moniteur qui lui est lié, car rien ne l'interroge. Sans moniteur lié, il n'a jamais rien rapporté et ne vote pas du tout.
 - Un équipement adossé à un moniteur dont le moniteur n'est pas vérifié, parce que sa surveillance est désactivée ou qu'il est archivé, ne vote pas non plus : le statut de ce moniteur n'est que ce que sa dernière vérification a vu. L'équipement est **En attente**, avec **Surveillance désactivée** ou **Moniteur archivé** à côté, jusqu'à ce que la surveillance du moniteur soit réactivée ou qu'il soit désarchivé.
@@ -232,7 +233,7 @@ La carte **Alertes** de la page **Paramètres** d'un site a **Alerter en cas de 
 
 Elle n'alerte que sur le changement : l'activer pour un site déjà en mauvaise santé arme le prochain changement au lieu d'alerter sur le passé. Degraded n'est pas opérationnel : un site sous la politique de proportion alerte donc dès qu'un des équipements qui rendent compte est hors service, comme un site sous la politique du pire statut ; l'alerte reste ouverte, sans seconde alerte, pendant que le site passe de Degraded à Offline et inversement, et son titre nomme le statut que le site a atteint en premier.
 
-Quand plus rien sur un site ne rapporte de statut, parce que les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, le site revient à aucun statut au lieu de garder le dernier, et son alerte ouverte se résout avec cette raison comme cause. Un équipement qui rapporte de nouveau un problème ouvre une nouvelle alerte. La suppression d'un site résout aussi son alerte ouverte.
+Quand plus rien sur un site ne rapporte de statut, parce que l'interrogation de ses équipements est désactivée, qu'ils n'ont pas de sonde, ou que les moniteurs derrière eux ont leur surveillance désactivée, sont archivés ou ont été supprimés, le site revient à aucun statut au lieu de garder le dernier, et son alerte ouverte se résout avec cette raison comme cause. Un équipement qui rapporte de nouveau un problème ouvre une nouvelle alerte. La suppression d'un site résout aussi son alerte ouverte.
 
 ## Dépannage
 
@@ -245,15 +246,15 @@ Aucune agrégation n'a jamais eu lieu pour le site, il n'a donc aucune ligne de 
 :::
 
 :::details Un équipement ne compte pas pour son site
-Les équipements archivés, et les équipements qui n'ont encore rien rapporté, ne votent jamais. Un équipement adossé à un moniteur sans moniteur lié n'a jamais rien rapporté non plus. Vérifiez le statut de l'équipement : un équipement **En attente** vote après sa première interrogation. Un équipement avec **Surveillance désactivée** ou **Moniteur archivé** à côté vote de nouveau dès que la surveillance de son moniteur est réactivée ou qu'il est désarchivé.
+Les équipements archivés, et les équipements qui n'ont encore rien rapporté, ne votent jamais. Un équipement adossé à un moniteur sans moniteur lié n'a jamais rien rapporté non plus. Vérifiez le statut de l'équipement : un équipement **En attente** vote après sa première interrogation. Un équipement avec **Surveillance désactivée** ou **Moniteur archivé** à côté vote de nouveau dès que la surveillance de son moniteur est réactivée ou qu'il est désarchivé. Un équipement avec **Interrogation désactivée** ou **Aucune sonde** à côté vote de nouveau après sa première interrogation, dès que son interrogation est réactivée ou qu'il a une sonde.
 :::
 
 :::details Un site n'a plus de statut
-Plus rien sur le site ne rapporte de statut : les moniteurs derrière ses équipements ont leur surveillance désactivée, sont archivés ou ont été supprimés, donc le dernier statut du site a été effacé et son alerte résolue. Réactivez la surveillance de ces moniteurs, ou désarchivez-les, et le statut du site se calcule de nouveau à partir de ses équipements.
+Plus rien sur le site ne rapporte de statut : ses équipements ont leur interrogation désactivée ou n'ont pas de sonde, ou les moniteurs derrière eux ont leur surveillance désactivée, sont archivés ou ont été supprimés, donc le dernier statut du site a été effacé et son alerte résolue. Réactivez l'interrogation de ces équipements, assignez-leur une sonde, ou réactivez la surveillance de ces moniteurs ou désarchivez-les, et le statut du site se calcule de nouveau à partir de ses équipements.
 :::
 
 :::details L'alerte d'un site ne s'est pas déclenchée
-**Alerter en cas de mauvaise santé** se déclenche lors du passage d'un statut opérationnel à un autre, si bien qu'un site déjà en mauvaise santé quand vous l'avez activé alerte à son prochain changement, après s'être rétabli. Vérifiez aussi que ses équipements votent : les équipements archivés et ceux qui attendent leur première interrogation ne votent jamais, et les équipements d'un site en maintenance ne votent pas dans les agrégations au-dessus de lui.
+**Alerter en cas de mauvaise santé** se déclenche lors du passage d'un statut opérationnel à un autre, si bien qu'un site déjà en mauvaise santé quand vous l'avez activé alerte à son prochain changement, après s'être rétabli. Vérifiez aussi que ses équipements votent : les équipements archivés, ceux qui attendent leur première interrogation et ceux que personne n'interroge ne votent jamais, et les équipements d'un site en maintenance ne votent pas dans les agrégations au-dessus de lui.
 :::
 
 ## Étapes suivantes

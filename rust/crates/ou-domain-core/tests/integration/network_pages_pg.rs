@@ -1,5 +1,6 @@
 //! What the network pages of the Dashboard are answered, field by field as Node answered them:
-//! `network_pages.json` holds Node's answers about the project of `network_pages.sql`.
+//! `network_pages.json` holds Node's answers about the project of `network_pages.sql`, but for
+//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down.
 
 use axum::body::Body;
 use axum::http::{Method, Request};

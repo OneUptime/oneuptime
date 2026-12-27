@@ -200,18 +200,19 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 | --- | --- |
 | **Operacional** | A última sondagem (ping ou SNMP), ou o monitor vinculado, alcançou o dispositivo. |
 | **Inoperante** | A última sondagem (ping ou SNMP), ou o monitor vinculado, não conseguiu alcançar o dispositivo. |
-| **Pendente** | Ainda sem veredicto: nunca consultado, sem sonda atribuída, sem monitor vinculado, ou o monitor vinculado está desligado ou arquivado. |
+| **Pendente** | Sem veredicto: nunca consultado, sondagem desativada, sem sonda atribuída, sem monitor vinculado, ou o monitor vinculado está desligado ou arquivado. |
 
 | Qualificador | Aparece quando | O que fazer |
 | --- | --- | --- |
 | **Desatualizado** | Nenhuma sondagem foi tentada há bem mais tempo que o intervalo do dispositivo. | Confira se a sonda do dispositivo está online e dando conta da sua frota. Enquanto a sonda dele está atrasada, os monitores do dispositivo mantêm o status até a sondagem dele chegar. |
-| **Nenhuma sonda** | O dispositivo é consultado pela sonda, mas não tem uma, ou a sondagem dele está desativada. | Atribua uma sonda que consiga alcançá-lo; até lá nada o consulta. |
+| **Consulta desativada** | A sondagem do dispositivo está desativada, então nada o verifica: ele não tem status, e o site dele o deixa de fora. | Ative de novo **Polling Enabled**; o dispositivo volta a ter status depois da próxima sondagem. |
+| **Nenhuma sonda** | O dispositivo é consultado pela sonda, mas não tem uma. | Atribua uma sonda que consiga alcançá-lo; até lá nada o consulta. |
 | **Sem monitor** | O dispositivo usa a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado) e nada está vinculado. | Vincule um monitor, ou volte a sondagem pela sonda. |
 | **SNMP failing** | Ativo no ping, mas o último walk SNMP falhou. | Confira as credenciais, o agente SNMP ou uma ACL. |
 | **Monitoramento desligado** | O monitoramento do monitor vinculado está desligado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Volte a ligar o monitoramento do monitor, ou vincule outro monitor. |
 | **Monitor arquivado** | O monitor vinculado está arquivado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Desarquive o monitor, ou vincule outro monitor. |
 
-A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (Up / Down)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada.
+A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (Up / Down)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada. Ela mostra **Não lido** quando **Walk Interfaces** está desativado, e um travessão quando ninguém consulta o dispositivo.
 
 ## Credenciais SNMP e perfis de credenciais
 
@@ -292,9 +293,9 @@ A sondagem fica na página **Configurações** do dispositivo, no cartão **Poll
 | Configuração | Descrição | Padrão |
 | --- | --- | --- |
 | Sonda | A sonda que consulta o dispositivo. | Definida quando o dispositivo é adicionado |
-| Polling Enabled | A sonda consulta o dispositivo no agendamento abaixo. Desative para pausar a sondagem sem excluir o dispositivo. | Ativado |
+| Polling Enabled | A sonda consulta o dispositivo no agendamento abaixo. Desative para pausar a sondagem sem excluir o dispositivo. Enquanto está desativado, o dispositivo não tem status e o site dele o deixa de fora. | Ativado |
 | Polling Interval (Minutes) | Com que frequência a sonda consulta o dispositivo. No mínimo 1 minuto. | 5 |
-| Walk Interfaces | Faz o walk das tabelas de interfaces (IF-MIB) a cada sondagem: status, largura de banda, utilização e erros de cada porta, além dos vizinhos LLDP e CDP para o mapa. | Ativado |
+| Walk Interfaces | Faz o walk das tabelas de interfaces (IF-MIB) a cada sondagem: status, largura de banda, utilização e erros de cada porta, além dos vizinhos LLDP e CDP para o mapa. Enquanto está desativado, o dispositivo não tem contagem de interfaces. | Ativado |
 | Collect Connected Endpoints | Também faz o walk das tabelas ARP e de encaminhamento da bridge para descobrir o que está conectado ao dispositivo: terminais de ponto de venda, impressoras, telefones, notebooks. A partir de uma tabela ARP, também preenche o endereço MAC dos dispositivos registrados nesses endereços. Custa walks extras a cada sondagem. | Desativado |
 | OID Collection Template | Uma lista de OIDs compartilhada e com nome que o dispositivo coleta. Editar o modelo altera cada dispositivo vinculado na próxima sondagem dele. | Nenhum |
 | Device-Specific Health OIDs | OIDs extras que só este dispositivo coleta, além dos do seu modelo. | Nenhum |
@@ -1240,7 +1241,8 @@ A visão geral do dispositivo tem um cartão **Conectado a** que indica o switch
 :::details Um dispositivo fica Pendente
 Um dispositivo mostra **Pendente** enquanto nada informou nada sobre ele ainda. Leia o qualificador ao lado do status:
 
-- **Nenhuma sonda**: atribua uma sonda, ou ative de novo **Polling Enabled**. Nada consulta o dispositivo até você fazer isso.
+- **Consulta desativada**: ative de novo **Polling Enabled**. Nada consulta o dispositivo até você fazer isso.
+- **Nenhuma sonda**: atribua uma sonda. Nada consulta o dispositivo até você fazer isso.
 - **Sem monitor**: o dispositivo está com a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado) sem nada vinculado. Vincule um monitor, ou use **Switch to Probe Polling** para que a sonda dele envie ping a ele.
 - Nenhum qualificador: o dispositivo tem uma sonda e aguarda a primeira sondagem. Em uma frota grande, uma sonda distribui um número limitado de dispositivos por ciclo, então a primeira sondagem pode demorar mais que o intervalo do dispositivo.
 

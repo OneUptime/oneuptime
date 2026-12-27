@@ -7,10 +7,8 @@ use super::reads::{
     Statuses,
 };
 use super::site_hierarchy::type_name;
-use super::{assert_can_read, auth_project_request, now_of};
-use crate::network_site_rollup::{
-    is_monitor_backed, reachability_by_polls, LastPolls, Reachability,
-};
+use super::{assert_can_read, auth_project_request};
+use crate::network_site_rollup::{is_monitor_backed, Reachability};
 use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::body::Bytes;
@@ -69,7 +67,7 @@ pub(super) async fn network_device_summary(
         return answer(DeviceSummary::default());
     };
     let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
-    answer(DeviceSummary::of(&fleet(&reads, now_of(&state)).await?))
+    answer(DeviceSummary::of(&fleet(&reads).await?))
 }
 
 /// The strip above the sites.
@@ -140,7 +138,7 @@ pub(super) async fn network_site_summary(
     let (sites, unhealthy_status_ids) = tally_sites(&sites_by_status(&reads).await?, &statuses);
     answer(SiteSummary {
         sites,
-        devices_without_site: fleet(&reads, now_of(&state)).await?.without_site,
+        devices_without_site: fleet(&reads).await?.without_site,
         unhealthy_status_ids,
     })
 }
@@ -247,27 +245,26 @@ pub(super) async fn network_device_overview(
         return answer(Overview::default());
     };
     let reads = ProjectReads::of_caller(&state, pool, &project_id, &props).await?;
-    let now = now_of(&state);
     let statuses = reads.statuses().await?;
     // Two reads at a time: a page is not to hold more of the pool than that.
     let ((devices, sites, endpoint_count), (attention_devices, attention_sites)) = tokio::try_join!(
         async {
             Ok::<_, DomainError>((
-                fleet(&reads, now).await?,
+                fleet(&reads).await?,
                 sites_by_status(&reads).await?,
                 reads.count("NetworkEndpoint", json!({})).await?,
             ))
         },
         async {
             Ok((
-                devices_needing_attention(&reads, &statuses, now).await?,
+                devices_needing_attention(&reads, &statuses).await?,
                 sites_needing_attention(&reads, &statuses).await?,
             ))
         }
     )?;
     let (tally, _) = tally_sites(&sites, &statuses);
     answer(Overview {
-        fleet: tally_fleet(&devices, &statuses, now),
+        fleet: tally_fleet(&devices, &statuses),
         site_count: tally.total_sites,
         unhealthy_site_count: tally.unhealthy_sites,
         endpoint_count,
@@ -277,7 +274,7 @@ pub(super) async fn network_device_overview(
     })
 }
 
-fn tally_fleet(fleet: &Fleet, statuses: &Statuses, now: DateTime<Utc>) -> FleetTally {
+fn tally_fleet(fleet: &Fleet, statuses: &Statuses) -> FleetTally {
     let mut tally = FleetTally {
         total: fleet.total(),
         interfaces_down: fleet.interfaces_down,
@@ -285,7 +282,7 @@ fn tally_fleet(fleet: &Fleet, statuses: &Statuses, now: DateTime<Utc>) -> FleetT
         ..FleetTally::default()
     };
     for bucket in &fleet.buckets {
-        let state = match bucket.reachability(statuses, now) {
+        let state = match bucket.reachability(statuses) {
             Reachability::Up => &mut tally.up,
             Reachability::Down => &mut tally.down,
             Reachability::Pending => &mut tally.pending,
@@ -331,9 +328,8 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn of(row: &PgRow, statuses: &Statuses, now: DateTime<Utc>) -> Option<Self> {
+    fn of(row: &PgRow, statuses: &Statuses) -> Option<Self> {
         let is_monitor_backed = is_monitor_backed(text_in(row, "monitoringMethod").as_deref());
-        let seen_at = read_date(row.get("lastSeenAt"));
         let reachability = if is_monitor_backed {
             let status = id_in(row, "currentMonitorStatusId");
             match status.and_then(|id| statuses.get(&id)) {
@@ -342,18 +338,12 @@ impl Candidate {
                 None => Reachability::Pending,
             }
         } else {
-            let polls = LastPolls {
-                is_reachable: flag_in(row, "isReachable"),
-                polled_at: read_date(row.get("lastPolledAt")),
-                seen_at,
-                interval_in_minutes: row.get("pollingIntervalInMinutes").and_then(Value::as_f64),
-            };
-            reachability_by_polls(polls, now)
+            Reachability::found_by_polls(flag_in(row, "isReachable"))
         };
         Some(Self {
             id: id_in(row, "_id")?,
             name: text_in(row, "name").unwrap_or_default(),
-            seen_at,
+            seen_at: read_date(row.get("lastSeenAt")),
             interfaces_down: count_in(row, "interfacesDown").unwrap_or(0),
             is_monitor_backed,
             is_snmp_reachable: flag_in(row, "isSnmpReachable"),
@@ -374,15 +364,14 @@ impl Candidate {
 
 /// The devices worth the next click, the worst first: those that do not answer, the longest
 /// silent of them first, then those whose details can no longer be read, then those with ports
-/// down, the most ports first. A device that was never polled is being set up, and is none of
-/// them.
+/// down, the most ports first. A device that no poll speaks for is none of them: it is being set
+/// up, or nobody polls it.
 ///
 /// PostgreSQL finds the candidates, as many of each kind as the list shows; what the pages say
 /// of a device decides.
 async fn devices_needing_attention(
     reads: &ProjectReads,
     statuses: &Statuses,
-    now: DateTime<Utc>,
 ) -> Result<Vec<AttentionDevice>, DomainError> {
     let candidates = |mut query: Value, sort: Value| async move {
         query["isArchived"] = Value::Bool(false);
@@ -391,9 +380,7 @@ async fn devices_needing_attention(
             "name": true,
             "isReachable": true,
             "isSnmpReachable": true,
-            "lastPolledAt": true,
             "lastSeenAt": true,
-            "pollingIntervalInMinutes": true,
             "monitoringMethod": true,
             "interfacesDown": true,
             "currentMonitorStatusId": true,
@@ -404,9 +391,7 @@ async fn devices_needing_attention(
             ..Rows::of(query, select)
         };
         let rows = reads.rows("NetworkDevice", rows).await?;
-        let candidates = rows
-            .iter()
-            .filter_map(|row| Candidate::of(row, statuses, now));
+        let candidates = rows.iter().filter_map(|row| Candidate::of(row, statuses));
         Ok::<Vec<Candidate>, DomainError>(candidates.collect())
     };
     // Apart from the others: an ascending order puts those that never answered last, where the

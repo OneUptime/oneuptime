@@ -200,18 +200,19 @@ Cada lugar que muestra un dispositivo — la lista de dispositivos, la página D
 | --- | --- |
 | **Activo** | El último sondeo (ping o SNMP), o el monitor vinculado, alcanzó el dispositivo. |
 | **Caído** | El último sondeo (ping o SNMP), o el monitor vinculado, no pudo alcanzar el dispositivo. |
-| **Pendiente** | Aún no hay veredicto: nunca sondeado, sin sonda asignada, sin monitor vinculado, o el monitor vinculado está desactivado o archivado. |
+| **Pendiente** | Sin veredicto: nunca sondeado, sondeo desactivado, sin sonda asignada, sin monitor vinculado, o el monitor vinculado está desactivado o archivado. |
 
 | Calificativo | Aparece cuando | Qué hacer |
 | --- | --- | --- |
 | **Obsoleto** | No se ha intentado ningún sondeo desde hace bastante más que el intervalo del dispositivo. | Comprueba que la sonda del dispositivo está en línea y da abasto con su flota. Mientras su sonda va con retraso, los monitores del dispositivo conservan su estado hasta que llega su sondeo. |
-| **Sin sonda** | El dispositivo se sondea por sonda pero no tiene ninguna, o su sondeo está desactivado. | Asigna una sonda que pueda alcanzarlo; nada lo sondea hasta entonces. |
+| **Sondeo desactivado** | El sondeo del dispositivo está desactivado, así que nada lo comprueba: no tiene estado, y su sitio lo deja fuera. | Vuelve a activar **Sondeo habilitado**; el dispositivo vuelve a tener estado después de su próximo sondeo. |
+| **Sin sonda** | El dispositivo se sondea por sonda pero no tiene ninguna. | Asigna una sonda que pueda alcanzarlo; nada lo sondea hasta entonces. |
 | **Sin monitor** | El dispositivo usa la [anulación con monitor vinculado](#la-anulación-con-monitor-vinculado) y no hay nada vinculado. | Vincula un monitor, o vuelve a ponerlo en sondeo por sonda. |
 | **SNMP fallando** | Activo por ping, pero el último recorrido SNMP falló. | Comprueba las credenciales, el agente SNMP o una ACL. |
 | **Monitoreo desactivado** | El monitoreo del monitor vinculado está desactivado, así que el dispositivo muestra **Pendiente** en lugar del estado en que quedó el monitor. | Vuelve a activar el monitoreo del monitor, o vincula otro monitor. |
 | **Monitor archivado** | El monitor vinculado está archivado, así que el dispositivo muestra **Pendiente** en lugar del estado en que quedó el monitor. | Desarchiva el monitor, o vincula otro monitor. |
 
-La lista **Dispositivos** tiene un filtro **SNMP** con tres valores: **OK** (el último recorrido fue correcto), **Fallando** (el último recorrido falló) y **No configurado** (solo ping, sin credenciales o nunca sondeado). «Qué dispositivos tienen credenciales que dejaron de funcionar» está a un clic. La columna **Interfaces (activas / caídas)** de la lista muestra **Sin SNMP** en lugar de `0 / 0` para un dispositivo que recibe ping y nunca se recorre: cero puertos funcionando sería otra afirmación, y una falsa.
+La lista **Dispositivos** tiene un filtro **SNMP** con tres valores: **OK** (el último recorrido fue correcto), **Fallando** (el último recorrido falló) y **No configurado** (solo ping, sin credenciales o nunca sondeado). «Qué dispositivos tienen credenciales que dejaron de funcionar» está a un clic. La columna **Interfaces (activas / caídas)** de la lista muestra **Sin SNMP** en lugar de `0 / 0` para un dispositivo que recibe ping y nunca se recorre: cero puertos funcionando sería otra afirmación, y una falsa. Muestra **No leído** cuando **Recorrer interfaces** está desactivado, y un guion cuando nadie sondea el dispositivo.
 
 ## Credenciales SNMP y perfiles de credenciales
 
@@ -292,9 +293,9 @@ El sondeo se configura en la página **Ajustes** del dispositivo, en la tarjeta 
 | Ajuste | Descripción | Predeterminado |
 | --- | --- | --- |
 | Sonda | La sonda que sondea el dispositivo. | Se fija al añadir el dispositivo |
-| Sondeo habilitado | La sonda sondea el dispositivo según el horario de abajo. Desactívalo para pausar el sondeo sin eliminar el dispositivo. | Activado |
+| Sondeo habilitado | La sonda sondea el dispositivo según el horario de abajo. Desactívalo para pausar el sondeo sin eliminar el dispositivo. Mientras está desactivado, el dispositivo no tiene estado y su sitio lo deja fuera. | Activado |
 | Intervalo de sondeo (minutos) | Con qué frecuencia la sonda sondea el dispositivo. Al menos 1 minuto. | 5 |
-| Recorrer interfaces | Recorrer las tablas de interfaces (IF-MIB) en cada sondeo: estado, ancho de banda, uso y errores de cada puerto, más los vecinos LLDP y CDP para el mapa. | Activado |
+| Recorrer interfaces | Recorrer las tablas de interfaces (IF-MIB) en cada sondeo: estado, ancho de banda, uso y errores de cada puerto, más los vecinos LLDP y CDP para el mapa. Mientras está desactivado, el dispositivo no tiene recuento de interfaces. | Activado |
 | Recopilar endpoints conectados | Recorrer también las tablas ARP y de reenvío del puente para encontrar lo que está conectado al dispositivo: terminales de punto de venta, impresoras, teléfonos, portátiles. A partir de una tabla ARP también rellena la dirección MAC de los dispositivos registrados en esas direcciones. Cuesta recorridos adicionales en cada sondeo. | Desactivado |
 | Plantilla de recopilación de OID | Una lista de OID compartida y con nombre que el dispositivo recopila. Editar la plantilla cambia cada dispositivo vinculado en su siguiente sondeo. | Ninguna |
 | OID de salud específicos del dispositivo | OID adicionales que solo este dispositivo recopila, además de los de su plantilla. | Ninguno |
@@ -1240,7 +1241,8 @@ La vista general del dispositivo tiene una tarjeta **Conectado a** que nombra el
 :::details Un dispositivo se queda en Pendiente
 Un dispositivo muestra **Pendiente** mientras nada ha informado todavía sobre él. Lee el calificativo junto al estado:
 
-- **Sin sonda**: asigna una sonda, o vuelve a activar **Sondeo habilitado**. Nada sondea el dispositivo hasta entonces.
+- **Sondeo desactivado**: vuelve a activar **Sondeo habilitado**. Nada sondea el dispositivo hasta entonces.
+- **Sin sonda**: asigna una sonda. Nada sondea el dispositivo hasta entonces.
 - **Sin monitor**: el dispositivo tiene la [anulación con monitor vinculado](#la-anulación-con-monitor-vinculado) sin nada vinculado. Vincula un monitor, o usa **Switch to Probe Polling** para que su sonda le haga ping.
 - Ningún calificativo: el dispositivo tiene sonda y espera su primer sondeo. En una flota grande, una sonda reparte un número limitado de dispositivos por ciclo, así que el primer sondeo puede tardar más que el intervalo del dispositivo.
 

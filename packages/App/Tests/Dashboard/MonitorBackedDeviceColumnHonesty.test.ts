@@ -1,6 +1,11 @@
 import { describe, expect, test } from "@jest/globals";
+import NetworkDeviceMonitoringMethod from "Common/Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import fs from "fs";
 import path from "path";
+import {
+  MONITOR_BACKED_INTERFACES,
+  getInterfacesNotCounted,
+} from "../../FeatureSet/Dashboard/src/Components/NetworkDevice/DeviceStatusUtil";
 
 /*
  * WHY THIS FILE EXISTS
@@ -33,7 +38,8 @@ import path from "path";
  * METHOD. Source-text assertions, comments stripped and whitespace squashed,
  * the same approach as DeviceStatusSurfaceInvariants.test.ts — the App suite
  * runs in a plain Node environment with no React renderer, so the columns
- * cannot be mounted and inspected.
+ * cannot be mounted and inspected. What is decided in a function is asked of
+ * it.
  */
 
 const DASHBOARD_SRC: string = path.join(
@@ -117,7 +123,7 @@ describe("the device list does not describe a monitor-backed device as broken", 
     expect(probeColumn).toContain("Not polled");
   });
 
-  test("the Interfaces column branches on the monitoring method", () => {
+  test("the Interfaces column counts nothing for a device that is never walked", () => {
     const interfacesColumn: string = column({
       from: 'title: "Interfaces (Up / Down)"',
       to: 'title: "Last Seen"',
@@ -126,9 +132,25 @@ describe("the device list does not describe a monitor-backed device as broken", 
     /*
      * Interface counts are written by the SNMP walk and nothing else, so on a
      * monitor-backed device "0 / 0" is not zero interfaces — it is never
-     * collected, which is a different claim.
+     * collected, which is a different claim. The cell is DeviceInterfaceCounts,
+     * whose own test draws it, and this is what it has in place of the counts.
      */
-    expect(interfacesColumn).toContain(MONITOR_BACKED_GUARD);
+    expect(interfacesColumn).toContain(
+      "<DeviceInterfaceCounts device={item} />",
+    );
+
+    for (const interfacesUp of [null, 0, 12]) {
+      expect(
+        getInterfacesNotCounted({
+          monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+          interfacesUp: interfacesUp,
+        }),
+      ).toEqual(MONITOR_BACKED_INTERFACES);
+    }
+
+    // No word of its own, only the reason: a dash with a title.
+    expect(MONITOR_BACKED_INTERFACES.text).toBeNull();
+    expect(MONITOR_BACKED_INTERFACES.tooltip).toContain("monitor-backed");
   });
 
   test("the Last Seen column branches on the monitoring method", () => {

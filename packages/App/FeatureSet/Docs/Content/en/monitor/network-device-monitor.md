@@ -200,18 +200,19 @@ Every place that shows a device — the Devices list, a site's Devices page, the
 | --- | --- |
 | **Up** | The last poll (ping or SNMP), or the bound monitor, reached the device. |
 | **Down** | The last poll (ping or SNMP), or the bound monitor, could not reach the device. |
-| **Pending** | No verdict yet: never polled, no probe assigned, no monitor bound, or the bound monitor is turned off or archived. |
+| **Pending** | No verdict: never polled, polling turned off, no probe assigned, no monitor bound, or the bound monitor is turned off or archived. |
 
 | Qualifier | Shown when | What to do |
 | --- | --- | --- |
 | **Stale** | No poll has been attempted for well over the device's interval. | Check that the device's probe is online and keeping up with its fleet. While its probe is behind, the device's monitors keep their status until its poll comes. |
-| **No probe** | The device is probe-polled but has no probe, or its polling is off. | Assign a probe that can reach it; nothing polls it until then. |
+| **Polling off** | The device's polling is turned off, so nothing checks it: it has no status, and its site leaves it out. | Turn **Polling Enabled** back on; the device has a status again after its next poll. |
+| **No probe** | The device is probe-polled but has no probe. | Assign a probe that can reach it; nothing polls it until then. |
 | **No monitor** | The device uses the [bound-monitor override](#the-bound-monitor-override) and nothing is bound. | Bind a monitor, or switch it back to probe polling. |
 | **SNMP failing** | Up on ping, but the last SNMP walk failed. | Check the credentials, the SNMP agent or an ACL. |
 | **Monitoring off** | The bound monitor's monitoring is turned off, so the device reads **Pending** rather than the status the monitor was left at. | Turn the monitor's monitoring back on, or bind another monitor. |
 | **Monitor archived** | The bound monitor is archived, so the device reads **Pending** rather than the status the monitor was left at. | Unarchive the monitor, or bind another monitor. |
 
-The **Devices** list has an **SNMP** filter with three values: **OK** (the last walk succeeded), **Failing** (the last walk failed) and **Not configured** (pinged only, no credentials, or never polled). "Which devices have credentials that stopped working" is one click. The list's **Interfaces (Up / Down)** column reads **No SNMP** rather than `0 / 0` for a device that is pinged and never walked: zero working ports would be a different claim, and a wrong one.
+The **Devices** list has an **SNMP** filter with three values: **OK** (the last walk succeeded), **Failing** (the last walk failed) and **Not configured** (pinged only, no credentials, or never polled). "Which devices have credentials that stopped working" is one click. The list's **Interfaces (Up / Down)** column reads **No SNMP** rather than `0 / 0` for a device that is pinged and never walked: zero working ports would be a different claim, and a wrong one. It reads **Not read** when **Walk Interfaces** is turned off, and a dash when nobody polls the device.
 
 ## SNMP Credentials and Credential Profiles
 
@@ -292,9 +293,9 @@ Polling lives on the device's **Settings** page, on the **Polling & Data Collect
 | Setting | Description | Default |
 | --- | --- | --- |
 | Probe | The probe that polls the device. | Set when the device is added |
-| Polling Enabled | The probe polls the device on the schedule below. Turn it off to pause polling without deleting the device. | On |
+| Polling Enabled | The probe polls the device on the schedule below. Turn it off to pause polling without deleting the device. While it is off, the device has no status, and its site leaves it out. | On |
 | Polling Interval (Minutes) | How often the probe polls the device. At least 1 minute. | 5 |
-| Walk Interfaces | Walk the interface tables (IF-MIB) on each poll: status, bandwidth, utilization and errors for every port, plus LLDP and CDP neighbours for the map. | On |
+| Walk Interfaces | Walk the interface tables (IF-MIB) on each poll: status, bandwidth, utilization and errors for every port, plus LLDP and CDP neighbours for the map. While it is off, the device has no interface counts. | On |
 | Collect Connected Endpoints | Also walk the ARP and bridge-forwarding tables to find what is plugged into the device: POS terminals, printers, phones, laptops. From an ARP table it also fills in the MAC address of devices registered at those addresses. Costs extra walks per poll. | Off |
 | OID Collection Template | A shared, named OID list the device collects. Editing the template changes every linked device on its next poll. | None |
 | Device-Specific Health OIDs | Extra OIDs only this device collects, on top of its template's. | None |
@@ -1240,7 +1241,8 @@ The device's Overview has a **Connected to** card naming the switch, port and VL
 :::details A device stays Pending
 A device shows **Pending** while nothing has reported on it yet. Read the qualifier beside the pill:
 
-- **No probe**: assign a probe, or turn **Polling Enabled** back on. Nothing polls the device until you do.
+- **Polling off**: turn **Polling Enabled** back on. Nothing polls the device until you do.
+- **No probe**: assign a probe. Nothing polls the device until you do.
 - **No monitor**: the device is on the [bound-monitor override](#the-bound-monitor-override) with nothing bound. Bind a monitor, or use **Switch to Probe Polling** to have its probe ping it.
 - No qualifier at all: the device has a probe and is waiting for its first poll. On a large fleet a probe hands out a limited number of devices per cycle, so the first poll can take longer than the device's interval.
 

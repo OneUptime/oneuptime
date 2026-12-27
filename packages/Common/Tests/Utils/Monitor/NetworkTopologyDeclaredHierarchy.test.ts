@@ -39,7 +39,7 @@ describe("NetworkTopologyUtil.buildTopology — operator-declared role and hiera
     return {
       id,
       name,
-      lastSeenAt: fresh,
+      isReachable: true,
       ...overrides,
     };
   };
@@ -696,7 +696,7 @@ describe("NetworkTopologyUtil.buildTopology — operator-declared role and hiera
           }),
           makeDevice("d2", "idf2-ping-only", {
             deviceRole: "switch",
-            lastSeenAt: undefined,
+            isReachable: undefined,
             monitorStatus: "up",
             isNeighborDiscoveryEnabled: false,
           }),

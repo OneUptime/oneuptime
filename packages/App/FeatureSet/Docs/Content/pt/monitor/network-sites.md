@@ -156,6 +156,7 @@ As duas políticas concordam aqui, e isso importa mais do que parece:
 
 - Dispositivos arquivados nunca votam. Eles foram desativados: mantêm o site, mas ficam de fora.
 - Dispositivos que nunca informaram nada nunca votam. Um dispositivo aguardando a primeira sondagem não é prova de uma interrupção, então fica de fora dos dois lados da proporção, e uma região na metade da implantação é avaliada pela metade que respondeu.
+- Um dispositivo que ninguém consulta, porque a sondagem dele está desativada ou ele não tem sonda, também não vota: o que a última sondagem dele viu não diz nada sobre agora. Ele volta a votar depois da primeira sondagem, assim que algo o consultar de novo.
 - Um dispositivo consultado pela sonda, o tipo normal, vota com o resultado da última sondagem: acessível por ping ou SNMP, e não há quanto tempo ele teve sucesso pela última vez. Um dispositivo que responde ao ping enquanto o walk SNMP dele falha está acessível e vota assim; o site diz que ele está ativo, e a linha do dispositivo diz **SNMP failing** para que alguém corrija as credenciais.
 - Um dispositivo baseado em monitor, um que passou para a substituição por monitor vinculado na página de Configurações dele, vota com o status do monitor vinculado a ele, porque nada o consulta. Sem nada vinculado, ele nunca informou, então não vota.
 - Um dispositivo baseado em monitor cujo monitor não é verificado, porque o monitoramento dele está desligado ou ele está arquivado, também não vota: o status desse monitor é só o que a última verificação dele viu. O dispositivo fica **Pendente**, com **Monitoramento desligado** ou **Monitor arquivado** ao lado, até que o monitoramento do monitor seja ligado novamente ou ele seja desarquivado.
@@ -232,7 +233,7 @@ O cartão **Alerting** na página **Configurações** de um site tem **Alert Whe
 
 Ele só alerta na mudança: ativá-lo em um site que já não está saudável arma a próxima mudança em vez de alertar sobre o passado. Degraded não é operacional, então um site com a política de porcentagem alerta assim que um dos dispositivos que informam fica fora do ar, como faz um site com a política do pior status; o alerta continua aberto, sem um segundo, enquanto o site passa entre Degraded e Offline, e o título dele indica o status a que o site chegou primeiro.
 
-Quando nada em um site informa mais um status, porque os monitores por trás dos dispositivos dele estão com o monitoramento desligado, estão arquivados ou foram excluídos, o site volta a não ter status em vez de manter o último, e o alerta aberto dele é resolvido com esse motivo como causa. Um dispositivo que volta a informar um problema abre um novo alerta. Excluir um site também resolve o alerta aberto dele.
+Quando nada em um site informa mais um status, porque a sondagem dos dispositivos dele está desativada, eles não têm sonda, ou os monitores por trás deles estão com o monitoramento desligado, estão arquivados ou foram excluídos, o site volta a não ter status em vez de manter o último, e o alerta aberto dele é resolvido com esse motivo como causa. Um dispositivo que volta a informar um problema abre um novo alerta. Excluir um site também resolve o alerta aberto dele.
 
 ## Solução de problemas
 
@@ -245,15 +246,15 @@ Nenhum resumo jamais rodou para o site, então ele não tem linhas na linha do t
 :::
 
 :::details Um dispositivo não conta para o seu site
-Dispositivos arquivados, e dispositivos que ainda não informaram, nunca votam. Um dispositivo baseado em monitor sem monitor vinculado também nunca informou. Confira o status do dispositivo: um dispositivo **Pendente** começa a votar depois da primeira sondagem. Um com **Monitoramento desligado** ou **Monitor arquivado** ao lado volta a votar assim que o monitoramento do monitor dele é ligado novamente ou ele é desarquivado.
+Dispositivos arquivados, e dispositivos que ainda não informaram, nunca votam. Um dispositivo baseado em monitor sem monitor vinculado também nunca informou. Confira o status do dispositivo: um dispositivo **Pendente** começa a votar depois da primeira sondagem. Um com **Monitoramento desligado** ou **Monitor arquivado** ao lado volta a votar assim que o monitoramento do monitor dele é ligado novamente ou ele é desarquivado. Um com **Consulta desativada** ou **Nenhuma sonda** ao lado volta a votar depois da primeira sondagem, assim que a sondagem dele é ativada de novo ou ele tem uma sonda.
 :::
 
 :::details Um site não tem mais status
-Nada no site informa um status: os monitores por trás dos dispositivos dele estão com o monitoramento desligado, estão arquivados ou foram excluídos, então o último status do site foi removido e o alerta dele, resolvido. Ligue novamente o monitoramento desses monitores, ou desarquive-os, e o status do site volta a ser calculado a partir dos dispositivos dele.
+Nada no site informa um status: os dispositivos dele estão com a sondagem desativada ou sem sonda, ou os monitores por trás deles estão com o monitoramento desligado, estão arquivados ou foram excluídos, então o último status do site foi removido e o alerta dele, resolvido. Ative de novo a sondagem desses dispositivos, atribua uma sonda a eles, ou ligue novamente o monitoramento desses monitores ou desarquive-os, e o status do site volta a ser calculado a partir dos dispositivos dele.
 :::
 
 :::details O alerta de um site não disparou
-**Alert When Unhealthy** dispara em uma mudança de um status operacional para qualquer outro, então um site que já não estava saudável quando você o ativou alerta na próxima mudança, depois de se recuperar. Confira também se os dispositivos dele votam: dispositivos arquivados e dispositivos aguardando a primeira sondagem nunca votam, e os dispositivos de um site em manutenção não votam nos resumos acima dele.
+**Alert When Unhealthy** dispara em uma mudança de um status operacional para qualquer outro, então um site que já não estava saudável quando você o ativou alerta na próxima mudança, depois de se recuperar. Confira também se os dispositivos dele votam: dispositivos arquivados, dispositivos aguardando a primeira sondagem e dispositivos que ninguém consulta nunca votam, e os dispositivos de um site em manutenção não votam nos resumos acima dele.
 :::
 
 ## Próximos passos
