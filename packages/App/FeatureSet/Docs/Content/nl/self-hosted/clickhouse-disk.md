@@ -32,9 +32,9 @@ Dit staat aan op elke server, nieuw of geüpgraded. Een server die is geüpgrade
 
 ## Wanneer de schijf volloopt
 
-OneUptime voorspelt wanneer elke ClickHouse-schijf volloopt op basis van wat ClickHouse al weet: wat een dag telemetrie op de schijf inneemt, over de laatste zeven volledige dagen, en hoe lang een dag ervan blijft staan voordat de bewaartermijn hem verwijdert. Van een schijf die nog volloopt tot wat de bewaartermijn bewaart, wordt dus niet gezegd dat hij volloopt: telemetrie die 15 dagen wordt bewaard, laat de schijf niet verder groeien zodra de eerste dag ervan is verwijderd.
+OneUptime voorspelt wanneer elke ClickHouse-schijf volloopt op basis van wat ClickHouse al weet: wat een dag telemetrie op de schijf inneemt, over de laatste zeven volledige dagen, en hoe lang een dag ervan blijft staan voordat de bewaartermijn hem verwijdert. Van een schijf die nog volloopt tot wat de bewaartermijn bewaart, wordt dus niet gezegd dat hij volloopt: telemetrie die 15 dagen wordt bewaard, laat de schijf niet verder groeien zodra de eerste dag ervan is verwijderd. De voorspelling gaat alleen over telemetrie. Wat er verder op de schijf groeit, zoals PostgreSQL, images en back-ups bij Docker Compose, telt mee in hoe vol de schijf is, en dus in de e-mails bij 80% en 90%.
 
-- **OneUptime-gezondheid > Capaciteit** en **OneUptime-gezondheid > ClickHouse** tonen de laatste 30 dagen van elke schijf, en zeggen wanneer hij volloopt, zoals "Bij 40 GB per dag is de schijf over ongeveer 5 dagen vol", of waar de bewaartermijn hem op houdt, zoals "Met de bewaartermijn stabiliseert het gebruik rond 480 GB van 500 GB".
+- **OneUptime-gezondheid > Capaciteit** en **OneUptime-gezondheid > ClickHouse** tonen de laatste 30 dagen van elke schijf, en zeggen wanneer hij volloopt, zoals "Bij 40 GB per dag is de schijf over ongeveer 5 dagen vol", of waar de telemetrie erop niet meer groeit, zoals "De telemetrie groeit niet meer zodra de bewaartermijn is bereikt. Van de schijf is dan ongeveer 480 GB van 500 GB in gebruik, als er verder niets op groeit".
 - **OneUptime-gezondheid > Capaciteit**, onder **Capaciteitsplan**, zegt of de schijf ruimte heeft voor de helft meer dan waar zijn gegevens stabiliseren, en welke grootte dat wel doet: met de `helm upgrade` die die grootte instelt op Kubernetes, of als de grootte waarnaar u de schijf van de server vergroot op Docker Compose.
 - Een schijf die naar verwachting binnen 14 dagen volloopt, is bijna aan de limiet, hoe vol hij ook is: elke hoofdbeheerder krijgt de e-mail, die zegt wanneer hij volloopt, en OneUptime-gezondheid toont een bevinding **ClickHouse-schijf** met de dag. Binnen 3 dagen krijgen ze de tweede e-mail, gemarkeerd als kritiek, en is de bevinding iets om op te lossen. De storingsmelding via push en sms gaat nog steeds uit bij 90% gebruikt.
 - Een nieuwe server zegt dat er nog niet genoeg geschiedenis is: de voorspelling heeft drie dagen telemetrie op de schijf nodig.
@@ -71,6 +71,8 @@ Kies **Capaciteitsbeleid bewerken**. Zet **Waarschuwen bij hoge capaciteit** uit
 Automatisch opschonen staat uit, tenzij u het aanzet op de ClickHouse-pagina.
 
 Staat het aan, dan verwijdert OneUptime definitief de oudste telemetriepartities in het hele cluster zodra een schijf de opschoontrigger bereikt (90% tenzij gewijzigd), totdat elke schijf weer op het opschoondoel zit (80% tenzij gewijzigd). Verwijderde telemetrie kan niet worden teruggehaald, tenzij u een back-up hebt.
+
+Elke keer staat in **OneUptime-gezondheid > Gezondheidslogboek**, met hoeveel van de gebruikte ruimte op de volste schijf telemetrie was. Was het meeste iets anders, zoals bij Docker Compose met PostgreSQL, images en back-ups op dezelfde schijf, dan haalt het opschonen zijn doel misschien nooit: [zet de gegevens van OneUptime op een eigen schijf](/docs/installation/docker-compose#de-gegevens-van-oneuptime-op-een-eigen-schijf-zetten), of verwijder de images van eerdere versies met `npm run cleanup`.
 
 ## Ze instellen vanuit uw configuratie
 

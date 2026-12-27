@@ -216,7 +216,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                     .checks_evaluated
             }
             "InstanceHealth:EvaluateClickhouseCapacity" => {
-                platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
+                super::clickhouse_pruning::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline)
+                    .await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
                 served_certificate::evaluate_served_certificate(&self.deps, &ctx.deadline).await?

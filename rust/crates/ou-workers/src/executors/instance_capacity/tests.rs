@@ -1430,6 +1430,84 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
     Ok(())
 }
 
+/// A forecast from what ClickHouse's partitions take speaks of telemetry alone, as PostgreSQL,
+/// images and backups on the same disk are not in it (#13066); one from the disk's own samples
+/// speaks of the disk.
+#[test]
+fn a_clickhouse_disk_s_forecast_says_what_it_covers() {
+    const GB: f64 = 1_000_000_000.0;
+    let now = Utc::now();
+    let words_in = |language: &str, forecast: Option<CapacityForecast>| {
+        let disk = ClickhouseDiskReading {
+            host: "ch-1".into(),
+            disk_name: "default".into(),
+            used_bytes: 40.0 * GB,
+            total_bytes: 100.0 * GB,
+            forecast,
+        };
+        let settings = ClickhouseDiskSettings {
+            is_notification_on: true,
+            near_limit_percent: 80.0,
+        };
+        let result = evaluate_clickhouse_disk(
+            Some(&[disk]),
+            Some(settings),
+            Some(InstallKind::DockerCompose),
+            false,
+        );
+        words::render_capacity_words(&result, now, language, false)
+            .forecast
+            .map(|sentence| sentence.replace('\u{a0}', " "))
+    };
+    let of = |growth: Growth, basis: Option<ForecastBasis>, settles_at: Option<Option<f64>>| {
+        Some(CapacityForecast {
+            growth,
+            per_day: None,
+            basis,
+            full_at: None,
+            settles_at,
+        })
+    };
+    let telemetry = Some(ForecastBasis::Partitions);
+    let samples = Some(ForecastBasis::Samples);
+    let not_growing = "Telemetry on this disk is not growing.";
+    for (forecast, words) in [
+        (
+            of(Growth::NotGrowing, telemetry, Some(Some(60.0 * GB))),
+            "Telemetry stops growing at its retention. The disk then holds about 60 GB of 100 GB, if nothing else on it grows.",
+        ),
+        (
+            of(Growth::NotGrowing, telemetry, Some(Some(99.0 * GB))),
+            "Telemetry stops growing at its retention. The disk then holds about 99 GB of 100 GB, if nothing else on it grows.",
+        ),
+        // Where it stands then is not known, or is no figure to name.
+        (of(Growth::NotGrowing, telemetry, Some(Some(100.0 * GB))), not_growing),
+        (of(Growth::NotGrowing, telemetry, Some(Some(0.0))), not_growing),
+        (of(Growth::NotGrowing, telemetry, Some(None)), not_growing),
+        (of(Growth::NotGrowing, telemetry, None), not_growing),
+        (of(Growth::Full, telemetry, Some(None)), "It is full."),
+        // The disk's own samples see all that is on it.
+        (of(Growth::NotGrowing, samples, None), "It is not growing."),
+        (of(Growth::NotGrowing, None, None), "It is not growing."),
+        (
+            of(Growth::NotEnoughHistory, None, None),
+            "There is not enough history yet to say when it reaches its limit.",
+        ),
+    ] {
+        assert_eq!(
+            words_in("en", forecast.clone()).as_deref(),
+            Some(words),
+            "{forecast:?}"
+        );
+        // A German master admin reads none of it in English.
+        assert!(
+            words_in("de", forecast.clone()).is_some_and(|german| german != words),
+            "{forecast:?}"
+        );
+    }
+    assert_eq!(words_in("en", None), None);
+}
+
 #[test]
 fn capacity_words_cover_all_forecast_growths_subjects_durations_and_telemetry_writer_install_kinds()
 {

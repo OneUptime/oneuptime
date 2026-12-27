@@ -72,6 +72,7 @@ pub mod workspace_summary;
 pub mod executors {
     pub mod ai_agent_status;
     pub mod ai_and_platform;
+    mod clickhouse_pruning;
     pub mod code_fix_queue;
     pub mod credentials_at_rest;
     pub mod data_migration_markers;

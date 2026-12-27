@@ -32,9 +32,9 @@ Questo è attivo su ogni server, nuovo o aggiornato. Un server aggiornato da una
 
 ## Quando si riempie
 
-OneUptime prevede quando si riempirà ogni disco di ClickHouse da ciò che ClickHouse sa già: quanto spazio occupa sul disco un giorno di telemetria, negli ultimi sette giorni completi, e quanto resta un giorno di telemetria prima che la sua conservazione lo elimini. Così di un disco che si sta ancora riempiendo fino a ciò che la sua conservazione mantiene non si dice che si riempirà: la telemetria conservata per 15 giorni smette di far crescere il disco quando il suo primo giorno viene eliminato.
+OneUptime prevede quando si riempirà ogni disco di ClickHouse da ciò che ClickHouse sa già: quanto spazio occupa sul disco un giorno di telemetria, negli ultimi sette giorni completi, e quanto resta un giorno di telemetria prima che la sua conservazione lo elimini. Così di un disco che si sta ancora riempiendo fino a ciò che la sua conservazione mantiene non si dice che si riempirà: la telemetria conservata per 15 giorni smette di far crescere il disco quando il suo primo giorno viene eliminato. La previsione riguarda solo la telemetria. Ciò che altro cresce sul disco, come PostgreSQL, le immagini e i backup con Docker Compose, conta in quanto è pieno il disco, e quindi nelle email all'80% e al 90%.
 
-- **Integrità di OneUptime > Capacità** e **Integrità di OneUptime > ClickHouse** mostrano gli ultimi 30 giorni di ogni disco, e dicono quando si riempirà, come "A 40 GB al giorno, si riempirà tra circa 5 giorni", oppure a che livello lo tiene la sua conservazione, come "Con la sua conservazione, si stabilizza a circa 480 GB su 500 GB".
+- **Integrità di OneUptime > Capacità** e **Integrità di OneUptime > ClickHouse** mostrano gli ultimi 30 giorni di ogni disco, e dicono quando si riempirà, come "A 40 GB al giorno, si riempirà tra circa 5 giorni", oppure dove la sua telemetria smette di crescere, come "La telemetria smette di crescere una volta raggiunta la sua conservazione. Il disco contiene allora circa 480 GB su 500 GB, se nient'altro vi cresce".
 - **Integrità di OneUptime > Capacità**, in **Piano di capacità**, dice se il disco ha spazio per una volta e mezza la dimensione a cui si assestano i suoi dati, e quale dimensione basta: con il comando `helm upgrade` che la imposta su Kubernetes, oppure come dimensione a cui portare il disco del server su Docker Compose.
 - Un disco che si prevede si riempia entro 14 giorni è vicino al suo limite, per quanto sia pieno: ogni amministratore principale riceve l'email, che dice quando si riempirà, e Integrità di OneUptime mostra una rilevazione **Disco ClickHouse** con il giorno. Entro 3 giorni, ricevono la seconda email, contrassegnata come critica, e la rilevazione è da correggere. La notifica di interruzione via push e SMS parte comunque al 90% di utilizzo.
 - Un server nuovo dice che non c'è ancora abbastanza cronologia: la previsione richiede tre giorni di telemetria sul disco.
@@ -71,6 +71,8 @@ Seleziona **Modifica criterio di capacità**. Disattiva **Avvisa con capacità e
 La pulizia automatica è disattivata finché non la attivi, nella pagina ClickHouse.
 
 Quando è attiva, OneUptime elimina definitivamente le partizioni di telemetria più vecchie in tutto il cluster quando un disco raggiunge l'avvio della pulizia (90% se non modificato), finché ogni disco non torna all'obiettivo della pulizia (80% se non modificato). La telemetria eliminata non può essere recuperata, a meno che tu non abbia un backup.
+
+Ogni esecuzione è in **Integrità di OneUptime > Log di integrità**, con quanto dello spazio usato sul disco più pieno era telemetria. Quando la maggior parte era altro, come con Docker Compose, dove PostgreSQL, le immagini e i backup stanno sullo stesso disco, la pulizia può non raggiungere mai il suo obiettivo: [metti i dati di OneUptime su un disco dedicato](/docs/installation/docker-compose#mettere-i-dati-di-oneuptime-su-un-disco-dedicato), oppure rimuovi le immagini delle versioni precedenti con `npm run cleanup`.
 
 ## Impostarle dalla tua configurazione
 

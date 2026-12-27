@@ -32,9 +32,9 @@ Isso vale para todo servidor, novo ou atualizado. Um servidor atualizado a parti
 
 ## Quando ele enche
 
-O OneUptime prevê quando cada disco do ClickHouse vai encher a partir do que o ClickHouse já sabe: quanto um dia de telemetria ocupa no disco, nos últimos sete dias completos, e por quanto tempo um dia dela fica até que a retenção o exclua. Então um disco que ainda está enchendo até o que a retenção dele mantém não é dado como prestes a encher: a telemetria mantida por 15 dias para de fazer o disco crescer assim que o primeiro dia dela é excluído.
+O OneUptime prevê quando cada disco do ClickHouse vai encher a partir do que o ClickHouse já sabe: quanto um dia de telemetria ocupa no disco, nos últimos sete dias completos, e por quanto tempo um dia dela fica até que a retenção o exclua. Então um disco que ainda está enchendo até o que a retenção dele mantém não é dado como prestes a encher: a telemetria mantida por 15 dias para de fazer o disco crescer assim que o primeiro dia dela é excluído. A previsão cobre só a telemetria. O que mais cresce no disco, como o PostgreSQL, as imagens e os backups no Docker Compose, conta em quão cheio o disco está, e portanto nos e-mails a 80% e 90%.
 
-- **Integridade do OneUptime > Capacidade** e **Integridade do OneUptime > ClickHouse** mostram os últimos 30 dias de cada disco, e dizem quando ele enche, como "A 40 GB por dia, ele enche em cerca de 5 dias", ou em quanto a retenção o mantém, como "Com a retenção dele, ele se estabiliza em cerca de 480 GB de 500 GB".
+- **Integridade do OneUptime > Capacidade** e **Integridade do OneUptime > ClickHouse** mostram os últimos 30 dias de cada disco, e dizem quando ele enche, como "A 40 GB por dia, ele enche em cerca de 5 dias", ou onde a telemetria dele para de crescer, como "A telemetria para de crescer ao atingir sua retenção. O disco fica então com cerca de 480 GB de 500 GB em uso, se nada mais crescer nele".
 - **Integridade do OneUptime > Capacidade**, em **Plano de capacidade**, diz se o disco tem espaço para uma vez e meia o tamanho em que os dados dele se estabilizam, e qual tamanho teria esse espaço: com o `helm upgrade` que o define, no Kubernetes, ou como o tamanho até o qual aumentar o disco do servidor, no Docker Compose.
 - Um disco com previsão de encher em até 14 dias está perto do limite, por mais cheio que esteja: cada administrador mestre recebe o e-mail, que diz quando ele enche, e a Integridade do OneUptime mostra uma descoberta **Disco do ClickHouse** com o dia. Com até 3 dias, eles recebem o segundo e-mail, marcado como crítico, e a descoberta passa a ser algo a corrigir. A notificação de interrupção por push e SMS continua sendo enviada com 90% de uso.
 - Um servidor novo diz que ainda não há histórico suficiente: a previsão precisa de três dias de telemetria no disco.
@@ -71,6 +71,8 @@ Selecione **Editar política de capacidade**. Desative **Avisar com capacidade a
 A limpeza automática fica desativada, a menos que você a ative, na página ClickHouse.
 
 Quando está ativada, o OneUptime exclui permanentemente as partições de telemetria mais antigas em todo o cluster assim que um disco chega ao gatilho de limpeza (90%, a menos que mudado), até que todos os discos voltem à meta de limpeza (80%, a menos que mudada). A telemetria excluída não pode ser recuperada, a menos que você tenha um backup.
+
+Cada execução fica em **Integridade do OneUptime > Log de integridade**, com quanto do espaço usado no disco mais cheio era telemetria. Quando a maior parte era outra coisa, como no Docker Compose, onde o PostgreSQL, as imagens e os backups ficam no mesmo disco, a limpeza pode nunca chegar à meta: [coloque os dados do OneUptime num disco próprio](/docs/installation/docker-compose#colocar-os-dados-do-oneuptime-num-disco-próprio), ou remova as imagens de versões anteriores com `npm run cleanup`.
 
 ## Definir pela sua configuração
 

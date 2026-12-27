@@ -1,6 +1,6 @@
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { Gray500, Green, Red, Yellow } from "Common/Types/BrandColors";
@@ -11,10 +11,13 @@ import {
   parseInstanceHealthLogWords,
   writeInstanceHealthLogWords,
 } from "Common/Types/InstallationHealth/InstanceHealthLogWords";
+import InstanceCapacityUtil from "Common/Types/InstanceCapacity/InstanceCapacity";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import Link from "Common/UI/Components/Link/Link";
+import { formatProgressPercent } from "Common/UI/Components/ProgressBar/ProgressBar";
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -49,35 +52,6 @@ const toNumberOrNull: (value: unknown) => number | null = (
 
   const parsed: number = Number(value);
   return isNaN(parsed) ? null : parsed;
-};
-
-const bytesToReadable: (value: unknown) => string = (
-  value: unknown,
-): string => {
-  const bytes: number | null = toNumberOrNull(value);
-
-  if (bytes === null) {
-    return EMPTY_VALUE_MARK;
-  }
-  if (bytes === 0) {
-    return "0\u00A0B";
-  }
-
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
-  const exponent: number = Math.min(
-    Math.floor(Math.log(bytes) / Math.log(1024)),
-    units.length - 1,
-  );
-  const scaled: number = bytes / Math.pow(1024, exponent);
-  const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
-
-  // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
-};
-
-const formatPercent: (value: unknown) => string = (value: unknown): string => {
-  const percent: number | null = toNumberOrNull(value);
-  return percent === null ? EMPTY_VALUE_MARK : `${percent.toFixed(1)}%`;
 };
 
 const humanize: (value: unknown) => string = (value: unknown): string => {
@@ -270,6 +244,67 @@ export const getLogMessage: (
   return log["message"] ? String(log["message"]) : "";
 };
 
+const PRUNED_DISK_TEST_ID: string = "pruned-disk";
+
+/*
+ * What filled the disk that telemetry was deleted from (#13128): how much of
+ * what was used on it was telemetry and, when that was less than half, what
+ * makes room there instead. On Docker Compose PostgreSQL, images and backups
+ * are on the same disk. A row from before the server kept both says neither.
+ */
+const PrunedDisk: FunctionComponent<{ metadata: JSONObject }> = (props: {
+  metadata: JSONObject;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const telemetry: number | null = toNumberOrNull(
+    props.metadata["telemetryInBytes"],
+  );
+  const used: number | null = toNumberOrNull(
+    asObject(props.metadata["worstDisk"])["usedInBytes"],
+  );
+
+  if (telemetry === null || used === null) {
+    return <></>;
+  }
+
+  return (
+    <div
+      className="text-sm text-gray-700 mt-2 break-words"
+      data-testid={PRUNED_DISK_TEST_ID}
+    >
+      {translator.translateTemplate(
+        "Telemetry took {{telemetry}} of the {{used}} used on the fullest disk.",
+        {
+          telemetry: InstanceCapacityUtil.formatBytes(telemetry, translator),
+          used: InstanceCapacityUtil.formatBytes(used, translator),
+        },
+        { setsValuesApart: true },
+      )}
+      {telemetry * 2 < used ? (
+        <>
+          {" "}
+          {translator.translateText(
+            "Most of it was something else, which pruning does not touch. On Docker Compose, npm run cleanup removes the images of earlier releases, and OneUptime's data can have a disk of its own.",
+          )}{" "}
+          <Link
+            to={
+              new Route(
+                "/docs/installation/docker-compose#put-oneuptimes-data-on-its-own-disk",
+              )
+            }
+            openInNewTab={true}
+            className="text-indigo-600 hover:underline"
+          >
+            {translator.translateText("Put OneUptime's data on its own disk")}
+          </Link>
+        </>
+      ) : (
+        <></>
+      )}
+    </div>
+  );
+};
+
 const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
   const [logs, setLogs] = useState<JSONArray>([]);
@@ -440,6 +475,8 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                     <></>
                   )}
 
+                  <PrunedDisk metadata={asObject(metadata)} />
+
                   {log["eventType"] === "Upgrade" ? (
                     <UpgradeReportBlock metadata={metadata} />
                   ) : (
@@ -457,7 +494,11 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Capacity before",
                             ) as string,
-                            formatPercent(before),
+                            formatProgressPercent(
+                              before,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {after !== null
@@ -465,19 +506,31 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Capacity after",
                             ) as string,
-                            formatPercent(after),
+                            formatProgressPercent(
+                              after,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {threshold !== null
                         ? renderMetric(
                             translator.translateText("Trigger") as string,
-                            formatPercent(threshold),
+                            formatProgressPercent(
+                              threshold,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {target !== null
                         ? renderMetric(
                             translator.translateText("Target") as string,
-                            formatPercent(target),
+                            formatProgressPercent(
+                              target,
+                              translator.language,
+                              1,
+                            ),
                           )
                         : null}
                       {freed !== null
@@ -485,7 +538,7 @@ const InstanceHealthLogs: FunctionComponent = (): ReactElement => {
                             translator.translateText(
                               "Estimated space freed",
                             ) as string,
-                            bytesToReadable(freed),
+                            InstanceCapacityUtil.formatBytes(freed, translator),
                           )
                         : null}
                     </div>

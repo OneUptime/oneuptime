@@ -32,9 +32,9 @@ Dette er på for alle servere, nye eller oppgraderte. En server som oppgraderes 
 
 ## Når den blir full
 
-OneUptime beregner når hver ClickHouse-disk blir full ut fra det ClickHouse allerede vet: hvor mye en dag med telemetri tar på disken, over de siste sju hele dagene, og hvor lenge en dag med telemetri blir liggende før oppbevaringen sletter den. En disk som fortsatt fylles opp til det oppbevaringen holder på, sies derfor ikke å bli full: Telemetri som beholdes i 15 dager, slutter å få disken til å vokse når den første dagen er slettet.
+OneUptime beregner når hver ClickHouse-disk blir full ut fra det ClickHouse allerede vet: hvor mye en dag med telemetri tar på disken, over de siste sju hele dagene, og hvor lenge en dag med telemetri blir liggende før oppbevaringen sletter den. En disk som fortsatt fylles opp til det oppbevaringen holder på, sies derfor ikke å bli full: Telemetri som beholdes i 15 dager, slutter å få disken til å vokse når den første dagen er slettet. Beregningen gjelder bare telemetri. Det som ellers vokser på disken, som PostgreSQL, images og sikkerhetskopier med Docker Compose, teller med i hvor full disken er, og dermed i e-postene ved 80 % og 90 %.
 
-- **OneUptime-tilstand > Kapasitet** og **OneUptime-tilstand > ClickHouse** viser de siste 30 dagene for hver disk, og sier når den blir full, som «Med 40 GB per dag blir den full om omtrent 5 dager», eller hva oppbevaringen holder den på, som «Med oppbevaringen sin stabiliserer den seg på omtrent 480 GB av 500 GB».
+- **OneUptime-tilstand > Kapasitet** og **OneUptime-tilstand > ClickHouse** viser de siste 30 dagene for hver disk, og sier når den blir full, som «Med 40 GB per dag blir den full om omtrent 5 dager», eller hvor telemetrien på den slutter å vokse, som «Telemetrien slutter å vokse når den når oppbevaringstiden sin. Da er omtrent 480 GB av 500 GB på disken i bruk, hvis ingenting annet på den vokser».
 - **OneUptime-tilstand > Kapasitet** sier, under **Kapasitetsplan**, om disken har plass til halvparten så mye til som dataene stabiliserer seg på, og hvilken størrelse som har det: med `helm upgrade` som setter den på Kubernetes, eller som størrelsen serverens disk skal utvides til på Docker Compose.
 - En disk som etter prognosen blir full innen 14 dager, er nær grensen sin, uansett hvor full den er: Hver hovedadministrator får e-posten, som sier når den blir full, og OneUptime-tilstand viser et funn **ClickHouse-disk** med dagen. Innen 3 dager får de den andre e-posten, merket som kritisk, og funnet er et som må rettes. Varslingen om brudd via push og SMS sendes fortsatt ved 90 % brukt.
 - En ny server sier at det ikke finnes nok historikk ennå: Prognosen trenger tre dager med telemetri på disken.
@@ -71,6 +71,8 @@ Velg **Rediger kapasitetspolicy**. Slå av **Varsle ved høy kapasitet**, eller 
 Automatisk opprydding er av med mindre du slår den på, på ClickHouse-siden.
 
 Når den er på, sletter OneUptime for godt de eldste telemetripartisjonene i hele klyngen så snart en disk når utløseren for opprydding (90 % med mindre den er endret), til hver disk er tilbake på målet for opprydding (80 % med mindre det er endret). Slettet telemetri kan ikke hentes tilbake med mindre du har en sikkerhetskopi.
+
+Hver kjøring står i **OneUptime-tilstand > Tilstandslogg**, med hvor mye av den brukte plassen på den fulleste disken som var telemetri. Når det meste var noe annet, som med Docker Compose, der PostgreSQL, images og sikkerhetskopier ligger på samme disk, når oppryddingen kanskje aldri målet sitt: [legg OneUptimes data på en egen disk](/docs/installation/docker-compose#legg-oneuptimes-data-på-en-egen-disk), eller fjern imagene fra tidligere utgivelser med `npm run cleanup`.
 
 ## Sett dem fra konfigurasjonen din
 
