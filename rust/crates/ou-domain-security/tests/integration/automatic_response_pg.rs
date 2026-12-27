@@ -1717,6 +1717,112 @@ async fn a_finished_trial_run_is_written_down_and_its_owners_told() -> TestResul
     Ok(())
 }
 
+/// A finished trial run that hit the hourly limit across many addresses in one hour (and again in
+/// another hour) counts the hours it would have paged and the addresses it would have left alone
+/// separately, and never says "None had signed-in users" when an address could not be checked.
+#[tokio::test]
+async fn a_finished_trial_run_counts_stopped_hours_and_addresses_and_keeps_signed_in_honest(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let w = world(&pool, &ch).await?;
+    let policy = w.policy("PasswordGuessing", "TrialRun").await?;
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponsePolicy"
+           SET "trialStartedAt" = NOW() - INTERVAL '7 days', "trialEndsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(policy)
+    .execute(&w.pool)
+    .await?;
+
+    // Hour 1 (240 minutes ago): 50 blocked and 300 stopped at the limit, plus 1 that could not be
+    // checked for signed-in users.
+    for i in 0..50_i64 {
+        w.action(
+            policy,
+            &format!("198.51.100.{i}"),
+            ("Blocked", true, 240),
+            (None, None),
+        )
+        .await?;
+    }
+    for i in 0..300_i64 {
+        w.action(
+            policy,
+            &format!("203.0.{}.{}", i / 256, i % 256),
+            ("StoppedAtLimit", true, 235),
+            (None, None),
+        )
+        .await?;
+    }
+    w.action(
+        policy,
+        "198.51.101.99",
+        ("SparedCannotTell", true, 230),
+        (None, None),
+    )
+    .await?;
+
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+        .await?;
+
+    let mail = w.mail().await?;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    let body = &mail[0].2;
+    assert!(
+        body.contains("In 7 days it would have blocked 50 addresses."),
+        "{body}"
+    );
+    assert!(
+        body.contains("in an hour once, and paged your security owners. It would have left 300 addresses alone past the hourly limit."),
+        "{body}"
+    );
+    assert!(!body.contains("None had signed-in users"), "{body}");
+    assert!(body.contains("None were yours."), "{body}");
+    assert!(
+        body.contains("It could not tell whether signed-in users had used 1 address, so it left it for a person."),
+        "{body}"
+    );
+
+    // A second policy with two such hours reports 2 times and 600 addresses left alone.
+    let second = w.policy("Scanners", "TrialRun").await?;
+    sqlx::query(
+        r#"UPDATE "SecurityAutomaticResponsePolicy"
+           SET "trialStartedAt" = NOW() - INTERVAL '7 days', "trialEndsAt" = NOW() - INTERVAL '1 minute'
+           WHERE "_id" = $1"#,
+    )
+    .bind(second)
+    .execute(&w.pool)
+    .await?;
+    for i in 0..300_i64 {
+        w.action(
+            second,
+            &format!("203.1.{}.{}", i / 256, i % 256),
+            ("StoppedAtLimit", true, 240),
+            (None, None),
+        )
+        .await?;
+        w.action(
+            second,
+            &format!("203.2.{}.{}", i / 256, i % 256),
+            ("StoppedAtLimit", true, 120),
+            (None, None),
+        )
+        .await?;
+    }
+    w.run("SecurityAutomaticResponse:FinishTrials", json!({}))
+        .await?;
+    let mail = w.mail().await?;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    let body = &mail[0].2;
+    assert!(
+        body.contains("in an hour 2 times, and paged your security owners. It would have left 600 addresses alone past the hourly limit."),
+        "{body}"
+    );
+    Ok(())
+}
+
 /// While the queue takes no email a trial run whose week is up is not written down as finished:
 /// the next pass does both, once.
 #[tokio::test]

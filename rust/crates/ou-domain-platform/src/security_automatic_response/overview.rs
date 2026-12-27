@@ -322,6 +322,7 @@ fn trial_summary_json(summary: &TrialSummary) -> Value {
         "sparedCannotTell": summary.spared_cannot_tell,
         "sparedUnvouchedProxy": summary.spared_unvouched_proxy,
         "wouldHaveStopped": summary.would_have_stopped,
+        "wouldHaveStoppedAddresses": summary.would_have_stopped_addresses,
     })
 }
 

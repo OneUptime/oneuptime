@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Le canal {{channel}} est désactivé sur ce serveur : ses étapes ne sont pas envoyées. Activez-le dans l'Admin Dashboard, sous {{customChannels}}.",
   "The report did not reach any subscriber: {{problem}}.": "Le rapport n'a atteint aucun abonné : {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "1 abonné n'a pas reçu le rapport : {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnés n'ont pas reçu le rapport : {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnés n'ont pas reçu le rapport : {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "Elle aurait laissé {{count}} adresses sans action au-delà de la limite horaire.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Elle aurait laissé {{count}} adresse sans action au-delà de la limite horaire."
 }

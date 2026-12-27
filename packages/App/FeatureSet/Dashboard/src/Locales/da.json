@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "Kanalen {{channel}} er slået fra på denne server, så dens trin sendes ikke. Slå den til i Admin Dashboard under {{customChannels}}.",
   "The report did not reach any subscriber: {{problem}}.": "Rapporten nåede ingen abonnenter: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "1 abonnent modtog ikke rapporten: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnenter modtog ikke rapporten: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "{{count}} abonnenter modtog ikke rapporten: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "Den ville have ladet {{count}} adresser være efter timegrænsen.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "Den ville have ladet {{count}} adresse være efter timegrænsen."
 }

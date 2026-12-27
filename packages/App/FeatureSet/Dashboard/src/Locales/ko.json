@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "이 서버에서 {{channel}} 채널이 꺼져 있어 해당 단계가 전송되지 않습니다. Admin Dashboard의 {{customChannels}}에서 켜세요.",
   "The report did not reach any subscriber: {{problem}}.": "보고서가 어떤 구독자에게도 전달되지 않았습니다: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "구독자 1명이 보고서를 받지 못했습니다: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "구독자 {{count}}명이 보고서를 받지 못했습니다: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "구독자 {{count}}명이 보고서를 받지 못했습니다: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "시간당 한도를 초과한 주소 {{count}}개는 그대로 두었을 것입니다.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "시간당 한도를 초과한 주소 {{count}}개는 그대로 두었을 것입니다."
 }

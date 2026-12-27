@@ -58,7 +58,8 @@ function answered(values: JSONObject = {}): JSONObject {
       sparedCannotTell: 0,
       // #11389: through a private proxy nothing vouches for.
       sparedUnvouchedProxy: 7,
-      wouldHaveStopped: 0,
+      wouldHaveStopped: 2,
+      wouldHaveStoppedAddresses: 300,
     },
     timeToBlock: {
       count: 3,
@@ -100,6 +101,8 @@ describe("reading the page's answer", () => {
     expect(read!.trialSummary?.wouldActOn).toBe(1283);
     // #11389: the addresses it left for a person, for the proxy they came through.
     expect(read!.trialSummary?.sparedUnvouchedProxy).toBe(7);
+    expect(read!.trialSummary?.wouldHaveStopped).toBe(2);
+    expect(read!.trialSummary?.wouldHaveStoppedAddresses).toBe(300);
     // A day that is no day is left out.
     expect(read!.timeToBlock.days).toEqual([
       { day: "2026-11-21", count: 3, p50InSeconds: 41, p95InSeconds: 95 },

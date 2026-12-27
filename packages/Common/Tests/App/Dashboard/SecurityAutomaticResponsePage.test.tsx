@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -316,7 +317,7 @@ function overview(
 let mayChange: boolean;
 let toastSuccess: MockedFn;
 let toastError: MockedFn;
-let readSharedNames: jest.Spied<typeof UniqueNamesApi.readSharedNames>;
+let readSharedNames: SpyInstance<typeof UniqueNamesApi.readSharedNames>;
 
 beforeEach(() => {
   forms = [];
@@ -516,6 +517,7 @@ describe("the three ready policies", () => {
             sparedCannotTell: 0,
             sparedUnvouchedProxy: 0,
             wouldHaveStopped: 0,
+            wouldHaveStoppedAddresses: 0,
           },
         }),
       }) as never,
@@ -575,6 +577,7 @@ describe("the three ready policies", () => {
             sparedCannotTell: 0,
             sparedUnvouchedProxy: 0,
             wouldHaveStopped: 0,
+            wouldHaveStoppedAddresses: 0,
           },
         }),
       }) as never,

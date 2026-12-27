@@ -70566,5 +70566,7 @@
   "{{channel}} is turned off on this server, so its steps are not sent. Turn it on in the Admin Dashboard, under {{customChannels}}.": "القناة {{channel}} متوقفة على هذا الخادم، لذا لا تُرسَل خطواتها. فعِّلها في Admin Dashboard ضمن {{customChannels}}.",
   "The report did not reach any subscriber: {{problem}}.": "لم يصل التقرير إلى أي مشترك: {{problem}}.",
   "1 subscriber did not receive the report: {{problem}}.": "لم يتلق مشترك واحد التقرير: {{problem}}.",
-  "{{count}} subscribers did not receive the report: {{problem}}.": "لم يتلق {{count}} مشتركين التقرير: {{problem}}."
+  "{{count}} subscribers did not receive the report: {{problem}}.": "لم يتلق {{count}} مشتركين التقرير: {{problem}}.",
+  "It would have left {{count}} addresses alone past the hourly limit.": "كانت ستترك {{count}} من العناوين دون إجراء بعد الحد الساعي.",
+  "It would have left {{count}} addresses alone past the hourly limit._one": "كانت ستترك عنوانًا واحدًا ({{count}}) دون إجراء بعد الحد الساعي."
 }

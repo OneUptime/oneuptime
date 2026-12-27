@@ -9,6 +9,7 @@
 
 use super::decide::is_security_events_off;
 use super::owners;
+use super::policy::LIMIT_WINDOW_IN_MS;
 use crate::security_data_hooks::security_automatic_response_policy::MODE_TRIAL_RUN;
 use chrono::{DateTime, Duration, Utc};
 use ou_model_hooks::DashboardUrl;
@@ -46,8 +47,10 @@ pub struct TrialSummary {
     pub spared_cannot_tell: usize,
     /// ...its requests came through a proxy nothing vouches for.
     pub spared_unvouched_proxy: usize,
-    /// The times it would have stopped at the hourly limit, and paged.
+    /// The times (hours) it would have stopped at the hourly limit, and paged.
     pub would_have_stopped: usize,
+    /// The addresses it would have left alone past the hourly limit.
+    pub would_have_stopped_addresses: usize,
 }
 
 /// An action as the summary reads it.
@@ -59,6 +62,43 @@ pub struct SummaryRow {
     pub outcome: Option<String>,
     /// Whether a signed-in user was seen from it after.
     pub has_doubt: bool,
+    /// When the action was recorded.
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// How many hour windows the policy would have reached the hourly limit in, and paged security
+/// owners once per window (`LIMIT_WINDOW_IN_MS`).
+fn stopped_hours(rows: &[SummaryRow]) -> usize {
+    let mut times: Vec<DateTime<Utc>> = Vec::new();
+    let mut any_stopped = false;
+    for row in rows {
+        if row.outcome.as_deref() == Some("StoppedAtLimit") {
+            any_stopped = true;
+            if let Some(created_at) = row.created_at {
+                times.push(created_at);
+            }
+        }
+    }
+    if !any_stopped {
+        return 0;
+    }
+    if times.is_empty() {
+        return 1;
+    }
+    times.sort_unstable();
+    let mut hours = 0usize;
+    let mut last_page: Option<DateTime<Utc>> = None;
+    for at in times {
+        let starts_new_hour = match last_page {
+            None => true,
+            Some(previous) => (at - previous).num_milliseconds() >= LIMIT_WINDOW_IN_MS,
+        };
+        if starts_new_hour {
+            hours += 1;
+            last_page = Some(at);
+        }
+    }
+    hours
 }
 
 /// A trial run's actions, as its summary counts them: each address once
@@ -82,10 +122,8 @@ pub fn summarize_trial(rows: &[SummaryRow]) -> TrialSummary {
         spared_protected: distinct(&outcome_is("SparedProtected")),
         spared_cannot_tell: distinct(&outcome_is("SparedCannotTell")),
         spared_unvouched_proxy: distinct(&outcome_is("SparedUnvouchedProxy")),
-        would_have_stopped: rows
-            .iter()
-            .filter(|row| row.outcome.as_deref() == Some("StoppedAtLimit"))
-            .count(),
+        would_have_stopped: stopped_hours(rows),
+        would_have_stopped_addresses: distinct(&outcome_is("StoppedAtLimit")),
     }
 }
 
@@ -132,25 +170,53 @@ pub fn describe_trial_finished(
         "Your {policy_name} policy has run its week of trial run. In 7 days it would have {verb} {}.",
         addresses(summary.would_act_on)
     )];
-    lines.push(if summary.spared_signed_in == 0 && summary.spared_protected == 0 {
-        "None had signed-in users, and none were yours.".to_string()
-    } else {
-        format!(
+    let known_no_signed_in = summary.spared_signed_in == 0
+        && summary.would_have_lifted == 0
+        && summary.spared_cannot_tell == 0
+        && summary.spared_unvouched_proxy == 0;
+    if known_no_signed_in && summary.spared_protected == 0 {
+        lines.push("None had signed-in users, and none were yours.".to_string());
+    } else if summary.spared_signed_in > 0 {
+        lines.push(format!(
             "It left {} alone because signed-in users had used them, and {} because they are yours.",
             addresses(summary.spared_signed_in),
             addresses(summary.spared_protected)
-        )
-    });
+        ));
+    } else if summary.spared_protected > 0 {
+        if known_no_signed_in {
+            lines.push(format!(
+                "None had signed-in users. It left {} of your own addresses alone.",
+                with_thousands(summary.spared_protected)
+            ));
+        } else {
+            lines.push(format!(
+                "It left {} of your own addresses alone.",
+                with_thousands(summary.spared_protected)
+            ));
+        }
+    } else {
+        lines.push("None were yours.".to_string());
+    }
     if summary.would_have_lifted > 0 {
         lines.push(format!(
-            "A signed-in user was seen later from {} it would have blocked, so it would have lifted those blocks.",
-            addresses(summary.would_have_lifted)
+            "A signed-in user was seen later from {} it would have {verb}, so it would have lifted {}.",
+            addresses(summary.would_have_lifted),
+            if summary.would_have_lifted == 1 {
+                "that block"
+            } else {
+                "those blocks"
+            }
         ));
     }
     if summary.spared_cannot_tell > 0 {
         lines.push(format!(
-            "It could not tell whether signed-in users had used {}, so it left them for a person.",
-            addresses(summary.spared_cannot_tell)
+            "It could not tell whether signed-in users had used {}, so it left {} for a person.",
+            addresses(summary.spared_cannot_tell),
+            if summary.spared_cannot_tell == 1 {
+                "it"
+            } else {
+                "them"
+            }
         ));
     }
     if summary.spared_unvouched_proxy > 0 {
@@ -161,14 +227,21 @@ pub fn describe_trial_finished(
         ));
     }
     if summary.would_have_stopped > 0 {
-        lines.push(format!(
-            "It would have reached the most automatic blocks your project makes in an hour {}, and paged your security owners.",
-            if summary.would_have_stopped == 1 {
-                "once".to_string()
-            } else {
-                format!("{} times", summary.would_have_stopped)
-            }
-        ));
+        let times = if summary.would_have_stopped == 1 {
+            "once".to_string()
+        } else {
+            format!("{} times", with_thousands(summary.would_have_stopped))
+        };
+        let mut line = format!(
+            "It would have reached the most automatic blocks your project makes in an hour {times}, and paged your security owners."
+        );
+        if summary.would_have_stopped_addresses > 0 {
+            line.push_str(&format!(
+                " It would have left {} alone past the hourly limit.",
+                addresses(summary.would_have_stopped_addresses)
+            ));
+        }
+        lines.push(line);
     }
     lines.push(match link {
         Some(link) => format!("Turn it on from the Automatic Response page: {link}"),
@@ -189,9 +262,10 @@ pub async fn read_trial_rows(
     to: DateTime<Utc>,
 ) -> Result<Vec<SummaryRow>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT "value", "outcome", "doubtSeenAt" FROM "SecurityAutomaticResponseAction"
+        r#"SELECT "value", "outcome", "doubtSeenAt", "createdAt" FROM "SecurityAutomaticResponseAction"
            WHERE "securityAutomaticResponsePolicyId" = $1 AND "isTrialRun" = TRUE
              AND "createdAt" >= $2 AND "createdAt" <= $3 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC
            LIMIT $4"#,
     )
     .bind(policy_id)
@@ -208,6 +282,7 @@ pub async fn read_trial_rows(
                 has_doubt: row
                     .try_get::<Option<DateTime<Utc>>, _>("doubtSeenAt")?
                     .is_some(),
+                created_at: row.try_get("createdAt")?,
             })
         })
         .collect()
@@ -380,12 +455,29 @@ async fn finish_trial(deps: &ExecutorDeps, trial: &DueTrial) -> Result<bool, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 22, hour, minute, second)
+            .single()
+            .unwrap_or_default()
+    }
 
     fn row(value: &str, outcome: &str, has_doubt: bool) -> SummaryRow {
         SummaryRow {
             value: Some(value.to_string()),
             outcome: Some(outcome.to_string()),
             has_doubt,
+            created_at: None,
+        }
+    }
+
+    fn row_at(value: &str, outcome: &str, created_at: DateTime<Utc>) -> SummaryRow {
+        SummaryRow {
+            value: Some(value.to_string()),
+            outcome: Some(outcome.to_string()),
+            has_doubt: false,
+            created_at: Some(created_at),
         }
     }
 
@@ -397,8 +489,9 @@ mod tests {
             row("b", "Challenged", false),
             row("c", "SparedSignedIn", false),
             row("d", "SparedProtected", false),
-            row("e", "StoppedAtLimit", false),
-            row("e", "StoppedAtLimit", false),
+            row_at("e", "StoppedAtLimit", at(10, 5, 0)),
+            row_at("e", "StoppedAtLimit", at(10, 10, 0)),
+            row_at("g", "StoppedAtLimit", at(12, 5, 0)),
             row("f", "SparedUnvouchedProxy", false),
         ]);
         assert_eq!(
@@ -411,7 +504,98 @@ mod tests {
                 spared_cannot_tell: 0,
                 spared_unvouched_proxy: 1,
                 would_have_stopped: 2,
+                would_have_stopped_addresses: 2,
             }
+        );
+    }
+
+    #[test]
+    fn a_trials_summary_counts_stopped_hours_and_addresses_separately() {
+        let mut one_hour: Vec<SummaryRow> = (0..50)
+            .map(|i| row_at(&format!("198.51.100.{i}"), "Blocked", at(10, 0, i % 60)))
+            .collect();
+        for i in 0..300 {
+            one_hour.push(row_at(
+                &format!("203.0.{}.{}", i / 256, i % 256),
+                "StoppedAtLimit",
+                at(10, 1 + (i / 60), i % 60),
+            ));
+        }
+        let summary = summarize_trial(&one_hour);
+        assert_eq!(summary.would_act_on, 50);
+        assert_eq!(summary.would_have_stopped, 1);
+        assert_eq!(summary.would_have_stopped_addresses, 300);
+        let said = describe_trial_finished("Password Guessing", Some("Block"), &summary, None);
+        assert!(
+            said.contains("It would have reached the most automatic blocks your project makes in an hour once, and paged your security owners. It would have left 300 addresses alone past the hourly limit."),
+            "{said}"
+        );
+
+        // Two such hours, one crossing the clock hour boundary within 10 minutes of the first
+        // window's start still counts as that window, and a burst an hour later counts as a second.
+        let mut two_hours = one_hour;
+        two_hours.push(row_at("198.51.101.1", "StoppedAtLimit", at(10, 55, 0)));
+        for i in 0..300 {
+            two_hours.push(row_at(
+                &format!("203.1.{}.{}", i / 256, i % 256),
+                "StoppedAtLimit",
+                at(11, 2 + (i / 60), i % 60),
+            ));
+        }
+        let two = summarize_trial(&two_hours);
+        assert_eq!(two.would_have_stopped, 2);
+        assert_eq!(two.would_have_stopped_addresses, 601);
+        let said_two = describe_trial_finished("Password Guessing", Some("Block"), &two, None);
+        assert!(
+            said_two.contains("It would have reached the most automatic blocks your project makes in an hour 2 times, and paged your security owners. It would have left 601 addresses alone past the hourly limit."),
+            "{said_two}"
+        );
+    }
+
+    #[test]
+    fn a_finished_trial_says_none_had_signed_in_users_only_when_known_of_all() {
+        let cannot_tell = TrialSummary {
+            would_act_on: 10,
+            spared_cannot_tell: 1,
+            ..TrialSummary::default()
+        };
+        let said = describe_trial_finished("Scanners", Some("Challenge"), &cannot_tell, None);
+        assert!(!said.contains("None had signed-in users"), "{said}");
+        assert!(said.contains("None were yours."), "{said}");
+        assert!(
+            said.contains("It could not tell whether signed-in users had used 1 address, so it left it for a person."),
+            "{said}"
+        );
+
+        let lifted = TrialSummary {
+            would_act_on: 10,
+            would_have_lifted: 1,
+            ..TrialSummary::default()
+        };
+        let said = describe_trial_finished("Password Guessing", Some("Block"), &lifted, None);
+        assert!(!said.contains("None had signed-in users"), "{said}");
+        assert!(said.contains("None were yours."), "{said}");
+        assert!(
+            said.contains("A signed-in user was seen later from 1 address it would have blocked, so it would have lifted that block."),
+            "{said}"
+        );
+
+        let protected_and_cannot_tell = TrialSummary {
+            would_act_on: 10,
+            spared_protected: 2,
+            spared_cannot_tell: 1,
+            ..TrialSummary::default()
+        };
+        let said = describe_trial_finished(
+            "Password Guessing",
+            Some("Block"),
+            &protected_and_cannot_tell,
+            None,
+        );
+        assert!(!said.contains("None had signed-in users"), "{said}");
+        assert!(
+            said.contains("It left 2 of your own addresses alone."),
+            "{said}"
         );
     }
 
@@ -429,6 +613,7 @@ mod tests {
             would_act_on: 1,
             spared_signed_in: 2,
             would_have_stopped: 1,
+            would_have_stopped_addresses: 4,
             spared_unvouched_proxy: 1,
             ..TrialSummary::default()
         };
@@ -436,7 +621,7 @@ mod tests {
         assert!(said.contains("it would have blocked 1 address."));
         assert!(said.contains("It left 2 addresses alone because signed-in users had used them, and 0 addresses because they are yours."));
         assert!(said.contains("It left 1 address for a person: it came through"));
-        assert!(said.contains("in an hour once, and paged your security owners."));
+        assert!(said.contains("in an hour once, and paged your security owners. It would have left 4 addresses alone past the hourly limit."));
         assert!(
             said.ends_with("Turn it on from Security Events -> Playbooks -> Automatic Response.")
         );
