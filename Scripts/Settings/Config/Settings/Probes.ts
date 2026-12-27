@@ -14,6 +14,7 @@ const ProbesSettings: SettingGroupDefinition = {
     {
       name: "GLOBAL_PROBE_1_NAME",
       type: SettingType.String,
+      overridesPage: "/admin/settings/probes",
       readBy: [SettingReader.Probe],
       helm: "probes.one.name",
       template: {
@@ -27,6 +28,7 @@ const ProbesSettings: SettingGroupDefinition = {
     {
       name: "GLOBAL_PROBE_1_DESCRIPTION",
       type: SettingType.String,
+      overridesPage: "/admin/settings/probes",
       readBy: [SettingReader.Probe, SettingReader.Scripts],
       helm: "probes.one.description",
       template: {
@@ -336,6 +338,7 @@ const ProbesSettings: SettingGroupDefinition = {
     {
       name: "GLOBAL_PROBE_2_NAME",
       type: SettingType.String,
+      overridesPage: "/admin/settings/probes",
       readBy: [SettingReader.Probe],
       template: {
         value: '"Probe-2"',
@@ -348,6 +351,7 @@ const ProbesSettings: SettingGroupDefinition = {
     {
       name: "GLOBAL_PROBE_2_DESCRIPTION",
       type: SettingType.String,
+      overridesPage: "/admin/settings/probes",
       readBy: [SettingReader.Probe],
       template: {
         value: '"Global probe to monitor oneuptime resources"',

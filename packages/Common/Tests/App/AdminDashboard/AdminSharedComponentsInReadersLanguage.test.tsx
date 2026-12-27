@@ -146,6 +146,8 @@ refuseRequestsTo([
   "/global-config/server-alerts",
   // The page's bounces and spam complaints card, its 24 hours' rates (#12950).
   "/admin/health/delivery",
+  // Which global probes register themselves (#20673): these tests read the rest of the list.
+  "/probe/set-by-environment",
 ]);
 
 const WAIT: { timeout: number } = { timeout: 30000 };

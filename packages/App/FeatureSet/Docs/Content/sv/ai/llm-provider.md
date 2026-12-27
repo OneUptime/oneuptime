@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-Synkroniseringen är deklarativ: ändra en variabel så följer leverantören med vid nästa omstart; ta bort `GLOBAL_LLM_PROVIDER_TYPE` så tas leverantören bort. Globala leverantörer som skapats manuellt i Admin Dashboard rörs aldrig. Ett projekt kan fortfarande lägga till en egen leverantör under **Projektinställningar → AI → LLM-leverantörer**, och en leverantör som projektet äger går alltid först.
+Synkroniseringen är deklarativ: ändra en variabel så följer leverantören med vid nästa omstart; ta bort `GLOBAL_LLM_PROVIDER_TYPE` så tas leverantören bort. Admin Dashboard markerar den här leverantören, och där ändras bara det som ingen variabel anger, till exempel svarstidsgränsen. Globala leverantörer som skapats manuellt i Admin Dashboard rörs aldrig. Ett projekt kan fortfarande lägga till en egen leverantör under **Projektinställningar → AI → LLM-leverantörer**, och en leverantör som projektet äger går alltid först.
 
 ## Leverantörer som stöds
 

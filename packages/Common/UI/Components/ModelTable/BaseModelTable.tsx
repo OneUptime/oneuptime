@@ -224,6 +224,7 @@ import useCustomFieldColumns, {
   CustomFieldColumnsResult,
 } from "./useCustomFieldColumns";
 import { getExportKeysFromColumn } from "./ExportFromColumns";
+import PartialEditForm from "./PartialEditForm";
 import {
   LIVE_ROWS_ARRIVED_IN_MS,
   LiveRowsHeard,
@@ -479,6 +480,8 @@ export interface BaseTableCallbacks<
      * dialog is then its copy's, filled in from it.
      */
     duplicateValues?: FormValues<TBaseModel> | undefined;
+    // The part of the row it edits that the Edit form offers (getPartialEditForm).
+    partialEditForm?: PartialEditForm | undefined;
   }) => ReactElement;
   /*
    * Reads what a row's copy starts with (DuplicateRowValues). ModelTable
@@ -777,6 +780,13 @@ export interface BaseTableProps<
    * <singular name>" as before.
    */
   editFormTitle?: ((item: TBaseModel) => string) | undefined;
+  /*
+   * For a row of which only a part is changed here, the columns its Edit form
+   * leaves out, and why. Left out, or undefined for a row, the form is whole.
+   */
+  getPartialEditForm?:
+    | ((item: TBaseModel) => PartialEditForm | undefined)
+    | undefined;
   createFormSubmitButtonText?: string | undefined;
   /*
    * What the create dialog says over its fields, and how its submit button
@@ -7978,6 +7988,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
             currentEditableItem &&
             props.editFormTitle
               ? props.editFormTitle(currentEditableItem) || undefined
+              : undefined,
+          partialEditForm:
+            modalType === ModalType.Edit && currentEditableItem
+              ? props.getPartialEditForm?.(currentEditableItem)
               : undefined,
           onBeforeCreate: async (
             item: TBaseModel,

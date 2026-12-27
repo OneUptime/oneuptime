@@ -75,7 +75,7 @@ GLOBAL_LLM_PROVIDER_MODEL_NAME=gpt-5.1
 ```
 :::
 
-La sincronizzazione è dichiarativa: cambia una variabile e il provider si adegua al riavvio successivo; rimuovi `GLOBAL_LLM_PROVIDER_TYPE` e il provider viene eliminato. I provider globali creati a mano nell'Admin Dashboard non vengono mai toccati. Un progetto può comunque aggiungere un proprio provider in **Impostazioni del progetto → IA → Provider LLM**, e un provider di proprietà del progetto ha sempre la precedenza.
+La sincronizzazione è dichiarativa: cambia una variabile e il provider si adegua al riavvio successivo; rimuovi `GLOBAL_LLM_PROVIDER_TYPE` e il provider viene eliminato. L'Admin Dashboard contrassegna questo provider, e lì si modifica solo ciò che nessuna variabile imposta, come il suo timeout di risposta. I provider globali creati a mano nell'Admin Dashboard non vengono mai toccati. Un progetto può comunque aggiungere un proprio provider in **Impostazioni del progetto → IA → Provider LLM**, e un provider di proprietà del progetto ha sempre la precedenza.
 
 ## Provider supportati
 

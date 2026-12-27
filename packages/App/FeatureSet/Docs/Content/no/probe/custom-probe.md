@@ -655,7 +655,7 @@ Så lenge OneUptime ikke kan nås, også når sonden starter før OneUptime, tar
 
 Sonden tar også vare på det sjekkene dens finner imens, og sender det med tidspunktet for hver sjekk. Et resultat venter til monitoren skal sjekkes neste gang, høyst et døgn, og utelates når et nyere følger etter. Det venter høyst `PROBE_INGEST_MAX_QUEUE_SIZE` resultater, også de bare i minnet på sonden.
 
-`PROBE_NAME` og `PROBE_DESCRIPTION` leses bare av sonder som registrerer seg selv med `REGISTER_PROBE_KEY`, som sondene en selvhostet installasjon kjører for alle prosjekter. En egendefinert sonde henter navnet og beskrivelsen sin fra dashbordet.
+`PROBE_NAME` og `PROBE_DESCRIPTION` leses bare av sonder som registrerer seg selv med `REGISTER_PROBE_KEY`, som sondene en selvhostet installasjon kjører for alle prosjekter. En slik sonde angir navnet og beskrivelsen sin på nytt hver gang den starter, så de endres i disse variablene og ikke i Admin Dashboard. En egendefinert sonde henter navnet og beskrivelsen sin fra dashbordet.
 
 ## Feilsøking
 
