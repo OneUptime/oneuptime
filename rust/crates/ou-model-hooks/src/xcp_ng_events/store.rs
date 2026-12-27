@@ -25,6 +25,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
@@ -1226,6 +1227,118 @@ async fn find_unused_pool_name(
     }
 }
 
+/// A pool as it stands, and the connection that reads it.
+struct KnownPool {
+    id: Uuid,
+    name: String,
+    collection_method: Option<String>,
+    connection_id: Option<String>,
+    connection_name: Option<String>,
+}
+
+impl KnownPool {
+    fn read_by(&self) -> XcpNgPoolReadBy<'_> {
+        XcpNgPoolReadBy {
+            collection_method: self.collection_method.as_deref(),
+            xcp_ng_connection_id: self.connection_id.as_deref(),
+        }
+    }
+}
+
+/// The project's pools of these identifiers, by them.
+async fn known_pools(
+    pool: &PgPool,
+    project_id: Uuid,
+    identifiers: &[String],
+) -> Result<HashMap<String, KnownPool>, String> {
+    let rows = sqlx::query(
+        r#"SELECT p."_id", p."name", p."poolIdentifier", p."collectionMethod",
+                  p."xcpNgConnectionId"::text AS "connectionId", c."name" AS "connectionName"
+           FROM "XcpNgPool" p
+           LEFT JOIN "XcpNgConnection" c ON c."_id" = p."xcpNgConnectionId"
+           WHERE p."projectId" = $1
+             AND LOWER(p."poolIdentifier") = ANY($2::text[])
+             AND p."deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(identifiers)
+    .fetch_all(pool)
+    .await;
+    let read = |row: &PgRow| -> Result<(String, KnownPool), sqlx::Error> {
+        let identifier: String = row.try_get("poolIdentifier")?;
+        let known = KnownPool {
+            id: row.try_get("_id")?,
+            name: row.try_get("name")?,
+            collection_method: row.try_get("collectionMethod")?,
+            connection_id: row.try_get("connectionId")?,
+            connection_name: row.try_get("connectionName")?,
+        };
+        Ok((normalize_pool_identifier(&identifier), known))
+    };
+    rows.and_then(|rows| rows.iter().map(read).collect())
+        .map_err(|e| e.to_string())
+}
+
+/// A probe's connection that is given the pools it reports.
+struct PoolReader<'a> {
+    pool: &'a PgPool,
+    service: &'a PgService,
+    project_id: Uuid,
+    connection_id: String,
+    connection_name: &'a str,
+    is_xen_orchestra: bool,
+}
+
+impl PoolReader<'_> {
+    async fn create(&self, identifier: &str, reported_name: Option<&str>) -> Result<(), String> {
+        let desired = default_pool_name(reported_name, identifier);
+        let name = find_unused_pool_name(self.pool, self.project_id, &desired, identifier).await?;
+        let mut data = Map::from_iter([
+            ("projectId".to_string(), json!(self.project_id)),
+            ("poolIdentifier".to_string(), json!(identifier)),
+            (
+                "name".to_string(),
+                json!(truncate_chars(&name, SHORT_TEXT_MAX_CHARS)),
+            ),
+            ("collectionMethod".to_string(), json!("Probe")),
+            ("xcpNgConnectionId".to_string(), json!(self.connection_id)),
+        ]);
+        let orchestra = self.is_xen_orchestra.then_some(self.connection_name);
+        for (column, said) in [
+            ("reportedName", reported_name),
+            ("xenOrchestraName", orchestra),
+        ] {
+            if let Some(said) = said.map(str::trim).filter(|said| !said.is_empty()) {
+                let said = truncate_chars(said, SHORT_TEXT_MAX_CHARS);
+                data.insert(column.to_string(), json!(said));
+            }
+        }
+        let table = find_table("XcpNgPool").ok_or("the schema has no table XcpNgPool")?;
+        let created = self
+            .service
+            .create(table, data, &InteractionProps::root(), vec![])
+            .await;
+        created.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    async fn take_over(&self, known: &KnownPool) -> Result<(), String> {
+        let mut data = Map::from_iter([
+            ("collectionMethod".to_string(), json!("Probe")),
+            ("xcpNgConnectionId".to_string(), json!(self.connection_id)),
+            ("agentVersion".to_string(), Value::Null),
+        ]);
+        if !self.is_xen_orchestra {
+            data.insert("xenOrchestraName".to_string(), Value::Null);
+        }
+        let table = find_table("XcpNgPool").ok_or("the schema has no table XcpNgPool")?;
+        let taken = self
+            .service
+            .update_one_by_id(table, known.id, data, None, &InteractionProps::root())
+            .await;
+        taken.map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 /// Assigns reported pools to an XCP-ng probe connection: creates unseen pools, takes over
 /// agent-collected or unowned pools, keeps owned pools, and warns on pools owned by another
 /// connection or explicitly switched back to the XCP-ng Agent
@@ -1240,194 +1353,77 @@ pub async fn assign_pools_to_connection_pg(
     reported_pools: &[ReportedXcpNgPool],
 ) -> Result<PoolAssignmentResult, String> {
     let mut result = PoolAssignmentResult::default();
-    let mut reported: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut reported: BTreeMap<String, Option<&str>> = BTreeMap::new();
     for entry in reported_pools {
-        let ident = normalize_pool_identifier(&entry.pool_identifier);
-        if !ident.is_empty() && !reported.contains_key(&ident) {
-            reported.insert(ident, entry.reported_name.clone());
+        let identifier = normalize_pool_identifier(&entry.pool_identifier);
+        if !identifier.is_empty() {
+            let name = entry.reported_name.as_deref();
+            reported.entry(identifier).or_insert(name);
         }
     }
     if reported.is_empty() {
         return Ok(result);
     }
-
-    let idents: Vec<String> = reported.keys().cloned().collect();
-    let existing_rows = sqlx::query(
-        r#"SELECT p."_id", p."name", p."poolIdentifier", p."collectionMethod",
-                  p."xcpNgConnectionId", c."name" AS "connectionName"
-           FROM "XcpNgPool" p
-           LEFT JOIN "XcpNgConnection" c ON c."_id" = p."xcpNgConnectionId"
-           WHERE p."projectId" = $1
-             AND LOWER(p."poolIdentifier") = ANY($2::text[])
-             AND p."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&idents)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    struct ExistingPoolRow {
-        id: Uuid,
-        name: String,
-        collection_method: Option<String>,
-        xcp_ng_connection_id: Option<String>,
-        other_connection_name: Option<String>,
-    }
-
-    let mut by_ident: HashMap<String, ExistingPoolRow> = HashMap::new();
-    for row in existing_rows {
-        let id: Uuid = row.try_get("_id").map_err(|e| e.to_string())?;
-        let name: String = row.try_get("name").map_err(|e| e.to_string())?;
-        let pool_ident: String = row.try_get("poolIdentifier").map_err(|e| e.to_string())?;
-        let collection_method: Option<String> =
-            row.try_get("collectionMethod").map_err(|e| e.to_string())?;
-        let conn_uuid: Option<Uuid> = row
-            .try_get("xcpNgConnectionId")
-            .map_err(|e| e.to_string())?;
-        let other_connection_name: Option<String> =
-            row.try_get("connectionName").map_err(|e| e.to_string())?;
-        by_ident.insert(
-            normalize_pool_identifier(&pool_ident),
-            ExistingPoolRow {
-                id,
-                name,
-                collection_method,
-                xcp_ng_connection_id: conn_uuid.map(|u| u.to_string()),
-                other_connection_name,
-            },
-        );
-    }
-
-    let Some(pool_table) = find_table("XcpNgPool") else {
-        return Err("the schema has no table XcpNgPool".to_string());
+    let reader = PoolReader {
+        pool,
+        service,
+        project_id,
+        connection_id: connection_id.to_string(),
+        connection_name,
+        is_xen_orchestra: connection_type == XcpNgEventSource::XenOrchestra,
     };
-    let root_props = InteractionProps::root();
-    let conn_id_str = connection_id.to_string();
-    let is_xo = connection_type == XcpNgEventSource::XenOrchestra;
+    let decide = |known: Option<&KnownPool>| {
+        decide_pool_assignment(known.map(KnownPool::read_by), &reader.connection_id)
+    };
+    let identifiers: Vec<String> = reported.keys().cloned().collect();
+    let mut known = known_pools(pool, project_id, &identifiers).await?;
 
-    for (pool_identifier, reported_name) in reported {
-        let existing = by_ident.get(&pool_identifier);
-        let decision = decide_pool_assignment(
-            existing.map(|p| XcpNgPoolReadBy {
-                collection_method: p.collection_method.as_deref(),
-                xcp_ng_connection_id: p.xcp_ng_connection_id.as_deref(),
-            }),
-            &conn_id_str,
-        );
-
-        let write_result: Result<(), String> = match decision {
-            XcpNgPoolAssignmentDecision::Create => {
-                let desired = default_pool_name(reported_name.as_deref(), &pool_identifier);
-                let unused_name =
-                    find_unused_pool_name(pool, project_id, &desired, &pool_identifier).await?;
-                let mut data = Map::new();
-                data.insert("projectId".to_string(), json!(project_id.to_string()));
-                data.insert("poolIdentifier".to_string(), json!(pool_identifier));
-                data.insert(
-                    "name".to_string(),
-                    json!(truncate_chars(&unused_name, SHORT_TEXT_MAX_CHARS)),
-                );
-                data.insert("collectionMethod".to_string(), json!("Probe"));
-                data.insert("xcpNgConnectionId".to_string(), json!(conn_id_str));
-                if let Some(rname) = reported_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    data.insert(
-                        "reportedName".to_string(),
-                        json!(truncate_chars(rname, SHORT_TEXT_MAX_CHARS)),
-                    );
-                }
-                if is_xo && !connection_name.trim().is_empty() {
-                    data.insert(
-                        "xenOrchestraName".to_string(),
-                        json!(truncate_chars(connection_name.trim(), SHORT_TEXT_MAX_CHARS)),
-                    );
-                }
-                match service.create(pool_table, data, &root_props, vec![]).await {
-                    Ok(_) => Ok(()),
-                    Err(err) => {
-                        // Tolerate concurrent insert race on (projectId, poolIdentifier).
-                        let raced: bool = sqlx::query_scalar(
-                            r#"SELECT EXISTS(
-                                   SELECT 1 FROM "XcpNgPool"
-                                   WHERE "projectId" = $1
-                                     AND LOWER("poolIdentifier") = $2
-                                     AND "deletedAt" IS NULL
-                               )"#,
-                        )
-                        .bind(project_id)
-                        .bind(&pool_identifier)
-                        .fetch_one(pool)
-                        .await
-                        .unwrap_or(false);
-                        if raced {
-                            Ok(())
-                        } else {
-                            Err(err.to_string())
-                        }
-                    }
-                }
+    for (identifier, reported_name) in reported {
+        let mut decision = decide(known.get(&identifier));
+        let mut written = Ok(());
+        if decision == XcpNgPoolAssignmentDecision::Create {
+            written = reader.create(&identifier, reported_name).await;
+            if written.is_err() {
+                // Another connection or an agent may have reported it at the same moment: then
+                // it stands as that one created it.
+                let this_one = std::slice::from_ref(&identifier);
+                known.extend(known_pools(pool, project_id, this_one).await?);
+                decision = decide(known.get(&identifier));
             }
-            XcpNgPoolAssignmentDecision::TakeOver => {
-                if let Some(existing_row) = existing {
-                    let mut data = Map::new();
-                    data.insert("collectionMethod".to_string(), json!("Probe"));
-                    data.insert("xcpNgConnectionId".to_string(), json!(conn_id_str));
-                    data.insert("agentVersion".to_string(), Value::Null);
-                    if !is_xo {
-                        data.insert("xenOrchestraName".to_string(), Value::Null);
-                    }
-                    service
-                        .update_one_by_id(pool_table, existing_row.id, data, None, &root_props)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                } else {
-                    Ok(())
-                }
-            }
-            XcpNgPoolAssignmentDecision::Keep => Ok(()),
-            XcpNgPoolAssignmentDecision::LeaveToAgent => {
-                let label = existing
-                    .map(|p| p.name.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&pool_identifier);
-                result.warnings.push(format!(
+        }
+        if let Some(known) = known.get(&identifier) {
+            let label = Some(known.name.as_str()).filter(|name| !name.is_empty());
+            let label = label.unwrap_or(&identifier);
+            written = Ok(());
+            match decision {
+                XcpNgPoolAssignmentDecision::Create | XcpNgPoolAssignmentDecision::Keep => {}
+                XcpNgPoolAssignmentDecision::TakeOver => written = reader.take_over(known).await,
+                XcpNgPoolAssignmentDecision::LeaveToAgent => result.warnings.push(format!(
                     "{label} was switched back to the XCP-ng Agent on its Settings, so this connection leaves it to the agent."
-                ));
-                Ok(())
+                )),
+                XcpNgPoolAssignmentDecision::LeaveToOtherConnection => {
+                    let other = known.connection_name.as_deref();
+                    let other = other
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("another connection");
+                    result.warnings.push(format!(
+                        "{label} is read through {other}, so this connection leaves it alone."
+                    ));
+                }
             }
-            XcpNgPoolAssignmentDecision::LeaveToOtherConnection => {
-                let label = existing
-                    .map(|p| p.name.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&pool_identifier);
-                let other = existing
-                    .and_then(|p| p.other_connection_name.as_deref())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("another connection");
-                result.warnings.push(format!(
-                    "{label} is read through {other}, so this connection leaves it alone."
-                ));
-                Ok(())
-            }
-        };
+        }
 
-        if let Err(err) = write_result {
+        if let Err(err) = written {
             tracing::error!(
-                pool_identifier = %pool_identifier,
+                pool_identifier = %identifier,
                 xcp_ng_connection_id = %connection_id,
                 error = %err,
                 "Could not assign XCP-ng pool to connection"
             );
             continue;
         }
-
         if is_pool_kept(decision) {
-            result.pool_ids_to_keep.insert(pool_identifier);
+            result.pool_ids_to_keep.insert(identifier);
         }
     }
 
@@ -1443,49 +1439,20 @@ pub async fn find_pool_identifiers_read_by_connection_pg(
     xcp_ng_connection_id: Uuid,
     pool_identifiers: &[String],
 ) -> Result<HashSet<String>, String> {
-    let named: Vec<String> = pool_identifiers
+    let named: HashSet<String> = pool_identifiers
         .iter()
-        .map(|s| normalize_pool_identifier(s))
-        .filter(|s| !s.is_empty())
-        .collect::<HashSet<_>>()
-        .into_iter()
+        .map(|identifier| normalize_pool_identifier(identifier))
+        .filter(|identifier| !identifier.is_empty())
         .collect();
     if named.is_empty() {
         return Ok(HashSet::new());
     }
-
-    let rows = sqlx::query(
-        r#"SELECT "poolIdentifier", "collectionMethod", "xcpNgConnectionId"
-           FROM "XcpNgPool"
-           WHERE "projectId" = $1
-             AND LOWER("poolIdentifier") = ANY($2::text[])
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(&named)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let conn_id_str = xcp_ng_connection_id.to_string();
-    let mut kept = HashSet::new();
-    for row in rows {
-        let pool_ident: String = row.try_get("poolIdentifier").map_err(|e| e.to_string())?;
-        let method: Option<String> = row.try_get("collectionMethod").map_err(|e| e.to_string())?;
-        let conn_uuid: Option<Uuid> = row
-            .try_get("xcpNgConnectionId")
-            .map_err(|e| e.to_string())?;
-        let conn_str = conn_uuid.map(|u| u.to_string());
-        let decision = decide_pool_assignment(
-            Some(XcpNgPoolReadBy {
-                collection_method: method.as_deref(),
-                xcp_ng_connection_id: conn_str.as_deref(),
-            }),
-            &conn_id_str,
-        );
-        if decision == XcpNgPoolAssignmentDecision::Keep {
-            kept.insert(normalize_pool_identifier(&pool_ident));
-        }
-    }
-    Ok(kept)
+    let named: Vec<String> = named.into_iter().collect();
+    let connection_id = xcp_ng_connection_id.to_string();
+    let mut known = known_pools(pool, project_id, &named).await?;
+    known.retain(|_, known| {
+        decide_pool_assignment(Some(known.read_by()), &connection_id)
+            == XcpNgPoolAssignmentDecision::Keep
+    });
+    Ok(known.into_keys().collect())
 }

@@ -1237,3 +1237,93 @@ async fn xcp_ng_pg_pools_store_assignment_attach_ingest_and_record_builders_cove
 
     Ok(())
 }
+
+/// A pool that is reported twice at the same moment for the first time is created once, and the
+/// other report finds it as if it had been there before.
+#[tokio::test]
+async fn a_pool_reported_twice_at_once_is_read_by_whoever_created_it() -> TestResult {
+    let (_db, pg) = ou_testkit::or_skip!(fresh_db().await?);
+    let (project, _) = seed_project_and_pool(&pg, "an-older-one").await?;
+    let [this_one, another, deleted] = [(); 3].map(|()| Uuid::new_v4());
+    for (id, name) in [(this_one, "Berlin"), (another, "Orchestra")] {
+        sqlx::query(
+            r#"INSERT INTO "XcpNgConnection"
+                 ("_id", "version", "projectId", "name", "connectionType", "address")
+               VALUES ($1, 1, $2, $3, 'Xapi', 'https://xcp.example.com')"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .execute(&pg)
+        .await?;
+    }
+    let executor = Arc::new(SqlxPgExecutor::new(pg.clone(), None));
+    let service = PgService::new(executor, PgServiceConfig::default());
+    let report = async |connection: Uuid, identifier: &str, pool_name: &str| {
+        let reported = [ReportedXcpNgPool {
+            pool_identifier: identifier.to_ascii_uppercase(),
+            reported_name: Some(pool_name.to_string()),
+        }];
+        let kind = XcpNgEventSource::Xapi;
+        assign_pools_to_connection_pg(
+            &pg, &service, project, connection, "Berlin", kind, &reported,
+        )
+        .await
+        .map_err(std::io::Error::other)
+    };
+
+    for (identifier, pool_name, method, created_by, is_kept, warned) in [
+        ("by-itself", "Rack 1", "Probe", Some(this_one), true, ""),
+        ("by-an-agent", "Rack 2", "Agent", None, true, ""),
+        (
+            "by-another",
+            "Rack 3",
+            "Probe",
+            Some(another),
+            false,
+            "Rack 3 is read through Orchestra, so this connection leaves it alone.",
+        ),
+    ] {
+        let mut other_report = pg.begin().await?;
+        sqlx::query(
+            r#"INSERT INTO "XcpNgPool" ("_id", "version", "projectId", "name", "slug",
+                   "poolIdentifier", "collectionMethod", "xcpNgConnectionId")
+               VALUES (gen_random_uuid(), 1, $1, $2, $3, $3, $4, $5)"#,
+        )
+        .bind(project)
+        .bind(pool_name)
+        .bind(identifier)
+        .bind(method)
+        .bind(created_by)
+        .execute(&mut *other_report)
+        .await?;
+        let land = async {
+            ou_testkit::until_a_statement_waits(&pg).await?;
+            other_report.commit().await?;
+            TestResult::Ok(())
+        };
+        let (assigned, landed) = tokio::join!(report(this_one, identifier, pool_name), land);
+        landed?;
+        let assigned = assigned?;
+        assert_eq!(assigned.pool_ids_to_keep.contains(identifier), is_kept);
+        assert_eq!(assigned.warnings.concat(), warned, "{identifier}");
+        let read_by: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT "collectionMethod", "xcpNgConnectionId" FROM "XcpNgPool"
+               WHERE "poolIdentifier" = $1"#,
+        )
+        .bind(identifier)
+        .fetch_all(&pg)
+        .await?;
+        let reader = if is_kept { this_one } else { another };
+        assert_eq!(
+            read_by,
+            [("Probe".to_string(), Some(reader))],
+            "{identifier}"
+        );
+    }
+
+    // One that cannot be created, as its connection is deleted, is left out.
+    let assigned = report(deleted, "of-nobody", "Rack 4").await?;
+    assert!(assigned.pool_ids_to_keep.is_empty() && assigned.warnings.is_empty());
+    Ok(())
+}
