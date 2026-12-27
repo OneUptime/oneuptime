@@ -438,18 +438,14 @@ impl RbacEngine {
         held: &HeldPermissions,
     ) -> Option<String> {
         let target_read = target.read_permissions();
-        if let Some((blocked, teams)) = held.find_table_wide_block(target_read) {
-            let title = permission_display_title(&blocked);
-            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
-            return Some(format!("{}.", block_refusal_clause(title, &team_refs)));
+        if let Some(clause) = held.block_clause(target_read) {
+            return Some(format!("{clause}."));
         }
         if let Some(parent_rule) = parent_access_rule(target) {
             if let Some(parent) = find_table(&parent_rule.parent_table) {
                 let parent_read = parent.read_permissions();
-                if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
-                    let title = permission_display_title(&blocked);
-                    let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
-                    return Some(format!("{}.", block_refusal_clause(title, &team_refs)));
+                if let Some(clause) = held.block_clause(parent_read) {
+                    return Some(format!("{clause}."));
                 }
                 let parent_wc = operational_wildcard_for(parent, DatabaseRequestType::Read);
                 if !held.is_granted_any(parent_read, parent_wc)

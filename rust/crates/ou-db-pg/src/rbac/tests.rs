@@ -2951,6 +2951,14 @@ fn a_refused_write_names_the_block_or_the_missing_read() -> Result<(), Box<dyn s
         ),
         (
             vec![
+                UserPermission::allow("WorkflowAdmin"),
+                blocked("WorkflowAdmin"),
+                UserPermission::block("WorkflowAdmin").with_team(T2, Some("Security")),
+            ],
+            "You are not authorized to {verb} Workflow because Workflow Admin is in the \"Ops\", \"Security\" teams' permission block list.",
+        ),
+        (
+            vec![
                 UserPermission::allow("EditWorkflow"),
                 UserPermission::allow("DeleteWorkflow"),
             ],

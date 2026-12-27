@@ -338,37 +338,6 @@ pub(crate) fn is_excluded_for_read_with_props(col_name: &str, props: &Interactio
     }
 }
 
-/// Formats Node's `TablePermission.checkTableLevelBlockPermissions` refusal for the first matching
-/// table-wide block row in `held` (preferring row order in `held.rows`, then `accepted` order).
-fn find_table_block_refusal(
-    held: &HeldPermissions,
-    accepted: &[&str],
-    op: DatabaseRequestType,
-    singular_name: &str,
-) -> Option<String> {
-    if let Some(row) = held.rows.iter().find(|row| {
-        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
-    }) {
-        let title = permission_display_title(&row.permission);
-        let teams: Vec<&str> = row.team_name.as_deref().into_iter().collect();
-        return Some(format!(
-            "You are not authorized to {} {} because {}.",
-            op.verb(),
-            singular_name,
-            block_refusal_clause(title, &teams)
-        ));
-    }
-    let (blocked_perm, teams) = held.find_table_wide_block(accepted)?;
-    let title = permission_display_title(&blocked_perm);
-    let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
-    Some(format!(
-        "You are not authorized to {} {} because {}.",
-        op.verb(),
-        singular_name,
-        block_refusal_clause(title, &team_refs)
-    ))
-}
-
 /// `table`'s own labels: their join table, and its columns naming the record and the label.
 /// `None` for a model that carries no labels.
 pub(crate) fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String, String)> {
@@ -849,6 +818,17 @@ impl HeldPermissions {
             }
         }
         None
+    }
+
+    /// The words for the block that takes one of `accepted` away on every record, with each team
+    /// that sets it. `None` when none does.
+    pub fn block_clause(&self, accepted: &[&str]) -> Option<String> {
+        let (blocked, teams) = self.find_table_wide_block(accepted)?;
+        let teams: Vec<&str> = teams.iter().map(String::as_str).collect();
+        Some(block_refusal_clause(
+            permission_display_title(&blocked),
+            &teams,
+        ))
     }
 
     /// Whether a column or relation of `table` that `readers` read is one the caller reads (Node's
