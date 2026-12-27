@@ -168,22 +168,7 @@ impl PostgresDatabases {
         .fetch_one(&mut connection)
         .await?;
         let _ = connection.close().await;
-        let version_num: i32 = row.get("version_num");
-        let version: String = row.get("version");
-        Ok(PostgresServerInfo {
-            major: get_postgres_major(u32::try_from(version_num).unwrap_or(0)),
-            version: version
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_string(),
-            database: row.get("database"),
-            size_in_bytes: row.get("size"),
-            user: row.get("user_name"),
-            is_superuser: row.get("is_superuser"),
-            can_create_databases: row.get("can_create_databases"),
-            encoding: row.get("encoding"),
-        })
+        postgres_server_info_from_row(&row)
     }
 
     /// What `database` holds.
@@ -414,6 +399,27 @@ async fn rename(connection: &mut PgConnection, from: &str, to: &str) -> Result<(
     .map(|_| ())
 }
 
+fn postgres_server_info_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<PostgresServerInfo, sqlx::Error> {
+    let version_num: i32 = row.try_get("version_num")?;
+    let version: String = row.try_get("version")?;
+    Ok(PostgresServerInfo {
+        major: get_postgres_major(u32::try_from(version_num).unwrap_or(0)),
+        version: version
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        database: row.try_get("database")?,
+        size_in_bytes: row.try_get("size")?,
+        user: row.try_get("user_name")?,
+        is_superuser: row.try_get("is_superuser")?,
+        can_create_databases: row.try_get("can_create_databases")?,
+        encoding: row.try_get("encoding")?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +457,16 @@ mod tests {
         let refused = sqlx::Error::Protocol("permission denied".to_string());
         let why = refused.to_string();
         assert_eq!(waits(passed, Err(refused)), Err(format!("{said} ({why})")));
+    }
+
+    #[tokio::test]
+    async fn server_info_row_reader_returns_error_on_missing_column_without_panicking(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let bad_row = sqlx::query(r#"SELECT 1 AS "wrong""#)
+            .fetch_one(&pool)
+            .await?;
+        assert!(postgres_server_info_from_row(&bad_row).is_err());
+        Ok(())
     }
 }
