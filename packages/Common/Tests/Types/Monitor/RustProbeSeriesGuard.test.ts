@@ -1,0 +1,119 @@
+import {
+  VMwareMetricDefinition,
+  getAllVMwareMetrics,
+} from "../../../Types/Monitor/VMwareMetricCatalog";
+import {
+  XcpNgMetricDefinition,
+  getAllXcpNgMetrics,
+} from "../../../Types/Monitor/XcpNgMetricCatalog";
+import {
+  POWERMAX_LABELS,
+  POWERMAX_METRICS,
+} from "../../../Types/StorageArray/Platforms/Dell/PowerMax/PowerMaxSeries";
+import {
+  HPE_NIMBLE_LABELS,
+  HPE_NIMBLE_METRICS,
+} from "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleSeries";
+import {
+  HPE_WSAPI_LABELS,
+  HPE_WSAPI_METRICS,
+} from "../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiSeries";
+import { readRustModuleSource } from "../../Helpers/RustSource";
+import { describe, expect, test } from "@jest/globals";
+import path from "path";
+
+/*
+ * A PROBE SENDS THE SERIES THE MONITOR FORMS AND THE PAGES KNOW.
+ *
+ * A probe reads a vCenter, an XCP-ng pool and many storage arrays by itself,
+ * and names what it sends. The forms, the alert templates and the pages know
+ * the same series, and their labels, from Types. A name that one of the two
+ * has alone finds no reading: the monitor is made, never opens an incident,
+ * and nothing says so.
+ */
+
+const PROBE: string = path.resolve(
+  __dirname,
+  "../../../../../rust/crates/ou-probe/src",
+);
+
+// OneUptime's agent sends these, where its collector is told to; a probe does not.
+const VMWARE_SERIES_OF_THE_AGENT_ALONE: Array<string> = [
+  "vcenter.host.memory.active",
+  "vcenter.host.memory.ballooned",
+  "vcenter.host.memory.granted",
+  "vcenter.vm.cpu.time",
+  "vcenter.vm.memory.granted",
+  "vcenter.vm.network.broadcast.packet.rate",
+  "vcenter.vm.network.multicast.packet.rate",
+];
+
+// The server works out the "oneuptime." series itself.
+const vmware: Array<string> = getAllVMwareMetrics()
+  .map((metric: VMwareMetricDefinition): string => {
+    return metric.metricName;
+  })
+  .filter((name: string): boolean => {
+    return !name.startsWith("oneuptime.");
+  });
+
+/*
+ * The server works out "xcp_ng." series itself, and XOSTOR's come from Xen
+ * Orchestra's own plugin. The probe adds "xcp_" to the names it holds.
+ */
+const xcpNg: Array<string> = getAllXcpNgMetrics()
+  .map((metric: XcpNgMetricDefinition): string => {
+    return metric.metricName;
+  })
+  .filter((name: string): boolean => {
+    return name.startsWith("xcp_") && !/^xcp_(ng\.|xostor_)/.test(name);
+  })
+  .map((name: string): string => {
+    return name.slice("xcp_".length);
+  });
+
+const READ_BY_A_PROBE: Array<[string, string, Array<string>, Array<string>]> = [
+  ["a vCenter", "vmware", vmware, VMWARE_SERIES_OF_THE_AGENT_ALONE],
+  ["an XCP-ng pool", "xcp_ng", xcpNg, []],
+  [
+    "a Dell PowerMax",
+    "storage_array/powermax.rs",
+    [...Object.values(POWERMAX_METRICS), ...Object.values(POWERMAX_LABELS)],
+    [],
+  ],
+  [
+    "an HPE Nimble or Alletra 5000/6000",
+    "storage_array/hpe_nimble.rs",
+    [...Object.values(HPE_NIMBLE_METRICS), ...Object.values(HPE_NIMBLE_LABELS)],
+    [],
+  ],
+  [
+    "an HPE 3PAR, Primera or Alletra 9000",
+    "storage_array/hpe_wsapi.rs",
+    [...Object.values(HPE_WSAPI_METRICS), ...Object.values(HPE_WSAPI_LABELS)],
+    [],
+  ],
+];
+
+describe("the series and labels a probe sends", () => {
+  test.each(READ_BY_A_PROBE)(
+    "of %s are those the forms and the pages know",
+    (
+      _what: string,
+      module: string,
+      known: Array<string>,
+      notSent: Array<string>,
+    ) => {
+      const probe: string = readRustModuleSource(path.join(PROBE, module));
+
+      expect(known.length).toBeGreaterThan(50);
+      expect(
+        known
+          .filter((name: string): boolean => {
+            return !probe.includes(`"${name}"`);
+          })
+          .sort(),
+      ).toEqual(notSent);
+    },
+  );
+});
