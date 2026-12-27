@@ -25,8 +25,9 @@ import {
  * monitor, and every field the row rule reads (utils/monitorHealth) - the
  * flags that say nothing checks it, whether anything has measured it yet,
  * when it was created and how often it is checked - so the app says of it
- * what the web says: Waiting for data, No results yet, Paused, Probes Not
- * Enabled or Probes Disconnected where no check stands behind its status.
+ * what the web says: Waiting for data, No results yet, Paused, No Probe
+ * Enabled, Probes Disconnected or No Probe Can Check where no check stands
+ * behind its status.
  */
 function getMonitorSelect(withProjectId: boolean): Record<string, unknown> {
   const rowStatusSelect: Record<string, unknown> = getMonitorRowStatusSelect();
@@ -46,10 +47,8 @@ function getMonitorSelect(withProjectId: boolean): Record<string, unknown> {
 }
 
 /*
- * What the app read before, for a server older than Monitor.firstMeasuredAt
- * (#8899): such a server refuses a select that names a column it does not
- * have, as a bad request. Its monitors are read without firstMeasuredAt, so
- * each one says its status as it always did.
+ * What the app read before Monitor.firstMeasuredAt (#8899), for a server
+ * older than it: each monitor then says its status as it always did.
  */
 function getLegacyMonitorSelect(
   withProjectId: boolean,
@@ -71,6 +70,23 @@ function getLegacyMonitorSelect(
   };
 }
 
+/*
+ * What monitors are read with, the newest server's select first. A server
+ * refuses a select that names a column it does not have, as a bad request,
+ * and is asked again with the next.
+ */
+function getMonitorSelects(
+  withProjectId: boolean,
+): Array<Record<string, unknown>> {
+  const select: Record<string, unknown> = getMonitorSelect(withProjectId);
+
+  return [
+    { ...select, noProbeCanCheckReason: true },
+    select,
+    getLegacyMonitorSelect(withProjectId),
+  ];
+}
+
 // A page of monitors, read as the row rule needs them, or as before.
 async function postMonitorList(data: {
   projectId: string;
@@ -89,15 +105,21 @@ async function postMonitorList(data: {
     );
   };
 
-  try {
-    return await post(getMonitorSelect(data.withProjectId));
-  } catch (error: unknown) {
-    if (!isRefusedSelect(error)) {
-      throw error;
-    }
+  const selects: Array<Record<string, unknown>> = getMonitorSelects(
+    data.withProjectId,
+  );
 
-    return await post(getLegacyMonitorSelect(data.withProjectId));
+  for (const select of selects.slice(0, -1)) {
+    try {
+      return await post(select);
+    } catch (error: unknown) {
+      if (!isRefusedSelect(error)) {
+        throw error;
+      }
+    }
   }
+
+  return await post(selects[selects.length - 1]!);
 }
 
 /*

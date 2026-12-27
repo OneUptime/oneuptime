@@ -377,6 +377,22 @@ describe("getMonitorRowStatus: what a row says (#8961)", () => {
       isProductWords: true,
       tone: "danger",
     });
+    // Measured or not, and whatever its last status was.
+    for (const firstMeasuredAt of [null, "2026-11-01T00:00:00.000Z"]) {
+      expect(
+        rowOf(
+          neverChecked({
+            firstMeasuredAt,
+            noProbeCanCheckReason: "It has no browser.",
+          }),
+        ),
+      ).toEqual({
+        kind: "NoProbeCanCheck",
+        text: "No Probe Can Check",
+        isProductWords: true,
+        tone: "danger",
+      });
+    }
   });
 
   test("a monitor something has measured says its own status, in its own colour", () => {
@@ -451,6 +467,7 @@ describe("getMonitorRowStatus: what a row says (#8961)", () => {
         "MonitoringOff",
         "NoProbeEnabled",
         "ProbesDisconnected",
+        "NoProbeCanCheck",
         "PausedBeforeFirstCheck",
         "NoResultsYet",
         "WaitingForData",
@@ -493,6 +510,14 @@ describe("getMonitorHealth: an operational status no check stands behind is Not 
       {
         firstMeasuredAt: "2026-11-01T00:00:00.000Z",
         isAllProbesDisconnectedFromThisMonitor: true,
+      },
+      "notChecked",
+    ],
+    [
+      "none of its probes can check it",
+      {
+        firstMeasuredAt: "2026-11-01T00:00:00.000Z",
+        noProbeCanCheckReason: "It has no browser.",
       },
       "notChecked",
     ],

@@ -245,6 +245,7 @@ describe("fetchMonitors", () => {
       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
       "isNoProbeEnabledOnThisMonitor",
       "isAllProbesDisconnectedFromThisMonitor",
+      "noProbeCanCheckReason",
       "monitorType",
       "firstMeasuredAt",
       "createdAt",
@@ -260,6 +261,7 @@ describe("fetchMonitors", () => {
     expect(Object.keys(select).sort()).toEqual(
       [
         ...Object.keys(getMonitorRowStatusSelect()),
+        "noProbeCanCheckReason",
         "_id",
         "name",
         "description",
@@ -317,13 +319,13 @@ describe("fetchMonitors", () => {
   });
 });
 
-describe("A server older than Monitor.firstMeasuredAt", () => {
+describe("A server older than a column the row rule reads", () => {
   /*
-   * A server before #8899 has no firstMeasuredAt, and refuses a select that
-   * names a column it does not have as a bad request ("Invalid select
-   * clause. Cannot select on ..."). The Monitors screen and a monitor's own
-   * screen must not then fail: they read the monitors as they always did,
-   * and each says its status as it always did.
+   * A server refuses a select that names a column it does not have as a bad
+   * request ("Invalid select clause. Cannot select on ..."). The Monitors
+   * screen and a monitor's own screen must not then fail: they read the
+   * monitors without noProbeCanCheckReason, and from a server before #8899,
+   * which has no firstMeasuredAt either, as they always did.
    */
   const LEGACY_SELECT: Record<string, unknown> = {
     _id: true,
@@ -353,9 +355,24 @@ describe("A server older than Monitor.firstMeasuredAt", () => {
     ] as Record<string, unknown>;
   }
 
-  test("the list is read once more, as before, when the row rule's select is refused", async () => {
+  test("a server that does not say why no probe can check is asked for all the rest", async () => {
+    postMock
+      .mockRejectedValueOnce(axiosError(400))
+      .mockResolvedValueOnce({ data: makeListResponse([makeMonitor()]) });
+
+    await fetchMonitors(PROJECT_ID);
+
+    expect(postMock).toHaveBeenCalledTimes(2);
+    const { noProbeCanCheckReason, ...rest } = selectOf(0);
+    expect(noProbeCanCheckReason).toBe(true);
+    expect(selectOf(1)).toEqual(rest);
+    expect(rest["firstMeasuredAt"]).toBe(true);
+  });
+
+  test("the list is read as before when the row rule's select is refused", async () => {
     const monitor: MonitorItem = makeMonitor();
     postMock
+      .mockRejectedValueOnce(axiosError(400))
       .mockRejectedValueOnce(axiosError(400))
       .mockResolvedValueOnce({ data: makeListResponse([monitor]) });
 
@@ -364,9 +381,8 @@ describe("A server older than Monitor.firstMeasuredAt", () => {
       limit: 10,
     });
 
-    expect(postMock).toHaveBeenCalledTimes(2);
-    expect(selectOf(0)["firstMeasuredAt"]).toBe(true);
-    expect(selectOf(1)).toEqual({ ...LEGACY_SELECT, projectId: true });
+    expect(postMock).toHaveBeenCalledTimes(3);
+    expect(selectOf(2)).toEqual({ ...LEGACY_SELECT, projectId: true });
     // The same page of the same monitors, in the same project and order.
     for (const call of postMock.mock.calls) {
       expect(call[0]).toBe("/api/monitor/get-list?skip=20&limit=10");
@@ -381,9 +397,10 @@ describe("A server older than Monitor.firstMeasuredAt", () => {
     expect(result.data).toEqual([monitor]);
   });
 
-  test("a monitor is read once more, as before, when the row rule's select is refused", async () => {
+  test("a monitor is read as before when the row rule's select is refused", async () => {
     const monitor: MonitorItem = makeMonitor();
     postMock
+      .mockRejectedValueOnce(axiosError(400))
       .mockRejectedValueOnce(axiosError(400))
       .mockResolvedValueOnce({ data: makeListResponse([monitor]) });
 
@@ -392,10 +409,10 @@ describe("A server older than Monitor.firstMeasuredAt", () => {
       MONITOR_ID,
     );
 
-    expect(postMock).toHaveBeenCalledTimes(2);
-    expect(selectOf(1)).toEqual(LEGACY_SELECT);
+    expect(postMock).toHaveBeenCalledTimes(3);
+    expect(selectOf(2)).toEqual(LEGACY_SELECT);
     expect(
-      (postMock.mock.calls[1]![1] as Record<string, unknown>)["query"],
+      (postMock.mock.calls[2]![1] as Record<string, unknown>)["query"],
     ).toEqual({ _id: MONITOR_ID });
     expect(result).toEqual(monitor);
   });
@@ -435,13 +452,14 @@ describe("A server older than Monitor.firstMeasuredAt", () => {
   });
 
   test("a read refused the old way too is the screen's error", async () => {
-    const second: Error = axiosError(400);
+    const last: Error = axiosError(400);
     postMock
       .mockRejectedValueOnce(axiosError(400))
-      .mockRejectedValueOnce(second);
+      .mockRejectedValueOnce(axiosError(400))
+      .mockRejectedValueOnce(last);
 
-    await expect(fetchMonitors(PROJECT_ID)).rejects.toBe(second);
-    expect(postMock).toHaveBeenCalledTimes(2);
+    await expect(fetchMonitors(PROJECT_ID)).rejects.toBe(last);
+    expect(postMock).toHaveBeenCalledTimes(3);
   });
 
   test("the counts Home reads ask for ids only, which every server has, and are not affected", async () => {
@@ -491,6 +509,7 @@ describe("fetchMonitorById", () => {
     expect(Object.keys(requestSelect()).sort()).toEqual(
       [
         ...Object.keys(getMonitorRowStatusSelect()),
+        "noProbeCanCheckReason",
         "_id",
         "name",
         "description",

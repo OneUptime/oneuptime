@@ -24,9 +24,10 @@ import {
  *     status is - the words the Monitors list, the Monitor List widget and
  *     the monitor's own page say - wherever the stored status is not one a
  *     check stands behind: Archived, Disabled, No Probe Enabled, Probes
- *     Disconnected, and - for a monitor nothing has checked yet, still in
- *     the operational status it was created in (utils/monitorFirstCheck) -
- *     Paused, No results yet or Waiting for data (issue #8961).
+ *     Disconnected, No Probe Can Check, and - for a monitor nothing has
+ *     checked yet, still in the operational status it was created in
+ *     (utils/monitorFirstCheck) - Paused, No results yet or Waiting for data
+ *     (issue #8961).
  *
  * So the Monitors screen lists no archived monitor; a monitor whose
  * monitoring is off is Disabled and never an issue whatever its last status
@@ -55,6 +56,8 @@ export type MonitorRowStatusKind =
   | "MonitoringOff"
   | "NoProbeEnabled"
   | "ProbesDisconnected"
+  // Its probes have no browser, or no pings, for it.
+  | "NoProbeCanCheck"
   // Never measured, and its checks held by an incident or maintenance.
   | "PausedBeforeFirstCheck"
   // Never measured, and its first result is overdue.
@@ -98,6 +101,8 @@ export interface MonitorHealthFields
     | undefined;
   isNoProbeEnabledOnThisMonitor?: boolean | null | undefined;
   isAllProbesDisconnectedFromThisMonitor?: boolean | null | undefined;
+  // What the probe says of why it cannot check the monitor.
+  noProbeCanCheckReason?: string | null | undefined;
   currentMonitorStatus?:
     | {
         name?: string | null | undefined;
@@ -116,6 +121,7 @@ export const MONITOR_ROW_STATUS_WORDS: Readonly<
   MonitoringOff: "Disabled",
   NoProbeEnabled: "No Probe Enabled",
   ProbesDisconnected: "Probes Disconnected",
+  NoProbeCanCheck: "No Probe Can Check",
   PausedBeforeFirstCheck: "Paused",
   NoResultsYet: "No results yet",
   WaitingForData: "Waiting for data",
@@ -133,6 +139,7 @@ export const MONITOR_ROW_STATUS_TONES: Readonly<
   MonitoringOff: "neutral",
   NoProbeEnabled: "danger",
   ProbesDisconnected: "danger",
+  NoProbeCanCheck: "danger",
   PausedBeforeFirstCheck: "neutral",
   NoResultsYet: "warning",
   WaitingForData: "neutral",
@@ -142,7 +149,8 @@ export const MONITOR_ROW_STATUS_TONES: Readonly<
  * Every field the row rule reads, as a select: the flags that say nothing
  * checks a monitor, whether anything has measured it, when it was created
  * and how often it is checked, and its status with what tells the one a
- * monitor starts in. Common's MONITOR_ROW_STATUS_SELECT, field for field. A
+ * monitor starts in. Common's MONITOR_ROW_STATUS_SELECT, field for field:
+ * noProbeCanCheckReason is not among them, as there (api/monitors adds it). A
  * fresh object each time, so nothing a caller adds to one reaches another.
  */
 export function getMonitorRowStatusSelect(): Record<string, unknown> {
@@ -202,6 +210,10 @@ export function getMonitorRowStatus(
 
   if (monitor.isAllProbesDisconnectedFromThisMonitor === true) {
     return ownWords("ProbesDisconnected");
+  }
+
+  if (monitor.noProbeCanCheckReason) {
+    return ownWords("NoProbeCanCheck");
   }
 
   if (isStatusUnmeasured(monitor)) {
@@ -274,7 +286,8 @@ export function getMonitorIssuesQuery(): Record<string, unknown> {
  * unknown, not healthy. An operational status is Healthy only where a check
  * stands behind it, as its row says: one that nothing has checked yet, or
  * that no probe checks, is Not checked (its row says Waiting for data, No
- * results yet, Paused, No Probe Enabled or Probes Disconnected).
+ * results yet, Paused, No Probe Enabled, Probes Disconnected or No Probe Can
+ * Check).
  */
 export function getMonitorHealth(monitor: MonitorHealthFields): MonitorHealth {
   if (monitor.disableActiveMonitoring === true) {
@@ -295,6 +308,7 @@ export function getMonitorHealth(monitor: MonitorHealthFields): MonitorHealth {
   if (
     monitor.isNoProbeEnabledOnThisMonitor === true ||
     monitor.isAllProbesDisconnectedFromThisMonitor === true ||
+    Boolean(monitor.noProbeCanCheckReason) ||
     isStatusUnmeasured(monitor)
   ) {
     return "notChecked";
