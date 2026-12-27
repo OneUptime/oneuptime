@@ -236,3 +236,84 @@ fn a_span_that_is_no_call_of_a_model_is_no_answer_that_is_missing() {
     };
     assert_eq!(shown(&[of_a_model]), steps(&[("silent_answer", "", false)]));
 }
+
+/// What Gemini CLI puts before the first question of a session, in the same message.
+fn session_context(day: &str) -> String {
+    format!(
+        "<session_context>\nThis is the Gemini CLI. We are setting up the context for our chat.\n\
+         Today's date is {day}.\n</session_context>"
+    )
+}
+
+#[test]
+fn what_an_app_told_the_ai_stands_beside_the_question_it_came_with() {
+    let question = "What is in docs?";
+    let first_message = |day: &str| {
+        let parts = json!([{ "text": session_context(day) }, { "text": question }]);
+        json!({ "role": "user", "parts": parts })
+    };
+    let files = said("model", "Two files.");
+    let calls = [
+        answer(
+            1,
+            json!([first_message("Friday")]).to_string(),
+            json!([files]).to_string(),
+        ),
+        // The session is resumed on another day.
+        answer(
+            90_000,
+            json!([first_message("Saturday"), files, said("user", "Which?")]).to_string(),
+            json!([said("model", "hello.md and bye.md.")]).to_string(),
+        ),
+    ];
+    assert_eq!(
+        shown(&calls),
+        steps(&[
+            ("user", question, false),
+            ("assistant", "Two files.", false),
+            ("user", "Which?", false),
+            ("assistant", "hello.md and bye.md.", false),
+        ])
+    );
+    let transcript = json!(build_transcript(&calls));
+    assert_eq!(transcript["title"], question);
+    assert_eq!(transcript["instructions"], "");
+    let context_of = |step: usize| transcript["steps"][step].get("context").cloned();
+    assert_eq!(context_of(0), Some(json!(session_context("Friday"))));
+    assert_eq!(context_of(2), None);
+}
+
+#[test]
+fn what_an_app_told_the_ai_can_be_read_where_the_question_was_cut_off() {
+    let history = json!([{
+        "role": "user",
+        "parts": [{ "text": session_context("Friday") }, { "text": "What is in docs?" }],
+    }]);
+    let sent = "Today's date is Friday";
+    let called = |at: i64, says: &str| {
+        let attributes = json!({
+            "gen_ai.system_instructions": "Be brief.",
+            "gen_ai.input.messages": cut_off_after(&history, sent),
+            "gen_ai.output.messages": json!([said("model", says)]).to_string(),
+        });
+        call(at, LlmCallKind::Answer, &attributes)
+    };
+    let calls = [called(1, "Two files."), called(5, "It is open.")];
+    assert_eq!(
+        shown(&calls),
+        steps(&[
+            ("history_cut_off", "", false),
+            ("assistant", "Two files.", false),
+            ("history_cut_off", "", false),
+            ("assistant", "It is open.", false),
+        ])
+    );
+    let transcript = json!(build_transcript(&calls));
+    assert_eq!(transcript["title"], "");
+    let context = session_context("Friday");
+    let arrived = context.split(".\n</").next().unwrap_or_default();
+    assert_eq!(
+        transcript["instructions"],
+        format!("Be brief.\n\n{arrived}")
+    );
+}

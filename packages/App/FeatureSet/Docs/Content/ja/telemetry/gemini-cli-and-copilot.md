@@ -149,7 +149,7 @@ service:
 | `gemini_cli.session.count` | 開始したセッション |
 | `gemini_cli.lines.changed` | エージェントが変更した行 |
 
-ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。 `logPrompts` がオンなら、会話には話された内容も表示されます。Gemini CLI が各呼び出しで送るのはチャットの最初の 10,000 文字だけなので、長いセッションでは後の質問が欠けることがあり、会話はその場所を示します。どの質問も `gemini_cli.user_prompt` ログイベントにあります。
+ログイベントには `gemini_cli.user_prompt`、 `gemini_cli.api_request`、 `gemini_cli.api_response`、 `gemini_cli.api_error`、 `gemini_cli.tool_call`、 `gemini_cli.file_operation` があります。どのメトリクスとログイベントも `session.id`、 `installation.id`、 `active_approval_mode`、そしてサインインしていれば `user.email` を持ちます。スパンはセッションの ID を `gen_ai.conversation.id` として持つので、Gemini CLI のセッション全体が、トレースがいくつあっても **会話** の下でひとつの会話として表示されます。 `logPrompts` がオンなら、会話には話された内容も表示されます。フォルダーのファイル一覧など、Gemini CLI 自身が質問に加えた内容は、その下の **アプリが追加したコンテキスト** にあります。Gemini CLI が各呼び出しで送るのはチャットの最初の 10,000 文字だけなので、長いセッションでは後の質問が欠けることがあり、会話はその場所を示します。どの質問も `gemini_cli.user_prompt` ログイベントにあります。
 
 メトリクスは通常の OpenTelemetry メトリクスです。どれでもダッシュボードのグラフにでき、 [メトリクス モニター](/docs/monitor/metrics-monitor) でアラートを出すこともできます。
 

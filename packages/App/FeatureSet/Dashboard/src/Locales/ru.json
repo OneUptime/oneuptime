@@ -10991,6 +10991,7 @@
   "Contention": "Конкуренция",
   "Contention, VM by VM": "Конкуренция за ресурсы по каждой ВМ",
   "Context": "Контекст",
+  "Context the app added": "Контекст, добавленный приложением",
   "Contingency plan": "План действий в чрезвычайных ситуациях",
   "Continue": "Продолжить",
   "Continue in {{tab}}": "Продолжить: {{tab}}",

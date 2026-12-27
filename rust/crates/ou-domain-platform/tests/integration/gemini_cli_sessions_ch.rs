@@ -421,3 +421,68 @@ async fn a_session_with_its_prompts_on_reads_as_the_chat_it_was() -> TestResult 
     assert_eq!(body["transcript"]["instructions"], "Be brief.\nBe kind.");
     Ok(())
 }
+
+/// A session of one question, with what Gemini CLI puts before the first one.
+fn session_that_asks((id, question): (&'static str, &str)) -> Value {
+    let session = Session::of(id, None, 0);
+    let context = "<session_context>\n\
+                   This is the Gemini CLI. We are setting up the context for our chat.\n\
+                   Today's date is Friday, December 25, 2026.\n\
+                   </session_context>";
+    let first = said("user", &json!([{ "text": context }, { "text": question }]));
+    let asked = json!({
+        "gen_ai.request.model": "gemini-2.5-flash-lite",
+        "gen_ai.input.messages": sent(&json!([first])),
+    });
+    let trace = Uuid::new_v4().simple().to_string();
+    let spans = [
+        session.span(&trace, (1, 0, "user_prompt", 0, 20), &json!({})),
+        session.span(&trace, (2, 1, "llm_call", 1, 5), &asked),
+    ];
+    json!({ "resource": session.resource(), "scopeSpans": [{ "spans": spans }] })
+}
+
+#[tokio::test]
+async fn a_session_is_listed_under_its_question_and_found_by_it() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let questions = [
+        ("session-5", "What is in \"docs\"?"),
+        ("session-6", "Which test fails?"),
+    ];
+    let spans = json!({ "resourceSpans": questions.map(session_that_asks) });
+    assert_eq!(send_request(&ch, project, TRACES, &spans).await?, 4);
+    let router = router_of(ch, project);
+
+    let path = "/telemetry/llm/conversations";
+    for (search, expected) in [
+        ("", &questions[..]),
+        ("docs", &questions[..1]),
+        ("which test", &questions[1..]),
+        ("setting up the context", &[]),
+    ] {
+        let body = answer_of(&router, path, json!({ "search": search })).await?;
+        let list = body["conversations"].as_array().ok_or("no list")?;
+        let mut found: Vec<(&str, &str)> = list
+            .iter()
+            .map(|row| {
+                let [id, title] =
+                    ["conversationId", "title"].map(|key| row[key].as_str().unwrap_or("nothing"));
+                (id, title)
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, expected, "{search}");
+    }
+
+    let path = "/telemetry/llm/conversation";
+    let body = answer_of(&router, path, json!({ "key": "c:session-5" })).await?;
+    let first = &body["transcript"]["steps"][0];
+    assert_eq!(
+        (&first["type"], &first["text"]),
+        (&json!("user"), &json!(questions[0].1))
+    );
+    let context = first["context"].as_str().unwrap_or_default();
+    assert!(context.contains("Today's date is Friday"), "{first}");
+    Ok(())
+}

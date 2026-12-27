@@ -126,6 +126,8 @@ export interface LlmTranscriptStep {
   // The call that carried or produced it.
   call: LlmTranscriptCallMeta;
   text: string;
+  // What the app told the AI beside the person's words, on a UserMessage.
+  context?: string | undefined;
   reasoning: string;
   media: Array<LlmMessagePart>;
   toolCallId: string;

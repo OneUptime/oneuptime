@@ -1144,6 +1144,56 @@ fn what_was_cut_off_is_read_as_far_as_it_goes() {
     }
 }
 
+#[test]
+fn what_an_app_puts_beside_a_question_is_no_part_of_the_question() {
+    let context = "<session_context>\n\
+                   This is the Gemini CLI. We are setting up the context for our chat.\n\
+                   Today's date is Friday, December 25, 2026.\n\
+                   My operating system is: linux\n\
+                   </session_context>";
+    let editor = "Here is the user's editor context as a JSON object. \
+                  This is for your information only.\n```json\n{}\n```";
+    let question = "What is in \"docs\"?";
+    let asked = |texts: &[&str]| -> Value {
+        let parts: Vec<Value> = texts.iter().map(|text| json!({ "text": text })).collect();
+        json!([{ "role": "user", "parts": parts }])
+    };
+    let kept = |messages: String| {
+        let row = row_of_json(&json!({ "gen_ai.input.messages": messages }));
+        stored(&row, 1).1
+    };
+
+    let hook = "<hook_context>The tests ran.</hook_context>";
+    let first = asked(&[context, editor, question, hook]);
+    assert_eq!(kept(first.to_string()), question);
+    assert_eq!(kept(cut_off_after(&first, "What is")), "What is");
+    let attributes = json!({ "gen_ai.input.messages": first });
+    let input = read_call_content(Some(&attributes), &[]).input;
+    assert_eq!(roles_and_texts(&input), [("user", question.to_string())]);
+    let told: Vec<&str> = input[0]
+        .parts
+        .iter()
+        .filter(|part| part.part_type == LlmMessagePartType::AppContext)
+        .map(|part| part.text.as_str())
+        .collect();
+    assert_eq!(told, [context, editor, hook]);
+
+    // The question was cut off with the rest: the call still counts as one that says something.
+    assert_eq!(
+        kept(cut_off_after(&first, "Today's date")),
+        "<session_context> This is the Gemini CLI. We are setting up the context for our chat. \
+         Today's date"
+    );
+
+    // What a person says of such a text is their question, whole.
+    let about = "Why is <session_context> in my prompt?";
+    let with_all_of_it = format!("{context}\nWhy is this in my prompt?");
+    for own in [about, with_all_of_it.as_str()] {
+        let one_line = own.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(kept(asked(&[own]).to_string()), one_line);
+    }
+}
+
 /// Gemini CLI says what a tool was asked and what it returned in the messages of its span.
 #[test]
 fn a_tool_run_of_gemini_cli_is_read_from_what_it_was_asked_and_returned() -> TestResult {

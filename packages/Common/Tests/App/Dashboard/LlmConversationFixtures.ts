@@ -205,6 +205,7 @@ export function makeStep(
       errorMessage: "",
     },
     text: data.text ?? "",
+    context: data.context,
     reasoning: data.reasoning ?? "",
     media: data.media ?? [],
     toolCallId: data.toolCallId ?? "",
