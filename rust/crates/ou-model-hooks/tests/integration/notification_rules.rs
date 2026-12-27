@@ -2,13 +2,14 @@
 //! may say, and what the audit log is told when somebody changes another person's.
 
 use super::support::{refusal, TestResult, World};
+use ou_db_pg::relation_id::conflict_message;
 use ou_db_pg::{AuditEvent, InteractionProps};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const RULE: &str = "UserNotificationRule";
 const CHANNEL: &str = "CustomNotificationChannel";
-const RULE_TYPE: &str = "When incident is created";
+const RULE_TYPE: &str = "When incident on-call policy is executed";
 
 /// A way of reaching a person: its table, its id column, its relation and its name.
 type Method = (&'static str, &'static str, &'static str, &'static str);
@@ -110,14 +111,15 @@ async fn an_administrator_cannot_send_somebody_else_s_pages_to_themselves() -> T
             let created = world.create(RULE, new_rule(named), &as_linus).await;
             assert_eq!(refusal(created), not_theirs(label, id_column));
         }
-        // The one that is his does not hide the one that is not.
+        // Two different methods under the two names of one field are refused before anything runs.
         let both = json!({ id_column: his, relation: {"_id": admins} });
+        let conflict = conflict_message(&format!("User {label}"), &[id_column, relation]);
         let changed = world.update(RULE, &[rule], both.clone(), &as_admin).await;
-        assert_eq!(refusal(changed), not_theirs(label, relation));
+        assert_eq!(refusal(changed), conflict);
         let mut for_linus = new_rule(both);
         for_linus["userId"] = json!(linus);
         let created = world.create(RULE, for_linus, &as_admin).await;
-        assert_eq!(refusal(created), not_theirs(label, relation));
+        assert_eq!(refusal(created), conflict);
         assert_eq!(
             world.stored(RULE, "userEmailId", &[rule]).await?,
             [json!(email)]
@@ -167,7 +169,7 @@ async fn the_rule_s_owner_is_the_one_the_database_holds() -> TestResult {
         new_rule(json!({"userId": admin, "user": {"_id": linus}, "userEmailId": admins}));
     assert_eq!(
         refusal(world.create(RULE, two_owners, &as_admin).await),
-        format!("This notification rule names two different users: userId says {admin} and user says {linus}. Send only one of them.")
+        conflict_message("User", &["userId", "user"])
     );
     // A rule that names nobody is the writer's own.
     let own = new_rule(json!({"userEmailId": linus_email}));
@@ -251,11 +253,6 @@ async fn a_rule_reaches_its_owner_or_says_not_to_page_them() -> TestResult {
         (json!({}), REACHES_NOBODY),
         (json!({"isOptOut": false}), REACHES_NOBODY),
         (json!({"userEmailId": null}), REACHES_NOBODY),
-        // The relation is what would be stored, and it names nobody.
-        (
-            json!({"userEmailId": email, "userEmail": {}}),
-            REACHES_NOBODY,
-        ),
         (
             json!({"isOptOut": true, "userEmailId": email}),
             OPTED_OUT_WITH_A_METHOD,
@@ -314,7 +311,8 @@ async fn a_rule_reaches_its_owner_or_says_not_to_page_them() -> TestResult {
     Ok(())
 }
 
-/// Two names of one method that are two ids are refused, once both are found to be its owner's.
+/// A method named twice, by its id and by its record, is one method: two of them, or one and none,
+/// are refused.
 #[tokio::test]
 async fn a_rule_names_each_method_once() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
@@ -322,12 +320,14 @@ async fn a_rule_names_each_method_once() -> TestResult {
     let first = method_of(&world, world.owner, EMAIL).await?;
     let second = method_of(&world, world.owner, EMAIL).await?;
     let rule = rule_of(&world, world.owner, json!({"userEmailId": first})).await?;
-    let both = json!({"userEmailId": first, "userEmail": {"_id": second}});
-    let sentence = format!("This notification rule names two different Email notification methods: userEmailId says {first} and userEmail says {second}. Send only one of them.");
-    let created = world.create(RULE, new_rule(both.clone()), &as_owner).await;
-    assert_eq!(refusal(created), sentence);
-    let changed = world.update(RULE, &[rule], both, &as_owner).await;
-    assert_eq!(refusal(changed), sentence);
+    let sentence = conflict_message("User Email", &["userEmailId", "userEmail"]);
+    for other in [json!({"_id": second}), json!({})] {
+        let both = json!({"userEmailId": first, "userEmail": other});
+        let created = world.create(RULE, new_rule(both.clone()), &as_owner).await;
+        assert_eq!(refusal(created), sentence);
+        let changed = world.update(RULE, &[rule], both, &as_owner).await;
+        assert_eq!(refusal(changed), sentence);
+    }
     // One id in two cases is one id.
     let twice =
         json!({"userEmailId": first, "userEmail": {"_id": first.to_string().to_uppercase()}});

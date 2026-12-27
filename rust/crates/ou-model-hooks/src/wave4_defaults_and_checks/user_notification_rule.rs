@@ -199,35 +199,6 @@ fn methods_after(written: &PgRow, rule: &PgRow) -> Vec<&'static str> {
 // Two names of one column
 // ============================================================================
 
-/// The ids a write names under the two names of one column, where they are two ids.
-fn two_ids(written: &PgRow, id_column: &str, relation: &str) -> Option<(String, String)> {
-    let (by_column, by_relation) = (id_in(written, id_column)?, id_in(written, relation)?);
-    (!by_column.eq_ignore_ascii_case(&by_relation)).then_some((by_column, by_relation))
-}
-
-fn check_one_owner(written: &PgRow) -> Result<(), DbError> {
-    match two_ids(written, "userId", "user") {
-        None => Ok(()),
-        Some((by_column, by_relation)) => Err(DbError::BadData(format!(
-            "This notification rule names two different users: userId says {by_column} and user says {by_relation}. Send only one of them."
-        ))),
-    }
-}
-
-/// A rule may use several methods, each named once.
-fn check_one_of_each_method(written: &PgRow) -> Result<(), DbError> {
-    for method in &NOTIFICATION_METHODS {
-        if let Some((by_column, by_relation)) = two_ids(written, method.id_column, method.relation)
-        {
-            return Err(DbError::BadData(format!(
-                "This notification rule names two different {} notification methods: {} says {by_column} and {} says {by_relation}. Send only one of them.",
-                method.label, method.id_column, method.relation
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Leaves a new rule's column under one name, with the id that would be stored: the relation's,
 /// also where it names nobody. Only for a create: on an update the relations are nobody's to
 /// write, so moving one's id into its id column would let it past the permission check.
@@ -506,14 +477,10 @@ impl ModelHooks for UserNotificationRuleHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         // First, so that everything after it reads the one owner that will be stored.
-        check_one_owner(&create_by.data)?;
         fold_relation(&mut create_by.data, "userId", "user");
         if !create_by.props.is_root && !create_by.props.is_master_admin {
             check_new_rule_is_permitted(ctx, &create_by).await?;
         }
-        // After whose methods they are: somebody else's phone is the finding to report, not that
-        // it was sent twice.
-        check_one_of_each_method(&create_by.data)?;
         for method in &NOTIFICATION_METHODS {
             fold_relation(&mut create_by.data, method.id_column, method.relation);
         }
@@ -567,7 +534,6 @@ impl ModelHooks for UserNotificationRuleHooks {
             }
         }
         let written = &update_by.data;
-        check_one_of_each_method(written)?;
         if changes_reach {
             for rule in &rules {
                 let is_opt_out = written.get("isOptOut").or_else(|| rule.get("isOptOut"));

@@ -306,7 +306,7 @@ async fn an_sla_added_by_hand_starts_from_its_rule_and_the_timeline() -> TestRes
             )
             .await
             .map(drop),
-        Err(DbError::BadData("Conflicting incident references were provided. incidentId and incident are names for the same field and must hold the same value: send only one of them, or the same id in each.".to_string()))
+        Err(DbError::BadData("Conflicting Incident references were provided. incidentId and incident are names for the same field and must hold the same value: send only one of them, or the same id in each.".to_string()))
     );
 
     // A rule that is not the project's is refused before the hook reads it, by the check of

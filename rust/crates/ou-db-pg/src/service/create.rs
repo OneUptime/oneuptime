@@ -343,7 +343,7 @@ impl PgService {
             &props,
             DatabaseRequestType::Create,
             &mut fields_left_out,
-        );
+        )?;
 
         refuse_an_id_from_the_caller(&raw_data, &props)?;
         let rbac_res =
@@ -946,7 +946,7 @@ impl PgService {
             props,
             DatabaseRequestType::Create,
             &mut fields_left_out,
-        );
+        )?;
         if !props.is_root
             && !props.is_master_admin
             && data.get("_id").is_some_and(|id| !id.is_null())

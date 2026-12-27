@@ -2,13 +2,15 @@
 //! dashboard's forms send one, over a real PostgreSQL holding the Node release's schema
 //! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`). TypeORM stores the
 //! relation's id in the column it joins on, so `PgService` does too, on a create and an update,
-//! with Node's `fillIdColumnsFromRelations` and `enforceTenantRelationMatchesScalar` around it.
+//! with Node's `fillIdColumnsFromRelations` and `enforceTenantRelationMatchesScalar` around it,
+//! and holds the two names of a reference to one record (`assertRelationNamesAgree`).
 
+use ou_db_pg::relation_id::conflict_message;
 use ou_db_pg::{
-    DbError, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InMemoryPgExecutor, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
-use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_schema_ir::{find_pg_table, pg_tables, PgTableDescriptor};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -246,6 +248,114 @@ async fn the_project_relation_names_the_request_project_or_is_refused() -> TestR
     assert_eq!(
         stored(&pool, "DataProduct", "name", PRODUCT).await?,
         Some("Orders v2".to_string())
+    );
+    Ok(())
+}
+
+/// What a create and an update of `table` with `data` are refused with, if they are.
+async fn refusals(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<[Option<DbError>; 2], uuid::Error> {
+    let id = Uuid::parse_str(PRODUCT)?;
+    let created = service.create(table, data.clone(), props, vec![]).await;
+    let updated = service
+        .update_one_by_id(table, id, data.clone(), None, props)
+        .await;
+    Ok([created.err(), updated.err()])
+}
+
+/// A record has two names in a write, the relation (`monitor`), which the dashboard's forms send,
+/// and the column that it joins on (`monitorId`), which the API reference and Terraform use. They
+/// are one column, so a write made in a project names one record by the two, whatever the table:
+/// were they two, a check that reads one name would weigh another record than the row gets.
+#[tokio::test]
+async fn every_reference_sent_under_both_its_names_is_one_record() -> TestResult {
+    let service = PgService::new(
+        Arc::new(InMemoryPgExecutor::new()),
+        PgServiceConfig::default(),
+    );
+    // Made in a project, by a writer whom no permission of a column holds back.
+    let mut writer = InteractionProps::root();
+    writer.tenant_id = Some(PROJECT.to_string());
+    let mut references = 0;
+    let mut wrong = Vec::new();
+    for table in pg_tables() {
+        for relation in table.relations() {
+            let name = relation.property_name;
+            let Some(column) = relation
+                .join_column
+                .filter(|column| *column != name && Some(*column) != table.tenant_column)
+            else {
+                continue;
+            };
+            references += 1;
+            let title = relation.title.unwrap_or(name);
+            let refusal = DbError::BadData(conflict_message(title, &[column, name]));
+            let sent = |by_column: Value| {
+                PgRow::from_iter([
+                    (column.to_string(), by_column),
+                    (name.to_string(), json!({ "_id": TEAM })),
+                ])
+            };
+            for two in [json!(OTHER_TEAM), Value::Null] {
+                let refused = refusals(&service, table, &sent(two), &writer).await?;
+                if refused
+                    .iter()
+                    .any(|refused| *refused != Some(refusal.clone()))
+                {
+                    wrong.push(format!("{}.{name}: {refused:?}", table.table_name));
+                }
+            }
+            let one = sent(json!(TEAM.to_uppercase()));
+            let refused = refusals(&service, table, &one, &writer).await?;
+            if refused.contains(&Some(refusal)) {
+                wrong.push(format!(
+                    "{}.{name}: one record is refused",
+                    table.table_name
+                ));
+            }
+        }
+    }
+    assert!(references > 2_000, "{references} references");
+    assert!(wrong.is_empty(), "{} of them: {wrong:#?}", wrong.len());
+    Ok(())
+}
+
+/// The same for a person's request, which leaves the record as it was; OneUptime names its records
+/// in code, and what it sets in the column is what is stored.
+#[tokio::test]
+async fn a_request_that_names_two_records_as_one_changes_nothing() -> TestResult {
+    let (_db, pool, service) = ou_testkit::or_skip!(seeded().await?);
+    let products = table("DataProduct")?;
+    let product = Uuid::parse_str(PRODUCT)?;
+    let two = row(json!({ "ownerTeamId": TEAM, "ownerTeam": { "_id": OTHER_TEAM } }));
+    let mut named = two.clone();
+    named.insert("name".to_string(), json!("Payments"));
+    let owner = project_owner();
+    let created = service.create(products, named, &owner, vec![]).await;
+    let refusal = created.err().ok_or("the create went through")?;
+    assert_eq!(refusal.http_status(), 400);
+    assert!(refusal.to_string().contains("ownerTeamId and ownerTeam"));
+    let updated = service
+        .update_one_by_id(products, product, two.clone(), None, &owner)
+        .await;
+    assert_eq!(updated.err(), Some(refusal));
+    assert_eq!(
+        stored(&pool, "DataProduct", "ownerTeamId", PRODUCT).await?,
+        None
+    );
+
+    let root = InteractionProps::root();
+    let updated = service
+        .update_one_by_id(products, product, two, None, &root)
+        .await?;
+    assert_eq!(updated, 1);
+    assert_eq!(
+        stored(&pool, "DataProduct", "ownerTeamId", PRODUCT).await?,
+        Some(TEAM.to_string())
     );
     Ok(())
 }
