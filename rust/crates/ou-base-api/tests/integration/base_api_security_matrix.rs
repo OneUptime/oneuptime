@@ -637,7 +637,6 @@ fn router_over(exec: &Arc<InMemoryPgExecutor>, resolver: Arc<dyn AuthResolver>) 
         executor: exec.clone(),
         auth_resolver: resolver,
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     })
@@ -1331,7 +1330,6 @@ async fn router_edges(ids: &dyn Identities) -> Result<(), Box<dyn std::error::Er
             encryption_secret: "router-edge-secret-32-bytes-long!".to_string(),
             ..PgServiceConfig::default()
         },
-        hooks: HashMap::new(),
         markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     });
@@ -1590,7 +1588,6 @@ async fn base_api_mounts_all_654_crud_models_and_conditional_routes(
         executor: Arc::new(InMemoryPgExecutor::new()),
         auth_resolver: Arc::new(InMemoryAuthResolver::new("s")),
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".into(),
     });
@@ -2943,7 +2940,6 @@ async fn base_api_hands_hooks_a_request_s_misc_data_without_the_hooks_own_keys(
             hooks,
             ..PgServiceConfig::default()
         },
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

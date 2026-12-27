@@ -18,7 +18,6 @@ use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -158,7 +157,6 @@ async fn a_session_ended_by_a_write_ends_at_once_everywhere() -> TestResult {
         executor: executor(),
         auth_resolver: resolver,
         service_config: config(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

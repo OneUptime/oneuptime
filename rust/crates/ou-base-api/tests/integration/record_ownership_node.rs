@@ -22,7 +22,6 @@ use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +68,6 @@ fn api_on(pool: &PgPool) -> Router {
             SIGNING_KEY.to_string(),
         )),
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     })

@@ -15,7 +15,7 @@ use ou_db_pg::{PgServiceConfig, RbacEngine, SqlxPgExecutor};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -135,7 +135,6 @@ impl Server {
                 rbac: RbacEngine::new().with_billing_enabled(true),
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

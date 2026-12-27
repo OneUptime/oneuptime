@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::{
-    DbError, InteractionProps, PgHooks, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -14,7 +15,6 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_schema_ir::PgTableDescriptor;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
@@ -33,15 +33,19 @@ pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// in-process cache that is also the publisher.
 pub fn deps(
     pool: &PgPool,
-    hooks: Vec<(&'static str, Arc<dyn PgHooks>)>,
+    hooks: Vec<(&'static str, Arc<dyn ModelHooks>)>,
 ) -> (ExecutorDeps, Arc<LocalCacheBackend>) {
-    let mut service = PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
+    let mut registry = PgHookRegistry::new();
     for (table, hook) in hooks {
-        service.register_hooks(table, hook);
+        assert_eq!(registry.register(table, hook), Ok(()));
     }
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let deps = ExecutorDeps::new(pool.clone(), Arc::new(service), cache.clone())
         .with_pubsub(cache.clone());
@@ -113,46 +117,43 @@ pub struct WriteHooks {
 }
 
 #[async_trait]
-impl PgHooks for WriteHooks {
+impl ModelHooks for WriteHooks {
     async fn on_before_create(
         &self,
-        _table: &'static PgTableDescriptor,
-        data: PgRow,
-        _props: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
         if let Some(deadline) = &self.end_on_create {
             deadline.end(DeadlineReason::Timeout("time is up".to_string()));
         }
         if let Some((field, value)) = &self.refuse_create {
-            if data.get(*field) == Some(&json!(value)) {
+            if create_by.data.get(*field) == Some(&json!(value)) {
                 return Err(DbError::BadData("the test refuses this record".to_string()));
             }
         }
-        Ok(data)
+        Ok(OnCreate::new(create_by))
     }
 
     async fn on_before_update(
         &self,
-        _table: &'static PgTableDescriptor,
-        data: PgRow,
-        _props: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
         if let Some(status) = self.refuse_update_to_status {
-            if data.get("status") == Some(&json!(status)) {
+            if update_by.data.get("status") == Some(&json!(status)) {
                 return Err(DbError::BadData("the test refuses this status".to_string()));
             }
         }
-        Ok(data)
+        Ok(OnUpdate::new(update_by))
     }
 
     async fn on_update_success(
         &self,
-        _table: &'static PgTableDescriptor,
-        id: Uuid,
-        _affected: u64,
-        _props: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if self.fail_after_update_of == Some(id) {
+        if (self.fail_after_update_of).is_some_and(|id| updated_ids.contains(&id)) {
             return Err(DbError::BadData("the test fails this record".to_string()));
         }
         Ok(())

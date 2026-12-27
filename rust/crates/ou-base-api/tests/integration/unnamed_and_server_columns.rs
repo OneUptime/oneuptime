@@ -29,7 +29,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -89,7 +89,6 @@ async fn server(
         executor: exec.clone(),
         auth_resolver: Arc::new(resolver),
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

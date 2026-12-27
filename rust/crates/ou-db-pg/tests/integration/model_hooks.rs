@@ -6,7 +6,7 @@ use ou_db_pg::{
     find_table, AuditEmitter, AuditEvent, CarryForward, CountBy, CreateBy, DbError, DeleteBy,
     FailedStatement, FindBy, HookContext, HookRegistryError, InMemoryPgExecutor, InteractionProps,
     ModelHooks, MovedRow, OnCreate, OnDelete, OnFind, OnUpdate, OneRowOfWrite, PgDriverErrorInfo,
-    PgHookRegistry, PgHooks, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, RealtimeEvent,
     RealtimeEventEmitter, UpdateBy, UserPermission, UserTenantAccessPermission, WorkflowChange,
     WorkflowTriggerEmitter, WorkflowTriggerEvent, WriteStep,
 };
@@ -1859,98 +1859,6 @@ async fn hooks_that_override_nothing_change_nothing() -> TestResult {
         log.take(),
         vec!["realtime:create", "realtime:update", "realtime:delete"]
     );
-    Ok(())
-}
-
-/// The hooks `PgService` ran before it ran Node's, still run where they ran.
-#[derive(Default)]
-struct Legacy {
-    log: Arc<Log>,
-}
-
-#[async_trait]
-impl PgHooks for Legacy {
-    async fn on_update_success(
-        &self,
-        _table: &'static PgTableDescriptor,
-        id: Uuid,
-        affected: u64,
-        _props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        self.log.push(format!("update_success:{id}:{affected}"));
-        Ok(())
-    }
-
-    async fn on_before_delete(
-        &self,
-        _table: &'static PgTableDescriptor,
-        id: Uuid,
-        _props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        self.log.push(format!("before_delete:{id}"));
-        Ok(())
-    }
-
-    async fn on_delete_success(
-        &self,
-        _table: &'static PgTableDescriptor,
-        id: Uuid,
-        affected: u64,
-        _props: &InteractionProps,
-    ) -> Result<(), DbError> {
-        self.log.push(format!("delete_success:{id}:{affected}"));
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn hooks_of_before_still_run_where_they_ran() -> TestResult {
-    let monitor = table("Monitor")?;
-    let log = Arc::new(Log::default());
-    let mut service = PgService::new(
-        Arc::new(InMemoryPgExecutor::new()),
-        PgServiceConfig::default(),
-    );
-    service.register_hooks("Monitor", Arc::new(Legacy { log: log.clone() }));
-    let mut ids = Vec::new();
-    for name in ["a", "b"] {
-        let created = service
-            .create(monitor, row(json!({"name": name})), &owner(), vec![])
-            .await?;
-        ids.push(id_of(&created.record)?);
-    }
-    let update_by = UpdateBy::new(Map::new(), row(json!({"description": "both"})), root());
-    assert_eq!(service.update_by(monitor, update_by).await?, 2);
-    let mut updates = log.take();
-    updates.sort();
-    let mut expected: Vec<String> = ids
-        .iter()
-        .map(|id| format!("update_success:{id}:1"))
-        .collect();
-    expected.sort();
-    assert_eq!(updates, expected);
-
-    // A delete by id is handed its id; one by a query, no id, runs no hook that needs it.
-    assert_eq!(
-        service
-            .hard_delete_by(monitor, DeleteBy::by_id(ids[0], root()))
-            .await?,
-        1
-    );
-    assert_eq!(
-        log.take(),
-        vec![
-            format!("before_delete:{}", ids[0]),
-            format!("delete_success:{}:1", ids[0])
-        ]
-    );
-    assert_eq!(
-        service
-            .delete_by(monitor, DeleteBy::new(Map::new(), root()))
-            .await?,
-        1
-    );
-    assert_eq!(log.take(), vec![format!("delete_success:{}:1", ids[1])]);
     Ok(())
 }
 

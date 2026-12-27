@@ -15,7 +15,6 @@ use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -121,7 +120,6 @@ impl Server {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: Arc::new(resolver),
             service_config: service_config.clone(),
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

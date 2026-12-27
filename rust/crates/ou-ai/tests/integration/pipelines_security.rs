@@ -1955,7 +1955,6 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
         executor: Arc::new(ou_db_pg::InMemoryPgExecutor::new()),
         auth_resolver: Arc::new(InMemoryAuthResolver::new("crud-jwt-secret")),
         service_config: ou_db_pg::PgServiceConfig::default(),
-        hooks: std::collections::HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

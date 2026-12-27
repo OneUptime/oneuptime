@@ -85,7 +85,6 @@ impl Shop {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: Arc::new(resolver),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

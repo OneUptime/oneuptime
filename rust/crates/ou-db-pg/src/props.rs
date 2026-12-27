@@ -373,7 +373,7 @@ pub struct InteractionProps {
     /// `true` when the request spans multiple tenants (`is-multi-tenant-query: true`).
     #[serde(default)]
     pub is_multi_tenant_request: bool,
-    /// When `true`, skips `PgHooks` callbacks.
+    /// When `true`, skips the table's hooks (`ModelHooks`).
     #[serde(default)]
     pub ignore_hooks: bool,
     /// When `true` (e.g. read-only MCP OAuth grant or read-only credential), refuses all writes with 422.

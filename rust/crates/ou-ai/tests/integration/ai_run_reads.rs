@@ -22,7 +22,6 @@ use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,7 +59,6 @@ pub(crate) fn api_on(pool: &PgPool) -> TestResult<Router> {
             hooks,
             ..PgServiceConfig::default()
         },
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     }))

@@ -11,7 +11,6 @@ use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -104,7 +103,6 @@ impl World {
                 hooks,
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

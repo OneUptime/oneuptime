@@ -33,7 +33,6 @@ use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +82,6 @@ fn api_on(pool: &PgPool) -> TestResult<Api> {
             SECRET.to_string(),
         )),
         service_config: service_config.clone(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

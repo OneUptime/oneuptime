@@ -1327,7 +1327,6 @@ mod tests {
             executor: exec.clone(),
             auth_resolver: auth,
             service_config: config.clone(),
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_owned(),
         });

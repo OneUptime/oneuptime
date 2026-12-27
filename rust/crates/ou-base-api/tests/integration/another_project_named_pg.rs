@@ -70,7 +70,6 @@ fn server(pool: PgPool) -> TestResult<(Router, [Caller; 2])> {
         executor: Arc::new(SqlxPgExecutor::new(pool, None)),
         auth_resolver: Arc::new(resolver),
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

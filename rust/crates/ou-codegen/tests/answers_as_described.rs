@@ -19,7 +19,7 @@ use ou_db_pg::{PgServiceConfig, PlanType, SqlxPgExecutor};
 use ou_schema_ir::{ch_tables, pg_tables, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -66,7 +66,6 @@ impl Api {
             executor: Arc::new(SqlxPgExecutor::new(pool, None)),
             auth_resolver: Arc::new(resolver),
             service_config: PgServiceConfig::default(),
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

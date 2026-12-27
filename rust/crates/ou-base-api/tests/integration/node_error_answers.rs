@@ -226,7 +226,6 @@ fn router(exec: &Arc<InMemoryPgExecutor>, auth: Arc<dyn AuthResolver>) -> Router
         executor: exec.clone(),
         auth_resolver: auth,
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: Some(Arc::new(FailingMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     })

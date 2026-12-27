@@ -11,9 +11,9 @@ use ou_db_pg::project_people::{
     TeamPermissionRow, PROJECT_OWNER,
 };
 use ou_db_pg::{
-    DbError, InteractionProps, PgHooks, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    DbError, HookContext, ModelHooks, OnFind, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor,
 };
-use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -230,12 +230,12 @@ fn person(name: &str) -> Uuid {
 struct Reads(Mutex<usize>);
 
 #[async_trait]
-impl PgHooks for Reads {
+impl ModelHooks for Reads {
     async fn on_find_success(
         &self,
-        _table: &'static PgTableDescriptor,
+        _ctx: HookContext<'_>,
+        _on_find: &mut OnFind,
         rows: Vec<PgRow>,
-        _props: &InteractionProps,
     ) -> Result<Vec<PgRow>, DbError> {
         *self.0.lock() += 1;
         Ok(rows)
@@ -368,13 +368,14 @@ async fn roster() -> Result<Option<Roster>, Box<dyn std::error::Error>> {
     }
 
     let membership_reads = Arc::new(Reads::default());
-    let mut service = PgService::new(
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("TeamMember", membership_reads.clone())?;
+    let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    );
-    service.register_hooks(
-        "TeamMember",
-        Arc::clone(&membership_reads) as Arc<dyn PgHooks>,
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     );
     Ok(Some(Roster {
         pool,

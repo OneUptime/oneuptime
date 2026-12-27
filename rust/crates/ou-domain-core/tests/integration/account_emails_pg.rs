@@ -47,7 +47,6 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
@@ -288,7 +287,6 @@ async fn world_with(
         executor: executor.clone(),
         auth_resolver: resolver.clone(),
         service_config: service_config.clone(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

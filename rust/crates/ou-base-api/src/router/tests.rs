@@ -12,8 +12,8 @@ use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
 };
 use ou_db_pg::{
-    InMemoryPgExecutor, PermissionScope, PlanType, RbacEngine, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    HookContext, InMemoryPgExecutor, ModelHooks, OnFind, PermissionScope, PgHookRegistry, PgRow,
+    PlanType, RbacEngine, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_schema_ir::find_pg_table;
 use tower::ServiceExt as _;
@@ -146,12 +146,12 @@ struct TestApp {
 }
 
 fn build_test_app() -> Result<TestApp, Box<dyn std::error::Error>> {
-    build_test_app_on(Arc::new(InMemoryPgExecutor::new()), HashMap::new())
+    build_test_app_on(Arc::new(InMemoryPgExecutor::new()), PgHookRegistry::new())
 }
 
 fn build_test_app_on(
     exec: Arc<InMemoryPgExecutor>,
-    hooks: HashMap<&'static str, Arc<dyn PgHooks>>,
+    hooks: PgHookRegistry,
 ) -> Result<TestApp, Box<dyn std::error::Error>> {
     let auth = Arc::new(InMemoryAuthResolver::new("test-secret"));
     auth.add_project(ProjectAuthState {
@@ -211,8 +211,10 @@ fn build_test_app_on(
     let cfg = BaseApiConfig {
         executor: exec.clone(),
         auth_resolver: auth.clone(),
-        service_config: PgServiceConfig::default(),
-        hooks,
+        service_config: PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
         markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
         mount_prefix: "/api".to_string(),
     };
@@ -600,14 +602,10 @@ async fn base_api_error_envelopes_validation_hooks_and_default_resolvers(
         },
         false,
     );
-    let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
-    hooks.insert("Incident", Arc::new(ou_db_pg::NoopPgHooks));
-
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: exec.clone(),
         auth_resolver: auth.clone(),
         service_config: PgServiceConfig::default(),
-        hooks,
         markdown_files_resolver: Some(Arc::new(StubMarkdownResolver)),
         mount_prefix: String::new(),
     });
@@ -1315,13 +1313,13 @@ fn timed_out() -> ou_db_pg::PgDriverErrorInfo {
 struct TimesOutTheCount(Arc<InMemoryPgExecutor>);
 
 #[async_trait]
-impl PgHooks for TimesOutTheCount {
+impl ModelHooks for TimesOutTheCount {
     async fn on_find_success(
         &self,
-        _table: &'static PgTableDescriptor,
-        rows: Vec<ou_db_pg::PgRow>,
-        _props: &InteractionProps,
-    ) -> Result<Vec<ou_db_pg::PgRow>, DbError> {
+        _ctx: HookContext<'_>,
+        _on_find: &mut OnFind,
+        rows: Vec<PgRow>,
+    ) -> Result<Vec<PgRow>, DbError> {
         self.0.inject_next_driver_error(timed_out());
         Ok(rows)
     }
@@ -1433,8 +1431,8 @@ async fn every_route_answers_a_bad_body_a_bad_key_and_a_failed_statement(
 
     // A list whose count times out after the list was read answers the count's failure.
     let exec = Arc::new(InMemoryPgExecutor::new());
-    let mut hooks: HashMap<&'static str, Arc<dyn PgHooks>> = HashMap::new();
-    hooks.insert("Incident", Arc::new(TimesOutTheCount(exec.clone())));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Incident", Arc::new(TimesOutTheCount(exec.clone())))?;
     let counted = build_test_app_on(exec, hooks)?;
     let (status, answer) = post_json(
         &counted.app,
@@ -1934,7 +1932,6 @@ async fn base_api_router_enforces_server_products_write_refusal(
         executor: exec,
         auth_resolver: auth.clone(),
         service_config,
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     };

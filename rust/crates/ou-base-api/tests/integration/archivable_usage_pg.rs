@@ -27,7 +27,6 @@ use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sha2::Sha256;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -102,7 +101,6 @@ async fn build_harness(pool: &PgPool) -> Result<UsageHarness, Box<dyn Error>> {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: resolver,
         service_config: PgServiceConfig::default(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

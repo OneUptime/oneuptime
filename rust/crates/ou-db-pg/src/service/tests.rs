@@ -4,7 +4,9 @@ use super::executor::push_compiled;
 use super::in_memory::*;
 use super::slug_and_errors::*;
 use super::*;
-use crate::hooks::{DeleteBy, UpdateBy};
+use crate::hooks::{
+    DeleteBy, FailedStatement, HookContext, OnCreate, OnDelete, OnFind, OnUpdate, UpdateBy,
+};
 use crate::metadata::find_table;
 use crate::props::{PermissionScope, PlanType, UserPermission, UserTenantAccessPermission};
 use crate::query::{
@@ -522,6 +524,11 @@ fn tenant_props(tenant: &str, perms: Vec<UserPermission>) -> InteractionProps {
     p
 }
 
+/// Hooks that do nothing: a table that has them is a table with hooks.
+struct NoHooks;
+
+impl ModelHooks for NoHooks {}
+
 struct CountingHooks {
     before_create: AtomicUsize,
     after_create: AtomicUsize,
@@ -551,88 +558,87 @@ impl CountingHooks {
 }
 
 #[async_trait]
-impl PgHooks for CountingHooks {
+impl ModelHooks for CountingHooks {
     async fn on_before_create(
         &self,
-        _t: &'static PgTableDescriptor,
-        mut data: PgRow,
-        _p: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
         self.before_create.fetch_add(1, Ordering::SeqCst);
-        data.insert("hookTouched".to_string(), Value::Bool(true));
-        Ok(data)
+        create_by
+            .data
+            .insert("hookTouched".to_string(), Value::Bool(true));
+        Ok(OnCreate::new(create_by))
     }
     async fn on_create_success(
         &self,
-        _t: &'static PgTableDescriptor,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
         record: PgRow,
-        _p: &InteractionProps,
     ) -> Result<PgRow, DbError> {
         self.after_create.fetch_add(1, Ordering::SeqCst);
         Ok(record)
     }
     async fn on_create_error(
         &self,
-        _t: &'static PgTableDescriptor,
-        _e: &DbError,
-        _p: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        _on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
     ) {
         self.create_err.fetch_add(1, Ordering::SeqCst);
     }
     async fn on_before_find(
         &self,
-        _t: &'static PgTableDescriptor,
-        q: Map<String, Value>,
-        _p: &InteractionProps,
-    ) -> Result<Map<String, Value>, DbError> {
+        _ctx: HookContext<'_>,
+        find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
         self.before_find.fetch_add(1, Ordering::SeqCst);
-        Ok(q)
+        Ok(OnFind::new(find_by))
     }
     async fn on_find_success(
         &self,
-        _t: &'static PgTableDescriptor,
+        _ctx: HookContext<'_>,
+        _on_find: &mut OnFind,
         rows: Vec<PgRow>,
-        _p: &InteractionProps,
     ) -> Result<Vec<PgRow>, DbError> {
         self.after_find.fetch_add(1, Ordering::SeqCst);
         Ok(rows)
     }
     async fn on_before_update(
         &self,
-        _t: &'static PgTableDescriptor,
-        d: PgRow,
-        _p: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
         self.before_update.fetch_add(1, Ordering::SeqCst);
-        Ok(d)
+        Ok(OnUpdate::new(update_by))
     }
     async fn on_update_success(
         &self,
-        _t: &'static PgTableDescriptor,
-        _id: Uuid,
-        _n: u64,
-        _p: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        self.after_update.fetch_add(1, Ordering::SeqCst);
+        self.after_update
+            .fetch_add(updated_ids.len(), Ordering::SeqCst);
         Ok(())
     }
     async fn on_before_delete(
         &self,
-        _t: &'static PgTableDescriptor,
-        _id: Uuid,
-        _p: &InteractionProps,
-    ) -> Result<(), DbError> {
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
         self.before_delete.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        Ok(OnDelete::new(delete_by))
     }
     async fn on_delete_success(
         &self,
-        _t: &'static PgTableDescriptor,
-        _id: Uuid,
-        _n: u64,
-        _p: &InteractionProps,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        self.after_delete.fetch_add(1, Ordering::SeqCst);
+        self.after_delete
+            .fetch_add(deleted_ids.len(), Ordering::SeqCst);
         Ok(())
     }
 }
@@ -759,6 +765,11 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
     let rt = Arc::new(RecordingRealtimeEmitter::default());
 
     let replica_router = ReadReplicaRouter::new(true).with_window(Duration::from_millis(20));
+    let hooks = Arc::new(CountingHooks::new());
+    let mut registry = PgHookRegistry::new();
+    registry.register("Incident", hooks.clone())?;
+    // A list whose rows have hooks: a move runs them.
+    registry.register("NetworkSiteAssignmentRule", Arc::new(NoHooks))?;
 
     let config = PgServiceConfig {
         encryption_secret: "current-secret-key-123".to_string(),
@@ -768,13 +779,9 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
         audit_emitter: Some(audit.clone()),
         workflow_emitter: Some(wf.clone()),
         realtime_emitter: Some(rt.clone()),
-        hooks: PgHookRegistry::default(),
+        hooks: registry,
     };
-    let mut service = PgService::new(exec.clone(), config);
-    let hooks = Arc::new(CountingHooks::new());
-    service.register_hooks("Incident", hooks.clone());
-    // A list whose rows have hooks: a move runs them.
-    service.register_hooks("NetworkSiteAssignmentRule", Arc::new(NoopPgHooks));
+    let service = PgService::new(exec.clone(), config);
 
     let incident = find_pg_table("Incident").ok_or("Incident")?;
     let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
@@ -1347,16 +1354,17 @@ async fn full_pg_service_crud_hooks_crypto_slug_m2m_list_changes_move_and_emitte
 async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
-    let mut service = PgService::new(
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Monitor", Arc::new(NoHooks))?;
+    let service = PgService::new(
         exec.clone(),
         PgServiceConfig {
             replica_router: Arc::new(ReadReplicaRouter::new(true)),
+            hooks,
             ..PgServiceConfig::default()
         },
     );
-    let _ = format!("{service:?}");
     let _ = format!("{:?}", service.replica_router());
-    service.register_hooks("Monitor", Arc::new(NoopPgHooks));
 
     let incident = find_pg_table("Incident").ok_or("Incident")?;
     let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
@@ -1680,7 +1688,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
     assert_eq!(wh_rows.rows[0]["_id"], json!(id1.to_string()));
     assert_eq!(wh_rows.rows[0]["title"], json!("Alpha Service Outage"));
 
-    // Read-replica fallback in find_one_by_id + NoopPgHooks + ignore_hooks + hard_delete
+    // Read-replica fallback in find_one_by_id, on a table with hooks, and a hard delete
     let mut rep_props = owner.clone();
     rep_props.use_read_replica = true;
     assert!(service
@@ -1722,9 +1730,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
     );
     assert!(exec.all_rows("Monitor").is_empty());
 
-    // Error hooks & injected driver error translation
-    let err_hooks = Arc::new(CountingHooks::new());
-    service.register_hooks("Incident", err_hooks.clone());
+    // Injected driver error translation
     exec.inject_next_driver_error(PgDriverErrorInfo {
         code: Some("57014".into()),
         message: "timeout".into(),
@@ -2459,12 +2465,12 @@ fn list_changes_and_moves_decide_each_case() -> Result<(), Box<dyn std::error::E
 struct RefusingCreateSuccess;
 
 #[async_trait]
-impl PgHooks for RefusingCreateSuccess {
+impl ModelHooks for RefusingCreateSuccess {
     async fn on_create_success(
         &self,
-        _t: &'static PgTableDescriptor,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
         _record: PgRow,
-        _p: &InteractionProps,
     ) -> Result<PgRow, DbError> {
         Err(DbError::BadData("refused once written".to_string()))
     }
@@ -2478,13 +2484,15 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
     let exec = Arc::new(InMemoryPgExecutor::new());
     let wf = Arc::new(RecordingWorkflowEmitter::new_default());
     let rt = Arc::new(RecordingRealtimeEmitter::default());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Monitor", Arc::new(RefusingCreateSuccess))?;
     let config = PgServiceConfig {
         workflow_emitter: Some(wf.clone()),
         realtime_emitter: Some(rt.clone()),
+        hooks,
         ..PgServiceConfig::default()
     };
-    let mut service = PgService::new(exec.clone(), config);
-    service.register_hooks("Monitor", Arc::new(RefusingCreateSuccess));
+    let service = PgService::new(exec.clone(), config);
     let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
     let owner = tenant_props(P1, vec![UserPermission::allow("ProjectOwner")]);
     let refused = service
@@ -2518,15 +2526,14 @@ async fn a_record_its_create_success_hook_fails_on_is_kept_and_heard_of(
 struct ListSendingHooks;
 
 #[async_trait]
-impl PgHooks for ListSendingHooks {
+impl ModelHooks for ListSendingHooks {
     async fn on_before_update(
         &self,
-        _t: &'static PgTableDescriptor,
-        mut data: PgRow,
-        _p: &InteractionProps,
-    ) -> Result<PgRow, DbError> {
-        data.insert("labels".to_string(), json!([L2]));
-        Ok(data)
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        update_by.data.insert("labels".to_string(), json!([L2]));
+        Ok(OnUpdate::new(update_by))
     }
 }
 
@@ -2536,9 +2543,14 @@ impl PgHooks for ListSendingHooks {
 async fn the_service_takes_each_way_through_a_write_and_a_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let exec = Arc::new(InMemoryPgExecutor::new());
-    let mut service = PgService::new(exec.clone(), PgServiceConfig::default());
-    service.register_hooks("Monitor", Arc::new(NoopPgHooks));
-    service.register_hooks("Service", Arc::new(ListSendingHooks));
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Monitor", Arc::new(NoHooks))?;
+    hooks.register("Service", Arc::new(ListSendingHooks))?;
+    let config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    let service = PgService::new(exec.clone(), config);
     assert!(std::ptr::eq(service.rbac(), &service.config.rbac));
     let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
     let label_tbl = find_pg_table("Label").ok_or("Label")?;

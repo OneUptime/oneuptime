@@ -16,7 +16,6 @@ use ou_db_pg::{
 use ou_domain_platform::network_address_names::register_network_address_name_hooks;
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -114,7 +113,6 @@ async fn an_address_is_named_once_in_one_spelling() -> Res<()> {
             hooks,
             ..PgServiceConfig::default()
         },
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
     });

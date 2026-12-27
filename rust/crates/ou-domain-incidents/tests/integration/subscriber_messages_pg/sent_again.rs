@@ -21,7 +21,6 @@ use ou_workers::executors::status_page_subscribers::{
     run_subscriber_notification_job, SubscriberNotificationJobKind,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -67,7 +66,6 @@ impl Shop {
                 hooks: page.service.hooks().clone(),
                 ..PgServiceConfig::default()
             },
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

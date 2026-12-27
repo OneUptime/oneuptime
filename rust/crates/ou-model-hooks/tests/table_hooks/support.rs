@@ -93,7 +93,6 @@ impl Api {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             auth_resolver: Arc::clone(&auth) as _,
             service_config,
-            hooks: HashMap::new(),
             markdown_files_resolver: None,
             mount_prefix: "/api".to_string(),
         });

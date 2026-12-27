@@ -48,7 +48,6 @@ use ou_mcp::{
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -82,7 +81,6 @@ pub(crate) fn backend_on(
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: Arc::clone(auth),
         service_config: config.clone(),
-        hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_owned(),
     });
