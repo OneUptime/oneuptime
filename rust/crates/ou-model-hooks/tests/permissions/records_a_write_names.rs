@@ -266,7 +266,7 @@ async fn a_record_about_a_private_incident_is_made_only_by_who_sees_it() -> Test
         .await?;
     let page = json!({ "data": {
         "projectId": world.project, "onCallDutyPolicyId": policy,
-        "triggeredByIncidentId": incident, "userNotificationEventType": "IncidentCreated",
+        "triggeredByIncidentId": incident, "userNotificationEventType": "Incident Created",
     }});
     const PAGES: &str = "on-call-duty-policy-execution-log";
     let refused = world.ask(&other, Method::POST, PAGES, page.clone()).await?;

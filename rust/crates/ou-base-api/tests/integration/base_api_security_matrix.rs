@@ -2173,8 +2173,8 @@ async fn base_api_file_and_large_model_writes_accept_bodies_over_two_mib(
         &[("authorization", &bearer)],
         Some(json!({
             "data": {
-                "name": "large-upload.bin",
-                "fileType": "application/octet-stream",
+                "name": "large-upload.zip",
+                "fileType": "application/zip",
                 "file": {
                     "_type": "Buffer",
                     "value": {

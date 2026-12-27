@@ -543,6 +543,15 @@ async fn pre17_early_pg_migrations_and_noop_domain_dispatch_execute_end_to_end()
             .await?;
     assert!(secret_key.is_some());
 
+    // The first releases' kind of rule is the one that is paged by now.
+    let kinds: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "ruleType" FROM "UserNotificationRule" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(kinds, ["When incident on-call policy is executed"]);
+
     let footer: Option<String> = sqlx::query_scalar(
         r#"SELECT "subscriberEmailNotificationFooterText" FROM "StatusPage" WHERE "_id" = $1"#,
     )

@@ -10,6 +10,7 @@ mod base_hooks;
 mod bridge_migrations_pg;
 mod bridge_migrations_pg_edge;
 mod checks_elsewhere;
+mod choices;
 mod column_lengths;
 mod copied_values;
 mod custom_field_files;

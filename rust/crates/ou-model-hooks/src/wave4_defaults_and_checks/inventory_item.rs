@@ -130,6 +130,9 @@ impl ModelHooks for InventoryItemHooks {
 
         create_by
             .data
+            .insert("entityType".to_string(), Value::String(entity_type));
+        create_by
+            .data
             .insert("displayName".to_string(), Value::String(display_name));
         create_by.data.insert(
             "identifyingAttributes".to_string(),
