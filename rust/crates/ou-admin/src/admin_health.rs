@@ -9,8 +9,7 @@
 //! datastore, its queues and itself, for its own pages.
 
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use chrono::{SecondsFormat, Utc};
 use ou_db_pg::node_takeover::left_in_valkey;
 use ou_db_pg::server_products::{
@@ -23,6 +22,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use std::collections::HashMap;
 
+use crate::answers::json_ok;
 use crate::health_catalogue::{catalogue, install_kind_name, HealthFinding, HealthUnchecked};
 use crate::health_findings::{
     ClickHouseHealthStatus, InstallationHealthReport, InstallationHealthSelfHeartbeat,
@@ -435,28 +435,9 @@ fn unread_report() -> InstallationHealthReport {
     }
 }
 
-fn json_no_store_response(summary: &AdminHealthSummary) -> Response {
-    json_no_store_body(serde_json::to_string(summary).unwrap_or_else(|_| "{}".to_string()))
-}
-
-fn json_no_store_value(answer: &Value) -> Response {
-    json_no_store_body(answer.to_string())
-}
-
-fn json_no_store_body(body: String) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    (StatusCode::OK, headers, body).into_response()
-}
-
 /// `GET /api/admin/health`: OneUptime Health's answer, checked now.
 pub(crate) async fn handle_get_health(State(state): State<AdminState>) -> Response {
-    let summary = build_admin_health_summary(&state).await;
-    json_no_store_response(&summary)
+    json_ok(build_admin_health_summary(&state).await)
 }
 
 /// `GET /api/admin/health/doctor`, the Admin Dashboard's: the answer the
@@ -500,7 +481,7 @@ pub(crate) async fn handle_get_doctor(
         ),
         None => answer,
     };
-    json_no_store_value(&answer)
+    json_ok(answer)
 }
 
 /// `POST /api/admin/health/doctor` behind `clusterkey` (`Scripts/Install/Doctor.js`,
@@ -513,7 +494,7 @@ pub(crate) async fn handle_post_doctor(State(state): State<AdminState>) -> Respo
     summary
         .findings
         .retain(|found| !crate::host_checks::is_reported_check_id(&found.id));
-    json_no_store_response(&summary)
+    json_ok(summary)
 }
 
 #[cfg(test)]

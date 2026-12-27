@@ -17,8 +17,7 @@
 use std::collections::BTreeMap;
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use ou_config::settings_list::{
     effective_settings, setting_definition, setting_groups, EffectiveSetting, SecretState,
     SettingDefinition, SettingOwner, SettingSource, SettingType, SettingValueState,
@@ -27,6 +26,7 @@ use ou_config::setup::InstallKind;
 use ou_config::{js, EnvSource};
 use serde::Serialize;
 
+use crate::answers::json_ok;
 use crate::AdminState;
 
 /// What a value is written as when a change's line cannot say it: a secret's,
@@ -507,15 +507,7 @@ async fn process_settings_views(state: &AdminState) -> Vec<ProcessSettingsView> 
 /// `GET /api/admin/configuration`.
 pub(crate) async fn handle_get(State(state): State<AdminState>) -> Response {
     let views = process_settings_views(&state).await;
-    let answer = state.config_snapshot().answer(&views);
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let body = serde_json::to_string(&answer).unwrap_or_else(|_| "{}".to_string());
-    (StatusCode::OK, headers, body).into_response()
+    json_ok(state.config_snapshot().answer(&views))
 }
 
 #[cfg(test)]

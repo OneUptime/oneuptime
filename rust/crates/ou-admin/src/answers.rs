@@ -8,12 +8,23 @@ use axum::Json;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 /// StartServer's answer to JSON that does not parse, or whose top level is no
 /// object or list (`REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`).
 pub const INVALID_JSON_BODY_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
+
+/// `value` as JSON that nothing between the server and its reader keeps: it says what is so now.
+pub(crate) fn json_ok(value: impl Serialize) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-store"),
+    ];
+    let body = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
+    (headers, body).into_response()
+}
 
 /// The id a request is known by, whose first eight hex digits a 5xx answer
 /// names as its `reference`: its `X-Request-Id` when that is one OneUptime

@@ -23,7 +23,8 @@ use crate::support_bundle_probes::{
 };
 use crate::AdminState;
 
-use super::{install_kind_from_state, json_ok, pg_table_exists, read_process_fleet};
+use super::{install_kind_from_state, pg_table_exists, read_process_fleet};
+use crate::answers::json_ok;
 
 /// Replicas that have not reported for this long are treated as gone
 /// (`GLOBAL_PROBE_REPLICA_FRESH_FOR_MS = 3 * 60 * 1000`).

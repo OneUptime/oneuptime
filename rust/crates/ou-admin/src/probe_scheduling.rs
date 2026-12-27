@@ -11,13 +11,13 @@
 //! added beside Node's fields.
 
 use axum::extract::State;
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use ou_cache::{CacheBackend, CacheStructures};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 
+use crate::answers::json_ok;
 use crate::AdminState;
 
 /// Valkey cache key storing serialized probe scheduling snapshots (`PROBE_SCHEDULING_METRICS_KEY`).
@@ -450,13 +450,5 @@ pub async fn collect_probe_scheduling_metrics(state: &AdminState) -> ProbeSchedu
 
 /// `GET /metrics/probe-scheduling`.
 pub(crate) async fn handle(State(state): State<AdminState>) -> Response {
-    let view = collect_probe_scheduling_metrics(&state).await;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let body = serde_json::to_string(&view).unwrap_or_else(|_| "{}".to_string());
-    (StatusCode::OK, headers, body).into_response()
+    json_ok(collect_probe_scheduling_metrics(&state).await)
 }

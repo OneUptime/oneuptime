@@ -39,8 +39,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
 use serde::Deserialize;
@@ -48,7 +48,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::answers::{exception_answer, request_id};
+use crate::answers::{exception_answer, json_ok, request_id};
 use crate::delivery_ledger;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
@@ -86,17 +86,6 @@ pub(crate) use reports_and_checks::{
 
 const ALLOWED_HOST_CHECKS_INTERVALS: &[i64] = &[5, 10, 15, 30, 60, 120, 360, 720, 1440];
 const ALLOWED_HOST_CHECK_TOOLS: &[&str] = &["npm-run-doctor", "diagnose-sh", "quickstart-doctor"];
-
-fn json_ok(value: Value) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let body = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
-    (StatusCode::OK, headers, body).into_response()
-}
 
 fn bad_data(headers: &HeaderMap, message: &str) -> Response {
     let req_id = request_id(headers);
@@ -389,7 +378,7 @@ pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) ->
         &state.health_settings().plan_install,
     )
     .await;
-    json_ok(serde_json::to_value(plan).unwrap_or_else(|_| json!({})))
+    json_ok(plan)
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +430,7 @@ pub(crate) async fn collect_delivery_bundle(state: &AdminState) -> Value {
 }
 
 pub(crate) async fn handle_get_delivery(State(state): State<AdminState>) -> Response {
-    json_ok(serde_json::to_value(collect_delivery(&state).await).unwrap_or(Value::Null))
+    json_ok(collect_delivery(&state).await)
 }
 
 /// When OneUptime was not receiving data in the last `days`, and the

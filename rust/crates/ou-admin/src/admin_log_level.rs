@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_runtime::faults::caught;
@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tracing::level_filters::LevelFilter;
 
-use crate::answers::{exception_answer, express_body, request_id, unexplained_answer};
+use crate::answers::{exception_answer, express_body, json_ok, request_id, unexplained_answer};
 use crate::instance_health_log::InstanceHealthLogEntry;
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::raised_log_level_audit;
@@ -428,16 +428,6 @@ async fn record_in_instance_logs(state: &AdminState, what: &str, entry: &Instanc
     }
 }
 
-fn json_ok_no_store(value: Value) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    (StatusCode::OK, headers, value.to_string()).into_response()
-}
-
 /// `GET /api/admin/log-level`.
 pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderMap) -> Response {
     let controller = state.log_level();
@@ -448,7 +438,7 @@ pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderM
             return unexplained_answer(&request_id(&headers));
         }
     };
-    json_ok_no_store(json!({
+    json_ok(json!({
         "currentLevel": controller.current_level_name(),
         "baseLevel": controller.base_level(),
         "raises": raises,
@@ -534,7 +524,7 @@ pub(crate) async fn handle_post(
     )
     .await;
 
-    json_ok_no_store(json!({
+    json_ok(json!({
         "raise": raise,
         "currentLevel": controller.current_level_name(),
     }))
@@ -588,7 +578,7 @@ pub(crate) async fn handle_post_end(
         .await;
     }
 
-    json_ok_no_store(json!({
+    json_ok(json!({
         "ended": ended,
         "currentLevel": controller.current_level_name(),
     }))

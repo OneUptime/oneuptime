@@ -4,16 +4,16 @@
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::HeaderMap;
+use axum::response::Response;
 use chrono::{DateTime, Utc};
 use ou_wire::ExceptionCode;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::answers::{exception_answer, express_body, request_id, unexplained_answer};
+use crate::answers::{exception_answer, express_body, json_ok, request_id, unexplained_answer};
 use crate::health_findings::{
     is_self_heartbeat_taken, parse_self_heartbeat_attempt, SELF_HEARTBEAT_CACHE_KEY,
 };
@@ -316,17 +316,6 @@ async fn read_status(
     })
 }
 
-fn json_ok_no_store(status: &SelfMonitoringStatus) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let body = serde_json::to_string(status).unwrap_or_else(|_| json!({}).to_string());
-    (StatusCode::OK, headers, body).into_response()
-}
-
 /// The answer where what the page shows could not be read: `why` goes to the log.
 fn failed(why: &dyn std::fmt::Display, req_id: &str) -> Response {
     ou_runtime::requests::failed_because(why);
@@ -336,7 +325,7 @@ fn failed(why: &dyn std::fmt::Display, req_id: &str) -> Response {
 /// The page as it is now.
 async fn status_answer(state: &AdminState, pool: &PgPool, req_id: &str) -> Response {
     match read_status(state, pool).await {
-        Ok(status) => json_ok_no_store(&status),
+        Ok(status) => json_ok(status),
         Err(err) => failed(&err, req_id),
     }
 }
