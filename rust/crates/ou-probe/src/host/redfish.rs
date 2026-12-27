@@ -450,6 +450,7 @@ pub fn build_redfish_host_snapshot(
             total_bytes: total,
             used_bytes: 0.0,
             free_bytes: total,
+            inactive_bytes: None,
             cached_bytes: None,
             buffered_bytes: None,
             slab_reclaimable_bytes: None,

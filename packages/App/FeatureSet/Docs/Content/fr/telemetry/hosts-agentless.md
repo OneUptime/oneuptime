@@ -1,6 +1,6 @@
 # Hôtes sans agent
 
-Surveillez des serveurs Linux et BSD, des serveurs Windows, des hôtes et équipements compatibles SNMP ainsi que des BMC bare-metal sans installer de logiciel sur la machine cible. Une sonde OneUptime interroge chaque hôte à l'aide de commandes en lecture seule et convertit les mesures collectées dans les mêmes métriques OpenTelemetry que celles envoyées par l'[OpenTelemetry Collector](/docs/telemetry/hosts) : toutes les pages **Hôtes**, règles de santé et modèles de [Moniteur d'hôte](/docs/monitor/host-monitor) fonctionnent à l'identique.
+Surveillez des serveurs Linux, FreeBSD, OpenBSD et Windows, des hôtes et équipements compatibles SNMP ainsi que des BMC bare-metal sans installer de logiciel sur la machine cible. Une sonde OneUptime interroge chaque hôte à l'aide de commandes en lecture seule et convertit les mesures collectées dans les mêmes métriques OpenTelemetry que celles envoyées par l'[OpenTelemetry Collector](/docs/telemetry/hosts) : toutes les pages **Hôtes**, règles de santé et modèles de [Moniteur d'hôte](/docs/monitor/host-monitor) fonctionnent à l'identique.
 
 :::cards
 - [Collecteur ou sonde ?](#collecteur-ou-sonde): Comparer l'interrogation sans agent avec l'OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Toutes les 10 secondes, votre sonde demande à OneUptime la liste des hôtes à 
 | | OpenTelemetry Collector | Sonde (cette page) |
 | --- | --- | --- |
 | Logiciel sur l'hôte | `otelcol-contrib` et `opampsupervisor` | Aucun |
-| CPU, mémoire, disque, réseau, processus, services | Inclus | Inclus (SSH, WinRM, SNMP) |
+| CPU, mémoire, disque, réseau, processus, services | Inclus | Ce que [lit le protocole](#ce-que-lit-chaque-protocole) |
 | Matériel bare-metal (alimentations, ventilateurs, température, RAID) | Non inclus | Inclus (BMC Redfish) |
 | Journaux système, journaux d'événements Windows, profilage continu | Inclus | Non inclus (passez au collecteur à tout moment) |
 | Sens du trafic réseau | HTTPS sortant depuis chaque hôte | Entrant depuis votre sonde vers chaque hôte |
@@ -35,13 +35,29 @@ Toutes les 10 secondes, votre sonde demande à OneUptime la liste des hôtes à 
 
 Vous pouvez basculer n'importe quel hôte entre **Sans agent (sonde)** et **OpenTelemetry Collector** à tout moment depuis la page **Paramètres** de l'hôte, tout en conservant son historique, ses moniteurs, ses étiquettes et ses propriétaires.
 
+### Ce que lit chaque protocole
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, mémoire, swap, temps de fonctionnement | Oui | Oui | Oui | Oui |
+| Charge moyenne | Oui | Oui | Non | Avec `UCD-SNMP-MIB` |
+| Espace des systèmes de fichiers | Oui | Oui | Oui | Oui |
+| Inodes des systèmes de fichiers | Oui | Oui | Non | Non |
+| Trafic réseau | Oui | Oui | Oui | Oui |
+| Lectures et écritures sur disque | Oui | Oui | Oui | Non |
+| Nombre de processus | Par état | Par état | Au total | Au total |
+| Principaux processus, une fois activés | Oui | Oui | Oui | Non |
+| Services | Unités systemd | Non | Services Windows | Non |
+
+Redfish lit le matériel d'un serveur et rien de son système d'exploitation. Avec SSH et WinRM, ce qu'un hôte n'a pas donné est indiqué avec la raison dans le résultat du test de connexion et sur la page **Paramètres** de l'hôte.
+
 ## Avant de commencer
 
 - **Une sonde capable de joindre vos hôtes.** Utilisez une [sonde personnalisée](/docs/probe/custom-probe) déployée dans votre réseau privé. Sur OneUptime Cloud, les sondes partagées ne reçoivent jamais d'identifiants d'hôtes. Sur une installation auto-hébergée, les sondes propres à votre instance peuvent également collecter les données.
 - **Des identifiants en lecture seule pour chaque protocole utilisé.** Créez un compte dédié à privilèges minimaux plutôt que d'utiliser `root` ou un administrateur de domaine :
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Créez un utilisateur dédié en lecture seule sans `sudo`, ajoutez la partie publique d'une paire de clés Ed25519 à son fichier `authorized_keys`, puis relevez l'empreinte SSH de l'hôte afin de la vérifier lors de la première connexion :
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-La sonde exécute uniquement des commandes en lecture seule lisant `/proc`, `df`, `systemctl` et `ps` sur le port TCP `22`.
+Sous FreeBSD et OpenBSD, créez l'utilisateur en tant que root avec les commandes du système :
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Sur le port TCP `22`, la sonde n'exécute que des commandes de lecture, et jamais `sudo` :
+
+- **Linux :** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` et `head`. Elle lit des fichiers de `/proc` et `/etc/os-release`.
+- **FreeBSD :** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` et `cat`.
+- **OpenBSD :** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` et `cat`.
 
 @tab Windows (WinRM)
 Activez WinRM sur HTTPS sur le port TCP `5986` et créez un compte local ou Active Directory dédié. Pour le CPU, la mémoire, les disques, le réseau et les processus, il n'a besoin d'aucun droit d'administrateur :
@@ -99,7 +131,7 @@ Choisissez **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC b
 
 ### Tester la connexion et approuver l'empreinte
 
-Cliquez sur **Tester la connexion**. La sonde se connecte à l'hôte, vérifie l'authentification et indique le système d'exploitation détecté, le nombre de cœurs CPU, la mémoire et les systèmes de fichiers. Sous Windows, elle indique aussi si le compte ne peut pas lire les services ou les compteurs de performances.
+Cliquez sur **Tester la connexion**. La sonde se connecte à l'hôte, vérifie l'authentification et indique le système d'exploitation détecté, le nombre de cœurs CPU, la mémoire et les systèmes de fichiers. Elle indique aussi ce qu'elle n'a pas pu lire et pourquoi, par exemple les services d'un hôte sans systemd, ou sous Windows sans le droit de les lire.
 
 Pour les hôtes SSH et les certificats auto-signés WinRM HTTPS ou Redfish, le premier test s'arrête avant d'envoyer les identifiants (ou échoue lors de la validation du certificat) et affiche l'empreinte SHA-256 de l'hôte. Vérifiez l'empreinte sur l'hôte, puis cliquez sur **Approuver cette empreinte et retester**.
 

@@ -42,6 +42,8 @@ pub struct HostMemorySnapshot {
     pub used_bytes: f64,
     /// Completely free bytes.
     pub free_bytes: f64,
+    /// Bytes of pages that were not used for a while, which a BSD gives back when it needs them.
+    pub inactive_bytes: Option<f64>,
     /// Page cache bytes.
     pub cached_bytes: Option<f64>,
     /// Buffer cache bytes.
@@ -557,9 +559,10 @@ fn append_host_compute_metrics(
         .filter(|m| m.total_bytes.is_finite() && m.total_bytes > 0.0)
     {
         let total = mem.total_bytes;
-        let mem_states: [(&str, Option<f64>); 6] = [
+        let mem_states: [(&str, Option<f64>); 7] = [
             ("used", Some(mem.used_bytes)),
             ("free", Some(mem.free_bytes)),
+            ("inactive", mem.inactive_bytes),
             ("cached", mem.cached_bytes),
             ("buffered", mem.buffered_bytes),
             ("slab_reclaimable", mem.slab_reclaimable_bytes),
@@ -1099,6 +1102,7 @@ mod tests {
                 total_bytes: 8_000_000_000.0,
                 used_bytes: 2_000_000_000.0,
                 free_bytes: 4_000_000_000.0,
+                inactive_bytes: None,
                 cached_bytes: Some(1_500_000_000.0),
                 buffered_bytes: Some(500_000_000.0),
                 slab_reclaimable_bytes: None,

@@ -1,6 +1,6 @@
 # 无需代理的主机
 
-无需在目标机器上安装软件，即可监控 Linux 和 BSD 服务器、Windows 服务器、支持 SNMP 的主机与设备以及裸金属 BMC。OneUptime 探测器使用只读命令轮询每台主机，并将采集结果转换为与 [OpenTelemetry Collector](/docs/telemetry/hosts) 所发送的相同的 OpenTelemetry 指标，因此每个 **主机** 页面、健康状态规则和 [主机监控](/docs/monitor/host-monitor) 模板的工作方式完全一致。
+无需在目标机器上安装软件，即可监控 Linux、FreeBSD、OpenBSD 和 Windows 服务器、支持 SNMP 的主机与设备以及裸金属 BMC。OneUptime 探测器使用只读命令轮询每台主机，并将采集结果转换为与 [OpenTelemetry Collector](/docs/telemetry/hosts) 所发送的相同的 OpenTelemetry 指标，因此每个 **主机** 页面、健康状态规则和 [主机监控](/docs/monitor/host-monitor) 模板的工作方式完全一致。
 
 :::cards
 - [收集器还是探测器？](#收集器还是探测器): 对比无代理轮询与 OpenTelemetry Collector。
@@ -26,7 +26,7 @@ flowchart TB
 | | OpenTelemetry Collector | 探测器（本页） |
 | --- | --- | --- |
 | 主机上的软件 | `otelcol-contrib` 和 `opampsupervisor` | 无 |
-| CPU、内存、磁盘、网络、进程、服务 | 包含 | 包含（SSH、WinRM、SNMP） |
+| CPU、内存、磁盘、网络、进程、服务 | 包含 | [协议能读取的内容](#每种协议读取的内容) |
 | 裸金属硬件（电源、风扇、温度、RAID） | 不包含 | 包含（Redfish BMC） |
 | 系统日志、Windows 事件日志、持续性能分析 | 包含 | 不包含（可随时切换为收集器） |
 | 网络方向 | 从每台主机出站的 HTTPS | 从探测器入站到每台主机 |
@@ -35,13 +35,29 @@ flowchart TB
 
 你可以随时在主机的 **设置** 页面上，在 **无代理（探测器）** 与 **OpenTelemetry Collector** 之间切换任意主机，同时保留其历史记录、监视器、标签和所有者。
 
+### 每种协议读取的内容
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU、内存、交换空间、运行时间 | 是 | 是 | 是 | 是 |
+| 平均负载 | 是 | 是 | 否 | 需要 `UCD-SNMP-MIB` |
+| 文件系统空间 | 是 | 是 | 是 | 是 |
+| 文件系统 inode | 是 | 是 | 否 | 否 |
+| 网络流量 | 是 | 是 | 是 | 是 |
+| 磁盘读写 | 是 | 是 | 是 | 否 |
+| 进程数 | 按状态 | 按状态 | 总数 | 总数 |
+| 高占用进程（开启后） | 是 | 是 | 是 | 否 |
+| 服务 | systemd 单元 | 否 | Windows 服务 | 否 |
+
+Redfish 只读取服务器的硬件，不读取其操作系统。使用 SSH 和 WinRM 时，主机未能提供的内容及其原因会列在连接测试的结果中和主机的 **设置** 页面上。
+
 ## 开始之前
 
 - **能够访问目标主机的探测器。** 使用部署在你私有网络中的 [自定义探测器](/docs/probe/custom-probe)。在 OneUptime Cloud 上，共享探测器永远不会接收主机凭据。在自托管部署中，你实例自带的探测器也可以执行采集。
 - **每个待用协议的只读凭据。** 请创建专用的最小权限账户，而不要使用 `root` 或域管理员：
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 创建一个不带 `sudo` 权限的专用只读用户，将 Ed25519 密钥对的公钥添加到其 `authorized_keys`，并记下主机的 SSH 指纹以便在首次连接时核对：
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-探测器仅通过 TCP 端口 `22` 运行严格的只读命令，读取 `/proc`、`df`、`systemctl` 和 `ps`。
+在 FreeBSD 和 OpenBSD 上，以 root 身份使用系统自带的命令创建用户：
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+探测器通过 TCP 端口 `22` 只运行读取命令，从不使用 `sudo`：
+
+- **Linux**：`uname`、`hostname`、`nproc`、`df`、`ps`、`systemctl`、`cat` 和 `head`。它读取 `/proc` 中的文件和 `/etc/os-release`。
+- **FreeBSD**：`uname`、`sysctl`、`df`、`swapinfo`、`netstat`、`iostat`、`ifconfig`、`ps`、`date`、`id` 和 `cat`。
+- **OpenBSD**：`uname`、`sysctl`、`vmstat`、`systat`、`df`、`mount`、`swapctl`、`netstat`、`ifconfig`、`ps`、`date` 和 `cat`。
 
 @tab Windows (WinRM)
 在 TCP 端口 `5986` 上启用基于 HTTPS 的 WinRM，并创建一个专用的本地账户或 Active Directory 账户。读取 CPU、内存、磁盘、网络和进程无需管理员权限：
@@ -99,7 +131,7 @@ rouser oneuptime priv
 
 ### 测试连接并信任指纹
 
-点击 **测试连接**。探测器将连接到主机，验证身份信息，并报告检测到的操作系统、CPU 核心数、内存和文件系统。在 Windows 上，它还会指出该账户无法读取服务或性能计数器的情况。
+点击 **测试连接**。探测器将连接到主机，验证身份信息，并报告检测到的操作系统、CPU 核心数、内存和文件系统。它还会列出未能读取的内容及原因，例如没有 systemd 的主机上的服务，或在 Windows 上无权读取的服务。
 
 对于 SSH 主机以及使用自签名证书的 WinRM HTTPS 或 Redfish，首次测试会在发送凭据之前停止（或因证书验证失败而中止），并显示主机的 SHA-256 指纹。在目标主机上核对该指纹后，点击 **信任此指纹并重新测试**。
 

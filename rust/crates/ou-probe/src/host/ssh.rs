@@ -1,4 +1,4 @@
-//! Read-only Linux / POSIX SSH host collector
+//! Read-only SSH host collector for Linux, FreeBSD and OpenBSD
 //! (`packages/Probe/Utils/Host/SshHostCollector.ts` at `9d77202ce4e`).
 //!
 //! Security invariants:
@@ -8,13 +8,15 @@
 //!    fail with `HostKeyUntrusted` / `HostKeyChanged` and return the presented key
 //!    fingerprint (`HostPresentedIdentity`).
 //! 2. Zero user input interpolated into remote commands: runs one hardcoded
-//!    read-only inspection script reading `/proc`, `df`, `uname`, `hostname`, and
-//!    optional bounded `ps` / `systemctl list-units`. Never runs `sudo`.
+//!    read-only inspection script reading `uname` and, of what it names, `/proc`, `df`,
+//!    `hostname`, `ps` and `systemctl list-units` of Linux, or the commands of a BSD
+//!    (`bsd.rs`). Never runs `sudo`.
 //! 3. Single authentication attempt: auth failures map directly to
 //!    `AuthenticationFailed` so OneUptime halts polling immediately and never
 //!    triggers fail2ban or PAM lockouts.
 //! 4. Credentials stay strictly in memory and are never logged.
 
+use crate::host::bsd;
 use crate::host::otlp::{
     build_host_otlp_metrics, HostCpuUtilizationSnapshot, HostDiskSnapshot, HostFilesystemSnapshot,
     HostLoadAverageSnapshot, HostMemorySnapshot, HostMetricsSnapshot, HostNetworkInterfaceSnapshot,
@@ -27,6 +29,7 @@ use crate::host::types::{
     HostConnectionTestJob, HostConnectionTestReport, HostCredentialAuthMethod,
     HostIdentityFingerprint, HostPresentedIdentity, HostPresentedIdentityKind,
 };
+use crate::host::unread::{self, Part};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_http_kit::connect_to_one_of;
@@ -52,6 +55,9 @@ const HARD_MAX_PROCESSES: usize = 100;
 const HARD_MAX_SYSTEMD_UNITS: usize = 500;
 const SECTOR_SIZE_BYTES: f64 = 512.0;
 
+/// Of a host that lets the account in and then answers nothing it is asked.
+const NOTHING_READ: &str = "Connected over SSH, but nothing could be read from this host. The probe reads Linux, FreeBSD and OpenBSD. Check that the login may run commands there.";
+
 const SECTION_HEADER_PREFIX: &str = "===ONEUPTIME_SECTION:";
 const SECTION_HEADER_SUFFIX: &str = "===";
 
@@ -68,16 +74,22 @@ const EXCLUDED_FS_TYPES: &[&str] = &[
     "devtmpfs",
     "efivarfs",
     "erofs",
+    "fdescfs",
     "fuse.lxcfs",
     "fuse.portal",
     "fusectl",
     "hugetlbfs",
     "iso9660",
     "cd9660",
+    "linprocfs",
+    "linsysfs",
+    "mfs",
     "mqueue",
     "nsfs",
+    "nullfs",
     "overlay",
     "proc",
+    "procfs",
     "pstore",
     "ramfs",
     "rpc_pipefs",
@@ -203,71 +215,93 @@ pub fn extract_ssh_host_key_identity(key_bytes: &[u8]) -> HostPresentedIdentity 
     }
 }
 
-/// Builds the hardcoded read-only POSIX inspection script (`buildSshReadOnlyCommand`).
-pub fn build_ssh_read_only_command(
-    options: &HostCollectionOptions,
-    lightweight_test: bool,
-) -> String {
-    let mut lines: Vec<String> = vec![
-        "LC_ALL=C".to_string(),
-        "echo '===ONEUPTIME_SECTION:UNAME==='".to_string(),
-        "uname -s 2>/dev/null || true".to_string(),
-        "uname -m 2>/dev/null || true".to_string(),
-        "uname -r 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:HOSTNAME==='".to_string(),
-        // The name the machine gives itself, which a collector on it sends as `host.name`: not
-        // the full one of `hostname -f`.
-        "(uname -n 2>/dev/null || hostname 2>/dev/null || true)".to_string(),
-        "echo '===ONEUPTIME_SECTION:IPS==='".to_string(),
-        "(hostname -I 2>/dev/null || true)".to_string(),
-        "echo '===ONEUPTIME_SECTION:OS_RELEASE==='".to_string(),
-        "cat /etc/os-release 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:NPROC==='".to_string(),
-        "(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || true)".to_string(),
-        "echo '===ONEUPTIME_SECTION:PROC_STAT==='".to_string(),
-        "head -n 1 /proc/stat 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:PROC_MEMINFO==='".to_string(),
-        "cat /proc/meminfo 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:PROC_LOADAVG==='".to_string(),
-        "cat /proc/loadavg 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:PROC_UPTIME==='".to_string(),
-        "cat /proc/uptime 2>/dev/null || true".to_string(),
-        "echo '===ONEUPTIME_SECTION:DF_BYTES==='".to_string(),
-        "df -PT -B1 2>/dev/null || df -P -k 2>/dev/null || true".to_string(),
-    ];
+/// A section of the script: its name, and the command whose answer stands under it.
+pub(super) type Section = (&'static str, &'static str);
 
-    if !lightweight_test {
-        lines.extend([
-            "echo '===ONEUPTIME_SECTION:DF_INODES==='".to_string(),
-            "df -PT -i 2>/dev/null || df -P -i 2>/dev/null || true".to_string(),
-            "echo '===ONEUPTIME_SECTION:PROC_NET_DEV==='".to_string(),
-            "cat /proc/net/dev 2>/dev/null || true".to_string(),
-            "echo '===ONEUPTIME_SECTION:PROC_DISKSTATS==='".to_string(),
-            "cat /proc/diskstats 2>/dev/null || true".to_string(),
-            "echo '===ONEUPTIME_SECTION:PROC_STATES==='".to_string(),
-            "ps -eo stat= 2>/dev/null || true".to_string(),
-        ]);
+/// What every host is asked.
+const COMMON_SECTIONS: &[Section] = &[
+    ("UNAME", "uname -s; uname -m; uname -r"),
+    // The name the machine gives itself, which a collector on it sends as `host.name`: not the
+    // full one of `hostname -f`.
+    ("HOSTNAME", "uname -n || hostname"),
+    ("OS_RELEASE", "cat /etc/os-release"),
+];
 
-        if options.collect_processes == Some(true) {
-            let limit = options
-                .max_processes
-                .unwrap_or(DEFAULT_MAX_PROCESSES)
-                .clamp(1, HARD_MAX_PROCESSES);
-            lines.push("echo '===ONEUPTIME_SECTION:TOP_PROCESSES==='".to_string());
-            lines.push(format!(
-                "ps -eo pid=,user=,pcpu=,rss=,comm=,args= --sort=-pcpu 2>/dev/null | head -n {limit} || true"
-            ));
-        }
+/// What a Linux host is asked, and one of a system the probe does not know.
+const LINUX_SECTIONS: &[Section] = &[
+    ("IPS", "hostname -I"),
+    ("NPROC", "nproc || grep -c \"^processor\" /proc/cpuinfo"),
+    ("PROC_STAT", "head -n 1 /proc/stat"),
+    ("PROC_MEMINFO", "cat /proc/meminfo"),
+    ("PROC_LOADAVG", "cat /proc/loadavg"),
+    ("PROC_UPTIME", "cat /proc/uptime"),
+    ("DF_BYTES", "df -PT -B1 || df -P -k"),
+    ("DF_INODES", "df -PT -i || df -P -i"),
+    ("PROC_NET_DEV", "cat /proc/net/dev"),
+    ("PROC_DISKSTATS", "cat /proc/diskstats"),
+    ("PROC_STATES", "ps -eo stat="),
+];
 
-        if options.collect_services != Some(false) {
-            lines.push("echo '===ONEUPTIME_SECTION:SYSTEMD_UNITS==='".to_string());
-            lines.push(format!(
-                "command -v systemctl >/dev/null 2>&1 && systemctl list-units --type=service --all --plain --no-legend --no-pager 2>/dev/null | head -n {HARD_MAX_SYSTEMD_UNITS} || true"
-            ));
-        }
+/// The line of the script that asks for one section.
+fn section(name: &str, command: &str) -> String {
+    format!(
+        "echo \"{SECTION_HEADER_PREFIX}{name}{SECTION_HEADER_SUFFIX}\"; {{ {command}; }} 2>/dev/null"
+    )
+}
+
+/// How many of the busiest processes are asked for.
+fn process_limit(options: &HostCollectionOptions) -> usize {
+    options
+        .max_processes
+        .unwrap_or(DEFAULT_MAX_PROCESSES)
+        .clamp(1, HARD_MAX_PROCESSES)
+}
+
+/// The one command that is run on a host: a script that only reads, on one line and without a single
+/// quote of its own, so that a login with another shell (FreeBSD's `csh`, `fish`) hands it to `sh`
+/// as it is.
+pub fn build_ssh_read_only_command(options: &HostCollectionOptions) -> String {
+    let lines = |sections: &[Section]| -> Vec<String> {
+        sections
+            .iter()
+            .map(|(name, command)| section(name, command))
+            .collect()
+    };
+    let common = lines(COMMON_SECTIONS);
+    let mut linux = lines(LINUX_SECTIONS);
+    let mut freebsd = lines(bsd::FREEBSD_SECTIONS);
+    let mut openbsd = lines(bsd::OPENBSD_SECTIONS);
+
+    if options.collect_processes == Some(true) {
+        let limit = process_limit(options);
+        linux.push(section(
+            "TOP_PROCESSES",
+            &format!("ps -eo pid=,user=,pcpu=,rss=,comm=,args= --sort=-pcpu | head -n {limit}"),
+        ));
+        // One more than are wanted, as one of them may stand for the time that none used.
+        let of_a_bsd = section(
+            "TOP_PROCESSES",
+            &format!("{} | head -n {}", bsd::TOP_PROCESSES, limit + 1),
+        );
+        freebsd.push(of_a_bsd.clone());
+        openbsd.push(of_a_bsd);
+    }
+    if options.collect_services != Some(false) {
+        linux.push(section(
+            "SYSTEMD_UNITS",
+            &format!("systemctl list-units --type=service --all --plain --no-legend --no-pager | head -n {HARD_MAX_SYSTEMD_UNITS}"),
+        ));
     }
 
-    lines.join("\n")
+    // The programs are to answer in English, with a point in their numbers, and still to show the
+    // names of files and processes as they are written.
+    format!(
+        "sh -c 'unset LC_ALL; LC_MESSAGES=C; LC_NUMERIC=C; export LC_MESSAGES LC_NUMERIC; PATH=\"$PATH:/usr/sbin:/sbin\"; {}; case \"$(uname -s)\" in FreeBSD) {};; OpenBSD) {};; *) {};; esac; exit 0'",
+        common.join("; "),
+        freebsd.join("; "),
+        openbsd.join("; "),
+        linux.join("; "),
+    )
 }
 
 /// Splits stdout into keyed sections delimited by `===ONEUPTIME_SECTION:<KEY>===`.
@@ -449,6 +483,7 @@ pub fn parse_proc_meminfo(text: &str) -> (Option<HostMemorySnapshot>, Option<Hos
                 total_bytes: total_kb * 1024.0,
                 used_bytes: used_kb * 1024.0,
                 free_bytes: free_kb * 1024.0,
+                inactive_bytes: None,
                 buffered_bytes: Some(buffers_kb * 1024.0),
                 cached_bytes: Some(cached_kb * 1024.0),
                 slab_reclaimable_bytes: Some(s_reclaimable_kb * 1024.0),
@@ -778,7 +813,7 @@ pub fn parse_proc_diskstats(text: &str, start_time_ms: i64) -> Vec<HostDiskSnaps
     out
 }
 
-/// Parses `ps -eo stat=` output into process counts keyed by OTel status.
+/// Parses the output of `ps` with the column stat into process counts keyed by OTel status.
 pub fn parse_process_state_counts(text: &str) -> BTreeMap<String, u64> {
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     for line in text.split('\n') {
@@ -792,6 +827,10 @@ pub fn parse_process_state_counts(text: &str) -> BTreeMap<String, u64> {
             'I' => "idle",
             'Z' => "zombie",
             'T' => "stopped",
+            // On FreeBSD: a process of the kernel that waits for an interrupt, and one that waits
+            // for a lock.
+            'W' => "idle",
+            'L' => "locked",
             _ => "unknown",
         };
         *counts.entry(status.to_string()).or_insert(0) += 1;
@@ -799,7 +838,7 @@ pub fn parse_process_state_counts(text: &str) -> BTreeMap<String, u64> {
     counts
 }
 
-/// Parses `ps -eo pid=,user=,pcpu=,rss=,comm=,args=` output.
+/// Parses the output of `ps` with the columns pid, user, pcpu, rss, comm and args.
 pub fn parse_top_processes(text: &str, cpu_cores: f64) -> Vec<HostProcessSnapshot> {
     let mut out = Vec::new();
     let effective_cores = cpu_cores.max(1.0);
@@ -859,6 +898,55 @@ pub fn parse_systemd_units(text: &str) -> Vec<HostSystemdUnitSnapshot> {
     out
 }
 
+/// What a host says of itself in the way of its own system: `/proc` on Linux, the commands of a BSD.
+#[derive(Debug, Default)]
+pub(super) struct SystemReadings {
+    pub(super) ip_addresses: Vec<String>,
+    pub(super) cpu_cores: Option<f64>,
+    pub(super) raw_cpu_counters: Option<RawCpuCounters>,
+    pub(super) memory: Option<HostMemorySnapshot>,
+    pub(super) swap: Option<HostSwapSnapshot>,
+    pub(super) load_average: Option<HostLoadAverageSnapshot>,
+    pub(super) uptime_seconds: Option<f64>,
+    pub(super) filesystems: Vec<HostFilesystemSnapshot>,
+    pub(super) network_interfaces: Vec<HostNetworkInterfaceSnapshot>,
+    pub(super) disks: Vec<HostDiskSnapshot>,
+    /// Whether it keeps from this account what others run.
+    pub(super) hides_processes: bool,
+}
+
+fn linux_readings(sections: &BTreeMap<String, String>, start_time_ms: i64) -> SystemReadings {
+    let answer = |name: &str| sections.get(name).map_or("", String::as_str);
+
+    let (memory, swap) = parse_proc_meminfo(answer("PROC_MEMINFO"));
+    let mut filesystems = parse_df_bytes(answer("DF_BYTES"));
+    let inodes_by_mount = parse_df_inodes(answer("DF_INODES"));
+    for fs in &mut filesystems {
+        if let Some((used, free)) = inodes_by_mount.get(&fs.mountpoint) {
+            fs.inodes_used = Some(*used);
+            fs.inodes_free = Some(*free);
+        }
+    }
+
+    SystemReadings {
+        ip_addresses: answer("IPS")
+            .split_whitespace()
+            .filter(|ip| *ip != "127.0.0.1" && *ip != "::1")
+            .map(ToString::to_string)
+            .collect(),
+        cpu_cores: answer("NPROC").trim().parse::<f64>().ok(),
+        raw_cpu_counters: parse_proc_stat(answer("PROC_STAT")),
+        memory,
+        swap,
+        load_average: parse_proc_loadavg(answer("PROC_LOADAVG")),
+        uptime_seconds: parse_proc_uptime(answer("PROC_UPTIME")),
+        filesystems,
+        network_interfaces: parse_proc_net_dev(answer("PROC_NET_DEV"), start_time_ms),
+        disks: parse_proc_diskstats(answer("PROC_DISKSTATS"), start_time_ms),
+        hides_processes: false,
+    }
+}
+
 /// Parsed SSH telemetry ready for OTLP conversion and summary reporting.
 #[derive(Debug)]
 pub struct ParsedSshHostTelemetry {
@@ -866,7 +954,7 @@ pub struct ParsedSshHostTelemetry {
     pub snapshot: HostMetricsSnapshot,
     /// Host collection summary.
     pub summary: HostCollectionSummary,
-    /// Raw `/proc/stat` counters for next poll's delta calculation.
+    /// Raw CPU counters for next poll's delta calculation.
     pub raw_cpu_counters: Option<RawCpuCounters>,
 }
 
@@ -880,124 +968,66 @@ pub fn parse_ssh_probe_output(
     options: &HostCollectionOptions,
 ) -> ParsedSshHostTelemetry {
     let sections = split_sections(stdout);
+    let answer = |name: &str| sections.get(name).map_or("", String::as_str);
     let start_time_ms = counter_start_time_ms.unwrap_or(collected_at_ms);
 
-    let uname_lines: Vec<&str> = sections
-        .get("UNAME")
-        .map(String::as_str)
-        .unwrap_or("")
+    let mut uname = answer("UNAME")
         .split('\n')
         .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let os_type = uname_lines
-        .first()
-        .copied()
-        .unwrap_or("linux")
-        .to_ascii_lowercase();
-    let arch = uname_lines.get(1).copied().map(ToString::to_string);
-    let kernel_release = uname_lines.get(2).copied().map(ToString::to_string);
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string);
+    let (system, arch, kernel_release) = (uname.next(), uname.next(), uname.next());
+    let system = system.unwrap_or_else(|| "Linux".to_string());
+    let is_bsd = matches!(system.as_str(), "FreeBSD" | "OpenBSD");
 
-    let hostname = sections
-        .get("HOSTNAME")
-        .and_then(|s| s.trim().split('\n').next())
+    let hostname = answer("HOSTNAME")
+        .trim()
+        .split('\n')
+        .next()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|name| !name.is_empty())
         .map(ToString::to_string);
 
-    let ip_addresses: Vec<String> = sections
-        .get("IPS")
-        .map(String::as_str)
-        .unwrap_or("")
-        .split_whitespace()
-        .filter(|ip| !ip.is_empty() && *ip != "127.0.0.1" && *ip != "::1")
-        .map(ToString::to_string)
-        .collect();
-
-    let (os_description, os_ver_release) =
-        parse_os_release(sections.get("OS_RELEASE").map(String::as_str).unwrap_or(""));
+    let (os_description, os_ver_release) = parse_os_release(answer("OS_RELEASE"));
+    // OpenBSD has no file that names it, nor had FreeBSD before version 13.
+    let os_description = os_description.or_else(|| {
+        let release = kernel_release.as_ref().filter(|_| is_bsd)?;
+        Some(format!("{system} {release}"))
+    });
     let os_version = os_ver_release.or(kernel_release);
 
-    let cpu_cores = sections
-        .get("NPROC")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|n| n.is_finite() && *n > 0.0)
+    let readings = if is_bsd {
+        bsd::readings(&sections, start_time_ms)
+    } else {
+        linux_readings(&sections, start_time_ms)
+    };
+    let cpu_cores = readings
+        .cpu_cores
+        .filter(|cores| cores.is_finite() && *cores > 0.0)
         .map(f64::round);
-
-    let raw_cpu_counters =
-        parse_proc_stat(sections.get("PROC_STAT").map(String::as_str).unwrap_or(""));
-    let cpu_utilization = raw_cpu_counters
+    let raw_cpu_counters = readings.raw_cpu_counters;
+    let mut cpu_utilization = raw_cpu_counters
         .and_then(|raw| compute_cpu_utilization_from_counters(raw, previous_cpu_counters));
-
-    let (memory, swap) = parse_proc_meminfo(
-        sections
-            .get("PROC_MEMINFO")
-            .map(String::as_str)
-            .unwrap_or(""),
-    );
-    let load_average = parse_proc_loadavg(
-        sections
-            .get("PROC_LOADAVG")
-            .map(String::as_str)
-            .unwrap_or(""),
-    );
-    let uptime_seconds = parse_proc_uptime(
-        sections
-            .get("PROC_UPTIME")
-            .map(String::as_str)
-            .unwrap_or(""),
-    );
-
-    let mut raw_filesystems =
-        parse_df_bytes(sections.get("DF_BYTES").map(String::as_str).unwrap_or(""));
-    let inodes_by_mount =
-        parse_df_inodes(sections.get("DF_INODES").map(String::as_str).unwrap_or(""));
-    for fs in &mut raw_filesystems {
-        if let Some((used, free)) = inodes_by_mount.get(&fs.mountpoint) {
-            fs.inodes_used = Some(*used);
-            fs.inodes_free = Some(*free);
-        }
+    if let Some(cpu) = cpu_utilization.as_mut().filter(|_| is_bsd) {
+        // These systems do not count what a CPU waits for.
+        cpu.wait = None;
+        cpu.steal = None;
     }
-    let filesystems = filter_host_filesystems(raw_filesystems, options);
 
-    let network_interfaces = parse_proc_net_dev(
-        sections
-            .get("PROC_NET_DEV")
-            .map(String::as_str)
-            .unwrap_or(""),
-        start_time_ms,
-    );
-    let disks = parse_proc_diskstats(
-        sections
-            .get("PROC_DISKSTATS")
-            .map(String::as_str)
-            .unwrap_or(""),
-        start_time_ms,
-    );
-    let process_counts_by_status = parse_process_state_counts(
-        sections
-            .get("PROC_STATES")
-            .map(String::as_str)
-            .unwrap_or(""),
-    );
-    let processes = parse_top_processes(
-        sections
-            .get("TOP_PROCESSES")
-            .map(String::as_str)
-            .unwrap_or(""),
-        cpu_cores.unwrap_or(1.0),
-    );
-    let systemd_units = parse_systemd_units(
-        sections
-            .get("SYSTEMD_UNITS")
-            .map(String::as_str)
-            .unwrap_or(""),
-    );
+    let has_filesystems = !readings.filesystems.is_empty();
+    let filesystems = filter_host_filesystems(readings.filesystems, options);
+
+    let mut processes = parse_top_processes(answer("TOP_PROCESSES"), cpu_cores.unwrap_or(1.0));
+    if is_bsd {
+        processes.retain(|process| process.command.as_deref() != Some(bsd::IDLE_PROCESS));
+        processes.truncate(process_limit(options));
+    }
+    let systemd_units = parse_systemd_units(answer("SYSTEMD_UNITS"));
 
     let cpu_percent = cpu_utilization
         .as_ref()
         .map(|c| ((c.user + c.system) * 1000.0).round() / 10.0);
-    let (total_memory_bytes, memory_percent) = match &memory {
+    let (total_memory_bytes, memory_percent) = match &readings.memory {
         Some(m) if m.total_bytes > 0.0 => (
             Some(m.total_bytes.round() as u64),
             Some(((m.used_bytes / m.total_bytes) * 1000.0).round() / 10.0),
@@ -1005,41 +1035,25 @@ pub fn parse_ssh_probe_output(
         _ => (None, None),
     };
 
-    let summary = HostCollectionSummary {
-        hostname,
-        os_type: Some(os_type.clone()),
-        os_description: os_description.clone(),
-        os_version: os_version.clone(),
-        arch: arch.clone(),
-        ip_addresses: (!ip_addresses.is_empty()).then(|| ip_addresses.clone()),
-        cpu_cores: cpu_cores.map(|c| c as u64),
-        cpu_percent,
-        memory_percent,
-        total_memory_bytes,
-        filesystem_count: Some(filesystems.len()),
-        service_count: Some(systemd_units.len()),
-        ..HostCollectionSummary::default()
-    };
-
     let snapshot = HostMetricsSnapshot {
         host_identifier: host_identifier.to_string(),
         collected_at_ms,
         protocol: HostCollectionProtocol::Ssh,
-        os_type: Some(os_type),
+        os_type: Some(system.to_ascii_lowercase()),
         os_description,
         os_version,
         arch,
-        ip_addresses,
+        ip_addresses: readings.ip_addresses,
         cpu_cores,
         cpu_utilization,
-        memory,
-        swap,
-        load_average,
-        uptime_seconds,
+        memory: readings.memory,
+        swap: readings.swap,
+        load_average: readings.load_average,
+        uptime_seconds: readings.uptime_seconds,
         filesystems,
-        network_interfaces,
-        disks,
-        process_counts_by_status,
+        network_interfaces: readings.network_interfaces,
+        disks: readings.disks,
+        process_counts_by_status: parse_process_state_counts(answer("PROC_STATES")),
         processes,
         systemd_units,
         windows_services: Vec::new(),
@@ -1047,11 +1061,78 @@ pub fn parse_ssh_probe_output(
         extra_resource_attributes: BTreeMap::new(),
     };
 
+    let warnings = missing_parts(
+        &system,
+        &snapshot,
+        has_filesystems,
+        readings.hides_processes,
+        options.collect_services != Some(false),
+    );
+
+    let summary = HostCollectionSummary {
+        hostname,
+        os_type: snapshot.os_type.clone(),
+        os_description: snapshot.os_description.clone(),
+        os_version: snapshot.os_version.clone(),
+        arch: snapshot.arch.clone(),
+        ip_addresses: (!snapshot.ip_addresses.is_empty()).then(|| snapshot.ip_addresses.clone()),
+        cpu_cores: cpu_cores.map(|c| c as u64),
+        cpu_percent,
+        memory_percent,
+        total_memory_bytes,
+        filesystem_count: Some(snapshot.filesystems.len()),
+        service_count: Some(snapshot.systemd_units.len()),
+        warnings: (!warnings.is_empty()).then_some(warnings),
+        ..HostCollectionSummary::default()
+    };
+
     ParsedSshHostTelemetry {
         snapshot,
         summary,
         raw_cpu_counters,
     }
+}
+
+/// What is said of the parts that the answers of a host leave out: part by part, or once for all of
+/// them where the probe does not know the system.
+fn missing_parts(
+    system: &str,
+    snapshot: &HostMetricsSnapshot,
+    has_filesystems: bool,
+    hides_processes: bool,
+    wants_services: bool,
+) -> Vec<String> {
+    let is_known = matches!(system, "Linux" | "FreeBSD" | "OpenBSD");
+    if !is_known && snapshot.cpu_utilization.is_none() && snapshot.memory.is_none() {
+        return vec![unread::unknown_system(system)];
+    }
+    let mut missing: Vec<String> = [
+        (Part::CpuUsage, snapshot.cpu_utilization.is_some()),
+        (Part::Memory, snapshot.memory.is_some()),
+        (Part::LoadAverage, snapshot.load_average.is_some()),
+        (Part::Uptime, snapshot.uptime_seconds.is_some()),
+        (Part::Disks, has_filesystems),
+        (
+            Part::NetworkTraffic,
+            !snapshot.network_interfaces.is_empty(),
+        ),
+        (Part::DiskActivity, !snapshot.disks.is_empty()),
+        (
+            Part::Processes,
+            !snapshot.process_counts_by_status.is_empty(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, is_there)| !is_there)
+    .map(|(part, _)| part.missing_because(unread::NO_ANSWER))
+    .collect();
+    if hides_processes {
+        missing.push(unread::OWN_PROCESSES.to_string());
+    }
+    if wants_services && snapshot.systemd_units.is_empty() {
+        missing.push(unread::NO_SYSTEMD.to_string());
+    }
+    missing
 }
 
 /// Outcome of a single SSH read-only command execution.
@@ -1552,7 +1633,7 @@ pub async fn collect_ssh_host(
     executor: &dyn SshCommandExecutor,
 ) -> HostCollectionReport {
     let started_at = now();
-    let command = build_ssh_read_only_command(&job.options, false);
+    let command = build_ssh_read_only_command(&job.options);
     let exec_result = executor
         .execute(
             &job.address,
@@ -1634,10 +1715,7 @@ pub async fn collect_ssh_host(
             resource_metrics: None,
             summary: Some(parsed.summary),
             error_code: Some(HostCollectionErrorCode::UnsupportedOs),
-            error_message: Some(
-                "Connected over SSH, but no Linux /proc or filesystem metrics could be read from this host."
-                    .to_string(),
-            ),
+            error_message: Some(NOTHING_READ.to_string()),
             presented_identity: None,
         };
     }
@@ -1659,14 +1737,15 @@ pub async fn collect_ssh_host(
     }
 }
 
-/// Runs a lightweight read-only SSH connection test (`SshHostCollector.test`).
+/// Runs a read-only SSH connection test (`SshHostCollector.test`), which reads what a collection
+/// with the options of a new host reads, so that it says the same of what is missing.
 pub async fn test_ssh_host(
     job: &HostConnectionTestJob,
     now: &(dyn Fn() -> DateTime<Utc> + Send + Sync),
     executor: &dyn SshCommandExecutor,
 ) -> HostConnectionTestReport {
     let started_at = now();
-    let command = build_ssh_read_only_command(&HostCollectionOptions::default(), true);
+    let command = build_ssh_read_only_command(&HostCollectionOptions::default());
     let exec_result = executor
         .execute(
             &job.address,
@@ -1708,14 +1787,15 @@ pub async fn test_ssh_host(
         None,
         &HostCollectionOptions::default(),
     );
+    let is_read = build_host_otlp_metrics(&parsed.snapshot).datapoint_count > 0;
 
     HostConnectionTestReport {
         host_connection_test_id: job.host_connection_test_id.clone(),
-        succeeded: true,
+        succeeded: is_read,
         duration_ms,
         summary: Some(parsed.summary),
-        error_code: None,
-        error_message: None,
+        error_code: (!is_read).then_some(HostCollectionErrorCode::UnsupportedOs),
+        error_message: (!is_read).then(|| NOTHING_READ.to_string()),
         presented_identity: None,
     }
 }

@@ -1,6 +1,6 @@
 # Värdar utan agent
 
-Övervaka Linux- och BSD-servrar, Windows-servrar, SNMP-kompatibla värdar och enheter samt bare-metal BMC:er utan att installera programvara på målmaskinen. En OneUptime-sond samlar in data från varje värd med skrivskyddade kommandon och omvandlar det den läser till samma OpenTelemetry-mätvärden som [OpenTelemetry Collector](/docs/telemetry/hosts) skickar, så varje sida under **Värdar**, varje hälsostatusregel och varje mall för [Värdmonitor](/docs/monitor/host-monitor) fungerar på samma sätt.
+Övervaka Linux-, FreeBSD-, OpenBSD- och Windows-servrar, SNMP-kompatibla värdar och enheter samt bare-metal BMC:er utan att installera programvara på målmaskinen. En OneUptime-sond samlar in data från varje värd med skrivskyddade kommandon och omvandlar det den läser till samma OpenTelemetry-mätvärden som [OpenTelemetry Collector](/docs/telemetry/hosts) skickar, så varje sida under **Värdar**, varje hälsostatusregel och varje mall för [Värdmonitor](/docs/monitor/host-monitor) fungerar på samma sätt.
 
 :::cards
 - [Insamlare eller sond?](#insamlare-eller-sond): Jämför agentlös polling med OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Var 10:e sekund frågar din sond OneUptime efter värdar som står på tur för 
 | | OpenTelemetry Collector | Sond (den här sidan) |
 | --- | --- | --- |
 | Programvara på värden | `otelcol-contrib` och `opampsupervisor` | Ingen |
-| CPU, minne, disk, nätverk, processer, tjänster | Ingår | Ingår (SSH, WinRM, SNMP) |
+| CPU, minne, disk, nätverk, processer, tjänster | Ingår | Det som [protokollet läser](#vad-varje-protokoll-läser) |
 | Bare-metal-maskinvara (nätaggregat, fläktar, temperatur, RAID) | Ingår inte | Ingår (Redfish BMC) |
 | Systemloggar, Windows händelseloggar, kontinuerlig profilering | Ingår | Ingår inte (byt till insamlare när som helst) |
 | Nätverksriktning | Utgående HTTPS från varje värd | Inkommande från din sond till varje värd |
@@ -35,13 +35,29 @@ Var 10:e sekund frågar din sond OneUptime efter värdar som står på tur för 
 
 Du kan växla vilken värd som helst mellan **Agentlös (sond)** och **OpenTelemetry Collector** när som helst på värdens sida **Inställningar** samtidigt som dess historik, monitorer, etiketter och ägare behålls.
 
+### Vad varje protokoll läser
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, minne, swap, drifttid | Ja | Ja | Ja | Ja |
+| Genomsnittlig belastning | Ja | Ja | Nej | Med `UCD-SNMP-MIB` |
+| Utrymme på filsystem | Ja | Ja | Ja | Ja |
+| Inoder i filsystem | Ja | Ja | Nej | Nej |
+| Nätverkstrafik | Ja | Ja | Ja | Ja |
+| Läsning och skrivning på diskar | Ja | Ja | Ja | Nej |
+| Antal processer | Efter tillstånd | Efter tillstånd | Totalt | Totalt |
+| Toppprocesser, när de är påslagna | Ja | Ja | Ja | Nej |
+| Tjänster | systemd-enheter | Nej | Windows-tjänster | Nej |
+
+Redfish läser hårdvaran i en server och inget av dess operativsystem. Med SSH och WinRM visas det som en värd inte gav, med orsaken, i resultatet av anslutningstestet och på värdens sida **Inställningar**.
+
 ## Innan du börjar
 
 - **En sond som kan nå dina värdar.** Använd en [anpassad sond](/docs/probe/custom-probe) som är driftsatt i ditt privata nätverk. På OneUptime Cloud tar delade sonder aldrig emot värdars autentiseringsuppgifter. På en egen driftsatt installation kan även instansens egna sonder samla in data.
 - **Skrivskyddade autentiseringsuppgifter för varje protokoll du planerar att använda.** Skapa ett dedikerat konto med minsta möjliga behörighet i stället för `root` eller en domänadministratör:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Skapa en dedikerad skrivskyddad användare utan `sudo`, lägg till den publika halvan av ett Ed25519-nyckelpar i dess `authorized_keys` och anteckna värdens SSH-fingeravtryck så att du kan verifiera det vid den första anslutningen:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Sonden kör strikt skrivskyddade kommandon som läser `/proc`, `df`, `systemctl` och `ps` över TCP-port `22`.
+På FreeBSD och OpenBSD skapar du användaren som root med systemets egna kommandon:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Över TCP-port `22` kör sonden bara kommandon som läser, och aldrig `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` och `head`. Den läser filer i `/proc` och `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` och `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` och `cat`.
 
 @tab Windows (WinRM)
 Aktivera WinRM över HTTPS på TCP-port `5986` och skapa ett dedikerat lokalt konto eller Active Directory-konto. För CPU, minne, diskar, nätverk och processer behöver det inga administratörsrättigheter:
@@ -99,7 +131,7 @@ Välj **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-me
 
 ### Testa anslutningen och lita på fingeravtrycket
 
-Klicka på **Testa anslutningen**. Sonden ansluter till värden, verifierar autentiseringen och rapporterar identifierat operativsystem, CPU-kärnor, minne och filsystem. På Windows säger den också till när kontot inte får läsa tjänster eller prestandaräknare.
+Klicka på **Testa anslutningen**. Sonden ansluter till värden, verifierar autentiseringen och rapporterar identifierat operativsystem, CPU-kärnor, minne och filsystem. Den visar också vad den inte kunde läsa och varför, till exempel tjänster på en värd utan systemd, eller på Windows utan rätt till dem.
 
 För SSH-värdar och självsignerade WinRM HTTPS- eller Redfish-certifikat stannar det första testet innan autentiseringsuppgifter skickas (eller misslyckas med certifikatvalideringen) och visar värdens SHA-256-fingeravtryck. Jämför fingeravtrycket mot värden och klicka på **Lita på det här fingeravtrycket och testa igen**.
 

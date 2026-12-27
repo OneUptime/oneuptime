@@ -1,6 +1,6 @@
 # エージェントなしのホスト
 
-対象マシンにソフトウェアをインストールすることなく、Linux および BSD サーバー、Windows サーバー、SNMP 対応のホストやアプライアンス、ベアメタル BMC を監視します。OneUptime プローブは読み取り専用コマンドを使って各ホストをポーリングし、収集した内容を [OpenTelemetry Collector](/docs/telemetry/hosts) が送信するものと同じ OpenTelemetry メトリクスに変換するため、すべての **ホスト** ページ、ヘルスステータスルール、[ホストモニター](/docs/monitor/host-monitor) テンプレートがそのまま同じように機能します。
+対象マシンにソフトウェアをインストールすることなく、Linux、FreeBSD、OpenBSD、Windows の各サーバー、SNMP 対応のホストやアプライアンス、ベアメタル BMC を監視します。OneUptime プローブは読み取り専用コマンドを使って各ホストをポーリングし、収集した内容を [OpenTelemetry Collector](/docs/telemetry/hosts) が送信するものと同じ OpenTelemetry メトリクスに変換するため、すべての **ホスト** ページ、ヘルスステータスルール、[ホストモニター](/docs/monitor/host-monitor) テンプレートがそのまま同じように機能します。
 
 :::cards
 - [コレクターとプローブの比較](#コレクターとプローブの比較): エージェントなしポーリングと OpenTelemetry Collector を比較します。
@@ -26,7 +26,7 @@ flowchart TB
 | | OpenTelemetry Collector | プローブ（このページ） |
 | --- | --- | --- |
 | ホスト上のソフトウェア | `otelcol-contrib` と `opampsupervisor` | なし |
-| CPU、メモリ、ディスク、ネットワーク、プロセス、サービス | 対応 | 対応（SSH、WinRM、SNMP） |
+| CPU、メモリ、ディスク、ネットワーク、プロセス、サービス | 対応 | [プロトコルが読み取る範囲](#各プロトコルが読み取る内容) |
 | ベアメタルハードウェア（電源、ファン、温度、RAID） | 非対応 | 対応（Redfish BMC） |
 | システムログ、Windows イベントログ、継続的プロファイル | 対応 | 非対応（いつでもコレクターに切り替え可能） |
 | 通信の向き | 各ホストからの送信方向 HTTPS | プローブから各ホストへの受信方向 |
@@ -35,13 +35,29 @@ flowchart TB
 
 ホストの **設定** ページからいつでも **エージェントなし (プローブ)** と **OpenTelemetry Collector** を切り替えられます。履歴、モニター、ラベル、所有者はそのまま維持されます。
 
+### 各プロトコルが読み取る内容
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU、メモリ、スワップ、稼働時間 | はい | はい | はい | はい |
+| ロードアベレージ | はい | はい | いいえ | `UCD-SNMP-MIB` がある場合 |
+| ファイルシステムの容量 | はい | はい | はい | はい |
+| ファイルシステムの inode | はい | はい | いいえ | いいえ |
+| ネットワークトラフィック | はい | はい | はい | はい |
+| ディスクの読み取りと書き込み | はい | はい | はい | いいえ |
+| プロセス数 | 状態別 | 状態別 | 合計 | 合計 |
+| 上位プロセス（オンにした場合） | はい | はい | はい | いいえ |
+| サービス | systemd ユニット | いいえ | Windows サービス | いいえ |
+
+Redfish はサーバーのハードウェアを読み取り、オペレーティングシステムは読み取りません。SSH と WinRM では、ホストから得られなかったものが理由とともに、接続テストの結果とホストの **設定** ページに表示されます。
+
 ## 始める前に
 
 - **ホストに到達できるプローブ。** プライベートネットワーク内にデプロイした [カスタムプローブ](/docs/probe/custom-probe) を使用します。OneUptime Cloud では、共有プローブがホストの認証情報を受け取ることはありません。セルフホスト環境では、インスタンス自身のプローブでも収集できます。
 - **使用する各プロトコル用の読み取り専用認証情報。** `root` やドメイン管理者の代わりに、最小権限の専用アカウントを作成します。
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 `sudo` 権限を持たない読み取り専用の専用ユーザーを作成し、Ed25519 キーペアの公開鍵を `authorized_keys` に追加したうえで、初回接続時に検証できるようホストの SSH フィンガープリントを控えます。
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-プローブは TCP ポート `22` 経由で `/proc`、`df`、`systemctl`、`ps` を読み取る厳格な読み取り専用コマンドのみを実行します。
+FreeBSD と OpenBSD では、root としてシステム標準のコマンドでユーザーを作成します。
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+プローブは TCP ポート `22` 経由で読み取りコマンドだけを実行し、`sudo` は使いません。
+
+- **Linux:** `uname`、`hostname`、`nproc`、`df`、`ps`、`systemctl`、`cat`、`head`。`/proc` のファイルと `/etc/os-release` を読み取ります。
+- **FreeBSD:** `uname`、`sysctl`、`df`、`swapinfo`、`netstat`、`iostat`、`ifconfig`、`ps`、`date`、`id`、`cat`。
+- **OpenBSD:** `uname`、`sysctl`、`vmstat`、`systat`、`df`、`mount`、`swapctl`、`netstat`、`ifconfig`、`ps`、`date`、`cat`。
 
 @tab Windows (WinRM)
 TCP ポート `5986` で HTTPS 経由の WinRM を有効にし、専用のローカルアカウントまたは Active Directory アカウントを作成します。CPU、メモリ、ディスク、ネットワーク、プロセスの読み取りに管理者権限は不要です。
@@ -99,7 +131,7 @@ TCP ポート `443` で到達可能なサーバーの BMC Web インターフェ
 
 ### 接続をテストしてフィンガープリントを信頼する
 
-**接続をテスト** をクリックします。プローブがホストに接続して認証を検証し、検出された OS、CPU コア数、メモリ、ファイルシステムを報告します。Windows では、アカウントがサービスやパフォーマンスカウンターを読み取れない場合もここで知らせます。
+**接続をテスト** をクリックします。プローブがホストに接続して認証を検証し、検出された OS、CPU コア数、メモリ、ファイルシステムを報告します。読み取れなかったものとその理由も表示します。たとえば systemd のないホストのサービスや、権限のない Windows のサービスです。
 
 SSH ホストおよび自己署名証明書を使う WinRM HTTPS や Redfish の場合、最初のテストは認証情報を送信する前で停止（または証明書検証で失敗）し、ホストの SHA-256 フィンガープリントを表示します。対象ホストでフィンガープリントを照合し、**このフィンガープリントを信頼して再テスト** をクリックします。
 

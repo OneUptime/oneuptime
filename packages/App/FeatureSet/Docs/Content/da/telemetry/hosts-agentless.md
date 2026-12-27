@@ -1,6 +1,6 @@
 # Værter uden agent
 
-Overvåg Linux- og BSD-servere, Windows-servere, SNMP-kompatible værter og apparater samt bare-metal-BMC'er uden at installere software på målmaskinen. En OneUptime-sonde forespørger hver vært med kommandoer med kun læseadgang og omdanner de indsamlede data til de samme OpenTelemetry-metrikker, som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, så hver side under **Værter**, hver tilstandsregel og hver skabelon i [Værtsmonitor](/docs/monitor/host-monitor) fungerer på nøjagtig samme måde.
+Overvåg Linux-, FreeBSD-, OpenBSD- og Windows-servere, SNMP-kompatible værter og apparater samt bare-metal-BMC'er uden at installere software på målmaskinen. En OneUptime-sonde forespørger hver vært med kommandoer med kun læseadgang og omdanner de indsamlede data til de samme OpenTelemetry-metrikker, som [OpenTelemetry Collector](/docs/telemetry/hosts) sender, så hver side under **Værter**, hver tilstandsregel og hver skabelon i [Værtsmonitor](/docs/monitor/host-monitor) fungerer på nøjagtig samme måde.
 
 :::cards
 - [Collector eller sonde?](#collector-eller-sonde): Sammenlign agentløs indsamling med OpenTelemetry Collector.
@@ -26,7 +26,7 @@ Hvert 10. sekund spørger din sonde OneUptime om værter, der skal indsamles fra
 | | OpenTelemetry Collector | Sonde (denne side) |
 | --- | --- | --- |
 | Software på værten | `otelcol-contrib` og `opampsupervisor` | Ingen |
-| CPU, hukommelse, disk, netværk, processer, tjenester | Inkluderet | Inkluderet (SSH, WinRM, SNMP) |
+| CPU, hukommelse, disk, netværk, processer, tjenester | Inkluderet | Det, [protokollen læser](#hvad-hver-protokol-læser) |
 | Bare-metal-hardware (strømforsyning, blæsere, temperatur, RAID) | Ikke inkluderet | Inkluderet (Redfish BMC) |
 | Systemlogs, Windows-hændelseslogs, løbende profilering | Inkluderet | Ikke inkluderet (skift til Collector når som helst) |
 | Netværksretning | Udgående HTTPS fra hver vært | Indgående fra din sonde til hver vært |
@@ -35,13 +35,29 @@ Hvert 10. sekund spørger din sonde OneUptime om værter, der skal indsamles fra
 
 Du kan til enhver tid skifte en vært mellem **Agentløs (sonde)** og **OpenTelemetry Collector** på værtens side **Indstillinger**, samtidig med at dens historik, monitorer, etiketter og ejere bevares.
 
+### Hvad hver protokol læser
+
+| | Linux (SSH) | FreeBSD / OpenBSD (SSH) | Windows (WinRM) | SNMP |
+| --- | --- | --- | --- | --- |
+| CPU, hukommelse, swap, oppetid | Ja | Ja | Ja | Ja |
+| Gennemsnitlig belastning | Ja | Ja | Nej | Med `UCD-SNMP-MIB` |
+| Plads på filsystemer | Ja | Ja | Ja | Ja |
+| Inodes i filsystemer | Ja | Ja | Nej | Nej |
+| Netværkstrafik | Ja | Ja | Ja | Ja |
+| Læsning og skrivning på diske | Ja | Ja | Ja | Nej |
+| Antal processer | Efter tilstand | Efter tilstand | I alt | I alt |
+| Topprocesser, når de er slået til | Ja | Ja | Ja | Nej |
+| Tjenester | systemd-enheder | Nej | Windows-tjenester | Nej |
+
+Redfish læser en servers hardware og intet af dens operativsystem. Ved SSH og WinRM vises det, som en vært ikke gav, med årsagen i resultatet af forbindelsestesten og på værtens side **Indstillinger**.
+
 ## Før du starter
 
 - **En sonde, der kan nå dine værter.** Brug en [brugerdefineret sonde](/docs/probe/custom-probe) udrullet i dit private netværk. På OneUptime Cloud modtager delte sonder aldrig værtslegitimationsoplysninger. På en selvhostet installation kan din egen instans' sonder også indsamle data.
 - **Legitimationsoplysninger med kun læseadgang til hver protokol, du vil bruge.** Opret en dedikeret konto med mindst mulige rettigheder i stedet for `root` eller en domæneadministrator:
 
 :::tabs
-@tab Linux (SSH)
+@tab Linux / BSD (SSH)
 Opret en dedikeret bruger med kun læseadgang uden `sudo`, tilføj den offentlige del af et Ed25519-nøglepar til brugerens `authorized_keys`, og notér værtens SSH-fingeraftryk, så du kan verificere det ved første forbindelse:
 
 ```bash
@@ -52,7 +68,23 @@ sudo -u oneuptime chmod 700 /home/oneuptime/.ssh
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-Sonden kører udelukkende kommandoer med kun læseadgang, der læser `/proc`, `df`, `systemctl` og `ps` over TCP-port `22`.
+På FreeBSD og OpenBSD opretter du brugeren som root med systemets egne kommandoer:
+
+```bash
+# FreeBSD
+pw useradd oneuptime -m -s /bin/sh
+# OpenBSD
+useradd -m -s /bin/sh oneuptime
+# Both, with your public key in oneuptime.pub
+install -d -o oneuptime -m 700 /home/oneuptime/.ssh
+install -o oneuptime -m 600 oneuptime.pub /home/oneuptime/.ssh/authorized_keys
+```
+
+Over TCP-port `22` kører sonden kun kommandoer, der læser, og aldrig `sudo`:
+
+- **Linux:** `uname`, `hostname`, `nproc`, `df`, `ps`, `systemctl`, `cat` og `head`. Den læser filer i `/proc` og `/etc/os-release`.
+- **FreeBSD:** `uname`, `sysctl`, `df`, `swapinfo`, `netstat`, `iostat`, `ifconfig`, `ps`, `date`, `id` og `cat`.
+- **OpenBSD:** `uname`, `sysctl`, `vmstat`, `systat`, `df`, `mount`, `swapctl`, `netstat`, `ifconfig`, `ps`, `date` og `cat`.
 
 @tab Windows (WinRM)
 Aktivér WinRM over HTTPS på TCP-port `5986`, og opret en dedikeret lokal eller Active Directory-konto. Til CPU, hukommelse, diske, netværk og processer kræver den ingen administratorrettigheder:
@@ -99,7 +131,7 @@ Vælg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-Me
 
 ### Test forbindelsen, og godkend fingeraftrykket
 
-Klik på **Test forbindelse**. Sonden forbinder til værten, verificerer godkendelsen og rapporterer det registrerede operativsystem, CPU-kerner, hukommelse og filsystemer. På Windows siger den også til, når kontoen ikke må læse tjenester eller ydeevnetællere.
+Klik på **Test forbindelse**. Sonden forbinder til værten, verificerer godkendelsen og rapporterer det registrerede operativsystem, CPU-kerner, hukommelse og filsystemer. Den viser også, hvad den ikke kunne læse, og hvorfor, for eksempel tjenester på en vært uden systemd eller på Windows uden retten til dem.
 
 For SSH-værter og selvsignerede WinRM HTTPS- eller Redfish-certifikater stopper den første test, før legitimationsoplysninger sendes (eller mislykkes ved certifikatvalidering), og viser værtens SHA-256-fingeraftryk. Sammenlign fingeraftrykket med værten, og klik på **Hav tillid til dette fingeraftryk og test igen**.
 

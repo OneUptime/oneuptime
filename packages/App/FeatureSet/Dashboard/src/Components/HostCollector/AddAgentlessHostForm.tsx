@@ -82,7 +82,7 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
     protocol: HostCollectionProtocol.SSH,
     title: translationKey("Linux / BSD (SSH)"),
     subtitle: translationKey(
-      "Read-only /proc, disks, top processes, and systemd units over SSH (port 22). No sudo.",
+      "Read-only CPU, memory, disks, network, processes, and systemd units over SSH (port 22). No sudo.",
     ),
     icon: IconProp.Terminal,
     setupTitle: translationKey(
@@ -91,7 +91,7 @@ const PROTOCOL_CARDS: Array<ProtocolCardInfo> = [
     setupCommand:
       "sudo useradd -r -m -s /bin/sh oneuptime && sudo install -d -m 700 -o oneuptime -g oneuptime /home/oneuptime/.ssh && echo '<YOUR_PUBLIC_KEY>' | sudo tee /home/oneuptime/.ssh/authorized_keys >/dev/null && sudo chmod 600 /home/oneuptime/.ssh/authorized_keys && sudo chown oneuptime:oneuptime /home/oneuptime/.ssh/authorized_keys",
     setupNote: translationKey(
-      "OneUptime reads /proc, df, and systemctl list-units only — no sudo or root privileges required.",
+      "Runs only commands that read, without sudo or root. On FreeBSD and OpenBSD, create the user with adduser instead.",
     ),
   },
   {
