@@ -3,6 +3,7 @@ import CopyableCommand from "../SetupGuide/CopyableCommand";
 import HostCollectionOptionSwitches, {
   hasHostCollectionOptionSwitches,
 } from "./HostCollectionOptionSwitches";
+import HostCollectionProbeField from "./HostCollectionProbeField";
 import HostCollectionWarningsList from "./HostCollectionWarningsList";
 import { formatCompactDuration } from "../../Utils/Milliseconds";
 import PageMap from "../../Utils/PageMap";
@@ -10,7 +11,6 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostConnectionTest from "Common/Models/DatabaseModels/HostConnectionTest";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import Route from "Common/Types/API/Route";
 import { formatReaderFigure } from "Common/Types/DateLanguage";
 import HostCollectionErrorCode, {
@@ -163,7 +163,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
   props: AddAgentlessHostFormProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const probeInputId: string = useId();
   const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
@@ -190,9 +189,8 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     });
   const [trustedFingerprint, setTrustedFingerprint] = useState<string>("");
 
-  const [probes, setProbes] = useState<Array<Probe>>([]);
   const [profiles, setProfiles] = useState<Array<HostCredentialProfile>>([]);
-  const [isLoadingOptions, setIsLoadingOptions] = useState<boolean>(true);
+  const [isLoadingProfiles, setIsLoadingProfiles] = useState<boolean>(true);
 
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<HostConnectionTest | null>(null);
@@ -225,61 +223,37 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
 
     let isActive: boolean = true;
-    setIsLoadingOptions(true);
+    setIsLoadingProfiles(true);
 
-    Promise.all([
-      ModelAPI.getList<Probe>({
-        modelType: Probe,
-        query: { projectId },
-        limit: 100,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-        },
-        sort: {},
-      }),
-      ModelAPI.getList<HostCredentialProfile>({
-        modelType: HostCredentialProfile,
-        query: { projectId },
-        limit: 200,
-        skip: 0,
-        select: {
-          _id: true,
-          name: true,
-          protocol: true,
-          authMethod: true,
-          username: true,
-        },
-        sort: {},
-      }),
-    ])
-      .then(
-        ([probeRes, profileRes]: [
-          ListResult<Probe>,
-          ListResult<HostCredentialProfile>,
-        ]) => {
-          if (!isActive) {
-            return;
-          }
+    ModelAPI.getList<HostCredentialProfile>({
+      modelType: HostCredentialProfile,
+      query: { projectId },
+      limit: 200,
+      skip: 0,
+      select: {
+        _id: true,
+        name: true,
+        protocol: true,
+        authMethod: true,
+        username: true,
+      },
+      sort: {},
+    })
+      .then((profileList: ListResult<HostCredentialProfile>) => {
+        if (!isActive) {
+          return;
+        }
 
-          setProbes(probeRes.data);
-          setProfiles(profileRes.data);
-
-          if (probeRes.data.length > 0 && !probeId) {
-            setProbeId(probeRes.data[0]!._id?.toString() || "");
-          }
-
-          setIsLoadingOptions(false);
-        },
-      )
+        setProfiles(profileList.data);
+        setIsLoadingProfiles(false);
+      })
       .catch((err: unknown) => {
         if (!isActive) {
           return;
         }
 
         setFormError(API.getFriendlyMessage(err));
-        setIsLoadingOptions(false);
+        setIsLoadingProfiles(false);
       });
 
     return () => {
@@ -548,13 +522,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     }
   };
 
-  const probeOptions: Array<DropdownOption> = useMemo(() => {
-    return probes.map((p: Probe): DropdownOption => {
-      const id: string = p._id?.toString() || "";
-      return getNamedDropdownOption(id, p.name || id);
-    });
-  }, [probes]);
-
   const profileOptions: Array<DropdownOption> = useMemo(() => {
     return matchingProfiles.map(
       (profile: HostCredentialProfile): DropdownOption => {
@@ -567,9 +534,6 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
     );
   }, [matchingProfiles]);
 
-  const noProbesText: string = translator.translateTemplate(
-    "No project probes found",
-  );
   const noProfilesText: string = translator.translateTemplate(
     "No {{protocol}} credential profiles yet",
     { protocol },
@@ -705,44 +669,15 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
           />
         </div>
 
-        <div>
-          <label
-            htmlFor={probeInputId}
-            className="block text-sm font-medium text-gray-700"
-          >
-            {translator.translateText("Probe")}
-          </label>
-          <div className="mt-1">
-            <Dropdown
-              inputId={probeInputId}
-              dataTestId="agentless-probe-dropdown"
-              options={probeOptions}
-              value={findDropdownOption(probeOptions, probeId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
-              isClearable={false}
-              placeholder={
-                probes.length === 0
-                  ? noProbesText
-                  : translator.translateText("Select a probe")
-              }
-              isPlaceholderTranslated={true}
-              noOptionsMessage={(): string => {
-                return noProbesText;
-              }}
-              onChange={(
-                next: DropdownValue | Array<DropdownValue> | null,
-              ): void => {
-                setProbeId(readPickedDropdownValue(next) || "");
-              }}
-            />
-          </div>
-          <p className="mt-1 text-xs text-gray-500">
-            {translator.translateText(
-              "Must be able to reach this host over your network.",
-            )}
-          </p>
-        </div>
+        <HostCollectionProbeField
+          probeId={probeId}
+          onPick={setProbeId}
+          onError={setFormError}
+          description={translationKey(
+            "Must be able to reach this host over your network.",
+          )}
+          dataTestId="agentless-probe-dropdown"
+        />
 
         <div>
           <div className="flex items-center justify-between">
@@ -767,8 +702,8 @@ const AddAgentlessHostForm: FunctionComponent<AddAgentlessHostFormProps> = (
               dataTestId="agentless-profile-dropdown"
               options={profileOptions}
               value={findDropdownOption(profileOptions, credentialProfileId)}
-              isLoading={isLoadingOptions}
-              disabled={isLoadingOptions}
+              isLoading={isLoadingProfiles}
+              disabled={isLoadingProfiles}
               isClearable={false}
               placeholder={
                 matchingProfiles.length === 0

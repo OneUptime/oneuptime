@@ -4,10 +4,10 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import HostCollectionOptionSwitches, {
   hasHostCollectionOptionSwitches,
 } from "./HostCollectionOptionSwitches";
+import HostCollectionProbeField from "./HostCollectionProbeField";
 import HostCollectionWarningsList from "./HostCollectionWarningsList";
 import Host from "Common/Models/DatabaseModels/Host";
 import HostCredentialProfile from "Common/Models/DatabaseModels/HostCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
@@ -165,7 +165,6 @@ const HostProbeCollectionCard: FunctionComponent<
 > = (props: HostProbeCollectionCardProps): ReactElement => {
   const translator: Translator = useTranslator();
   const protocolInputId: string = useId();
-  const probeInputId: string = useId();
   const profileInputId: string = useId();
   const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
   const [host, setHost] = useState<Host | null>(null);
@@ -179,7 +178,6 @@ const HostProbeCollectionCard: FunctionComponent<
   const [areOptionsSaved, setAreOptionsSaved] = useState<boolean>(false);
 
   // Switch Collector -> Probe state
-  const [probes, setProbes] = useState<Array<Probe>>([]);
   const [profiles, setProfiles] = useState<Array<HostCredentialProfile>>([]);
   const [switchProtocol, setSwitchProtocol] = useState<HostCollectionProtocol>(
     HostCollectionProtocol.SSH,
@@ -250,43 +248,26 @@ const HostProbeCollectionCard: FunctionComponent<
       return;
     }
 
-    Promise.all([
-      ModelAPI.getList<Probe>({
-        modelType: Probe,
-        query: { projectId },
-        limit: 100,
-        skip: 0,
-        select: { _id: true, name: true },
-        sort: {},
-      }),
-      ModelAPI.getList<HostCredentialProfile>({
-        modelType: HostCredentialProfile,
-        query: { projectId },
-        limit: 200,
-        skip: 0,
-        select: { _id: true, name: true, protocol: true, username: true },
-        sort: {},
-      }),
-    ])
-      .then(
-        ([probeRes, profileRes]: [
-          ListResult<Probe>,
-          ListResult<HostCredentialProfile>,
-        ]) => {
-          setProbes(probeRes.data);
-          setProfiles(profileRes.data);
-          if (probeRes.data.length > 0 && !switchProbeId) {
-            setSwitchProbeId(probeRes.data[0]!._id?.toString() || "");
-          }
-        },
-      )
-      .catch(() => {});
+    ModelAPI.getList<HostCredentialProfile>({
+      modelType: HostCredentialProfile,
+      query: { projectId },
+      limit: 200,
+      skip: 0,
+      select: { _id: true, name: true, protocol: true, username: true },
+      sort: {},
+    })
+      .then((profileList: ListResult<HostCredentialProfile>) => {
+        setProfiles(profileList.data);
+      })
+      .catch((err: unknown) => {
+        setError(API.getFriendlyMessage(err));
+      });
     /*
      * The project by its id: getCurrentProjectId() makes a new ObjectID on
      * every render, and with it here the lists this sets drew the card
      * again and asked for them again, without end.
      */
-  }, [projectId?.toString(), host, switchProbeId]);
+  }, [projectId?.toString(), host]);
 
   const handleRetry: () => Promise<void> = async (): Promise<void> => {
     setError("");
@@ -429,13 +410,6 @@ const HostProbeCollectionCard: FunctionComponent<
     }
   };
 
-  const probeOptions: Array<DropdownOption> = useMemo(() => {
-    return probes.map((p: Probe): DropdownOption => {
-      const id: string = p._id?.toString() || "";
-      return getNamedDropdownOption(id, p.name || id);
-    });
-  }, [probes]);
-
   const matchingProfileOptions: Array<DropdownOption> = useMemo(() => {
     return profiles
       .filter((p: HostCredentialProfile): boolean => {
@@ -519,30 +493,15 @@ const HostProbeCollectionCard: FunctionComponent<
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor={probeInputId}
-                  className="block text-sm font-medium text-gray-700"
-                >
-                  {translator.translateText("Probe")}
-                </label>
-                <div className="mt-1">
-                  <Dropdown
-                    inputId={probeInputId}
-                    dataTestId="switch-probe-probe-dropdown"
-                    options={probeOptions}
-                    value={findDropdownOption(probeOptions, switchProbeId)}
-                    isClearable={false}
-                    placeholder={translator.translateText("Select a probe")}
-                    isPlaceholderTranslated={true}
-                    onChange={(
-                      next: DropdownValue | Array<DropdownValue> | null,
-                    ): void => {
-                      setSwitchProbeId(readPickedDropdownValue(next) || "");
-                    }}
-                  />
-                </div>
-              </div>
+              <HostCollectionProbeField
+                probeId={switchProbeId}
+                onPick={setSwitchProbeId}
+                onError={setError}
+                description={translationKey(
+                  "Must be able to reach this host over your network.",
+                )}
+                dataTestId="switch-probe-probe-dropdown"
+              />
 
               <div>
                 <label
