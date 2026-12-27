@@ -42,10 +42,13 @@ use ou_workers::user_notifications::{
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use uuid::Uuid;
+
+mod whom_cards_name;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -57,6 +60,8 @@ const MAINTENANCE_JOB: &str = "ScheduledMaintenanceOwner:SendUnresolvedReminderN
 #[derive(Debug, Default)]
 struct Mailbox {
     sent: Mutex<Vec<EmailMessage>>,
+    /// Whether the mail server takes none now.
+    is_away: AtomicBool,
 }
 
 impl Mailbox {
@@ -75,6 +80,10 @@ impl MailTransport for ToMailbox {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        if self.0.is_away.load(Ordering::SeqCst) {
+            let why = "The mail server did not answer.";
+            return Err(EmailError::Transport(why.to_string()));
+        }
         self.0.sent.lock().push(message.clone());
         Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
     }
@@ -1018,9 +1027,6 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     Ok(())
 }
 
-/// An incident reminder posted through the real Teams workspace engine renders an Adaptive Card
-/// whose `Add Note` `Action.Submit` carries `AddIncidentNote` for that incident (the payload the
-/// Microsoft Teams bot route opens the note card on).
 /// Two alerts are due, and the owners of one cannot be read: that reminder stays due and comes
 /// with the next run, once, and the other alert's is not held up (#17768).
 #[tokio::test]
@@ -1115,6 +1121,9 @@ async fn a_reminder_whose_owners_cannot_be_read_comes_with_the_next_run() -> Tes
     Ok(())
 }
 
+/// An incident reminder posted through the real Teams workspace engine renders an Adaptive Card
+/// whose `Add Note` `Action.Submit` carries `AddIncidentNote` for that incident (the payload the
+/// Microsoft Teams bot route opens the note card on).
 #[tokio::test]
 async fn an_incident_reminder_posts_a_teams_adaptive_card_with_add_note_button() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {

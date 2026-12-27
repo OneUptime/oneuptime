@@ -41,6 +41,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod named_in_feeds;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// A mail transport that keeps every email it is handed.
@@ -1489,8 +1491,11 @@ async fn an_incidents_events_are_told_in_nodes_words_and_its_feed_names_whom_the
     for event_type in [EVENT_INCIDENT_STATE_CHANGED, EVENT_INCIDENT_NOTE_POSTED] {
         tell_of(&pool, project_id, ana, event_type).await?;
     }
+    // Bo has not turned on the notes.
     let bo = another_member(&pool, project_id, "Bo Chen", "bo@acme.test").await?;
-    tell_of(&pool, project_id, bo, EVENT_INCIDENT_CREATED_OWNER).await?;
+    for event_type in [EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_STATE_CHANGED] {
+        tell_of(&pool, project_id, bo, event_type).await?;
+    }
     let critical = state(&pool, "IncidentSeverity", project_id, "Critical", "#dc2626").await?;
     let investigating = state(
         &pool,
@@ -1650,9 +1655,10 @@ async fn an_incidents_events_are_told_in_nodes_words_and_its_feed_names_whom_the
         feed[2],
         (
             "Owners were notified of the new private note.".to_string(),
-            Some("- Ana Lee\n- Bo Chen\n".to_string()),
+            Some("- Ana Lee\n".to_string()),
             "#3b82f6".to_string(),
-        )
+        ),
+        "it names nobody a message did not go to"
     );
     Ok(())
 }

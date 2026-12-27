@@ -162,6 +162,11 @@ impl OwnerRow {
         self.feed_status.as_deref() == Some("Pending")
     }
 
+    /// Whether nothing went to them: every method of theirs failed, or none is switched on.
+    fn was_sent_nothing(&self) -> bool {
+        self.is("Failed") || self.is("Sent") && self.feed_status.as_deref() == Some("NotWritten")
+    }
+
     /// Whether they are still to be told, by a later run or by the one that tells them now.
     fn is_still_told(&self, now: DateTime<Utc>) -> bool {
         let given_up_since = now - chrono::Duration::minutes(TOLD_WITHIN_MINUTES);
@@ -490,8 +495,7 @@ pub(crate) async fn tell(
                 occurrence: notice.occurrence,
                 user_id,
                 is_project_owner: is_project_owners,
-                // The rows' feed status is this module's: written once for them all.
-                writes_feed: false,
+                writes_feed: prepared.feed.is_some(),
                 now,
             };
             let being_told = start_telling_owner(pool, notifications, &params, &request);
@@ -511,7 +515,7 @@ pub(crate) async fn tell(
 }
 
 /// Writes `notice`'s feed item once nobody is left to tell (`isFeedItemToWrite`), naming
-/// everyone told whose feed item is still to write, and says so on its rows
+/// everyone a message went to whose feed item is still to write, and says so on its rows
 /// (`feedItemWritten`). A notification that told nobody, or writes no feed item, has its rows
 /// say none is written. Never fails: what goes wrong is logged.
 async fn settle_feed(
@@ -552,7 +556,7 @@ async fn settle_feed(
     // Of those left out, none a run wrote down to be told: they are told as planned.
     let planned: HashSet<Uuid> = rows
         .iter()
-        .filter(|row| !row.is("Failed"))
+        .filter(|row| !row.was_sent_nothing())
         .map(|row| row.user_id)
         .collect();
     let left_out: Vec<Uuid> = left_out

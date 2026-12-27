@@ -505,10 +505,19 @@ impl OwnerDeliveryOutcome {
     }
 }
 
-async fn mark_delivery_status(pool: &PgPool, delivery_id: Uuid, status: &str, now: DateTime<Utc>) {
+/// Notes on a delivery's row how telling its owner ended. `told_nobody`: nothing went to them, so
+/// no feed item names them.
+async fn mark_delivery(
+    pool: &PgPool,
+    delivery_id: Uuid,
+    status: &str,
+    told_nobody: bool,
+    now: DateTime<Utc>,
+) {
     if let Err(err) = sqlx::query(
         r#"UPDATE "OwnerNotificationDelivery"
            SET "status" = $2,
+               "feedStatus" = CASE WHEN $4 THEN 'NotWritten' ELSE "feedStatus" END,
                "attemptedAt" = $3,
                "updatedAt" = $3,
                "version" = "version" + 1
@@ -517,6 +526,7 @@ async fn mark_delivery_status(pool: &PgPool, delivery_id: Uuid, status: &str, no
     .bind(delivery_id)
     .bind(status)
     .bind(now)
+    .bind(told_nobody)
     .execute(pool)
     .await
     {
@@ -524,35 +534,7 @@ async fn mark_delivery_status(pool: &PgPool, delivery_id: Uuid, status: &str, no
             delivery_id = %delivery_id,
             status,
             error = %err,
-            "Failed to update OwnerNotificationDelivery status"
-        );
-    }
-}
-
-async fn mark_delivery_feed_status(
-    pool: &PgPool,
-    delivery_id: Uuid,
-    feed_status: &str,
-    now: DateTime<Utc>,
-) {
-    if let Err(err) = sqlx::query(
-        r#"UPDATE "OwnerNotificationDelivery"
-           SET "feedStatus" = $2,
-               "updatedAt" = $3,
-               "version" = "version" + 1
-           WHERE "_id" = $1"#,
-    )
-    .bind(delivery_id)
-    .bind(feed_status)
-    .bind(now)
-    .execute(pool)
-    .await
-    {
-        tracing::error!(
-            delivery_id = %delivery_id,
-            feed_status,
-            error = %err,
-            "Failed to update OwnerNotificationDelivery feedStatus"
+            "how telling an owner ended could not be noted"
         );
     }
 }
@@ -776,7 +758,7 @@ impl OwnerBeingTold {
             Ok(notice) => Ok(notice.told().outside().await),
             Err(error) => Err(error),
         };
-        let (status, tells_nobody, outcome) = match &told {
+        let (status, told_nobody, outcome) = match &told {
             Ok(told) if told.succeeded > 0 => {
                 ("Sent", false, OwnerDeliveryOutcome::Delivered(Some(id)))
             }
@@ -805,10 +787,7 @@ impl OwnerBeingTold {
                 "an owner could not be told by any of their methods"
             );
         }
-        mark_delivery_status(pool, id, status, params.now).await;
-        if tells_nobody && params.writes_feed {
-            mark_delivery_feed_status(pool, id, "NotWritten", params.now).await;
-        }
+        mark_delivery(pool, id, status, told_nobody, params.now).await;
         outcome
     }
 }
@@ -1021,7 +1000,7 @@ async fn settle_told_again(
             "an owner added to a record could not be told of it"
         );
     }
-    mark_delivery_status(pool, delivery_id, status, now).await;
+    mark_delivery(pool, delivery_id, status, status == "Failed", now).await;
 }
 
 // ============================================================================
