@@ -85,6 +85,13 @@ export interface ExtendedReplayConfig {
    * value is masked as before.
    */
   readableEventPropertyKeys: Array<string>;
+
+  /*
+   * Why the server lets no session be recorded while the recorder runs for
+   * the product analytics events alone (issue #20436), in the words of the
+   * config response's disabledDetail. Null when sessions may be recorded.
+   */
+  sessionReplayDisabledDetail: string | null;
 }
 
 export function readExtendedConfig(
@@ -98,6 +105,7 @@ export function readExtendedConfig(
     config && config.raw && typeof config.raw === "object"
       ? config.raw
       : ((config || {}) as unknown as Record<string, unknown>);
+  const disabledDetail: unknown = source["sessionReplayDisabledDetail"];
 
   return {
     tracePropagationOrigins: readStringArray(source["tracePropagationOrigins"]),
@@ -114,6 +122,10 @@ export function readExtendedConfig(
     readableEventPropertyKeys: normalizeSessionReplayReadablePropertyKeys(
       source["readableEventPropertyKeys"],
     ),
+    sessionReplayDisabledDetail:
+      typeof disabledDetail === "string" && disabledDetail
+        ? disabledDetail
+        : null,
   };
 }
 

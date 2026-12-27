@@ -4,6 +4,7 @@ import {
   translationKey,
   Translator,
 } from "Common/Types/Translator";
+import { SESSION_REPLAY_PLAN_ADVICE } from "./SessionReplayHealthError";
 
 /*
  * RecorderDiagnosticsExplainer: plain sentences for the JSON a customer
@@ -59,6 +60,20 @@ export interface RecorderDebugCodeCopy {
    */
   isOutcome?: boolean;
 }
+
+/*
+ * The server's word for a project whose plan does not include session replay
+ * (issue #20436). It is the reason of a config-disabled, or of a stop when
+ * the plan changed while a page was recorded, and no switch changes it.
+ */
+const PLAN_NOT_INCLUDED: string = "plan-not-included";
+
+const PLAN_NOT_INCLUDED_COPY: { explanation: string; action: string } = {
+  explanation: translationKey(
+    "This project's plan does not include session replay, so nothing is recorded.",
+  ),
+  action: SESSION_REPLAY_PLAN_ADVICE,
+};
 
 export const RECORDER_DEBUG_CODE_COPY: Record<string, RecorderDebugCodeCopy> = {
   /* ---- Debug.ts ---- */
@@ -704,12 +719,13 @@ export type RecorderDiagnosticsResult =
   | { ok: false; error: string };
 
 /*
- * Explain one code, in the translator's language. Unknown codes fall back,
- * never throw.
+ * Explain one code, in the translator's language, with what its record says
+ * of the reason. Unknown codes fall back, never throw.
  */
 export function explainRecorderDebugCode(
   code: string,
   translator: Translator = ENGLISH,
+  detail: Record<string, string | number | boolean | null> = {},
 ): {
   explanation: string;
   action: string | null;
@@ -728,10 +744,16 @@ export function explainRecorderDebugCode(
     };
   }
 
+  const { explanation, action }: { explanation: string; action?: string } = [
+    detail["disabledDetail"],
+    detail["reason"],
+  ].includes(PLAN_NOT_INCLUDED)
+    ? PLAN_NOT_INCLUDED_COPY
+    : copy;
+
   return {
-    explanation: translateLine(copy.explanation, translator),
-    action:
-      copy.action === undefined ? null : translateLine(copy.action, translator),
+    explanation: translateLine(explanation, translator),
+    action: action === undefined ? null : translateLine(action, translator),
     isKnown: true,
   };
 }
@@ -795,11 +817,14 @@ function explainRecord(
     return null;
   }
 
+  const detail: Record<string, string | number | boolean | null> = readDetail(
+    row["detail"],
+  );
   const explained: {
     explanation: string;
     action: string | null;
     isKnown: boolean;
-  } = explainRecorderDebugCode(code, translator);
+  } = explainRecorderDebugCode(code, translator, detail);
   const at: unknown = row["atUnixMs"];
 
   return {
@@ -810,7 +835,7 @@ function explainRecord(
     explanation: explained.explanation,
     action: explained.action,
     isKnown: explained.isKnown,
-    detail: readDetail(row["detail"]),
+    detail: detail,
   };
 }
 

@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::{Datelike as _, Utc};
 use fred::prelude::{Expiration, KeysInterface, LuaInterface};
 use http_body_util::{BodyExt, Full};
+use ou_billing::SubscriptionPlans;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
@@ -25,7 +26,8 @@ use ou_ingest::replay_liveness::{
 };
 use ou_ingest::replay_policy::{
     new_application_view, InMemorySessionReplayPolicySource, PgSessionReplayPolicySource,
-    PolicyReadError, RumApplicationRow, SessionReplayGate, SessionReplayPolicySource,
+    PolicyReadError, ProjectReplay, RumApplicationRow, SessionReplayGate,
+    SessionReplayPolicySource,
 };
 use ou_ingest::replay_valkey::{
     daily_project_byte_key, drop_counter_key, monthly_application_byte_key, refusal_counter_key,
@@ -36,6 +38,7 @@ use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
     MAX_SESSION_REPLAY_CHUNK_OFFSET_MS, SESSION_REPLAY_CONFIG_VARY,
 };
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_telemetry::decode_budget;
 use ou_telemetry::ttl_cache::SystemClock;
 use ou_testkit::TestPgDatabase;
@@ -60,6 +63,17 @@ const MOBILE_KEY: &str = concat!("replay-", "mobile-", "key");
 const SECRET: &str = concat!("replay-target-", "test-secret");
 /// The mobile app the mobile key is pinned to.
 const MOBILE_APP: &str = "com.example.shop";
+/// The plans a server with billing sells: only the second comes with recordings.
+const PLANS: [(&str, &str); 2] = [
+    (
+        "SUBSCRIPTION_PLAN_FREE",
+        "Free,price_free_m,price_free_y,0,0,1,0",
+    ),
+    (
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "Growth,price_growth_m,price_growth_y,22,220,2,14",
+    ),
+];
 
 /// Where the policies' rows are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +107,8 @@ struct Options {
     unreadable: bool,
     /// Applications that cannot be marked alive.
     unwritable_liveness: bool,
+    /// The price of the project's plan, on a server with billing; none: one without.
+    plan: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -108,6 +124,7 @@ impl Default for Options {
             storage: None,
             unreadable: false,
             unwritable_liveness: false,
+            plan: None,
         }
     }
 }
@@ -174,6 +191,10 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
         .as_ref()
         .map(|v| Arc::new(ValkeyReplay::new(v.client().clone())) as Arc<dyn ReplayValkey>);
 
+    let plans = match options.plan {
+        Some(_) => ReplayPlans::sold(SubscriptionPlans::from_env(PLANS)),
+        None => ReplayPlans::default(),
+    };
     let (rows, source, liveness): (
         Rows,
         Arc<dyn SessionReplayPolicySource>,
@@ -181,7 +202,13 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
     ) = match backend {
         Backend::Memory => {
             let policies = Arc::new(InMemorySessionReplayPolicySource::new());
-            policies.put_project(&project_id, true);
+            policies.put_project_replay(
+                &project_id,
+                ProjectReplay {
+                    is_allowed: true,
+                    is_in_plan: plans.include_replay(options.plan),
+                },
+            );
             let liveness = Arc::new(InMemoryApplicationLiveness::new());
             (
                 Rows::Memory {
@@ -197,10 +224,11 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
                 return Ok(None);
             };
             sqlx::query(
-                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isSessionReplayAllowed") VALUES ($1::uuid, 1, 'P', $2, true)"#,
+                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "isSessionReplayAllowed", "paymentProviderPlanId") VALUES ($1::uuid, 1, 'P', $2, true, $3)"#,
                 )
                 .bind(&project_id)
                 .bind(format!("p-{project_id}"))
+                .bind(options.plan)
                 .execute(&pool)
                 .await?;
             let read_from = if options.unreadable {
@@ -210,7 +238,8 @@ async fn build(backend: Backend, options: Options) -> Result<Option<Replay>, Fai
             } else {
                 pool.clone()
             };
-            let source = Arc::new(PgSessionReplayPolicySource::new(read_from.clone()));
+            let source =
+                Arc::new(PgSessionReplayPolicySource::new(read_from.clone()).on_plans(plans));
             let liveness = Arc::new(RumApplicationLiveness::new(
                 read_from,
                 replay_valkey.clone(),
@@ -542,6 +571,7 @@ on_both_backends!(
     chunks_are_gated_as_node_gates_them,
     a_chunks_key_is_checked_before_its_body_is_read,
     the_validate_probe_says_whether_the_application_records,
+    nothing_is_recorded_on_a_plan_that_opens_no_recording,
 );
 
 async fn configs_are_answered_byte_for_byte_as_node_answers_them(backend: Backend) -> TestResult {
@@ -1337,6 +1367,111 @@ async fn the_validate_probe_says_whether_the_application_records(backend: Backen
         answer.json()?["isIngestEnabledOnThisInstance"],
         json!(false)
     );
+    Ok(())
+}
+
+/// Nobody opens a recording of a project below the Growth plan, so none is made (#20436): its
+/// recorders are told so and why, and a chunk that comes all the same is not stored and ends
+/// its recorder. The recorder runs on for the events product analytics counts, which such a plan
+/// keeps.
+async fn nothing_is_recorded_on_a_plan_that_opens_no_recording(backend: Backend) -> TestResult {
+    let on = |plan: &'static str| {
+        let options = Options {
+            plan: Some(plan),
+            ..Options::default()
+        };
+        build(backend, options)
+    };
+    let with_events = json!({ "isProductAnalyticsEnabled": true });
+    let shop = for_app("shop");
+    let mut mobile = borrowed(&shop);
+    mobile.push(("x-oneuptime-replay-recorder-kind", "rn-view-tree"));
+    mobile.push(("x-oneuptime-mobile-app-identifier", MOBILE_APP));
+    let recording = |config: &Value| {
+        let fields = [
+            "enabled",
+            "directive",
+            "captureTrigger",
+            "samplePercentage",
+            "isTargeted",
+            "productAnalytics",
+            "sessionReplayDisabledDetail",
+        ];
+        fields.map(|field| config[field].clone())
+    };
+
+    let Some(replay) = on("price_free_y").await? else {
+        return Ok(());
+    };
+    let id = replay.put_app("shop", &with_events, 7).await?;
+    for headers in [&borrowed(&shop), &mobile] {
+        let answer = send(&replay.app, get(CONFIG, headers)?).await?;
+        assert_eq!(
+            recording(&answer.json()?),
+            [
+                json!(true),
+                json!("continue"),
+                json!("Always"),
+                json!(0),
+                json!(false),
+                json!({ "enabled": true, "userPropertyKeys": [] }),
+                json!("plan-not-included"),
+            ]
+        );
+    }
+    replay.wait_until_alive(&id).await?;
+    let error = json!({ "triggerReason": "error" });
+    let sent = post(CHUNK, &borrowed(&shop), chunk("shop", "s", 0, error))?;
+    let answer = send(&replay.app, sent).await?;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        ["directive", "reason"].map(|name| answer.header(&format!("x-oneuptime-replay-{name}"))),
+        [Some("stop"), Some("plan-not-included")]
+    );
+    assert!(replay.buffer.rows_for_table("RumSessionChunkV1").is_empty());
+    let answer = send(&replay.app, get(VALIDATE, &borrowed(&shop))?)
+        .await?
+        .json()?;
+    assert_eq!(
+        (
+            &answer["isSessionReplayEnabled"],
+            &answer["sessionReplayDisabledDetail"]
+        ),
+        (&json!(false), &json!("plan-not-included"))
+    );
+
+    // Without product analytics there is nothing left to run for.
+    let Some(replay) = on("price_free_m").await? else {
+        return Ok(());
+    };
+    let without_events = json!({ "isProductAnalyticsEnabled": false });
+    replay.put_app("shop", &without_events, 7).await?;
+    let answer = send(&replay.app, get(CONFIG, &borrowed(&shop))?).await?;
+    assert_eq!(
+        String::from_utf8(answer.body)?,
+        disabled_with_detail("latest", "not-enabled-for-application", "plan-not-included")
+    );
+    // A project that switched replay off itself hears of its switch.
+    let Some(replay) = on("price_free_m").await? else {
+        return Ok(());
+    };
+    replay.allow(false).await?;
+    let answer = send(&replay.app, get(CONFIG, &borrowed(&shop))?).await?;
+    assert_eq!(answer.json()?["disabledDetail"], "project-not-allowed");
+
+    // On a plan that opens them, sessions are recorded.
+    let Some(replay) = on("price_growth_y").await? else {
+        return Ok(());
+    };
+    replay.put_app("shop", &with_events, 7).await?;
+    let config = send(&replay.app, get(CONFIG, &borrowed(&shop))?)
+        .await?
+        .json()?;
+    assert_eq!(config["samplePercentage"], 100);
+    assert_eq!(config.get("sessionReplayDisabledDetail"), None);
+    let sent = post(CHUNK, &borrowed(&shop), chunk("shop", "s", 0, json!({})))?;
+    assert_eq!(send(&replay.app, sent).await?.status, StatusCode::ACCEPTED);
+    assert_eq!(replay.buffer.rows_for_table("RumSessionChunkV1").len(), 1);
     Ok(())
 }
 

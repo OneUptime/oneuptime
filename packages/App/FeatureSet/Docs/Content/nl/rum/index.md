@@ -27,7 +27,7 @@ flowchart TB
 
 - **Eén applicatie per app.** De identiteit is de `service.name` die je SDK meldt, en OneUptime maakt de applicatie aan bij de eerste batch telemetrie.
 - **Nooit dubbel geteld.** Clienttelemetrie hoort alleen bij de eigen RUM-applicatie; ze verschijnt niet ook als backend-service.
-- **Session Replay is een aparte, optionele laag.** Het heeft een eigen snippet en eigen privacy-instellingen: zie [Sessieherhaling](/docs/telemetry/session-replay).
+- **Session Replay is een aparte, optionele laag.** Het heeft een eigen snippet en eigen privacy-instellingen: zie [Sessieherhaling](/docs/telemetry/session-replay). Op OneUptime Cloud hebben deze laag en [Productanalyse](/docs/rum/product-analytics) het Growth-abonnement nodig.
 
 ## Waar je het vindt
 

@@ -27,7 +27,7 @@ flowchart TB
 
 - **Une application par app.** Son identité est le `service.name` que votre SDK signale, et OneUptime crée l'application à son premier lot de télémétrie.
 - **Jamais comptée deux fois.** La télémétrie client n'appartient qu'à son application RUM ; elle n'apparaît pas aussi comme service backend.
-- **La relecture de session est une couche séparée et facultative.** Elle a son propre extrait de code et ses propres réglages de confidentialité : voir [Relecture de session](/docs/telemetry/session-replay).
+- **La relecture de session est une couche séparée et facultative.** Elle a son propre extrait de code et ses propres réglages de confidentialité : voir [Relecture de session](/docs/telemetry/session-replay). Sur OneUptime Cloud, elle et l'[Analyse produit](/docs/rum/product-analytics) demandent le forfait Growth.
 
 ## Où la trouver
 

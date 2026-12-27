@@ -45,6 +45,7 @@ const DEFAULTS: ExtendedReplayConfig = {
   pageRules: { recordOnly: [], neverRecord: [] },
   // No property readable under Mask all text: every value masked (#7501).
   readableEventPropertyKeys: [],
+  sessionReplayDisabledDetail: null,
 };
 
 function configWithRaw(raw: unknown): LoaderConfig {
@@ -63,6 +64,7 @@ describe("readExtendedConfig", (): void => {
           slowRequestBudgetMs: 5000,
           captureWebVitals: false,
           isTargeted: true,
+          sessionReplayDisabledDetail: "plan-not-included",
         }),
       ),
     ).toEqual({
@@ -76,6 +78,7 @@ describe("readExtendedConfig", (): void => {
       frustrationSignals: BUILT_IN_FRUSTRATION,
       pageRules: { recordOnly: [], neverRecord: [] },
       readableEventPropertyKeys: [],
+      sessionReplayDisabledDetail: "plan-not-included",
     });
   });
 

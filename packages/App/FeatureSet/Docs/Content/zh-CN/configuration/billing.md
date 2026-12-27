@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | 套餐 | 按每位用户每月计价，按月或按年计费。项目中的每个人都是一个席位。 |
 | 遥测 | 摄取的数据每 GB $0.10，含 15 天保留期。更长的保留期费用更高，不足 7 天的保留期按 7 天计费：参见[保留期的费用](/docs/telemetry/data-retention#保留的成本)。 |
-| 会话回放 | 每 GB $2，含 15 天保留期。 |
+| 会话回放 | 每 GB $2，含 15 天保留期。仅限 Growth 及更高的套餐：在更低的套餐上不会录制任何内容，也不会收费。 |
 | 活跃监视器 | 每个监视器每月 $1。除手动监视器外，每个监视器都是活跃的，即使已关闭也是如此。 |
 | 短信、电话、WhatsApp 和 Telegram | 每条消息发送时从项目余额中支付。 |
 | OneUptime AI | 从项目的 AI 积分中支付，除非它运行在你自己的 LLM 提供商上。 |
@@ -172,6 +172,8 @@ API 密钥需要 Growth 或更高的套餐，而在 Scale 套餐以下，SCIM �
 | SSO、OIDC 和 SCIM | Scale |
 | 保留期覆盖 | Scale |
 | 审计日志 | Enterprise |
+
+[会话回放](/docs/telemetry/session-replay)和[产品分析](/docs/rum/product-analytics)也需要 Growth 套餐。
 
 ## 取消套餐
 

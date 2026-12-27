@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Il piano | Un prezzo per utente al mese, fatturato mensilmente o annualmente. Ogni persona del progetto è una postazione. |
 | Telemetria | $0.10 per GB acquisito, con 15 giorni di conservazione. Una conservazione più lunga costa di più, e una conservazione inferiore a 7 giorni si paga come 7 giorni: vedi [Quanto costa la conservazione](/docs/telemetry/data-retention#quanto-costa-la-conservazione). |
-| Session replay | $2 per GB, con 15 giorni di conservazione. |
+| Session replay | $2 per GB, con 15 giorni di conservazione. Solo dal piano Growth in su: con un piano inferiore non viene registrato nulla e non viene fatturato nulla. |
 | Monitor attivi | $1 per monitor al mese. Ogni monitor tranne uno manuale è attivo, anche quando è disattivato. |
 | SMS, chiamate, WhatsApp e Telegram | Pagati con il saldo del progetto man mano che ogni messaggio viene inviato. |
 | OneUptime AI | Pagata con i crediti IA del progetto, a meno che non giri sul tuo provider LLM. |
@@ -172,6 +172,8 @@ Su OneUptime Cloud, queste impostazioni di amministrazione richiedono un piano. 
 | SSO, OIDC e SCIM | Scale |
 | Override della conservazione | Scale |
 | Log di audit | Enterprise |
+
+Anche la [Riproduzione delle sessioni](/docs/telemetry/session-replay) e l'[Analisi del prodotto](/docs/rum/product-analytics) richiedono il piano Growth.
 
 ## Disdire il piano
 

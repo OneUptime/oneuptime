@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | 方案 | 依每位使用者每月計價，按月或按年計費。專案中的每個人都是一個席次。 |
 | 遙測 | 擷取的資料每 GB $0.10，含 15 天保留期。更長的保留期費用更高，不足 7 天的保留期按 7 天計費：請參閱[保留期的費用](/docs/telemetry/data-retention#保留的成本)。 |
-| 工作階段重播 | 每 GB $2，含 15 天保留期。 |
+| 工作階段重播 | 每 GB $2，含 15 天保留期。僅限 Growth 及更高的方案：在較低的方案上不會錄製任何內容，也不會收費。 |
 | 作用中監測器 | 每個監測器每月 $1。除手動監測器外，每個監測器都是作用中的，即使已關閉也是如此。 |
 | 簡訊、電話、WhatsApp 和 Telegram | 每則訊息傳送時從專案餘額中支付。 |
 | OneUptime AI | 從專案的 AI 點數中支付，除非它執行在你自己的 LLM 提供者上。 |
@@ -172,6 +172,8 @@ API 金鑰需要 Growth 或更高的方案，而在 Scale 方案以下，SCIM �
 | SSO、OIDC 和 SCIM | Scale |
 | 保留期覆寫 | Scale |
 | 稽核日誌 | Enterprise |
+
+[工作階段重播](/docs/telemetry/session-replay)和[產品分析](/docs/rum/product-analytics)也需要 Growth 方案。
 
 ## 取消方案
 

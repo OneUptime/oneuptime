@@ -38,6 +38,7 @@ For å lagre mindre samarbeider to innstillinger i applikasjonens policy:
 
 - En RUM-applikasjon. Opprett en under **Produkter → Ressurser → Overvåking av reelle brukere**, eller la telemetrien din opprette den: se [Administrere applikasjoner](/docs/rum/applications).
 - En **Nettleser**-inntaksnøkkel, fra **Prosjektinnstillinger → Telemetri og APM → Inntaksnøkler**. En Browser-nøkkel virker bare fra opprinnelsene du oppgir på den: se [Angi de tillatte opprinnelsene dine i produksjon](#angi-de-tillatte-opprinnelsene-dine-i-produksjon). En React Native-app sender i stedet med **Mobil**-nøkkelen den allerede har med seg.
+- **Growth-abonnementet, på OneUptime Cloud.** På et lavere abonnement tas ingenting opp, og ingenting faktureres for øktavspilling. Opptaket starter av seg selv når prosjektet er på abonnementet, og stopper når det forlater det: opptak gjort til da beholdes i oppbevaringstiden sin og kan åpnes igjen på et abonnement som inkluderer dem. En selvhostet server trenger ikke noe abonnement.
 
 Øktavspilling er slått på som standard på OneUptime Cloud. En selvhostet server tilbyr den når operatøren slår den på: se [Merknader om egen hosting](#merknader-om-egen-hosting). Innstillingene finnes på tre steder:
 

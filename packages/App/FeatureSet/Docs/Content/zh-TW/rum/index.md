@@ -27,7 +27,7 @@ flowchart TB
 
 - **每個應用程式對應一個 RUM 應用程式。** 它的識別是 SDK 回報的 `service.name` ，OneUptime 會在收到第一批遙測資料時建立該應用程式。
 - **絕不重複計算。** 用戶端遙測只屬於其 RUM 應用程式，不會同時列為後端服務。
-- **工作階段重播是獨立的選用層。** 它有自己的程式碼片段和隱私控制：請參閱 [工作階段重播](/docs/telemetry/session-replay) 。
+- **工作階段重播是獨立的選用層。** 它有自己的程式碼片段和隱私控制：請參閱 [工作階段重播](/docs/telemetry/session-replay) 。在 OneUptime Cloud 上，它和 [產品分析](/docs/rum/product-analytics) 需要 Growth 方案。
 
 ## 在哪裡找到它
 

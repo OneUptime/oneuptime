@@ -451,6 +451,34 @@ async fn clickhouse(
     Ok(Some((db, client)))
 }
 
+/// Stores a session of `project`'s visitors from `at`, as large as costs `usd`.
+async fn record(
+    clickhouse: &ClickHouseClient,
+    project: Uuid,
+    at: DateTime<Utc>,
+    usd: f64,
+) -> TestResult {
+    // A gigabyte of them, kept for the seven days nobody chose otherwise.
+    let gigabyte_usd = UsageProduct::SessionReplay.cost_in_usd(1.0, 7);
+    let bytes = usd / gigabyte_usd * 1024.0 * 1024.0 * 1024.0;
+    let replay = json!({
+        "projectId": project.to_string(),
+        "rumApplicationId": project.to_string(),
+        "primaryEntityId": project.to_string(),
+        "primaryEntityType": "RealUserMonitor",
+        "sessionId": format!("session-{}", at.format("%d")),
+        "startTime": at.format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+        "version": 1,
+        "isFinalized": true,
+        "payloadBytes": bytes.ceil() as u64,
+        "retentionDate": "2099-01-01 00:00:00",
+    });
+    clickhouse
+        .insert_json_each_row_bytes("RumSessionV1", format!("{replay}\n").as_bytes())
+        .await?;
+    Ok(())
+}
+
 /// When today's pass is due: the runs of the next 23 hours belong to it.
 fn this_morning() -> DateTime<Utc> {
     let today = Utc::now().date_naive().and_time(NaiveTime::MIN).and_utc();
@@ -1500,6 +1528,72 @@ async fn a_marketplaces_project_is_staged_and_not_charged() -> TestResult {
     Ok(())
 }
 
+/// Nobody opens a recording below the Growth plan, so a project there pays for none, with a card
+/// or bought through a marketplace: what is left to charge from before it came to its plan is
+/// waived, and a day counted there is never charged, on whatever plan the project is by then. Its
+/// other telemetry is charged as ever (#20436).
+#[tokio::test]
+async fn a_project_pays_for_no_recording_its_plan_does_not_show() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(clickhouse().await?);
+    let server = Server::new(&pool, Some(ch.clone())).await?;
+    server.mock.customer_holds("cus_low", &["pm_1"]);
+    let low = insert_project(&pool, "cus_low", "price_free_m").await?;
+    let high = insert_project(&pool, "cus_high", "price_growth_m").await?;
+    let bought = insert_project(&pool, "cus_bought", "price_free_m").await?;
+    set(&pool, bought, r#""billingMarketplace" = 'aws'"#).await?;
+    for (project, customer) in [(low, "cus_low"), (high, "cus_high"), (bought, "cus_bought")] {
+        server.meter(customer)?;
+        owe(&pool, project, ProductType::Logs, 2.0).await?;
+        owe(&pool, project, ProductType::SessionReplay, 3.0).await?;
+        record(&ch, project, yesterday_at_noon(), 4.995).await?;
+    }
+
+    // What is written of telemetry: every project is told of its monitors as well.
+    let telemetry_written = || {
+        let mut written = server.written();
+        written.retain(|(item, _)| !item.ends_with("_ActiveMonitoring"));
+        written.sort();
+        written
+    };
+    let today = this_morning();
+    server.run(today).await?;
+    let (logs, replays) = (ProductType::Logs, ProductType::SessionReplay);
+    let paid = [(logs, 200), (replays, 800)];
+    assert_eq!(
+        telemetry_written(),
+        [
+            usage_of("cus_high", &paid),
+            usage_of("cus_low", &[(logs, 200)])
+        ]
+        .concat()
+    );
+    // The usage pages say what was sent, at no cost.
+    let kept: Vec<(Uuid, bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT "projectId", "dataIngestedInGB" > 0, "totalCostInUSD" > 0,
+                  "isReportedToBillingProvider"
+           FROM "TelemetryUsageBilling" WHERE "productType" = 'Session Replay'"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    for project in [low, bought] {
+        let of_project = kept.iter().filter(|(id, ..)| *id == project);
+        let of_project: Vec<_> = of_project
+            .map(|(_, sent, cost, told)| (*sent, *cost, *told))
+            .collect();
+        assert_eq!(of_project, [(true, false, false); 2]);
+    }
+
+    // On the Growth plan it pays for what is recorded from then on.
+    set(&pool, low, r#""paymentProviderPlanId" = 'price_growth_y'"#).await?;
+    server.run(today + Duration::days(1)).await?;
+    assert_eq!(telemetry_written(), []);
+    record(&ch, low, today + Duration::days(1), 4.995).await?;
+    server.run(today + Duration::days(2)).await?;
+    assert_eq!(telemetry_written(), usage_of("cus_low", &[(replays, 500)]));
+    Ok(())
+}
+
 /// While Stripe cannot say whether a project may be charged, none of its usage is charged, nor
 /// waived: it waits for the next pass, and keeps no other project waiting
 /// (`MeteredReportAuthorization`).
@@ -1668,25 +1762,7 @@ impl Spender {
 
     /// Has its visitors' replays of a day of December cost `usd`.
     async fn spend(&self, day: u32, usd: f64) -> TestResult {
-        // A gigabyte of them, kept for the seven days nobody chose otherwise.
-        let gigabyte_usd = UsageProduct::SessionReplay.cost_in_usd(1.0, 7);
-        let bytes = usd / gigabyte_usd * 1024.0 * 1024.0 * 1024.0;
-        let replay = json!({
-            "projectId": self.project.to_string(),
-            "rumApplicationId": self.project.to_string(),
-            "primaryEntityId": self.project.to_string(),
-            "primaryEntityType": "RealUserMonitor",
-            "sessionId": format!("session-{day}"),
-            "startTime": december(day).format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
-            "version": 1,
-            "isFinalized": true,
-            "payloadBytes": bytes.ceil() as u64,
-            "retentionDate": "2099-01-01 00:00:00",
-        });
-        self.clickhouse
-            .insert_json_each_row_bytes("RumSessionV1", format!("{replay}\n").as_bytes())
-            .await?;
-        Ok(())
+        record(&self.clickhouse, self.project, december(day), usd).await
     }
 
     /// The emails its people have since this was last asked, oldest first, once everything that

@@ -91,14 +91,17 @@ pub(super) async fn decide_chunk_request(
         }
     };
     let Some(policy) = resolution.policy else {
+        let refusal = resolution
+            .refusal
+            .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
+        // The recorder prints the reason: a plan is not a switch somebody could look for.
+        let reason = match refusal {
+            SessionReplayPolicyRefusal::PlanNotIncluded => refusal.as_str(),
+            _ => "not-enabled",
+        };
         return GateDecision {
-            policy_refusal: Some(
-                resolution
-                    .refusal
-                    .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown)
-                    .as_str(),
-            ),
-            ..GateDecision::stop("not-enabled", None)
+            policy_refusal: Some(refusal.as_str()),
+            ..GateDecision::stop(reason, None)
         };
     };
     if !is_origin_allowed(&policy, input.origin.as_deref()) {
@@ -822,6 +825,9 @@ pub(super) struct EnabledConfig<'a> {
     pub(super) recorder_integrity: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) recorder_artifact_hash: Option<&'a str>,
+    /// Why nothing is recorded, when the recorder runs for the product analytics events alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) session_replay_disabled_detail: Option<&'a str>,
 }
 
 /// The config of a recorder told to stop, and why (`sendDisabledConfig`).
@@ -1057,10 +1063,15 @@ pub(super) async fn session_replay_config(
             return config_response(StatusCode::OK, disabled("policy-unavailable"));
         }
     };
-    let Some(policy) = resolution.policy else {
-        let refusal = resolution
-            .refusal
-            .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
+    let refusal = resolution
+        .refusal
+        .unwrap_or(SessionReplayPolicyRefusal::ApplicationUnknown);
+    let is_recorded = resolution.policy.is_some();
+    // A recorder that may record nothing still sends the application's product analytics events.
+    let unrecorded = resolution
+        .unrecorded
+        .filter(|policy| policy.is_product_analytics_enabled);
+    let Some(policy) = resolution.policy.or(unrecorded) else {
         return config_response(
             StatusCode::OK,
             DisabledConfig {
@@ -1072,20 +1083,22 @@ pub(super) async fn session_replay_config(
 
     state.mark_application_alive(&policy.rum_application_id, None);
 
-    if let Some(pause) = resolve_budget_pause(&state, project_id, &policy).await {
-        return config_response(
-            StatusCode::OK,
-            DisabledConfig {
-                disabled_detail: Some(pause.detail),
-                budget_resets_at: Some(
-                    pause.resets_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-                ),
-                ..disabled(BUDGET_EXHAUSTED_DISABLED_REASON)
-            },
-        );
+    let mut is_targeted = false;
+    if is_recorded {
+        if let Some(pause) = resolve_budget_pause(&state, project_id, &policy).await {
+            return config_response(
+                StatusCode::OK,
+                DisabledConfig {
+                    disabled_detail: Some(pause.detail),
+                    budget_resets_at: Some(
+                        pause.resets_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+                    ),
+                    ..disabled(BUDGET_EXHAUSTED_DISABLED_REASON)
+                },
+            );
+        }
+        is_targeted = resolve_is_targeted(&state, &headers, project_id, app_id).await;
     }
-
-    let is_targeted = resolve_is_targeted(&state, &headers, project_id, app_id).await;
     let is_dom = recorder_kind == "dom";
     let artifact_hash = if is_dom {
         state.artifacts.recorder_content_hash()
@@ -1097,9 +1110,18 @@ pub(super) async fn session_replay_config(
         enabled: true,
         recorder_version,
         masking_mode: policy.masking_mode,
-        capture_trigger: policy.capture_trigger,
+        // None of the sessions, whatever happens in them: every recorder records nothing by it.
+        capture_trigger: if is_recorded {
+            policy.capture_trigger
+        } else {
+            "Always"
+        },
         consent_mode: policy.consent_mode,
-        sample_percentage: policy.sample_percentage,
+        sample_percentage: if is_recorded {
+            policy.sample_percentage
+        } else {
+            0.0
+        },
         mask_selectors: &policy.mask_selectors,
         block_selectors: &policy.block_selectors,
         url_allowlist: [],
@@ -1133,6 +1155,7 @@ pub(super) async fn session_replay_config(
             None
         },
         recorder_artifact_hash: artifact_hash.as_deref(),
+        session_replay_disabled_detail: (!is_recorded).then(|| refusal.as_str()),
     };
 
     // `getSessionReplayConfigCacheControl`: only a DOM recorder's config,

@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Le forfait | Un prix par utilisateur et par mois, facturé mensuellement ou annuellement. Chaque personne du projet est un siège. |
 | Télémétrie | $0.10 par GB ingéré, avec 15 jours de rétention. Une rétention plus longue coûte plus, et une rétention de moins de 7 jours est facturée comme 7 jours : voir [Ce que coûte la rétention](/docs/telemetry/data-retention#ce-que-coûte-la-rétention). |
-| Session replays | $2 par GB, avec 15 jours de rétention. |
+| Session replays | $2 par GB, avec 15 jours de rétention. Seulement à partir du forfait Growth : avec un forfait inférieur, rien n'est enregistré et rien n'est facturé. |
 | Moniteurs actifs | $1 par moniteur et par mois. Tout moniteur sauf un moniteur manuel est actif, même quand il est désactivé. |
 | SMS, appels, WhatsApp et Telegram | Payés sur le solde du projet à l'envoi de chaque message. |
 | OneUptime AI | Payée sur les crédits IA du projet, sauf si elle tourne sur votre propre fournisseur LLM. |
@@ -172,6 +172,8 @@ Sur OneUptime Cloud, ces paramètres d'administration demandent un forfait. Une 
 | SSO, OIDC et SCIM | Scale |
 | Surcharges de rétention | Scale |
 | Journaux d'audit | Enterprise |
+
+La [Relecture de session](/docs/telemetry/session-replay) et l'[Analyse produit](/docs/rum/product-analytics) demandent aussi le forfait Growth.
 
 ## Résilier le forfait
 

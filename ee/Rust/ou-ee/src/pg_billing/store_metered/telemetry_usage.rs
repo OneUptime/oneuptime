@@ -99,18 +99,28 @@ impl PgBillingStore {
         run: &ReportRun<'_>,
         report: TelemetryReport<'_>,
     ) -> Result<bool, String> {
+        // A project whose plan has no Session Replay cannot open a recording, so it pays for
+        // none: not for one from before it came to this plan either.
+        let is_free = report.product == ProductType::SessionReplay
+            && !run.usage.payg.is_replay_in_plan(report.project_id).await?;
         // Old usage is no debt of a customer who adds their first card: what was counted
         // before the project's telemetry starts to be billed is waived, and never staged.
         // Nothing is charged while it could not be waived.
         let starts_at = report.billing_start.as_ref().ok().copied().flatten();
-        if let Some(starts_at) = starts_at {
+        if is_free || starts_at.is_some() {
             let (project_id, product) = (report.project_id, Some(report.product));
-            self.waive_unreported_telemetry_usage(project_id, product, Some(starts_at))
+            let before = starts_at.filter(|_| !is_free);
+            self.waive_unreported_telemetry_usage(project_id, product, before)
                 .await
                 .map_err(billing_err_str)?;
         }
+        let cost = if is_free {
+            UsageCost::Free
+        } else {
+            UsageCost::Billed
+        };
         let staged = self
-            .stage_telemetry_usage(report, starts_at, run.now())
+            .stage_telemetry_usage(report, starts_at, cost, run.now())
             .await;
         // The start could not be read: the days are staged, so the usage pages show them,
         // and nothing is charged until a later report reads it and waives what is before it.
@@ -121,12 +131,13 @@ impl PgBillingStore {
     }
 
     /// Stages the product's usage of every day of the past week the project sent telemetry on
-    /// and has no usage row of yet, from `starts_at` on (`stageUnstagedTelemetryUsageForProject`).
-    /// A day that fails is staged by the next report.
+    /// and has no usage row of yet, from `starts_at` on (`stageUnstagedTelemetryUsageForProject`),
+    /// at `cost`. A day that fails is staged by the next report.
     async fn stage_telemetry_usage(
         &self,
         report: TelemetryReport<'_>,
         starts_at: Option<DateTime<Utc>>,
+        cost: UsageCost,
         now: DateTime<Utc>,
     ) -> Result<(), String> {
         let Some(clickhouse) = self.clickhouse.as_ref() else {
@@ -138,7 +149,7 @@ impl PgBillingStore {
         };
         let (project_id, product) = (report.project_id, report.staged_product);
         staging
-            .stage_unstaged_days(project_id, product, starts_at, UsageCost::Billed, now)
+            .stage_unstaged_days(project_id, product, starts_at, cost, now)
             .await
             .map(|_| ())
             .map_err(billing_err_str)

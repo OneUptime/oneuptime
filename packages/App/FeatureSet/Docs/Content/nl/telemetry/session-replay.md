@@ -38,6 +38,7 @@ Om minder op te slaan werken twee instellingen in het beleid van de applicatie s
 
 - Een RUM-applicatie. Maak er een aan onder **Producten → Bronnen → Real User Monitoring**, of laat je telemetrie er een aanmaken: zie [Applicaties beheren](/docs/rum/applications).
 - Een **Browser**-ingestiesleutel, uit **Projectinstellingen → Telemetrie & APM → Ingestiesleutels**. Een Browser-sleutel werkt alleen vanaf de origins die je erop opgeeft: zie [Stel je toegestane origins in productie in](#stel-je-toegestane-origins-in-productie-in). Een React Native-app verstuurt in plaats daarvan met de **Mobiel**-sleutel die hij al meelevert.
+- **Het Growth-abonnement, op OneUptime Cloud.** Met een lager abonnement wordt niets opgenomen en wordt er niets gefactureerd voor sessieherhaling. Het opnemen begint vanzelf zodra het project dat abonnement heeft, en stopt wanneer het dat verlaat: opnamen die tot dan zijn gemaakt, blijven bewaard voor hun bewaartermijn en gaan weer open met een abonnement dat ze omvat. Een zelfgehoste server heeft geen abonnement nodig.
 
 Sessieherhaling staat standaard aan op OneUptime Cloud. Een zelfgehoste server biedt het aan zodra de beheerder ervan het aanzet: zie [Opmerkingen voor zelfhosting](#opmerkingen-voor-zelfhosting). De instellingen staan op drie plekken:
 

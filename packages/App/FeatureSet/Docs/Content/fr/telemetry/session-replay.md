@@ -38,6 +38,7 @@ Pour stocker moins, deux réglages de la politique de l'application agissent ens
 
 - Une application RUM. Créez-en une sous **Produits → Ressources → Surveillance des utilisateurs réels**, ou laissez votre télémétrie la créer : voir [Gérer les applications](/docs/rum/applications).
 - Une clé d'ingestion **Navigateur**, depuis **Paramètres du projet → Télémétrie & APM → Clés d'ingestion**. Une clé Navigateur ne fonctionne que depuis les origines que vous y listez : voir [Définissez vos origines autorisées en production](#définissez-vos-origines-autorisées-en-production). Une application React Native envoie plutôt avec la clé **Mobile** qu'elle embarque déjà.
+- **Le forfait Growth, sur OneUptime Cloud.** Avec un forfait inférieur, rien n'est enregistré et rien n'est facturé pour la relecture de session. L'enregistrement démarre de lui-même dès que le projet est sur ce forfait et s'arrête quand il le quitte : les enregistrements faits jusque-là sont conservés pendant leur rétention et s'ouvrent de nouveau avec un forfait qui les inclut. Un serveur auto-hébergé n'a besoin d'aucun forfait.
 
 La relecture de session est activée par défaut sur OneUptime Cloud. Un serveur auto-hébergé la propose une fois que son opérateur l'a activée : voir [Notes pour l'auto-hébergement](#notes-pour-lauto-hébergement). Ses réglages se trouvent à trois endroits :
 

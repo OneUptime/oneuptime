@@ -8,7 +8,9 @@ use axum::http::{Method, Request};
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, KeyType, MemoryIngestBuffer, TelemetryKeyPolicy};
-use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
+use ou_ingest::replay_policy::{
+    new_application_view, RumApplicationRow, SessionReplayPolicyRefusal as Refusal,
+};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
     MAX_SESSION_REPLAY_CHUNK_BYTES, MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
@@ -317,6 +319,32 @@ async fn the_guide_names_each_refusal_of_the_configuration() -> TestResult {
         let row = format!("`{status}`");
         assert!(rows(table).iter().any(|(first, _)| *first == row), "{row}");
     }
+    Ok(())
+}
+
+/// What a session is not recorded for, though its key may send: the guide says of each switch, and
+/// of the project's plan (#20436), what it is. The plan ends the recording of an open page too.
+#[test]
+fn the_guide_says_what_keeps_an_application_from_being_recorded() -> TestResult {
+    let row = |heading: &str, start: &str| {
+        let mut rows = rows(heading).into_iter();
+        rows.find(|(first, _)| *first == start)
+            .map(|(_, text)| text)
+    };
+    let details = row("#### disabledReason", "`not-enabled-for-application`");
+    let details = details.ok_or("no row of the switches")?;
+    for refusal in [
+        Refusal::ApplicationNotEnabled,
+        Refusal::ProjectNotAllowed,
+        Refusal::ApplicationUnknown,
+        Refusal::ProjectKilled,
+        Refusal::PlanNotIncluded,
+    ] {
+        let code = format!("`{}`", refusal.as_str());
+        assert!(details.contains(&code), "{code}");
+    }
+    let unstored = row("#### chunk POST statuses", "`204`").ok_or("no row of a 204")?;
+    assert!(unstored.contains(Refusal::PlanNotIncluded.as_str()));
     Ok(())
 }
 

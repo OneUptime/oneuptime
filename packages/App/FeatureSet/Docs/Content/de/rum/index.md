@@ -27,7 +27,7 @@ flowchart TB
 
 - **Eine Anwendung pro App.** Ihre Identität ist der `service.name`, den Ihr SDK meldet, und OneUptime legt die Anwendung beim ersten Telemetrie-Batch an.
 - **Nie doppelt gezählt.** Client-Telemetrie gehört nur zu ihrer RUM-Anwendung; sie erscheint nicht zusätzlich als Backend-Dienst.
-- **Die Sitzungswiedergabe ist eine eigene, optionale Ebene.** Sie hat ein eigenes Snippet und eigene Datenschutzeinstellungen: siehe [Sitzungswiedergabe](/docs/telemetry/session-replay).
+- **Die Sitzungswiedergabe ist eine eigene, optionale Ebene.** Sie hat ein eigenes Snippet und eigene Datenschutzeinstellungen: siehe [Sitzungswiedergabe](/docs/telemetry/session-replay). Auf OneUptime Cloud brauchen sie und die [Produktanalyse](/docs/rum/product-analytics) den Growth-Tarif.
 
 ## Wo Sie es finden
 
