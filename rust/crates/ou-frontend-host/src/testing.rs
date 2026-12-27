@@ -24,7 +24,7 @@ use crate::public_pages::{
 };
 use crate::spa::{
     CustomDomainKind, FrontendDomainResolver, InMemoryFrontendResolver,
-    PublicDashboardDocumentMeta, RequestSession, SessionReadError, StatusPageDocumentMeta,
+    PublicDashboardDocumentMeta, StatusPageDocumentMeta,
 };
 
 /// What a test's pages fail with.
@@ -124,7 +124,6 @@ pub struct Pages {
     pg: Option<PgPages>,
     pages: HashMap<String, Page>,
     dashboards: HashMap<String, Dashboard>,
-    awaiting_first_account: bool,
 }
 
 /// The page `id` answers with, by its id (a preview link) or at `host`, as Node's
@@ -197,7 +196,6 @@ impl Pages {
             pg,
             pages: HashMap::new(),
             dashboards: HashMap::new(),
-            awaiting_first_account: false,
         }))
     }
 
@@ -308,43 +306,9 @@ impl Pages {
         Ok(())
     }
 
-    /// A live session of someone who is a master admin or not; its access token.
-    pub async fn session(&mut self, is_master_admin: bool) -> Result<String, TestError> {
-        if let Some((pool, _)) = self.project().await? {
-            let user = rows::user(&pool, is_master_admin, false).await?;
-            let session = rows::user_session(&pool, &user, false).await?;
-            return Ok(sign(&user, &session, is_master_admin));
-        }
-        let token = format!("token-{}", Uuid::new_v4().simple());
-        let session = RequestSession::Signed { is_master_admin };
-        self.memory.sessions.insert(token.clone(), session);
-        Ok(token)
-    }
-
-    /// Sessions can no longer be read: in memory, they say so; on PostgreSQL, the pool is
-    /// closed.
-    pub async fn sessions_unreadable(&mut self) {
-        if let Some(pg) = &self.pg {
-            pg.pool.close().await;
-        }
-        self.memory.session_read_error = Some(SessionReadError {
-            status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            message: "Sessions cannot be read just now.".to_string(),
-        });
-    }
-
-    /// A server that has no account yet: no person and no project.
-    pub fn awaiting_first_account(&mut self) {
-        self.awaiting_first_account = true;
-        self.memory.first_account_setup = true;
-    }
-
-    /// The resolver the pages are found by; a server that does not wait for its first
-    /// account has one.
+    /// The resolver the pages are found by.
     pub async fn resolver(&mut self) -> Result<Arc<dyn FrontendDomainResolver>, TestError> {
-        if !self.awaiting_first_account {
-            self.project().await?;
-        }
+        self.project().await?;
         Ok(match &self.pg {
             Some(pg) => Arc::new(PgFrontendResolver::new(
                 pg.pool.clone(),

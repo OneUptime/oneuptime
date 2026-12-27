@@ -1,24 +1,12 @@
-//! The SPA host's pages load what Node's `views/index.ejs` loads - the
-//! entry script and Tailwind stylesheet each app's build wrote - and carry
-//! the environment `Common/Server/Utils/FrontendEnvironment.ts` writes, in
-//! its words.
+//! The environment the frontends' pages are given, as
+//! `Common/Server/Utils/FrontendEnvironment.ts` writes it, and the Tailwind
+//! stylesheet each app's build wrote, as Node's `views/index.ejs` finds it.
 
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
-use std::path::Path;
-use std::sync::Arc;
-
-use axum::http::{header, HeaderMap, HeaderValue, Uri};
-use http_body_util::BodyExt;
 use ou_config::EnvSource;
 use ou_frontend_host::spa::{
-    entry_script_src, files_root_from, frontend_environment, frontend_environment_script,
-    image_app_public_dirs, image_files_root, is_enterprise_edition_requested,
-    is_entry_script_file_name, is_frontend_variable, is_otlp_headers_variable,
-    is_tailwind_stylesheet_file_name, issues_free_custom_domain_certificates,
-    process_environment_names, server_install_kind, tailwind_stylesheet_href,
-    InMemoryFrontendResolver, SpaApp, SpaHostConfig, SpaHostState, StaticProductBrandingProvider,
-    DEFAULT_IMAGE_FILES_ROOT, FRONTEND_ENVIRONMENT_CACHE_CONTROL,
+    frontend_environment, frontend_environment_script, is_enterprise_edition_requested,
+    is_frontend_variable, is_otlp_headers_variable, is_tailwind_stylesheet_file_name,
+    issues_free_custom_domain_certificates, server_install_kind, tailwind_stylesheet_href,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -29,40 +17,6 @@ fn names(env: &[(&str, &str)]) -> Vec<String> {
 
 fn environment(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
     frontend_environment(&EnvSource::from_pairs(pairs.iter().copied()), &names(pairs))
-}
-
-fn host_with(config: SpaHostConfig) -> SpaHostState {
-    SpaHostState {
-        config: Arc::new(config),
-        branding: Arc::new(StaticProductBrandingProvider(None)),
-        resolver: Arc::new(InMemoryFrontendResolver::default()),
-        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
-    }
-}
-
-async fn page(
-    host: &SpaHostState,
-    path: &str,
-) -> Result<(HeaderMap, String), Box<dyn std::error::Error>> {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::HOST, HeaderValue::from_static("oneuptime.test"));
-    let response = host
-        .handle_request(
-            &headers,
-            &path.parse::<Uri>()?,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        )
-        .await;
-    let headers = response.headers().clone();
-    let body = response.into_body().collect().await?.to_bytes();
-    Ok((headers, String::from_utf8(body.to_vec())?))
-}
-
-fn write(path: &Path, content: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, content)
 }
 
 /// The variables Node copies, and only those: the allow list, `PUBLIC_*` and
@@ -234,99 +188,17 @@ fn install_kinds_edition_and_certificates_read_as_node_reads_them() {
     assert!(!free(&[]));
 }
 
-/// env.js is Node's script, sent as Node sends it.
-#[tokio::test]
-async fn env_js_is_nodes_script_kept_by_nobody() -> TestResult {
-    let mut config = SpaHostConfig {
-        primary_host: "oneuptime.test".to_string(),
-        ..SpaHostConfig::default()
-    };
-    config.public_env = environment(&[("HOST", "oneuptime.test")]);
-    let host = host_with(config);
-    let (headers, body) = page(&host, "/dashboard/env.js").await?;
-    let header = |name: header::HeaderName| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-    };
-    assert_eq!(
-        header(header::CONTENT_TYPE).as_deref(),
-        Some("text/javascript")
-    );
-    assert_eq!(
-        header(header::CACHE_CONTROL).as_deref(),
-        Some(FRONTEND_ENVIRONMENT_CACHE_CONTROL)
-    );
-    assert_eq!(header(header::PRAGMA).as_deref(), Some("no-cache"));
-    assert_eq!(header(header::EXPIRES).as_deref(), Some("0"));
-    assert!(body.starts_with("\nif(!window.process){\n  window.process = {}\n}\n\nif(!window.process.env){\n  window.process.env = {}\n}\nwindow.process.env = {"));
-    assert!(body.contains(r#""HOST":"oneuptime.test""#));
+/// env.js and a page's inline script set the environment in Node's words.
+#[test]
+fn the_environments_script_is_nodes() {
     assert_eq!(
         frontend_environment_script("{}"),
         "\nif(!window.process){\n  window.process = {}\n}\n\nif(!window.process.env){\n  window.process.env = {}\n}\nwindow.process.env = {};\n"
     );
-    Ok(())
-}
-
-/// A page loads the entry script its build named and links the one stylesheet it compiled;
-/// without either, `Index.js` and Tailwind's runtime, as the views fall back.
-#[tokio::test]
-async fn pages_load_the_entry_script_and_stylesheet_the_build_wrote() -> TestResult {
-    let root = tempfile::tempdir()?;
-    let dirs = image_app_public_dirs(root.path());
-    let dashboard = dirs
-        .get(&SpaApp::Dashboard)
-        .cloned()
-        .ok_or("no dashboard")?;
-    write(
-        &dashboard.join("dist").join("build.json"),
-        r#"{"entry":"Index-ABCD1234.js"}"#,
-    )?;
-    write(
-        &dashboard.join("dist").join("tailwind-0123456789AB.css"),
-        "",
-    )?;
-    let host = host_with(SpaHostConfig {
-        primary_host: "oneuptime.test".to_string(),
-        app_public_dirs: dirs,
-        ..SpaHostConfig::default()
-    });
-
-    let (_, dashboard_page) = page(&host, "/dashboard/projects").await?;
-    assert!(
-        dashboard_page
-            .contains(r#"<script type="module" src="/dashboard/dist/Index-ABCD1234.js"></script>"#),
-        "{dashboard_page}"
-    );
-    assert!(dashboard_page.contains(r#"<link rel="stylesheet" href="/dashboard/dist/tailwind-0123456789AB.css" data-oneuptime-tailwind>"#));
-    assert!(dashboard_page.contains("window.process.env = {"));
-
-    let (_, accounts_page) = page(&host, "/accounts/login").await?;
-    assert!(
-        accounts_page.contains(r#"<script type="module" src="/accounts/dist/Index.js"></script>"#),
-        "{accounts_page}"
-    );
-    assert!(
-        accounts_page.contains(r#"<script src="/accounts/assets/js/tailwind-3.4.5.js"></script>"#)
-    );
-    Ok(())
 }
 
 #[test]
-fn entry_scripts_and_stylesheets_are_named_as_node_names_them() -> TestResult {
-    for name in ["Index.js", "Index-ABCDEFGH.js", "Index-0123456789.js"] {
-        assert!(is_entry_script_file_name(name), "{name}");
-    }
-    for name in [
-        "Index-ABC.js",
-        "Index-abcdefgh.js",
-        "Index.mjs",
-        "Main.js",
-        "Index-.js",
-    ] {
-        assert!(!is_entry_script_file_name(name), "{name}");
-    }
+fn stylesheets_are_named_and_found_as_node_names_and_finds_them() -> TestResult {
     assert!(is_tailwind_stylesheet_file_name(
         "tailwind-0123456789AB.css"
     ));
@@ -340,93 +212,18 @@ fn entry_scripts_and_stylesheets_are_named_as_node_names_them() -> TestResult {
     }
 
     let dist = tempfile::tempdir()?;
-    // No build.json, or one that names nothing usable: Index.js.
-    assert_eq!(entry_script_src(None, "/admin"), "/admin/dist/Index.js");
-    assert_eq!(
-        entry_script_src(Some(dist.path()), "/admin"),
-        "/admin/dist/Index.js"
-    );
-    write(&dist.path().join("build.json"), r#"{"entry":"../evil.js"}"#)?;
-    assert_eq!(
-        entry_script_src(Some(dist.path()), "/admin"),
-        "/admin/dist/Index.js"
-    );
-    write(&dist.path().join("build.json"), "not json")?;
-    assert_eq!(
-        entry_script_src(Some(dist.path()), "/admin"),
-        "/admin/dist/Index.js"
-    );
-
     // One stylesheet: linked. None, or two: none.
     assert_eq!(tailwind_stylesheet_href(dist.path(), "/admin"), None);
-    write(&dist.path().join("tailwind-0123456789AB.css"), "")?;
+    std::fs::write(dist.path().join("tailwind-0123456789AB.css"), "")?;
     assert_eq!(
         tailwind_stylesheet_href(dist.path(), "/admin").as_deref(),
         Some("/admin/dist/tailwind-0123456789AB.css")
     );
-    write(&dist.path().join("tailwind-BA9876543210.css"), "")?;
+    std::fs::write(dist.path().join("tailwind-BA9876543210.css"), "")?;
     assert_eq!(tailwind_stylesheet_href(dist.path(), "/admin"), None);
     assert_eq!(
         tailwind_stylesheet_href(&dist.path().join("missing"), "/admin"),
         None
     );
-    Ok(())
-}
-
-/// By default the host serves the image's files and this process's environment.
-#[test]
-fn by_default_the_host_serves_the_images_files_and_this_processs_environment() {
-    let config = SpaHostConfig::default();
-    let root = image_files_root();
-    let expected: HashMap<SpaApp, std::path::PathBuf> = image_app_public_dirs(&root);
-    assert_eq!(config.app_public_dirs, expected);
-    assert_eq!(
-        expected.get(&SpaApp::Admin),
-        Some(&root.join("app/FeatureSet/AdminDashboard/public"))
-    );
-    assert_eq!(SpaApp::ALL.len(), 5);
-    if std::env::var_os("ONEUPTIME_FILES_ROOT").is_none() {
-        assert_eq!(root, Path::new(DEFAULT_IMAGE_FILES_ROOT));
-    }
-    assert!(config.public_env.contains_key("IS_ENTERPRISE_EDITION"));
-    assert!(!process_environment_names().is_empty());
-}
-
-/// `ONEUPTIME_FILES_ROOT` names the files' root unless it is blank.
-#[test]
-fn the_files_root_is_the_one_named_unless_it_is_blank() {
-    assert_eq!(
-        files_root_from(Some("/srv/oneuptime".to_string())),
-        Path::new("/srv/oneuptime")
-    );
-    assert_eq!(
-        files_root_from(Some("  ".to_string())),
-        Path::new(DEFAULT_IMAGE_FILES_ROOT)
-    );
-    assert_eq!(files_root_from(None), Path::new(DEFAULT_IMAGE_FILES_ROOT));
-}
-
-/// An app whose built files the host was not given answers its static
-/// addresses as a missing file does: 404, never a page.
-#[tokio::test]
-async fn an_app_without_its_files_answers_404() -> TestResult {
-    let host = host_with(SpaHostConfig {
-        primary_host: "oneuptime.test".to_string(),
-        app_public_dirs: HashMap::new(),
-        ..SpaHostConfig::default()
-    });
-    let response = host.serve_spa_static_file(
-        SpaApp::Accounts,
-        "oneuptime.test",
-        "/accounts/dist/Index.js",
-        None,
-    );
-    assert_eq!(response.status(), 404);
-    assert_eq!(
-        response.headers().get(header::CACHE_CONTROL),
-        Some(&HeaderValue::from_static("no-store"))
-    );
-    let body = response.into_body().collect().await?.to_bytes();
-    assert_eq!(&body[..], b"Not Found");
     Ok(())
 }

@@ -7,11 +7,6 @@ use super::*;
 pub(super) const INVALID_TOKEN_MESSAGE: &str =
     "AccessToken is invalid or expired. Please refresh your token.";
 
-/// `UserService.isAwaitingFirstAccount`: no user and no project.
-pub(super) const AWAITING_FIRST_ACCOUNT: &str = r#"
-SELECT NOT EXISTS (SELECT 1 FROM "User" WHERE "deletedAt" IS NULL)
-   AND NOT EXISTS (SELECT 1 FROM "Project" WHERE "deletedAt" IS NULL)"#;
-
 /// What `StatusPageAPI.readSeoEntry` reads of a page, and whether a master admin blocked its
 /// project (`BlockedProjectStatusPages.isStatusPageOfBlockedProject`). Whether a master
 /// password is set is read, never the password.
@@ -385,8 +380,7 @@ pub(super) const STATUS_PAGE_LOGIN_CODE_PURPOSE_VALUE: &str = "login-code";
 /// The installation's settings the pages depend on.
 #[derive(Debug, Clone, Default)]
 pub struct PgFrontendSettings {
-    /// `BILLING_ENABLED`: such a server never waits for its first account, and holds a
-    /// form's page to its project's plan.
+    /// `BILLING_ENABLED`: such a server holds a form's page to its project's plan.
     pub billing_enabled: bool,
     /// `HOST` as it is set: the installation's own host, where no status page's own code is
     /// served (`isPrimaryStatusPageHost`).
@@ -401,8 +395,6 @@ pub struct PgFrontendResolver {
     pub(super) domains: PgCustomDomainLookup,
     pub(super) auth: Arc<PgAuthResolver>,
     pub(super) settings: PgFrontendSettings,
-    /// Whether this server has had an account: it then never waits for one again.
-    pub(super) has_had_an_account: AtomicBool,
 }
 
 /// What `StatusPageAPI.getSeoByIdOrDomain` answers of a page that answers.

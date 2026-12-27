@@ -35,7 +35,7 @@ use ou_frontend_host::public_pages::read_frontend_tailwind_classes;
 use ou_frontend_host::spa::{
     apply_product_branding_to_manifest, is_frontend_static_file_path,
     should_skip_dashboard_fallback_route, tailwind_stylesheet_href, DefaultProductBrandingProvider,
-    FrontendDomainResolver, ProductBranding, ProductBrandingProvider, SpaHostConfig, SpaHostState,
+    Feed, FrontendDomainResolver, PageFeeds, ProductBranding, ProductBrandingProvider,
     DEFAULT_PRODUCT_NAME,
 };
 use ou_security::{ClientIpResolver, OnCallCalendarFeedRateLimit};
@@ -364,8 +364,8 @@ pub struct FrontendHost {
     first_account: FirstAccount,
     admin: AdminPageAccess,
     public_pages: PublicPages,
-    /// Status page RSS, maintenance calendar (`.ics`), and `llms.txt` feed host.
-    feeds: SpaHostState,
+    /// The pages' feeds, and the installation's own name, which pages and feeds carry.
+    feeds: PageFeeds,
 }
 
 impl FrontendHost {
@@ -386,16 +386,12 @@ impl FrontendHost {
             .filter(|&&frontend| frontend != Frontend::Dashboard)
             .map(|&frontend| read(frontend))
             .collect();
-        let feeds = SpaHostState {
-            config: Arc::new(SpaHostConfig {
-                primary_host: settings.host.clone(),
-                http_protocol: "http".to_string(),
-                billing_enabled: settings.billing_enabled,
-                ..SpaHostConfig::default()
-            }),
+        let feeds = PageFeeds {
+            primary_host: settings.host.clone(),
+            http_protocol: "http".to_string(),
             branding: Arc::new(DefaultProductBrandingProvider),
             resolver: Arc::clone(&public_pages.resolver),
-            calendar_limits: ou_frontend_host::in_process_calendar_limits(),
+            limits: ou_frontend_host::in_process_calendar_limits(),
         };
         Self {
             sites,
@@ -413,15 +409,13 @@ impl FrontendHost {
     /// Sets the configured public HTTP protocol (`"http"` or `"https"`) used
     /// when generating absolute feed URLs (`/rss`, `/maintenance.ics`, `/llms.txt`).
     pub fn with_http_protocol(mut self, protocol: impl Into<String>) -> Self {
-        let mut cfg = (*self.feeds.config).clone();
-        cfg.http_protocol = protocol.into();
-        self.feeds.config = Arc::new(cfg);
+        self.feeds.http_protocol = protocol.into();
         self
     }
 
     /// Counts the requests for the pages' feeds by `limits`: where every replica counts them.
     pub fn with_calendar_limits(mut self, limits: OnCallCalendarFeedRateLimit) -> Self {
-        self.feeds.calendar_limits = limits;
+        self.feeds.limits = limits;
         self
     }
 
@@ -454,7 +448,7 @@ impl FrontendHost {
             return None;
         }
         let path = uri.path();
-        if public_pages::is_feed_path(path) {
+        if let Some(feed) = Feed::at(path) {
             let client_ip = self
                 .public_pages
                 .client_ip
@@ -462,10 +456,11 @@ impl FrontendHost {
                 .and_then(|raw| raw.parse::<IpAddr>().ok())
                 .or(peer)
                 .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-            return self
-                .feeds
-                .handle_feed_request(method, request, uri, client_ip)
-                .await;
+            return Some(
+                self.feeds
+                    .answer(feed, method, request, uri, client_ip)
+                    .await,
+            );
         }
         let host = request.get(HOST).and_then(|value| value.to_str().ok());
         let primary = is_primary_host(host, &self.settings.host);
