@@ -330,8 +330,10 @@ mod tests {
     use crate::security_data_hooks::security_blocklist_jobs::{
         queue_reconciles, take_whole_pass_request, ReconcileOptions,
     };
+    use chrono::Utc;
     use ou_cache::LocalCacheBackend;
     use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+    use ou_runtime::job_failures::heard;
 
     #[tokio::test]
     async fn from_executor_deps_wires_oneuptime_hosts_into_protected_addresses(
@@ -393,6 +395,29 @@ mod tests {
             );
         }
         assert_eq!(held, [true, false]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_due_projects_reports_failure_when_database_is_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        pool.close().await;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let cache = Arc::new(LocalCacheBackend::new(16));
+        let deps = ExecutorDeps::new(pool, service, cache.clone()).with_claims(cache);
+        let reconcile_deps = ReconcileDeps::from_executor_deps(&deps, SsrfPolicy::default());
+        let (queued, failures) = heard(queue_due_projects(&reconcile_deps, Utc::now())).await;
+        assert_eq!(queued?, 0);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.what == "blocklist sources"),
+            "{failures:?}"
+        );
         Ok(())
     }
 }

@@ -17,9 +17,9 @@
 //!   be read.
 
 use crate::telemetry_ingestion_budget::{
-    budget_columns_sql, percent_used, read_day_counters, read_instance_settings,
-    read_project_overrides, read_stored_settings, resolve, resolve_team_label, resolve_total,
-    source, tighter, BudgetScope, BudgetSignal, DayCounters, InstanceSettings, Limit,
+    budget_columns_sql, percent_used, read_day_counters, read_project_overrides,
+    read_stored_settings, resolve, resolve_team_label, resolve_total, source, tighter,
+    try_read_instance_settings, BudgetScope, BudgetSignal, DayCounters, InstanceSettings, Limit,
     ProjectOverrides, ScopeLimits, StoredSettings,
 };
 use async_trait::async_trait;
@@ -176,6 +176,7 @@ async fn list_active_members(cache: &dyn CacheBackend, day_id: &str) -> Option<V
         ),
         Err(error) => {
             tracing::warn!(%error, "TelemetryIngestionBudgetCounter: could not list the scopes counted on budget day {day_id}");
+            one_failed("active budget scopes", &error);
             None
         }
     }
@@ -1222,6 +1223,7 @@ async fn retention_days(pool: &PgPool) -> i64 {
         Ok(_) => DEFAULT_RETENTION_DAYS,
         Err(error) => {
             tracing::error!(%error, "TelemetryIngestionBudgetMetrics: could not read the monitor metric retention; using the default.");
+            one_failed("monitor metric retention", &error);
             DEFAULT_RETENTION_DAYS
         }
     }
@@ -1236,7 +1238,14 @@ pub async fn publish_all(
     should_continue: &(dyn Fn() -> bool + Send + Sync),
     deadline: DateTime<Utc>,
 ) -> SweepSummary {
-    let instance = read_instance_settings(&deps.pool).await;
+    let instance = match try_read_instance_settings(&deps.pool).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::error!(%error, "TelemetryIngestionBudgetMetrics: could not read the instance's ingestion budgets; using the defaults.");
+            one_failed("instance ingestion budget settings", &error);
+            InstanceSettings::default()
+        }
+    };
     let day = compute_budget_day(now, Some(&instance.reset_time), Some(&instance.timezone));
     let mut summary = SweepSummary {
         stop_reason: stop::DONE,
@@ -1275,6 +1284,7 @@ pub async fn publish_all(
         summary.scopes_scanned += u64::try_from(page.len()).unwrap_or(u64::MAX);
         match sweep.publish_page(page).await {
             Ok(result) if !result.counters_available => {
+                one_failed("budget counters", &"the counters could not be read");
                 summary.stop_without_counters();
                 break;
             }
@@ -1372,6 +1382,7 @@ mod tests {
     use ou_db_pg::testing::fresh_pool;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_notifications::test_mail::TestMail;
+    use ou_runtime::job_failures::heard;
     use ou_workers::testing::{run_owed_notices, seed_project};
 
     fn scope(
@@ -2013,6 +2024,65 @@ mod tests {
         today.write_down(&pool).await?;
         assert!(run_owed_notices(&registry, &pool).await?.is_empty());
         assert_eq!(mail.taken().len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publish_all_reports_failure_when_stores_cannot_be_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        pool.close().await;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let ch = ClickHouseClient::new(ou_db_ch::ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let now = Utc::now();
+
+        let deps_closed_pg = ExecutorDeps::new(
+            pool.clone(),
+            Arc::clone(&service),
+            Arc::new(ou_cache::LocalCacheBackend::new(16)),
+        );
+        let (_, failures) = heard(publish_all(
+            &deps_closed_pg,
+            &ch,
+            now,
+            &|| true,
+            now + ChronoDuration::seconds(30),
+        ))
+        .await;
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.what == "instance ingestion budget settings"),
+            "{failures:?}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.what == "monitor metric retention"),
+            "{failures:?}"
+        );
+
+        let deps_away = ExecutorDeps::new(pool, service, Arc::new(ou_cache::testing::ValkeyAway));
+        let (summary, failures) = heard(publish_all(
+            &deps_away,
+            &ch,
+            now,
+            &|| true,
+            now + ChronoDuration::seconds(30),
+        ))
+        .await;
+        assert_eq!(summary.stop_reason, stop::COUNTERS_UNAVAILABLE);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.what == "active budget scopes"),
+            "{failures:?}"
+        );
         Ok(())
     }
 }

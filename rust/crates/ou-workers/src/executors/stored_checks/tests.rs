@@ -619,6 +619,17 @@ async fn live_pg_stored_checks_screenshots_oversized_and_aged_walks(
     let bad_deps = crate::test_helpers::test_deps(bad_pool.clone());
     let bad_aged = run_aged_stored_checks(&bad_deps, &JobDeadline::none(), &page1_limits).await;
     assert!(bad_aged.is_length_unread);
+    let bad_aged_ctx = WorkerJobContext::new(
+        AGED_WALK,
+        crate::queues::QueueName::Worker,
+        json!({}),
+        JobDeadline::none(),
+    );
+    assert!(
+        trim_aged_stored_checks(&bad_deps, &bad_aged_ctx, &page1_limits)
+            .await
+            .is_err()
+    );
     let bad_ctx = WorkerJobContext::new(
         OVERSIZED_WALK,
         crate::queues::QueueName::Worker,

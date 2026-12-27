@@ -48,6 +48,7 @@ mod incident_analysis;
 mod incoming_emails;
 mod internal_routes;
 mod iot_devices;
+mod jobs_that_fail;
 mod kept_beside_valkey;
 mod keys;
 mod kubernetes_ai_agent;

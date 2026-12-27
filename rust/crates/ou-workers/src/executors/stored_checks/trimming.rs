@@ -1035,14 +1035,31 @@ pub(super) fn read_aged_row(row: &PgRow) -> Option<AgedCursor> {
     })
 }
 
-/// `Monitor:TrimAgedStoredChecks`: the aged walk. As in Node, a row or a table that failed is
-/// logged and tried again next run; the run itself does not fail for it.
+/// `Monitor:TrimAgedStoredChecks`: the aged walk, its failed tables and rows reported so the run
+/// ends failed once the rest was worked on (#13052, #21029).
 pub async fn trim_aged_stored_checks(
     deps: &ExecutorDeps,
     ctx: &WorkerJobContext,
     limits: &StoredCheckLimits,
 ) -> Result<JobExecutionResult, HandlerError> {
     let summary = run_aged_stored_checks(deps, &ctx.deadline, limits).await;
+    if summary.is_length_unread {
+        return Err(HandlerError::Failed(format!(
+            "{AGED_WALK}: how long checks are kept in full could not be read."
+        )));
+    }
+    ctx.report.partial(
+        "tables",
+        summary.failed_tables,
+        summary.tables.saturating_sub(summary.failed_tables),
+        None,
+    );
+    ctx.report.partial(
+        "stored checks",
+        summary.failed_rows,
+        summary.rows_written(),
+        None,
+    );
     let days = summary.kept_in_full_for_days;
     let said = describe_trimmed(&summary, AGED_WALK, |written| {
         format!(
@@ -1056,9 +1073,7 @@ pub async fn trim_aged_stored_checks(
     Ok(JobExecutionResult {
         records_processed: summary.rows_written(),
         summary: said.unwrap_or_else(|| {
-            if summary.is_length_unread {
-                format!("{AGED_WALK}: how long checks are kept in full could not be read.")
-            } else if days == KEEP_EVERY_CHECK_IN_FULL {
+            if days == KEEP_EVERY_CHECK_IN_FULL {
                 format!("{AGED_WALK}: every check is kept in full.")
             } else {
                 format!("{AGED_WALK}: nothing to trim.")

@@ -527,6 +527,7 @@ impl InsightScanner {
                         error = %error,
                         "AI Insights: could not list the projects to scan; the next run carries on from here"
                     );
+                    one_failed("projects to scan", &error);
                     round.lock().stopped = true;
                     return;
                 }

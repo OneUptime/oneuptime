@@ -499,6 +499,7 @@ pub async fn monitor_metric_retention_days(pool: &PgPool) -> i64 {
         Ok(_) => DEFAULT_RETENTION_DAYS,
         Err(err) => {
             tracing::error!("could not read the monitor metric retention; using the default: {err}");
+            one_failed("monitor metric retention", &err);
             DEFAULT_RETENTION_DAYS
         }
     }
@@ -685,6 +686,7 @@ impl DomainJobExecutor for PublishSessionReplayBudgetMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_runtime::job_failures::heard;
 
     #[test]
     fn percent_is_rounded_down_and_never_capped() {
@@ -735,5 +737,21 @@ mod tests {
         assert_eq!(rows[3]["value"], json!(25.0));
         assert_eq!(rows[2]["attributes"]["rumApplicationName"], "web");
         assert!(rows[0]["attributes"].get("rumApplicationId").is_none());
+    }
+
+    #[tokio::test]
+    async fn monitor_metric_retention_days_reports_failure_when_database_is_closed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        pool.close().await;
+        let (days, failures) = heard(monitor_metric_retention_days(&pool)).await;
+        assert_eq!(days, DEFAULT_RETENTION_DAYS);
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.what == "monitor metric retention"),
+            "{failures:?}"
+        );
+        Ok(())
     }
 }
