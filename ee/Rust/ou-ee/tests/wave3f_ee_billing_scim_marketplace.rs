@@ -2060,14 +2060,34 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     let _ = svc
         .create(proj_table, p_unk_promo, &non_root_ok, Vec::new())
         .await?;
-    // Valid reseller promo code -> succeeds, sets limits & reseller columns, redeems PromoCode!
+    // Valid reseller promo code -> succeeds, sets limits & reseller columns atomically on INSERT,
+    // and redeems PromoCode!
     let created_res_proj = svc
         .create(proj_table, p_row, &non_root_ok, Vec::new())
         .await?
         .record;
     let res_proj_id = Uuid::parse_str(created_res_proj["_id"].as_str().ok_or("res proj id")?)?;
-    // The project is made when the code cannot be marked as used and its reseller not written, too,
-    // and the log says so (#17876).
+    assert_eq!(
+        created_res_proj
+            .get("resellerId")
+            .and_then(ou_db_pg::relation_id::read),
+        Some(res_id.to_string())
+    );
+    assert_eq!(
+        created_res_proj
+            .get("resellerPlanId")
+            .and_then(ou_db_pg::relation_id::read),
+        Some(rp_id.to_string())
+    );
+    assert_eq!(
+        created_res_proj
+            .get("resellerLicenseId")
+            .and_then(Value::as_str),
+        Some("lic-cov-1")
+    );
+    // Reseller fields are written atomically in the INSERT: refusing resellerId fails the create
+    // instead of leaving an orphaned project without its reseller. When the promo code cannot be
+    // marked as used after INSERT, the project is made and the log says so (#17876).
     sqlx::raw_sql(
         r#"INSERT INTO "PromoCode" (_id, version, "promoCodeId", "resellerId", "isPromoCodeUsed")
                SELECT uuid_generate_v4(), 1, 'PROMO_LATE', "resellerId", false FROM "PromoCode"
@@ -2079,6 +2099,15 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     )
     .execute(&pool)
     .await?;
+    let mut blocked = p_row_of("PLateBlocked");
+    blocked.insert("paymentProviderPromoCode".into(), json!("PROMO_LATE"));
+    assert!(svc
+        .create(proj_table, blocked, &non_root_ok, Vec::new())
+        .await
+        .is_err());
+    sqlx::raw_sql(r#"ALTER TABLE "Project" DROP CONSTRAINT "refused""#)
+        .execute(&pool)
+        .await?;
     let mut late = p_row_of("PLate");
     late.insert("paymentProviderPromoCode".into(), json!("PROMO_LATE"));
     let (logged, guard) = Logged::start();
@@ -2090,15 +2119,11 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         late["_id"].as_str().ok_or("no id")?
     );
     let said = logged.with(&made);
-    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("which could not be marked as used"));
-    assert!(said[1].contains("which reseller it is from could not be written"));
-    sqlx::raw_sql(
-        r#"ALTER TABLE "PromoCode" DROP CONSTRAINT "refused";
-           ALTER TABLE "Project" DROP CONSTRAINT "refused""#,
-    )
-    .execute(&pool)
-    .await?;
+    sqlx::raw_sql(r#"ALTER TABLE "PromoCode" DROP CONSTRAINT "refused""#)
+        .execute(&pool)
+        .await?;
 
     // Project update touching businessDetails: Stripe 200 AND Stripe 500 error AND provider=None
     sqlx::query(r#"UPDATE "Project" SET "paymentProviderCustomerId" = 'cus_bd', "paymentProviderSubscriptionStatus" = 'unpaid' WHERE _id = $1"#)

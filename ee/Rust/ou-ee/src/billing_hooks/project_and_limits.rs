@@ -77,9 +77,6 @@ pub(super) async fn load_project_plan_state(
 #[derive(Debug, Clone)]
 struct PromoCodeCreateCarry {
     promo_code: String,
-    reseller_id: Option<Uuid>,
-    reseller_plan_id: Option<Uuid>,
-    reseller_license_id: Option<String>,
 }
 
 /// A marketplace bills a project's usage by the hour, after the hour: what a project it bills
@@ -318,12 +315,7 @@ impl ModelHooks for ProjectBillingHooks {
         else {
             return Ok(OnCreate::with_carry_forward(
                 create_by,
-                CarryForward::new(PromoCodeCreateCarry {
-                    promo_code: code,
-                    reseller_id: None,
-                    reseller_plan_id: None,
-                    reseller_license_id: None,
-                }),
+                CarryForward::new(PromoCodeCreateCarry { promo_code: code }),
             ));
         };
 
@@ -386,14 +378,26 @@ impl ModelHooks for ProjectBillingHooks {
         if let Some(sl) = seat_limit.filter(|&v| v > 0) {
             create_by.data.insert("seatLimit".to_string(), json!(sl));
         }
+        if let Some(rid) = reseller_id {
+            create_by.data.remove("reseller");
+            create_by
+                .data
+                .insert("resellerId".to_string(), json!(rid.to_string()));
+        }
+        if let Some(rpid) = reseller_plan_id {
+            create_by.data.remove("resellerPlan");
+            create_by
+                .data
+                .insert("resellerPlanId".to_string(), json!(rpid.to_string()));
+        }
+        if let Some(rlid) = reseller_license_id {
+            create_by
+                .data
+                .insert("resellerLicenseId".to_string(), json!(rlid));
+        }
         Ok(OnCreate::with_carry_forward(
             create_by,
-            CarryForward::new(PromoCodeCreateCarry {
-                promo_code: code,
-                reseller_id,
-                reseller_plan_id,
-                reseller_license_id,
-            }),
+            CarryForward::new(PromoCodeCreateCarry { promo_code: code }),
         ))
     }
 
@@ -415,26 +419,6 @@ impl ModelHooks for ProjectBillingHooks {
                 "Project {pid} was made with a promo code, which could not be marked as used"
             );
             or_logged(redeemed.await, not_used);
-            if carry.reseller_id.is_some()
-                || carry.reseller_plan_id.is_some()
-                || carry.reseller_license_id.is_some()
-            {
-                let written = sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "resellerId" = COALESCE($2, "resellerId"),
-                           "resellerPlanId" = COALESCE($3, "resellerPlanId"),
-                           "resellerLicenseId" = COALESCE($4, "resellerLicenseId"),
-                           "updatedAt" = NOW()
-                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(carry.reseller_id)
-                .bind(carry.reseller_plan_id)
-                .bind(carry.reseller_license_id.as_deref())
-                .execute(pool)
-                .await;
-                or_logged(written, format_args!("Project {pid} was made with a promo code, and which reseller it is from could not be written"));
-            }
         }
         Ok(created)
     }
