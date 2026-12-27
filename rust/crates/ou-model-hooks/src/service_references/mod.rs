@@ -728,8 +728,13 @@ pub(crate) async fn rows_of_update(
         .await
 }
 
+/// What reads of a row the project it is in.
+pub(crate) fn project_column() -> Map<String, Value> {
+    Map::from_iter([("projectId".to_string(), Value::Bool(true))])
+}
+
 /// The projects of `rows`, each once, in their order.
-fn distinct_projects(rows: &[PgRow]) -> Vec<String> {
+pub(crate) fn distinct_projects(rows: &[PgRow]) -> Vec<String> {
     let mut seen = HashSet::new();
     rows.iter()
         .filter_map(|row| row_text(row, "projectId"))

@@ -11,7 +11,7 @@ mod tests;
 mod validate_fields;
 mod validate_settings;
 
-pub use hooks::FormHooks;
+pub(crate) use hooks::FormHooks;
 pub use schema::{assert_valid_share_key, get_default_form_fields, FormTargetType};
 pub use validate_fields::validate_form_fields;
 pub use validate_settings::{

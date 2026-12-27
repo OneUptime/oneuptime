@@ -19,6 +19,7 @@
 use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
 use crate::custom_role_sync::API_KEY_PERMISSIONS_GENERATION_NAMESPACE;
 use crate::deps::HookCache;
+use crate::service_references::distinct_projects;
 use async_trait::async_trait;
 use ou_db_pg::grant_ceiling::{
     api_key_role_copy_change_refused_message, may_give_api_key_permission,
@@ -278,17 +279,6 @@ fn kind_word(row: &PgRow) -> &'static str {
     } else {
         "allow"
     }
-}
-
-/// The projects of `rows`, each once.
-fn projects_of(rows: &[PgRow]) -> Vec<String> {
-    let mut projects: Vec<String> = Vec::new();
-    for project in rows.iter().filter_map(|row| text(row, "projectId")) {
-        if !projects.iter().any(|known| same_id(known, &project)) {
-            projects.push(project);
-        }
-    }
-    projects
 }
 
 #[async_trait]
@@ -563,7 +553,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
             }
         }
 
-        let projects = projects_of(&existing);
+        let projects = distinct_projects(&existing);
         Ok(OnUpdate::with_carry_forward(
             update_by,
             CarryForward::new(ProjectsToForget(projects)),
@@ -610,7 +600,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
                     false,
                 )
                 .await?;
-            projects_of(&found.rows)
+            distinct_projects(&found.rows)
         } else {
             // The rows the delete removes - the ones the caller may delete - and the delete
             // held to them. A relation filter may select a row, but does not trim its saved
@@ -641,7 +631,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
                 }
                 assert_caller_can_grant(&props, &project_id, permission, &stored_label_ids(row))?;
             }
-            projects_of(&rows)
+            distinct_projects(&rows)
         };
         Ok(OnDelete::with_carry_forward(
             delete_by,

@@ -80,7 +80,6 @@ pub mod monitoring_interval;
 pub mod network_device_owners;
 pub mod network_device_status;
 pub mod note_entries;
-pub mod notification_logs;
 pub mod off_hours;
 mod openstack_alert_links;
 pub mod openstack_notice_deliveries;
@@ -375,14 +374,8 @@ fn cloud_account_and_platform_hooks(
             "UserNotificationEmailRollupSetting",
             Arc::new(email_rollup::EmailRollupSettingHooks),
         ),
-        (
-            "Form",
-            Arc::new(form::FormHooks::new(deps.postgres.clone())),
-        ),
-        (
-            "Runbook",
-            Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
-        ),
+        ("Form", Arc::new(form::FormHooks)),
+        ("Runbook", Arc::new(runbook::RunbookHooks)),
     ]
 }
 
@@ -624,7 +617,6 @@ pub fn register_model_hooks(
         )?;
     }
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
-    notification_logs::register_notification_log_hooks(registry)?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
@@ -776,8 +768,6 @@ mod tests {
             "StatusPageFooterLink",
             "StatusPageHistoryChartBarColorRule",
             "UserNotificationEmailRollupSetting",
-            // Notification log hooks
-            "WorkspaceNotificationLog",
         ];
         tables.extend(email_rollup::EMAIL_ROLLUP_TABLES.map(|(table, _)| table));
         tables.extend([
@@ -786,7 +776,6 @@ mod tests {
             subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
         ]);
         tables.extend(slo_owners::SLO_OWNER_TABLES.map(|kind| kind.table()));
-        tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
             service_references::TAKEOVERS

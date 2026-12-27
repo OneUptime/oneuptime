@@ -456,14 +456,8 @@ impl ModelHooks for ServiceLevelObjectiveHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let Some(slo_id_str) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
-            return Ok(created);
-        };
-        let Some(project_id) = created
-            .get("projectId")
-            .and_then(ou_db_pg::relation_id::read)
-            .or_else(|| on_create.create_by.props.normalized_tenant_id())
-        else {
+        let id_of = |column: &str| created.get(column).and_then(ou_db_pg::relation_id::read);
+        let (Some(slo_id_str), Some(project_id)) = (id_of("_id"), id_of("projectId")) else {
             return Ok(created);
         };
 

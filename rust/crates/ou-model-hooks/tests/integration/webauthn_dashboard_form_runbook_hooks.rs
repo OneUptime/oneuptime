@@ -1,15 +1,9 @@
 //! Live PostgreSQL integration tests for `UserWebAuthnHooks`, `DashboardHooks`, `FormHooks`,
 //! and `RunbookHooks`.
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::ENCRYPTED_VALUE_PREFIX;
-use ou_db_pg::service::{
-    CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-    DeleteExecResult, FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest,
-    LockedList, PgExecutor, UpdateExecRequest,
-};
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
@@ -23,12 +17,12 @@ use ou_model_hooks::dashboard::{
 };
 use ou_model_hooks::form::{
     get_default_form_fields, validate_form_fields, validate_form_ip_allowlist,
-    validate_form_target_settings, validate_form_templates, FormHooks, FormTargetType,
-    FORM_SHARE_KEY_MESSAGE, FORM_TARGET_TYPE_MESSAGE,
+    validate_form_target_settings, validate_form_templates, FormTargetType, FORM_SHARE_KEY_MESSAGE,
+    FORM_TARGET_TYPE_MESSAGE,
 };
 use ou_model_hooks::runbook::{
     check_trigger_settings, holds_step_that_runs, is_webhook_secret_key_shape,
-    steps_that_run_refusal, validate_and_normalize_cron, FiveFieldCron, RunbookHooks,
+    steps_that_run_refusal, validate_and_normalize_cron, FiveFieldCron,
     RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE,
 };
 use ou_model_hooks::user_web_authn::WEBAUTHN_ADDED_BY_REGISTRATION_ONLY_MESSAGE;
@@ -1312,82 +1306,15 @@ async fn runbook_schedule_validation_planning_clearing_and_webhook_secret_key() 
     Ok(())
 }
 
-/// Delegates to `SqlxPgExecutor` while omitting `primary_pool()` so `FormHooks::new(None)`
-/// and `RunbookHooks::new(None)` exercise their `PgService` fallback paths on live Postgres.
-struct NoPoolExecutor(SqlxPgExecutor);
-
-#[async_trait]
-impl PgExecutor for NoPoolExecutor {
-    async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
-        self.0.find(req).await
-    }
-
-    async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
-        self.0.count(req).await
-    }
-
-    async fn count_by_group(
-        &self,
-        req: &CountByGroupExecRequest,
-    ) -> Result<CountByGroupResult, DbError> {
-        self.0.count_by_group(req).await
-    }
-
-    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
-        self.0.insert(req).await
-    }
-
-    async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        self.0.update(req).await
-    }
-
-    async fn delete(&self, req: &DeleteExecRequest) -> Result<DeleteExecResult, DbError> {
-        self.0.delete(req).await
-    }
-
-    async fn lock_list<'a>(
-        &'a self,
-        req: &LockListExecRequest,
-    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
-        self.0.lock_list(req).await
-    }
-
-    async fn read_m2m_pairs(
-        &self,
-        join_table: &str,
-        src_col: &str,
-        dst_col: &str,
-        src_ids: &[Uuid],
-    ) -> Result<Vec<(Uuid, Uuid)>, DbError> {
-        self.0
-            .read_m2m_pairs(join_table, src_col, dst_col, src_ids)
-            .await
-    }
-
-    async fn read_owners(
-        &self,
-        owner_user_table: &str,
-        owner_team_table: &str,
-        fk_col: &str,
-        record_ids: &[Uuid],
-    ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
-        self.0
-            .read_owners(owner_user_table, owner_team_table, fk_col, record_ids)
-            .await
-    }
-}
-
 #[tokio::test]
-async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths() -> TestResult {
+async fn a_form_and_a_runbook_are_saved_only_with_what_they_may_hold() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let h = build_harness(&pool, false).await?;
     let form_tbl = table("Form")?;
     let runbook_tbl = table("Runbook")?;
     let props = owner_props(h.user_id, h.project_id, None);
 
-    // 1. FormTargetType & Debug impls + default fields across all 3 targets.
-    assert!(format!("{:?}", FormHooks::new(None)).contains("FormHooks"));
-    assert!(format!("{:?}", RunbookHooks::new(None)).contains("RunbookHooks"));
+    // 1. What a form makes, and the fields it starts with.
     for (name, expected) in [
         ("Incident", FormTargetType::Incident),
         ("Alert", FormTargetType::Alert),
@@ -1570,22 +1497,7 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
     assert!(bad_tpls.contains("needs a name"));
     assert!(validate_form_ip_allowlist(&Value::Null).is_none());
 
-    // 4. FormHooks::new(None) + RunbookHooks::new(None) over NoPoolExecutor:
-    //    exercises PgService `find_one_by_id` + `byte_length_of_file_value` + branding limits,
-    //    plus `RunbookHooks` `update_one_by_id` fallback!
-    let mut fallback_registry = PgHookRegistry::new();
-    fallback_registry.register("Form", Arc::new(FormHooks::new(None)))?;
-    fallback_registry.register("Runbook", Arc::new(RunbookHooks::new(None)))?;
-    let fallback_svc = PgService::new(
-        Arc::new(NoPoolExecutor(SqlxPgExecutor::new(pool.clone(), None))),
-        PgServiceConfig {
-            rbac: RbacEngine::new(),
-            hooks: fallback_registry,
-            encryption_secret: "form-runbook-fallback-secret".to_string(),
-            ..PgServiceConfig::default()
-        },
-    );
-
+    // 4. A form's own images.
     let favicon_id = Uuid::new_v4();
     let empty_file_id = Uuid::new_v4();
     let huge_favicon_id = Uuid::new_v4();
@@ -1609,7 +1521,8 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
     .await?;
 
     // Valid create on ScheduledMaintenance with ObjectID-wrapped favicon + empty logoFileId -> Null.
-    let maint_form = fallback_svc
+    let maint_form = h
+        .service
         .create(
             form_tbl,
             row(json!({
@@ -1634,7 +1547,7 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
 
     // Re-saving same faviconId hits `held == file_id` skip; missing / empty / oversized / non-UUID refused.
     assert_eq!(
-        fallback_svc
+        h.service
             .update_by(
                 form_tbl,
                 UpdateBy::by_id(
@@ -1654,7 +1567,8 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
         Uuid::new_v4().to_string(),
         "not-a-uuid".to_string(),
     ] {
-        let res = fallback_svc
+        let res = h
+            .service
             .update_by(
                 form_tbl,
                 UpdateBy::by_id(
@@ -1668,7 +1582,7 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
     }
     // Non-string targetType on create and update refused.
     assert_eq!(
-        fallback_svc
+        h.service
             .create(
                 form_tbl,
                 row(json!({
@@ -1684,7 +1598,7 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
         Some(DbError::BadData(FORM_TARGET_TYPE_MESSAGE.to_string()))
     );
     assert_eq!(
-        fallback_svc
+        h.service
             .update_by(
                 form_tbl,
                 UpdateBy::by_id(
@@ -1698,13 +1612,14 @@ async fn form_and_runbook_validation_permissions_cron_and_no_pool_fallback_paths
         Some(DbError::BadData(FORM_TARGET_TYPE_MESSAGE.to_string()))
     );
 
-    // 5. RunbookHooks fallback `scheduleNextRunAt` update + FiveFieldCron parser error branches.
-    let rb = fallback_svc
+    // 5. A runbook's schedule.
+    let rb = h
+        .service
         .create(
             runbook_tbl,
             row(json!({
                 "projectId": h.project_id.to_string(),
-                "name": "Fallback Scheduled Runbook",
+                "name": "Scheduled Runbook",
                 "isScheduleEnabled": true,
                 "scheduleCron": "15 4 1 * MON",
                 "scheduleTimezone": "UTC",
@@ -1943,32 +1858,6 @@ async fn audit_batch6_dashboard_runbook_dst_and_form_branding_images() -> TestRe
             .await?,
         1
     );
-
-    // NoPoolExecutor FormHooks exercises find_one_by_id File fallback + byte_length_of_file_value.
-    let mut no_pool_hooks = PgHookRegistry::new();
-    no_pool_hooks.register("Form", Arc::new(FormHooks::new(None)))?;
-    let no_pool_svc = PgService::new(
-        Arc::new(NoPoolExecutor(SqlxPgExecutor::new(pool.clone(), None))),
-        PgServiceConfig {
-            hooks: no_pool_hooks,
-            ..PgServiceConfig::default()
-        },
-    );
-    let fb_form = no_pool_svc
-        .create(
-            form_tbl,
-            row(json!({
-                "projectId": h.project_id.to_string(),
-                "name": "NoPool Branded Form",
-                "targetType": "Incident",
-                "logoFileId": valid_png_id.to_string()
-            })),
-            &owner,
-            vec![],
-        )
-        .await?
-        .record;
-    assert!(fb_form.get("_id").is_some());
 
     // 4. Form targetSettings update without targetType + ftp:// URL refusal + Runbook steps/cron updates.
     assert!(validate_form_target_settings(
