@@ -42,6 +42,7 @@ use ou_db_ch::{
     Statement,
 };
 use ou_telemetry::project_retention::ProjectRetention;
+use ou_telemetry::replay_retention::session_replay_retention_in_days;
 use ou_telemetry::service_resolution::TelemetryPillar;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -53,14 +54,6 @@ use uuid::Uuid;
 /// (`TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS`): a day a run did not reach -
 /// a deploy mid-run, a scan over its time cap - is staged by the next.
 pub const TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS: i64 = 7;
-
-/// The days a session replay is kept when its application says nothing
-/// (`DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS`).
-pub const DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS: i64 = 7;
-
-/// The retentions a session replay may be kept for
-/// (`SESSION_REPLAY_ALLOWED_RETENTION_DAYS`).
-pub const SESSION_REPLAY_ALLOWED_RETENTION_DAYS: [i64; 5] = [1, 7, 14, 30, 90];
 
 /// How many first-row reads one statement joins (`FIRST_ROW_READS_PER_STATEMENT`):
 /// each binds its own parameters, and ClickHouse takes 1,000 a request.
@@ -994,22 +987,6 @@ fn replay_retention(application_days: Option<i32>) -> SetRetention {
     }
 }
 
-/// The days an application's replays are kept: its own retention, else 7,
-/// raised to the next one a replay may be kept for
-/// (`getApplicationSessionReplayRetentionInDays`).
-pub fn session_replay_retention_in_days(application_days: Option<i64>) -> i64 {
-    let requested = application_days.unwrap_or(DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS);
-    if requested <= 0 {
-        return DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS;
-    }
-    SESSION_REPLAY_ALLOWED_RETENTION_DAYS
-        .into_iter()
-        .find(|allowed| requested <= *allowed)
-        .unwrap_or(
-            SESSION_REPLAY_ALLOWED_RETENTION_DAYS[SESSION_REPLAY_ALLOWED_RETENTION_DAYS.len() - 1],
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,15 +1054,6 @@ mod tests {
         let own = Some(json!({ "logs": { "default": 120 } }));
         assert_eq!(set(None, Some(60), own.clone()), (60, 120));
         assert_eq!(set(None, None, own), (15, 120));
-    }
-
-    #[test]
-    fn replays_are_kept_for_the_next_retention_a_replay_may_have() {
-        assert_eq!(session_replay_retention_in_days(None), 7);
-        assert_eq!(session_replay_retention_in_days(Some(1)), 1);
-        assert_eq!(session_replay_retention_in_days(Some(10)), 14);
-        assert_eq!(session_replay_retention_in_days(Some(365)), 90);
-        assert_eq!(session_replay_retention_in_days(Some(0)), 7);
     }
 
     #[test]

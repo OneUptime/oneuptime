@@ -5,13 +5,13 @@
 //! application's session replays - is kept in OneUptime, for the retention set for it: the
 //! service's own, else the project's (Settings > Telemetry), each by kind of record where some
 //! are kept longer, as ingest stamps them (`resolveTelemetryRetentionInDays`); a replay's from
-//! its application, clamped as replays are (`resolveSessionReplayRetentionInDays`). So the
-//! record of processing never asks OneUptime AI for a telemetry store's retention: it is read
-//! here, when the record is, and a change in Settings shows at once.
+//! its application alone. So the record of processing never asks OneUptime AI for a telemetry
+//! store's retention: it is read here, when the record is, and a change in Settings shows at once.
 
 use super::compliance_facts::signal;
 use super::kinds::{kind, telemetry_store_key_owner};
 use ou_database_agent::js::is_js_uuid;
+use ou_telemetry::replay_retention::session_replay_retention_in_days;
 use ou_telemetry::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde::Serialize;
 use serde_json::Value;
@@ -77,48 +77,12 @@ pub struct ProjectRetention {
 /// What a service, or a RUM application, sets of its own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OwnerRetention {
-    /// `telemetryRetentionConfig`.
+    /// A service's `telemetryRetentionConfig`.
     pub config: Option<Value>,
     /// A service's `retainTelemetryDataForDays`.
     pub days: Option<i64>,
     /// A RUM application's `sessionReplayRetentionInDays`.
     pub session_replay_days: Option<i64>,
-}
-
-/// `DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS`.
-const DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS: i64 = 7;
-/// `SESSION_REPLAY_ALLOWED_RETENTION_DAYS`.
-const SESSION_REPLAY_ALLOWED_RETENTION_DAYS: [i64; 5] = [1, 7, 14, 30, 90];
-
-/// `pickPositive` of a retention config's `sessionReplay.default`.
-fn session_replay_default(config: Option<&Value>) -> Option<f64> {
-    config?
-        .get("sessionReplay")?
-        .get("default")?
-        .as_f64()
-        .filter(|days| *days > 0.0)
-}
-
-/// `resolveSessionReplayRetentionInDays`: the application's own retention, else its config's,
-/// else the project's, else 7 - raised to the next a replay may be kept for
-/// (`clampRetentionDays`), never past the longest.
-fn session_replay_days(application: Option<&OwnerRetention>, project: &ProjectRetention) -> i64 {
-    let requested = application
-        .and_then(|application| application.session_replay_days)
-        .filter(|days| *days > 0)
-        .map(|days| days as f64)
-        .or_else(|| session_replay_default(application.and_then(|app| app.config.as_ref())))
-        .or_else(|| session_replay_default(project.config.as_ref()))
-        .unwrap_or(DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS as f64);
-    let largest =
-        SESSION_REPLAY_ALLOWED_RETENTION_DAYS[SESSION_REPLAY_ALLOWED_RETENTION_DAYS.len() - 1];
-    if requested >= largest as f64 {
-        return largest;
-    }
-    SESSION_REPLAY_ALLOWED_RETENTION_DAYS
-        .into_iter()
-        .find(|allowed| requested <= *allowed as f64)
-        .unwrap_or(DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS)
 }
 
 /// `resolveStoreTelemetryRetention`: a store's retention from its service's (or application's)
@@ -137,7 +101,9 @@ pub fn resolve_store_telemetry_retention(
         _ => {
             return TelemetryStoreRetention {
                 signal: retention_signal,
-                days: session_replay_days(owner, project),
+                days: session_replay_retention_in_days(
+                    owner.and_then(|application| application.session_replay_days),
+                ),
                 max_days: None,
             }
         }
@@ -304,8 +270,8 @@ pub async fn read_for_stores(
     }
     let mut applications: HashMap<String, OwnerRetention> = HashMap::new();
     if !application_ids.is_empty() {
-        let rows: Vec<(Uuid, Option<Value>, Option<i32>)> = sqlx::query_as(
-            r#"SELECT "_id", "telemetryRetentionConfig", "sessionReplayRetentionInDays"
+        let rows: Vec<(Uuid, Option<i32>)> = sqlx::query_as(
+            r#"SELECT "_id", "sessionReplayRetentionInDays"
                FROM "RumApplication"
                WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
         )
@@ -313,13 +279,12 @@ pub async fn read_for_stores(
         .bind(&application_ids)
         .fetch_all(pool)
         .await?;
-        for (id, config, days) in rows {
+        for (id, days) in rows {
             applications.insert(
                 id.to_string(),
                 OwnerRetention {
-                    config: config.filter(|config| !config.is_null()),
-                    days: None,
                     session_replay_days: days.map(i64::from),
+                    ..OwnerRetention::default()
                 },
             );
         }
@@ -426,7 +391,9 @@ mod tests {
             resolve_store_telemetry_retention(signal::SESSION_REPLAYS, &project, application, None)
                 .days
         };
-        assert_eq!(replays(None), 30);
+        // The project's own retentions are for its other telemetry: nothing that takes a replay in
+        // goes by them.
+        assert_eq!(replays(None), 7);
         let own = |days: i64| OwnerRetention {
             session_replay_days: Some(days),
             ..OwnerRetention::default()

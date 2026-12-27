@@ -1285,68 +1285,6 @@
    "mode": "MaskAllText"
   }
  ],
- "retention": [
-  {
-   "input": 0,
-   "days": 7
-  },
-  {
-   "input": -1,
-   "days": 7
-  },
-  {
-   "input": 0.5,
-   "days": 1
-  },
-  {
-   "input": 1,
-   "days": 1
-  },
-  {
-   "input": 2,
-   "days": 7
-  },
-  {
-   "input": 6.9,
-   "days": 7
-  },
-  {
-   "input": 7,
-   "days": 7
-  },
-  {
-   "input": 8,
-   "days": 14
-  },
-  {
-   "input": 14,
-   "days": 14
-  },
-  {
-   "input": 15,
-   "days": 30
-  },
-  {
-   "input": 30,
-   "days": 30
-  },
-  {
-   "input": 31,
-   "days": 90
-  },
-  {
-   "input": 90,
-   "days": 90
-  },
-  {
-   "input": 91,
-   "days": 90
-  },
-  {
-   "input": 1000,
-   "days": 90
-  }
- ],
  "sampling": [
   {
    "sessionId": "s",
