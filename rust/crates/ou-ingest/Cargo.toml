@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
@@ -57,6 +61,8 @@ yaml-rust2.workspace = true
 bytes.workspace = true
 futures.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-ingest = { path = ".", features = ["testkit"] }
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-billing.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
@@ -64,9 +70,12 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # Its checks are judged from the request on.
 ou-probe.workspace = true
+ou-runtime = { workspace = true, features = ["testing"] }
+ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 tower.workspace = true

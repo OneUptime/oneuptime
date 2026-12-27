@@ -610,12 +610,6 @@ async fn counts_wrong_secrets_under_nodes_digests() -> TestResult {
     // Never the key it is made with.
     let printed = format!("{limit:?}");
     assert!(!printed.contains(&signing_key()), "{printed}");
-    assert_eq!(
-        WrongIncomingRequestSecretLimit::NODE_KEY_PREFIX,
-        "incoming-request-secret:wrong-secrets:"
-    );
-    assert!(WrongIncomingRequestSecretLimit::KEY_PREFIX
-        .starts_with(WrongIncomingRequestSecretLimit::NODE_KEY_PREFIX));
 
     // Each different value once, none empty, under the monitor's one
     // spelling: a monitor's id in any spelling is one count.

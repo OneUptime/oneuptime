@@ -38,6 +38,7 @@ impl Places {
     }
 
     /// How many clients have signed in and are connected.
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) fn count_signed_in(&self) -> usize {
         self.signed_in.load(Ordering::SeqCst)
     }

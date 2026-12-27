@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_domain_core::probe_valkey::read_probe_key_refusal;
-use ou_http_kit::{sign_oneuptime_webhook, sign_timestamped_v1, CLUSTER_KEY_HEADER};
+use ou_http_kit::{sign_oneuptime_webhook, CLUSTER_KEY_HEADER};
 use ou_ingest::auth::TelemetryState;
 use ou_ingest::build_combined_router;
 use ou_ingest::monitor_ingest::{
@@ -33,6 +33,7 @@ use ou_ingest::wire::sha256_hex;
 use ou_model_hooks::resource_defaults::probe_key_reset_cache_key;
 use ou_monitor::criteria::judge_incoming_request_filter;
 use ou_monitor::incoming_request::IncomingRequestJobData;
+use ou_monitor::incoming_signature::{sign, SignatureScheme};
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::request_body::BodyRefusal;
@@ -336,7 +337,7 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
         StatusCode::BAD_REQUEST
     );
 
-    // ProbeSchedulingLimiter busy behavior: RetryWhenBusy -> 429 + Retry-After, else an empty 200 list
+    // ProbeSchedulingLimiter busy behavior: `retryWhenBusy` -> 429 + Retry-After, else an empty 200 list
     let held_slot = state
         .scheduling_limiter
         .try_acquire(ProbeSchedulingLane::MonitorList)
@@ -354,7 +355,7 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
             .method(Method::POST)
             .uri("/monitor/list")
             .body(Body::from(
-                r#"{"probeId":"probe-1","probeKey":"real-random-probe-key-999","probeCapabilities":["RetryWhenBusy"]}"#,
+                r#"{"probeId":"probe-1","probeKey":"real-random-probe-key-999","probeCapabilities":["retryWhenBusy"]}"#,
             ))?,
     )
     .await?;
@@ -1085,8 +1086,12 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
         StatusCode::OK
     );
 
-    let now_s = Utc::now().timestamp();
-    let timed_sig = sign_timestamped_v1("proj-wh-secret-999", now_s, b"raw payload");
+    let timed_sig = sign(
+        SignatureScheme::OneUptime,
+        "proj-wh-secret-999",
+        b"raw payload",
+        Some(Utc::now().timestamp()),
+    );
     assert_eq!(
         send(
             &app,

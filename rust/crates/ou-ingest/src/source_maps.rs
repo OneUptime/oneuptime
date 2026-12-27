@@ -1,7 +1,5 @@
-//! Phase 3.4 (#13718): Source Map Upload (`POST /source-maps/v1/upload`), kept
-//! in PostgreSQL, and Pure-Rust Zero-Unsafe Source Map v3 VLQ Decoder &
-//! Binary-Search JS Stack-Trace Symbolicator matching
-//! `@jridgewell/trace-mapping` output byte-for-byte.
+//! The upload of source maps (`POST /source-maps/v1/upload`), kept in PostgreSQL. Stack traces are
+//! read with them by `ou_telemetry::source_maps`.
 
 use crate::auth::{
     authenticate_telemetry_token, bearer_as_sent, check_telemetry_token,
@@ -21,17 +19,21 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use ou_config::js_json;
 use ou_model_hooks::telemetry_source_map::{
     compress_source_map_brotli, inflate_source_map_brotli, with_source_map,
 };
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, ServiceResolutionError};
+#[cfg(any(test, feature = "testkit"))]
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -50,18 +52,69 @@ pub const DEFAULT_MAX_FILES_PER_REQUEST: usize = ou_config::limits::MAX_FORM_FIL
 /// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)`
 /// release (1000, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
 pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 1000;
-/// Context lines included before and after the resolved line.
-pub const SNIPPET_CONTEXT_LINES: usize = 3;
-/// Maximum line length included in a snippet before appending `…`.
-pub const MAX_SNIPPET_LINE_LENGTH: usize = 512;
-/// Maximum stack frames resolved in one call.
-pub const MAX_FRAMES_TO_RESOLVE: usize = 500;
 
-mod vlq_symbolicator;
-pub use vlq_symbolicator::*;
+/// An uploaded source map bundle ready for resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceMapBundle {
+    /// Bundle path (e.g. `"main.abc123.js"` or `"assets/app.js"`).
+    pub bundle_path: String,
+    /// Raw Source Map v3 JSON text.
+    pub content: String,
+}
+
+/// Validates that `content` is a conformant Source Map v3 JSON document.
+pub fn validate_source_map_content(content: &str) -> Result<(), String> {
+    let val: Value =
+        js_json::from_str(content).map_err(|_| "Source map is not valid JSON.".to_string())?;
+    let Some(obj) = val.as_object() else {
+        return Err("Source map must be a JSON object.".to_string());
+    };
+    // Node compares with `!== 3`, so 3.0 is version 3 too.
+    if obj.get("version").and_then(Value::as_f64) != Some(3.0) {
+        return Err(
+            "Source map must be version 3 (the version field must be the number 3).".to_string(),
+        );
+    }
+    let has_mappings = obj.get("mappings").is_some_and(Value::is_string);
+    let has_sections = obj.get("sections").is_some_and(Value::is_array);
+    if !has_mappings && !has_sections {
+        return Err("Source map must have a mappings string or a sections array.".to_string());
+    }
+    Ok(())
+}
+
+/// The length of a leading `scheme://`, as Node's
+/// `/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//` matches it.
+fn scheme_prefix_len(path: &str) -> Option<usize> {
+    let scheme_end = path.find("://")?;
+    let scheme = &path.as_bytes()[..scheme_end];
+    let valid = scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b));
+    valid.then_some(scheme_end + 3)
+}
+
+/// Normalizes a bundle path or frame URL for matching (matches `SourceMapResolver.normalizePath`).
+pub fn normalize_path(path: &str) -> String {
+    let mut normalized = path.trim().replace('\\', "/");
+    if let Some(start) = scheme_prefix_len(&normalized) {
+        let after_scheme = &normalized[start..];
+        normalized = after_scheme
+            .find('/')
+            .map_or_else(String::new, |idx| after_scheme[idx..].to_string());
+    }
+    if let Some(q) = normalized.find('?') {
+        normalized.truncate(q);
+    }
+    if let Some(h) = normalized.find('#') {
+        normalized.truncate(h);
+    }
+    normalized.trim_start_matches('/').to_string()
+}
 
 // ============================================================================
-// 2. Source Map Storage & Upload Route (`POST /source-maps/v1/upload`)
+// Storage and the upload's route (`POST /source-maps/v1/upload`)
 // ============================================================================
 
 /// Stored metadata record for an uploaded source map.
@@ -161,15 +214,18 @@ pub trait SourceMapsStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<SourceMapBundle>, SourceMapStoreError>;
 }
 
+#[cfg(any(test, feature = "testkit"))]
 type ReleaseKey = (String, String, String);
 
 /// In-memory [`SourceMapsStore`] for unit tests and local single-node dev.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemorySourceMapsStore {
     services: RwLock<HashMap<(String, String), String>>,
     releases: RwLock<HashMap<ReleaseKey, Vec<SourceMapBundle>>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemorySourceMapsStore {
     /// Creates an empty in-memory store.
     pub fn new() -> Self {
@@ -177,6 +233,7 @@ impl InMemorySourceMapsStore {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl SourceMapsStore for InMemorySourceMapsStore {
     async fn resolve_or_create_service(
@@ -644,6 +701,7 @@ pub struct SourceMapState {
 
 impl SourceMapState {
     /// Creates a new `SourceMapState` with an in-memory store and default production limits.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(key_store: Arc<dyn TelemetryKeyStore>) -> Self {
         Self::with_store(key_store, Arc::new(InMemorySourceMapsStore::new()))
     }
@@ -690,6 +748,7 @@ impl SourceMapState {
     }
 
     /// Loads all `SourceMapBundle`s stored for a release.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn load_release_bundles(
         &self,
         project_id: &str,

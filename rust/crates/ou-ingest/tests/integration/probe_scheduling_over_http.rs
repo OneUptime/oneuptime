@@ -76,7 +76,7 @@ async fn serve(
 fn ask(retries_when_busy: bool) -> Value {
     let mut body = json!({ "probeId": PROBE_ID, "probeKey": PROBE_KEY });
     if retries_when_busy {
-        body["probeCapabilities"] = json!(["RetryWhenBusy"]);
+        body["probeCapabilities"] = json!(["retryWhenBusy"]);
     }
     body
 }

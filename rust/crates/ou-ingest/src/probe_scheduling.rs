@@ -232,6 +232,7 @@ impl ProbeSchedulingLimiter {
     }
 
     /// A slot of `lane` if one is free now, without waiting: what a test holds to fill a lane.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn try_acquire(&self, lane: ProbeSchedulingLane) -> Option<SchedulingSlot> {
         let slot = self.lane(lane).try_acquire("")?;
         Some(SchedulingSlot { lane, _slot: slot })

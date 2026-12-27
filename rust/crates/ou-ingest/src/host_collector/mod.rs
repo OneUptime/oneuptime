@@ -30,12 +30,8 @@ pub use hooks::{register_model_hooks, HostCollectorConfigHooks};
 
 use sha2::{Digest, Sha256};
 
-/// The environment variable the installer gives the collector OneUptime's URL in.
-pub const HOST_COLLECTOR_URL_ENV: &str = "ONEUPTIME_URL";
 /// The environment variable the installer gives the collector the ingestion key in.
 pub const HOST_COLLECTOR_INGESTION_KEY_ENV: &str = "ONEUPTIME_INGESTION_KEY";
-/// How a config refers to OneUptime's URL.
-pub const HOST_COLLECTOR_URL_REFERENCE: &str = "${env:ONEUPTIME_URL}";
 /// How a config refers to the ingestion key. A config never holds the key itself.
 pub const HOST_COLLECTOR_INGESTION_KEY_REFERENCE: &str = "${env:ONEUPTIME_INGESTION_KEY}";
 /// Where every config's exporter sends to: OneUptime's OTLP path beside the OpAMP path.

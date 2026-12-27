@@ -63,16 +63,6 @@ impl RemoteConfigStatusCode {
             _ => Self::Unset,
         }
     }
-
-    /// The value on the wire.
-    pub fn to_wire(self) -> u64 {
-        match self {
-            Self::Unset => 0,
-            Self::Applied => 1,
-            Self::Applying => 2,
-            Self::Failed => 3,
-        }
-    }
 }
 
 /// An attribute of the agent's description: its key and, when it is one, its string value.

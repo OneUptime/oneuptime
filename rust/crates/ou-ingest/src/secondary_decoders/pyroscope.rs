@@ -528,32 +528,6 @@ pub fn decode_pyroscope_profile(
     decode_pyroscope_pprof(input, &pprof, res_attrs, unpacked)
 }
 
-/// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
-/// into a complete [`OtlpProfilesRequest`] with real function/location/stack dictionaries.
-pub fn decode_pyroscope_payload_to_otlp(
-    service_name: &str,
-    spy_name: &str,
-    format_hint: &str,
-    extra_labels: &[(String, String)],
-    raw: &[u8],
-    max_decoded_bytes: usize,
-    now: DateTime<Utc>,
-) -> Result<(OtlpProfilesRequest, usize), String> {
-    let (profile, _) = unpack_pyroscope_upload(raw, max_decoded_bytes, max_decoded_bytes)
-        .map_err(|err| err.to_string())?;
-    let input = PyroscopeDecodeInput {
-        service_name,
-        spy_name,
-        format_hint,
-        extra_labels,
-        profile: &profile,
-        from_unix_nano: None,
-        until_unix_nano: None,
-        now,
-    };
-    decode_pyroscope_profile(&input, &mut Unpacked::decoded()).map_err(|err| err.to_string())
-}
-
 fn wrap_pyroscope_profile(
     res_attrs: Vec<KeyValue>,
     profile: OtlpProfile,
@@ -859,6 +833,32 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write as _;
+
+    /// Decodes a Pyroscope profile payload (gzipped or raw pprof protobuf, or folded stack text)
+    /// into a complete [`OtlpProfilesRequest`] with real function/location/stack dictionaries.
+    fn decode_pyroscope_payload_to_otlp(
+        service_name: &str,
+        spy_name: &str,
+        format_hint: &str,
+        extra_labels: &[(String, String)],
+        raw: &[u8],
+        max_decoded_bytes: usize,
+        now: DateTime<Utc>,
+    ) -> Result<(OtlpProfilesRequest, usize), String> {
+        let (profile, _) = unpack_pyroscope_upload(raw, max_decoded_bytes, max_decoded_bytes)
+            .map_err(|err| err.to_string())?;
+        let input = PyroscopeDecodeInput {
+            service_name,
+            spy_name,
+            format_hint,
+            extra_labels,
+            profile: &profile,
+            from_unix_nano: None,
+            until_unix_nano: None,
+            now,
+        };
+        decode_pyroscope_profile(&input, &mut Unpacked::decoded()).map_err(|err| err.to_string())
+    }
 
     #[test]
     fn the_service_is_read_from_a_name_that_has_more_in_it() {

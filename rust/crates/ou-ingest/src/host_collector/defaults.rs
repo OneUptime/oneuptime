@@ -104,6 +104,7 @@ pub fn default_host_collector_config(
 }
 
 /// Every default, by the name of its file, for checks over all of them.
+#[cfg(test)]
 pub fn all_default_configs() -> [(&'static str, &'static str); 7] {
     [
         ("linux.yaml", LINUX),

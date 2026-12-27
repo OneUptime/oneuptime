@@ -38,7 +38,9 @@ use problems_and_logs::read_probe_raised_log_level;
 pub use problems_and_logs::*;
 #[cfg(test)]
 use problems_and_logs::{merge_recent_problems, parse_recent_problems_report};
-use replica_reports::{key_of, ReplicaReports};
+#[cfg(any(test, feature = "testkit"))]
+use replica_reports::key_of;
+use replica_reports::ReplicaReports;
 
 // ============================================================================
 // Constants (matching Node's Common/Types/Probe/* & Common/Server/Utils/*)
@@ -459,6 +461,7 @@ impl ProbeReplicaDiagnosticsStore {
     }
 
     /// The key of the hash of `probe_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn key_for(probe_id: &str) -> String {
         key_of(PROBE_REPLICA_DIAGNOSTICS_KEY_PREFIX, probe_id)
     }
@@ -477,11 +480,6 @@ impl ProbeReplicaDiagnosticsStore {
             return false;
         };
         self.reports.keep(probe_id, instance_id, &kept, now).await
-    }
-
-    /// Reads fresh replica diagnostics snapshots for `probe_id`, the last heard first.
-    pub async fn read_for_probe(&self, probe_id: &str, now: DateTime<Utc>) -> Vec<Value> {
-        self.reports.all(probe_id, now).await
     }
 }
 
@@ -788,6 +786,39 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
     use ou_runtime::log_level::RaisedLogLevel;
+
+    impl ProbeReplicaDiagnosticsStore {
+        /// Reads fresh replica diagnostics snapshots for `probe_id`, the last heard first.
+        async fn read_for_probe(&self, probe_id: &str, now: DateTime<Utc>) -> Vec<Value> {
+            self.reports.all(probe_id, now).await
+        }
+    }
+
+    impl ProbeRecentProblemsStore {
+        /// Reads fresh recent problems for `probe_id` (most recently heard replica first).
+        async fn read_for_probe(
+            &self,
+            probe_id: &str,
+            now: DateTime<Utc>,
+        ) -> Vec<ProbeReplicaRecentProblems> {
+            let reports = self.reports.all(probe_id, now).await;
+            let mut replicas: Vec<ProbeReplicaRecentProblems> = reports
+                .into_iter()
+                .filter_map(|report| serde_json::from_value(report).ok())
+                .collect();
+            replicas.sort_by(|a, b| {
+                let ta = DateTime::parse_from_rfc3339(&a.received_at)
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or(0);
+                let tb = DateTime::parse_from_rfc3339(&b.received_at)
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or(0);
+                tb.cmp(&ta).then_with(|| a.hostname.cmp(&b.hostname))
+            });
+            replicas.truncate(MAX_PROBE_RECENT_PROBLEMS_REPLICAS);
+            replicas
+        }
+    }
 
     #[test]
     fn interface_addresses_canonicalize_filter_local_and_sort_v4_before_v6() {

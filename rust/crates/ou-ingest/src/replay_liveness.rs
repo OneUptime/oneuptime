@@ -98,12 +98,14 @@ pub trait ApplicationLiveness: Send + Sync + fmt::Debug {
 
 /// The applications seen alive, held in memory: for an ingest without
 /// PostgreSQL and for tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryApplicationLiveness {
     seen: Mutex<Vec<String>>,
     marked: Mutex<Vec<(String, ReplayMark)>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryApplicationLiveness {
     /// None seen yet.
     pub fn new() -> Self {
@@ -121,6 +123,7 @@ impl InMemoryApplicationLiveness {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ApplicationLiveness for InMemoryApplicationLiveness {
     async fn update_last_seen(&self, rum_application_id: &str) -> Result<(), PolicyReadError> {

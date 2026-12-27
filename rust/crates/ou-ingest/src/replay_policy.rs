@@ -759,6 +759,7 @@ impl SessionReplayPolicySource for PgSessionReplayPolicySource {
 /// PostgreSQL makes the row: its columns' defaults, and the product
 /// analytics Node switches on for a new application
 /// (`applyNewApplicationDefaults`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn new_application_view() -> Map<String, Value> {
     use serde_json::json;
     let none: [&str; 0] = [];
@@ -795,6 +796,7 @@ pub fn new_application_view() -> Map<String, Value> {
 }
 
 /// An application's row held in memory.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug)]
 struct HeldApplication {
     project_id: String,
@@ -805,12 +807,14 @@ struct HeldApplication {
 /// The policies' rows held in memory, for an ingest without PostgreSQL and
 /// for tests: projects and applications as they are put, and an application
 /// first seen made as PostgreSQL makes it ([`new_application_view`]).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemorySessionReplayPolicySource {
     projects: Mutex<Vec<(String, ProjectReplay)>>,
     applications: Mutex<Vec<HeldApplication>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemorySessionReplayPolicySource {
     /// No projects and no applications.
     pub fn new() -> Self {
@@ -849,6 +853,7 @@ impl InMemorySessionReplayPolicySource {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl SessionReplayPolicySource for InMemorySessionReplayPolicySource {
     async fn project_replay(

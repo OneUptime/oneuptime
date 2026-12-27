@@ -57,9 +57,11 @@ pub mod source_maps;
 pub mod telemetry_writer;
 pub mod wire;
 
+#[cfg(any(test, feature = "testkit"))]
 use axum::Router;
 
 /// Builds a combined Axum router mounting every Phase 3.3–3.5 ingest surface cleanly.
+#[cfg(any(test, feature = "testkit"))]
 pub fn build_combined_router(
     telemetry_state: auth::TelemetryState,
     replay_state: session_replay::SessionReplayState,

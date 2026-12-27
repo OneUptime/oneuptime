@@ -392,7 +392,7 @@ pub(super) fn merge_recent_problems(
 /// `probe-recent-problems:<probeId>` of the server's cache.
 #[derive(Clone)]
 pub struct ProbeRecentProblemsStore {
-    reports: ReplicaReports,
+    pub(super) reports: ReplicaReports,
 }
 
 impl Default for ProbeRecentProblemsStore {
@@ -422,6 +422,7 @@ impl ProbeRecentProblemsStore {
     }
 
     /// The key of the hash of `probe_id` (`probe-recent-problems:<lowercaseProbeId>`).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn key_for(probe_id: &str) -> String {
         key_of(PROBE_RECENT_PROBLEMS_KEY_PREFIX, probe_id)
     }
@@ -440,30 +441,6 @@ impl ProbeRecentProblemsStore {
         self.reports
             .keep(probe_id, &instance_id, &merged, now)
             .await
-    }
-
-    /// Reads fresh recent problems for `probe_id` (most recently heard replica first).
-    pub async fn read_for_probe(
-        &self,
-        probe_id: &str,
-        now: DateTime<Utc>,
-    ) -> Vec<ProbeReplicaRecentProblems> {
-        let reports = self.reports.all(probe_id, now).await;
-        let mut replicas: Vec<ProbeReplicaRecentProblems> = reports
-            .into_iter()
-            .filter_map(|report| serde_json::from_value(report).ok())
-            .collect();
-        replicas.sort_by(|a, b| {
-            let ta = DateTime::parse_from_rfc3339(&a.received_at)
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(0);
-            let tb = DateTime::parse_from_rfc3339(&b.received_at)
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(0);
-            tb.cmp(&ta).then_with(|| a.hostname.cmp(&b.hostname))
-        });
-        replicas.truncate(MAX_PROBE_RECENT_PROBLEMS_REPLICAS);
-        replicas
     }
 }
 

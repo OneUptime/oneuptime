@@ -10,6 +10,7 @@ use fred::types::{ClusterHash, CustomCommand};
 use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, CacheStructures};
 use sha2::Sha256;
+#[cfg(any(test, feature = "testkit"))]
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -414,6 +415,7 @@ pub async fn charge_in_process(
 
 /// The commands on values this process keeps for as long as it lives: for
 /// tests, and for a state without a Valkey.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryReplayValkey {
     values: parking_lot::Mutex<HashMap<String, String>>,
@@ -422,6 +424,7 @@ pub struct InMemoryReplayValkey {
     charging: tokio::sync::Mutex<()>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryReplayValkey {
     /// Returns a snapshot of all hash fields stored under `key` (for tests).
     pub fn hash_entries(&self, key: &str) -> HashMap<String, i64> {
@@ -429,6 +432,7 @@ impl InMemoryReplayValkey {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl ReplayValkey for InMemoryReplayValkey {
     async fn get(&self, key: &str) -> Result<Option<String>, ValkeyError> {

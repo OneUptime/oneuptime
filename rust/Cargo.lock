@@ -4952,6 +4952,7 @@ dependencies = [
  "ou-domain-core",
  "ou-dsym",
  "ou-http-kit",
+ "ou-ingest",
  "ou-jobs",
  "ou-model-hooks",
  "ou-monitor",

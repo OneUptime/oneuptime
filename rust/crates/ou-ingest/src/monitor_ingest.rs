@@ -7,14 +7,19 @@
 //! keeps of their keys in Valkey (`ou_monitor::edge`), as Node's endpoints
 //! do; [`MemoryMonitorKeys`] holds monitors registered in memory, for tests.
 
-use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, PgJobEnqueuer, REDACTED};
+#[cfg(any(test, feature = "testkit"))]
+use crate::auth::MemoryJobEnqueuer;
+#[cfg(any(test, feature = "testkit"))]
+use crate::auth::REDACTED;
+use crate::auth::{JobEnqueuer, PgJobEnqueuer};
 use crate::secondary::LARGE_BODY_LIMIT;
+#[cfg(any(test, feature = "testkit"))]
+use crate::wire::ct_eq_bytes;
 use crate::wire::SentHeaders;
 use crate::wire::{
-    capture_request_id, ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex,
-    json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, read_body_within,
-    sha256_hex, wrong_key_client, BodyReadRefusal, ClientPeer, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, decode_http_body, header_str, hmac_sha256_hex, json_error_with_retry_after,
+    json_refusal, json_refusal_with_retry_after, read_body_within, sha256_hex, wrong_key_client,
+    BodyReadRefusal, ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
@@ -33,12 +38,15 @@ use ou_monitor::incoming_request_stores::{
     IncomingRequestPendingStore, IncomingRequestReceivedAtStore, PendingRequestLimits,
 };
 use ou_monitor::incoming_secrets::{
-    decide, hash_secret, monitor_access, PolicyMonitor, PolicySecret, SecretDecision, SecretPolicy,
-    SecretProblem, SecretVerdict,
+    decide, PolicyMonitor, SecretDecision, SecretPolicy, SecretProblem, SecretVerdict,
 };
+#[cfg(any(test, feature = "testkit"))]
+use ou_monitor::incoming_secrets::{hash_secret, monitor_access, PolicySecret};
+#[cfg(any(test, feature = "testkit"))]
+use ou_monitor::incoming_signature::seen_key;
 use ou_monitor::incoming_signature::{
-    read_presented_signatures, seen_key, verify, MatchedSignature, PresentedSignature,
-    SignatureProblem, SigningSecret,
+    read_presented_signatures, verify, MatchedSignature, PresentedSignature, SignatureProblem,
+    SigningSecret,
 };
 use ou_monitor::ingest_jobs::{incoming_request_pending_job, ingest_job, jobs};
 use ou_monitor::json::canonical_id;
@@ -48,13 +56,18 @@ use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use ou_security::http_guards::count_json_values;
 use ou_security::request_body::read_webhook_body;
+#[cfg(any(test, feature = "testkit"))]
+use ou_security::InMemoryRateLimitStore;
 use ou_security::{
     count_rate_limit_refusal, count_rate_limit_unavailable, get_ipv6_network_rate_limit,
     seconds_until_window_end, window_index_for, CacheRateLimitStore, ClientIpResolver,
-    ClusterKeyAuthorization, DistinctRefusal, InMemoryRateLimitStore, RateLimitClient,
-    RateLimitGranularity, RateLimitStore, RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
+    ClusterKeyAuthorization, DistinctRefusal, RateLimitClient, RateLimitGranularity,
+    RateLimitStore, RequestBodyLimit, RATE_LIMIT_TTL_MULTIPLIER,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::Mutex;
+#[cfg(any(test, feature = "testkit"))]
+use parking_lot::RwLock;
+#[cfg(any(test, feature = "testkit"))]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -112,6 +125,7 @@ pub const WRONG_INCOMING_REQUEST_SECRETS_MESSAGE: &str = "This address has sent 
 // ============================================================================
 
 /// A server monitor registered in memory, by its agent's key.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMonitorRecord {
@@ -124,6 +138,7 @@ pub struct ServerMonitorRecord {
 }
 
 /// The monitor's secret key is a credential: never printed.
+#[cfg(any(test, feature = "testkit"))]
 impl fmt::Debug for ServerMonitorRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerMonitorRecord")
@@ -136,6 +151,7 @@ impl fmt::Debug for ServerMonitorRecord {
 
 /// An Incoming Request monitor registered in memory, by its URL key, with
 /// its project's secrets, each one for every monitor.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, PartialEq, Eq)]
 pub struct IncomingRequestMonitorPolicy {
     /// Monitor ID.
@@ -150,6 +166,7 @@ pub struct IncomingRequestMonitorPolicy {
 }
 
 /// The monitor's key and its project's secrets are credentials: never printed.
+#[cfg(any(test, feature = "testkit"))]
 impl fmt::Debug for IncomingRequestMonitorPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IncomingRequestMonitorPolicy")
@@ -230,12 +247,14 @@ pub trait MonitorKeyLookup: Send + Sync + fmt::Debug {
 }
 
 /// The id a secret registered in memory has: its place in the list.
+#[cfg(any(test, feature = "testkit"))]
 fn memory_secret_id(index: usize) -> String {
     format!("secret-{index}")
 }
 
 /// Monitors registered in memory: every key registered is known, and each
 /// of a project's secrets is for every monitor.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct MemoryMonitorKeys {
     server_monitors: RwLock<Vec<ServerMonitorRecord>>,
@@ -243,8 +262,10 @@ pub struct MemoryMonitorKeys {
     seen_signatures: Mutex<HashSet<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MemoryMonitorKeys {
     /// Registers a server monitor record.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_server_monitor(&self, rec: ServerMonitorRecord) {
         let mut guard = self.server_monitors.write();
         guard.retain(|m| m.monitor_id != rec.monitor_id);
@@ -252,6 +273,7 @@ impl MemoryMonitorKeys {
     }
 
     /// Registers an incoming request monitor policy.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_incoming_monitor(&self, policy: IncomingRequestMonitorPolicy) {
         let mut guard = self.incoming_monitors.write();
         guard.retain(|m| m.monitor_id != policy.monitor_id);
@@ -270,6 +292,7 @@ impl MemoryMonitorKeys {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl MonitorKeyLookup for MemoryMonitorKeys {
     async fn find_incoming(
@@ -455,7 +478,7 @@ impl MonitorKeyLookup for PgMonitorKeys {
 ///
 /// Node keeps each set as a Valkey set; `CacheRateLimitStore` keeps it as
 /// JSON in a string, and the two cannot share a key. So the sets are kept
-/// under [`Self::KEY_PREFIX`], next to Node's [`Self::NODE_KEY_PREFIX`],
+/// under [`Self::KEY_PREFIX`], next to those Node keeps under `incoming-request-secret:wrong-secrets:`,
 /// and a server of each counts on its own until the store keeps Node's
 /// sets.
 pub struct WrongIncomingRequestSecretLimit {
@@ -476,8 +499,6 @@ impl fmt::Debug for WrongIncomingRequestSecretLimit {
 }
 
 impl WrongIncomingRequestSecretLimit {
-    /// Where Node keeps the sets of wrong secrets (`keyPrefix`).
-    pub const NODE_KEY_PREFIX: &'static str = "incoming-request-secret:wrong-secrets:";
     /// Where they are kept here, in the store's encoding.
     pub const KEY_PREFIX: &'static str = "incoming-request-secret:wrong-secrets:json:";
     /// The window (`WRONG_INCOMING_REQUEST_SECRET_WINDOW_SECONDS`).
@@ -508,6 +529,7 @@ impl WrongIncomingRequestSecretLimit {
     }
 
     /// The same, giving a count up after `timeout`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_count_timeout(self, timeout: Duration) -> Self {
         Self {
             count_timeout: timeout,
@@ -636,11 +658,13 @@ pub struct MonitorIngestState {
     /// Per-monitor waiting-request caps (`INCOMING_REQUEST_MAX_PENDING_*`).
     pub pending_limits: PendingRequestLimits,
     /// The monitors registered in memory, when those are what it finds.
+    #[cfg(any(test, feature = "testkit"))]
     memory: Option<Arc<MemoryMonitorKeys>>,
 }
 
 impl MonitorIngestState {
     /// Finds the monitors registered in memory, and counts nothing.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(job_enqueuer: Arc<dyn JobEnqueuer>) -> Self {
         let memory = Arc::new(MemoryMonitorKeys::default());
         Self {
@@ -664,6 +688,7 @@ impl MonitorIngestState {
             received_at_store: None,
             coalesce_enabled: false,
             pending_limits: PendingRequestLimits::default(),
+            #[cfg(any(test, feature = "testkit"))]
             memory: None,
         }
     }
@@ -695,6 +720,7 @@ impl MonitorIngestState {
 
     /// Creates an in-memory `MonitorIngestState` for tests: wrong secrets
     /// are counted in this process.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn in_memory() -> (Self, Arc<MemoryJobEnqueuer>) {
         let jobs = Arc::new(MemoryJobEnqueuer::new());
         let signing_key = Uuid::new_v4().to_string();
@@ -744,6 +770,7 @@ impl MonitorIngestState {
 
     /// Registers a server monitor in memory: `false`, and nothing
     /// registered, for a state that finds monitors in Node's rows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_server_monitor(&self, rec: ServerMonitorRecord) -> bool {
         self.memory
             .as_ref()
@@ -753,6 +780,7 @@ impl MonitorIngestState {
 
     /// Registers an incoming request monitor in memory: `false`, and
     /// nothing registered, for a state that finds monitors in Node's rows.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_incoming_monitor(&self, policy: IncomingRequestMonitorPolicy) -> bool {
         self.memory
             .as_ref()
