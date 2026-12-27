@@ -1,5 +1,4 @@
-//! Live [`NotificationDispatcher`] over PostgreSQL, `ou-notifications` transports,
-//! `ou-http-kit` SSRF/DNS-pinning guards, and RFC 5545 iCalendar parsing.
+//! Live [`NotificationDispatcher`] over PostgreSQL and the `ou-notifications` transports.
 //!
 //! Dispatches on-call pages (`dispatch_page`), on-call setup reminders
 //! (`dispatch_setup_reminder`), and external holiday calendar refreshes
@@ -18,11 +17,9 @@ mod waiting;
 mod webhook_page;
 pub(crate) mod without_rule;
 
-pub use calendar::{
-    normalize_external_calendar_link, parse_calendar_read_error, parse_ics_holidays,
-    parse_ics_holidays_in_window, ExternalCalendarReadError, EXTERNAL_CALENDAR_FUTURE_DAYS,
-    EXTERNAL_CALENDAR_PAST_DAYS, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
-    MAX_EXTERNAL_CALENDAR_LINK_LENGTH, MAX_HOLIDAY_CALENDAR_BYTES, MAX_HOLIDAY_CALENDAR_REDIRECTS,
+pub use calendar::parse_ics_holidays_in_window;
+pub(crate) use calendar::{
+    normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
 pub(crate) use delivery::LaterRule;
 pub(crate) use on_its_way::sent_right_now;
@@ -47,9 +44,6 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
 #[cfg(test)]
 use base64::Engine;
-use calendar::{
-    calendar_policy, calendar_server, encode_calendar_read_error, HOLIDAY_CALENDAR_FETCH_TIMEOUT,
-};
 use chrono::Utc;
 #[cfg(test)]
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
@@ -66,7 +60,7 @@ use ou_db_pg::workspace_messaging::WorkspaceMessaging;
 #[cfg(test)]
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_delivery_ledger::{CustomChannelIdentity, DeliveryChannel};
-use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{webhook_ssrf_policy, CustomChannelConfig};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
@@ -83,6 +77,9 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::MicrosoftTeamsClient;
 use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
 use ou_runtime::app_metrics::notification::TriggerType;
+use ou_workers::external_calendars::{
+    fetch_calendar, work_out, CalendarReadError, CalendarReadFailure, LinkAccess,
+};
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map};
@@ -169,9 +166,9 @@ pub struct LiveNotificationDispatcher {
     /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
     /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
     webhook_ssrf_policy: Option<SsrfPolicy>,
-    calendar_ssrf_policy: SsrfPolicy,
-    calendar_ssrf_policy_overridden: bool,
-    http_client: reqwest::Client,
+    /// The policy a test set for the links of holiday calendars; `None` for the server's own
+    /// ([`Self::calendar_access`]).
+    calendar_ssrf_policy: Option<SsrfPolicy>,
     billing_enabled: bool,
     public_base_url: String,
     signing_key: String,
@@ -244,15 +241,6 @@ impl LiveNotificationDispatcher {
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
-        let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
-            .build()
-            .unwrap_or_else(|_| {
-                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                    .build()
-                    .unwrap_or_default()
-            });
         let enc = encryption_secret.into();
         let signing_key = enc.clone();
         let default_expo_client = build_expo_push_client(None, None);
@@ -270,9 +258,7 @@ impl LiveNotificationDispatcher {
             twilio_base_url: None,
             alternative_dispatcher: None,
             webhook_ssrf_policy: None,
-            calendar_ssrf_policy: SsrfPolicy::default(),
-            calendar_ssrf_policy_overridden: false,
-            http_client,
+            calendar_ssrf_policy: None,
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
             signing_key,
@@ -352,10 +338,7 @@ impl LiveNotificationDispatcher {
     }
 
     fn build_channel_dispatcher(&self) -> ChannelDispatcher {
-        let mut env = self
-            .env
-            .clone()
-            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        let mut env = self.server_env();
         if !self.encryption_secret.is_empty() {
             env.set("ENCRYPTION_SECRET", self.encryption_secret.clone());
         }
@@ -406,8 +389,7 @@ impl LiveNotificationDispatcher {
     /// Overrides the SSRF policy used when fetching external holiday calendars (e.g., to
     /// allow loopback test servers).
     pub fn with_calendar_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
-        self.calendar_ssrf_policy = policy;
-        self.calendar_ssrf_policy_overridden = true;
+        self.calendar_ssrf_policy = Some(policy);
         self
     }
 
@@ -458,17 +440,22 @@ impl LiveNotificationDispatcher {
         }
     }
 
-    /// Where a holiday calendar may be read from: what the server's settings say, unless an
-    /// explicit policy was supplied.
-    fn effective_calendar_ssrf_policy(&self) -> SsrfPolicy {
-        if self.calendar_ssrf_policy_overridden {
-            return self.calendar_ssrf_policy.clone();
+    /// The server's settings.
+    fn server_env(&self) -> EnvSource {
+        let env = self.env.clone();
+        env.unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default())
+    }
+
+    /// How the links of holiday calendars are read: as those of the maintenance calendars.
+    fn calendar_access(&self) -> LinkAccess {
+        let access = LinkAccess::from_env(&self.server_env(), self.billing_enabled);
+        match &self.calendar_ssrf_policy {
+            Some(policy) => LinkAccess {
+                policy: policy.clone(),
+                ..access
+            },
+            None => access,
         }
-        let env = self
-            .env
-            .clone()
-            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
-        calendar_policy(&env, self.billing_enabled)
     }
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
@@ -1214,127 +1201,13 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
     async fn refresh_holiday_calendar(
         &self,
         calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
-        let raw_url = calendar
-            .calendar_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
-            })?;
-
-        let (mut current_url, _host) = normalize_external_calendar_link(raw_url)
-            .map_err(|_| encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None))?;
-        let ssrf_policy = self.effective_calendar_ssrf_policy();
-
-        let mut resp = None;
-        for hop in 0..=MAX_HOLIDAY_CALENDAR_REDIRECTS {
-            let (validated, resolved_ips) = calendar_server(&ssrf_policy, &current_url).await?;
-
-            let client = if matches!(validated.host(), Some(url::Host::Domain(_))) {
-                let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT);
-                pinned_client(builder, &validated, resolved_ips)
-                    .build()
-                    .map_err(|_| {
-                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
-                    })?
-            } else {
-                self.http_client.clone()
-            };
-
-            let r = client
-                .get(validated.as_str())
-                .header(reqwest::header::ACCEPT, "text/calendar, text/plain;q=0.9")
-                .send()
-                .await
-                .map_err(|err| {
-                    if err.is_timeout() {
-                        encode_calendar_read_error(ExternalCalendarReadError::Timeout, None)
-                    } else {
-                        encode_calendar_read_error(ExternalCalendarReadError::Unreachable, None)
-                    }
-                })?;
-
-            let code = r.status().as_u16();
-            if matches!(code, 301 | 302 | 303 | 307 | 308) {
-                if hop >= MAX_HOLIDAY_CALENDAR_REDIRECTS {
-                    return Err(encode_calendar_read_error(
-                        ExternalCalendarReadError::TooManyRedirects,
-                        Some(code),
-                    ));
-                }
-                let loc = r
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        encode_calendar_read_error(
-                            ExternalCalendarReadError::ServerError,
-                            Some(code),
-                        )
-                    })?;
-                let next_url = validated.join(loc).map_err(|_| {
-                    encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
-                })?;
-                let (norm, _) =
-                    normalize_external_calendar_link(next_url.as_str()).map_err(|_| {
-                        encode_calendar_read_error(ExternalCalendarReadError::NotAllowed, None)
-                    })?;
-                current_url = norm;
-                continue;
-            }
-
-            resp = Some(r);
-            break;
-        }
-
-        let mut resp = resp.ok_or_else(|| {
-            encode_calendar_read_error(ExternalCalendarReadError::TooManyRedirects, None)
-        })?;
-        let status = resp.status().as_u16();
-        if !resp.status().is_success() {
-            let code = match status {
-                404 | 410 => ExternalCalendarReadError::NotFound,
-                401 | 403 => ExternalCalendarReadError::AccessDenied,
-                _ => ExternalCalendarReadError::ServerError,
-            };
-            return Err(encode_calendar_read_error(code, Some(status)));
-        }
-
-        if let Some(len) = resp.content_length() {
-            if len as usize > MAX_HOLIDAY_CALENDAR_BYTES {
-                return Err(encode_calendar_read_error(
-                    ExternalCalendarReadError::TooLarge,
-                    Some(status),
-                ));
-            }
-        }
-
-        let mut buf: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|err| {
-            if err.is_timeout() {
-                encode_calendar_read_error(ExternalCalendarReadError::Timeout, Some(status))
-            } else {
-                encode_calendar_read_error(ExternalCalendarReadError::Unreachable, Some(status))
-            }
-        })? {
-            if buf.len().saturating_add(chunk.len()) > MAX_HOLIDAY_CALENDAR_BYTES {
-                return Err(encode_calendar_read_error(
-                    ExternalCalendarReadError::TooLarge,
-                    Some(status),
-                ));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-
-        let text = String::from_utf8_lossy(&buf);
-        let holidays = parse_ics_holidays_in_window(&text, Utc::now())?;
-        Ok((holidays, status))
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
+        let link = calendar.calendar_url.as_deref().unwrap_or_default();
+        let (link, _host) =
+            normalize_external_calendar_link(link).map_err(|_| CalendarReadError::NotAllowed)?;
+        let text = fetch_calendar(&link, &self.calendar_access()).await?;
+        let now = Utc::now();
+        Ok(work_out(move || parse_ics_holidays_in_window(&text, now)).await?)
     }
 }
 
@@ -1802,12 +1675,9 @@ mod tests {
                 && h.ends_on == "2026-12-25"
         }));
 
-        let err = parse_ics_holidays_in_window("not an ics file", now)
-            .err()
-            .ok_or("expected invalid ics to fail")?;
         assert_eq!(
-            parse_calendar_read_error(&err).0,
-            ExternalCalendarReadError::NotACalendar
+            parse_ics_holidays_in_window("not an ics file", now),
+            Err(ou_ical::CalendarError::NotACalendar)
         );
         Ok(())
     }
@@ -1839,23 +1709,6 @@ mod tests {
         assert_eq!(holidays[0].name.as_deref(), Some("Company Day"));
         assert_eq!(holidays[1].starts_on, "2026-05-04");
         assert_eq!(holidays[1].name.as_deref(), Some("Company Day Moved"));
-        Ok(())
-    }
-
-    #[test]
-    fn normalizes_webcal_and_parses_structured_calendar_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (norm, host) = normalize_external_calendar_link("webcal://CAL.Example.COM/us.ics#frag")
-            .map_err(|e| format!("normalize failed: {e}"))?;
-        assert_eq!(norm, "https://cal.example.com/us.ics");
-        assert_eq!(host, "cal.example.com");
-        assert!(normalize_external_calendar_link("ftp://example.com/a.ics").is_err());
-
-        let err = encode_calendar_read_error(ExternalCalendarReadError::NotFound, Some(404));
-        assert_eq!(
-            parse_calendar_read_error(&err),
-            (ExternalCalendarReadError::NotFound, Some(404))
-        );
         Ok(())
     }
 

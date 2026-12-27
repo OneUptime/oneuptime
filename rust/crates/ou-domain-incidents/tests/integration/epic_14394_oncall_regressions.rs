@@ -7,7 +7,7 @@
 //!   (never overwrites caller, requires admin perms & default ladder, returns `{ results }`).
 //! - #14417 + #14397 F4: Schedule timezone wall-clock preservation, roster snapshot math,
 //!   `save-layers` time-log reconciliation, full user profiles on `minutes-by-user`,
-//!   structured `ExternalCalendarReadError` + HTTP status on holiday calendar refresh.
+//!   why a holiday calendar's link could not be read, with its HTTP status.
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -34,6 +34,7 @@ use ou_domain_incidents::state::{
     ReadinessCoverageCellRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
     StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord, UserReadinessProfile,
 };
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -1264,7 +1265,7 @@ async fn issue_14417_roster_snapshot_and_save_layers_reconciles_time_logs() -> T
     assert!(snap.roster_next_start_at.is_some());
     assert!(snap.roster_turn_key.is_some());
 
-    // Holiday calendar read-now derives host from webcal:// URL and parses structured 404 error.
+    // Read now derives a holiday calendar's host from its webcal:// link, and says what failed.
     h.state
         .oncall_store
         .upsert_holiday_calendar(HolidayCalendarRecord {
@@ -1281,8 +1282,11 @@ async fn issue_14417_roster_snapshot_and_save_layers_reconciles_time_logs() -> T
             next_read_at: None,
         })
         .await?;
-    h.dispatcher
-        .set_holiday_refresh(CAL_1, Err("NotFound:404".to_string()));
+    let gone = CalendarReadFailure {
+        error: CalendarReadError::NotFound,
+        http_status: Some(404),
+    };
+    h.dispatcher.set_holiday_refresh(CAL_1, Err(gone));
     let (st, cal_body) = call_json(
         &h.router,
         Method::POST,

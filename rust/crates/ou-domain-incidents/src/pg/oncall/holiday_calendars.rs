@@ -311,15 +311,15 @@ impl PgOnCallStore {
                 .bind(read.at)
                 .bind(content_digest(&holidays))
             }
-            Err((error, http_status)) => sqlx::query(
+            Err(failure) => sqlx::query(
                 r#"UPDATE "HolidayCalendar"
                    SET "lastReadError" = $2, "lastReadHttpStatus" = $3, "nextReadAt" = $4,
                        "updatedAt" = now(), "version" = "version" + 1
                    WHERE "_id" = $1"#,
             )
             .bind(id)
-            .bind(error.as_str())
-            .bind(http_status.map(i32::from)),
+            .bind(failure.error.as_str())
+            .bind(failure.http_status.map(i32::from)),
         };
         kept.bind(read.next_read_at)
             .execute(&mut *tx)

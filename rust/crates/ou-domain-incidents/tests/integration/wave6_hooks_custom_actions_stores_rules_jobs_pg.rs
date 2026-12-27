@@ -82,6 +82,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -1338,20 +1339,25 @@ async fn wave6_pg_oncall_stores_and_live_holiday_refresh_pg() -> TestResult {
         last_read_http_status: None,
         next_read_at: None,
     };
-    let (holidays, status) = dispatcher.refresh_holiday_calendar(&cal_ok).await?;
-    assert_eq!(status, 200);
-    assert_eq!(holidays.len(), 1);
+    let holidays = dispatcher.refresh_holiday_calendar(&cal_ok).await;
+    assert!(holidays.is_ok_and(|holidays| holidays.len() == 1));
 
     let mut cal_err = cal_ok.clone();
     cal_err.calendar_url = Some(format!("http://{addr}/err.ics"));
-    assert!(dispatcher.refresh_holiday_calendar(&cal_err).await.is_err());
+    assert_eq!(
+        dispatcher.refresh_holiday_calendar(&cal_err).await,
+        Err(CalendarReadFailure {
+            error: CalendarReadError::ServerError,
+            http_status: Some(500),
+        })
+    );
 
     let mut cal_none = cal_ok;
     cal_none.calendar_url = None;
-    assert!(dispatcher
-        .refresh_holiday_calendar(&cal_none)
-        .await
-        .is_err());
+    assert_eq!(
+        dispatcher.refresh_holiday_calendar(&cal_none).await,
+        Err(CalendarReadError::NotAllowed.into())
+    );
 
     dispatcher
         .dispatch_setup_reminder(

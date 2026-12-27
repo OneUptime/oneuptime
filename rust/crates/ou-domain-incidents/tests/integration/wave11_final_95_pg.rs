@@ -80,6 +80,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::external_calendars::{CalendarReadError, CalendarReadFailure};
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -948,7 +949,7 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
     .await?;
     on_their_way::finish().await;
 
-    // 2. live_notifications.rs calendar redirect invalid Location & premature chunked EOF (L1135-1179)
+    // 2. A calendar whose server redirects to no address, and one that ends half way.
     let raw_listener = TcpListener::bind("127.0.0.1:0").await?;
     let raw_addr = raw_listener.local_addr()?;
     tokio::spawn(async move {
@@ -965,7 +966,14 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
             }
         }
     });
-    for suffix in ["bad-loc.ics", "trunc.ics"] {
+    let to_no_address = CalendarReadFailure {
+        error: CalendarReadError::ServerError,
+        http_status: Some(302),
+    };
+    for (suffix, failure) in [
+        ("bad-loc.ics", to_no_address),
+        ("trunc.ics", CalendarReadError::Unreachable.into()),
+    ] {
         let cal = HolidayCalendarRecord {
             id: Uuid::new_v4().to_string(),
             project_id: s.project_id.to_string(),
@@ -979,8 +987,8 @@ async fn wave11_live_notifications_timing_whatsapp_calendar_owner_rem_and_transc
             last_read_http_status: None,
             next_read_at: None,
         };
-        let res = disp.refresh_holiday_calendar(&cal).await;
-        assert!(res.is_err());
+        let read = disp.refresh_holiday_calendar(&cal).await;
+        assert_eq!(read, Err(failure), "{suffix}");
     }
 
     // 3. owner_reminders.rs (L1180-1187): open Incident whose IncidentSeverity is soft-deleted -> severity = ""!

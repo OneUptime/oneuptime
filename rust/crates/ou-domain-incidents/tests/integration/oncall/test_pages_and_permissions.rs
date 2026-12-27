@@ -831,8 +831,8 @@ impl NotificationDispatcher for PagerThatSaysWhy {
     async fn refresh_holiday_calendar(
         &self,
         calendar: &HolidayCalendarRecord,
-    ) -> Result<(Vec<HolidayDates>, u16), DomainError> {
-        Ok((calendar.holidays.clone(), 200))
+    ) -> Result<Vec<HolidayDates>, CalendarReadFailure> {
+        Ok(calendar.holidays.clone())
     }
 }
 
