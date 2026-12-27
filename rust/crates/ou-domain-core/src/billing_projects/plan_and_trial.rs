@@ -4,8 +4,8 @@ use super::*;
 use crate::projects_served_again;
 use crate::state::{CoreDomainState, ProjectRecord};
 use crate::{
-    assert_credential_can_write, assert_master_admin, authenticate, holds_any_of,
-    parse_json_object, parse_uuid, DomainError,
+    assert_credential_can_write, assert_credentials_present, assert_master_admin, authenticate,
+    holds_any_of, parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -530,6 +530,7 @@ pub(crate) async fn change_plan(
     let project_id = parse_uuid(&id, "Invalid project ID.")?;
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credentials_present(&props)?;
     assert_credential_can_write(&props)?;
 
     if !state.config.billing_enabled {

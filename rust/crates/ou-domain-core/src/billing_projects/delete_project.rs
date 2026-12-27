@@ -5,8 +5,8 @@ use crate::projects::pg_service_for_project_delete;
 use crate::shown_image_access::enrich_props_for_project;
 use crate::state::CoreDomainState;
 use crate::{
-    assert_credential_can_write, assert_permitted_in_project, authenticate, parse_json_object,
-    parse_uuid, DomainError,
+    assert_credential_can_write, assert_credentials_present, assert_permitted_in_project,
+    authenticate, parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -33,6 +33,7 @@ pub(crate) async fn delete_project(
         parse_json_object(&body)?
     };
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credentials_present(&props)?;
     assert_credential_can_write(&props)?;
     if !props
         .tenant_id
