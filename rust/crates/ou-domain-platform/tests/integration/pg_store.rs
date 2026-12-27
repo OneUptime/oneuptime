@@ -885,13 +885,17 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let sev_crit = Uuid::new_v4();
+    // Two share the top of the list and two its end: the older of each has the higher ID.
+    let sev_crit = Uuid::from_u128(u128::MAX);
     let sev_warn = Uuid::new_v4();
-    let sev_info = Uuid::new_v4();
+    let sev_info = Uuid::from_u128(u128::MAX - 1);
+    let newer_info = Uuid::from_u128(1);
     for (sid, name, order) in [
         (sev_crit, "Critical", 1i16),
         (sev_warn, "Warning", 2i16),
         (sev_info, "Info", 3i16),
+        (Uuid::from_u128(2), "Newer critical", 1i16),
+        (newer_info, "Newer info", 3i16),
     ] {
         sqlx::query(
             r#"INSERT INTO "AlertSeverity" (
@@ -1075,6 +1079,19 @@ async fn pg_slos_burn_rate_rules_and_policy_tiers() -> TestResult {
         .await?;
     let rules = store.list_burn_rate_rules(&uptime_slo.to_string()).await?;
     assert_eq!(rules.len(), 3);
+    // Of two most severe the older, and of two least severe the newer: the first of the list and
+    // the last.
+    for (rule, severity) in [("Fast burn", sev_crit), ("Slow burn", newer_info)] {
+        let kept: Uuid = sqlx::query_scalar(
+            r#"SELECT "alertSeverityId" FROM "ServiceLevelObjectiveBurnRateRule"
+               WHERE "projectId" = $1 AND "name" = $2"#,
+        )
+        .bind(project)
+        .bind(rule)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(kept, severity, "{rule}");
+    }
     let read_fast = rules
         .iter()
         .find(|r| r.name == "Fast burn")

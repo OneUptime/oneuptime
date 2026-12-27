@@ -2,6 +2,7 @@
 
 use super::rows::*;
 use super::*;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::stored_files::{hold_for_files, size_of_files, COPIES_WHILE_SENT};
 
 impl PgIncidentsStore {
@@ -163,7 +164,8 @@ impl PgIncidentsStore {
                    'order', s."order", 'isCreatedState', s."{created}",
                    'isAcknowledgedState', s."{acknowledged}", 'isResolvedState', s."isResolvedState")
                FROM "{table}" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
-               ORDER BY s."order", s."_id""#,
+               ORDER BY {}"#,
+            in_list_order(t.table),
             created = t.created,
             acknowledged = t.acknowledged,
             table = t.table,

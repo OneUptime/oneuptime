@@ -39,6 +39,7 @@ use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
     TimeoutOverflowMode,
 };
+use ou_db_pg::list_order::in_list_order;
 use ou_security::log_parsers::client_address_trust::{
     span_address_attributes, AddressAttributes, TrustedProxies,
 };
@@ -616,9 +617,10 @@ impl SignedInReader<'_> {
                FROM "{}"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
                  AND "patternType" = 'ipAddress'
-               ORDER BY "sortOrder" ASC
+               ORDER BY {}
                LIMIT $2"#,
-            signal.rules_table()
+            signal.rules_table(),
+            in_list_order(signal.rules_table())
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)

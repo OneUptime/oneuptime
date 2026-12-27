@@ -1,6 +1,7 @@
 //! Episode member feed hooks (`IncidentEpisodeMember`, `AlertEpisodeMember`) and episode sync.
 
 use super::*;
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_schema_ir::PgTableDescriptor;
 
@@ -129,12 +130,14 @@ pub(crate) async fn most_severe_severity_of_records(
         ("Alert", "alertSeverityId", "AlertSeverity")
     };
     let sev_id: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT s."_id"
-           FROM "{rec_table}" r
-           JOIN "{sev_table}" s ON s."_id" = r."{sev_col}" AND s."deletedAt" IS NULL
-           WHERE r."_id" = ANY($1::uuid[]) AND r."deletedAt" IS NULL
-           ORDER BY COALESCE(s."order", 1000) ASC, s."_id" ASC
-           LIMIT 1"#
+        r#"SELECT "_id"
+           FROM "{sev_table}"
+           WHERE "deletedAt" IS NULL
+             AND "_id" IN (SELECT "{sev_col}" FROM "{rec_table}"
+                           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL)
+           ORDER BY {}
+           LIMIT 1"#,
+        in_list_order(sev_table)
     )))
     .bind(record_ids)
     .fetch_optional(pool)

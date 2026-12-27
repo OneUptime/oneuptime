@@ -1,6 +1,7 @@
 //! The buttons that move a record on, as every chat has them: Acknowledge, Resolve, Mark as Ongoing
 //! and Mark as Completed (Node's `WorkspaceMemberActions`).
 
+use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::PgService;
 use ou_model_hooks::state_changes::state_tables;
 use serde_json::{json, Map};
@@ -256,8 +257,9 @@ impl RecordMoves<'_> {
         let state_id: Option<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "{}"
                WHERE "projectId" = $1 AND "{switch}" AND "deletedAt" IS NULL
-               ORDER BY "order" ASC LIMIT 1"#,
-            mv.states
+               ORDER BY {} LIMIT 1"#,
+            mv.states,
+            in_list_order(mv.states)
         )))
         .bind(project_id)
         .fetch_optional(self.pool)
