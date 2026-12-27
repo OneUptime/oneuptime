@@ -25,8 +25,9 @@ use crate::kept_by_choice::KeptByChoice;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::{is_js_uuid, utf16_prefix};
 use ou_database_agent::rows::storable_text;
-use ou_db_pg::data_check_health::refresh_checks;
+use ou_db_pg::data_check_health::{refresh_checks, run_of_check};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::FoundOut;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -150,6 +151,7 @@ impl CheckRun<'_> {
             .map(i64::from)
             .filter(|i| *i != 0)
             .unwrap_or(DEFAULT_DATA_CHECK_INTERVAL_IN_MINUTES);
+        let mut found = FoundOut::about(run_of_check(project_id, check.id)).await;
         let mut tx = pool.begin().await?;
         // A project that keeps no failing rows keeps none of an earlier run either; one that
         // keeps them keeps what a run brings, masked again by what the server knows
@@ -169,6 +171,7 @@ impl CheckRun<'_> {
         } else {
             Some(None)
         };
+        found.read_before(&mut tx).await?;
         sqlx::query(
             r#"UPDATE "DataCheck"
                SET "lastRunAt" = $2,
@@ -211,7 +214,10 @@ impl CheckRun<'_> {
             };
             owed.job().queue_on(&mut tx).await?;
         }
-        tx.commit().await
+        found.read_after(&mut tx).await?;
+        tx.commit().await?;
+        found.tell().await;
+        Ok(())
     }
 }
 

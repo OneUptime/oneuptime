@@ -27,6 +27,7 @@ use crate::data_observability::product_freshness::{
 use crate::data_observability::CheckError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::{write_found, FoundRow};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -268,13 +269,26 @@ pub async fn find_products_page(
 
 /// Writes a product's row as `update` says, without its hooks
 /// (`updateColumnsByIdWithoutHooks`): `updatedAt` refreshed, no version bump,
-/// `statusChangedAt` only when the status changed.
-pub async fn write_product_update(
+/// `statusChangedAt` only when the status changed. The workflows that wait for what that changes
+/// are told: how old its data is and when it was checked, only those that watch it.
+async fn write_product_update(
     pool: &PgPool,
-    product_id: Uuid,
+    product: &DataProductRow,
     update: &DataProductUpdate,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let row = FoundRow {
+        table_name: "DataProduct",
+        id: product.id,
+        project_id: product.project_id,
+        news: &[
+            "status",
+            "statusChangedAt",
+            "lateTableCount",
+            "lateDataAssetIds",
+        ],
+        moves_with_every_pass: &["dataAsOf", "statusCheckedAt"],
+    };
+    let statement = sqlx::query(
         r#"UPDATE "DataProduct"
            SET "status" = $2, "lateTableCount" = $3, "lateDataAssetIds" = $4,
                "dataAsOf" = $5, "statusCheckedAt" = $6,
@@ -282,15 +296,14 @@ pub async fn write_product_update(
                "updatedAt" = CURRENT_TIMESTAMP
            WHERE "_id" = $1"#,
     )
-    .bind(product_id)
+    .bind(product.id)
     .bind(update.status.as_str())
     .bind(update.late_table_count as i32)
     .bind(Value::from(update.late_data_asset_ids.clone()))
     .bind(update.data_as_of)
     .bind(update.status_checked_at)
-    .bind(update.status_changed_at.is_some())
-    .execute(pool)
-    .await?;
+    .bind(update.status_changed_at.is_some());
+    write_found(pool, row, statement).await?;
     Ok(())
 }
 
@@ -309,7 +322,7 @@ pub async fn check_product(
     );
     let freshness = data_product_freshness(&product.tables, now, &sla);
     if let Some(update) = plan_data_product_update(product, &freshness, now)? {
-        write_product_update(pool, product.id, &update).await?;
+        write_product_update(pool, product, &update).await?;
     }
     // Unknown counts no table late: a product no table of which was seen
     // changing is never Degraded for it.

@@ -29,6 +29,7 @@ use crate::data_observability::reconciliation::{
 use crate::data_observability::CheckError;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_db_pg::{FoundOut, FoundRow};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -388,15 +389,34 @@ fn look_at<'a>(
 
 impl Look<'_> {
     /// Notes it on the reconciliation, with its checks' next runs, and in the
-    /// same transaction its rows when they are `owed`.
+    /// same transaction its rows when they are `owed`. The workflows that wait
+    /// for its status are told: for the values compared, only those that watch
+    /// them.
     async fn note(
         self,
         pool: &PgPool,
         now: DateTime<Utc>,
         is_owed: bool,
     ) -> Result<(), sqlx::Error> {
+        let mut found = FoundOut::about(FoundRow {
+            table_name: "DataReconciliation",
+            id: self.reconciliation.id,
+            project_id: self.reconciliation.project_id,
+            news: &["status", "statusChangedAt"],
+            moves_with_every_pass: &[
+                "statusMessage",
+                "sourceValue",
+                "targetValue",
+                "difference",
+                "differencePercent",
+                "comparedAt",
+            ],
+        })
+        .await;
         let mut tx = pool.begin().await?;
+        found.read_before(&mut tx).await?;
         self.write(&mut tx, now).await?;
+        found.read_after(&mut tx).await?;
         if is_owed && !self.rows.is_empty() {
             let owed = OwedMetrics {
                 project_id: self.reconciliation.project_id,
@@ -407,7 +427,9 @@ impl Look<'_> {
             };
             owed.job().queue_on(&mut tx).await?;
         }
-        tx.commit().await
+        tx.commit().await?;
+        found.tell().await;
+        Ok(())
     }
 
     async fn write(&self, conn: &mut PgConnection, now: DateTime<Utc>) -> Result<(), sqlx::Error> {

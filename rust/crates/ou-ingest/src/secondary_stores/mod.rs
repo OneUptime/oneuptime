@@ -388,6 +388,7 @@ const MAX_PAST_EVENT_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone)]
 struct KeptPipeline {
     id: Uuid,
+    project_id: Uuid,
     job_namespace: String,
     job_name: String,
     run_count: i32,
@@ -396,6 +397,7 @@ struct KeptPipeline {
     typical_run_duration_in_seconds: Option<i64>,
     expected_run_interval_in_seconds: Option<i64>,
     circuit_breaker_stopped_at: Option<DateTime<Utc>>,
+    has_failed_last: bool,
 }
 
 /// Optional run metadata extracted from producer facets/payloads.
