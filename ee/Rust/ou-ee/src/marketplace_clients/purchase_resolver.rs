@@ -57,10 +57,7 @@ impl fmt::Debug for HttpMarketplacePurchaseResolver {
 impl HttpMarketplacePurchaseResolver {
     /// Builds the resolver from environment variables, sharing `verifier` with webhook handlers.
     pub fn from_env(env: &EnvSource, verifier: Arc<OidcJwtVerifier>) -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build()
-            .unwrap_or_default();
+        let client = marketplace_http_client(Duration::from_secs(HTTP_TIMEOUT_SECS));
 
         let aws = match (
             env.get_non_empty("AWS_MARKETPLACE_ACCESS_KEY_ID"),

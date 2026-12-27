@@ -128,12 +128,10 @@ impl Default for OidcJwtVerifier {
 }
 
 impl OidcJwtVerifier {
-    /// Creates a new JWKS-backed RS256 verifier with a bounded HTTP timeout.
+    /// Creates a new JWKS-backed RS256 verifier using [`marketplace_http_client`] so process
+    /// CA roots are trusted and redirects are refused.
     pub fn new() -> Self {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build()
-            .unwrap_or_default();
+        let client = marketplace_http_client(Duration::from_secs(HTTP_TIMEOUT_SECS));
         Self {
             client,
             cache: RwLock::new(HashMap::new()),
