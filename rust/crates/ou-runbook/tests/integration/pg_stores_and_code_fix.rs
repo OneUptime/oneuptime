@@ -1541,7 +1541,7 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
 
     // Dispatch: the other project's step that picks this Runner is refused.
     let refused = store
-        .resolve_step_runner(other, RunbookStepType::Bash, Some(runner_id))
+        .resolve_step_runner_choice(other, RunbookStepType::Bash, Some(runner_id), false)
         .await?;
     assert!(
         matches!(&refused, StepRunnerResolution::Refused(msg) if msg.contains("picked a Runner that is not one of this project's Runners")),
@@ -1549,7 +1549,7 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
     );
     assert_eq!(
         store
-            .resolve_step_runner(owner, RunbookStepType::Bash, Some(runner_id))
+            .resolve_step_runner_choice(owner, RunbookStepType::Bash, Some(runner_id), false)
             .await?,
         StepRunnerResolution::Custom(runner_id)
     );
@@ -1685,7 +1685,7 @@ async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_d
 
     // Without any Runner at all, JavaScript step is refused with no global Runner message.
     let no_global = store
-        .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+        .resolve_step_runner_choice(project_id, RunbookStepType::JavaScript, None, false)
         .await?;
     assert!(
         matches!(no_global, StepRunnerResolution::Refused(ref msg) if msg.contains("no global Runner")),
@@ -1706,12 +1706,12 @@ async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_d
     // With useGlobalRunners = TRUE, JavaScript resolves to Global while Bash is refused.
     assert_eq!(
         store
-            .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+            .resolve_step_runner_choice(project_id, RunbookStepType::JavaScript, None, false)
             .await?,
         StepRunnerResolution::Global
     );
     let bash_refused = store
-        .resolve_step_runner(project_id, RunbookStepType::Bash, None)
+        .resolve_step_runner_choice(project_id, RunbookStepType::Bash, None, false)
         .await?;
     assert!(
         matches!(bash_refused, StepRunnerResolution::Refused(ref msg) if msg.contains("global Runners run JavaScript steps only")),
@@ -1724,7 +1724,7 @@ async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_d
         .execute(&pool)
         .await?;
     let disabled = store
-        .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+        .resolve_step_runner_choice(project_id, RunbookStepType::JavaScript, None, false)
         .await?;
     assert!(
         matches!(disabled, StepRunnerResolution::Refused(ref msg) if msg.contains("does not use global Runners")),
@@ -1744,13 +1744,13 @@ async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_d
     .await?;
     assert_eq!(
         store
-            .resolve_step_runner(project_id, RunbookStepType::JavaScript, None)
+            .resolve_step_runner_choice(project_id, RunbookStepType::JavaScript, None, false)
             .await?,
         StepRunnerResolution::Custom(default_id)
     );
     assert_eq!(
         store
-            .resolve_step_runner(project_id, RunbookStepType::Bash, None)
+            .resolve_step_runner_choice(project_id, RunbookStepType::Bash, None, false)
             .await?,
         StepRunnerResolution::Custom(default_id)
     );

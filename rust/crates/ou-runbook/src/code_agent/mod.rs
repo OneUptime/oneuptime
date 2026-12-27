@@ -42,8 +42,6 @@ pub const RUNNER_CODE_FIX_CAPABILITIES: &[&str] = &[
 /// The field the capabilities are sent in (`RUNNER_CODE_FIX_CAPABILITIES_FIELD`).
 pub const RUNNER_CODE_FIX_CAPABILITIES_FIELD: &str = "codeFixCapabilities";
 
-/// Max characters a single tool result may return directly into the model context.
-pub const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 /// Max characters a single `write_file` call may write to disk.
 pub const MAX_WRITE_FILE_CHARS: usize = 2_000_000;
 /// Default sandbox container image.
@@ -113,23 +111,6 @@ pub const WORKSPACE_TOOL_NAMES: &[&str] = &[
     "update_plan",
     "ask_question",
     "run_command",
-];
-
-/// All 13 core `/api/ai-agent*` backend endpoints (+ telemetry & queue-size helpers).
-pub const BACKEND_AI_AGENT_ENDPOINTS: &[&str] = &[
-    "/api/ai-agent/alive",
-    "/api/ai-agent-task/get-pending-task",
-    "/api/ai-agent-task/update-task-status",
-    "/api/ai-agent-data/get-exception-details",
-    "/api/ai-agent-data/get-code-repositories",
-    "/api/ai-agent-data/get-instrumentation-task-details",
-    "/api/ai-agent-data/get-github-task-details",
-    "/api/ai-agent-data/get-code-task-details",
-    "/api/ai-agent-data/get-repository-token",
-    "/api/ai-agent-data/open-pull-request",
-    "/api/ai-agent-data/record-pull-request",
-    "/api/ai-agent-data/post-github-review",
-    "/api/ai-agent-data/llm-completion",
 ];
 
 // ============================================================================

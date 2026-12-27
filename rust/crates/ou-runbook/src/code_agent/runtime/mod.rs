@@ -488,6 +488,7 @@ impl InHouseCodeAgent {
 
     /// Waits with `pause` before a failed model call is made again, in place of the clock: a
     /// test's, which records the wait and does not make it.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_retry_pause<F, W>(mut self, pause: F) -> Self
     where
         F: Fn(Duration) -> W + Send + Sync + 'static,
@@ -499,6 +500,7 @@ impl InHouseCodeAgent {
 
     /// Tells the server the run is still working every `interval` while it waits or a command
     /// runs, in place of [`KEEP_RUN_ALIVE_INTERVAL`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
         self.keep_alive_interval = interval.max(Duration::from_millis(1));
         self

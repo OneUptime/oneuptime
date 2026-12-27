@@ -155,6 +155,7 @@ pub(crate) enum AiAgentCheckIn {
 
 impl CodeFixBackendClient {
     /// Creates a new backend client pointing at `base_url`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn new(
         base_url: &str,
         agent_id: impl Into<String>,
@@ -560,24 +561,6 @@ impl CodeFixBackendClient {
         self.post_until_answered("/api/ai-agent-data/record-pull-request", payload)
             .await
             .map_err(|(_, err)| err)
-    }
-
-    /// 12. `POST /api/ai-agent-data/post-github-review`
-    pub async fn post_github_review(
-        &self,
-        task_id: &str,
-        body: &str,
-        event: &str,
-    ) -> Result<Value, CodeAgentError> {
-        self.post_endpoint(
-            "/api/ai-agent-data/post-github-review",
-            json!({
-                "taskId": task_id,
-                "body": body,
-                "event": event,
-            }),
-        )
-        .await
     }
 
     /// `POST /api/ai-agent-data/post-github-review` as Node's Runner sends it: the review's

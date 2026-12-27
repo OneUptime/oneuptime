@@ -206,11 +206,13 @@ impl WorkflowState {
     }
 
     /// Registers a bearer token representing an authenticated project member (for tests/adapters).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn register_member_token(&self, token: impl Into<String>, member: AuthenticatedMember) {
         self.member_tokens.lock().insert(token.into(), member);
     }
 
     /// Reads the reconciled cron schedule recorded for `workflow_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn reconciled_schedule(&self, workflow_id: &str) -> Option<Option<String>> {
         self.schedule_reconciler.lock().get(workflow_id).cloned()
     }

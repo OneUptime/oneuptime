@@ -52,15 +52,19 @@ pub use ingest_client::{
     RegisteredKubernetesAgentIdentity, RunnerHeartbeatReply, RunnerIngestClient,
     RunnerOtlpExporter,
 };
+#[cfg(any(test, feature = "testkit"))]
+pub use job_lifecycle::run_claimed_job_lifecycle;
 pub use job_lifecycle::{
-    build_metrics_router, poll_code_fix_work_once, run_claimed_job_lifecycle, CodeFixPollOutcome,
-    RunnerMetricsState, JOB_LEASE_MS, MAX_CONSECUTIVE_HEARTBEAT_FAILURES,
-    NOT_RUN_LEASE_LOST_MESSAGE, NOT_RUN_STOPPED_MESSAGE,
+    build_metrics_router, poll_code_fix_work_once, CodeFixPollOutcome, RunnerMetricsState,
+    JOB_LEASE_MS, MAX_CONSECUTIVE_HEARTBEAT_FAILURES, NOT_RUN_LEASE_LOST_MESSAGE,
+    NOT_RUN_STOPPED_MESSAGE,
 };
 pub use runtime_loop::RunnerRuntime;
+#[cfg(any(test, feature = "testkit"))]
+pub use step_executor::process_trust_roots;
 pub use step_executor::{
-    javascript_step_outcome, process_environment, process_trust_roots, truncate_bytes,
-    DefaultJsStepEvaluator, JsStepEvaluator, RunnerJsStepEvaluator, RunnerStepExecutor,
+    javascript_step_outcome, process_environment, truncate_bytes, DefaultJsStepEvaluator,
+    JsStepEvaluator, RunnerJsStepEvaluator, RunnerStepExecutor,
     GLOBAL_RUNNER_STEP_PROCESS_UNAVAILABLE_MESSAGE,
 };
 pub(crate) use step_executor::{
@@ -149,11 +153,6 @@ pub const RUNNER_ID_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set. Cre
 
 /// Node's words for a Runner started without its key (Runner/Config.ts).
 pub const RUNNER_KEY_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_KEY is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
-
-/// Retained message constant describing legacy Kubernetes-agent registration
-/// deprecation (charts 14.0.2–14.0.8 are now supported with a deprecation warning
-/// while operators upgrade to the Kubernetes AI agent).
-pub const KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set, and this Runner does not register as the Kubernetes agent's in-cluster Runner with ONEUPTIME_INGESTION_KEY and ONEUPTIME_KUBERNETES_CLUSTER_NAME. Upgrade the Kubernetes agent chart so the Kubernetes AI agent replaces this Runner, or create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
 
 /// Deprecation warning emitted when starting in legacy kubernetes-agent chart
 /// 14.0.2–14.0.8 registration mode (`ONEUPTIME_INGESTION_KEY` +
@@ -752,6 +751,7 @@ impl RunnerConfig {
     /// address, no shared Runner switch, then its id and key — or legacy
     /// kubernetes-agent registration credentials (returns `Uuid::nil()` and an
     /// empty key until `/runner-ingest/register-kubernetes-agent` issues them).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn validate_for_run(&self) -> Result<(Uuid, String), RunnerRuntimeError> {
         match self.validate_registration()? {
             RunnerRegistrationMode::Static {

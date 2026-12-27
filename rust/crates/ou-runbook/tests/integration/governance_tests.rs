@@ -2,15 +2,15 @@
 
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_runbook::{
-    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
+    build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key,
     is_webhook_secret_key_shape, redact_secrets, redact_secrets_with_env,
     runbook_input_variable_name, validate_runbook_inputs, AiCommandKillSwitch, AiCommandQuotaKind,
     GovernanceError, HourlyAiQuotaTracker, KubectlArgvGuard, KubectlCommandTier, KubectlPosture,
     RunbookInputsRefusal, RunbookStepType, RunnerJobOrigin, RunnerJobStatus, SecretRedactor,
-    CLAIM_NEXT_RUNNER_JOB_SQL, JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS,
-    MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR, MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR,
-    MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR, MAX_AI_REMEDIATION_PER_HOUR,
-    MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR, RUNBOOK_INPUTS_MAX_BYTES,
+    JOB_LEASE_MS, KUBECTL_DENIED_LONG_FLAGS, MAX_AI_DRY_RUN_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_INVESTIGATION_KUBECTL_PER_HOUR, MAX_AI_INVESTIGATION_RESOURCE_COMMAND_PER_HOUR,
+    MAX_AI_REMEDIATION_PER_HOUR, MAX_AI_REMEDIATION_RESOURCE_COMMAND_PER_HOUR,
+    RUNBOOK_INPUTS_MAX_BYTES,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -19,7 +19,6 @@ use uuid::Uuid;
 #[test]
 fn runner_job_lifecycle_origins_and_step_types() {
     assert_eq!(JOB_LEASE_MS, 30_000);
-    assert!(CLAIM_NEXT_RUNNER_JOB_SQL.contains("FOR UPDATE SKIP LOCKED"));
 
     assert!(!RunnerJobStatus::Pending.is_terminal());
     assert!(!RunnerJobStatus::Claimed.is_terminal());
@@ -29,24 +28,9 @@ fn runner_job_lifecycle_origins_and_step_types() {
     assert!(RunnerJobStatus::Cancelled.is_terminal());
     assert!(RunnerJobStatus::TimedOut.is_terminal());
 
-    assert!(RunnerJobStatus::Pending.can_transition_to(RunnerJobStatus::Claimed));
-    assert!(RunnerJobStatus::Pending.can_transition_to(RunnerJobStatus::Cancelled));
-    assert!(!RunnerJobStatus::Pending.can_transition_to(RunnerJobStatus::Completed));
-    assert!(RunnerJobStatus::Claimed.can_transition_to(RunnerJobStatus::Running));
-    assert!(RunnerJobStatus::Claimed.can_transition_to(RunnerJobStatus::Completed));
-    assert!(RunnerJobStatus::Running.can_transition_to(RunnerJobStatus::Completed));
-    assert!(RunnerJobStatus::Running.can_transition_to(RunnerJobStatus::Failed));
-    assert!(!RunnerJobStatus::Completed.can_transition_to(RunnerJobStatus::Running));
-    assert!(!RunnerJobStatus::Failed.can_transition_to(RunnerJobStatus::Pending));
-
     assert!(!RunnerJobOrigin::Runbook.is_ai_origin());
     assert!(RunnerJobOrigin::AiRemediation.is_ai_origin());
     assert!(RunnerJobOrigin::AiInvestigation.is_ai_origin());
-
-    assert!(RunbookStepType::Manual.is_worker_side());
-    assert!(RunbookStepType::HttpRequest.is_worker_side());
-    assert!(RunbookStepType::Ai.is_worker_side());
-    assert!(!RunbookStepType::Bash.is_worker_side());
 
     for st in [
         RunbookStepType::JavaScript,
@@ -58,8 +42,6 @@ fn runner_job_lifecycle_origins_and_step_types() {
     ] {
         assert!(st.is_runner_side());
     }
-    assert!(RunbookStepType::ResourceCommand.is_resource_agent_side());
-    assert!(!RunbookStepType::Kubectl.is_resource_agent_side());
 
     assert!(RunbookStepType::JavaScript.is_global_runner_allowed());
     assert!(!RunbookStepType::Bash.is_global_runner_allowed());
@@ -143,7 +125,6 @@ fn kill_switch_and_all_five_hourly_ai_command_ceilings() -> Result<(), Box<dyn s
         for _ in 0..expected_limit {
             tracker.try_consume(project_a, kind, t0)?;
         }
-        assert_eq!(tracker.current_count(project_a, kind, t0), expected_limit);
         let overflow = tracker.try_consume(project_a, kind, t0);
         assert_eq!(
             overflow,
@@ -158,21 +139,10 @@ fn kill_switch_and_all_five_hourly_ai_command_ceilings() -> Result<(), Box<dyn s
 
     // After 1 hour + 1 second, project A's window resets cleanly.
     let t1 = t0 + ChronoDuration::seconds(3601);
-    assert_eq!(
-        tracker.current_count(project_a, AiCommandQuotaKind::AiRemediation, t1),
-        0
-    );
     assert!(tracker
         .try_consume(project_a, AiCommandQuotaKind::AiRemediation, t1)
         .is_ok());
     Ok(())
-}
-
-#[test]
-fn a_glob_matches_whole_texts() {
-    assert!(glob_match("a*b?c", "axxxbyc"));
-    assert!(!glob_match("a*b?c", "axxxbyd"));
-    assert!(glob_match("***", "anything"));
 }
 
 #[test]

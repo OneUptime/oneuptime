@@ -99,15 +99,6 @@ impl RunbookVariableReference {
         format!("{}:{}", self.scope.as_str(), self.name)
     }
 
-    /// Formats the canonical placeholder (`{{global.variables.NAME}}` or `{{local.variables.NAME}}`).
-    pub fn format_placeholder(&self) -> String {
-        let prefix = match self.scope {
-            RunbookVariableScope::Global => GLOBAL_VARIABLE_PREFIX,
-            RunbookVariableScope::Local => LOCAL_VARIABLE_PREFIX,
-        };
-        format!("{{{{{prefix}{}}}}}", self.name)
-    }
-
     /// Where the variable's value is changed (`whereVariableIsKept`).
     pub(crate) fn kept_under(&self) -> &'static str {
         match self.scope {

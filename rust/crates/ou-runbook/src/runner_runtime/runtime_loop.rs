@@ -130,6 +130,7 @@ impl RunnerRuntime {
 
     /// Applies the raises its heartbeats are answered with to `switch`'s logs
     /// rather than this process's (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_raised_logs(mut self, switch: LogLevelSwitch) -> Self {
         self.raised_logs = Some(switch);
         self
@@ -151,6 +152,7 @@ impl RunnerRuntime {
     }
 
     /// Overrides the `PollCodeFixWork` polling interval (defaults to 60 seconds).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_code_fix_poll_interval(mut self, interval: Duration) -> Self {
         self.code_fix_poll_interval = interval.max(Duration::from_millis(25));
         self
@@ -158,12 +160,14 @@ impl RunnerRuntime {
 
     /// Looks for the workspaces a killed Runner left behind this often, rather than every hour
     /// (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_workspace_sweep_interval(mut self, interval: Duration) -> Self {
         self.workspace_sweep_interval = interval.max(Duration::from_millis(25));
         self
     }
 
     /// Returns shared metrics state.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn metrics(&self) -> Arc<RunnerMetricsState> {
         self.metrics.clone()
     }

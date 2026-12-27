@@ -113,6 +113,7 @@ impl LogBuffer {
     }
 
     /// Total UTF-8 bytes currently retained.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn bytes_used(&self) -> usize {
         self.bytes_used
     }
@@ -339,6 +340,7 @@ impl TimerManager {
     }
 
     /// Current active timer count.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn active_count(&self) -> usize {
         self.active.lock().len()
     }

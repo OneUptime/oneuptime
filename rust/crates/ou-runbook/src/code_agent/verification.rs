@@ -1,10 +1,14 @@
 //! `AgentLoopDetector` and `BuildVerification`.
 
 use super::*;
+#[cfg(any(test, feature = "testkit"))]
 use crate::governance::SecretRedactor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(any(test, feature = "testkit"))]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "testkit"))]
 use std::path::Path;
 use std::time::Duration;
 
@@ -222,6 +226,7 @@ pub struct BuildVerificationReport {
 }
 
 /// Runs repository setup, build, and test verification commands through `RunnerSandboxDriver`.
+#[cfg(any(test, feature = "testkit"))]
 #[allow(clippy::too_many_arguments)]
 pub fn run_build_verification<'a>(
     driver: &'a RunnerSandboxDriver,
@@ -247,6 +252,7 @@ pub fn run_build_verification<'a>(
     ))
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) async fn verify_build(
     driver: &RunnerSandboxDriver,
     workspace_dir: &Path,

@@ -245,10 +245,6 @@ async fn a_heartbeat_records_the_version_the_runner_sends_as_agent_version() -> 
     assert_eq!(runner.host_info, json!({ "hostname": "runner-1" }));
     assert_eq!(runner.connection_status, RunnerConnectionStatus::Connected);
     assert!(runner.last_alive.is_some());
-    assert_eq!(
-        ingress.engine.get_runner_status(id),
-        Some(RunnerConnectionStatus::Connected)
-    );
 
     // `version` is not Node's field, an empty version is none, and host
     // information that is not an object is not kept: what was known stays.

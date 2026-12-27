@@ -233,10 +233,6 @@ async fn step_stuck_after_is_preserved_and_overall_and_lease_timeouts_are_enforc
         "Unclaimed tick must preserve step stuck_after deadline"
     );
 
-    // Stuck-execution sweeper at t0 + 12m must NOT kill a 20m claim wait!
-    let sweep = engine.sweep_timeout_stuck_executions(t0 + ChronoDuration::minutes(12));
-    assert_eq!(sweep.affected_count, 0);
-
     // Runner claims the job at t0 + 2m with 60s execution timeout, and keeps heartbeating!
     let t_claim = t0 + ChronoDuration::minutes(2);
     let claimed = engine

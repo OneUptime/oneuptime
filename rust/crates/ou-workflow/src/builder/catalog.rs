@@ -7,7 +7,6 @@
 //! reads of them that `Scripts/RustCodegen/GenerateWorkflowComponentCatalog.js` writes from
 //! `ComponentCatalogForServer.ts`, and a test of the Builder's holds it to them.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::LazyLock;
@@ -292,11 +291,6 @@ pub fn catalog() -> &'static Catalog {
 /// The component of this id (`getWorkflowComponent`).
 pub fn component(id: &str) -> Option<&'static Component> {
     catalog().component(id)
-}
-
-/// Orders two titles as the search's tie-break does (`localeCompare`).
-pub fn title_order(a: &str, b: &str) -> Ordering {
-    super::locale_compare(a, b)
 }
 
 #[cfg(test)]

@@ -116,6 +116,7 @@ impl CodeFixTaskLog {
     }
 
     /// A `Debug` line.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn debug(&self, message: impl AsRef<str>) {
         self.write(TaskLogSeverity::Debug, message.as_ref(), None);
     }
@@ -220,6 +221,7 @@ impl CodeFixTaskLogger {
 
 /// Reads the next line of a log made with [`CodeFixTaskLog::to_channel`] (a flush request
 /// is answered and passed over).
+#[cfg(any(test, feature = "testkit"))]
 pub async fn next_line(rx: &mut mpsc::UnboundedReceiver<OutgoingLine>) -> Option<TaskLogLine> {
     while let Some(OutgoingLine(item)) = rx.recv().await {
         match item {

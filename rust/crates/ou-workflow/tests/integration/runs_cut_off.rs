@@ -17,7 +17,6 @@ use ou_jobs::PgJobQueue;
 use ou_workers::cron::{WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
     InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, JobDeadline,
-    NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
@@ -168,9 +167,7 @@ pub(crate) async fn work(
         ..SsrfPolicy::default()
     };
     Arc::new(WorkflowJobExecutor::new(Arc::new(engine))).register_on(&runtime);
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     let settings = DriverSettings {
         lock_duration: Some(lease),
         stalled_check_every: Some(look_for_lost),

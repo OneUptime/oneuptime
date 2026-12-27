@@ -6,7 +6,9 @@
 //! HMAC, `#14459` Finding 4).
 
 use crate::error::SandboxError;
+#[cfg(any(test, feature = "testkit"))]
 use chrono::Utc;
+#[cfg(any(test, feature = "testkit"))]
 use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
 use md5::Md5;
@@ -655,6 +657,7 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, SandboxError> {
 }
 
 /// Generates an RFC 6238 TOTP code (HMAC-SHA1) from a Base32-encoded secret.
+#[cfg(any(test, feature = "testkit"))]
 pub fn generate_totp_code(
     secret_base32: &str,
     unix_secs: u64,
@@ -711,9 +714,11 @@ pub trait TotpProvider: Send + Sync + Debug {
 
 /// Default RFC 6238 TOTP provider interpreting the argument directly as a Base32 secret
 /// (30-second period, 6 digits, current UTC wall-clock time).
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DefaultTotpProvider;
 
+#[cfg(any(test, feature = "testkit"))]
 impl TotpProvider for DefaultTotpProvider {
     fn get_code(&self, secret_or_name: &str) -> Result<String, SandboxError> {
         let now_secs = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);

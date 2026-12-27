@@ -544,6 +544,7 @@ fn bridge_response(
 
 /// Resolves the effective absolute `http://` or `https://` URL for an `axios` call,
 /// matching `VMHttpBridge.resolveEffectiveRequestUrl` semantics.
+#[cfg(any(test, feature = "testkit"))]
 pub fn resolve_effective_request_url(
     method: &str,
     positional_url: Option<&str>,
@@ -1316,6 +1317,7 @@ impl HttpBudgetTracker {
     }
 
     /// Current number of active in-flight HTTP requests.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn active_requests(&self) -> usize {
         self.in_flight.load(Ordering::SeqCst)
     }

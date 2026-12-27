@@ -745,16 +745,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     bad_http.payload = json!({ "url": "http://169.254.169.254/latest/meta-data/" });
     assert!(!strict_worker.execute_http_step(&bad_http).await.success);
 
-    // Claim timeout expiry & Recovery Sweepers (all 4 crons)
-    let sched_summary = engine.sweep_start_scheduled_runs(t0).await;
-    assert_eq!(sched_summary.affected_count, 1);
-    let sched_exec_id = sched_summary.affected_ids[0];
-    // Requeue lost scheduled runs after 6 minutes
-    let lost_summary = engine
-        .sweep_requeue_lost_scheduled_runs(t0 + ChronoDuration::minutes(6))
-        .await;
-    assert!(lost_summary.affected_ids.contains(&sched_exec_id));
-
     // Park a bash-only execution and let its claim timeout expire
     let rb_park_id = Uuid::new_v4();
     let mut park_step = make_step("p1", RunbookStepType::Bash);
@@ -801,39 +791,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     assert_eq!(
         engine.get_job(timed_job_id).map(|j| j.status),
         Some(RunnerJobStatus::TimedOut)
-    );
-
-    // TimeoutStuckExecutions sweeper catches stuck WaitingOnRunner past stuck_after
-    let stuck_exec = engine
-        .start_execution(
-            StartRunbookRequest {
-                runbook_id: rb_park_id,
-                project_id,
-                trigger_type: RunbookTriggerType::Manual,
-                trigger_details: None,
-                inputs_body: None,
-                raw_body_len: None,
-                incident_id: None,
-                alert_id: None,
-                scheduled_maintenance_id: None,
-                triggered_by_user_id: None,
-            },
-            t0,
-        )
-        .await?;
-    let _ = engine.run_execution(stuck_exec.id, t0).await?;
-    let stuck_sum = engine.sweep_timeout_stuck_executions(t0 + ChronoDuration::hours(2));
-    assert!(stuck_sum.affected_ids.contains(&stuck_exec.id));
-
-    // Runner:UpdateLiveStatus marks stale connected runners Disconnected after the 5-minute alive window (#14332)
-    engine.record_runner_heartbeat(runner_id, t0, RunnerConnectionStatus::Connected);
-    let still_alive = engine.sweep_update_live_status(t0 + ChronoDuration::minutes(4));
-    assert!(!still_alive.affected_ids.contains(&runner_id));
-    let live_sum = engine.sweep_update_live_status(t0 + ChronoDuration::minutes(6));
-    assert!(live_sum.affected_ids.contains(&runner_id));
-    assert_eq!(
-        engine.get_runner_status(runner_id),
-        Some(RunnerConnectionStatus::Disconnected)
     );
 
     // Exercise ManualStepAction::Skip as well

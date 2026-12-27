@@ -8,6 +8,10 @@ description = "Bounded zero-unsafe JavaScript execution sandbox enforcing ADR-00
 [lints]
 workspace = true
 
+[features]
+# What tests alone use: other crates' tests, and the test programs of this one, turn it on.
+testkit = []
+
 [dependencies]
 ou-config.workspace = true
 async-trait.workspace = true
@@ -45,6 +49,7 @@ flate2.workspace = true
 # A test run again in a child process, NODE_EXTRA_CA_CERTS set, and the TLS of the server's programs.
 ou-http-kit = { workspace = true, features = ["openssl", "testing"] }
 # HTTPS servers for the tests, with certificates made when they run.
+ou-sandbox = { path = ".", features = ["testkit"] }
 rcgen.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true

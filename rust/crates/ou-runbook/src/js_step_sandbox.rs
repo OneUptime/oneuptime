@@ -92,6 +92,7 @@ impl StepSandboxPrograms {
 
     /// None of them, as for a Runner run from its sources: each step in a process of its own, as
     /// the Runner's user, on its network.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn none() -> Self {
         Self {
             launcher: None,
@@ -529,12 +530,8 @@ impl SandboxIdentityPool {
         state.in_use.remove(&uid);
     }
 
-    /// Whether no step will run as `uid` again.
-    pub fn is_quarantined(&self, uid: u32) -> bool {
-        self.state.lock().quarantined.contains(&uid)
-    }
-
     /// How many users running steps hold.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn active_count(&self) -> usize {
         self.state.lock().in_use.len()
     }
@@ -543,6 +540,13 @@ impl SandboxIdentityPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl SandboxIdentityPool {
+        /// Whether no step will run as `uid` again.
+        fn is_quarantined(&self, uid: u32) -> bool {
+            self.state.lock().quarantined.contains(&uid)
+        }
+    }
 
     #[test]
     fn a_step_gets_a_user_of_its_own_only_where_the_launchers_check_passes() {

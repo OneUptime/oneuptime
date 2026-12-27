@@ -35,23 +35,6 @@ impl PgRunbookStore {
         Ok(Some(self.row_to_runner(&row)?))
     }
 
-    /// Resolves which Runner may execute a runbook step following Node's
-    /// `decideRunnerByDefaultOrder` (`packages/Common/Types/Runner/RunnerChoice.ts`):
-    /// picked project Runner -> project default Runner -> Global Runner (only when the
-    /// step type permits it, `Project.useGlobalRunners` is true, and a global Runner
-    /// that can run runbooks exists). Picking a Global Runner UUID resolves through the
-    /// Global Runner path (never `Custom(rid)`), enforcing Bash/SSH/Kubernetes refusal,
-    /// `Project.useGlobalRunners`, global timeout clamping, and global concurrency caps (`A4-T6-09`).
-    pub async fn resolve_step_runner(
-        &self,
-        project_id: Uuid,
-        step_type: RunbookStepType,
-        chosen_runner_id: Option<Uuid>,
-    ) -> Result<StepRunnerResolution, PgRunbookStoreError> {
-        self.resolve_step_runner_choice(project_id, step_type, chosen_runner_id, false)
-            .await
-    }
-
     /// Resolves which Runner may execute a runbook step, honoring explicit `"global"` choice
     /// (`picked_global_choice == true`) as well as Global Runner UUIDs (`A4-T6-09`).
     pub async fn resolve_step_runner_choice(
@@ -727,6 +710,7 @@ impl PgRunbookStore {
 
     /// Inserts or updates a `RunnerJob` in PostgreSQL, never regressing a `Claimed`/`Running`
     /// job back to `Pending` or wiping an active lease (`A4-T6-03`).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn upsert_job(
         &self,
         job: &RunnerJob,

@@ -1115,11 +1115,11 @@ async fn seed_incident_prereqs(pool: &PgPool, project: &str) -> Fallible<(String
 }
 
 /// Regression test for #16367 (`R2-T7-02`): under `BILLING_ENABLED=true`, `resolve_run_principal`
-/// populates `plan`, `is_subscription_unpaid`, and `run_as_audit` on `RunPrincipal` (both when
+/// populates `plan`, `is_subscription_unpaid`, and the grant on `RunPrincipal` (both when
 /// `PgWorkflowStore` has `AuthResolver` attached and when running in the background worker without
 /// `AuthResolver`).
 #[tokio::test]
-async fn workflow_execution_populates_billing_plan_unpaid_flag_and_run_as_audit() -> TestResult {
+async fn workflow_execution_populates_billing_plan_unpaid_flag_and_grant() -> TestResult {
     let Some((_database, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1385,9 +1385,9 @@ impl BaseModelStore for CapturingModelStore {
 }
 
 /// Regression test for #16367 (`R2-T7-02`): live `WorkflowEngine::execute` populates `plan`,
-/// `is_subscription_unpaid`, and `run_as_audit` on the `RunPrincipal` passed to BaseModel steps.
+/// `is_subscription_unpaid`, and the grant on the `RunPrincipal` passed to BaseModel steps.
 #[tokio::test]
-async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() -> TestResult {
+async fn workflow_engine_passes_plan_unpaid_and_grant_to_model_store() -> TestResult {
     let captured = Arc::new(CapturingModelStore::default());
     let mem_store = Arc::new(ou_workflow::InMemoryWorkflowStore::default());
     let proj_id = Uuid::new_v4().to_string();
@@ -1453,21 +1453,14 @@ async fn workflow_engine_passes_plan_unpaid_and_run_as_audit_to_model_store() ->
     assert_eq!(seen.plan, Some(PlanType::Enterprise));
     assert!(!seen.is_subscription_unpaid);
     assert_eq!(
-        seen.run_as_audit(),
-        RunAsAudit {
+        seen.grant.as_ref().map(RunAsGrant::audit),
+        Some(RunAsAudit {
             run_as: "ProjectOwner".to_string(),
             custom_role_name: None,
             given_by_user_id: None,
             given_by_api_key_id: None,
             given_by_name: None,
-        }
-    );
-    assert_eq!(
-        RunPrincipal::default().run_as_audit(),
-        RunAsAudit {
-            run_as: "Default".to_string(),
-            ..RunAsAudit::default()
-        }
+        })
     );
 
     Ok(())

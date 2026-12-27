@@ -43,12 +43,14 @@ impl RunbookQueueDispatcher for PgRunbookQueueDispatcher {
 }
 
 /// In-memory queue dispatcher supporting failure injection for rollback tests.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Default)]
 pub struct InMemoryRunbookQueue {
     jobs: RwLock<Vec<QueuedRunbookJob>>,
     fail_next: RwLock<Option<String>>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl InMemoryRunbookQueue {
     /// Creates an empty queue.
     pub fn new() -> Self {
@@ -71,6 +73,7 @@ impl InMemoryRunbookQueue {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[async_trait]
 impl RunbookQueueDispatcher for InMemoryRunbookQueue {
     async fn enqueue(&self, job: QueuedRunbookJob) -> Result<(), String> {

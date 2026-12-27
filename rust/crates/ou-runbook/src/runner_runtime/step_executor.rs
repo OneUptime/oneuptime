@@ -163,6 +163,7 @@ pub fn javascript_step_outcome(result: SandboxResult) -> RunnerJobResult {
 
 /// The certificates this process trusts, which a step's HTTPS requests trust where nothing
 /// else is said.
+#[cfg(any(test, feature = "testkit"))]
 pub fn process_trust_roots() -> TrustRoots {
     TrustRoots::of_process()
 }
@@ -205,7 +206,7 @@ impl RunnerJsStepEvaluator {
     }
 
     /// The same, a global Runner's steps each in a process `command` starts.
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "testkit")))]
     pub fn with_step_process(
         trust_roots: TrustRoots,
         command: crate::js_step_process::StepProcessCommand,

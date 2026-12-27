@@ -837,6 +837,7 @@ impl RunnerSandboxDriver {
 
     /// The engine and the arguments that run `command` in a hardened container of its own,
     /// without a network. Refuses host mode, and settings that cannot be used.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn build_container_argv(
         &self,
         workspace_dir: &Path,

@@ -1465,14 +1465,7 @@ async fn the_worker_runtime_hands_a_runs_job_to_its_runner() -> TestResult {
             }
         }),
     );
-    runtime
-        .boot(
-            true,
-            true,
-            &ou_workers::execution::NoopBootMigrationHooks,
-            &[],
-        )
-        .await?;
+    runtime.open_boot_gate(true, true)?;
     let app = App::wire(
         database,
         pool.clone(),
