@@ -38,13 +38,12 @@ use crate::rules::{
 };
 use crate::sla::{IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
 use crate::sla_breach_notice::{self, MissedDeadline, TELL_OWNERS_OF_BREACH_JOB};
-use crate::sla_note_reminder;
 use crate::state::{is_acknowledged_among, is_resolved_among, StateDefinition};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::automatic_records::AutomaticRecord;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{CreateBy, InteractionProps};
+use ou_db_pg::CreateBy;
 use ou_model_hooks::DashboardUrl;
 use ou_runtime::job_failures::one_failed;
 use ou_workers::catalog::{
@@ -61,10 +60,12 @@ use uuid::Uuid;
 
 mod episodes;
 mod recurring_maintenance;
+mod sla_notes;
 
 pub(crate) use episodes::acknowledge_episodes_of;
 pub use episodes::{auto_resolve_episodes, resolve_inactive_episodes};
 pub use recurring_maintenance::schedule_recurring_maintenance_events;
+pub use sla_notes::send_sla_note_reminders;
 const PAGE_SIZE: i64 = 200;
 
 /// Job names owned and overridden by `ou-domain-incidents`.
@@ -526,231 +527,3 @@ pub async fn check_sla_breaches(
 
     Ok(updated)
 }
-
-/// Posts periodic internal and public SLA note reminders through `deps.service.create` so
-/// public note approval policies, feed entries, and status page subscriber notifications execute
-/// cleanly. Skips resolved incidents (by state order) and skips public reminders on private
-/// incidents, with per-SLA error isolation. Each note is the rule's template, or Node's, with
-/// its placeholders filled (`sla_note_reminder`); its owners are not told of it, and a public
-/// one tells subscribers as its incident says, as in Node.
-pub async fn send_sla_note_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let mut after_id: Option<Uuid> = None;
-    let mut sent = 0u64;
-
-    let internal_tbl = find_table("IncidentInternalNote")
-        .ok_or_else(|| HandlerError::Failed("IncidentInternalNote table missing".to_string()))?;
-    let public_tbl = find_table("IncidentPublicNote")
-        .ok_or_else(|| HandlerError::Failed("IncidentPublicNote table missing".to_string()))?;
-
-    loop {
-        if deadline.has_passed() {
-            break;
-        }
-        let rows = sqlx::query(
-            r#"SELECT s."_id", s."projectId", s."incidentId", s."slaStartedAt",
-                      s."lastInternalNoteReminderSentAt", s."lastPublicNoteReminderSentAt",
-                      s."status" AS "slaStatus", s."responseDeadline", s."resolutionDeadline",
-                      s."respondedAt", i."currentIncidentStateId", i."title" AS "incidentTitle",
-                      i."incidentNumber", i."incidentNumberWithPrefix",
-                      COALESCE(i."isPrivate", FALSE) AS "isPrivate",
-                      r."internalNoteReminderIntervalInMinutes",
-                      r."publicNoteReminderIntervalInMinutes",
-                      r."internalNoteReminderTemplate",
-                      r."publicNoteReminderTemplate"
-               FROM "IncidentSla" s
-               JOIN "Incident" i ON i."_id" = s."incidentId" AND i."deletedAt" IS NULL
-               JOIN "IncidentSlaRule" r ON r."_id" = s."incidentSlaRuleId" AND r."deletedAt" IS NULL
-               WHERE s."deletedAt" IS NULL
-                 AND s."status" <> 'Met'
-                 AND s."resolvedAt" IS NULL
-                 AND (
-                     COALESCE(r."internalNoteReminderIntervalInMinutes", 0) > 0
-                     OR COALESCE(r."publicNoteReminderIntervalInMinutes", 0) > 0
-                 )
-                 AND ($1::uuid IS NULL OR s."_id" > $1)
-               ORDER BY s."_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(after_id)
-        .bind(PAGE_SIZE)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        if rows.is_empty() {
-            break;
-        }
-
-        for row in &rows {
-            let sla_id: Uuid = row.try_get("_id").map_err(failed)?;
-            after_id = Some(sla_id);
-            if deadline.has_passed() {
-                break;
-            }
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
-            let cur_state_id: Option<Uuid> = row.try_get("currentIncidentStateId").ok().flatten();
-            let incident_title: String = row.try_get("incidentTitle").unwrap_or_default();
-            let is_private: bool = row.try_get("isPrivate").unwrap_or(false);
-            let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
-            let last_internal: Option<DateTime<Utc>> =
-                row.try_get("lastInternalNoteReminderSentAt").ok().flatten();
-            let last_public: Option<DateTime<Utc>> =
-                row.try_get("lastPublicNoteReminderSentAt").ok().flatten();
-            let internal_mins: Option<i32> = row
-                .try_get("internalNoteReminderIntervalInMinutes")
-                .ok()
-                .flatten();
-            let public_mins: Option<i32> = row
-                .try_get("publicNoteReminderIntervalInMinutes")
-                .ok()
-                .flatten();
-            let internal_tpl: Option<String> =
-                row.try_get("internalNoteReminderTemplate").ok().flatten();
-            let public_tpl: Option<String> =
-                row.try_get("publicNoteReminderTemplate").ok().flatten();
-            let incident_number: Option<i32> = row.try_get("incidentNumber").ok().flatten();
-            let number_with_prefix: Option<String> =
-                row.try_get("incidentNumberWithPrefix").ok().flatten();
-            // What the notes' placeholders read (Node's `processTemplate`).
-            let facts = sla_note_reminder::NoteFacts {
-                incident_title: incident_title.clone(),
-                incident_number: sla_note_reminder::incident_number_text(
-                    incident_number,
-                    number_with_prefix.as_deref(),
-                ),
-                sla_status: row
-                    .try_get::<Option<String>, _>("slaStatus")
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                sla_started_at: row.try_get("slaStartedAt").ok().flatten(),
-                response_deadline: row.try_get("responseDeadline").ok().flatten(),
-                resolution_deadline: row.try_get("resolutionDeadline").ok().flatten(),
-                responded_at: row.try_get("respondedAt").ok().flatten(),
-            };
-
-            let res: Result<u64, String> = async {
-                let states = load_state_definitions(&deps.pool, "IncidentState", project_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if cur_state_id.is_some_and(|sid| is_resolved_among(&states, &sid.to_string())) {
-                    return Ok(0);
-                }
-
-                let mut posted = 0u64;
-                if let Some(mins) = internal_mins.filter(|&m| m > 0) {
-                    let anchor = last_internal.unwrap_or(sla_started_at);
-                    if now >= anchor + ChronoDuration::minutes(i64::from(mins)) {
-                        let note_body = sla_note_reminder::fill_template(
-                            sla_note_reminder::template_or(
-                                internal_tpl.as_deref(),
-                                sla_note_reminder::DEFAULT_INTERNAL_NOTE_TEMPLATE,
-                            ),
-                            &facts,
-                            now,
-                        );
-                        let mut note_row = Map::new();
-                        note_row.insert("projectId".to_string(), json!(project_id.to_string()));
-                        note_row.insert("incidentId".to_string(), json!(incident_id.to_string()));
-                        note_row.insert("note".to_string(), json!(note_body));
-                        // Posted by OneUptime itself: its owners are not told of it, as Node
-                        // marks it.
-                        note_row.insert("isOwnerNotified".to_string(), json!(true));
-                        deps.service
-                            .create(internal_tbl, note_row, &root(), Vec::new())
-                            .await
-                            .map_err(|e| e.to_string())?;
-
-                        let reminded = [("lastInternalNoteReminderSentAt", json!(now))];
-                        deps.service
-                            .write_columns("IncidentSla", sla_id, reminded)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        posted = posted.saturating_add(1);
-                    }
-                }
-
-                if !is_private {
-                    if let Some(mins) = public_mins.filter(|&m| m > 0) {
-                        let anchor = last_public.unwrap_or(sla_started_at);
-                        if now >= anchor + ChronoDuration::minutes(i64::from(mins)) {
-                            // Node's public read selects the number without its prefix.
-                            let public_facts = sla_note_reminder::NoteFacts {
-                                incident_number: sla_note_reminder::incident_number_text(
-                                    incident_number,
-                                    None,
-                                ),
-                                ..facts.clone()
-                            };
-                            let note_body = sla_note_reminder::fill_template(
-                                sla_note_reminder::template_or(
-                                    public_tpl.as_deref(),
-                                    sla_note_reminder::DEFAULT_PUBLIC_NOTE_TEMPLATE,
-                                ),
-                                &public_facts,
-                                now,
-                            );
-                            let mut note_row = Map::new();
-                            note_row.insert("projectId".to_string(), json!(project_id.to_string()));
-                            note_row
-                                .insert("incidentId".to_string(), json!(incident_id.to_string()));
-                            note_row.insert("note".to_string(), json!(note_body));
-                            note_row.insert("isOwnerNotified".to_string(), json!(true));
-                            // No time of its own: posted now, or when an approver approves it;
-                            // and its subscribers are told as its incident says
-                            // (`IncidentPublicNoteService.onBeforeCreate`).
-                            deps.service
-                                .create(public_tbl, note_row, &root(), Vec::new())
-                                .await
-                                .map_err(|e| e.to_string())?;
-
-                            let reminded = [("lastPublicNoteReminderSentAt", json!(now))];
-                            deps.service
-                                .write_columns("IncidentSla", sla_id, reminded)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            posted = posted.saturating_add(1);
-                        }
-                    }
-                }
-
-                Ok(posted)
-            }
-            .await;
-
-            match res {
-                Ok(n) => sent = sent.saturating_add(n),
-                Err(err) => {
-                    tracing::error!(
-                        sla_id = %sla_id,
-                        incident_id = %incident_id,
-                        error = %err,
-                        "SendNoteReminders failed for SLA; continuing"
-                    );
-                    one_failed("incident SLAs", &err);
-                }
-            }
-        }
-
-        if i64::try_from(rows.len()).unwrap_or(0) < PAGE_SIZE {
-            break;
-        }
-    }
-
-    Ok(sent)
-}
-
-// ============================================================================
-// 6. Unresolved Reminder Notifications (`#14419` Finding 6)
-// ============================================================================
-
-// Keep unused InteractionProps import check clean (used via `root()`).
-const _: fn() -> InteractionProps = root;
