@@ -69,7 +69,8 @@ use access::{
 use edit_validation::policy_sentence;
 pub(super) use overlap::name_in_project;
 use overlap::{
-    adds_time, edit_refusal, is_same_minute, refuse_overlap, OverrideTimes, TimesChange,
+    adds_time, edit_refusal, is_same_minute, refuse_overlap, still_covering_after_removal,
+    OverrideTimes, TimesChange,
 };
 /// Manage On-Call Policy User Overrides for Own Team (`USER_OVERRIDE_TEAM_PERMISSION`).
 pub const USER_OVERRIDE_TEAM_PERMISSION: &str = "ManageTeamOnCallDutyPolicyUserOverride";

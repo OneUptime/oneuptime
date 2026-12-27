@@ -164,7 +164,9 @@ impl UserOverrideHooks {
             .await;
     }
 
-    /// The policy's feed and channels hear of an override removed.
+    /// The policy's feed and channels hear of an override removed. When another override (such as
+    /// a project-wide one) still covers the person for part of the time the removed override had
+    /// left, both say who covers them now and until when.
     pub(super) async fn tell_removed(
         &self,
         service: &PgService,
@@ -177,11 +179,49 @@ impl UserOverrideHooks {
         let project_id = before.project_id.as_str();
         let (policy_name, policy_link) = self.policy_of(project_id, policy_id).await;
         let away = self.person(service, &before.away_user_id, project_id).await;
+        let still = match &self.pool {
+            Some(pool) => still_covering_after_removal(pool, before, Utc::now()).await,
+            None => None,
+        };
+        let rest = match &still {
+            None => md(&["All alerts will be routed back to **", "**"], &[m(&away)]),
+            Some(remaining) => {
+                let cover_id = remaining.cover_user_id.map(|id| id.to_string());
+                let zones = self
+                    .timezones_of(
+                        &std::iter::once(before.away_user_id.as_str())
+                            .chain(cover_id.as_deref())
+                            .collect::<Vec<_>>(),
+                    )
+                    .await;
+                let until = Self::in_zones(remaining.ends_at, &zones);
+                match cover_id.as_deref() {
+                    Some(cover_id) => {
+                        let cover = self.person(service, cover_id, project_id).await;
+                        md(
+                            &[
+                                "Another override still routes alerts to **",
+                                "** until **",
+                                "**.",
+                            ],
+                            &[m(&cover), t(&until)],
+                        )
+                    }
+                    None => md(
+                        &[
+                            "Another override still skips their turns until **",
+                            "**, routing alerts to the next person in the rotation.",
+                        ],
+                        &[t(&until)],
+                    ),
+                }
+            }
+        };
         let markdown = policy_sentence(
             "❌ Removed a User Override Rule for user **",
             &away,
             (&policy_name, &policy_link),
-            md(&["All alerts will be routed back to **", "**"], &[m(&away)]),
+            rest,
         );
         self.write_feed(
             service,
@@ -191,10 +231,24 @@ impl UserOverrideHooks {
             author,
         )
         .await;
-        self.post_line(before, author, |line, _| {
-            chat_text::override_removed(line.policy, line.person)
-        })
-        .await;
+        match still {
+            None => {
+                self.post_line(before, author, |line, _| {
+                    chat_text::override_removed(line.policy, line.person)
+                })
+                .await;
+            }
+            Some(remaining) => {
+                let active = OverrideBefore {
+                    cover_user_id: remaining.cover_user_id.map(|id| id.to_string()),
+                    starts_at: remaining.starts_at,
+                    ends_at: remaining.ends_at,
+                    ..before.clone()
+                };
+                self.post_line(&active, author, chat_text::override_removed_still_covered)
+                    .await;
+            }
+        }
     }
 }
 

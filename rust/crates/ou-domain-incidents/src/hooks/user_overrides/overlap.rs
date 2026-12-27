@@ -296,6 +296,87 @@ async fn overlap_refusal(pool: &PgPool, conflict: &Conflict, props: &Interaction
     format!("{sentence} {USER_OVERRIDE_CONFLICT_WHAT_TO_DO}")
 }
 
+/// Another active override that still covers the away person after a policy override is removed.
+#[derive(Debug, Clone)]
+pub(super) struct StillCovering {
+    pub(super) cover_user_id: Option<Uuid>,
+    pub(super) starts_at: DateTime<Utc>,
+    pub(super) ends_at: DateTime<Utc>,
+}
+
+/// The override (global or on the same policy) with highest precedence that still covers
+/// `removed`'s person during any time `removed` had left from `now` onward, or `None`.
+pub(super) async fn still_covering_after_removal(
+    pool: &PgPool,
+    removed: &OverrideBefore,
+    now: DateTime<Utc>,
+) -> Option<StillCovering> {
+    let from = removed.starts_at.max(now);
+    if removed.ends_at <= from {
+        return None;
+    }
+    let (Ok(project), Ok(away)) = (
+        Uuid::parse_str(&removed.project_id),
+        Uuid::parse_str(&removed.away_user_id),
+    ) else {
+        return None;
+    };
+    let policy = removed
+        .policy_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let rows: Vec<ConflictRow> = sqlx::query_as(
+        r#"SELECT "_id", "overrideUserId", "routeAlertsToUserId", "onCallDutyPolicyId",
+               "startsAt", "endsAt", "createdAt"
+           FROM "OnCallDutyPolicyUserOverride"
+           WHERE "projectId" = $1 AND "overrideUserId" = $2
+             AND ("onCallDutyPolicyId" IS NULL OR "onCallDutyPolicyId" = $3)
+             AND "startsAt" < $4 AND "endsAt" > $5
+             AND "_id" <> $6
+             AND "deletedAt" IS NULL
+           ORDER BY "startsAt" ASC, "createdAt" ASC
+           LIMIT $7"#,
+    )
+    .bind(project)
+    .bind(away)
+    .bind(policy)
+    .bind(removed.ends_at)
+    .bind(from)
+    .bind(removed.id)
+    .bind(OVERLAP_CONFLICTS_READ)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let mut conflicts: Vec<Conflict> = rows
+        .into_iter()
+        .map(
+            |(id, away_user_id, cover_user_id, policy_id, starts_at, ends_at, created_at)| {
+                Conflict {
+                    id,
+                    away_user_id,
+                    cover_user_id,
+                    policy_id,
+                    starts_at,
+                    ends_at,
+                    created_at,
+                }
+            },
+        )
+        .collect();
+    conflicts.sort_by(|a, b| {
+        a.precedence()
+            .cmp(&b.precedence())
+            .then(a.starts_at.cmp(&b.starts_at))
+            .then(a.created_at.cmp(&b.created_at))
+            .then(a.id.to_string().cmp(&b.id.to_string()))
+    });
+    conflicts.into_iter().next().map(|found| StillCovering {
+        cover_user_id: found.cover_user_id,
+        starts_at: found.starts_at,
+        ends_at: found.ends_at,
+    })
+}
+
 /// Refuses `candidate` when another override of the same person in the same scope overlaps it.
 pub(super) async fn refuse_overlap(
     pool: &PgPool,

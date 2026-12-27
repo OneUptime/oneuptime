@@ -789,3 +789,139 @@ async fn off_hours_follow_the_schedule_s_setting_and_an_absence_as_they_are_save
         .map_err(|_| format!("nobody was told: {gap}"))?;
     Ok(())
 }
+
+/// Deleting a policy's own override while a global override still covers the person says who
+/// still covers them (or that their turns go to the next person in the rotation) and until when,
+/// in both the policy's feed and its channels (#20941).
+#[tokio::test]
+async fn removing_a_policy_override_while_a_global_one_covers_says_who_still_covers() -> TestResult
+{
+    let w = ou_testkit::or_skip!(world().await?);
+    let at = |at: DateTime<Utc>| {
+        let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        format!("{{{{DATE({at}, SHORT)}}}} at {{{{TIME({at})}}}}")
+    };
+
+    // 1. Global override names Bo to cover Ada for 6 hours; policy override names Cy for 2 hours.
+    let global_window = hours(0, 6);
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), global_window, true))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let global_id = answer["_id"].as_str().ok_or("missing _id")?.to_string();
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(CY), hours(0, 2), false))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let policy_ov = answer["_id"].as_str().ok_or("missing _id")?.to_string();
+    let _ = w.channels.take();
+
+    let (status, answer) = w
+        .send(
+            Method::DELETE,
+            &format!("{PATH}/{policy_ov}"),
+            "owner",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let feed = w.policy_feed().await?;
+    let removed_feed = feed
+        .iter()
+        .filter(|(kind, _)| kind == "UserOverrideRemoved")
+        .map(|(_, md)| md.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(removed_feed.len(), 1, "{feed:?}");
+    assert!(
+        removed_feed[0].contains(&format!(
+            "Another override still routes alerts to **[Bo Bear](https://{HOST}/dashboard/{PROJ}/users/{BO})** until **"
+        )),
+        "{}",
+        removed_feed[0]
+    );
+    assert!(
+        !removed_feed[0].contains("All alerts will be routed back to"),
+        "{}",
+        removed_feed[0]
+    );
+    let expected_chat = format!(
+        "❌ @olga removed an override on [Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY}): [Bo Bear](https://{HOST}/dashboard/{PROJ}/users/{BO}) still covers for [Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA}) until {}.",
+        at(global_window.1)
+    );
+    let saw_cover = async {
+        while !w.channels.take().iter().any(|message| {
+            message.update_kinds == Some(vec![WorkspaceUpdateKind::Overrides])
+                && message
+                    .markdown_by_workspace_type
+                    .iter()
+                    .any(|(_, says)| *says == expected_chat)
+        }) {
+            sleep(StdDuration::from_millis(20)).await;
+        }
+    };
+    timeout(StdDuration::from_secs(20), saw_cover)
+        .await
+        .map_err(|_| format!("expected channel post: {expected_chat}"))?;
+
+    // 2. Replace global override with a skip override (next person in rotation) and repeat.
+    let (status, answer) = w
+        .send(
+            Method::DELETE,
+            &format!("{PATH}/{global_id}"),
+            "owner",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let skip_window = hours(0, 5);
+    let (status, answer) = w.add("owner", body(ADA, None, skip_window, true)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(CY), hours(0, 2), false))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let policy_ov2 = answer["_id"].as_str().ok_or("missing _id")?.to_string();
+    let _ = w.channels.take();
+
+    let (status, answer) = w
+        .send(
+            Method::DELETE,
+            &format!("{PATH}/{policy_ov2}"),
+            "owner",
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let feed = w.policy_feed().await?;
+    let removed_feed: Vec<&str> = feed
+        .iter()
+        .filter(|(kind, _)| kind == "UserOverrideRemoved")
+        .map(|(_, md)| md.as_str())
+        .collect();
+    assert_eq!(removed_feed.len(), 2, "{feed:?}");
+    assert!(
+        removed_feed[1].contains("Another override still skips their turns until **")
+            && removed_feed[1].contains("routing alerts to the next person in the rotation."),
+        "{}",
+        removed_feed[1]
+    );
+    let expected_skip_chat = format!(
+        "❌ @olga removed an override on [Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY}): [Ada Lovelace](https://{HOST}/dashboard/{PROJ}/users/{ADA}) is still away until {}, and their turns go to the next person in the rotation.",
+        at(skip_window.1)
+    );
+    let saw_skip = async {
+        while !w.channels.take().iter().any(|message| {
+            message.update_kinds == Some(vec![WorkspaceUpdateKind::Overrides])
+                && message
+                    .markdown_by_workspace_type
+                    .iter()
+                    .any(|(_, says)| *says == expected_skip_chat)
+        }) {
+            sleep(StdDuration::from_millis(20)).await;
+        }
+    };
+    timeout(StdDuration::from_secs(20), saw_skip)
+        .await
+        .map_err(|_| format!("expected skip channel post: {expected_skip_chat}"))?;
+    Ok(())
+}
