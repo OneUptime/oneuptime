@@ -123,7 +123,7 @@ Leave it folded and the device is pinged only: the folded section says so in one
 | --- | --- | --- |
 | SNMP Version | V1, V2c or V3. | Yes, starts on V2c |
 | SNMP Community String | The v1 or v2c community string, such as `public`. | No: empty means ping only |
-| SNMP Port | The UDP port the agent listens on. | No, 161 by default |
+| SNMP Port | The UDP port the agent listens on. Left at 161, the port of the credential profile the device uses applies. | No, 161 by default |
 | SNMP Credential Profile | A saved credential set to use instead of typing credentials here. | No |
 @tab SNMPv3
 | Field | Description | Required |
@@ -237,6 +237,8 @@ flowchart TB
 
 The site step reads the device's own site and no further: a device in a Unit does not pick up a profile set on the Region above it. A site's default probe does reach down the tree, because a probe is copied onto the device once while credentials are read again on every poll; [Network Sites](/docs/monitor/network-sites#monitoring-defaults) has the details.
 
+The **SNMP Port** is the device's, not its credentials', so it holds whichever of them the device is walked with. A device whose port is left at 161 is walked on the port of the profile its credentials come from, and on 161 without a profile. Its **Settings** page says which port that is.
+
 ### The SNMP Credentials page
 
 **Network → Settings → SNMP Credentials** holds the project's credential profiles. A profile is one named set — a v1 or v2c community string, or a v3 user with its security level, protocols and keys — that any number of devices and sites point at. Nothing is copied onto the devices, so rotating a community string is one edit here, and every device that uses the profile picks up the new value on its next poll.
@@ -263,7 +265,7 @@ The **Devices** page shows a banner when the project holds devices on the bound-
 
 ### SNMPv3 Contexts
 
-An agent can answer several devices at one address, each in its own SNMPv3 context: a Brocade chassis with Virtual Fabrics answers each logical switch in the context `VF:` and its fabric ID. Add one device per logical switch at that address, with SNMP v3, and set each one's **SNMP v3 Context** on its **Settings** page; a device with no context is polled in the agent's default one. The context is the device's, not its credentials', so it holds whichever credential profile the device uses.
+An agent can answer several devices at one address, each in its own SNMPv3 context: a Brocade chassis with Virtual Fabrics answers each logical switch in the context `VF:` and its fabric ID. Add one device per logical switch at that address, with SNMP v3, and set each one's **SNMP v3 Context** on its **Settings** page; a device with no context is polled in the agent's default one. The context is the device's, not its credentials', so it holds whichever credential profile the device uses. The same goes for its **SNMP Port**, unless that is left at 161.
 
 A probe from before SNMPv3 contexts would poll the default context in its place, so until it is updated it only pings such a device. Each SNMPv3 trap names its context too, and is raised on the device polled in that context only; a trap in a context no device is polled in is logged as unmatched.
 

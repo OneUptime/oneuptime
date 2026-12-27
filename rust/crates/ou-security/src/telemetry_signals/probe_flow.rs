@@ -590,7 +590,7 @@ mod tests {
     fn polling(devices: &[String]) -> ProbeJob {
         let mut job = ProbeJob::default();
         for device in devices {
-            if let Some(target) = device_poll_target(Some(device), Some(161)) {
+            if let Some(target) = device_poll_target(device, 161) {
                 job.add_target(&target);
             }
         }

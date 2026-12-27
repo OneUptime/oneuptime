@@ -7,6 +7,9 @@
 //! 2. the credential profile the device names,
 //! 3. the default credential profile of the device's own site. A site above it is not asked.
 //!
+//! Where it is read is the device's own to say, whichever of them it is read with: its address, its
+//! SNMPv3 context and its port. The port of a credential profile is for the devices that say none.
+//!
 //! The traps of a device are read with every SNMPv3 login among them ([`SnmpV3Login`]).
 //!
 //! A server is upgraded before its probes, so everything here is written as the probes of the
@@ -26,6 +29,9 @@ use uuid::Uuid;
 
 /// The longest SNMPv3 user name (`MAX_SNMP_USER_NAME_LENGTH`).
 const MAX_SNMP_USER_NAME_LENGTH: usize = 32;
+
+/// The UDP port of SNMP, which devices and credential profiles are saved with that are given none.
+const SNMP_PORT: i32 = 161;
 
 /// How long a probe waits for one answer of a device, which has no setting for it.
 const SNMP_REQUEST_TIMEOUT_IN_MS: u32 = 5_000;
@@ -248,21 +254,20 @@ pub fn build_snmp_v3_auth(carrier: &SnmpCredentialCarrier) -> Option<Value> {
         .cloned()
 }
 
-/// Builds the `snmpMonitor` configuration object injected into a Network Device step
+/// How a probe reads `device` over SNMP with the credentials in `carrier`: the `snmpMonitor` of
+/// a poll, of a Network Device step and of a walk
 /// (`NetworkDeviceHydrationUtil.buildSnmpMonitorConfig`).
 pub fn build_snmp_monitor_config(
-    hostname: &str,
+    device: &SnmpDevice,
     carrier: &SnmpCredentialCarrier,
     oids: Vec<Value>,
     monitor_interfaces: bool,
-    snmp_v3_context_name: Option<&str>,
 ) -> Value {
     let version = snmp_version_for_probes(carrier.snmp_version.as_deref());
-    let port = carrier.snmp_port.filter(|&p| p > 0).unwrap_or(161);
 
     let mut config = Map::new();
-    config.insert("hostname".to_string(), Value::String(hostname.to_string()));
-    config.insert("port".to_string(), json!(port));
+    config.insert("hostname".to_string(), json!(device.hostname));
+    config.insert("port".to_string(), json!(device.port_with(carrier)));
     config.insert("snmpVersion".to_string(), json!(version));
     config.insert("timeout".to_string(), json!(SNMP_REQUEST_TIMEOUT_IN_MS));
     config.insert("oids".to_string(), Value::Array(oids));
@@ -282,7 +287,7 @@ pub fn build_snmp_monitor_config(
     }
     if let Some(mut v3_auth) = build_snmp_v3_auth(carrier) {
         if let (Some(context), Some(v3_obj)) = (
-            carrier.snmp_v3_context(snmp_v3_context_name),
+            carrier.snmp_v3_context(device.snmp_v3_context_name.as_deref()),
             v3_auth.as_object_mut(),
         ) {
             v3_obj.insert(
@@ -296,7 +301,7 @@ pub fn build_snmp_monitor_config(
 }
 
 /// How a network device's row says it is read over SNMP.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SnmpDevice {
     pub id: Uuid,
     pub project_id: Uuid,
@@ -304,7 +309,7 @@ pub struct SnmpDevice {
     pub hostname: String,
     /// The SNMPv3 context it is read in, a logical switch for example.
     pub snmp_v3_context_name: Option<String>,
-    /// Its own credentials, which may be none.
+    /// Its own credentials, which may be none, and its own port.
     pub own_credentials: SnmpCredentialCarrier,
     site_id: Option<Uuid>,
     credential_profile_id: Option<Uuid>,
@@ -338,6 +343,18 @@ impl SnmpDevice {
     pub fn inherits_credentials(&self) -> bool {
         !self.own_credentials.has_usable_credentials()
             && (self.credential_profile_id.is_some() || self.site_id.is_some())
+    }
+
+    /// The UDP port it is read on with `credentials`: its own, whoever's the credentials are, and
+    /// theirs when it has none. A device that was given none is saved with SNMP's usual port, so
+    /// that port counts as none.
+    fn port_with(&self, credentials: &SnmpCredentialCarrier) -> i32 {
+        let own = self.own_credentials.snmp_port;
+        [own.filter(|port| *port != SNMP_PORT), credentials.snmp_port]
+            .into_iter()
+            .flatten()
+            .find(|port| (1..=i32::from(u16::MAX)).contains(port))
+            .unwrap_or(SNMP_PORT)
     }
 }
 
@@ -463,6 +480,12 @@ impl InheritedSnmpCredentials {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// The UDP port `device` is read on with [its credentials](Self::credentials_of).
+    pub fn port_of(&self, device: &SnmpDevice) -> i32 {
+        let credentials = self.all_credentials_of(device).first().copied();
+        device.port_with(credentials.unwrap_or(&device.own_credentials))
     }
 
     /// The credentials of the profile `id` when they are usable, for a device or a site of
@@ -645,13 +668,7 @@ pub(crate) async fn hydrate_network_device_monitors_on(
             let credentials = inherited
                 .credentials_of(device)
                 .unwrap_or_else(|| device.own_credentials.clone());
-            let config = build_snmp_monitor_config(
-                &device.hostname,
-                &credentials,
-                oids,
-                monitor_interfaces,
-                device.snmp_v3_context_name.as_deref(),
-            );
+            let config = build_snmp_monitor_config(device, &credentials, oids, monitor_interfaces);
             if let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) {
                 data.insert("snmpMonitor".to_string(), config);
             }
@@ -665,6 +682,14 @@ pub(crate) async fn hydrate_network_device_monitors_on(
 mod tests {
     use super::*;
 
+    /// The device at `hostname`, with nothing else said.
+    fn device_at(hostname: &str) -> SnmpDevice {
+        SnmpDevice {
+            hostname: hostname.to_string(),
+            ..SnmpDevice::default()
+        }
+    }
+
     #[test]
     fn builds_snmp_v2c_and_v3_configs_with_context_name() {
         let v2 = SnmpCredentialCarrier {
@@ -674,8 +699,8 @@ mod tests {
             ..Default::default()
         };
         assert!(v2.has_usable_credentials());
-        let cfg =
-            build_snmp_monitor_config("switch-01.lan", &v2, vec![json!("1.3.6.1")], true, None);
+        let switch = device_at("switch-01.lan");
+        let cfg = build_snmp_monitor_config(&switch, &v2, vec![json!("1.3.6.1")], true);
         assert_eq!(cfg["hostname"], "switch-01.lan");
         assert_eq!(cfg["port"], 1161);
         assert_eq!(cfg["communityString"], "private-ro");
@@ -692,7 +717,11 @@ mod tests {
             ..Default::default()
         };
         assert!(v3.has_usable_credentials());
-        let cfg3 = build_snmp_monitor_config("core-rtr", &v3, vec![], false, Some("vlan-10"));
+        let router = SnmpDevice {
+            snmp_v3_context_name: Some("vlan-10".to_string()),
+            ..device_at("core-rtr")
+        };
+        let cfg3 = build_snmp_monitor_config(&router, &v3, vec![], false);
         assert_eq!(cfg3["snmpV3Auth"]["username"], "netops");
         assert_eq!(cfg3["snmpV3Auth"]["contextName"], "vlan-10");
         assert_eq!(cfg3["monitorInterfaces"], false);
@@ -715,7 +744,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!empty_ver.has_usable_credentials());
-        let cfg_def = build_snmp_monitor_config("edge-rtr", &empty_ver, vec![], false, None);
+        let cfg_def = build_snmp_monitor_config(&device_at("edge-rtr"), &empty_ver, vec![], false);
         assert_eq!(cfg_def["snmpVersion"], "2c");
         assert_eq!(cfg_def["port"], 161);
         assert_eq!(cfg_def["timeout"], 5000);
@@ -742,7 +771,8 @@ mod tests {
                 snmp_v3_username: Some("netops".to_string()),
                 ..SnmpCredentialCarrier::default()
             };
-            let config = build_snmp_monitor_config("10.0.0.1", &credentials, vec![], true, None);
+            let config =
+                build_snmp_monitor_config(&device_at("10.0.0.1"), &credentials, vec![], true);
             assert_eq!(config["snmpVersion"], told, "{stored:?}");
             // Only SNMPv3 is read with a user name alone.
             assert_eq!(credentials.has_usable_credentials(), told == "3");
@@ -758,73 +788,129 @@ mod tests {
             ..SnmpCredentialCarrier::default()
         };
         let told = |version: &str, context: &str| {
-            let config = build_snmp_monitor_config(
-                "10.0.0.1",
-                &of_version(version),
-                vec![],
-                true,
-                Some(context),
-            );
+            let device = SnmpDevice {
+                snmp_v3_context_name: Some(context.to_string()),
+                ..device_at("10.0.0.1")
+            };
+            let config = build_snmp_monitor_config(&device, &of_version(version), vec![], true);
             config.pointer("/snmpV3Auth/contextName").cloned()
         };
         assert_eq!(told("V3", " VF:20 "), Some(json!("VF:20")));
         assert_eq!(told("V3", "  "), None);
         assert_eq!(told("V2c", "VF:20"), None);
         // A user name without a level is one without authentication.
-        let config = build_snmp_monitor_config("10.0.0.1", &of_version("V3"), vec![], true, None);
+        let device = device_at("10.0.0.1");
+        let config = build_snmp_monitor_config(&device, &of_version("V3"), vec![], true);
         assert_eq!(config["snmpV3Auth"]["securityLevel"], "noAuthNoPriv");
+    }
+
+    fn login(community: Option<&str>, port: Option<i32>) -> SnmpCredentialCarrier {
+        SnmpCredentialCarrier {
+            snmp_community_string: community.map(str::to_string),
+            snmp_port: port,
+            ..SnmpCredentialCarrier::default()
+        }
+    }
+
+    /// A project with a credential profile and a site that has a default one, on other ports than
+    /// SNMP's.
+    struct Network {
+        project: Uuid,
+        profile: Uuid,
+        site: Uuid,
+        inherited: InheritedSnmpCredentials,
+    }
+
+    impl Network {
+        fn new() -> Self {
+            let [project, profile, site, site_profile] = [(); 4].map(|()| Uuid::new_v4());
+            let inherited = InheritedSnmpCredentials {
+                profiles: HashMap::from([
+                    (profile, (project, login(Some("profile"), Some(1161)))),
+                    (site_profile, (project, login(Some("site"), Some(2161)))),
+                ]),
+                site_profiles: HashMap::from([(site, site_profile)]),
+            };
+            Self {
+                project,
+                profile,
+                site,
+                inherited,
+            }
+        }
+
+        fn device(
+            &self,
+            own_credentials: &SnmpCredentialCarrier,
+            credential_profile_id: Option<Uuid>,
+            site_id: Option<Uuid>,
+        ) -> SnmpDevice {
+            SnmpDevice {
+                project_id: self.project,
+                own_credentials: own_credentials.clone(),
+                credential_profile_id,
+                site_id,
+                ..device_at("10.0.0.1")
+            }
+        }
     }
 
     #[test]
     fn a_device_is_read_with_its_own_credentials_then_its_profiles_then_its_sites() {
-        let community = |text: &str| SnmpCredentialCarrier {
-            snmp_community_string: Some(text.to_string()),
-            ..SnmpCredentialCarrier::default()
-        };
-        let [project, other_project] = [Uuid::new_v4(), Uuid::new_v4()];
-        let [profile, site_profile, foreign_profile] =
-            [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-        let [site, site_without_profile] = [Uuid::new_v4(), Uuid::new_v4()];
-        let inherited = InheritedSnmpCredentials {
-            profiles: HashMap::from([
-                (profile, (project, community("profile"))),
-                (site_profile, (project, community("site"))),
-                (foreign_profile, (other_project, community("foreign"))),
-            ]),
-            site_profiles: HashMap::from([(site, site_profile)]),
-        };
-        let device =
-            |own: &SnmpCredentialCarrier, profile: Option<Uuid>, site: Option<Uuid>| SnmpDevice {
-                id: Uuid::new_v4(),
-                project_id: project,
-                hostname: "10.0.0.1".to_string(),
-                snmp_v3_context_name: None,
-                own_credentials: own.clone(),
-                site_id: site,
-                credential_profile_id: profile,
-            };
+        let mut network = Network::new();
+        let [foreign_profile, other_project] = [Uuid::new_v4(), Uuid::new_v4()];
+        network.inherited.profiles.insert(
+            foreign_profile,
+            (other_project, login(Some("foreign"), None)),
+        );
+        let (profile, site) = (Some(network.profile), Some(network.site));
+        let (own, none) = (login(Some("own"), None), login(None, None));
         let read_with = |own: &SnmpCredentialCarrier, profile: Option<Uuid>, site: Option<Uuid>| {
-            inherited
-                .credentials_of(&device(own, profile, site))
+            network
+                .inherited
+                .credentials_of(&network.device(own, profile, site))
                 .and_then(|credentials| credentials.snmp_community_string)
         };
-        let (own, none) = (community("own"), SnmpCredentialCarrier::default());
 
-        assert_eq!(
-            read_with(&own, Some(profile), Some(site)).as_deref(),
-            Some("own")
-        );
-        assert_eq!(
-            read_with(&none, Some(profile), Some(site)).as_deref(),
-            Some("profile")
-        );
-        assert_eq!(read_with(&none, None, Some(site)).as_deref(), Some("site"));
+        assert_eq!(read_with(&own, profile, site).as_deref(), Some("own"));
+        assert_eq!(read_with(&none, profile, site).as_deref(), Some("profile"));
+        assert_eq!(read_with(&none, None, site).as_deref(), Some("site"));
         // Nothing comes from a site without a profile or from a profile of another project.
-        assert_eq!(read_with(&none, None, Some(site_without_profile)), None);
+        assert_eq!(read_with(&none, None, Some(Uuid::new_v4())), None);
         assert_eq!(read_with(&none, Some(foreign_profile), None), None);
         assert_eq!(
-            read_with(&none, Some(foreign_profile), Some(site)).as_deref(),
+            read_with(&none, Some(foreign_profile), site).as_deref(),
             Some("site")
         );
+    }
+
+    #[test]
+    fn a_device_is_read_on_its_own_port_whichever_credentials_it_is_read_with() {
+        let network = Network::new();
+        let (profile, site) = (Some(network.profile), Some(network.site));
+        // With its own credentials, its profile's, its site's and none.
+        let read_on = |port: Option<i32>| {
+            [
+                (Some("own"), profile, site),
+                (None, profile, site),
+                (None, None, site),
+                (None, None, None),
+            ]
+            .map(|(community, profile, site)| {
+                let device = network.device(&login(community, port), profile, site);
+                network.inherited.port_of(&device)
+            })
+        };
+
+        assert_eq!(read_on(Some(3161)), [3161; 4]);
+        // A device that was given no port is saved with 161. An older one, or one written by a
+        // script, can have none or one that is no port.
+        for none_of_its_own in [Some(161), None, Some(0), Some(-1), Some(70_000)] {
+            assert_eq!(
+                read_on(none_of_its_own),
+                [161, 1161, 2161, 161],
+                "{none_of_its_own:?}"
+            );
+        }
     }
 }

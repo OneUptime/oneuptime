@@ -21,6 +21,8 @@ A probe uses the first of these that is usable:
 
 A v1 or v2c profile needs a community string, and a v3 profile a username, to be usable: an empty one is skipped. With none of the three, a device is **pinged only**: it has an up or down status and a place on the map and in its site, but no interfaces, inventory or health OIDs until credentials appear.
 
+The **SNMP Port** is the device's own whichever credentials it uses. A device whose port is left at 161 is read on the port of the profile its credentials come from.
+
 ## Secrets
 
 The community string and the v3 keys are encrypted, and only roles that may read a device's own credentials may read them here. A list of devices or sites shows a profile's name and version, never its secrets.
@@ -155,6 +157,8 @@ const NetworkSnmpCredentialProfilesPage: FunctionComponent<
           ...getSnmpConfigFormFields({
             communityStringDescription:
               "Required for V1 and V2c, not used by V3.",
+            portDescription:
+              "UDP port the agents listen on. Defaults to 161. A device that has another port of its own is read on that one.",
             stepId: "credentials",
           }),
         ]}

@@ -351,12 +351,10 @@ impl ProbeJob {
     }
 }
 
-/// `getDevicePollTarget`: a network device the probe polls - a ping, then SNMP on its port.
-pub fn device_poll_target(
-    hostname: Option<&str>,
-    snmp_port: Option<i64>,
-) -> Option<ProbeJobTarget> {
-    let host = js_trim(hostname.unwrap_or(""));
+/// `getDevicePollTarget`: a network device the probe polls - a ping, then SNMP on the port it is
+/// read on.
+pub fn device_poll_target(hostname: &str, snmp_port: i32) -> Option<ProbeJobTarget> {
+    let host = js_trim(hostname);
 
     (!host.is_empty()).then(|| ProbeJobTarget {
         host: host.to_owned(),
@@ -364,7 +362,7 @@ pub fn device_poll_target(
             ProbeJobService::new(ProbeJobProtocol::Icmp, 0, ProbeWork::DevicePolling),
             ProbeJobService::new(
                 ProbeJobProtocol::Udp,
-                snmp_port.filter(|port| is_port(*port)).unwrap_or(SNMP_PORT),
+                snmp_port.into(),
                 ProbeWork::DevicePolling,
             ),
         ],
@@ -615,9 +613,9 @@ mod tests {
         }
     }
 
-    fn polling(hostname: &str, port: Option<i64>) -> ProbeJob {
+    fn polling(hostname: &str, port: i32) -> ProbeJob {
         let mut job = ProbeJob::default();
-        if let Some(target) = device_poll_target(Some(hostname), port) {
+        if let Some(target) = device_poll_target(hostname, port) {
             job.add_target(&target);
         }
         job
@@ -640,7 +638,7 @@ mod tests {
 
     #[test]
     fn a_poll_is_a_ping_then_snmp_on_the_devices_port_and_nothing_else() {
-        let job = polling("10.0.0.2", Some(1161));
+        let job = polling("10.0.0.2", 1161);
         let polled = Some(ProbeWork::DevicePolling);
         assert_eq!(job.find_work(&flow("10.0.0.2", 1161, UDP)), polled);
         // NetFlow v5 writes an echo request's type and code as "port" 2048.
@@ -648,21 +646,17 @@ mod tests {
         assert_eq!(job.find_work(&flow("10.0.0.2", 161, UDP)), None);
         assert_eq!(job.find_work(&flow("10.0.0.2", 1161, TCP)), None);
         assert_eq!(job.find_work(&flow("10.0.0.3", 1161, UDP)), None);
-        assert_eq!(
-            polling("10.0.0.9", None).find_work(&flow("10.0.0.9", 161, UDP)),
-            polled
-        );
-        assert_eq!(device_poll_target(Some("  "), None), None);
+        assert_eq!(device_poll_target("  ", 161), None);
         // An address however it is written.
         assert_eq!(
-            polling("2001:DB8::1", None).find_work(&flow("2001:db8:0::1", 161, UDP)),
+            polling("2001:DB8::1", 161).find_work(&flow("2001:db8:0::1", 161, UDP)),
             polled
         );
     }
 
     #[test]
     fn a_device_polled_by_name_is_known_by_the_name_or_the_addresses_it_resolves_to() {
-        let mut job = polling("Core-SW-01.corp.example.com", None);
+        let mut job = polling("Core-SW-01.corp.example.com", 161);
         let named = ProbeJobFlow {
             dst_name: "core-sw-01.corp.example.com.",
             ..flow("10.9.9.9", 161, UDP)

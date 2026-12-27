@@ -383,11 +383,10 @@ fn device_to_read(
         );
     }
     let mut snmp_monitor = build_snmp_monitor_config(
-        &device.snmp.hostname,
+        &device.snmp,
         credentials,
         to_poll.oids,
         device.walk_interfaces,
-        device.snmp.snmp_v3_context_name.as_deref(),
     );
     let tables = tables_to_walk(
         template
