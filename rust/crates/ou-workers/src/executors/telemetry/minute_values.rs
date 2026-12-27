@@ -4,11 +4,12 @@
 //! or a summary holds many measurements, and its `value` is their sum: of those a rule records what
 //! a chart and a metrics monitor show of the same metric.
 
-use super::recording_rules::{bound_text, chained};
+use super::recording_rules::chained;
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    distribution_aware_aggregation_expression, measured_rows, AggregationType, MeasuredFigure,
-    MeasuredPoints, MeasuredSteps, PercentileSamples, Statement, DISTRIBUTION_POINT_TYPES,
+    attribute_value_in, distribution_aware_aggregation_expression, measured_rows, AggregationType,
+    MeasuredFigure, MeasuredPoints, MeasuredSteps, PercentileSamples, Statement,
+    DISTRIBUTION_POINT_TYPES,
 };
 
 /// How a rule reads its sources: in which database, and for each value of which attribute.
@@ -115,7 +116,7 @@ impl MinuteValues<'_> {
             "SELECT toInt64(toUnixTimestamp(toStartOfMinute({time_column}))) AS bucket_epoch, "
         ));
         match self.group_by {
-            Some(key) => statement.append(&bound_text(&format!("{attributes}["), key, "]")),
+            Some(key) => statement.append(&attribute_value_in(attributes, key)),
             None => statement.push_sql("''"),
         };
         statement.push_sql(&format!(" AS gval, {aggregate} AS val FROM "));

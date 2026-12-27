@@ -22,6 +22,28 @@ pub fn rows_with_attribute(key: &str) -> Statement {
     stmt
 }
 
+/// The rows that say `value`, which is not empty, under the attribute `key`: as their own, or where
+/// they have none, as their resource's. The key is found in any case.
+pub fn rows_with_attribute_value(key: &str, value: &str) -> Statement {
+    let attributes = Statement::from_sql("attributes");
+    let mut rows = map_holds_a_value(&attributes, &[value.to_string()]);
+    rows.push_sql(" AND ");
+    rows.append(&MapKey::of_attributes("attributes", key).holds(&value_is(value)));
+    rows
+}
+
+/// That an attribute's value, `v`, is `value`.
+fn value_is(value: &str) -> Statement {
+    let options = if is_kept_out_of_plan(value) {
+        ParamOptions::keep_out_of_plan()
+    } else {
+        ParamOptions::plain()
+    };
+    let mut is_value = Statement::from_sql("v = ");
+    is_value.push_text_param(value, options);
+    is_value
+}
+
 /// `has(mapValues(attributes), v)` or `hasAny(mapValues(attributes), [...])` —
 /// bloom prefilter over `idx_attribute_values` before case-insensitive `arrayExists`.
 pub fn attribute_values_present(values: &[String]) -> Result<Statement, ClickHouseError> {
@@ -202,20 +224,8 @@ pub fn append_attribute_operator_filter(
                 statement.push_sql(" AND NOT ");
                 statement.append(&has_non_empty());
             } else {
-                let prefilter = attribute_values_present(std::slice::from_ref(&text))?;
-                let mut pred = Statement::from_sql("v = ");
-                pred.push_text_param(
-                    &text,
-                    if is_kept_out_of_plan(&text) {
-                        ParamOptions::keep_out_of_plan()
-                    } else {
-                        ParamOptions::plain()
-                    },
-                );
                 statement.push_sql(" AND ");
-                statement.append(&prefilter);
-                statement.push_sql(" AND ");
-                statement.append(&build_matches(pred));
+                statement.append(&rows_with_attribute_value(attribute_key, &text));
             }
         }
         "NotEqual" => {
@@ -224,17 +234,8 @@ pub fn append_attribute_operator_filter(
                 statement.push_sql(" AND ");
                 statement.append(&has_non_empty());
             } else {
-                let mut pred = Statement::from_sql("v = ");
-                pred.push_text_param(
-                    &text,
-                    if is_kept_out_of_plan(&text) {
-                        ParamOptions::keep_out_of_plan()
-                    } else {
-                        ParamOptions::plain()
-                    },
-                );
                 statement.push_sql(" AND NOT ");
-                statement.append(&build_matches(pred));
+                statement.append(&build_matches(value_is(&text)));
             }
         }
         "Search" | "NotContains" | "StartsWith" | "EndsWith" => {

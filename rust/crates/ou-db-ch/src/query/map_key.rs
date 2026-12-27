@@ -21,7 +21,12 @@ pub fn attribute_keys(key: &str) -> Vec<String> {
 /// What a row of telemetry says of the attribute `key`: its own attribute, else its resource's,
 /// else ''.
 pub fn attribute_value(key: &str) -> Statement {
-    MapKey::of_attributes("attributes", key).value()
+    attribute_value_in("attributes", key)
+}
+
+/// [`attribute_value`] of a row that holds its attributes under the name `attributes`.
+pub fn attribute_value_in(attributes: &str, key: &str) -> Statement {
+    MapKey::of_attributes(attributes, key).value()
 }
 
 /// Whether a row of telemetry has the attribute `key`, as its own or as its resource's.
