@@ -15,7 +15,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * with nobody on call right now keeps its wait: somebody may be on call
  * when it is reached. A policy with no responders at all is told in one
  * sentence: a run of it passes every level at once and stops without
- * repeating, so there is no ladder to tell.
+ * repeating, so there is no ladder to tell. A row of a level that was saved
+ * without a person, team or schedule pages nobody, and is no responder.
  */
 
 jest.mock("../../../UI/Utils/Translation", () => {
@@ -76,8 +77,10 @@ import OnCallPolicySummary from "../../../../App/FeatureSet/Dashboard/src/Compon
 import OnCallDutyPolicyEscalationRule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicyEscalationRuleSchedule from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleSchedule";
 import OnCallDutyPolicyEscalationRuleTeam from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleTeam";
+import OnCallDutyPolicyEscalationRuleUser from "../../../Models/DatabaseModels/OnCallDutyPolicyEscalationRuleUser";
 import OnCallDutyPolicySchedule from "../../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import Team from "../../../Models/DatabaseModels/Team";
+import NotNull from "../../../Types/BaseDatabase/NotNull";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 
@@ -90,17 +93,43 @@ const POLICY_ID: ObjectID = new ObjectID(
 
 interface Level {
   wait: number;
-  notifies: "team" | "uncovered schedule" | "nobody";
+  notifies: "team" | "uncovered schedule" | "nobody" | "rows naming nobody";
 }
 
 function list(data: Array<unknown>): JSONObject {
   return { data, count: data.length, skip: 0, limit: 50 } as JSONObject;
 }
 
+/*
+ * One row of each of `ruleIds` without a person, team or schedule. The
+ * server leaves them out of a read that asks for rows that name one.
+ */
+function rowsNamingNobody(params: any, ruleIds: Array<string>): Array<unknown> {
+  const namedBy: Map<unknown, string> = new Map<unknown, string>([
+    [OnCallDutyPolicyEscalationRuleUser, "userId"],
+    [OnCallDutyPolicyEscalationRuleTeam, "teamId"],
+    [OnCallDutyPolicyEscalationRuleSchedule, "onCallDutyPolicyScheduleId"],
+  ]);
+  const column: string | undefined = namedBy.get(params.modelType);
+
+  if (!column || params.query[column] instanceof NotNull) {
+    return [];
+  }
+
+  return ruleIds.map((ruleId: string): unknown => {
+    return { onCallDutyPolicyEscalationRuleId: new ObjectID(ruleId) };
+  });
+}
+
 async function renderSummary(levels: Array<Level>): Promise<void> {
   const ids: Array<string> = levels.map((): string => {
     return ObjectID.generate().toString();
   });
+  const idsWithoutNames: Array<string> = ids.filter(
+    (_id: string, index: number): boolean => {
+      return levels[index]!.notifies === "rows naming nobody";
+    },
+  );
 
   getListMock.mockImplementation(async (params: any): Promise<any> => {
     if (params.modelType === OnCallDutyPolicyEscalationRule) {
@@ -115,6 +144,11 @@ async function renderSummary(levels: Array<Level>): Promise<void> {
         }),
       );
     }
+
+    const namingNobody: Array<unknown> = rowsNamingNobody(
+      params,
+      idsWithoutNames,
+    );
 
     if (params.modelType === OnCallDutyPolicyEscalationRuleTeam) {
       return list(
@@ -135,8 +169,9 @@ async function renderSummary(levels: Array<Level>): Promise<void> {
             join._id = ObjectID.generate().toString();
             join.onCallDutyPolicyEscalationRuleId = new ObjectID(entry.id);
             join.team = team;
-            return join;
-          }),
+            return join as unknown;
+          })
+          .concat(namingNobody),
       );
     }
 
@@ -160,12 +195,13 @@ async function renderSummary(levels: Array<Level>): Promise<void> {
             join._id = ObjectID.generate().toString();
             join.onCallDutyPolicyEscalationRuleId = new ObjectID(entry.id);
             join.onCallDutyPolicySchedule = schedule;
-            return join;
-          }),
+            return join as unknown;
+          })
+          .concat(namingNobody),
       );
     }
 
-    return list([]);
+    return list(namingNobody);
   });
 
   getItemMock.mockResolvedValue({
@@ -266,6 +302,20 @@ describe("a level with no responders before the final one", () => {
       screen.getByTestId("policy-summary-levels-skipped"),
     ).toHaveTextContent(
       "2 levels along the way have no responders, so they are skipped without waiting.",
+    );
+    expect(toFinalLevel()).toBe("Instant");
+  });
+
+  test("a level whose rows name no person, team or schedule is one of them", async () => {
+    await renderSummary([
+      { wait: 4, notifies: "rows naming nobody" },
+      { wait: 30, notifies: "team" },
+    ]);
+
+    expect(
+      screen.getByTestId("policy-summary-levels-skipped"),
+    ).toHaveTextContent(
+      "1 level along the way has no responders, so it is skipped without waiting.",
     );
     expect(toFinalLevel()).toBe("Instant");
   });

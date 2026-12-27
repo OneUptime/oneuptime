@@ -1,6 +1,6 @@
 //! The columns Node reads through a type of its own (`DatabaseProperty`): an email address, a phone
 //! number, a link, a domain, a version, a color and a person's name. And whole numbers, which
-//! JavaScript reads as such however they are written.
+//! JavaScript reads as such however they are written, and dates, which an empty text clears.
 //!
 //! A write sends such a value as text or as `{"_type": "Email", "value": "..."}`. The typed form is
 //! read before anything looks at the write ([`read_typed_values`]), as the request that holds it
@@ -171,10 +171,16 @@ fn text_of(value: &Value) -> String {
     }
 }
 
+/// Whether `value`, typed or not, is a text with nothing in it.
+fn is_empty_text(value: &Value) -> bool {
+    matches!(unwrap_typed_wire_scalar(value), Ok(Value::String(text)) if js::trim(&text).is_empty())
+}
+
 /// Reads the values a write sends typed (Node's `JSONFunctions.deserialize`): each becomes what its
 /// column stores, or is refused. An address that is none, of a person or of a page, and a domain
 /// without a name stay as they were sent, for a hook that has its own words for one and for
-/// [`store_typed_values`]. A whole number written as a decimal one, `10.0`, becomes one.
+/// [`store_typed_values`]. A whole number written as a decimal one, `10.0`, becomes one, and an
+/// empty text for a date is no date.
 pub(crate) fn read_typed_values(
     table: &PgTableDescriptor,
     data: &mut Map<String, Value>,
@@ -185,6 +191,9 @@ pub(crate) fn read_typed_values(
         };
         if matches!(column.sql_type, "integer" | "int4" | "smallint" | "bigint") {
             read_whole_numbers(value);
+        }
+        if column.sql_type == "timestamptz" && is_empty_text(value) {
+            *value = Value::Null;
         }
         if name == CUSTOM_FIELDS_COLUMN {
             read_typed_moments(value);

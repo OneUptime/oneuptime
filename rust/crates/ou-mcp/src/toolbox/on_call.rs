@@ -101,6 +101,12 @@ impl Escalation {
             return Ok(Self::default());
         }
         let query = json!({ "onCallDutyPolicyId": { "_type": "Includes", "value": policy_ids } });
+        // A row saved without a person, team or schedule pages nobody.
+        let naming = |column: &str| {
+            let mut query = query.clone();
+            query[column] = json!({ "_type": "NotNull" });
+            query
+        };
         let page = Page::first(LIMIT_PER_PROJECT);
         let named = json!({ "_id": true, "name": true });
         let (rules, users, teams, schedules) = futures::join!(
@@ -116,21 +122,21 @@ impl Escalation {
             ),
             read.records(
                 "OnCallDutyPolicyEscalationRuleUser",
-                query.clone(),
+                naming("userId"),
                 json!({ "_id": true, RULE_KEY: true, "user": named }),
                 json!({}),
                 page,
             ),
             read.records(
                 "OnCallDutyPolicyEscalationRuleTeam",
-                query.clone(),
+                naming("teamId"),
                 json!({ "_id": true, RULE_KEY: true, "team": named }),
                 json!({}),
                 page,
             ),
             read.records(
                 "OnCallDutyPolicyEscalationRuleSchedule",
-                query.clone(),
+                naming("onCallDutyPolicyScheduleId"),
                 json!({
                     "_id": true, RULE_KEY: true, "onCallDutyPolicyScheduleId": true,
                     "pageNextInRotation": true, "onCallDutyPolicySchedule": named,

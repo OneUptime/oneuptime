@@ -1,6 +1,6 @@
 //! What saving a connection to something outside has in common, whether it is to a cloud, an AI
-//! service or a device management service: which connection an update is about, and what one
-//! nobody named is called.
+//! service, a device management service or a firewall that reads a blocklist feed: which connection
+//! an update is about, and what one nobody named is called.
 
 use crate::js;
 use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;

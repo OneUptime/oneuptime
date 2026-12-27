@@ -1482,7 +1482,8 @@ async fn openapi_node_parity_default_v3_0_schemas_operations_count_by_group_dele
     Ok(())
 }
 
-/// The fixture is Node's list, less the names that OneUptime gives when nobody does (#18710).
+/// The fixture is Node's list, less the names that OneUptime gives when nobody does (#18710), and
+/// with the team and the schedule that an escalation rule pages (#20587).
 #[test]
 fn every_pg_create_schema_required_matches_node_model_schema(
 ) -> Result<(), Box<dyn std::error::Error>> {

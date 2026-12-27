@@ -3,9 +3,11 @@
 //! whoever it no longer pages, once one of them is taken out (Node's
 //! `OnCallDutyPolicyEscalationRuleUserService`, `OnCallDutyPolicyEscalationRuleTeamService` and
 //! `OnCallDutyPolicyEscalationRuleScheduleService`). Whoever is on the rule already is not added a
-//! second time, nor told so.
+//! second time, nor told so; and a rule is given nothing that names nobody.
 
-use crate::on_call_world::{Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT};
+use crate::on_call_world::{
+    api_key, signed_in, Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, FAY, PROJECT,
+};
 use ou_notifications::email::EmailError;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -42,8 +44,8 @@ impl<'a> Rule<'a> {
         Ok(Self { world, policy, id })
     }
 
-    /// Adds a row to the rule: the person, team or schedule it names.
-    async fn add(&self, table: &str, names: Value) -> TestResult<Uuid> {
+    /// A row of the rule: the person, team or schedule it names.
+    fn row(&self, names: Value) -> Value {
         let mut row = json!({
             "projectId": PROJECT,
             "onCallDutyPolicyId": self.policy,
@@ -52,7 +54,11 @@ impl<'a> Rule<'a> {
         if let (Some(row), Value::Object(names)) = (row.as_object_mut(), names) {
             row.extend(names);
         }
-        self.world.create_row(table, row).await
+        row
+    }
+
+    async fn add(&self, table: &str, names: Value) -> TestResult<Uuid> {
+        self.world.create_row(table, self.row(names)).await
     }
 
     async fn add_schedule(&self, schedule: Uuid) -> TestResult<Uuid> {
@@ -317,6 +323,35 @@ async fn whoever_is_on_a_rule_already_is_refused_by_name_and_not_told_again() ->
         assert_eq!(rule.told().await?, NOBODY, "{table}");
         assert_eq!(rule.entries().await?, entries, "{table}");
     }
+    Ok(())
+}
+
+/// A row that names no person, team or schedule would page nobody, and is not added.
+#[tokio::test]
+async fn a_row_of_a_rule_says_whom_it_pages() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let rule = Rule::of(&world).await?;
+    for (table, column, called) in [
+        (PEOPLE, "userId", "User ID"),
+        (TEAMS, "teamId", "Team ID"),
+        (
+            SCHEDULES,
+            "onCallDutyPolicyScheduleId",
+            "On-Call Schedule ID",
+        ),
+    ] {
+        let asked = format!("{column} is required. Fill in {called}, then try again.");
+        for caller in [signed_in(ADA), api_key()] {
+            for names in [json!({}), json!({ column: null }), json!({ column: "" })] {
+                let row = rule.row(names.clone());
+                let refused = world.create_row_as(table, row, &caller).await;
+                let refused = refused.map_err(|refusal| refusal.to_string());
+                assert_eq!(refused, Err(asked.clone()), "{table}: {names}");
+            }
+        }
+    }
+    assert_eq!(rule.entries().await?, 0);
+    assert_eq!(rule.told().await?, NOBODY);
     Ok(())
 }
 

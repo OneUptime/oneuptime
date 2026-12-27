@@ -1,11 +1,16 @@
 //! What nothing (`null`) means in a write, over a real PostgreSQL holding the Node release's
 //! schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): a list
 //! without records, the default of a setting that always has a value, and a refusal for a field
-//! that has none.
+//! that has none. An empty text for a date means nothing too (#20587).
 
+use async_trait::async_trait;
 use ou_db_pg::testing::{any_record, store_record};
-use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
+};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -162,6 +167,98 @@ async fn a_list_sent_as_nothing_has_no_records() -> TestResult {
             refused.map_err(|error| error.to_string()),
             Err("title is required. Fill in Title, then try again.".to_string()),
             "{kind}"
+        );
+    }
+    Ok(())
+}
+
+/// A layer of hooks that notes the end each write of an announcement gives it.
+#[derive(Debug, Default)]
+struct EndsWritten(Mutex<Vec<Value>>);
+
+impl EndsWritten {
+    fn note(&self, data: &PgRow) {
+        self.0.lock().extend(data.get("endAnnouncementAt").cloned());
+    }
+}
+
+#[async_trait]
+impl ModelHooks for EndsWritten {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.note(&create_by.data);
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        self.note(&update_by.data);
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+#[tokio::test]
+async fn a_date_sent_as_an_empty_text_is_none() -> TestResult {
+    const KIND: &str = "StatusPageAnnouncement";
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ends = Arc::new(EndsWritten::default());
+    let mut hooks = PgHookRegistry::default();
+    hooks.register_additional(KIND, Arc::clone(&ends) as Arc<dyn ModelHooks>)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    let is_needed = |column: &PgColumnDescriptor| !column.nullable && !is_setting(column);
+    let project = find_pg_table("Project").ok_or("Project")?;
+    let project = any_record(project, PROJECT, PROJECT, is_needed);
+    store_record(&pool, "Project", &project).await?;
+    let table = find_pg_table(KIND).ok_or(KIND)?;
+    let writes =
+        |column: &str, value: &Value| PgRow::from_iter([(column.to_string(), value.clone())]);
+
+    for empty in [
+        json!(""),
+        json!(" "),
+        json!({ "_type": "DateTime", "value": "" }),
+    ] {
+        let mut announcement = any_record(table, PROJECT, PROJECT, is_needed);
+        announcement.insert("_id".to_string(), json!(Uuid::new_v4()));
+        announcement.extend(writes("endAnnouncementAt", &empty));
+        let made = service.create(table, announcement, &root, vec![]).await?;
+        let id = Uuid::parse_str(made.record["_id"].as_str().ok_or("no id")?)?;
+        let end = async || -> TestResult<Value> {
+            Ok(stored(&pool, KIND, id).await?["endAnnouncementAt"].clone())
+        };
+        assert_eq!(end().await?, Value::Null, "{empty}");
+
+        let date = json!("2099-01-01T00:00:00.000Z");
+        for (value, has_end) in [(&date, true), (&empty, false)] {
+            service
+                .update_one_by_id(table, id, writes("endAnnouncementAt", value), None, &root)
+                .await?;
+            assert_eq!(end().await?.is_string(), has_end, "{empty}");
+        }
+        let seen = std::mem::take(&mut *ends.0.lock());
+        assert_eq!(seen, [Value::Null, date, Value::Null], "{empty}");
+
+        // A date it always has is asked for in the words of a write without it.
+        let refused = service
+            .update_one_by_id(table, id, writes("showAnnouncementAt", &empty), None, &root)
+            .await;
+        assert_eq!(
+            refused.map_err(|error| error.to_string()),
+            Err("showAnnouncementAt is required. Fill in Show At, then try again.".to_string()),
+            "{empty}"
         );
     }
     Ok(())

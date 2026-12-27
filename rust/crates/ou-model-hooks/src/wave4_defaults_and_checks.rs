@@ -11,8 +11,8 @@ use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    relation_id, resolve_reference_ids, CreateBy, DbError, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
 #[cfg(test)]
 use ou_security::disposable_email::DISPOSABLE_EMAIL_SIGN_UP_MESSAGE;
@@ -21,6 +21,7 @@ use ou_security::email_domain_blocklist::BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE;
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -33,6 +34,7 @@ mod inventory_item;
 mod measurements;
 mod network_device_role;
 mod on_call_rule;
+mod postmortem_rule;
 mod recording_rule;
 mod user_notification_rule;
 mod validations_and_guards;
@@ -60,6 +62,7 @@ use measurements::{MeasurementHooks, MEASUREMENT_SPECS};
 use network_device_role::NetworkDeviceRoleHooks;
 pub use network_device_role::NETWORK_DEVICE_ROLE_ICONS;
 use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
+use postmortem_rule::PostmortemRuleHooks;
 use recording_rule::RecordingRuleHooks;
 use user_notification_rule::UserNotificationRuleHooks;
 use validations_and_guards::{
@@ -162,6 +165,7 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "AlertReminderRule",
     "ScheduledMaintenanceReminderRule",
     "AutoRemediationRule",
+    "AIPostmortemRule",
     "CodeRepository",
     "Team",
     "TeamOwnerUser",
@@ -278,6 +282,7 @@ pub fn register_wave4_hooks(
         registry.register_additional(table, Arc::new(ReminderRuleChecks))?;
     }
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
+    registry.register_additional("AIPostmortemRule", Arc::new(PostmortemRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;
     registry.register_additional(
         "Team",
@@ -315,6 +320,12 @@ pub(super) fn extract_str(val: Option<&Value>) -> Option<String> {
 
 pub(super) fn is_missing_str(val: Option<&Value>) -> bool {
     extract_str(val).is_none_or(|s| s.trim().is_empty())
+}
+
+/// The records a list names, each once, whether by id or as records.
+fn records_named(list: &Value) -> HashSet<String> {
+    let ids = resolve_reference_ids(list).into_iter();
+    ids.map(|id| js::trim(&id).to_lowercase()).collect()
 }
 
 fn generate_random_hex_secret() -> String {
