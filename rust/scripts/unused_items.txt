@@ -346,9 +346,6 @@ rust/crates/ou-ai/src/billing.rs
   RechargeGuard::with_acquire_timeout - leftover
   RechargeGuard::with_lock_timeout - leftover
 
-rust/crates/ou-ai/src/code_fix/fix_production/check.rs
-  FixProductionCheck::is_data_security_check - leftover
-
 rust/crates/ou-ai/src/code_fix/fix_production/verifier.rs
   FixProductionVerifier::known_compares - leftover
 
@@ -2701,11 +2698,6 @@ rust/crates/ou-network-events/src/event_type.rs
 rust/crates/ou-network-events/src/syslog/catalog.rs
   vendors - leftover
 
-rust/crates/ou-notifications/src/aws_sts.rs
-  AwsStsClient::clear_caches - leftover
-  AwsStsClient::get_caller_identity_arn - leftover
-  AwsStsClient::with_override - leftover
-
 rust/crates/ou-notifications/src/email/mod.rs
   BROADCAST_EMAIL_BATCH_SIZE - leftover
 
@@ -3304,11 +3296,6 @@ rust/crates/ou-runbook/src/governance.rs
   AiCommandKillSwitch::set_global_disabled - leftover
   AiCommandKillSwitch::set_project_ai_enabled - leftover
   CLAIM_NEXT_RUNNER_JOB_SQL - leftover
-  CommandPolicy::auto_execution_disqualifier - leftover
-  CommandPolicy::evaluate - leftover
-  CommandPolicy::validate_ai_ssh_command - leftover
-  CommandPolicyResult - leftover
-  CommandPolicyVerdict - leftover
   HourlyAiQuotaTracker::current_count - leftover
   RunbookStepType::is_resource_agent_side - leftover
   RunbookStepType::is_worker_side - leftover
@@ -3521,17 +3508,6 @@ rust/crates/ou-security/src/http_guards/policies.rs
   CLOUD_EVENTS_ALLOWED_RATE_HEADER - leftover
   CaptchaVerifier::with_verify_url - leftover
   CorsConfig::cloud_events_validation_response - leftover
-  MAX_MULTIPART_FIELDS - leftover
-  MAX_MULTIPART_FIELD_BYTES - leftover
-  MAX_MULTIPART_FIELD_NESTING_DEPTH - leftover
-  MAX_MULTIPART_FILES - leftover
-  MAX_MULTIPART_FILE_BYTES - leftover
-  MultipartError - leftover
-  MultipartField - leftover
-  MultipartFile - leftover
-  MultipartFormData - leftover
-  MultipartLimits - leftover
-  ParsedMultipart - leftover
   RedirectTarget - leftover
   RedirectTargetError - leftover
   StatusPageContentSecurityPolicy::handle - leftover

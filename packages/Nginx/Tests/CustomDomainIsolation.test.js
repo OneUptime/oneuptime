@@ -178,6 +178,9 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/api/probe/global-probes"],
   ["GET", "/api/file"],
   ["GET", "/api/status-page/logo/00000000-0000-4000-8000-000000000001"],
+  ["GET", "/api/branding/settings"],
+  ["PUT", "/api/branding/settings"],
+  ["POST", "/api/branding/logo"],
   ["GET", "/api"],
   // Root-mounted Identity & control-plane mutations
   ["POST", "/signup"],
@@ -207,6 +210,8 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/service-provider-login-oidc"],
   ["GET", "/sso-sign-in-confirmation/project/p1/s1"],
   ["GET", "/sso/project-id/sso-id"],
+  ["GET", "/scim/v2/scim-id/Users"],
+  ["GET", "/status-page-scim/v2/scim-id/Users"],
   ["GET", "/status-page-oidc/sp-id/oidc-id"],
   ["GET", "/identity/login"],
   ["GET", "/accounts/login"],
@@ -283,6 +288,10 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
     "POST",
     "/api/form/private-user/refresh-token/00000000-0000-4000-8000-000000000001",
   ],
+  // The installation's own tab icon and logos
+  ["GET", "/api/branding/favicon"],
+  ["HEAD", "/api/branding/logo"],
+  ["GET", "/api/branding/dark-logo"],
   // Any-host ingest, ACME, and credential-bearing URLs
   ["POST", "/otlp/v1/traces"],
   ["POST", "/telemetry/v1/logs"],
