@@ -245,7 +245,8 @@ Een pprof kan meerdere sampletypen declareren; elk geüpload profiel wordt onder
 
 | Profieltype | Weergegeven als | Eenheid |
 | --- | --- | --- |
-| `cpu`, `samples` | CPU-tijd | nanoseconden |
+| `cpu` | CPU-tijd | nanoseconden |
+| `samples` | CPU-tijd | aantal |
 | `wall` | Kloktijd | nanoseconden |
 | `inuse_space`, `alloc_space`, `heap` | Geheugen (bytes) | bytes |
 | `inuse_objects`, `alloc_objects` | Geheugen (aantal objecten) | aantal |
@@ -312,7 +313,7 @@ Native code die zonder symbolen is gebouwd, bereikt de profiler alleen als adres
 
 Klik op een functie om haar paneel te openen: haar aandeel als **Eigen**, **Totaal** en **Uw code**, **Wie haar aanroept** en **Wat ze aanroept**, een link naar haar bestand en regel in uw repository wanneer er een is gekoppeld, en **Markeren in de flame graph**. Bij een functie van een bibliotheek of de runtime noemt het paneel de functie van uw eigen code die haar aanroept, waar een wijziging haar goedkoper kan maken. Een link onder de aandelen stelt een waarschuwing in op het aandeel van de functie, boven wat ze vandaag inneemt: zie [Profielen-monitor](/docs/monitor/profiles-monitor).
 
-Wanneer een functie van uw eigen code minstens 5% van de tijd of het geheugen van het profiel inneemt, of haar aandeel met 3 punten of meer is gegroeid sinds het tijdvenster waarmee het wordt vergeleken, biedt het paneel **Oplossen met AI** aan: OneUptime AI start een taak in de repository die de functie bevat, met het profiel als bewijs, en opent een pull request die u beoordeelt (zie [Code](/docs/ai/ai-agent)). OneUptime AI leest profielen ook in zijn antwoorden en onderzoeken, dus u kunt vragen welke functies de meeste CPU-tijd gebruiken.
+Wanneer een functie van uw eigen code minstens 5% van de tijd of het geheugen van het profiel inneemt, of haar aandeel met 3 punten of meer is gegroeid sinds het tijdvenster waarmee het wordt vergeleken, biedt het paneel **Oplossen met AI** aan: OneUptime AI start een taak in de repository die de functie bevat, met het profiel als bewijs, en opent een pull request die u beoordeelt (zie [Code](/docs/ai/ai-agent)). Daarvoor zijn minstens 100 samples in het tijdvenster nodig, waarvan 20 van de functie. OneUptime AI leest profielen ook in zijn antwoorden en onderzoeken, dus u kunt vragen welke functies de meeste CPU-tijd gebruiken.
 
 ### Eén profiel
 
@@ -349,7 +350,7 @@ Elk uur leest OneUptime tot tien diensten grondig en legt per dienst hoogstens t
 
 **Producten → Profielen → AI → Instellingen** bevat twee schakelaars: **Trage code vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Trage code oplossen met pull requests**, uit totdat u deze aanzet. Staat **AI inschakelen** uit, dan wordt trage code nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 

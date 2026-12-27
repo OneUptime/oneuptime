@@ -127,7 +127,7 @@ Abre **Productos → Infraestructura → Hosts**, haz clic en **Añadir host** y
 
 ### Elige un protocolo, una sonda y un perfil
 
-Elige **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** o **BMC bare-metal (Redfish)**. Introduce la dirección IP o el nombre de host, elige tu sonda personalizada y selecciona el perfil de credenciales. Abre **Más campos** para cambiar el puerto, la configuración TLS, el intervalo de recopilación (de 1 a 60 minutos) o las opciones de procesos y servicios.
+Elige **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** o **BMC bare-metal (Redfish)**. Introduce la dirección IP o el nombre de host, elige tu sonda personalizada y selecciona el perfil de credenciales. Abre **Más campos** para cambiar el puerto, la configuración TLS o el intervalo de recopilación (de 1 a 60 minutos), y qué se recopila: **Recopilar estados de servicios** está activado, y **Recopilar procesos principales** está desactivado hasta que lo actives.
 
 ### Prueba la conexión y confía en la huella
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Abre la página **Ajustes** de cualquier host:
 | Recopilaciones simultáneas por sonda | 16 | Las recopilaciones lentas nunca se acumulan |
 | Informe máximo por recopilación | 16 MiB | Usa el OpenTelemetry Collector en hosts más grandes |
 | Tiempos de espera de pruebas de conexión | 90 segundos para iniciar, 120 segundos de ejecución | Hasta 10 pruebas activas por proyecto |
-| Procesos principales recopilados | 25 | Configurable hasta 100 |
+| Procesos principales recopilados | Ninguno hasta que actives **Recopilar procesos principales**, luego 25 | De 1 a 100, con `maxProcesses` en las `collectionOptions` del host, por la API o Terraform |
 | Importación masiva CSV | 1 lote | Hasta 250 hosts por importación |
 
 ## Solución de problemas

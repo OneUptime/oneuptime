@@ -127,7 +127,7 @@ Apri **Prodotti → Infrastruttura → Host**, fai clic su **Aggiungi host** e s
 
 ### Scegli protocollo, sonda e profilo
 
-Scegli **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** o **BMC bare-metal (Redfish)**. Inserisci l'indirizzo IP o il nome host, scegli la tua sonda personalizzata e seleziona il profilo credenziali. Apri **Altri campi** per modificare la porta, le impostazioni TLS, l'intervallo di raccolta (da 1 a 60 minuti) oppure le opzioni per processi e servizi.
+Scegli **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** o **BMC bare-metal (Redfish)**. Inserisci l'indirizzo IP o il nome host, scegli la tua sonda personalizzata e seleziona il profilo credenziali. Apri **Altri campi** per modificare la porta, le impostazioni TLS o l'intervallo di raccolta (da 1 a 60 minuti), e che cosa viene raccolto: **Raccogli stati dei servizi** è attivo, e **Raccogli processi principali** è disattivato finché non lo attivi.
 
 ### Testa la connessione e considera attendibile l'impronta digitale
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Apri la pagina **Impostazioni** di qualsiasi host:
 | Raccolte simultanee per sonda | 16 | Le raccolte più lente non si accumulano mai |
 | Report massimo per raccolta | 16 MiB | Usa l'OpenTelemetry Collector per host più grandi |
 | Timeout del test di connessione | 90 secondi per l'avvio, 120 secondi per l'esecuzione | Fino a 10 test attivi per progetto |
-| Processi principali raccolti | 25 | Configurabile fino a 100 |
+| Processi principali raccolti | Nessuno finché non attivi **Raccogli processi principali**, poi 25 | Da 1 a 100, con `maxProcesses` nelle `collectionOptions` dell'host, tramite l'API o Terraform |
 | Importazione CSV in blocco | 1 batch | Fino a 250 host per importazione |
 
 ## Risoluzione dei problemi

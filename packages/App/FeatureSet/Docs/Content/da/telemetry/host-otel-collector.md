@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end` læser kun nye linjer; brug `beginning` til at læse filerne fra starten ved første kørsel. Collectoren husker sin position i hver fil, så den fortsætter korrekt efter en genstart.
 
-OneUptime scanner fejl- og fatale loglinjer for stack traces og grupperer dem i **Undtagelser** under værten. Til det skal en stack trace over flere linjer (Java, Python, .NET, Ruby) ankomme som én post, hvilket er det, `multiline` gør; uden den er hver frame en log for sig. Hvis dit program selv kan skrive OpenTelemetry-attributterne `exception.type`, `exception.message` og `exception.stacktrace`, er det endnu mere pålideligt.
+OneUptime scanner fejl- og fatale loglinjer for stack traces og grupperer dem i **Undtagelser** under værten. Til det skal en linje have sit niveau, som `operators` læser i dens tekst: en `filelog`-receiver læser ikke selv noget, og en linje uden niveau scannes ikke. Desuden skal en stack trace over flere linjer (Java, Python, .NET, Ruby) ankomme som én post, hvilket er det, `multiline` gør; uden den er hver frame en log for sig. Hvis dit program selv kan skrive OpenTelemetry-attributterne `exception.type`, `exception.message` og `exception.stacktrace`, er det endnu mere pålideligt.
 
 På en systemd-vært gentager `/var/log/syslog` og `/var/log/messages` det, journalen allerede indeholder, så læs det ene eller det andet.
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > Behold `UNSPECIFIED`-vagten. `SEVERITY_NUMBER_UNSPECIFIED` er `0`, og `SEVERITY_NUMBER_WARN` er `13`, så et bart `severity_number < SEVERITY_NUMBER_WARN` er sandt for hver post, hvis alvorlighed aldrig blev parset. En almindelig `filelog`-receiver parser ingen alvorlighed fra linjen, så uden vagten sletter betingelsen stille hver linje, den læser, uden fejl nogen steder. Med vagten beholdes uparsede poster og ankommer med alvorligheden `Unspecified`, hvilket fortæller dig, at det er en alvorlighedsparser, du har brug for.
 
-For at filtrere fillogs korrekt efter alvorlighed skal du først parse en med en [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md)-operator på receiveren:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+For at filtrere fillogs efter alvorlighed skal receiveren først læse den, som i eksemplet under [Fillogs](#fillogs).
 
 På en systemd-vært behøver journalen intet af dette: `priority:` i `journald` filtrerer efter niveau i selve `journalctl`.
 

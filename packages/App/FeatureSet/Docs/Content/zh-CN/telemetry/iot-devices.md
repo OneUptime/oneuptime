@@ -245,20 +245,30 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
@@ -269,6 +279,7 @@ client.publish(
 - 请为每个客户端指定自己的客户端 ID：客户端连接时，使用相同 ID 的较早连接会被关闭。
 - 摄取至少一次。使用 QoS 1 可让 OneUptime 确认每次发布；在确认丢失后，QoS 1 或 2 的重发可能会产生重复的数据点。
 - 超过 128 KB 或包含超过 100 个指标的发布会被丢弃，而声明超过这一大小的数据包会导致连接关闭。
+- 一个负载的 `attributes` 最多保留 20 个。名称超过 256 个字符的会被略去，更长的值会被截断为 256 个字符。OneUptime 不会为此记录日志。
 - 发布到这些主题之外的消息或负载格式错误的消息会被接受然后丢弃，因为 MQTT 3.1.1 没有针对单条消息的错误。OneUptime 会记录一条带有原因的警告（`MQTT: dropped publish to …`）。
 - 在 WebSocket 端点上，请把 MQTT keepalive 保持在 5 分钟以内。入口会关闭空闲 300 秒的 WebSocket，这会触发 Last Will 和一次误报的 Device Offline 警报。客户端库的默认值（`mqtt` 和 `paho-mqtt` 为 60 秒）没有问题，而 TCP 端点没有这样的限制。
 
@@ -338,7 +349,7 @@ OneUptime 在 CONNECT 阶段以返回码 4 拒绝错误的凭据。请检查密�
 :::
 
 :::details 设备在运行时变为离线
-在 WebSocket 端点上，入口会关闭空闲 300 秒的连接，这会触发 Last Will 和一次误报的 Device Offline 警报。请把 MQTT keepalive 保持在 5 分钟以内：客户端库默认的 60 秒没有问题。
+在 WebSocket 端点上，入口会关闭空闲 300 秒的连接，这会触发 Last Will 和一次误报的 Device Offline 警报。请把 MQTT keepalive 保持在 5 分钟以内：客户端库默认的 60 秒没有问题。使用 `paho-mqtt` 时，还要用 `loop_start()` 启动它的网络循环：否则不会发送 keepalive，而 OneUptime 会结束静默时间达到其 keepalive 1.5 倍的连接。
 :::
 
 :::details 读数没有显示在机群的图表上

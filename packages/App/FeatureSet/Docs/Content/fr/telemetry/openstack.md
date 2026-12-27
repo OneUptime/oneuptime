@@ -593,7 +593,7 @@ Ce que cela signifie pour les chiffres :
 
 ### Tarifs
 
-Les tarifs sont les vôtres et ils sont facultatifs. Sans eux, la page montre l'utilisation. Sous **Tarifs**, définissez une devise et un prix par heure pour un vCPU, un Go de mémoire, un Go de volume, une IP flottante, un Go d'image et un Go d'instantané. **Avancé** contient un prix par heure d'instance selon la flavor, qui constitue alors la totalité du prix de cette flavor, un prix par type de volume, et un interrupteur pour exclure les instances éteintes. Un mois fait environ 730 heures.
+Les tarifs sont les vôtres et ils sont facultatifs. Sans eux, la page montre l'utilisation. Sous **Tarifs**, définissez une devise et un prix par heure pour un vCPU, un Go de mémoire, un Go de volume, une IP flottante, un Go d'image et un Go d'instantané. **Plus de champs** contient un prix par heure d'instance selon la flavor, qui constitue alors la totalité du prix de cette flavor, un prix par type de volume, et un interrupteur pour exclure les instances éteintes. Un mois fait environ 730 heures.
 
 Un prix de zéro signifie aucun prix, pas un cloud gratuit. Ce qui n'a pas de prix est signalé comme n'en ayant pas, et un projet qui a utilisé quelque chose sans prix est compté sur la page, si bien qu'un total de ce qui est tarifé n'est jamais présenté comme le total de tout. Les tarifs d'aujourd'hui s'appliquent à la totalité de chaque période affichée, celle du mois dernier comprise, de sorte que changer un prix ne se lit pas comme un déplacement de l'utilisation d'un projet. Un prix modifié maintenant apparaît dans les 15 minutes.
 

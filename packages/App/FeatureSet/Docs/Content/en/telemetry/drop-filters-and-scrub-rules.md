@@ -50,7 +50,7 @@ Click **Create Log Drop Filter**, or **Create Trace Drop Filter** for spans. On 
 On **Action**, keep **Drop** to discard every matching record, or pick **Sample** and enter the **Sample Percentage** to keep, from 1 to 99. Then create the filter.
 :::
 
-The filter starts dropping within a few seconds. To save it without dropping anything yet, turn **Enabled** off under **Advanced** before you create it.
+The filter starts dropping within a few seconds. To save it without dropping anything yet, turn **Enabled** off under **More fields** before you create it.
 
 > [!WARNING]
 > A dropped record cannot be brought back. Keep a filter's query narrow, and watch its **Dropped** count after you create it.

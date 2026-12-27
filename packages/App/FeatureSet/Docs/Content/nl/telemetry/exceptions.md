@@ -185,7 +185,7 @@ OneUptime AI opent er alleen zelf een voor een uitzondering die in uw eigen code
 
 **Uitzonderingen → AI → Instellingen** bevat twee schakelaars: **Nieuwe en stijgende uitzonderingen vinden**, standaard aan voor elk project (alleen-lezen; wijzigt geen code), en **Nieuwe en stijgende uitzonderingen oplossen met pull requests**, uit totdat u deze aanzet. Zolang **Nieuwe en stijgende uitzonderingen vinden** uit staat, horen nieuwe en stijgende uitzonderingen zoals voorheen bij de AI-inzichten: zie [AI SRE](/docs/ai/ai-sre#inzichten-proactieve-detectie). Staat **AI inschakelen** uit, dan worden ze nog gevonden, maar doet OneUptime AI er niets mee. Om pull requests te openen heeft OneUptime AI een repository nodig die in [Code](/docs/ai/ai-agent) is gekoppeld: de pagina zegt eerst wat ontbreekt. De code van elke repository wordt gewijzigd op de Runner die de repository in Code kiest.
 
-OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
+OneUptime AI opent zelf maximaal 5 pull requests per dag (UTC), voor alle telemetrie die het oplost samen, één per bevinding, en nooit meer dan de limiet van een repository voor open AI-pull requests.
 
 ### AI-regels
 

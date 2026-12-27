@@ -245,20 +245,30 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
@@ -269,6 +279,7 @@ client.publish(
 - Дайте каждому клиенту собственный ID клиента: когда клиент подключается, более старое соединение с тем же ID закрывается.
 - Приём выполняется по принципу «хотя бы один раз». Используйте QoS 1, чтобы OneUptime подтверждал каждую публикацию; повторная отправка с QoS 1 или 2 после потерянного подтверждения может дать дублирующиеся точки данных.
 - Публикация размером более 128 KB или с более чем 100 метриками отбрасывается, а пакет, в котором заявлено больше, закрывает соединение.
+- Из `attributes` полезной нагрузки сохраняется не более 20. Атрибут с именем длиннее 256 символов пропускается, а более длинное значение обрезается до 256. OneUptime не записывает это в лог.
 - Публикация вне этих топиков или с неправильно сформированной полезной нагрузкой принимается и отбрасывается, потому что в MQTT 3.1.1 нет ошибки для отдельного сообщения. OneUptime пишет в лог предупреждение с причиной (`MQTT: dropped publish to …`).
 - На точке подключения WebSocket держите keepalive MQTT меньше 5 минут. Ingress закрывает WebSocket, простаивающий 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Значения по умолчанию в клиентских библиотеках (60 секунд для `mqtt` и `paho-mqtt`) подходят, а у точки подключения TCP такого ограничения нет.
 
@@ -338,7 +349,7 @@ OneUptime отклоняет неверные учётные данные при
 :::
 
 :::details Устройства переходят в офлайн, хотя работают
-На точке подключения WebSocket ingress закрывает соединение, простаивающее 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Держите keepalive MQTT меньше 5 минут: значения по умолчанию в клиентских библиотеках, 60 секунд, подходят.
+На точке подключения WebSocket ingress закрывает соединение, простаивающее 300 секунд, что запускает Last Will и ложное оповещение Device Offline. Держите keepalive MQTT меньше 5 минут: значения по умолчанию в клиентских библиотеках, 60 секунд, подходят. С `paho-mqtt` запустите также сетевой цикл вызовом `loop_start()`: без него keepalive не отправляется, а OneUptime завершает соединение, которое молчит полтора интервала своего keepalive.
 :::
 
 :::details Показания не отображаются на графиках флота

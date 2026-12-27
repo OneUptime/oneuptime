@@ -135,7 +135,7 @@ OneUptime AI opens a failing operation's pull request on its own only once it fi
 
 **Traces → AI → Settings** holds two switches: **Find slow and failing operations**, on by default for every project (read-only; changes no code), and **Fix slow and failing operations with pull requests**, off until you turn it on. With **Enable AI** off, slow and failing operations are still found, but OneUptime AI does nothing with them. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 

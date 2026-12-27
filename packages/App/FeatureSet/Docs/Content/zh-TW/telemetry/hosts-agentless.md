@@ -127,7 +127,7 @@ rouser oneuptime priv
 
 ### 選擇通訊協定、探測器與設定檔
 
-選擇 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸機 BMC (Redfish)**。輸入主機的 IP 位址或主機名稱，選擇你的自訂探測器和認證設定檔。開啟 **更多欄位** 可變更連接埠、TLS 設定、收集間隔（1 到 60 分鐘）或處理程序與服務選項。
+選擇 **Linux / BSD (SSH)**、**Windows (WinRM / WMI)**、**SNMP** 或 **裸機 BMC (Redfish)**。輸入主機的 IP 位址或主機名稱，選擇你的自訂探測器和認證設定檔。開啟 **更多欄位** 可變更連接埠、TLS 設定、收集間隔（1 到 60 分鐘）以及收集的內容：**收集服務狀態** 預設開啟，**收集高用量處理程序** 在你開啟之前是關閉的。
 
 ### 測試連線並信任指紋
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | 每個探測器的並行收集數 | 16 | 較慢的收集不會堆積 |
 | 單次收集的最大報告大小 | 16 MiB | 較大型的主機請改用 OpenTelemetry Collector |
 | 連線測試逾時 | 90 秒內啟動，120 秒內完成執行 | 每個專案最多 10 個進行中的測試 |
-| 收集的熱門處理程序數 | 25 | 最高可設定至 100 |
+| 收集的高用量處理程序數 | 在你開啟 **收集高用量處理程序** 之前為零，之後為 25 | 1 到 100，透過 API 或 Terraform 在主機的 `collectionOptions` 中用 `maxProcesses` 設定 |
 | 批次 CSV 匯入 | 1 個批次 | 每次匯入最多 250 台主機 |
 
 ## 疑難排解

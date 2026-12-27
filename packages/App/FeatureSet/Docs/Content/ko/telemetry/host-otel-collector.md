@@ -795,11 +795,21 @@ receivers:
       # A new entry starts with a timestamp; continuation lines (the
       # "at ...", "File ...", "Caused by: ..." frames) are folded into it.
       line_start_pattern: '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+    operators:
+      # Reads an entry's level, such as ERROR, from its first line. An entry
+      # without one is sent as it is.
+      - type: regex_parser
+        regex: '^.*?\b(?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\b'
+        on_error: send_quiet
+        severity:
+          parse_from: attributes.level
+          mapping:
+            fatal: critical
 ```
 
 `start_at: end`는 새 줄만 읽습니다. 첫 실행 때 파일을 처음부터 읽으려면 `beginning`을 사용하세요. Collector는 각 파일에서 읽은 위치를 기억하므로 다시 시작한 뒤에도 올바르게 이어서 읽습니다.
 
-OneUptime은 error와 fatal 로그 줄에서 스택 트레이스를 찾아 호스트 아래의 **예외**로 그룹화합니다. 이를 위해 여러 줄 스택 트레이스(Java, Python, .NET, Ruby)는 하나의 레코드로 도착해야 하며, `multiline`이 바로 그 일을 합니다. 이것이 없으면 각 프레임이 별도의 로그가 됩니다. 애플리케이션이 OpenTelemetry `exception.type`, `exception.message`, `exception.stacktrace` 속성을 직접 기록할 수 있다면 그 편이 더 확실합니다.
+OneUptime은 error와 fatal 로그 줄에서 스택 트레이스를 찾아 호스트 아래의 **예외**로 그룹화합니다. 이를 위해서는 줄에 레벨이 있어야 하며, `operators`가 줄의 텍스트에서 레벨을 읽습니다. `filelog` 리시버 자체는 레벨을 읽지 않으며, 레벨이 없는 줄은 검사하지 않습니다. 또한 여러 줄 스택 트레이스(Java, Python, .NET, Ruby)는 하나의 레코드로 도착해야 하며, `multiline`이 바로 그 일을 합니다. 이것이 없으면 각 프레임이 별도의 로그가 됩니다. 애플리케이션이 OpenTelemetry `exception.type`, `exception.message`, `exception.stacktrace` 속성을 직접 기록할 수 있다면 그 편이 더 확실합니다.
 
 systemd 호스트에서는 `/var/log/syslog`와 `/var/log/messages`가 저널에 이미 있는 내용을 반복하므로 둘 중 하나만 읽으세요.
 
@@ -1298,30 +1308,7 @@ processors:
 > [!WARNING]
 > `UNSPECIFIED` 가드를 유지하세요. `SEVERITY_NUMBER_UNSPECIFIED`는 `0`이고 `SEVERITY_NUMBER_WARN`은 `13`이므로, 가드 없는 `severity_number < SEVERITY_NUMBER_WARN`은 심각도가 파싱되지 않은 모든 레코드에서 참입니다. 일반 `filelog` 리시버는 줄에서 심각도를 파싱하지 않으므로, 가드가 없으면 이 조건은 읽은 모든 줄을 아무 오류 없이 조용히 삭제합니다. 가드가 있으면 파싱되지 않은 레코드는 유지되어 심각도 `Unspecified`로 도착하며, 이는 심각도 파서가 필요하다는 신호입니다.
 
-파일 로그를 심각도로 제대로 필터링하려면 먼저 리시버에서 [`severity_parser`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/pkg/stanza/docs/operators/severity_parser.md) 연산자로 심각도를 파싱하세요:
-
-```yaml
-receivers:
-  filelog/app:
-    include:
-      - /var/log/myapp/*.log
-    start_at: end
-    operators:
-      # Pull a level out of lines like "2026-01-01 ERROR something broke".
-      - type: regex_parser
-        regex: '(?i)(?P<level>TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)'
-        parse_from: body
-        # Lines with no recognisable level fall through unparsed rather
-        # than being discarded, and are then kept by the guard above.
-        on_error: send
-      - type: severity_parser
-        parse_from: attributes.level
-        preset: default
-        mapping:
-          warn: warning
-          error: err
-          fatal: panic
-```
+파일 로그를 심각도로 필터링하려면 [파일 로그](#파일-로그)의 예제처럼 먼저 리시버가 심각도를 읽게 하세요.
 
 systemd 호스트에서는 저널에 이런 작업이 필요 없습니다. `journald`의 `priority:`가 `journalctl` 자체에서 레벨로 필터링합니다.
 

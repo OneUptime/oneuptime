@@ -57,11 +57,11 @@ Go to **Project Settings → Telemetry & APM → Ingestion Keys**. **Telemetry &
 
 ### Name the key and pick its type
 
-Click **Create Ingestion Key**. The dialog starts with the name **Server key** and the **Server** type. Pick the **Key Type**, and rename the key after what will use it, such as `checkout-collector`. A **Description** is under **Advanced**.
+Click **Create Ingestion Key**. The dialog starts with the name **Server key** and the **Server** type. Pick the **Key Type**, and rename the key after what will use it, such as `checkout-collector`. A **Description** is under **More fields**.
 
 ### Add a Browser key's origins or a Mobile key's app
 
-A **Browser** key asks for its **Allowed Origins** on the next step, **Browser Settings**, with its **Pinned Service Name** under **Advanced**. See [Lock down a Browser key](#lock-down-a-browser-key). A **Mobile** key asks for its **Pinned Service Name** on the first page instead: the `service.name` of the app it ships in.
+A **Browser** key asks for its **Allowed Origins** on the next step, **Browser Settings**, with its **Pinned Service Name** under **More fields**. See [Lock down a Browser key](#lock-down-a-browser-key). A **Mobile** key asks for its **Pinned Service Name** on the first page instead: the `service.name` of the app it ships in.
 
 ### Create the key and copy its secret
 

@@ -127,7 +127,7 @@ Sonden anropar bara HTTP `GET`-slutpunkter under `/redfish/v1/` och skickar mät
 
 ### Välj protokoll, sond och profil
 
-Välj **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Ange värdens IP-adress eller värdnamn, välj din anpassade sond och välj autentiseringsprofilen. Öppna **Fler fält** för att ändra port, TLS-inställning, insamlingsintervall (1 till 60 minuter) eller alternativ för processer och tjänster.
+Välj **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Ange värdens IP-adress eller värdnamn, välj din anpassade sond och välj autentiseringsprofilen. Öppna **Fler fält** för att ändra port, TLS-inställning eller insamlingsintervall (1 till 60 minuter), och vad som samlas in: **Samla in tjänstetillstånd** är på, och **Samla in toppprocesser** är av tills du slår på det.
 
 ### Testa anslutningen och lita på fingeravtrycket
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | Samtidiga insamlingar per sond | 16 | Långsammare insamlingar staplas aldrig på hög |
 | Största rapport per insamling | 16 MiB | Använd OpenTelemetry Collector för större värdar |
 | Tidsgränser för anslutningstest | 90 sekunder att starta, 120 sekunder att köra | Upp till 10 aktiva tester per projekt |
-| Flest insamlade processer | 25 | Kan konfigureras upp till 100 |
+| Insamlade toppprocesser | Inga förrän du slår på **Samla in toppprocesser**, därefter 25 | Från 1 till 100, med `maxProcesses` i värdens `collectionOptions` via API:et eller Terraform |
 | Massimport av CSV | 1 batch | Upp till 250 värdar per import |
 
 ## Felsökning

@@ -140,7 +140,7 @@ Ein Befund speichert nie die Werte eines Attributs: nur den Namen des Attributs,
 
 **Metriken → KI → Einstellungen** enthält zwei Schalter: **Metrikprobleme und fehlende Metriken finden**, für jedes Projekt standardmäßig eingeschaltet (schreibgeschützt; ändert keinen Code), und **Metriken verbessern und fehlende mit Pull Requests ergänzen**, ausgeschaltet, bis Sie ihn einschalten. Ist **KI aktivieren** aus, werden Probleme in Ihren Metriken weiterhin gefunden, aber OneUptime AI tut nichts damit. Um Pull Requests zu öffnen, braucht OneUptime AI ein in [Code](/docs/ai/ai-agent) verbundenes Repository: Die Seite sagt, was zuerst fehlt. Der Code eines Repositorys wird auf dem Runner geändert, den das Repository in Code auswählt.
 
-OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
+OneUptime AI öffnet von sich aus höchstens 5 Pull Requests pro Tag (UTC), für alle Telemetrie, die es behebt, zusammen, einen pro Befund, und nie mehr, als ein Repository an offenen KI-Pull-Requests zulässt.
 
 ### KI-Regeln
 

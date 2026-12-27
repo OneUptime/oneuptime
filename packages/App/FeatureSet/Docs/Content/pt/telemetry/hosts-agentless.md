@@ -127,7 +127,7 @@ Abra **Produtos → Infraestrutura → Hosts**, clique em **Adicionar host** e s
 
 ### Escolha protocolo, sonda e perfil
 
-Escolha **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Informe o endereço IP ou o nome do host, escolha sua sonda personalizada e selecione o perfil de credenciais. Abra **Mais campos** para alterar a porta, a configuração TLS, o intervalo de coleta (de 1 a 60 minutos) ou as opções de processos e serviços.
+Escolha **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** ou **BMC bare-metal (Redfish)**. Informe o endereço IP ou o nome do host, escolha sua sonda personalizada e selecione o perfil de credenciais. Abra **Mais campos** para alterar a porta, a configuração TLS ou o intervalo de coleta (de 1 a 60 minutos), e o que é coletado: **Coletar estados de serviços** fica ativado, e **Coletar principais processos** fica desativado até você ativá-lo.
 
 ### Teste a conexão e confie na impressão digital
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ Abra a página **Configurações** de qualquer host:
 | Coletas simultâneas por sonda | 16 | Coletas mais lentas nunca se acumulam |
 | Maior relatório por coleta | 16 MiB | Use o OpenTelemetry Collector para hosts maiores |
 | Tempos limite de teste de conexão | 90 segundos para iniciar, 120 segundos para executar | Até 10 testes ativos por projeto |
-| Principais processos coletados | 25 | Configurável até 100 |
+| Principais processos coletados | Nenhum até você ativar **Coletar principais processos**, depois 25 | De 1 a 100, com `maxProcesses` nas `collectionOptions` do host, pela API ou pelo Terraform |
 | Importação em massa de CSV | 1 lote | Até 250 hosts por importação |
 
 ## Solução de problemas

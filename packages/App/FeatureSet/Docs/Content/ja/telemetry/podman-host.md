@@ -80,13 +80,22 @@ services:
     user: "0:0"
     mem_limit: 640m
     restart: unless-stopped
+    depends_on:
+      oneuptime-podman-agent-config-check:
+        condition: service_completed_successfully
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
-    environment:
+    environment: &collector-environment
       - ONEUPTIME_URL=YOUR_ONEUPTIME_URL
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - PODMAN_HOST_NAME=my-podman-host
+      # Log operators of your own. Their values go into .env.
+      - ONEUPTIME_LOG_OPERATOR_1
+      - ONEUPTIME_LOG_OPERATOR_2
+      - ONEUPTIME_LOG_OPERATOR_3
+      - ONEUPTIME_LOG_OPERATOR_4
+      - ONEUPTIME_LOG_OPERATOR_5
     logging:
       driver: json-file
       options:
@@ -107,6 +116,13 @@ services:
       - ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman
       - PODMAN_HOST_NAME=my-podman-host
+  # Checks the configuration, with your log operators, before the agent starts.
+  oneuptime-podman-agent-config-check:
+    image: oneuptime/podman-agent:release
+    container_name: oneuptime-podman-agent-config-check
+    command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    environment: *collector-environment
+    restart: "no"
 ```
 
 そのフォルダーで起動します:
@@ -217,7 +233,7 @@ export ONEUPTIME_LOG_OPERATOR_1='{"type":"regex_parser","id":"inhouse-level","if
 Collector は、構築できない operator があると起動しません。そのため、エージェントが実行する前にチェックしてください:
 
 - `install.sh` は、これらを設定して実行すると、今あるエージェントに手を加える前に、Collector 自身の `validate` でチェックします。Collector が拒否した場合、スクリプトは Collector のメッセージを表示して停止し、エージェントはそのまま動き続けます。
-- Podman Compose では、`docker-compose.yml` の横にある `.env` に各値を単一引用符で囲んで記述し、`podman compose up -d` を実行します。`oneuptime-podman-agent-config-check` サービスが先に同じチェックを実行します。`podman compose` が Docker Compose を実行する場合は、合格した場合にのみエージェントが起動します。podman-compose はチェックの結果にかかわらずエージェントを起動するため、`podman compose logs oneuptime-podman-agent-config-check` でチェックの出力を確認してください。
+- Podman Compose では、`docker-compose.yml` の横にある `.env` に各値を単一引用符で囲んで記述し、`podman compose up -d` を実行します。`oneuptime-podman-agent-config-check` サービスが先に同じチェックを実行します。`podman compose` が Docker Compose を実行する場合は、合格した場合にのみエージェントが起動します。podman-compose はチェックの結果にかかわらずエージェントを起動するため、`podman compose logs oneuptime-podman-agent-config-check` でチェックの出力を確認してください。このサービスがない `docker-compose.yml` は、これらをエージェントに渡しません。[エージェントを起動する](#エージェントを起動する) のファイルに自分の値を入れて使ってください。
 - Podman CLI では、エージェントの他の変数とともに自分でチェックを実行し、その後同じ `-e` フラグでエージェントを起動します:
 
 ```bash

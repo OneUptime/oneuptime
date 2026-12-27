@@ -127,7 +127,7 @@ TCP 포트 `443`으로 연결할 수 있는 서버의 BMC 웹 인터페이스(De
 
 ### 프로토콜, 프로브 및 프로필 선택
 
-**Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, 또는 **베어메탈 BMC (Redfish)** 중에서 선택합니다. 호스트의 IP 주소나 호스트 이름을 입력하고, 사용자 지정 프로브와 자격 증명 프로필을 고릅니다. 포트, TLS 설정, 수집 간격(1~60분) 또는 프로세스 및 서비스 옵션을 바꾸려면 **추가 필드** 을 엽니다.
+**Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP**, 또는 **베어메탈 BMC (Redfish)** 중에서 선택합니다. 호스트의 IP 주소나 호스트 이름을 입력하고, 사용자 지정 프로브와 자격 증명 프로필을 고릅니다. 포트, TLS 설정, 수집 간격(1~60분)이나 수집할 내용을 바꾸려면 **추가 필드** 를 엽니다. **서비스 상태 수집** 은 켜져 있고, **상위 프로세스 수집** 은 켜기 전까지 꺼져 있습니다.
 
 ### 연결 테스트 및 지문 신뢰
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | 프로브당 동시 수집 수 | 16 | 느린 수집이 쌓이지 않음 |
 | 수집당 최대 보고서 크기 | 16 MiB | 더 큰 호스트에는 OpenTelemetry Collector 사용 |
 | 연결 테스트 시간 제한 | 시작 90초, 실행 120초 | 프로젝트당 최대 10개의 활성 테스트 |
-| 수집하는 상위 프로세스 수 | 25 | 최대 100개까지 구성 가능 |
+| 수집하는 상위 프로세스 수 | **상위 프로세스 수집** 을 켜기 전에는 없음, 이후 25 | 1~100. API 또는 Terraform에서 호스트의 `collectionOptions`에 있는 `maxProcesses`로 설정 |
 | CSV 대량 가져오기 | 1회 일괄 | 가져오기당 최대 250대 호스트 |
 
 ## 문제 해결

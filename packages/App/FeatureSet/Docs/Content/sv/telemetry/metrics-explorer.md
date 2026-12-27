@@ -140,7 +140,7 @@ Ett fynd lagrar aldrig ett attributs värden: bara attributets namn, hur många 
 
 **Mätvärden → AI → Inställningar** har två reglage: **Hitta mätvärdesproblem och saknade mätvärden**, på som standard för varje projekt (skrivskyddat; ändrar ingen kod), och **Förbättra mätvärden och lägg till de som saknas med pull requests**, av tills du slår på det. När **Aktivera AI** är av hittas problem i dina mätvärden fortfarande, men OneUptime AI gör ingenting med dem. För att öppna pull requests behöver OneUptime AI ett repository anslutet i [Kod](/docs/ai/ai-agent): sidan säger först vad som saknas. Koden i varje repository ändras på den Runner som repositoryt väljer i Kod.
 
-OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
+OneUptime AI öppnar själv högst 5 pull requests per dag (UTC), för all telemetri den åtgärdar tillsammans, en för varje fynd, och aldrig fler än ett repositorys gräns för öppna AI-pull requests.
 
 ### AI-regler
 

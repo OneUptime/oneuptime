@@ -57,11 +57,11 @@ Acesse **Configurações do projeto → Telemetria e APM → Chaves de ingestão
 
 ### Dar um nome à chave e escolher o tipo
 
-Clique em **Criar chave de ingestão**. A caixa começa com o nome **Chave de servidor** e o tipo **Servidor**. Escolha o **Tipo de chave** e renomeie a chave conforme o que vai usá-la, como `checkout-collector`. Uma **Descrição** fica em **Avançado**.
+Clique em **Criar chave de ingestão**. A caixa começa com o nome **Chave de servidor** e o tipo **Servidor**. Escolha o **Tipo de chave** e renomeie a chave conforme o que vai usá-la, como `checkout-collector`. Uma **Descrição** fica em **Mais campos**.
 
 ### Adicionar as origens de uma chave de navegador ou o aplicativo de uma chave de celular
 
-Uma chave **Navegador** pede as suas **Origens permitidas** na etapa seguinte, **Configurações do navegador**, com o seu **Nome do serviço fixado** em **Avançado**. Veja [Proteger uma chave de navegador](#proteger-uma-chave-de-navegador). Uma chave **Celular** pede, em vez disso, o seu **Nome do serviço fixado** na primeira página: o `service.name` do aplicativo em que ela vai.
+Uma chave **Navegador** pede as suas **Origens permitidas** na etapa seguinte, **Configurações do navegador**, com o seu **Nome do serviço fixado** em **Mais campos**. Veja [Proteger uma chave de navegador](#proteger-uma-chave-de-navegador). Uma chave **Celular** pede, em vez disso, o seu **Nome do serviço fixado** na primeira página: o `service.name` do aplicativo em que ela vai.
 
 ### Criar a chave e copiar o segredo
 

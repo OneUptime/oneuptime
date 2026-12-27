@@ -245,7 +245,8 @@ A pprof can declare several sample types; each uploaded profile is stored under 
 
 | Profile type                         | Shown as               | Unit        |
 | ------------------------------------ | ---------------------- | ----------- |
-| `cpu`, `samples`                     | CPU time               | nanoseconds |
+| `cpu`                                | CPU time               | nanoseconds |
+| `samples`                            | CPU time               | count       |
 | `wall`                               | Wall time              | nanoseconds |
 | `inuse_space`, `alloc_space`, `heap` | Memory (bytes)         | bytes       |
 | `inuse_objects`, `alloc_objects`     | Memory (object counts) | count       |
@@ -312,7 +313,7 @@ Native code built without symbols reaches the profiler as bare addresses, such a
 
 Click a function to open its panel: its share as **Self**, **Total** and **Your code**, **Who calls it** and **What it calls**, a link to its file and line in your repository when one is connected, and **Highlight in the flame graph**. For a library's or the runtime's function, the panel names the function of your own code that calls it, where a change can make it cheaper. A link under the shares sets up an alert on the function's share, above what it takes today: see [Profiles Monitor](/docs/monitor/profiles-monitor).
 
-When a function of your own code takes at least 5% of the profile's time or memory, or its share grew by 3 points or more since the window it is compared with, the panel offers **Fix with AI**: OneUptime AI starts a task in the repository that holds the function, with the profile as its evidence, and opens a pull request for you to review (see [Code](/docs/ai/ai-agent)). OneUptime AI reads profiles in its answers and investigations too, so you can ask it which functions use the most CPU time.
+When a function of your own code takes at least 5% of the profile's time or memory, or its share grew by 3 points or more since the window it is compared with, the panel offers **Fix with AI**: OneUptime AI starts a task in the repository that holds the function, with the profile as its evidence, and opens a pull request for you to review (see [Code](/docs/ai/ai-agent)). It takes at least 100 samples in the window, 20 of them the function's. OneUptime AI reads profiles in its answers and investigations too, so you can ask it which functions use the most CPU time.
 
 ### A single profile
 
@@ -349,7 +350,7 @@ Each hour OneUptime reads up to ten services closely, and files at most two func
 
 **Products → Profiles → AI → Settings** holds two switches: **Find slow code**, on by default for every project (read-only; changes no code), and **Fix slow code with pull requests**, off until you turn it on. With **Enable AI** off, slow code is still found, but OneUptime AI does nothing with it. To open pull requests, OneUptime AI needs a repository connected in [Code](/docs/ai/ai-agent): the page says what is missing first. Each repository's code is changed on the Runner the repository picks in Code.
 
-OneUptime AI opens at most 5 pull requests on its own each day (UTC), one for each finding, and never more than a repository's limit on open AI pull requests.
+OneUptime AI opens at most 5 pull requests on its own each day (UTC), for all the telemetry it fixes together, one for each finding, and never more than a repository's limit on open AI pull requests.
 
 ### AI rules
 

@@ -593,7 +593,7 @@ Vad det betyder för siffrorna:
 
 ### Priser
 
-Priserna är dina och de är valfria. Utan dem visar sidan användning. Under **Priser**, ställ in en valuta och ett pris per timme för en vCPU, en GB minne, en GB volym, en flytande IP, en GB avbild och en GB ögonblicksbild. **Avancerad** har ett pris per instanstimme per flavor, vilket då är hela den flavorns pris, ett pris per volymtyp och en växel för att utelämna avstängda instanser. En månad är ungefär 730 timmar.
+Priserna är dina och de är valfria. Utan dem visar sidan användning. Under **Priser**, ställ in en valuta och ett pris per timme för en vCPU, en GB minne, en GB volym, en flytande IP, en GB avbild och en GB ögonblicksbild. **Fler fält** har ett pris per instanstimme per flavor, vilket då är hela den flavorns pris, ett pris per volymtyp och en växel för att utelämna avstängda instanser. En månad är ungefär 730 timmar.
 
 Ett pris på noll betyder inget pris, inte ett gratis moln. Det som saknar pris sägs sakna det, och ett projekt som använde något utan pris räknas på sidan, så en total av det som har pris utges aldrig för att vara allt. Dagens priser gäller för hela varje visad period, även förra månadens, så att en prisändring inte ser ut som att ett projekts användning ändras. Ett pris som ändras nu syns inom 15 minuter.
 

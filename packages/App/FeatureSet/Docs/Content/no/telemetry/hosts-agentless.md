@@ -127,7 +127,7 @@ Sonden kaller bare HTTP `GET`-endepunkter under `/redfish/v1/` og sender ut mål
 
 ### Velg protokoll, sonde og profil
 
-Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Flere felt** for å endre port, TLS-innstilling, innsamlingsintervall (1 til 60 minutter) eller alternativer for prosesser og tjenester.
+Velg **Linux / BSD (SSH)**, **Windows (WinRM / WMI)**, **SNMP** eller **Bare-metal BMC (Redfish)**. Skriv inn vertens IP-adresse eller vertsnavn, velg din egendefinerte sonde og velg legitimasjonsprofilen. Åpne **Flere felt** for å endre port, TLS-innstilling eller innsamlingsintervall (1 til 60 minutter), og hva som samles inn: **Samle inn tjenestetilstander** er på, og **Samle inn topprosesser** er av til du slår det på.
 
 ### Test tilkoblingen og godkjenn fingeravtrykket
 
@@ -176,6 +176,9 @@ resource "oneuptime_host" "web_prod_01" {
   collection_probe_id            = var.custom_probe_id
   host_credential_profile_id     = oneuptime_host_credential_profile.linux_ssh.id
   collection_interval_in_minutes = 1
+
+  # Top processes are off by default. maxProcesses is how many to read, 25 if left out.
+  collection_options = jsonencode({ collectProcesses = true, maxProcesses = 50 })
 }
 ```
 
@@ -200,7 +203,7 @@ resource "oneuptime_host" "web_prod_01" {
 | Samtidige innsamlinger per sonde | 16 | Tregere innsamlinger hoper seg aldri opp |
 | Største rapport per innsamling | 16 MiB | Bruk OpenTelemetry Collector for større verter |
 | Tidsavbrudd for tilkoblingstester | 90 sekunder for å starte, 120 sekunder for å kjøre | Opptil 10 aktive tester per prosjekt |
-| Topprosesser som samles inn | 25 | Kan konfigureres opptil 100 |
+| Topprosesser som samles inn | Ingen før du slår på **Samle inn topprosesser**, deretter 25 | Fra 1 til 100, med `maxProcesses` i vertens `collectionOptions` via API-et eller Terraform |
 | Masseimport med CSV | 1 pulje | Opptil 250 verter per import |
 
 ## Feilsøking

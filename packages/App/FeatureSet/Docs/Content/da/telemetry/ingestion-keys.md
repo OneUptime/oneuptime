@@ -57,11 +57,11 @@ Gå til **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. **
 
 ### Navngiv nøglen, og vælg dens type
 
-Klik på **Opret indtagelsesnøgle**. Dialogen starter med navnet **Servernøgle** og typen **Server**. Vælg **Nøgletype**, og omdøb nøglen efter det, der skal bruge den, for eksempel `checkout-collector`. En **Beskrivelse** ligger under **Avanceret**.
+Klik på **Opret indtagelsesnøgle**. Dialogen starter med navnet **Servernøgle** og typen **Server**. Vælg **Nøgletype**, og omdøb nøglen efter det, der skal bruge den, for eksempel `checkout-collector`. En **Beskrivelse** ligger under **Flere felter**.
 
 ### Tilføj en browsernøgles origins eller en mobilnøgles app
 
-En **Browser**-nøgle beder om sine **Tilladte oprindelser** i det næste trin, **Browserindstillinger**, med sit **Fastgjort tjenestenavn** under **Avanceret**. Se [Lås en browsernøgle ned](#lås-en-browsernøgle-ned). En **Mobil**-nøgle beder i stedet om sit **Fastgjort tjenestenavn** på den første side: `service.name` for den app, den følger med i.
+En **Browser**-nøgle beder om sine **Tilladte oprindelser** i det næste trin, **Browserindstillinger**, med sit **Fastgjort tjenestenavn** under **Flere felter**. Se [Lås en browsernøgle ned](#lås-en-browsernøgle-ned). En **Mobil**-nøgle beder i stedet om sit **Fastgjort tjenestenavn** på den første side: `service.name` for den app, den følger med i.
 
 ### Opret nøglen, og kopiér dens hemmelighed
 

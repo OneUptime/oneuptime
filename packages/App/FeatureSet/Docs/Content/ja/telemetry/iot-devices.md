@@ -245,20 +245,30 @@ client.on("connect", () => {
 
 ```python
 import json
+import time
 import paho.mqtt.client as mqtt
+
+DEVICE = "oneuptime/building-a-sensors/sensor-001"
 
 client = mqtt.Client(transport="websockets")
 client.username_pw_set("oneuptime", "YOUR_TELEMETRY_INGESTION_TOKEN")
 client.tls_set()
-client.will_set("oneuptime/building-a-sensors/sensor-001/status", "offline")
+client.will_set(f"{DEVICE}/status", "offline")
 client.ws_set_options(path="/mqtt")
+client.on_connect = lambda client, *_: client.publish(f"{DEVICE}/status", "online")
 client.connect("oneuptime.com", 443)
+# Sends the keepalive, and connects again after a break, in the background.
+client.loop_start()
 
-client.publish("oneuptime/building-a-sensors/sensor-001/status", "online")
-client.publish(
-    "oneuptime/building-a-sensors/sensor-001/telemetry",
-    json.dumps({"metrics": {"iot_device_up": 1, "iot_temperature_celsius": 21.5}}),
-)
+try:
+    while True:
+        metrics = {"iot_device_up": 1, "iot_temperature_celsius": 21.5}
+        client.publish(f"{DEVICE}/telemetry", json.dumps({"metrics": metrics}))
+        time.sleep(60)
+finally:
+    # A program that ends without this is reported offline by its Last Will.
+    client.disconnect()
+    client.loop_stop()
 ```
 :::
 
@@ -269,6 +279,7 @@ client.publish(
 - クライアントごとに固有のクライアント ID を付けてください。クライアントが接続すると、同じ ID を使う古い接続は閉じられます。
 - 取り込みは at-least-once です。OneUptime に各パブリッシュを確認応答させるには QoS 1 を使います。確認応答が失われたあとの QoS 1 または 2 の再送により、データポイントが重複することがあります。
 - 128 KB を超えるパブリッシュや、100 個を超えるメトリクスを含むパブリッシュは破棄され、それを超えるサイズを宣言したパケットは接続を切断します。
+- ペイロードの `attributes` は最大 20 個まで保持されます。名前が 256 文字を超えるものは省かれ、それより長い値は 256 文字で切り詰められます。OneUptime はこれをログに記録しません。
 - これらのトピック以外へのパブリッシュや、不正な形式のペイロードは、受け付けたうえで破棄されます。MQTT 3.1.1 にはメッセージ単位のエラーがないためです。OneUptime は理由とともに警告をログに出します (`MQTT: dropped publish to …`)。
 - WebSocket のエンドポイントでは、MQTT の keepalive を 5 分未満にしてください。イングレスは 300 秒間アイドル状態の WebSocket を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。クライアントライブラリの既定値 (`mqtt` と `paho-mqtt` では 60 秒) で問題なく、TCP のエンドポイントにはこの制限はありません。
 
@@ -338,7 +349,7 @@ OneUptime は誤った認証情報を CONNECT の時点でリターンコード 
 :::
 
 :::details 稼働中なのにデバイスがオフラインになる
-WebSocket のエンドポイントでは、イングレスが 300 秒間アイドル状態の接続を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。MQTT の keepalive は 5 分未満にしてください。クライアントライブラリの既定値である 60 秒で問題ありません。
+WebSocket のエンドポイントでは、イングレスが 300 秒間アイドル状態の接続を閉じ、それにより Last Will と誤った Device Offline アラートが発生します。MQTT の keepalive は 5 分未満にしてください。クライアントライブラリの既定値である 60 秒で問題ありません。`paho-mqtt` では、`loop_start()` でネットワークループも開始してください。これがないと keepalive は送られず、OneUptime は keepalive の 1.5 倍の時間、何も送られてこない接続を終了します。
 :::
 
 :::details 測定値がフリートのグラフに表示されない
