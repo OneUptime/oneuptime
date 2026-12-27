@@ -85,6 +85,7 @@ pub(crate) mod record_channels;
 pub use record_channels::notification_text::notification_line;
 pub use record_channels::record::ComingRecord;
 pub use record_channels::rule_test::{test_rule, RuleTestError};
+pub(crate) mod own_branding_gate;
 pub mod remediation_approval;
 pub mod rollup_category;
 pub mod router;
@@ -127,7 +128,6 @@ pub mod webhook_target;
 pub mod whatsapp_setup;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
-pub(crate) mod white_label_gate;
 pub mod whose_failure;
 pub mod workflow_approval;
 pub mod workspace_app_health;
@@ -176,6 +176,7 @@ pub use messaging_push::{
 };
 pub use no_answer::WhyNoAnswer;
 pub use ou_auth::user_notification_rule_defaults;
+pub use own_branding_gate::set_own_branding_gate;
 pub use record_channels::log::{log_button_press, PressedAt};
 pub use router::{
     notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
@@ -240,4 +241,3 @@ pub use whatsapp_store::{
     PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusMoved, WhatsAppStatusStore,
     WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };
-pub use white_label_gate::set_white_label_gate;

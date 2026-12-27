@@ -29,9 +29,9 @@ use crate::email_templates::EmailBranding;
 use crate::handlebars::is_js_space;
 use crate::notification_records::NotificationRecords;
 use crate::owed_emails::OwedEmailsQueue;
+use crate::own_branding_gate::is_own_branding_allowed;
 use crate::project_sending::{record_project_sending_outcome, ProjectSendingOutcome};
 use crate::sending_health::{record_server_sending_outcome, ServerSendingOutcome};
-use crate::white_label_gate::is_white_label_allowed;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -95,9 +95,9 @@ pub trait EmailStore: NotificationRecords {
     }
 
     /// Whether the installation may show its own name and logo right now
-    /// ([`crate::set_white_label_gate`]): asked for every email, so that one never shows what
+    /// ([`crate::set_own_branding_gate`]): asked for every email, so that one never shows what
     /// was read before the license lapsed, nor OneUptime's name after it was renewed.
-    fn is_white_label_active(&self) -> bool {
+    fn is_own_branding_active(&self) -> bool {
         false
     }
 
@@ -227,8 +227,8 @@ const MAX_PRODUCT_NAME_LENGTH: usize = 50;
 const MAX_WEBSITE_URL_LENGTH: usize = 500;
 
 /// How the installation names and shows itself in an email, of the `GlobalConfig` row's
-/// branding columns (`readWhiteLabelSettings`, `toProductBranding`): a value that could not be
-/// saved today is left out rather than shown.
+/// branding columns (`toProductBranding`): a value that could not be saved today is left out
+/// rather than shown.
 ///
 /// The logo is the image itself, which goes inside the email, and only one every mail client
 /// draws: a PNG, JPEG or GIF by its own bytes (`isLogoEmailSafe`). For a WebP or an SVG the
@@ -438,7 +438,7 @@ impl EmailStore for PgEmailStore {
         &self,
     ) -> Result<Option<(EmailBranding, Option<String>)>, DbError> {
         // The license decides before anything is read: what is saved is kept, and not shown.
-        let may_show_own_branding = self.is_white_label_active();
+        let may_show_own_branding = self.is_own_branding_active();
         let may_show_own_support = self.is_help_and_support_active();
         if !may_show_own_branding && !may_show_own_support {
             return Ok(None);
@@ -490,8 +490,8 @@ impl EmailStore for PgEmailStore {
         help_and_support_is_active(self.enterprise_features.as_ref())
     }
 
-    fn is_white_label_active(&self) -> bool {
-        is_white_label_allowed()
+    fn is_own_branding_active(&self) -> bool {
+        is_own_branding_allowed()
     }
 
     async fn status_page_logo_bytes(

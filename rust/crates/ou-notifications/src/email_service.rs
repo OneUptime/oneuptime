@@ -92,11 +92,10 @@ use crate::whose_failure::{went_out, FailedSend};
 const MAX_SMTP_CONCURRENT_CONNECTIONS: usize = 100;
 
 /// How long the name, logo and support address saved in `GlobalConfig` are kept before they are
-/// read again (`WHITE_LABEL_SETTINGS_CACHE_TTL_IN_MS`).
+/// read again.
 const BRANDING_CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// How soon they are read again after a read that failed
-/// (`WHITE_LABEL_SETTINGS_RETRY_AFTER_FAILURE_IN_MS`).
+/// How soon they are read again after a read that failed.
 const BRANDING_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
 /// Concurrency-pooled wrapper around [`SmtpTransport`] enforcing bounded parallel
@@ -725,7 +724,7 @@ struct CachedBranding {
     branding: Option<EmailBranding>,
     support_email: Option<String>,
     help_and_support_active: bool,
-    white_label_active: bool,
+    own_branding_active: bool,
 }
 
 /// Node's `MailService`: sends an email and keeps what Node keeps of it.
@@ -786,16 +785,16 @@ impl MailService {
     /// into an email: a `branding` in the settings this service was made with is not used.
     async fn effective_render_settings(&self) -> EmailRenderSettings {
         let help_and_support_active = self.store.is_help_and_support_active();
-        let white_label_active = self.store.is_white_label_active();
+        let own_branding_active = self.store.is_own_branding_active();
         let cached = self.branding_cache.lock().clone();
         let current = match cached.filter(|cached| {
             cached.help_and_support_active == help_and_support_active
-                && cached.white_label_active == white_label_active
+                && cached.own_branding_active == own_branding_active
                 && Instant::now() < cached.read_again_at
         }) {
             Some(current) => current,
             None => {
-                self.read_branding(help_and_support_active, white_label_active)
+                self.read_branding(help_and_support_active, own_branding_active)
                     .await
             }
         };
@@ -814,11 +813,11 @@ impl MailService {
     ///
     /// When they cannot be read, what was read before stays - what the license still allows of
     /// it - and they are read again soon: a database that is away for a moment does not change
-    /// the name the installation's emails go by (`WhiteLabelProvider`).
+    /// the name the installation's emails go by.
     async fn read_branding(
         &self,
         help_and_support_active: bool,
-        white_label_active: bool,
+        own_branding_active: bool,
     ) -> CachedBranding {
         let (branding, support_email, kept_for) = match self.store.saved_email_branding().await {
             Ok(saved) => {
@@ -837,7 +836,7 @@ impl MailService {
                     .map(|earlier| (earlier.branding, earlier.support_email))
                     .unzip();
                 (
-                    branding.flatten().filter(|_| white_label_active),
+                    branding.flatten().filter(|_| own_branding_active),
                     support_email.flatten().filter(|_| help_and_support_active),
                     BRANDING_RETRY_AFTER_FAILURE,
                 )
@@ -848,7 +847,7 @@ impl MailService {
             branding,
             support_email,
             help_and_support_active,
-            white_label_active,
+            own_branding_active,
         };
         *self.branding_cache.lock() = Some(read.clone());
         read
