@@ -846,7 +846,10 @@ async fn resolve_person_giver(
                 .filter(|id| !id.is_empty())
             {
                 if seen_roles.insert(cr_id.to_string()) {
-                    if let Ok(Some(cr)) = read_role(service, cr_id, project_id).await {
+                    if let Some(cr) = read_role(service, cr_id, project_id)
+                        .await
+                        .map_err(|e| WorkflowError::Internal(e.to_string()))?
+                    {
                         permissions.extend(cr.rows);
                     }
                 }
@@ -961,7 +964,10 @@ async fn resolve_api_key_giver(
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
             {
-                if let Ok(Some(cr)) = read_role(service, cr_id, project_id).await {
+                if let Some(cr) = read_role(service, cr_id, project_id)
+                    .await
+                    .map_err(|e| WorkflowError::Internal(e.to_string()))?
+                {
                     permissions.extend(cr.rows);
                 }
             }
