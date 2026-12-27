@@ -17,7 +17,6 @@ use ou_db_pg::DbError;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
-use serde_json::{Map, Value};
 use uuid::Uuid;
 
 /// Message shown to cardholders when Stripe requires 3DS / SCA action.
@@ -158,26 +157,16 @@ pub fn build_ai_notifier(mail: Arc<MailService>) -> Arc<dyn AiNotificationSender
 #[async_trait]
 impl AiNotificationSender for MailServiceAiNotificationSender {
     async fn send_owner_email(&self, email: OwnerEmailMessage) -> Result<(), String> {
+        let envelope = EmailEnvelope::simple_message(&email.subject, &email.message);
         let mut last_error: Option<String> = None;
         for recipient in &email.recipients {
             let to = recipient.email.trim();
             if to.is_empty() {
                 continue;
             }
-            let mut vars = Map::new();
-            vars.insert("subject".to_string(), Value::String(email.subject.clone()));
-            vars.insert("message".to_string(), Value::String(email.body.clone()));
-            let envelope = EmailEnvelope {
-                subject: email.subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: Some(email.body.clone()),
-                language: None,
-            };
             let outgoing = OutgoingEmail {
                 to_email: to.to_string(),
-                envelope,
+                envelope: envelope.clone(),
                 ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {
@@ -229,7 +218,7 @@ pub(crate) mod tests {
     use ou_notifications::email_service::{MailService, ProviderMailTransports};
     use ou_notifications::email_settings::read_server_email_environment;
     use ou_notifications::email_store::PgEmailStore;
-    use ou_notifications::email_templates::EmailRenderSettings;
+    use ou_notifications::email_templates::{EmailRenderSettings, SafeHtml};
     use ou_notifications::smtp_egress::EgressPolicy;
     use sqlx::PgPool;
     use uuid::Uuid;
@@ -456,8 +445,7 @@ pub(crate) mod tests {
             .send_owner_email(ou_ai::notifications::OwnerEmailMessage {
                 project_id: Uuid::new_v4(),
                 subject: "AI Credits Low".to_string(),
-                body: "Please top up.".to_string(),
-                is_html: false,
+                message: SafeHtml::new().text("Please top up."),
                 recipients: Vec::new(),
             })
             .await;

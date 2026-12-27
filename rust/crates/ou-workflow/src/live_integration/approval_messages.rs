@@ -10,6 +10,7 @@ use http::Method;
 use ou_config::EnvSource;
 use ou_crypto::is_encryption_secret_insecure;
 use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_markdown::SafeHtml;
 use ou_notifications::email::EmailMessage;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
@@ -363,25 +364,13 @@ impl LiveIntegrationBackend {
         input: &WorkflowApprovalCardInput,
     ) -> Result<(), WorkflowError> {
         let body_text = build_approval_email_body(input);
+        let message = SafeHtml::new().lines(&body_text);
         let subject = format!("[{} Risk Approval] {}", input.risk_level, input.title);
         if let Some(mail_service) = &self.mail_service {
-            let mut vars = Map::new();
-            vars.insert("subject".to_owned(), Value::String(subject.clone()));
-            vars.insert("message".to_owned(), Value::String(body_text));
             let outgoing = OutgoingEmail {
                 to_email: to.to_owned(),
-                envelope: EmailEnvelope {
-                    subject,
-                    is_subject_literal: true,
-                    template_type: Some("SimpleMessage.hbs".to_owned()),
-                    vars,
-                    body: None,
-                    language: None,
-                },
-                project_log_subject: None,
-                cc_emails: Vec::new(),
-                reply_to_email: None,
-                attachments: Vec::new(),
+                envelope: EmailEnvelope::simple_message(&subject, &message),
+                ..OutgoingEmail::default()
             };
             let options = EmailSendOptions {
                 project_id: Some(project_id.to_owned()),
@@ -405,7 +394,7 @@ impl LiveIntegrationBackend {
             from_name: Some("OneUptime".to_owned()),
             reply_to: None,
             subject,
-            html: body_text.clone(),
+            html: message.into_string(),
             text: Some(body_text),
             inline_images: Vec::new(),
             attachments: Vec::new(),

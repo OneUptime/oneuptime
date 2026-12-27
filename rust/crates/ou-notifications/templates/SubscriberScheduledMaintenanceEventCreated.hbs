@@ -31,7 +31,7 @@
 {{> VerticalSpace this}}
 
 {{#if subscriberEmailNotificationFooterText}}
-{{> InfoBlock info=subscriberEmailNotificationFooterText }}
+{{> InfoBlock info=(textWithLinksHtml subscriberEmailNotificationFooterText) }}
 {{/if}}
 
 {{> UnsubscribeBlock this}}

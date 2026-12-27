@@ -11,9 +11,9 @@
 {{> DetailBoxStart this }}
 {{> StateTransition this}}
 {{#ifNotCond previousStateDurationText ""}}
-{{> DetailBoxField title="Duration in Previous State:" text=previousStateDurationText }}
+{{> DetailBoxField title="Duration in Previous State:" plainText=previousStateDurationText }}
 {{/ifNotCond}}
-{{> DetailBoxField title="Incident Title:" text=incidentTitle }}
+{{> DetailBoxField title="Incident Title:" plainText=incidentTitle }}
 {{> DetailBoxField title="State changed at:" text=stateChangedAt }}
 {{> DetailBoxField title="Resources Affected:" plainText=resourcesAffected }}
 {{> DetailBoxField title="Severity:" plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}

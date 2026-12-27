@@ -22,9 +22,11 @@ pub(super) use uuid::Uuid;
 
 mod bare_addresses;
 mod plain_text;
+mod safe_html;
 mod styled_tags;
 
 pub use plain_text::*;
+pub use safe_html::SafeHtml;
 
 // ============================================================================
 // Constants

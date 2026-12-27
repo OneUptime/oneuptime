@@ -4,14 +4,14 @@
 {{> Logo this}}
 {{> EmailTitle title=(concat "Incident Episode " episodeNumber ": " episodeTitle) }}
 
-{{> InfoBlock info=(concat "A new incident episode has been created in the project - " projectName)}}
+{{> InfoBlock plainInfo=(concat "A new incident episode has been created in the project - " projectName)}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Episode Title:" text=episodeTitle }}
+{{> DetailBoxField title="Episode Title:" plainText=episodeTitle }}
 {{> DetailBoxField title="Current State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
-{{> DetailBoxField title="Episode Created By: " text=declaredBy  }}
+{{> DetailBoxField title="Episode Created By: " plainText=declaredBy  }}
 {{> DetailBoxField title="Episode Created At: " text=declaredAt  }}
 {{> DetailBoxField title="Severity: " plainText=episodeSeverity color=episodeSeverityColor textColor=episodeSeverityTextColor }}
 {{> DetailBoxField title="Description: " text=episodeDescription  }}

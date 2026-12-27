@@ -35,6 +35,7 @@ use crate::user_notifications::{
 use chrono::{DateTime, Utc};
 use futures::{stream, StreamExt};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_markdown::SafeHtml;
 use ou_notifications::email_color::template_variables;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
@@ -809,15 +810,12 @@ async fn told_for_agent_probe_page_slo(
             };
             let subject =
                 "You have been added as the owner of the service level objective.".to_string();
+            let message = SafeHtml::new().text(&format!(
+                "You have been added as the owner of the service level objective {slo_name} in the project {project_name}. Its objective is {objective}. You can view the SLO here: {link}"
+            ));
             let mut vars = Map::new();
             put(&mut vars, "subject", subject.as_str());
-            put(
-                &mut vars,
-                "message",
-                format!(
-                    "You have been added as the owner of the service level objective {slo_name} in the project {project_name}. Its objective is {objective}. You can view the SLO here: {link}"
-                ),
-            );
+            put(&mut vars, "message", message.as_str());
             Told {
                 subject,
                 template: "SimpleMessage.hbs",
@@ -1858,7 +1856,7 @@ mod tests {
                 &pid_str,
                 "ServiceLevelObjective",
                 json!({
-                    "name": "API Availability",
+                    "name": "API <EU> Availability",
                     "windowType": "Calendar Month",
                     "windowDays": 30,
                     "targetPercentage": 99.9,
@@ -1873,9 +1871,9 @@ mod tests {
         let slo_spec = find_owner_added_spec_by_job("SloOwners:SendOwnerAddedNotification")
             .ok_or("slo spec missing")?;
         let slo_req = owner_added_request(&deps, slo_spec, proj_id, slo_id, user_id, None).await?;
-        assert!(slo_req.email_envelope.vars["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("calendar month")));
+        let message = slo_req.email_envelope.vars["message"].to_string();
+        assert!(message.contains("calendar month"), "{message}");
+        assert!(message.contains("API &lt;EU&gt; Availability"), "{message}");
 
         // 5. Alert, IncidentEpisode, AlertEpisode, ScheduledMaintenance, Monitor
         let inc_sev = seed_row(

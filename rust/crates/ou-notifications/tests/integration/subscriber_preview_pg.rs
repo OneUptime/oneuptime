@@ -674,7 +674,7 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
         "Orders &lt;EU&gt;<br/>and returns",
         "Frankfurt &lt;2&gt;",
         "https://shop.example/report?a=1&amp;b=2",
-        "Shop & Co. <Berlin>",
+        "Shop &amp; Co. &lt;Berlin&gt;",
         "Schweregrad",
     ] {
         assert!(html.contains(said), "{said:?} is not in {html}");

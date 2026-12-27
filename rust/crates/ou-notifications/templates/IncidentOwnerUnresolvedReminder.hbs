@@ -9,9 +9,9 @@
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Incident Title:" text=incidentTitle }}
+{{> DetailBoxField title="Incident Title:" plainText=incidentTitle }}
 {{> DetailBoxField title="Current State:" plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
-{{> DetailBoxField title="Open For:" text=openDuration }}
+{{> DetailBoxField title="Open For:" plainText=openDuration }}
 {{> DetailBoxField title="Declared At:" text=declaredAt }}
 {{> DetailBoxField title="Resources Affected:" plainText=resourcesAffected }}
 {{> DetailBoxField title="Severity:" plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}

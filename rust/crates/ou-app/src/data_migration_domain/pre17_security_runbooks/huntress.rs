@@ -6,7 +6,7 @@ use ou_billing::SubscriptionPlans;
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_pg::Slug;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
-use ou_notifications::email_templates::EmailEnvelope;
+use ou_notifications::email_templates::{EmailEnvelope, SafeHtml};
 use ou_workers::ExecutorDeps;
 use ou_workflow::api::HUNTRESS_DELIVERY_CACHE_NAMESPACE;
 use serde_json::{json, Map, Value};
@@ -563,23 +563,15 @@ async fn notify_free_plan_owners_of_huntress_move(
 
     let mail = deps.effective_mail_service();
     let subject = format!("Huntress reports stopped opening incidents in {project_name}");
-    let message = format!(
-        "Huntress connections moved to Workflows in {project_name}. The Free plan includes 0 workflow runs; upgrade in Project Settings &gt; Billing to resume opening incidents from Huntress reports."
-    );
+    let message = SafeHtml::new()
+        .lit("Huntress connections moved to Workflows in ")
+        .text(&project_name)
+        .lit(". The Free plan includes 0 workflow runs; upgrade in Project Settings &gt; Billing to resume opening incidents from Huntress reports.");
+    let envelope = EmailEnvelope::simple_message(&subject, &message);
     for email in owner_emails {
-        let mut vars = Map::new();
-        vars.insert("subject".to_string(), Value::String(subject.clone()));
-        vars.insert("message".to_string(), Value::String(message.clone()));
         let outgoing = OutgoingEmail {
             to_email: email,
-            envelope: EmailEnvelope {
-                subject: subject.clone(),
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_string()),
-                vars,
-                body: Some(String::new()),
-                language: None,
-            },
+            envelope: envelope.clone(),
             ..OutgoingEmail::default()
         };
         let _ = mail

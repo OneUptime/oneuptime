@@ -83,14 +83,18 @@ pub async fn send_private_user_invitation(
         Value::String(params.home_url.to_owned()),
     );
     let subject = format!("You have been invited to {}", params.resource_name);
-    mail.send_template_with_options(
-        params.to_email,
-        &subject,
-        "PrivateUserInvitation.hbs",
-        vars,
-        options,
-    )
-    .await
+    let email = OutgoingEmail {
+        to_email: to_email(params.to_email).map_err(EmailSendError::BadData)?,
+        envelope: EmailEnvelope {
+            subject,
+            is_subject_literal: true,
+            template_type: Some("PrivateUserInvitation.hbs".to_owned()),
+            vars,
+            ..EmailEnvelope::default()
+        },
+        ..OutgoingEmail::default()
+    };
+    mail.send(&email, options).await
 }
 
 /// Sends `ConfirmStatusPageSubscription.hbs` for double opt-in subscriber confirmation.

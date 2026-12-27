@@ -19,6 +19,8 @@ pub(super) use std::rc::Rc;
 
 mod parser;
 mod runtime;
+#[cfg(test)]
+mod typed_text;
 
 use parser::*;
 pub use runtime::*;

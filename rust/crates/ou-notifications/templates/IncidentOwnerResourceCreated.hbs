@@ -7,15 +7,15 @@
 {{/if}}{{/if}}
 {{> EmailTitle title=(concat "Incident " incidentNumber ": " incidentTitle) }}
 
-{{> InfoBlock info=(concat "A new incident has been created in the project - " projectName)}}
+{{> InfoBlock plainInfo=(concat "A new incident has been created in the project - " projectName)}}
 
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Incident Title:" text=incidentTitle }}
+{{> DetailBoxField title="Incident Title:" plainText=incidentTitle }}
 {{> DetailBoxField title="Current State: " plainText=currentState color=currentStateColor textColor=currentStateTextColor }}
 {{> DetailBoxField title="Resources Affected: " plainText=resourcesAffected  }}
-{{> DetailBoxField title="Incident Declared By: " text=declaredBy  }}
+{{> DetailBoxField title="Incident Declared By: " plainText=declaredBy  }}
 {{> DetailBoxField title="Incident Declared At: " text=declaredAt  }}
 {{> DetailBoxField title="Severity: " plainText=incidentSeverity color=incidentSeverityColor textColor=incidentSeverityTextColor }}
 {{> DetailBoxField title="Root Cause: " blockText=rootCause  }}

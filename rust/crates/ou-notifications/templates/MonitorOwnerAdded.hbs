@@ -9,12 +9,12 @@
 {{> InfoBlock info="Here are the details: "}}
 
 {{> DetailBoxStart this }}
-{{> DetailBoxField title="Monitor Name:" text=monitorName }}
+{{> DetailBoxField title="Monitor Name:" plainText=monitorName }}
 {{#ifNotCond monitorDestination ""}}
 {{#ifCond monitorType "API"}}
-{{> DetailBoxField title="Monitor URL:" text=(concat requestType " " monitorDestination) }}
+{{> DetailBoxField title="Monitor URL:" plainText=(concat requestType " " monitorDestination) }}
 {{else}}
-{{> DetailBoxField title="Monitor Destination:" text=monitorDestination }}
+{{> DetailBoxField title="Monitor Destination:" plainText=monitorDestination }}
 {{/ifCond}}
 {{/ifNotCond}}
 {{> DetailBoxField title="Current Status: " plainText=currentStatus color=currentStatusColor textColor=currentStatusTextColor }}

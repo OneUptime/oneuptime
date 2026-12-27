@@ -1,5 +1,5 @@
 //! Linear-time (`O(n)`, zero backtracking regexes) Markdown escaping,
-//! compile-time safe `MarkdownText` (`mdText` equivalent), `SafeHtml`, and
+//! compile-time safe `MarkdownText` (`mdText` equivalent), and
 //! untrusted/AI-written Markdown neutralization.
 
 use crate::guards::ChatInlineImages;
@@ -38,44 +38,6 @@ fn holds_js_line_terminator(text: &str) -> bool {
 /// Escapes the five HTML characters (`&`, `<`, `>`, `"`, `'`) in linear time.
 pub fn safe_html_escape(text: &str) -> String {
     ou_config::escape::escape_html(text)
-}
-
-/// Compile-time distinct wrapper for HTML already produced safely by OneUptime.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SafeHtml(String);
-
-impl SafeHtml {
-    /// Wraps markup already produced by a safe OneUptime renderer.
-    pub fn from_trusted_html(html: impl Into<String>) -> Self {
-        Self(html.into())
-    }
-
-    /// Escapes plain text so it renders verbatim in HTML.
-    pub fn from_plain_text(text: &str) -> Self {
-        Self(safe_html_escape(text))
-    }
-
-    /// Borrows the underlying HTML string.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Consumes the wrapper and returns the inner HTML string.
-    pub fn into_string(self) -> String {
-        self.0
-    }
-}
-
-impl fmt::Display for SafeHtml {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl AsRef<str> for SafeHtml {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
 }
 
 fn starts_with_sgml_declaration(rest: &[u8]) -> bool {

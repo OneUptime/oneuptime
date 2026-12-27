@@ -387,15 +387,15 @@ fn owner_notice_wording_and_operator_slack_escaping_match_node() -> TestResult {
         AiBalanceRechargeOwnerNotice::subject(Some("Acme & Co")),
         "AI Balance Recharge Successful for project - Acme & Co"
     );
-    let aws_body = AiBalanceRechargeOwnerNotice::body(Some("Acme & Co"), 25.0, 3_000, Some("AWS"));
-    assert!(aws_body.contains("25\u{00A0}USD"));
-    assert!(aws_body.contains("30\u{00A0}USD"));
-    assert!(aws_body.contains("AWS Marketplace"));
-
-    let card_body = AiBalanceRechargeOwnerNotice::body(Some("Acme & Co"), 25.5, 3_050, None);
-    assert!(card_body.contains("25.5\u{00A0}USD"));
-    assert!(card_body.contains("30.5\u{00A0}USD"));
-    assert!(!card_body.contains("Marketplace"));
+    let recharged = AiBalanceRechargeOwnerNotice::message;
+    assert_eq!(
+        recharged(Some("Acme <EU> & Co"), 25.0, 3_000, Some("AWS")).as_str(),
+        "We have successfully recharged your AI balance for project - Acme &lt;EU&gt; &amp; Co by 25\u{00A0}USD. Your current balance is 30\u{00A0}USD. It is billed through AWS Marketplace."
+    );
+    assert_eq!(
+        recharged(Some("Acme"), 25.5, 3_050, None).as_str(),
+        "We have successfully recharged your AI balance for project - Acme by 25.5\u{00A0}USD. Your current balance is 30.5\u{00A0}USD."
+    );
 
     // Operator Slack refill text escapes mrkdwn tokens.
     let details = ProjectBillingDetails {
@@ -630,8 +630,8 @@ async fn pg_manual_vs_auto_recharge_and_failure_notices_once_a_day() -> TestResu
         emails[0].subject,
         "AI Balance Recharge Successful for project - Acme Corp"
     );
-    assert!(emails[0].body.contains("25\u{00A0}USD"));
-    assert!(emails[0].body.contains("30\u{00A0}USD"));
+    assert!(emails[0].message.as_str().contains("25\u{00A0}USD"));
+    assert!(emails[0].message.as_str().contains("30\u{00A0}USD"));
     assert_eq!(emails[0].recipients.len(), 1);
     assert_eq!(emails[0].recipients[0].email, "owner@acme.test");
 

@@ -79,7 +79,7 @@ use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
 use ou_notifications::email_settings::read_server_email_environment;
 use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::email_templates::{EmailRenderSettings, SafeHtml};
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_runtime::StartupGate;
 use ou_telemetry::ingestion_keys::{
@@ -1017,8 +1017,7 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
         .send_owner_email(OwnerEmailMessage {
             project_id: Uuid::new_v4(),
             subject: "Low credits".into(),
-            body: "Top up".into(),
-            is_html: false,
+            message: SafeHtml::new().text("Top up"),
             recipients: vec![
                 ProjectOwnerRecipient {
                     user_id: Uuid::new_v4(),
