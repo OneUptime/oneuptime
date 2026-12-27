@@ -125,7 +125,7 @@ impl Stores {
                 let ai = &project.ai;
                 let billing = &project.billing;
                 sqlx::query(
-                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail", "failedAiBalanceChargeNotificationSentToOwners", "notEnabledAiNotificationSentToOwners") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
+                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit", "paymentProviderCustomerId", "billingMarketplace", "createdOwnerName", "createdOwnerEmail", "failedAiBalanceChargeNotificationSentToOwners", "notEnabledAiNotificationSentToOwners") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
                 )
                 .bind(id)
                 .bind(billing.name.clone().unwrap_or_else(|| "Acme".to_string()))
@@ -144,8 +144,6 @@ impl Stores {
                 .bind(ai.alert_ai_daily_autonomous_token_limit.map(i32::try_from).transpose()?)
                 .bind(billing.payment_provider_customer_id.clone())
                 .bind(billing.billing_marketplace.clone())
-                .bind(billing.send_invoices_by_email)
-                .bind(billing.finance_accounting_email.clone())
                 .bind(billing.created_owner_name.clone())
                 .bind(billing.created_owner_email.clone())
                 .bind(project.failed_ai_balance_charge_notification_sent_to_owners)

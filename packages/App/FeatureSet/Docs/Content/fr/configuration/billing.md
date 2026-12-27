@@ -94,7 +94,7 @@ La carte **Détails de l'entreprise / Adresse de facturation** contient ce que v
 | Étape | Champs |
 | --- | --- |
 | **Adresse de facturation** | **Détails de l'entreprise / Adresse de facturation** : la raison sociale de votre entreprise, son adresse et son numéro fiscal ou de TVA. **Pays** : votre pays de facturation. |
-| **Factures** | **E-mail finance / comptabilité** : où vont les factures, les reçus et les avis de facturation, plusieurs adresses séparées par des virgules. **Envoyer les factures par e-mail** : envoyer chaque facture à cette adresse dès son émission. |
+| **Factures** | **E-mail finance / comptabilité** : où vont les factures, les reçus et les avis de facturation, plusieurs adresses séparées par des virgules. **Envoyer les factures par e-mail** : envoyer chaque facture à cette adresse dès son émission, et celle d'une recharge une fois payée. |
 
 ## Factures
 

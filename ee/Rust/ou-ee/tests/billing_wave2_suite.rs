@@ -15,8 +15,8 @@
 //!   drifted-seats SQL, `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue` real
 //!   emails, `TeamMember:SyncSubscriptionSeats`, and `TeamMember`/`Monitor` job-enqueueing hooks).
 //! - `#13892` & `#14194`: `StripeApi` `get_payment_intent` / `should_send_invoices_by_email` /
-//!   `pay_invoice_with_options`, `EnterpriseBillingProvider` (prepaid invoice email + cloud
-//!   marketplace `"AI"` & `"SmsOrCall"` recharge recording), and `PgNotificationRechargeService`.
+//!   `pay_invoice_with_options`, and `EnterpriseBillingProvider` (prepaid invoice + cloud
+//!   marketplace recharge recording).
 
 #[path = "support/fake_valkey.rs"]
 mod fake_valkey;
@@ -47,10 +47,10 @@ use ou_app::balance_recharges::ServerBalanceRecharges;
 use ou_auth::crypto_tokens::{JsonWebToken, ResellerClaims, TokenSigningKey};
 use ou_billing::{
     payment_not_completed_message, BalanceRecharged, BillingError, BillingProvider, BillingService,
-    BillingSettings, InvoiceCharge, InvoiceEmailOptions, LiveUsageAuthorization,
-    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
-    MeteredUsageWriteOptions, NewCustomer, ProductType, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
+    BillingSettings, InvoiceCharge, LiveUsageAuthorization, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredUsageWriteOptions,
+    NewCustomer, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
@@ -67,12 +67,11 @@ use ou_domain_core::hooks::{ProjectBillingConfig, ProjectHooks};
 use ou_ee::billing::{
     amount_in_major_units, billing_settings_from_env, build_pg_billing_router,
     derive_marketing_event, is_subscription_status_active, parse_email_list,
-    parse_subscription_status, send_invoice_email, sign_stripe_webhook_payload, status_to_store,
+    parse_subscription_status, sign_stripe_webhook_payload, status_to_store,
     subscription_plans_from_env, BillingMailer, BillingMarketingEvent, EnterpriseBillingProvider,
-    LoggingMarketingEventSink, MarketingEventSink, NotificationBillingMailer,
-    NotificationRechargeRequest, PaygVerdict, PgBillingApiState, PgBillingStore,
-    PgMeteredPaymentCheck, PgNotificationRechargeService, PgPayAsYouGoService,
-    StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, METERED_REPORT_PASS_KEY,
+    LoggingMarketingEventSink, MarketingEventSink, NotificationBillingMailer, PaygVerdict,
+    PgBillingApiState, PgBillingStore, PgMeteredPaymentCheck, PgPayAsYouGoService,
+    StripeBillingProvider, StripeWebhookEvent, METERED_REPORT_PASS_KEY,
     SUBSCRIPTION_STATUS_PASS_KEY, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::billing_hooks::{
@@ -115,7 +114,6 @@ struct SentEmail {
     subject: String,
     template: String,
     vars: Map<String, Value>,
-    _project_id: Option<Uuid>,
 }
 
 #[derive(Debug, Default)]
@@ -138,7 +136,7 @@ impl BillingMailer for RecordingMailer {
         subject: &str,
         template: &str,
         vars: Map<String, Value>,
-        project_id: Option<Uuid>,
+        _project_id: Option<Uuid>,
     ) -> Result<(), String> {
         if *self.fail.lock() {
             return Err("smtp down".to_string());
@@ -148,7 +146,6 @@ impl BillingMailer for RecordingMailer {
             subject: subject.to_string(),
             template: template.to_string(),
             vars,
-            _project_id: project_id,
         });
         Ok(())
     }
@@ -320,7 +317,7 @@ fn props_with_permission(project_id: Uuid, permission: &str) -> InteractionProps
 }
 
 #[tokio::test]
-async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> TestResult {
+async fn stripe_provider_payment_intent_and_pay_failover() -> TestResult {
     // Pure unit checks for helper functions first.
     assert_eq!(
         payment_not_completed_message("Your card was declined"),
@@ -419,7 +416,7 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
         })
         .await;
 
-    // MockStripe tests for get_payment_intent, should_send_invoices_by_email, get_invoice_email_details, pay_invoice_with_options.
+    // MockStripe tests for get_payment_intent, should_send_invoices_by_email, pay_invoice_with_options.
     let mock = MockStripe::default();
     mock.on(
         "GET /payment_intents/pi_1",
@@ -444,23 +441,6 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
     mock.on(
         "GET /customers/cus_deleted",
         vec![reply(200, json!({ "id": "cus_deleted", "deleted": true }))],
-    );
-    mock.on(
-        "GET /invoices/in_det",
-        vec![reply(
-            200,
-            json!({
-                "id": "in_det",
-                "number": "INV-100",
-                "created": 1_700_000_000,
-                "amount_due": 4900,
-                "currency": "usd",
-                "invoice_pdf": "https://stripe.test/in_det.pdf",
-                "description": "AI Credits",
-                "customer_email": "billing@acme.test",
-                "customer": "cus_email_on"
-            }),
-        )],
     );
 
     // pay_invoice_with_options: 1) no payment methods -> BadData.
@@ -601,53 +581,6 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
     assert!(stripe.should_send_invoices_by_email("cus_email_on").await?);
     assert!(!stripe.should_send_invoices_by_email("cus_deleted").await?);
 
-    let details = stripe.get_invoice_email_details("in_det").await?;
-    assert_eq!(details.number.as_deref(), Some("INV-100"));
-    assert_eq!(details.amount_due, 4900);
-
-    // send_invoice_email helper: explicit recipients, customer_email fallback, empty recipients, mail error.
-    let mailer = RecordingMailer::default();
-    assert_eq!(
-        send_invoice_email(
-            &mailer,
-            &details,
-            &["fin@acme.test".to_string()],
-            Some(Uuid::new_v4()),
-            "https://oneuptime.test/",
-            Utc::now(),
-        )
-        .await,
-        Ok(())
-    );
-    assert_eq!(
-        send_invoice_email(&mailer, &details, &[], None, "", Utc::now()).await,
-        Ok(())
-    );
-    let sent = mailer.take();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].template, "Invoice.hbs");
-    assert_eq!(sent[0].subject, "Invoice #INV-100 from OneUptime");
-    assert!(sent[0].vars["dashboardLink"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("/settings/billing"));
-    assert_eq!(sent[1].recipient, "billing@acme.test");
-
-    let empty_details = StripeInvoiceEmailDetails {
-        customer_email: None,
-        ..details.clone()
-    };
-    assert_eq!(
-        send_invoice_email(&mailer, &empty_details, &[], None, "", Utc::now()).await,
-        Ok(())
-    );
-    assert!(mailer.take().is_empty());
-    *mailer.fail.lock() = true;
-    assert_eq!(
-        send_invoice_email(&mailer, &details, &["a@b.com".into()], None, "", Utc::now()).await,
-        Err("smtp down".to_string())
-    );
-
     assert!(matches!(
         stripe
             .pay_invoice_with_options("cus_empty", "in_x", true)
@@ -674,14 +607,12 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
 }
 
 #[tokio::test]
-async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> TestResult {
+async fn enterprise_billing_provider_end_to_end() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let (_cache, semaphore) = connect_cache().await;
-
     let mock = MockStripe::default();
-    // Delegate smoke calls + prepaid invoice + email fetch + payment method checks.
+    // Delegate smoke calls + prepaid invoice + payment method checks.
     mock.on(
         "POST /customers",
         vec![reply(200, json!({ "id": "cus_new" }))],
@@ -791,7 +722,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
             list(json!([]), false),
         ],
     );
-    // What the recharges read after that.
+    // What the prepaid invoice reads after that.
     mock.customer_holds("cus_ent", &["pm_1"]);
     mock.on(
         "GET /payment_intents/pi_e",
@@ -810,91 +741,30 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         "POST /invoices/in_e/void",
         vec![reply(200, json!({ "id": "in_e", "status": "void" }))],
     );
-    // Prepaid invoice creation (4 invocations: direct, email ok, email detail fetch error, notif recharge ok, notif recharge declined).
     mock.on(
         "POST /invoices",
-        vec![
-            reply(200, json!({ "id": "in_pre_1" })),
-            reply(200, json!({ "id": "in_pre_2" })),
-            reply(200, json!({ "id": "in_pre_3" })),
-            reply(200, json!({ "id": "in_pre_4" })),
-            reply(200, json!({ "id": "in_pre_5" })),
-        ],
+        vec![reply(200, json!({ "id": "in_pre_1" }))],
     );
     mock.on(
         "POST /invoiceitems",
-        vec![
-            reply(200, json!({ "id": "ii_1" })),
-            reply(200, json!({ "id": "ii_2" })),
-            reply(200, json!({ "id": "ii_3" })),
-            reply(200, json!({ "id": "ii_4" })),
-            reply(200, json!({ "id": "ii_5" })),
-        ],
-    );
-    for id in ["in_pre_1", "in_pre_2", "in_pre_3", "in_pre_4", "in_pre_5"] {
-        mock.on(
-            &format!("POST /invoices/{id}/finalize"),
-            vec![reply(200, json!({ "id": id, "status": "open" }))],
-        );
-    }
-    for id in ["in_pre_1", "in_pre_2", "in_pre_3", "in_pre_4"] {
-        mock.on(
-            &format!("POST /invoices/{id}/pay"),
-            vec![reply(200, json!({ "id": id, "status": "paid" }))],
-        );
-    }
-    mock.on(
-        "POST /invoices/in_pre_5/pay",
-        vec![refusal(
-            402,
-            "card_error",
-            Some("card_declined"),
-            "Card declined",
-        )],
+        vec![reply(200, json!({ "id": "ii_1" }))],
     );
     mock.on(
-        "POST /invoices/in_pre_5/void",
-        vec![reply(200, json!({ "id": "in_pre_5", "status": "void" }))],
+        "POST /invoices/in_pre_1/finalize",
+        vec![reply(200, json!({ "id": "in_pre_1", "status": "open" }))],
     );
     mock.on(
-        "GET /invoices/in_pre_2",
-        vec![reply(
-            200,
-            json!({
-                "id": "in_pre_2", "number": "PRE-2", "created": 1_700_000_000, "amount_due": 5000,
-                "currency": "usd", "invoice_pdf": "https://stripe.test/pre2.pdf",
-                "customer_email": "fallback@ent.test", "customer": "cus_ent"
-            }),
-        )],
-    );
-    mock.on(
-        "GET /invoices/in_pre_3",
-        vec![refusal(
-            404,
-            "invalid_request_error",
-            Some("resource_missing"),
-            "gone",
-        )],
-    );
-    mock.on(
-        "GET /invoices/in_pre_4",
-        vec![reply(
-            200,
-            json!({
-                "id": "in_pre_4", "number": "PRE-4", "created": 1_700_000_000, "amount_due": 2500,
-                "currency": "usd", "customer_email": "fallback@ent.test", "customer": "cus_ent"
-            }),
-        )],
+        "POST /invoices/in_pre_1/pay",
+        vec![reply(200, json!({ "id": "in_pre_1", "status": "paid" }))],
     );
 
     let base = mock.serve().await?;
     let stripe =
         Arc::new(StripeBillingProvider::new("sk_test_ent", Some(base))?.with_retry_scale_ms(1));
-    let mailer = Arc::new(RecordingMailer::default());
     let enterprise = EnterpriseBillingProvider::new(
         Arc::clone(&stripe),
         pool.clone(),
-        Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>),
+        None,
         "https://app.oneuptime.test",
     );
     assert!(format!("{enterprise:?}").contains("EnterpriseBillingProvider"));
@@ -1025,7 +895,6 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     assert!(enterprise.should_send_invoices_by_email("cus_ent").await?);
     enterprise.void_invoice("in_e").await?;
 
-    // Prepaid invoice: without email, with email (finance address), and with detail-fetch error (never voids paid invoice!).
     enterprise
         .generate_invoice_and_charge_customer(InvoiceCharge {
             customer_id: "cus_ent",
@@ -1033,43 +902,6 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
             amount_in_usd: 25.0,
         })
         .await?;
-    let pid_mail = Uuid::new_v4();
-    let pid_mail_str = pid_mail.to_string();
-    enterprise
-        .generate_invoice_and_charge_customer_with_email(
-            InvoiceCharge {
-                customer_id: "cus_ent",
-                item_text: "AI Balance Recharge",
-                amount_in_usd: 50.0,
-            },
-            Some(InvoiceEmailOptions {
-                send_invoice_by_email: true,
-                recipient_emails: &["finance@ent.test"],
-                project_id: Some(&pid_mail_str),
-            }),
-        )
-        .await?;
-    let emails = mailer.take();
-    assert_eq!(emails.len(), 1);
-    assert_eq!(emails[0].recipient, "finance@ent.test");
-    assert_eq!(emails[0].template, "Invoice.hbs");
-
-    // Invoice detail lookup error after payment succeeds must NOT fail or void the paid invoice.
-    enterprise
-        .generate_invoice_and_charge_customer_with_email(
-            InvoiceCharge {
-                customer_id: "cus_ent",
-                item_text: "AI Balance Recharge",
-                amount_in_usd: 20.0,
-            },
-            Some(InvoiceEmailOptions {
-                send_invoice_by_email: true,
-                recipient_emails: &["finance@ent.test"],
-                project_id: Some(&pid_mail_str),
-            }),
-        )
-        .await?;
-
     // Cloud marketplace AI & SMS/Call recharge recording (#14194, #13892).
     let mp_project = insert_project(
         &pool,
@@ -1187,223 +1019,6 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     .await?;
     let (aws, ai) = ("AWS".to_string(), "AI".to_string());
     assert_eq!(charge, (sub_row_id, aws, ai, 50.0, true));
-
-    // PgNotificationRechargeService (#13892): Stripe + Cloud Marketplace + refusals + owner email.
-    let store = Arc::new(PgBillingStore::new(pool.clone()));
-    let recharge_svc = PgNotificationRechargeService::new(
-        Arc::clone(&store),
-        Arc::clone(&semaphore),
-        Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>),
-        "https://app.oneuptime.test",
-    );
-    assert!(format!("{recharge_svc:?}").contains("PgNotificationRechargeService"));
-
-    let stripe_proj = insert_project(
-        &pool,
-        "Stripe Project",
-        Some("cus_ent"),
-        Some("price_growth_m"),
-        Some("sub_e"),
-        None,
-        Some("active"),
-        None,
-        None,
-    )
-    .await?;
-    sqlx::query(
-        r#"UPDATE "Project"
-           SET "sendInvoicesByEmail" = true, "financeAccountingEmail" = 'ap@stripeproj.test'
-           WHERE _id = $1"#,
-    )
-    .bind(stripe_proj)
-    .execute(&pool)
-    .await?;
-
-    // Add a project owner to receive recharge confirmation email.
-    let owner_id = Uuid::new_v4();
-    let team_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'owner@stripeproj.test', 'owner-sp')"#)
-        .bind(owner_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Owners', 'owners-sp')"#)
-        .bind(team_id)
-        .bind(stripe_proj)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
-        .bind(Uuid::new_v4())
-        .bind(stripe_proj)
-        .bind(team_id)
-        .bind(owner_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission") VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#)
-        .bind(Uuid::new_v4())
-        .bind(stripe_proj)
-        .bind(team_id)
-        .execute(&pool)
-        .await?;
-
-    // Refusals: billing disabled, out of bounds, missing provider, missing project, missing customer.
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: stripe_proj,
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: true,
-                },
-                false,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg == "Billing is not enabled"
-    ));
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: stripe_proj,
-                    amount_in_usd: 10.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg.contains("$20 and $1000")
-    ));
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: stripe_proj,
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                None,
-            )
-            .await,
-        Err(BillingError::NotEnabled)
-    ));
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: Uuid::new_v4(),
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg == "Project not found"
-    ));
-
-    let no_cust_proj =
-        insert_project(&pool, "NoCust", None, None, None, None, None, None, None).await?;
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: no_cust_proj,
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg == "Payment Provider customer not found"
-    ));
-
-    // Marketplace SMS/Call recharge credits balance atomically and creates MarketplaceCharge("SmsOrCall")!
-    let mp_bal = recharge_svc
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: mp_project,
-                amount_in_usd: 30.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false,
-            },
-            true,
-            Some(&enterprise),
-        )
-        .await?;
-    assert_eq!(mp_bal, 3000);
-    let sms_mp_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "MarketplaceCharge" WHERE "projectId" = $1 AND "balanceType" = 'SmsOrCall'"#,
-    )
-    .bind(mp_project)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(sms_mp_count, 1);
-
-    // Stripe SMS/Call recharge credits balance, emails finance invoice + owner confirmation!
-    let new_bal = recharge_svc
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: stripe_proj,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true,
-            },
-            true,
-            Some(&enterprise),
-        )
-        .await?;
-    assert_eq!(new_bal, 2500);
-    let sent = mailer.take();
-    assert_eq!(sent.len(), 2);
-    assert!(sent
-        .iter()
-        .any(|m| m.template == "Invoice.hbs" && m.recipient == "ap@stripeproj.test"));
-    assert!(sent
-        .iter()
-        .any(|m| m.template == "SimpleMessage.hbs" && m.recipient == "owner@stripeproj.test"));
-
-    // Stripe card declined formats actionable refusal and does NOT credit balance!
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: stripe_proj,
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg.contains("Your payment could not be completed: Card declined.")
-    ));
-
-    // No payment method on customer refuses with NO_PAYMENT_METHODS_MESSAGE!
-    mock.customer_holds("cus_ent", &[]);
-    assert!(matches!(
-        recharge_svc
-            .recharge_balance(
-                NotificationRechargeRequest {
-                    project_id: stripe_proj,
-                    amount_in_usd: 25.0,
-                    is_automatic: false,
-                    send_owner_confirmation_email: false,
-                },
-                true,
-                Some(&enterprise),
-            )
-            .await,
-        Err(BillingError::BadData(msg)) if msg.contains("Payment Method not added")
-    ));
 
     // Exercise NotificationBillingMailer::from_env constructor & Debug (error path on empty email config).
     let env = EnvSource::from_pairs([("BILLING_ENABLED", "true")]);
@@ -2551,6 +2166,13 @@ async fn custom_billing_post_routes_and_enhanced_webhooks() -> TestResult {
     assert_eq!(fin_emails.len(), 1);
     assert_eq!(fin_emails[0].recipient, "finance@routes.test");
     assert_eq!(fin_emails[0].template, "Invoice.hbs");
+    let said = &fin_emails[0].vars;
+    assert_eq!(said["amount"], "99.00 USD");
+    assert_eq!(said["invoicePdfUrl"], "https://stripe.test/fin1.pdf");
+    assert_eq!(
+        said["dashboardLink"],
+        format!("https://app.oneuptime.test/dashboard/{project_id}/settings/billing")
+    );
 
     let mk_events = marketing.take();
     assert!(mk_events.iter().any(|e| matches!(e, BillingMarketingEvent::InvoicePaid { invoice_id, .. } if invoice_id == "in_paid_evt")));
@@ -3203,13 +2825,6 @@ impl BillingProvider for CustomErrorProvider {
     ) -> Result<(), BillingError> {
         Err(self.err.clone())
     }
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        _: InvoiceCharge<'_>,
-        _: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        Err(self.err.clone())
-    }
 }
 
 #[derive(Debug)]
@@ -3222,7 +2837,6 @@ struct ScriptedProvider {
     invoices_queue: Mutex<VecDeque<Result<ou_billing::Invoice, BillingError>>>,
     pay_queue: Mutex<VecDeque<Result<ou_billing::InvoicePaymentResult, BillingError>>>,
     pi_queue: Mutex<VecDeque<Result<ou_billing::PaymentIntentState, BillingError>>>,
-    charge_err: Option<BillingError>,
     invalidate_payg: Option<(PgPayAsYouGoService, Uuid)>,
     mark_telemetry_reported: Option<(PgPool, Uuid)>,
     mutate_project_status: Option<(PgPool, Uuid, String)>,
@@ -3246,7 +2860,6 @@ impl ScriptedProvider {
             invoices_queue: Mutex::new(VecDeque::new()),
             pay_queue: Mutex::new(VecDeque::new()),
             pi_queue: Mutex::new(VecDeque::new()),
-            charge_err: Some(BillingError::BadData("non-stripe charge err".into())),
             invalidate_payg: None,
             mark_telemetry_reported: None,
             mutate_project_status: None,
@@ -3472,20 +3085,7 @@ impl BillingProvider for ScriptedProvider {
         &self,
         _: InvoiceCharge<'_>,
     ) -> Result<(), BillingError> {
-        match &self.charge_err {
-            Some(e) => Err(e.clone()),
-            None => Ok(()),
-        }
-    }
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        _: InvoiceCharge<'_>,
-        _: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        match &self.charge_err {
-            Some(e) => Err(e.clone()),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -4397,7 +3997,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     assert!(waiter.await??.rows.is_empty());
 
     // 8. Custom HTTP routes & webhook error/edge branches (provider=None, closed DB, billing_error_response,
-    //    webhook with provider=None & invoice.finalized edge cases, PgNotificationRechargeService non-stripe error).
+    //    webhook with provider=None & invoice.finalized edge cases).
     let ids = Identities::new();
     let pt_str = ids.known_project(&p_tel.to_string());
     let owner = ids.member(pt_str, &["ProjectOwner"])?;
@@ -4617,42 +4217,6 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     assert_eq!(wh_send(&closed_app, json!({"id":"e","type":"payment_method.attached","data":{"object":{"id":"pm","customer":"c"}}})).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(wh_send(&closed_app, json!({"id":"e","type":"invoice.payment_succeeded","data":{"object":{"id":"in","customer":"c"}}})).await?.0, StatusCode::INTERNAL_SERVER_ERROR);
 
-    // PgNotificationRechargeService closed DB & non-Stripe error:
-    let closed_rech = PgNotificationRechargeService::new(
-        Arc::clone(&closed_store),
-        Arc::clone(&semaphore),
-        None,
-        "",
-    );
-    assert!(closed_rech
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_tel,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            true,
-            Some(&err_prov),
-        )
-        .await
-        .is_err());
-    let rech =
-        PgNotificationRechargeService::new(Arc::clone(&store), Arc::clone(&semaphore), None, "");
-    assert!(rech
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_tel,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            true,
-            Some(&err_prov),
-        )
-        .await
-        .is_err());
-
     // TeamMember/Monitor hooks when billing disabled + non-active Monitor update + enqueue error when ou_jobs absent!
     cell.set(BillingHookRuntime {
         is_billing_enabled: false,
@@ -4833,29 +4397,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     del_closed.limit = 1;
     let _ = closed_hooks_svc.delete_by(mon_t, del_closed).await;
 
-    // 7c. NotificationBillingMailer with Some(project_id) & send_invoice_email with empty dashboard_url:
+    // 7c. NotificationBillingMailer with Some(project_id):
     let real_mailer =
         NotificationBillingMailer::from_env(pool.clone(), &EnvSource::new(), None, "");
     let _ = real_mailer
         .send_template("a@b.test", "Sub", "Invoice.hbs", Map::new(), Some(p_tel))
         .await;
-    let rec_m = RecordingMailer::default();
-    let det_empty_dash = StripeInvoiceEmailDetails {
-        id: "in_ed".into(),
-        number: None,
-        created: None,
-        amount_due: 500,
-        currency: "usd".into(),
-        invoice_pdf: None,
-        description: None,
-        customer_email: Some("ed@test.local".into()),
-        customer_id: None,
-    };
-    assert_eq!(
-        send_invoice_email(&rec_m, &det_empty_dash, &[], Some(p_tel), "", now).await,
-        Ok(())
-    );
-    assert_eq!(rec_m.take().len(), 1);
 
     // 7d. PgPayAsYouGoService: corrupt/wrong-gen/bad-verdict cache entries, mid-flight invalidation,
     //     reseller without PromoCode, stale paymentProviderPaymentMethodReadAt!
@@ -5208,81 +4755,6 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     assert_eq!(reported, 0);
     let _ = semaphore.release(&held_m).await;
 
-    // 7g. PgNotificationRechargeService: lock acquisition timeout + non-StripeApi charge err + owner confirmation email:
-    let rech_fast = PgNotificationRechargeService::new(
-        Arc::clone(&store),
-        Arc::clone(&semaphore),
-        Some(Arc::new(RecordingMailer::default())),
-        "https://dash.test",
-    )
-    .with_lock_acquire_timeout(Duration::from_millis(50));
-    let held_r = semaphore
-        .lock(LockRequest {
-            namespace: "NotificationService.recharge".into(),
-            key: p_tel.to_string(),
-            lock_timeout: Some(Duration::from_secs(10)),
-            acquire_timeout: Some(Duration::from_secs(1)),
-            ..LockRequest::default()
-        })
-        .await?;
-    assert!(rech_fast
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_tel,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true
-            },
-            true,
-            Some(pin_fail_prov.as_ref()),
-        )
-        .await
-        .is_err());
-    let _ = semaphore.release(&held_r).await;
-    // Non-StripeApi error from generate_invoice_and_charge_customer_with_email:
-    assert!(rech_fast
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_tel,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true
-            },
-            true,
-            Some(pin_fail_prov.as_ref()),
-        )
-        .await
-        .is_err());
-    // Success with send_owner_confirmation_email=true & mailer=Some (with owner) AND mailer=None:
-    let mut ok_charge_prov = ScriptedProvider::new();
-    ok_charge_prov.charge_err = None;
-    let _ = rech_fast
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_met,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true,
-            },
-            true,
-            Some(&ok_charge_prov),
-        )
-        .await?;
-    let rech_nomail =
-        PgNotificationRechargeService::new(Arc::clone(&store), Arc::clone(&semaphore), None, "");
-    let _ = rech_nomail
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id: p_met,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true,
-            },
-            true,
-            Some(&ok_charge_prov),
-        )
-        .await?;
-
     // 7h. Routes: master admin without tenantid -> Project not found (L4067);
     //     pg_invoice_pay open->processing, open->requires_action(no secret), open->succeeded,
     //     Err->re-read paid, Err->re-read open(pi fallback) + ServiceUnavailable, pin sync fail;
@@ -5621,15 +5093,15 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
 /// Regression test for customers with a Stripe customer credit balance (e.g. from a credit note):
 /// when Stripe finalizes a prepaid top-up invoice directly to `status: "paid"` with `$0` due by
 /// applying the customer's credit balance, enabling Auto Recharge in Project Settings and running
-/// manual SMS/Call & AI recharges must succeed, credit the project's balance, email the invoice
-/// when configured, and never call `/invoices/{id}/pay` or `/invoices/{id}/void`.
+/// manual SMS/Call & AI recharges must succeed, credit the project's balance, email each invoice
+/// once when configured, and never call `/invoices/{id}/pay` or `/invoices/{id}/void`.
 #[tokio::test]
 async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed_without_paying_paid_invoice(
 ) -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let (cache, semaphore) = connect_cache().await;
+    let (cache, _semaphore) = connect_cache().await;
 
     let project_id = insert_project(
         &pool,
@@ -5658,42 +5130,22 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
     .await?;
 
     let owner_id = Uuid::new_v4();
-    let team_id = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'owner@webplus.test', 'owner-webplus')"#)
         .bind(owner_id)
         .execute(&pool)
         .await?;
-    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Owners', 'owners-webplus')"#)
-        .bind(team_id)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(team_id)
-        .bind(owner_id)
-        .execute(&pool)
-        .await?;
-    sqlx::query(r#"INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission, "isBlockPermission") VALUES ($1, 1, $2, $3, 'ProjectOwner', false)"#)
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(team_id)
-        .execute(&pool)
-        .await?;
-
     let mock = MockStripe::default();
     let invoice_ids = [
-        ("in_auto_sms", 2000_i64, -42991_i64, -40991_i64),
-        ("in_auto_ai", 3000_i64, -40991_i64, -37991_i64),
-        ("in_manual_sms", 2000_i64, -37991_i64, -35991_i64),
-        ("in_manual_ai", 2500_i64, -35991_i64, -33491_i64),
+        ("in_auto_sms", "CB-1", 2000_i64, -42991_i64, -40991_i64),
+        ("in_auto_ai", "CB-2", 3000_i64, -40991_i64, -37991_i64),
+        ("in_manual_sms", "CB-3", 2000_i64, -37991_i64, -35991_i64),
+        ("in_manual_ai", "CB-4", 2500_i64, -35991_i64, -33491_i64),
     ];
     mock.on(
         "POST /invoices",
         invoice_ids
             .iter()
-            .map(|(id, _, _, _)| reply(200, json!({ "id": id, "status": "draft" })))
+            .map(|(id, ..)| reply(200, json!({ "id": id, "status": "draft" })))
             .collect(),
     );
     mock.on(
@@ -5704,13 +5156,14 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             .map(|(idx, _)| reply(200, json!({ "id": format!("ii_credit_{idx}") })))
             .collect(),
     );
-    for (id, total, starting, ending) in invoice_ids {
+    for (id, number, total, starting, ending) in invoice_ids {
         mock.on(
             &format!("POST /invoices/{id}/finalize"),
             vec![reply(
                 200,
                 json!({
                     "id": id,
+                    "number": number,
                     "status": "paid",
                     "paid": true,
                     "subtotal": total,
@@ -5745,48 +5198,6 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
         );
     }
     mock.customer_holds("cus_credit_bal", &["pm_webplus"]);
-    for id in ["in_auto_sms", "in_auto_ai"] {
-        mock.on(
-            &format!("GET /invoices/{id}"),
-            vec![reply(
-                200,
-                json!({ "id": id, "amount_due": 0, "currency": "usd", "customer": "cus_credit_bal" }),
-            )],
-        );
-    }
-    mock.on(
-        "GET /invoices/in_manual_sms",
-        vec![reply(
-            200,
-            json!({
-                "id": "in_manual_sms",
-                "number": "DD6PXSOB-0023",
-                "created": 1_700_000_000,
-                "amount_due": 0,
-                "currency": "usd",
-                "invoice_pdf": "https://stripe.test/in_manual_sms.pdf",
-                "customer_email": "owner@webplus.test",
-                "customer": "cus_credit_bal"
-            }),
-        )],
-    );
-    mock.on(
-        "GET /invoices/in_manual_ai",
-        vec![reply(
-            200,
-            json!({
-                "id": "in_manual_ai",
-                "number": "DD6PXSOB-0024",
-                "created": 1_700_000_000,
-                "amount_due": 0,
-                "currency": "usd",
-                "invoice_pdf": "https://stripe.test/in_manual_ai.pdf",
-                "customer_email": "owner@webplus.test",
-                "customer": "cus_credit_bal"
-            }),
-        )],
-    );
-
     let base = mock.serve().await?;
     let stripe =
         Arc::new(StripeBillingProvider::new("sk_test_credit", Some(base))?.with_retry_scale_ms(1));
@@ -5814,10 +5225,15 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             &charged_through,
         )))),
     );
-    let sms_or_call =
-        SmsOrCallAutoRecharge::new(pool.clone(), service, charged_through, cache.clone(), locks);
+    let sms_or_call = Arc::new(SmsOrCallAutoRecharge::new(
+        pool.clone(),
+        service,
+        charged_through,
+        cache.clone(),
+        locks,
+    ));
     let balance_recharges = BalanceRechargesRelay::default();
-    let recharges = ServerBalanceRecharges::new(Arc::new(sms_or_call), ai);
+    let recharges = ServerBalanceRecharges::new(Arc::clone(&sms_or_call), ai.clone());
     assert!(balance_recharges.fill(Some(Arc::new(recharges))));
     let mut registry = PgHookRegistry::new();
     registry.register(
@@ -5901,51 +5317,26 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             "POST /invoices/in_auto_ai/finalize",
         ]
     );
-    let invoices_of_the_save: Vec<(String, String)> = mailer
-        .take()
-        .into_iter()
-        .map(|email| (email.template, email.recipient))
-        .collect();
-    let to_finance = (
-        "Invoice.hbs".to_string(),
-        "finance@webplus.test".to_string(),
-    );
-    assert_eq!(invoices_of_the_save, vec![to_finance.clone(), to_finance]);
-
-    // 2. Manual SMS/Call and AI recharges through PgNotificationRechargeService also succeed,
-    //    credit PostgreSQL balances, deliver finance + owner emails, and never call /pay or /void.
-    let store = Arc::new(PgBillingStore::new(pool.clone()));
-    let recharge_svc = PgNotificationRechargeService::new(
-        Arc::clone(&store),
-        Arc::clone(&semaphore),
-        Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>),
-        "https://app.oneuptime.test",
-    );
-    let after_manual_sms = recharge_svc
-        .recharge_balance(
-            NotificationRechargeRequest {
-                project_id,
-                amount_in_usd: 20.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true,
-            },
-            true,
-            Some(enterprise.as_ref()),
+    let emailed = |number: &str| {
+        (
+            "Invoice.hbs".to_string(),
+            "finance@webplus.test".to_string(),
+            format!("Invoice #{number} from OneUptime"),
         )
-        .await?;
+    };
+    let taken = || -> Vec<(String, String, String)> {
+        let emails = mailer.take().into_iter();
+        emails
+            .map(|email| (email.template, email.recipient, email.subject))
+            .collect()
+    };
+    assert_eq!(taken(), [emailed("CB-1"), emailed("CB-2")]);
+
+    // 2. Both balances are recharged by hand: credited, invoiced, and Stripe is not asked to take
+    //    or to void what is paid.
+    let after_manual_sms = sms_or_call.recharge_balance(project_id, 20.0).await?;
     assert_eq!(after_manual_sms, 4500);
-
-    let after_manual_ai = recharge_svc
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false,
-            },
-            enterprise.as_ref(),
-        )
-        .await?;
+    let after_manual_ai = ai.recharge_balance(project_id, 25.0).await?;
     assert_eq!(after_manual_ai, 5700);
 
     let routes = mock.routes();
@@ -5958,16 +5349,7 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
         .iter()
         .any(|r| r == "POST /invoices/in_manual_ai/finalize"));
 
-    let sent = mailer.take();
-    assert_eq!(
-        sent.iter()
-            .filter(|m| m.template == "Invoice.hbs" && m.recipient == "finance@webplus.test")
-            .count(),
-        2
-    );
-    assert!(sent
-        .iter()
-        .any(|m| m.template == "SimpleMessage.hbs" && m.recipient == "owner@webplus.test"));
+    assert_eq!(taken(), [emailed("CB-3"), emailed("CB-4")]);
 
     Ok(())
 }

@@ -955,8 +955,6 @@ async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestRes
         customer_id: Some("cus_123".to_string()),
         item: AI_BALANCE_RECHARGE_ITEM,
         amount_in_usd: 50.0,
-        send_invoice_by_email: false,
-        recipient_emails: Vec::new(),
         project_id,
         fills_low_balance: true,
     };

@@ -94,7 +94,7 @@ Kortet **Företagsuppgifter / faktureringsadress** innehåller det som dina fakt
 | Steg | Fält |
 | --- | --- |
 | **Faktureringsadress** | **Företagsuppgifter / faktureringsadress**: företagets juridiska namn, adress och moms- eller skatte-ID. **Land**: ditt faktureringsland. |
-| **Fakturor** | **E-post för ekonomi/redovisning**: dit fakturor, kvitton och faktureringsmeddelanden skickas, flera adresser åtskilda med kommatecken. **Skicka fakturor via e-post**: skicka varje faktura dit så snart den utfärdas. |
+| **Fakturor** | **E-post för ekonomi/redovisning**: dit fakturor, kvitton och faktureringsmeddelanden skickas, flera adresser åtskilda med kommatecken. **Skicka fakturor via e-post**: skicka varje faktura dit så snart den utfärdas, och fakturan för en påfyllning när den är betald. |
 
 ## Fakturor
 

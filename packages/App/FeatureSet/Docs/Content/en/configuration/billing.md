@@ -94,7 +94,7 @@ The **Business Details / Billing Address** card holds what your invoices say abo
 | Step | Fields |
 | --- | --- |
 | **Billing Address** | **Business Details / Billing Address**: your company's legal name, address and tax or VAT ID. **Country**: your billing country. |
-| **Invoices** | **Finance / Accounting Email**: where invoices, receipts and billing notices go, several addresses separated by commas. **Send Invoices by Email**: email each invoice there as it is issued. |
+| **Invoices** | **Finance / Accounting Email**: where invoices, receipts and billing notices go, several addresses separated by commas. **Send Invoices by Email**: email each invoice there as it is issued, and the invoice of a recharge once it is paid. |
 
 ## Invoices
 

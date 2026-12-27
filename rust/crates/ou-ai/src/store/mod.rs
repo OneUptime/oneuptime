@@ -114,10 +114,6 @@ pub struct ProjectBillingDetails {
     pub payment_provider_customer_id: Option<String>,
     /// The cloud marketplace it is billed through, if any (`billingMarketplace`).
     pub billing_marketplace: Option<String>,
-    /// Whether its invoices are sent by email (`sendInvoicesByEmail`).
-    pub send_invoices_by_email: bool,
-    /// Who they are sent to (`financeAccountingEmail`, a list).
-    pub finance_accounting_email: Option<String>,
     /// Name of the owner who created the project (`createdOwnerName`), for operator Slack notices.
     pub created_owner_name: Option<String>,
     /// Email of the owner who created the project (`createdOwnerEmail`), for operator Slack notices.

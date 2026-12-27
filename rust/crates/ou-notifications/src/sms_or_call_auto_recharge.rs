@@ -15,10 +15,10 @@
 //!   charge the card - and the message goes out on the balance there is, if that pays for it.
 //! - **The charge.** A project a cloud marketplace bills has the recharge billed there, with
 //!   the marketplace's next usage report. Any other project needs a payment method, and is
-//!   invoiced "SMS or Call Balance Recharge" on it, the invoice emailed as the project asks. The
-//!   balance is credited in one statement, which re-arms the owners' balance notices, and the
-//!   operator's Slack channel hears of the refill. A payment provider that keeps what it charged
-//!   for credits the balance itself, exactly once (#18233).
+//!   invoiced "SMS or Call Balance Recharge" on it. The balance is credited in one statement,
+//!   which re-arms the owners' balance notices, and the operator's Slack channel hears of the
+//!   refill. A payment provider that keeps what it charged for credits the balance itself,
+//!   exactly once (#18233), and has the invoice emailed with it, as the project asks (#20894).
 //! - **A charge that fails** is remembered for an hour
 //!   (`sms-or-call-auto-recharge-failed-<projectId>`, which Project Settings reads as Auto
 //!   Recharge's state), so the messages sent meanwhile do not each try the card again. What to
@@ -41,8 +41,7 @@ use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_billing::{
     cloud_marketplace_display_name, BalanceRecharge, BalanceRecharged, BillingError,
-    BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType,
+    BillingProvider, InvoiceCharge, MarketplaceBalanceRecharge, MarketplaceBalanceType,
 };
 use ou_cache::{CacheBackend, DistributedLock, RenewableLockGuard, RenewableLockOptions};
 use ou_db_pg::project_people::owners;
@@ -102,8 +101,7 @@ const AUTO_RECHARGE_ROW: &str = r#"SELECT COALESCE("smsOrCallCurrentBalanceInUSD
 
 /// What the charge is made with, and what the owners and the operator are told of.
 const BILLING_ROW: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace",
-       COALESCE("sendInvoicesByEmail", FALSE) AS "sendInvoicesByEmail",
-       "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail"
+       "createdOwnerName", "createdOwnerEmail"
   FROM "Project"
  WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
@@ -280,8 +278,6 @@ struct BillingRow {
     name: Option<String>,
     payment_provider_customer_id: Option<String>,
     billing_marketplace: Option<String>,
-    send_invoices_by_email: bool,
-    finance_accounting_email: Option<String>,
     created_owner_name: Option<String>,
     created_owner_email: Option<String>,
 }
@@ -523,8 +519,6 @@ impl SmsOrCallAutoRecharge {
             name: row.try_get("name")?,
             payment_provider_customer_id: row.try_get("paymentProviderCustomerId")?,
             billing_marketplace: row.try_get("billingMarketplace")?,
-            send_invoices_by_email: row.try_get("sendInvoicesByEmail")?,
-            finance_accounting_email: row.try_get("financeAccountingEmail")?,
             created_owner_name: row.try_get("createdOwnerName")?,
             created_owner_email: row.try_get("createdOwnerEmail")?,
         }))
@@ -640,8 +634,7 @@ impl SmsOrCallAutoRecharge {
         charged
     }
 
-    /// Invoices "SMS or Call Balance Recharge" and charges it to the project's payment method,
-    /// the invoice emailed to the finance addresses when the project asks for its invoices.
+    /// Invoices "SMS or Call Balance Recharge" and charges it to the project's payment method.
     async fn charge_card(
         &self,
         project_id: Uuid,
@@ -655,8 +648,6 @@ impl SmsOrCallAutoRecharge {
         if !self.provider.has_payment_methods(customer_id).await? {
             return Err(AutoRechargeError::NoPaymentMethods);
         }
-        let recipients = parse_email_list(project.finance_accounting_email.as_deref());
-        let recipients: Vec<&str> = recipients.iter().map(String::as_str).collect();
         let project_text = project_id.to_string();
         let recharged = self
             .provider
@@ -667,11 +658,6 @@ impl SmsOrCallAutoRecharge {
                     customer_id,
                     item_text: SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
                     amount_in_usd,
-                },
-                email: InvoiceEmailOptions {
-                    send_invoice_by_email: project.send_invoices_by_email,
-                    recipient_emails: &recipients,
-                    project_id: Some(&project_text),
                 },
                 fills_low_balance: asked_by != AskedBy::Hand,
             })
@@ -893,22 +879,6 @@ fn auto_recharge_failed_text(project: &BillingRow, error: &AutoRechargeError) ->
     )
 }
 
-/// The addresses a list names (`Email.parseList`): split on commas, semicolons and white
-/// space, each once.
-fn parse_email_list(value: Option<&str>) -> Vec<String> {
-    let mut emails: Vec<String> = Vec::new();
-    for part in value
-        .unwrap_or_default()
-        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-    {
-        let email = part.trim().to_lowercase();
-        if !email.is_empty() && !emails.contains(&email) {
-            emails.push(email);
-        }
-    }
-    emails
-}
-
 /// An amount in US dollars as the operator's messages show it (`OperatorSlackNotice.formatUsd`):
 /// `$20 USD`, `$20.50 USD`, `-$1.50 USD`, held to its unit by a no-break space.
 pub fn format_usd(amount_in_usd: f64) -> String {
@@ -1023,17 +993,6 @@ mod tests {
             SmsOrCallAutoRecharge::owner_notice_key(project),
             "billing-failure-notice-01234567-89ab-cdef-0123-456789abcdef-sms-and-call-recharge-failed"
         );
-    }
-
-    #[test]
-    fn finance_addresses_are_read_as_node_read_them() {
-        assert_eq!(
-            parse_email_list(Some(
-                " Finance@Acme.test; billing@acme.test,finance@acme.test  ap@acme.test "
-            )),
-            vec!["finance@acme.test", "billing@acme.test", "ap@acme.test"]
-        );
-        assert!(parse_email_list(None).is_empty());
     }
 
     #[test]

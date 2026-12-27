@@ -1,15 +1,15 @@
 //! Enterprise billing mailer, SaaS marketing events, and EnterpriseBillingProvider.
 
 use super::balance_recharges::BalanceRecharges;
+use super::invoice_emails::InvoiceEmails;
 use super::*;
 use crate::billing::{
     BillingError, BillingProvider, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
-    CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge, InvoiceEmailOptions,
-    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredUsageWriteOptions,
-    NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription, ResellerCouponRequest,
-    StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, SubscribeToMeteredPlan,
-    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
-    SubscriptionStatusPage,
+    CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge, InvoicePaymentResult,
+    MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredUsageWriteOptions, NewCustomer,
+    PaymentIntentState, PaymentMethod, PlanSubscription, ResellerCouponRequest,
+    StripeBillingProvider, StripeWebhookEvent, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusPage,
 };
 use crate::cloud_marketplace_adapters::PurchaseStatus;
 use crate::marketplace::CloudMarketplaceKind;
@@ -34,7 +34,7 @@ use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::owed_emails::OwedEmail;
 use ou_notifications::smtp_egress::EgressPolicy;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -56,10 +56,11 @@ pub trait BillingMailer: Send + Sync + fmt::Debug {
         project_id: Option<Uuid>,
     ) -> Result<(), String>;
 
-    /// Has `template` sent to each of `recipients`, later when the mail server is away now. An
-    /// error says that it does not come to that.
+    /// Has `template` sent to each of `recipients` once the transaction it is given is committed,
+    /// later when the mail server is away then. An error says that it does not come to that.
     async fn owe_template(
         &self,
+        _write: &mut PgConnection,
         recipients: &[String],
         subject: &str,
         template: &str,
@@ -183,10 +184,11 @@ impl BillingMailer for NotificationBillingMailer {
             .map_err(|e| e.to_string())
     }
 
-    /// All of them are jobs of the queue then, or, on an error, none is. An address that is none
-    /// is left out, as nobody can be written to there.
+    /// Each of them is a job of the queue then. An address that is none is left out, as nobody can
+    /// be written to there.
     async fn owe_template(
         &self,
+        write: &mut PgConnection,
         recipients: &[String],
         subject: &str,
         template: &str,
@@ -194,90 +196,25 @@ impl BillingMailer for NotificationBillingMailer {
         project_id: Option<Uuid>,
     ) -> Result<(), String> {
         let envelope = envelope_of(subject, template, vars);
-        let owed = |recipient: &String| match to_email(recipient) {
-            Ok(to) => Some(OwedEmail {
+        for recipient in recipients {
+            let to = match to_email(recipient) {
+                Ok(to) => to,
+                Err(error) => {
+                    tracing::error!("{template} is not emailed to one of its recipients: {error}");
+                    continue;
+                }
+            };
+            let email = OwedEmail {
                 project_id: project_id.map(|id| id.to_string()),
                 ..OwedEmail::new(to, envelope.clone())
-            }),
-            Err(error) => {
-                tracing::error!("{template} is not emailed to one of its recipients: {error}");
-                None
+            };
+            match self.service.job_of_owed(&email) {
+                Some(job) => job.queue_on(write).await.map_err(|e| e.to_string())?,
+                None => self.service.send_or_owe(&email).await,
             }
-        };
-        let emails: Vec<OwedEmail> = recipients.iter().filter_map(owed).collect();
-        self.service
-            .owe_all(&emails)
-            .await
-            .map_err(|e| e.to_string())
-    }
-}
-
-/// Formats and emails `Invoice.hbs` to `recipients` (or falls back to `details.customer_email`),
-/// again when the mail server is away ([`BillingMailer::owe_template`]).
-pub async fn send_invoice_email(
-    mailer: &dyn BillingMailer,
-    details: &StripeInvoiceEmailDetails,
-    explicit_recipients: &[String],
-    project_id: Option<Uuid>,
-    dashboard_url: &str,
-    now: DateTime<Utc>,
-) -> Result<(), String> {
-    let recipients: Vec<String> = if !explicit_recipients.is_empty() {
-        explicit_recipients.to_vec()
-    } else if let Some(customer_email) = details.customer_email.as_deref() {
-        parse_email_list(customer_email)
-    } else {
-        Vec::new()
-    };
-    if recipients.is_empty() {
-        return Ok(());
-    }
-
-    let invoice_number = details.number.as_deref().unwrap_or(&details.id);
-    let invoice_date = details
-        .created
-        .and_then(|ts| DateTime::from_timestamp(ts, 0))
-        .unwrap_or(now)
-        .format("%b %d, %Y")
-        .to_string();
-    let amount = format!(
-        "{:.2} {}",
-        details.amount_due as f64 / 100.0,
-        details.currency.to_ascii_uppercase()
-    );
-    let mut vars = Map::new();
-    vars.insert(
-        "invoiceNumber".to_string(),
-        Value::String(invoice_number.to_string()),
-    );
-    vars.insert("invoiceDate".to_string(), Value::String(invoice_date));
-    vars.insert("amount".to_string(), Value::String(amount));
-    if let Some(desc) = &details.description {
-        vars.insert("description".to_string(), Value::String(desc.clone()));
-    }
-    if let Some(pdf) = &details.invoice_pdf {
-        vars.insert("invoicePdfUrl".to_string(), Value::String(pdf.clone()));
-    }
-    let trimmed_base = dashboard_url.trim_end_matches('/');
-    if let Some(pid) = project_id {
-        if !trimmed_base.is_empty() {
-            vars.insert(
-                "dashboardLink".to_string(),
-                Value::String(format!("{trimmed_base}/dashboard/{pid}/settings/billing")),
-            );
-            vars.insert(
-                "usageLink".to_string(),
-                Value::String(format!(
-                    "{trimmed_base}/dashboard/{pid}/settings/usage-history"
-                )),
-            );
         }
+        Ok(())
     }
-
-    let subject = format!("Invoice #{invoice_number} from OneUptime");
-    mailer
-        .owe_template(&recipients, &subject, "Invoice.hbs", vars, project_id)
-        .await
 }
 
 /// Structured marketing event emitted by Stripe webhooks (`BillingMarketingEvents.ts`).
@@ -599,22 +536,19 @@ const PROJECT_NOT_CREATED: &str =
     "The project could not be created just now. Please try again in a few minutes.";
 
 /// Enterprise [`BillingProvider`] composing [`StripeBillingProvider`], the record of what
-/// prepaid balances are recharged with by card, [`PgMarketplaceStore`] (for cloud marketplace
-/// balance recharges: AI & SMS/Call), and [`BillingMailer`] (for prepaid invoice emails when
-/// `sendInvoicesByEmail` is enabled).
+/// prepaid balances are recharged with by card, which emails their invoices with a
+/// [`BillingMailer`], and [`PgMarketplaceStore`] (for cloud marketplace balance recharges: AI &
+/// SMS/Call).
 pub struct EnterpriseBillingProvider {
     stripe: Arc<StripeBillingProvider>,
     pool: PgPool,
     recharges: BalanceRecharges,
     marketplace: Arc<PgMarketplaceStore>,
-    mailer: Option<Arc<dyn BillingMailer>>,
-    dashboard_url: String,
 }
 
 impl fmt::Debug for EnterpriseBillingProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EnterpriseBillingProvider")
-            .field("has_mailer", &self.mailer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -627,13 +561,12 @@ impl EnterpriseBillingProvider {
         mailer: Option<Arc<dyn BillingMailer>>,
         dashboard_url: impl Into<String>,
     ) -> Self {
+        let emails = mailer.map(|mailer| InvoiceEmails::new(mailer, dashboard_url.into()));
         Self {
             stripe,
-            recharges: BalanceRecharges::new(pool.clone(), None),
+            recharges: BalanceRecharges::new(pool.clone(), None, emails),
             marketplace: Arc::new(PgMarketplaceStore::new(pool.clone())),
             pool,
-            mailer,
-            dashboard_url: dashboard_url.into(),
         }
     }
 
@@ -676,38 +609,6 @@ impl EnterpriseBillingProvider {
         Err(BillingError::ServiceUnavailable(
             PROJECT_NOT_CREATED.to_string(),
         ))
-    }
-
-    /// Emails a paid invoice to those who get the project's invoices.
-    async fn email_paid_invoice(&self, invoice_id: &str, email: InvoiceEmailOptions<'_>) {
-        let asked_for = email.send_invoice_by_email;
-        let Some(mailer) = self.mailer.as_deref().filter(|_| asked_for) else {
-            return;
-        };
-        match self.stripe.get_invoice_email_details(invoice_id).await {
-            Ok(details) => {
-                let pid = email.project_id.and_then(|s| Uuid::parse_str(s).ok());
-                let recipients: Vec<String> = email
-                    .recipient_emails
-                    .iter()
-                    .map(|s| (*s).to_string())
-                    .collect();
-                let owed = send_invoice_email(
-                    mailer,
-                    &details,
-                    &recipients,
-                    pid,
-                    &self.dashboard_url,
-                    Utc::now(),
-                );
-                if let Err(err) = owed.await {
-                    tracing::error!("Paid prepaid invoice {invoice_id} is not emailed: {err}");
-                }
-            }
-            Err(err) => tracing::error!(
-                "Paid prepaid invoice {invoice_id} could not be fetched for emailing: {err}"
-            ),
-        }
     }
 }
 
@@ -955,26 +856,11 @@ impl BillingProvider for EnterpriseBillingProvider {
             .await
     }
 
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        charge: InvoiceCharge<'_>,
-        email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        let invoice_id = self.stripe.create_and_pay_prepaid_invoice(charge).await?;
-        if let Some(email) = email {
-            self.email_paid_invoice(&invoice_id, email).await;
-        }
-        Ok(())
-    }
-
     async fn recharge_balance(
         &self,
         recharge: BalanceRecharge<'_>,
     ) -> Result<BalanceRecharged, BillingError> {
-        let paid = self.recharges.recharge(&self.stripe, &recharge).await?;
-        self.email_paid_invoice(&paid.invoice_id, recharge.email)
-            .await;
-        Ok(paid.recharged)
+        self.recharges.recharge(&self.stripe, &recharge).await
     }
 
     async fn settle_balance_recharges(&self) -> Result<u64, BillingError> {

@@ -11,6 +11,7 @@
 //!   payment failed.
 
 use crate::billing::{BillingError, InvoiceCharge, StripeBillingProvider};
+use crate::pg_billing::EmailedInvoice;
 use crate::stripe_api::{
     encode_path_segment, id_of, list_data, CallError, StripeApi, StripeFailure,
 };
@@ -60,7 +61,7 @@ pub(crate) struct NotPaid {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Settled {
     /// This invoice is paid, or its payment is on its way from a bank account.
-    Paid(String),
+    Paid(EmailedInvoice),
     /// Nothing was paid that adds to a balance, and nothing is left that could be.
     TakenBack,
 }
@@ -113,10 +114,10 @@ impl StripeBillingProvider {
     pub(crate) async fn charge_prepaid(
         &self,
         prepaid: &PrepaidCharge<'_>,
-    ) -> Result<String, NotPaid> {
+    ) -> Result<EmailedInvoice, NotPaid> {
         let api = self.api();
         let FailedStep { why, left } = match api.pay_prepaid(prepaid).await {
-            Ok(invoice_id) => return Ok(invoice_id),
+            Ok(invoice) => return Ok(invoice),
             Err(failed) => failed,
         };
         let is_open = matches!(left, Left::Open(_));
@@ -132,7 +133,7 @@ impl StripeBillingProvider {
         };
         let settled = in_time(api.settle_invoice(&invoice_id, is_open)).await;
         match settled {
-            Ok(Settled::Paid(invoice_id)) => Ok(invoice_id),
+            Ok(Settled::Paid(invoice)) => Ok(invoice),
             Ok(Settled::TakenBack) => Err(NotPaid {
                 why,
                 is_taken_back: true,
@@ -181,7 +182,7 @@ impl StripeApi<'_> {
     /// Makes the recharge's invoice, with the customer's own discounts cleared, puts its one item
     /// on it, which takes no discount either, and pays it (Node's
     /// `generateInvoiceAndChargeCustomer`).
-    async fn pay_prepaid(&self, prepaid: &PrepaidCharge<'_>) -> Result<String, FailedStep> {
+    async fn pay_prepaid(&self, prepaid: &PrepaidCharge<'_>) -> Result<EmailedInvoice, FailedStep> {
         let customer_id = prepaid.charge.customer_id;
         let key = |step: &str| format!("recharge-{}-{step}", prepaid.id);
 
@@ -240,7 +241,7 @@ impl StripeApi<'_> {
                     CallError::Billing(why) => FailedStep { why, left: open() },
                 })?;
         }
-        Ok(invoice_id.to_string())
+        Ok(EmailedInvoice::of(invoice_id, &finalized))
     }
 
     /// The invoice that Stripe made for the recharge, found by its metadata among those that the
@@ -295,7 +296,9 @@ impl StripeApi<'_> {
                 Err(error) => return Err(error.into()),
             };
             let taken_back = match InvoiceState::of(&invoice) {
-                InvoiceState::Paid => return Ok(Settled::Paid(invoice_id.to_string())),
+                InvoiceState::Paid => {
+                    return Ok(Settled::Paid(EmailedInvoice::of(invoice_id, &invoice)))
+                }
                 InvoiceState::Discounted => {
                     tracing::error!("Invoice {invoice_id} recharges a balance and is paid with a discount, which it must not have: nothing is added for it");
                     return Ok(Settled::TakenBack);
@@ -330,6 +333,11 @@ impl StripeApi<'_> {
         self.delete(path, &[]).await?;
         Ok(())
     }
+}
+
+/// Whether `invoice` recharges a balance: its metadata names the recharge.
+pub(crate) fn is_of_a_recharge(invoice: &Value) -> bool {
+    id_of(&invoice["metadata"][RECHARGE_ID]).is_some()
 }
 
 /// How far an invoice has come.

@@ -99,6 +99,7 @@ impl Invoice {
             "id": self.id,
             "object": "invoice",
             "customer": self.customer,
+            "customer_email": "owner@acme.test",
             "status": self.status,
             "auto_advance": self.is_charged_by_stripe,
             "currency": "usd",
@@ -182,6 +183,16 @@ impl StripeInvoices {
         let kept = self.0.lock();
         let paid = kept.invoices.iter().filter(|invoice| invoice.is_paid());
         paid.map(Invoice::total).sum()
+    }
+
+    /// The invoices that customers paid, those whose money is on its way included, in the order
+    /// of their numbers.
+    pub fn paid(&self) -> Vec<String> {
+        let kept = self.0.lock();
+        let paid = kept.invoices.iter().filter(|invoice| invoice.is_paid());
+        let mut paid: Vec<String> = paid.map(|invoice| invoice.id.clone()).collect();
+        paid.sort();
+        paid
     }
 
     /// What somebody could still be charged for: invoices that are neither paid nor taken back,
@@ -365,7 +376,11 @@ fn cards(asked: &Asked) -> Value {
         let held = is_card.then_some(card);
         return json!({ "object": "list", "data": held.into_iter().collect::<Vec<_>>(), "has_more": false });
     }
-    json!({ "id": "cus_acme", "invoice_settings": { "default_payment_method": "pm_1" } })
+    json!({
+        "id": "cus_acme",
+        "invoice_settings": { "default_payment_method": "pm_1" },
+        "metadata": { "send_invoices_by_email": "true" },
+    })
 }
 
 fn refused(status: u16, code: Option<&str>, message: &str) -> (u16, Value) {

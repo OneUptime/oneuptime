@@ -8,10 +8,10 @@ use std::fmt;
 use crate::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingSubscription, ChangePlanOutcome,
     ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge,
-    InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
-    PlanSubscription, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
+    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
+    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 
 /// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
@@ -240,26 +240,16 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Creates, finalizes, and charges a standalone prepaid invoice, optionally
-    /// delivering it by email to finance/customer addresses after payment succeeds.
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        charge: InvoiceCharge<'_>,
-        _email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        self.generate_invoice_and_charge_customer(charge).await
-    }
-
     /// Recharges one of a project's prepaid balances from its payment method. A provider that
     /// keeps what each charge was for adds it to the balance itself, exactly once whatever
-    /// happens in between ([`BalanceRecharged::Credited`]); any other only charges, and whoever
-    /// asked adds it. [`BillingError::PaymentOutcomeUnknown`]: it may have been paid, and is
+    /// happens in between ([`BalanceRecharged::Credited`]), and emails its invoice then where the
+    /// project asks for its invoices; any other only charges, and whoever asked adds it. [`BillingError::PaymentOutcomeUnknown`]: it may have been paid, and is
     /// added later if it was.
     async fn recharge_balance(
         &self,
         recharge: BalanceRecharge<'_>,
     ) -> Result<BalanceRecharged, BillingError> {
-        self.generate_invoice_and_charge_customer_with_email(recharge.charge, Some(recharge.email))
+        self.generate_invoice_and_charge_customer(recharge.charge)
             .await
             .map(|()| BalanceRecharged::Charged)
     }
@@ -516,23 +506,6 @@ mod tests {
         );
         assert_eq!(
             provider
-                .generate_invoice_and_charge_customer_with_email(
-                    InvoiceCharge {
-                        customer_id: "cus",
-                        item_text: "AI Balance Recharge",
-                        amount_in_usd: 25.0,
-                    },
-                    Some(InvoiceEmailOptions {
-                        send_invoice_by_email: true,
-                        recipient_emails: &["fin@example.com"],
-                        project_id: Some("proj-1"),
-                    }),
-                )
-                .await,
-            refused
-        );
-        assert_eq!(
-            provider
                 .recharge_balance(BalanceRecharge {
                     project_id: "proj-1",
                     balance: crate::MarketplaceBalanceType::Ai,
@@ -541,7 +514,6 @@ mod tests {
                         item_text: "AI Balance Recharge",
                         amount_in_usd: 25.0,
                     },
-                    email: InvoiceEmailOptions::default(),
                     fills_low_balance: false,
                 })
                 .await,

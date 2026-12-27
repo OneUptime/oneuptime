@@ -94,7 +94,7 @@ La tarjeta **Datos de la empresa / dirección de facturación** contiene lo que 
 | Paso | Campos |
 | --- | --- |
 | **Dirección de facturación** | **Datos de la empresa / dirección de facturación**: la razón social de su empresa, su dirección y su identificación fiscal o de IVA. **País**: su país de facturación. |
-| **Facturas** | **Correo electrónico de finanzas / contabilidad**: adónde van las facturas, los recibos y los avisos de facturación, varias direcciones separadas por comas. **Enviar facturas por correo electrónico**: enviar allí cada factura cuando se emite. |
+| **Facturas** | **Correo electrónico de finanzas / contabilidad**: adónde van las facturas, los recibos y los avisos de facturación, varias direcciones separadas por comas. **Enviar facturas por correo electrónico**: enviar allí cada factura cuando se emite, y la de una recarga cuando está pagada. |
 
 ## Facturas
 

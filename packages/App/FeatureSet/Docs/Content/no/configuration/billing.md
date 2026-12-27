@@ -94,7 +94,7 @@ Kortet **Bedriftsdetaljer / faktureringsadresse** inneholder det fakturaene dine
 | Trinn | Felt |
 | --- | --- |
 | **Fakturaadresse** | **Bedriftsdetaljer / faktureringsadresse**: firmaets juridiske navn, adresse og mva- eller skatte-ID. **Land**: faktureringslandet ditt. |
-| **Fakturaer** | **E-post for økonomi / regnskap**: hvor fakturaer, kvitteringer og faktureringsmeldinger sendes, flere adresser skilt med komma. **Send fakturaer på e-post**: send hver faktura dit så snart den utstedes. |
+| **Fakturaer** | **E-post for økonomi / regnskap**: hvor fakturaer, kvitteringer og faktureringsmeldinger sendes, flere adresser skilt med komma. **Send fakturaer på e-post**: send hver faktura dit så snart den utstedes, og fakturaen for en påfylling når den er betalt. |
 
 ## Fakturaer
 

@@ -32,29 +32,6 @@ use ou_billing::{
 /// Node's `Errors.BillingService.NO_PAYMENTS_METHODS`.
 pub const NO_PAYMENT_METHODS_MESSAGE: &str = "Payment Method not added. Please go to Project Settings > Billing and Invoices > Billing and add a payment method.";
 
-/// Stripe invoice fields needed to compose an `Invoice.hbs` email (`sendInvoiceByEmail`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StripeInvoiceEmailDetails {
-    /// Stripe invoice ID (`in_...`).
-    pub id: String,
-    /// Human-readable invoice number.
-    pub number: Option<String>,
-    /// Unix creation timestamp (seconds).
-    pub created: Option<i64>,
-    /// Amount due in minor currency units (cents).
-    pub amount_due: i64,
-    /// ISO currency code (e.g. `"usd"`).
-    pub currency: String,
-    /// Hosted PDF download URL.
-    pub invoice_pdf: Option<String>,
-    /// Invoice description, if present.
-    pub description: Option<String>,
-    /// Customer email recorded on the invoice.
-    pub customer_email: Option<String>,
-    /// Customer ID on the invoice.
-    pub customer_id: Option<String>,
-}
-
 /// The payment method types a customer's methods are listed by, in Node's
 /// order (`PAYMENT_METHOD_TYPES`).
 pub const PAYMENT_METHOD_TYPES: [&str; 4] = ["card", "sepa_debit", "us_bank_account", "bacs_debit"];
@@ -925,26 +902,6 @@ impl StripeApi<'_> {
             return Ok(false);
         }
         Ok(customer["metadata"]["send_invoices_by_email"].as_str() == Some("true"))
-    }
-
-    /// Retrieves full Stripe invoice details needed to render `Invoice.hbs`.
-    pub(crate) async fn get_invoice_email_details(
-        &self,
-        invoice_id: &str,
-    ) -> Result<StripeInvoiceEmailDetails, BillingError> {
-        let path = format!("/invoices/{}", encode_path_segment(invoice_id));
-        let invoice = self.read(|| self.get(&path, &[])).await?;
-        Ok(StripeInvoiceEmailDetails {
-            id: id_of(&invoice["id"]).unwrap_or(invoice_id).to_string(),
-            number: id_of(&invoice["number"]).map(str::to_string),
-            created: invoice["created"].as_i64().filter(|ts| *ts != 0),
-            amount_due: invoice["amount_due"].as_i64().unwrap_or(0),
-            currency: id_of(&invoice["currency"]).unwrap_or("usd").to_string(),
-            invoice_pdf: id_of(&invoice["invoice_pdf"]).map(str::to_string),
-            description: id_of(&invoice["description"]).map(str::to_string),
-            customer_email: id_of(&invoice["customer_email"]).map(str::to_string),
-            customer_id: id_of(&invoice["customer"]).map(str::to_string),
-        })
     }
 
     /// Node's `payInvoice(customerId, invoiceId, { canSurfaceAuthenticationPrompt })`:

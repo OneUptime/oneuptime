@@ -11,7 +11,7 @@ use ou_ai::notifications::{
 };
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
-    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType, BILLING_NOT_ENABLED,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, BILLING_NOT_ENABLED,
 };
 use ou_db_pg::DbError;
 use ou_notifications::email_log::EmailAbout;
@@ -115,12 +115,6 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
                 NO_PAYMENT_METHODS_MESSAGE.to_string(),
             )));
         };
-        let recipient_refs: Vec<&str> = charge
-            .recipient_emails
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
         let project_id_str = charge.project_id.to_string();
         self.provider
             .recharge_balance(BalanceRecharge {
@@ -130,11 +124,6 @@ impl AiCreditCharger for BillingProviderAiCreditCharger {
                     customer_id,
                     item_text: charge.item,
                     amount_in_usd: charge.amount_in_usd,
-                },
-                email: InvoiceEmailOptions {
-                    send_invoice_by_email: charge.send_invoice_by_email,
-                    recipient_emails: &recipient_refs,
-                    project_id: Some(&project_id_str),
                 },
                 fills_low_balance: charge.fills_low_balance,
             })
@@ -230,9 +219,9 @@ pub(crate) mod tests {
     use ou_ai::billing::{AiCreditCharger, CustomerCharge};
     use ou_billing::{
         BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
-        InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
-        MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-        NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+        InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+        MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer,
+        PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
         SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
     };
     use ou_cache::LocalCacheBackend;
@@ -249,7 +238,7 @@ pub(crate) mod tests {
 
     /// The project, the balance, the amount in US dollars, and whether it recharged by itself.
     pub(crate) type RecordedMarketplaceCall = (String, MarketplaceBalanceType, f64, bool);
-    type RecordedInvoiceCall = (String, String, f64, bool, Vec<String>);
+    type RecordedInvoiceCall = (String, String, f64);
 
     /// A payment provider that charges everything and keeps what it charged.
     #[derive(Debug, Default)]
@@ -370,32 +359,13 @@ pub(crate) mod tests {
         }
         async fn generate_invoice_and_charge_customer(
             &self,
-            _: InvoiceCharge<'_>,
-        ) -> Result<(), BillingError> {
-            Ok(())
-        }
-        async fn generate_invoice_and_charge_customer_with_email(
-            &self,
             charge: InvoiceCharge<'_>,
-            email: Option<InvoiceEmailOptions<'_>>,
         ) -> Result<(), BillingError> {
-            let (send_email, recipients) = match email {
-                Some(opts) => (
-                    opts.send_invoice_by_email,
-                    opts.recipient_emails
-                        .iter()
-                        .map(|s| (*s).to_string())
-                        .collect(),
-                ),
-                None => (false, Vec::new()),
-            };
             if let Ok(mut guard) = self.invoice_calls.lock() {
                 guard.push((
                     charge.customer_id.to_string(),
                     charge.item_text.to_string(),
                     charge.amount_in_usd,
-                    send_email,
-                    recipients,
                 ));
             }
             Ok(())
@@ -417,7 +387,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn charger_delegates_marketplace_and_invoice_email_options() {
+    async fn credits_are_charged_to_the_marketplace_or_to_the_payment_method() {
         let provider = Arc::new(RecordingBillingProvider::default());
         let charger = BillingProviderAiCreditCharger::new(provider.clone());
         let project_id = Uuid::new_v4();
@@ -443,8 +413,6 @@ pub(crate) mod tests {
             customer_id: Some("cus_ai_1".to_string()),
             item: "AI Balance Recharge",
             amount_in_usd: 25.0,
-            send_invoice_by_email: true,
-            recipient_emails: vec!["billing@example.com".to_string()],
             fills_low_balance: false,
         };
         let inv = charger.charge_customer(&charge).await;
@@ -456,8 +424,6 @@ pub(crate) mod tests {
                 "cus_ai_1".to_string(),
                 "AI Balance Recharge".to_string(),
                 25.0,
-                true,
-                vec!["billing@example.com".to_string()],
             )])
         );
     }

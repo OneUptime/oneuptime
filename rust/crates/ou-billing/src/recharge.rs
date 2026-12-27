@@ -1,6 +1,6 @@
 //! A recharge of a project's prepaid balance, as the payment provider is asked for it.
 
-use crate::types::{InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceType};
+use crate::types::{InvoiceCharge, MarketplaceBalanceType};
 
 /// A recharge of one of a project's prepaid balances, charged to its payment method (#18233).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -11,8 +11,6 @@ pub struct BalanceRecharge<'a> {
     pub balance: MarketplaceBalanceType,
     /// Who is charged, how much, and what the invoice says.
     pub charge: InvoiceCharge<'a>,
-    /// Who the invoice is sent to, when the project asks for its invoices.
-    pub email: InvoiceEmailOptions<'a>,
     /// Whether it fills a low balance up (Auto Recharge, or somebody who saves it) rather than
     /// adding an amount that somebody chose.
     pub fills_low_balance: bool,
