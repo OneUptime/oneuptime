@@ -16,6 +16,8 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::parse_inline_image_data_uri;
+use ou_notifications::aws_sign_in::AwsSignIn;
+use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::email::{
     verify_amazon_sns_event, AmazonSesTransport, EmailMessage, HttpMailApi, MailTransport,
     MailgunTransport, MicrosoftGraphTransport, PostmarkTransport, ResendTransport,
@@ -239,9 +241,12 @@ async fn email_http_providers_error_retry_after_and_template_helpers() -> TestRe
 
     let ses = AmazonSesTransport {
         region: "us-east-1".to_owned(),
-        access_key_id: "AKIA".to_owned(),
-        secret_access_key: "SECRET".to_owned(),
-        session_token: Some("SESSION".to_owned()),
+        sign_in: AwsSignIn::AccessKey(AwsCredentials {
+            access_key_id: "AKIA".to_owned(),
+            secret_access_key: "SECRET".to_owned(),
+            session_token: Some("SESSION".to_owned()),
+            expires_at: None,
+        }),
         base_url: Some(base.clone()),
         api: api.clone(),
     };

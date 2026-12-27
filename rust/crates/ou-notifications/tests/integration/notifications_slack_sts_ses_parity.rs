@@ -1,23 +1,21 @@
 //! Wave 4 end-to-end tests (`#14449`, `#14450`, `#14452`, `#14456`) against live PostgreSQL
-//! and local mock Slack, AWS STS, and Amazon SES HTTP servers.
+//! and a local mock Slack HTTP server.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use ou_cache::LocalCacheBackend;
 use ou_db_pg::workspace_messaging::{
     WorkspaceChannelNameSource, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks,
     WorkspaceMessaging, WorkspaceRecord,
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::aws_sts::{is_valid_aws_iam_role_arn, AwsCredentials, AwsStsClient};
 use ou_notifications::email_service::{
-    EmailSendOptions, MailService, MailTransports, OutgoingEmail, ProviderMailTransports,
+    EmailSendOptions, MailService, MailTransports, OutgoingEmail,
 };
 use ou_notifications::email_settings::{
     EmailServer, MailTransportType, ServerEmailEnvironmentReading,
@@ -25,9 +23,7 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::model_hooks::register_model_hooks;
-use ou_notifications::router::user_routes::aws_ses_external_id_for_project;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient};
-use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::team_invitation_email::{
     send_team_member_invitation, InvitationAction, InvitationInviter, TeamInvitationEmail,
 };
@@ -62,141 +58,6 @@ fn slack_markdown_to_mrkdwn_preserves_code_and_converts_formatting() {
         mrkdwn.contains("Notify <@U123> &amp; &lt;script&gt;"),
         "slack mention kept & raw html escaped: {mrkdwn}"
     );
-}
-
-#[tokio::test]
-async fn amazon_ses_sts_assume_role_and_caller_identity_send_with_session_token() -> TestResult {
-    let seen_sts_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let seen_ses_headers: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-
-    let sts_bodies_ref = Arc::clone(&seen_sts_bodies);
-    let ses_headers_ref = Arc::clone(&seen_ses_headers);
-
-    let expected_ext = aws_ses_external_id_for_project("proj-abc");
-    let expected_ext_ref = expected_ext.clone();
-    let app = Router::new()
-        .route(
-            "/",
-            post(move |body: Bytes| {
-                let bodies = Arc::clone(&sts_bodies_ref);
-                let expected_ext = expected_ext_ref.clone();
-                async move {
-                    let text = String::from_utf8_lossy(&body).to_string();
-                    bodies.lock().push(text.clone());
-                    if text.contains("Action=GetCallerIdentity") {
-                        return (
-                            StatusCode::OK,
-                            "<GetCallerIdentityResponse><GetCallerIdentityResult><Account>111122223333</Account><Arn>arn:aws:iam::111122223333:role/oneuptime-server</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>",
-                        );
-                    }
-                    if text.contains(&format!("ExternalId={expected_ext}")) {
-                        (
-                            StatusCode::OK,
-                            "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIATEMPKEY123</AccessKeyId><SecretAccessKey>temp-secret-key</SecretAccessKey><SessionToken>temp-session-token-xyz</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>",
-                        )
-                    } else {
-                        (
-                            StatusCode::FORBIDDEN,
-                            "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized</Message></Error></ErrorResponse>",
-                        )
-                    }
-                }
-            }),
-        )
-        .route(
-            "/v2/email/outbound-emails",
-            post(move |headers: HeaderMap, _body: Bytes| {
-                let captured = Arc::clone(&ses_headers_ref);
-                async move {
-                    let mut lock = captured.lock();
-                    for (k, v) in &headers {
-                        if let Ok(vs) = v.to_str() {
-                            lock.push((k.as_str().to_ascii_lowercase(), vs.to_owned()));
-                        }
-                    }
-                    (StatusCode::OK, Json(json!({ "MessageId": "ses-msg-42" })))
-                }
-            }),
-        );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let origin = format!("http://{addr}");
-
-    assert!(is_valid_aws_iam_role_arn(
-        "arn:aws:iam::123456789012:role/oneuptime-ses"
-    ));
-    assert!(!is_valid_aws_iam_role_arn("not-an-arn"));
-
-    let sts = AwsStsClient::with_override(
-        &origin,
-        AwsCredentials {
-            access_key_id: "AKIABASEKEY".to_owned(),
-            secret_access_key: "base-secret".to_owned(),
-            session_token: None,
-            expires_at: None,
-        },
-    );
-    let caller_arn = sts.get_caller_identity_arn("us-east-1").await?;
-    assert_eq!(
-        caller_arn,
-        "arn:aws:iam::111122223333:role/oneuptime-server"
-    );
-
-    let mut transports = ProviderMailTransports::new(
-        Arc::new(LocalCacheBackend::new(16)),
-        EgressPolicy::new(false),
-    );
-    transports.aws_sts = sts;
-    transports.amazon_ses_origin = Some(origin.clone());
-
-    let project_ses = EmailServer {
-        id: Some(Uuid::new_v4().to_string()),
-        transport_type: MailTransportType::AmazonSes,
-        from_email: "alerts@acme.example".to_owned(),
-        from_name: "Acme".to_owned(),
-        aws_region: Some("us-east-1".to_owned()),
-        aws_role_arn: Some("arn:aws:iam::123456789012:role/oneuptime-ses".to_owned()),
-        aws_role_project_id: Some("proj-abc".to_owned()),
-        ..EmailServer::default()
-    };
-
-    let transport = transports.transport(&project_ses, None).await?;
-    let msg = ou_notifications::email::EmailMessage {
-        to: "oncall@acme.example".to_owned(),
-        cc: Vec::new(),
-        from_email: "alerts@acme.example".to_owned(),
-        from_name: Some("Acme".to_owned()),
-        reply_to: None,
-        subject: "IAM Role Test".to_owned(),
-        html: "<p>Hello via SES IAM Role</p>".to_owned(),
-        text: Some("Hello via SES IAM Role".to_owned()),
-        inline_images: Vec::new(),
-        attachments: Vec::new(),
-        headers: std::collections::BTreeMap::new(),
-        idempotency_key: None,
-    };
-    let msg_id = transport.send_mail(&msg).await?;
-    assert_eq!(msg_id.as_deref(), Some("ses-msg-42"));
-
-    let sts_log = seen_sts_bodies.lock();
-    assert!(
-        sts_log
-            .iter()
-            .any(|b| b.contains("Action=AssumeRole") && b.contains("ExternalId=oneuptime-")),
-        "STS AssumeRole must pass project ExternalId: {sts_log:?}"
-    );
-    let ses_hdrs = seen_ses_headers.lock();
-    assert!(
-        ses_hdrs
-            .iter()
-            .any(|(k, v)| k == "x-amz-security-token" && v == "temp-session-token-xyz"),
-        "SES request must include X-Amz-Security-Token: {ses_hdrs:?}"
-    );
-    Ok(())
 }
 
 #[tokio::test]

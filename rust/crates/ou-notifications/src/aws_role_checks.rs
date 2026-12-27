@@ -167,11 +167,6 @@ impl AwsRoleChecks {
         }
     }
 
-    /// Forgets what this server found itself (tests).
-    pub(crate) fn forget_own(&self) {
-        self.own.lock().clear();
-    }
-
     fn own_check(&self, key: &str, now_ms: i64) -> Option<KeptRoleCheck> {
         let mut own = self.own.lock();
         let check = *own.get(key)?;

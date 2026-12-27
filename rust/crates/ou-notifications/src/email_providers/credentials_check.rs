@@ -1,4 +1,5 @@
 use super::*;
+use crate::aws_sign_in::takes_credentials_no_more;
 
 // ----------------------------------------------------------------------------
 // Whether each mail service still takes the server's credentials, asked without
@@ -7,14 +8,6 @@ use super::*;
 
 /// What Amazon SES's GetAccount reads (`AMAZON_SES_ACCOUNT_PATH`).
 pub const AMAZON_SES_ACCOUNT_PATH: &str = "/v2/email/account";
-
-/// A key AWS does not know or that expired (`AMAZON_SES_CREDENTIAL_REFUSAL_CODES`).
-pub(super) const AMAZON_SES_CREDENTIAL_REFUSAL_CODES: [&str; 4] = [
-    "ExpiredTokenException",
-    "ExpiredToken",
-    "UnrecognizedClientException",
-    "InvalidClientTokenId",
-];
 
 /// A signature AWS refused for its time rather than its key: the host's clock
 /// (`AWS_CLOCK_SKEW_WORDS`).
@@ -225,14 +218,17 @@ impl MailgunTransport {
     }
 }
 
+impl From<AwsSignInError> for CredentialsCheckOutcome {
+    fn from(error: AwsSignInError) -> Self {
+        Self::unchecked(error.message)
+    }
+}
+
 impl AmazonSesTransport {
-    /// Amazon SES: GetAccount, signed with the access key or the server's own AWS identity
-    /// (`checkAmazonSes`), which also says when SES has paused the account's sending.
+    /// Amazon SES: GetAccount, signed as the emails are (`checkAmazonSes`), which also says when
+    /// SES has paused the account's sending.
     pub async fn ask_about_credentials(&self) -> CredentialsCheckOutcome {
         let region = self.region.trim().to_lowercase();
-        let access_key_id = self.access_key_id.trim();
-        let secret_access_key = self.secret_access_key.trim();
-        let session_token = self.session_token.as_deref().map(str::trim);
         let host = match amazon_ses_host(&region) {
             Ok(host) => host,
             Err(err) => {
@@ -242,18 +238,36 @@ impl AmazonSesTransport {
                 ))
             }
         };
+        let asked = self
+            .sign_in
+            .ask(&region, |credentials| {
+                self.ask_for_account(credentials, &region, &host)
+            })
+            .await;
+        asked.unwrap_or_else(|not_signed_in| not_signed_in)
+    }
+
+    /// What Amazon SES says of the account that `credentials` are for.
+    async fn ask_for_account(
+        &self,
+        credentials: AwsCredentials,
+        region: &str,
+        host: &str,
+    ) -> Asked<Result<CredentialsCheckOutcome, CredentialsCheckOutcome>> {
+        let secret_access_key = credentials.secret_access_key.trim();
+        let session_token = credentials.session_token.as_deref().map(str::trim);
         let headers = sign_aws_request(&AwsSignInput {
             method: "GET",
-            host: &host,
+            host,
             path: AMAZON_SES_ACCOUNT_PATH,
             query: &[],
             // The check's own `Accept` goes unsigned: a header sent twice would not sign.
             headers: &[],
             body: &[],
-            access_key_id,
+            access_key_id: credentials.access_key_id.trim(),
             secret_access_key,
             session_token,
-            region: &region,
+            region,
             service: "ses",
             now: Utc::now(),
         });
@@ -268,7 +282,8 @@ impl AmazonSesTransport {
             session_token.unwrap_or_default(),
             signature.as_str(),
         ];
-        run(&secrets, async {
+        let mut refused_with = String::new();
+        let outcome = run(&secrets, async {
             let origin = self.base_url.as_deref().map_or_else(
                 || format!("https://{host}"),
                 |base| base.trim_end_matches('/').to_owned(),
@@ -282,52 +297,66 @@ impl AmazonSesTransport {
             }
             let answer = read("Amazon SES", request).await?;
             if is_success(answer.status) {
-                let account = read_record(Some(&Value::String(answer.body.clone())));
-                let enforcement = read_words(account.get("EnforcementStatus"));
-                if account.get("SendingEnabled") == Some(&Value::Bool(false))
-                    || enforcement.eq_ignore_ascii_case("SHUTDOWN")
-                {
-                    let status = if enforcement.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (enforcement status {enforcement})")
-                    };
-                    return Ok(CredentialsCheckOutcome::refused(format!(
-                        "Amazon SES has paused sending for this account in {region}{status}."
-                    )));
-                }
-                return Ok(CredentialsCheckOutcome::accepted());
+                return Ok(account_outcome(&answer.body, region));
             }
             let (code, message) = ses_error(&check_answer(&answer));
-            let status = if code.is_empty() {
-                format!("HTTP {}", answer.status)
-            } else {
-                format!("HTTP {} {code}", answer.status)
-            };
-            // A key AWS does not know or that expired, or a secret that does not sign as the
-            // key: not a signature refused for the clock.
-            if AMAZON_SES_CREDENTIAL_REFUSAL_CODES.contains(&code.as_str())
-                || ((code == "SignatureDoesNotMatch" || code == "InvalidSignatureException")
-                    && !is_clock_skew(&message))
-            {
-                return Ok(CredentialsCheckOutcome::refused(format!(
-                    "Amazon SES did not accept the credentials ({status}){}",
-                    said_or_stop(&message)
-                )));
-            }
-            // An IAM identity allowed ses:SendEmail alone may not read the account.
-            if code.starts_with("AccessDenied") {
-                return Ok(CredentialsCheckOutcome::unchecked(format!(
-                    "This IAM identity may not read the Amazon SES account ({status}), so OneUptime cannot check it without sending."
-                )));
-            }
-            Ok(CredentialsCheckOutcome::unchecked(format!(
-                "Amazon SES answered the check with {status}{}",
-                said_or_stop(&message)
-            )))
+            refused_with.clone_from(&code);
+            Ok(account_not_told(answer.status, &code, &message))
         })
-        .await
+        .await;
+        Asked {
+            outcome: Ok(outcome),
+            refused_with,
+        }
     }
+}
+
+/// Whether the account in `region` that GetAccount answered with in `body` may send.
+fn account_outcome(body: &str, region: &str) -> CredentialsCheckOutcome {
+    let account = read_record(Some(&Value::String(body.to_owned())));
+    let enforcement = read_words(account.get("EnforcementStatus"));
+    let is_paused = account.get("SendingEnabled") == Some(&Value::Bool(false))
+        || enforcement.eq_ignore_ascii_case("SHUTDOWN");
+    if !is_paused {
+        return CredentialsCheckOutcome::accepted();
+    }
+    let status = if enforcement.is_empty() {
+        String::new()
+    } else {
+        format!(" (enforcement status {enforcement})")
+    };
+    CredentialsCheckOutcome::refused(format!(
+        "Amazon SES has paused sending for this account in {region}{status}."
+    ))
+}
+
+/// What it means that GetAccount was refused with `status`, `code` and `message`.
+fn account_not_told(status: u16, code: &str, message: &str) -> CredentialsCheckOutcome {
+    let status = if code.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("HTTP {status} {code}")
+    };
+    // A key AWS does not know or that expired, or a secret that does not sign as the key: not a
+    // signature refused for the clock.
+    let is_wrong_secret = matches!(code, "SignatureDoesNotMatch" | "InvalidSignatureException")
+        && !is_clock_skew(message);
+    if takes_credentials_no_more(code) || is_wrong_secret {
+        return CredentialsCheckOutcome::refused(format!(
+            "Amazon SES did not accept the credentials ({status}){}",
+            said_or_stop(message)
+        ));
+    }
+    // An IAM identity allowed ses:SendEmail alone may not read the account.
+    if code.starts_with("AccessDenied") {
+        return CredentialsCheckOutcome::unchecked(format!(
+            "This IAM identity may not read the Amazon SES account ({status}), so OneUptime cannot check it without sending."
+        ));
+    }
+    CredentialsCheckOutcome::unchecked(format!(
+        "Amazon SES answered the check with {status}{}",
+        said_or_stop(message)
+    ))
 }
 
 impl MicrosoftGraphTransport {

@@ -46,7 +46,8 @@ use tokio::time::Instant;
 use url::Url;
 use uuid::Uuid;
 
-use crate::aws_sts::{AmazonSesRoleAssumeInput, AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
+use crate::aws_sign_in::AwsSignIn;
+use crate::aws_sts::{AwsStsClient, AMAZON_SES_ROLE_NO_SERVER_IDENTITY};
 use crate::blocked_projects::{refusal, BlockedProjectCache};
 use crate::credentials_checks::{CredentialsCheckOutcome, SERVER_CREDENTIALS_CHECK_TIMEOUT};
 use crate::email::{
@@ -541,7 +542,7 @@ impl ProviderMailTransports {
     /// The Amazon SES transport for `server` (`AmazonSesMailProvider.send`'s sign-in):
     /// supports static access keys, the server's own IAM role (`AMAZON_SES_SERVER_IAM_ROLE`),
     /// and cross-account project IAM role assumption via AWS STS `AssumeRole` (`#14452` F3, `#10405`).
-    async fn amazon_ses(
+    fn amazon_ses(
         &self,
         server: &EmailServer,
         timeout: Option<Duration>,
@@ -558,6 +559,12 @@ impl ProviderMailTransports {
         };
         let region = trimmed(&server.aws_region).to_lowercase();
         let refused = |message: &str| Err(EmailSendError::BadData(message.to_string()));
+        let signed_in = |region: String, sign_in: AwsSignIn| AmazonSesTransport {
+            region,
+            sign_in,
+            base_url: self.amazon_ses_origin.clone(),
+            api: self.api_for(timeout),
+        };
         if server.aws_authentication_type.as_deref() == Some(AMAZON_SES_SERVER_IAM_ROLE) {
             if server.id.is_some() {
                 return refused(AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE);
@@ -565,24 +572,7 @@ impl ProviderMailTransports {
             if region.is_empty() {
                 return refused(AMAZON_SES_IAM_ROLE_REGION_MESSAGE);
             }
-            // The chain's words say what is missing and where to give it.
-            let creds = self
-                .aws_sts
-                .resolve_server_credentials(&region)
-                .await
-                .map_err(|problem| {
-                    EmailSendError::NotNow(format!(
-                        "Amazon SES could not sign in with this server's IAM role. {problem}"
-                    ))
-                })?;
-            return Ok(AmazonSesTransport {
-                region,
-                access_key_id: creds.access_key_id,
-                secret_access_key: creds.secret_access_key,
-                session_token: creds.session_token,
-                base_url: self.amazon_ses_origin.clone(),
-                api: self.api_for(timeout),
-            });
+            return Ok(signed_in(region, AwsSignIn::Server(self.aws_sts.clone())));
         }
         let role_arn = trimmed(&server.aws_role_arn);
         if !role_arn.is_empty() {
@@ -593,34 +583,20 @@ impl ProviderMailTransports {
             if !complete {
                 return refused(AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE);
             }
-            let creds = self
-                .aws_sts
-                .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {
-                    project_id: &role_project_id,
-                    config_id,
-                    role_arn: &role_arn,
-                    region: &region,
-                    checks_afresh,
-                })
-                .await
-                .map_err(|err| not_ready(err.is_retryable, err.message))?;
-            return Ok(AmazonSesTransport {
-                region,
-                access_key_id: creds.access_key_id,
-                secret_access_key: creds.secret_access_key,
-                session_token: creds.session_token,
-                base_url: self.amazon_ses_origin.clone(),
-                api: self.api_for(timeout),
-            });
+            let role = AwsSignIn::ProjectRole {
+                sts: self.aws_sts.clone(),
+                project_id: role_project_id,
+                config_id: config_id.to_owned(),
+                role_arn,
+                checks_afresh,
+            };
+            return Ok(signed_in(region, role));
         }
-        Ok(AmazonSesTransport {
-            region,
-            access_key_id: trimmed(&server.aws_access_key_id),
-            secret_access_key: trimmed(&server.aws_secret_access_key),
-            session_token: None,
-            base_url: self.amazon_ses_origin.clone(),
-            api: self.api_for(timeout),
-        })
+        let key = AwsSignIn::access_key(
+            trimmed(&server.aws_access_key_id),
+            trimmed(&server.aws_secret_access_key),
+        );
+        Ok(signed_in(region, key))
     }
 
     async fn transport_with_mode(
@@ -653,7 +629,7 @@ impl ProviderMailTransports {
                 })
             }
             MailTransportType::AmazonSes => {
-                Box::new(self.amazon_ses(server, timeout, checks_afresh).await?)
+                Box::new(self.amazon_ses(server, timeout, checks_afresh)?)
             }
             MailTransportType::Mailgun => {
                 let region = server.mailgun_region.unwrap_or_default();

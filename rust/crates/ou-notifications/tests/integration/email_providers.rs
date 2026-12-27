@@ -6,6 +6,8 @@ use axum::http::Uri;
 use axum::Router;
 use chrono::{TimeZone, Utc};
 use http::{HeaderMap, StatusCode};
+use ou_notifications::aws_sign_in::AwsSignIn;
+use ou_notifications::aws_sts::AwsCredentials;
 use ou_notifications::email::{
     format_mailbox, sign_aws_sigv4, sign_aws_sigv4_with_headers, AmazonSesTransport, EmailError,
     HttpMailApi, MailTransport, MailgunRegion, MailgunTransport, MicrosoftGraphTransport,
@@ -56,9 +58,7 @@ fn one_attempt() -> HttpMailApi {
 fn ses(region: &str, base_url: &str) -> AmazonSesTransport {
     AmazonSesTransport {
         region: region.to_owned(),
-        access_key_id: "AKIDEXAMPLE".to_owned(),
-        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".to_owned(),
-        session_token: None,
+        sign_in: AwsSignIn::access_key("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"),
         base_url: Some(base_url.to_owned()),
         api: one_attempt(),
     }
@@ -101,7 +101,12 @@ async fn a_credential_with_a_line_break_is_refused_before_anything_is_sent() -> 
     };
     assert!(is_validation(&sendgrid.send_mail(&email).await));
     let mut amazon = ses("us-east-1", &origin);
-    amazon.session_token = Some(broken);
+    amazon.sign_in = AwsSignIn::AccessKey(AwsCredentials {
+        access_key_id: "ASIDEXAMPLE".to_owned(),
+        secret_access_key: "a-secret".to_owned(),
+        session_token: Some(broken),
+        expires_at: None,
+    });
     assert!(is_validation(&amazon.send_mail(&email).await));
 
     assert!(received.lock().is_empty());

@@ -5,31 +5,73 @@ use ou_http_kit::{sign_aws_request, AwsSignInput};
 use percent_encoding::{utf8_percent_encode, AsciiSet};
 use serde_json::{json, Value};
 
-use super::asker::signed_headers;
+use super::asker::{signed_headers, Answer, Purpose};
 use super::{missing, object, Message, Request};
-use crate::aws_sts::{
-    is_valid_aws_iam_role_arn, AmazonSesRoleAssumeInput, AwsCredentials, AwsStsClient,
-};
+use crate::aws_credentials::read_xml_element;
+use crate::aws_sign_in::{Asked, AwsSignIn};
+use crate::aws_sts::{is_valid_aws_iam_role_arn, AwsCredentials, AwsSignInError, AwsStsClient};
 use crate::email_settings::is_aws_region;
 use crate::voice_sms::{
-    build_polly_ssml, resolve_polly_voice_id, AlternativeProviderConfig, ProviderOwner,
-    TelephonyError, PATH_SEGMENT,
+    build_polly_ssml, resolve_polly_voice_id, AlternativeProviderConfig,
+    AlternativeTelephonyDispatcher, ProviderOwner, TelephonyError, TelephonyProviderKind,
+    PATH_SEGMENT,
 };
 
-const END_USER_MESSAGING: &str = "sms-voice";
-const SNS: &str = "sns";
 /// What AWS wants escaped in a form: all but letters, digits, `-`, `_`, `.` and `~`.
 const FORM_VALUE: &AsciiSet = &PATH_SEGMENT.remove(b'.');
 
-/// Where a request to AWS goes, and the keys it is signed with.
-struct Account {
-    region: String,
-    keys: AwsCredentials,
+/// A request to one of AWS's services, before it is signed.
+struct Unsigned {
+    service: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: String,
 }
 
-/// The settings' own access key, the temporary keys of the project's role, or, for the server's
-/// settings alone, the server's own keys.
-async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account, TelephonyError> {
+/// What AWS answers `message`. A request that it refused for its credentials did nothing, so a
+/// call is asked for again too.
+pub(super) async fn ask(
+    dispatcher: &AlternativeTelephonyDispatcher,
+    message: &Message<'_>,
+    purpose: Purpose,
+) -> Result<Answer, TelephonyError> {
+    let (region, sign_in) = sign_in_of(message, &dispatcher.aws)?;
+    let unsigned = match message.config.kind {
+        TelephonyProviderKind::AmazonSns => sns(message)?,
+        _ => end_user_messaging(message)?,
+    };
+    let (asker, region, unsigned) = (&dispatcher.asker, region.as_str(), &unsigned);
+    let ask = |keys: AwsCredentials| async move {
+        let outcome = match signed(message, region, &keys, unsigned) {
+            Ok(request) => {
+                super::ask(asker, message.config, message.is_call, purpose, request).await
+            }
+            Err(error) => Err(error),
+        };
+        let refusal = outcome.as_ref().ok().filter(|it| !it.status.is_success());
+        Asked {
+            refused_with: refusal.and_then(refusal_code).unwrap_or_default(),
+            outcome,
+        }
+    };
+    sign_in.ask(region, ask).await
+}
+
+/// The code AWS refuses a request with: End User Messaging says it in JSON, SNS in XML.
+fn refusal_code(answer: &Answer) -> Option<String> {
+    let json: Value = serde_json::from_str(&answer.text).unwrap_or_default();
+    let Some(kind) = json.get("__type").and_then(Value::as_str) else {
+        return read_xml_element(&answer.text, "Code");
+    };
+    // `com.amazon.coral.service#ExpiredTokenException`
+    kind.rsplit('#').next().map(str::to_owned)
+}
+
+/// The Region a message is sent in, and what its request is signed with: the settings' own access
+/// key, the project's role, or, for the server's settings alone, the server's own identity.
+fn sign_in_of(
+    message: &Message<'_>,
+    sts: &AwsStsClient,
+) -> Result<(String, AwsSignIn), TelephonyError> {
     let label = message.name();
     let refused = |why: &str| Err(TelephonyError::Validation(format!("{label}: {why}")));
     let Some(region) = message
@@ -41,19 +83,16 @@ async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account
     if !is_aws_region(&region) {
         return refused(&format!("\"{region}\" is not a valid AWS Region code."));
     }
-    let sign_in = message.setting("authenticationType").unwrap_or_default();
+    let way = message.setting("authenticationType").unwrap_or_default();
     let role = message.setting("roleArn");
-    let keys = match (sign_in.as_str(), &message.config.owner, role) {
+    let sign_in = match (way.as_str(), &message.config.owner, role) {
         ("Server IAM Role", ProviderOwner::Project { .. }, _) => {
             return refused(
                 "Project configs cannot use \"Server IAM Role\". Use \"Access Key\" or \"IAM Role\" with a Role ARN.",
             );
         }
         ("Server IAM Role", ProviderOwner::Server, _)
-        | ("IAM Role", ProviderOwner::Server, None) => sts
-            .resolve_server_credentials(&region)
-            .await
-            .map_err(TelephonyError::NotReached)?,
+        | ("IAM Role", ProviderOwner::Server, None) => AwsSignIn::Server(sts.clone()),
         ("IAM Role", ProviderOwner::Project { .. }, None) => {
             return refused("IAM Role ARN is required when using IAM Role authentication.");
         }
@@ -71,24 +110,14 @@ async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account
                 project_id,
                 config_id,
             },
-            Some(arn),
-        ) => {
-            let input = AmazonSesRoleAssumeInput {
-                project_id,
-                config_id: config_id.as_deref().unwrap_or("default"),
-                role_arn: &arn,
-                region: &region,
-                checks_afresh: false,
-            };
-            sts.assume_amazon_ses_role(&input).await.map_err(|error| {
-                let words = of_messages(&error.message);
-                if error.is_retryable {
-                    TelephonyError::NotReached(words)
-                } else {
-                    TelephonyError::Validation(words)
-                }
-            })?
-        }
+            Some(role_arn),
+        ) => AwsSignIn::ProjectRole {
+            sts: sts.clone(),
+            project_id: project_id.clone(),
+            config_id: config_id.clone().unwrap_or_else(|| "default".to_owned()),
+            role_arn,
+            checks_afresh: false,
+        },
         _ => {
             let key = message.setting("accessKeyId");
             let Some((access_key_id, secret_access_key)) =
@@ -96,15 +125,26 @@ async fn account_of(message: &Message<'_>, sts: &AwsStsClient) -> Result<Account
             else {
                 return refused("AWS Access Key ID and Secret Access Key are required.");
             };
-            AwsCredentials {
+            AwsSignIn::AccessKey(AwsCredentials {
                 access_key_id,
                 secret_access_key,
                 session_token: message.secret("sessionToken"),
                 expires_at: None,
-            }
+            })
         }
     };
-    Ok(Account { region, keys })
+    Ok((region, sign_in))
+}
+
+impl From<AwsSignInError> for TelephonyError {
+    fn from(error: AwsSignInError) -> Self {
+        let words = of_messages(&error.message);
+        if error.is_retryable {
+            Self::NotReached(words)
+        } else {
+            Self::Validation(words)
+        }
+    }
 }
 
 /// What is said of an IAM role that email goes out through, said of SMS and calls.
@@ -116,37 +156,44 @@ fn of_messages(sentence: &str) -> String {
         .replace("email", "message")
 }
 
-/// A signed request with `body` to one of AWS's services.
+/// `unsigned`, signed with `keys` for `region`.
 fn signed(
     message: &Message<'_>,
-    account: &Account,
-    service: &str,
-    headers: &[(&str, &str)],
-    body: String,
+    region: &str,
+    keys: &AwsCredentials,
+    unsigned: &Unsigned,
 ) -> Result<Request, TelephonyError> {
-    let region = &account.region;
     let domain = if region.starts_with("cn-") {
         "amazonaws.com.cn"
     } else {
         "amazonaws.com"
     };
-    let host = format!("{service}.{region}.{domain}");
+    let host = format!("{}.{region}.{domain}", unsigned.service);
+    let headers: Vec<(&str, &str)> = unsigned
+        .headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     let signed = sign_aws_request(&AwsSignInput {
         method: "POST",
         host: &host,
         path: "/",
         query: &[],
-        headers,
-        body: body.as_bytes(),
-        access_key_id: &account.keys.access_key_id,
-        secret_access_key: &account.keys.secret_access_key,
-        session_token: account.keys.session_token.as_deref(),
+        headers: &headers,
+        body: unsigned.body.as_bytes(),
+        access_key_id: &keys.access_key_id,
+        secret_access_key: &keys.secret_access_key,
+        session_token: keys.session_token.as_deref(),
         region,
-        service,
+        service: unsigned.service,
         now: Utc::now(),
     });
     let headers = signed_headers(message.name(), signed)?;
-    Request::to(&format!("https://{host}/"), headers, Some(body))
+    Request::to(
+        &format!("https://{host}/"),
+        headers,
+        Some(unsigned.body.clone()),
+    )
 }
 
 /// The voice the settings choose for calls.
@@ -164,11 +211,7 @@ pub(super) fn has_voice_for(config: &AlternativeProviderConfig, language: &str) 
 
 /// An SMS or a call through AWS End User Messaging. Its reports come by way of the configuration
 /// set, and name the message's log in their context.
-pub(super) async fn end_user_messaging(
-    message: &Message<'_>,
-    sts: &AwsStsClient,
-) -> Result<Request, TelephonyError> {
-    let account = account_of(message, sts).await?;
+fn end_user_messaging(message: &Message<'_>) -> Result<Unsigned, TelephonyError> {
     let saved = &message.config.saved;
     let context = |name: &str| {
         let log = message.config.call_id.as_deref()?;
@@ -222,32 +265,24 @@ pub(super) async fn end_user_messaging(
         ]);
         ("SendTextMessage", body)
     };
-    let target = format!("PinpointSMSVoiceV2.{action}");
-    let headers = [
-        ("Content-Type", "application/x-amz-json-1.0"),
-        ("X-Amz-Target", target.as_str()),
-    ];
-    signed(
-        message,
-        &account,
-        END_USER_MESSAGING,
-        &headers,
-        body.to_string(),
-    )
+    Ok(Unsigned {
+        service: "sms-voice",
+        headers: vec![
+            ("Content-Type", "application/x-amz-json-1.0".to_owned()),
+            ("X-Amz-Target", format!("PinpointSMSVoiceV2.{action}")),
+        ],
+        body: body.to_string(),
+    })
 }
 
 /// An SMS through Amazon SNS. AWS sends one that names no kind as the account's default, which
 /// is advertising unless somebody changed it.
-pub(super) async fn sns(
-    message: &Message<'_>,
-    sts: &AwsStsClient,
-) -> Result<Request, TelephonyError> {
+fn sns(message: &Message<'_>) -> Result<Unsigned, TelephonyError> {
     if message.is_call {
         return Err(missing(
             "Amazon SNS supports SMS delivery only, not voice calls.",
         ));
     }
-    let account = account_of(message, sts).await?;
     let kind = message.setting("smsType");
     let attributes = [
         (
@@ -282,11 +317,12 @@ pub(super) async fn sns(
         .map(|(name, value)| format!("{}={}", encoded(name), encoded(value)))
         .collect::<Vec<_>>()
         .join("&");
-    let headers = [(
-        "Content-Type",
-        "application/x-www-form-urlencoded; charset=utf-8",
-    )];
-    signed(message, &account, SNS, &headers, body)
+    let form = "application/x-www-form-urlencoded; charset=utf-8";
+    Ok(Unsigned {
+        service: "sns",
+        headers: vec![("Content-Type", form.to_owned())],
+        body,
+    })
 }
 
 /// The ID Amazon SNS gives an SMS in the XML it answers.

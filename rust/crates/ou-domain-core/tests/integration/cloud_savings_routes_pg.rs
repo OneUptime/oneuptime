@@ -7,9 +7,9 @@
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{Method, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Router;
+use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
@@ -36,6 +36,9 @@ use ou_domain_core::state::InMemoryCoreStore;
 use ou_domain_core::{
     build_router, CoreDomainConfig, CoreDomainState, CoreStore, AUTHENTICATION_REQUIRED_MESSAGE,
 };
+use ou_notifications::aws_credentials::{
+    AwsChainOptions, AwsDefaultCredentialChain, AwsEnvironment,
+};
 use ou_notifications::aws_sts::{AwsCredentials, AwsStsClient};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -48,7 +51,7 @@ use ou_security::ManualClock;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -79,6 +82,8 @@ fn at(text: &str) -> DateTime<Utc> {
 struct Seen {
     path: String,
     fields: HashMap<String, String>,
+    /// The session it was signed with.
+    session: String,
 }
 
 #[derive(Default)]
@@ -93,6 +98,8 @@ struct FakeCloud {
     ec2_types: Mutex<HashMap<String, String>>,
     /// A snapshot's state: "completed", ...
     snapshots: Mutex<HashMap<String, String>>,
+    /// How many sessions the role that the server runs as was given: "server-1", ...
+    server_sessions: Mutex<usize>,
 }
 
 impl FakeCloud {
@@ -126,6 +133,12 @@ impl FakeCloud {
             .collect()
     }
 
+    /// The session of each request, in order.
+    fn sessions(&self) -> Vec<String> {
+        let seen = self.seen.lock();
+        seen.iter().map(|asked| asked.session.clone()).collect()
+    }
+
     fn instance_state(&self, id: &str) -> Option<String> {
         self.ec2.lock().get(id).cloned()
     }
@@ -142,13 +155,41 @@ fn aws_error(status: StatusCode, code: &str, message: &str) -> Response {
     )
 }
 
-async fn handle(State(fake): State<Arc<FakeCloud>>, uri: Uri, body: Bytes) -> Response {
+/// The first session of the role that the server runs as: AWS ended it.
+const ENDED_SESSION: &str = "server-1";
+
+async fn handle(
+    State(fake): State<Arc<FakeCloud>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let path = uri.path().to_string();
+    if path == "/server-role" {
+        let mut given = fake.server_sessions.lock();
+        *given += 1;
+        let name = format!("server-{given}");
+        return Json(json!({
+            "AccessKeyId": name, "SecretAccessKey": "server-secret", "Token": name,
+            "Expiration": "2099-01-01T00:00:00Z",
+        }))
+        .into_response();
+    }
     let fields: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let session = headers.get("x-amz-security-token");
+    let session = session.and_then(|it| it.to_str().ok()).unwrap_or_default();
     fake.seen.lock().push(Seen {
         path: path.clone(),
         fields: fields.clone(),
+        session: session.to_string(),
     });
+    if session == ENDED_SESSION {
+        return aws_error(
+            StatusCode::FORBIDDEN,
+            "ExpiredToken",
+            "The security token included in the request is expired",
+        );
+    }
     let action = fields.get("Action").cloned().unwrap_or_default();
     if path.starts_with("/aws/sts/") {
         if action == "GetCallerIdentity" {
@@ -252,6 +293,21 @@ async fn start_fake_cloud() -> Result<(Arc<FakeCloud>, String), AnyError> {
         let _ = axum::serve(listener, app).await;
     });
     Ok((fake, format!("http://{address}")))
+}
+
+/// The clouds at `base`, for a server that runs as a role.
+fn clouds_as_a_role(base: &str) -> Result<Clouds, AnyError> {
+    let environment = BTreeMap::from([(
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI".to_string(),
+        format!("{base}/server-role"),
+    )]);
+    let mut sts = AwsStsClient::default();
+    sts.chain = Arc::new(AwsDefaultCredentialChain::new(AwsChainOptions {
+        env: AwsEnvironment::Given(environment),
+        ..AwsChainOptions::default()
+    }));
+    let identity = AwsIdentity::Server(Arc::new(EnvSource::new()), Arc::new(sts));
+    Ok(Clouds::local_as(base, identity)?)
 }
 
 fn server_keys() -> AwsKeys {
@@ -494,6 +550,16 @@ async fn world_with(
     pool: PgPool,
     customize: impl FnOnce(&mut CoreDomainState),
 ) -> Result<World, AnyError> {
+    let clouds = |base: &str| Ok(Clouds::local(base, server_keys())?);
+    world_as(pool, clouds, customize).await
+}
+
+/// The same, with the `clouds` that a server reaches at the fake one's address.
+async fn world_as(
+    pool: PgPool,
+    clouds: impl FnOnce(&str) -> Result<Clouds, AnyError>,
+    customize: impl FnOnce(&mut CoreDomainState),
+) -> Result<World, AnyError> {
     let (fake, base) = start_fake_cloud().await?;
     let project_id = Uuid::new_v4();
     *fake.trusted_external_id.lock() = Some(external_id_for_project(&project_id.to_string()));
@@ -534,7 +600,7 @@ async fn world_with(
         u64::try_from(at(NOW).timestamp_millis()).unwrap_or_default(),
     ));
     state.clock = clock.clone();
-    state.clouds = Some(Clouds::local(&base, server_keys())?);
+    state.clouds = Some(clouds(&base)?);
     customize(&mut state);
     let app = build_router(Arc::new(state));
     let connection = Uuid::new_v4();
@@ -2249,9 +2315,8 @@ async fn the_role_setup_names_the_cloud_connect_keys_account() -> TestResult {
         ("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIACONNECT"),
         ("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "connect-secret"),
     ]);
-    let mut sts = AwsStsClient::default();
-    sts.probe_instance_metadata = false;
-    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), Arc::new(sts)))?;
+    let sts = Arc::new(AwsStsClient::default());
+    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), sts))?;
     let (app, project_id, owner, member) = role_setup_app(clouds)?;
     let external_id = external_id_for_project(&project_id.to_string());
     for _ in 0..2 {
@@ -2315,6 +2380,45 @@ async fn the_role_setup_names_the_servers_own_account_in_its_partition() -> Test
     Ok(())
 }
 
+/// AWS ended the session of the role that the server runs as: the next one is asked with.
+#[tokio::test]
+async fn the_role_setup_is_offered_when_aws_ended_the_servers_own_session() -> TestResult {
+    let (fake, base) = start_fake_cloud().await?;
+    *fake.identity.lock() = Some((
+        "456789012345".to_string(),
+        "arn:aws:sts::456789012345:assumed-role/oneuptime/task".to_string(),
+    ));
+    let (app, project_id, owner, _) = role_setup_app(clouds_as_a_role(&base)?)?;
+    let (status, setup) = send(&app, Method::GET, ROLE_SETUP, &owner, project_id, None).await?;
+    assert_eq!(status, StatusCode::OK, "{setup}");
+    assert_eq!(setup["isAvailable"], true);
+    assert_eq!(
+        setup["trustedPrincipalArn"],
+        "arn:aws:iam::456789012345:root"
+    );
+    assert_eq!(fake.sessions(), ["server-1", "server-2"]);
+    Ok(())
+}
+
+/// The same for a change that is made through the customer's role.
+#[tokio::test]
+async fn a_stop_is_made_when_aws_ended_the_servers_own_session() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world_as(pool, clouds_as_a_role, |_| {}).await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 42.5)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    let (status, applied) = w.post(&w.owner, "/api/cloud-savings/apply", body).await?;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["status"], "Applied", "{applied}");
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("stopped"));
+    Ok(())
+}
+
 /// When AWS refuses this OneUptime's identity, the IAM role way is not offered - and AWS
 /// is not asked again for five minutes.
 #[tokio::test]
@@ -2324,9 +2428,8 @@ async fn the_role_setup_is_not_offered_when_aws_refuses_the_identity() -> TestRe
         ("CLOUD_CONNECT_AWS_ACCESS_KEY_ID", "AKIAREVOKED"),
         ("CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY", "revoked-secret"),
     ]);
-    let mut sts = AwsStsClient::default();
-    sts.probe_instance_metadata = false;
-    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), Arc::new(sts)))?;
+    let sts = Arc::new(AwsStsClient::default());
+    let clouds = Clouds::local_as(&base, AwsIdentity::Server(Arc::new(env), sts))?;
     let (app, project_id, owner, _) = role_setup_app(clouds)?;
     for _ in 0..2 {
         let (status, setup) = send(&app, Method::GET, ROLE_SETUP, &owner, project_id, None).await?;

@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::aws_credentials::{
     read_xml_element, sts_host, AwsChainCredentials, AwsCredentialSource, AwsDefaultCredentialChain,
 };
+use crate::aws_sign_in::takes_credentials_no_more;
 use crate::email::sign_aws_sigv4;
 use crate::email_settings::is_aws_region;
 use crate::no_answer::WhyNoAnswer;
@@ -27,14 +28,6 @@ use crate::no_answer::WhyNoAnswer;
 pub const SERVER_AWS_IDENTITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FALLBACK_REGION: &str = "us-east-1";
-
-/// The codes with which AWS says it does not take the credentials any more.
-pub const AWS_CREDENTIAL_REFUSAL_CODES: [&str; 4] = [
-    "ExpiredToken",
-    "ExpiredTokenException",
-    "InvalidClientTokenId",
-    "UnrecognizedClientException",
-];
 
 /// Where the server's credentials came from, finer than the chain's source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -166,8 +159,8 @@ impl ServerAwsIdentityCheck {
             },
             Err(failure) => {
                 // Credentials AWS does not take any more: the next email fetches new ones.
-                if AWS_CREDENTIAL_REFUSAL_CODES.contains(&failure.code.as_str()) {
-                    self.chain.invalidate();
+                if takes_credentials_no_more(&failure.code) {
+                    self.chain.forget(&credentials.access_key_id);
                 }
                 ServerAwsIdentityAnswer {
                     is_signed_in: false,

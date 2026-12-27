@@ -27,13 +27,17 @@ use rand::RngCore;
 use reqwest::{redirect, Client};
 
 use crate::aws_credentials::{
-    AwsChainOptions, AwsCredentialChainError, AwsCredentialSource, AwsDefaultCredentialChain,
-    AWS_ACCESS_KEY_ID_ENV, AWS_SECRET_ACCESS_KEY_ENV,
+    AwsChainCredentials, AwsCredentialChainError, AwsDefaultCredentialChain,
+};
+#[cfg(any(test, feature = "testkit"))]
+use crate::aws_credentials::{
+    AwsChainOptions, AwsEnvironment, AWS_ACCESS_KEY_ID_ENV, AWS_SECRET_ACCESS_KEY_ENV,
+    AWS_SESSION_TOKEN_ENV,
 };
 use crate::aws_role_checks::{AwsRoleCheckVerdict, AwsRoleChecks};
+use crate::aws_sign_in::{takes_credentials_no_more, NOT_PERMITTED};
 use crate::email_providers::{encode_uri_component, sign_aws_request, AwsSignInput};
 use crate::router::user_routes::aws_ses_external_id_for_project;
-use crate::server_aws_identity::AWS_CREDENTIAL_REFUSAL_CODES;
 
 const CREDENTIAL_REFRESH_BUFFER_SECS: i64 = 300;
 const ASSUMED_ROLE_SESSION_SECONDS: u32 = 3600;
@@ -86,13 +90,6 @@ const AWS_AUTH_ERROR_CODES: [&str; 12] = [
     "AuthFailure",
 ];
 
-const AWS_PERMISSION_ERROR_CODES: [&str; 4] = [
-    "AccessDenied",
-    "AccessDeniedException",
-    "UnauthorizedOperation",
-    "AuthorizationError",
-];
-
 const AWS_THROTTLING_ERROR_CODES: [&str; 14] = [
     "Throttling",
     "ThrottlingException",
@@ -123,12 +120,33 @@ const AWS_TRANSIENT_ERROR_CODES: [&str; 9] = [
 ];
 
 /// Temporary or static AWS credentials used to sign SES or STS requests.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AwsCredentials {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub session_token: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl From<AwsChainCredentials> for AwsCredentials {
+    fn from(found: AwsChainCredentials) -> Self {
+        Self {
+            access_key_id: found.access_key_id,
+            secret_access_key: found.secret_access_key,
+            session_token: found.session_token,
+            expires_at: found.expires_at,
+        }
+    }
+}
+
+impl std::fmt::Debug for AwsCredentials {
+    /// Which they are, and nothing that a request could be signed with.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsCredentials")
+            .field("access_key_id", &self.access_key_id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AwsCredentials {
@@ -274,25 +292,19 @@ pub struct AmazonSesRoleAssumeInput<'a> {
     pub checks_afresh: bool,
 }
 
-/// Redacted error returned when Amazon SES IAM role assumption fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AmazonSesRoleError {
+/// Why there are no credentials to sign a request to AWS with. It names nothing of the server's
+/// own AWS account.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct AwsSignInError {
     pub message: String,
     pub is_retryable: bool,
 }
 
-impl std::fmt::Display for AmazonSesRoleError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for AmazonSesRoleError {}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RoleIdentitySource {
     CloudConnectKey,
-    Chain(AwsCredentialSource),
+    Chain,
 }
 
 #[derive(Debug, Clone)]
@@ -381,7 +393,7 @@ fn classify_sts_http_error(status: u16, xml: &str) -> StsRequestError {
         StsFailureKind::Unavailable
     } else if AWS_AUTH_ERROR_CODES.contains(&code.as_str()) {
         StsFailureKind::Authentication
-    } else if AWS_PERMISSION_ERROR_CODES.contains(&code.as_str()) {
+    } else if NOT_PERMITTED.contains(&code.as_str()) {
         StsFailureKind::Permission
     } else {
         StsFailureKind::Other
@@ -397,7 +409,7 @@ fn describe_amazon_ses_role_failure(
     err: &StsRequestError,
     role_arn: &str,
     is_check: bool,
-) -> AmazonSesRoleError {
+) -> AwsSignInError {
     let (message, is_retryable) = match err.kind {
         StsFailureKind::RateLimited => (
             if is_check {
@@ -454,7 +466,7 @@ fn describe_amazon_ses_role_failure(
         );
     }
 
-    AmazonSesRoleError {
+    AwsSignInError {
         message: message.to_owned(),
         is_retryable,
     }
@@ -473,15 +485,9 @@ pub struct AwsStsClient {
     http: Client,
     /// Optional STS endpoint override (e.g. `http://127.0.0.1:PORT` for tests).
     pub sts_origin_override: Option<String>,
-    /// Optional static base credentials override (skips the credential chain when set).
-    pub base_credentials_override: Option<AwsCredentials>,
-    /// Whether the server's credentials may come from any source of the chain; `false` reads
-    /// keys in the environment alone.
-    pub probe_instance_metadata: bool,
     /// Where the server's own credentials come from: the process's one chain, by default.
     pub chain: Arc<AwsDefaultCredentialChain>,
     assumed_cache: Arc<Mutex<HashMap<String, AwsCredentials>>>,
-    caller_arn_cache: Arc<Mutex<Option<String>>>,
     server_identity_cache: Arc<Mutex<Option<CachedCallerIdentity>>>,
     role_checks: AwsRoleChecks,
 }
@@ -490,11 +496,6 @@ impl std::fmt::Debug for AwsStsClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AwsStsClient")
             .field("sts_origin_override", &self.sts_origin_override)
-            .field(
-                "has_base_credentials_override",
-                &self.base_credentials_override.is_some(),
-            )
-            .field("probe_instance_metadata", &self.probe_instance_metadata)
             .field("role_checks", &self.role_checks)
             .finish_non_exhaustive()
     }
@@ -510,11 +511,8 @@ impl Default for AwsStsClient {
         Self {
             http,
             sts_origin_override: None,
-            base_credentials_override: None,
-            probe_instance_metadata: true,
             chain: AwsDefaultCredentialChain::shared(),
             assumed_cache: Arc::new(Mutex::new(HashMap::new())),
-            caller_arn_cache: Arc::new(Mutex::new(None)),
             server_identity_cache: Arc::new(Mutex::new(None)),
             role_checks: AwsRoleChecks::default(),
         }
@@ -522,12 +520,26 @@ impl Default for AwsStsClient {
 }
 
 impl AwsStsClient {
-    /// Creates an STS client pointing at a custom STS origin with explicit base credentials (for tests).
-    pub fn with_override(sts_origin: impl Into<String>, base_credentials: AwsCredentials) -> Self {
+    /// In a test: asks STS at `sts_origin`, as a server with the credentials `own` in its
+    /// environment.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn with_override(sts_origin: impl Into<String>, own: AwsCredentials) -> Self {
+        let variables = [
+            (AWS_ACCESS_KEY_ID_ENV, Some(own.access_key_id)),
+            (AWS_SECRET_ACCESS_KEY_ENV, Some(own.secret_access_key)),
+            (AWS_SESSION_TOKEN_ENV, own.session_token),
+        ];
+        let environment = variables
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+            .collect();
+        let options = AwsChainOptions {
+            env: AwsEnvironment::Given(environment),
+            ..AwsChainOptions::default()
+        };
         Self {
             sts_origin_override: Some(sts_origin.into()),
-            base_credentials_override: Some(base_credentials),
-            probe_instance_metadata: false,
+            chain: Arc::new(AwsDefaultCredentialChain::new(options)),
             ..Self::default()
         }
     }
@@ -536,14 +548,6 @@ impl AwsStsClient {
     /// servers under `"cloud-aws-role-check"` (matching Node's `AwsRoleCheckCache`).
     pub fn set_role_check_cache(&mut self, cache: Arc<dyn CacheBackend>) {
         self.role_checks = self.role_checks.clone().with_cache(cache);
-    }
-
-    /// Clears cached caller identity, assumed role sessions, and local verdicts (tests).
-    pub fn clear_caches(&self) {
-        self.assumed_cache.lock().clear();
-        *self.caller_arn_cache.lock() = None;
-        *self.server_identity_cache.lock() = None;
-        self.role_checks.forget_own();
     }
 
     fn sts_endpoint(&self, region: &str) -> (String, String) {
@@ -587,30 +591,14 @@ impl AwsStsClient {
     /// Whether this server has an AWS identity source configured for cross-account role assumption
     /// (`AwsServerIdentity.isConfigured`).
     pub fn is_role_identity_configured(&self) -> bool {
-        if self.base_credentials_override.is_some() || self.configured_cloud_connect_key().is_some()
-        {
-            return true;
-        }
-        if self.probe_instance_metadata {
-            self.chain.source().is_some()
-        } else {
-            !self.chain.read_env(AWS_ACCESS_KEY_ID_ENV).is_empty()
-                || !self.chain.read_env(AWS_SECRET_ACCESS_KEY_ENV).is_empty()
-        }
+        self.configured_cloud_connect_key().is_some() || self.chain.source().is_some()
     }
 
     fn identity_cache_fingerprint(&self) -> String {
-        if let Some(creds) = &self.base_credentials_override {
-            return format!("override:{}", creds.access_key_id);
-        }
         if let Some(key) = self.configured_cloud_connect_key() {
             return format!("cloud-connect:{}", key.access_key_id);
         }
-        format!(
-            "chain:{}:{}",
-            self.probe_instance_metadata,
-            self.chain.region().unwrap_or_default()
-        )
+        format!("chain:{}", self.chain.region().unwrap_or_default())
     }
 
     fn server_sts_home_region(&self) -> &'static str {
@@ -624,61 +612,32 @@ impl AwsStsClient {
     fn identity_sts_region(&self, source: RoleIdentitySource) -> &'static str {
         match source {
             RoleIdentitySource::CloudConnectKey => "us-east-1",
-            RoleIdentitySource::Chain(_) => self.server_sts_home_region(),
+            RoleIdentitySource::Chain => self.server_sts_home_region(),
         }
     }
 
-    fn invalidate_if_refused(&self, source: RoleIdentitySource, code: &str) {
-        if matches!(source, RoleIdentitySource::Chain(_))
-            && AWS_CREDENTIAL_REFUSAL_CODES.contains(&code)
-        {
-            self.chain.invalidate();
-        }
+    /// Forgets the credentials in `base` when STS refused them with `code`. Whether the next
+    /// request is signed with others.
+    fn forget_if_refused(
+        &self,
+        base: &AwsCredentials,
+        source: RoleIdentitySource,
+        code: &str,
+    ) -> bool {
+        source == RoleIdentitySource::Chain && self.refused(&base.access_key_id, code)
     }
 
     /// Resolves OneUptime's cross-account role-assumption credentials (`AwsServerIdentity.getCredentials`):
-    /// `base_credentials_override` -> `CLOUD_CONNECT_AWS_*` -> `AwsDefaultCredentialChain`.
+    /// `CLOUD_CONNECT_AWS_*` -> `AwsDefaultCredentialChain`.
     async fn resolve_role_identity_credentials(
         &self,
     ) -> Result<(AwsCredentials, RoleIdentitySource), AwsCredentialChainError> {
-        if let Some(creds) = &self.base_credentials_override {
-            return Ok((creds.clone(), RoleIdentitySource::CloudConnectKey));
-        }
         if let Some(creds) = self.configured_cloud_connect_key() {
             return Ok((creds, RoleIdentitySource::CloudConnectKey));
         }
         let region_hint = self.server_sts_home_region();
-        let found = if self.probe_instance_metadata {
-            self.chain.credentials(Some(region_hint)).await
-        } else {
-            let mut env_map = std::collections::BTreeMap::new();
-            for key in [
-                AWS_ACCESS_KEY_ID_ENV,
-                AWS_SECRET_ACCESS_KEY_ENV,
-                "AWS_SESSION_TOKEN",
-            ] {
-                let val = self.chain.read_env(key);
-                if !val.is_empty() {
-                    env_map.insert(key.to_owned(), val);
-                }
-            }
-            AwsDefaultCredentialChain::new(AwsChainOptions {
-                env: crate::aws_credentials::AwsEnvironment::Given(env_map),
-                sources: vec![AwsCredentialSource::Environment],
-                ..AwsChainOptions::default()
-            })
-            .credentials(Some(region_hint))
-            .await
-        }?;
-        Ok((
-            AwsCredentials {
-                access_key_id: found.access_key_id,
-                secret_access_key: found.secret_access_key,
-                session_token: found.session_token,
-                expires_at: found.expires_at,
-            },
-            RoleIdentitySource::Chain(found.source),
-        ))
+        let found = self.chain.credentials(Some(region_hint)).await?;
+        Ok((found.into(), RoleIdentitySource::Chain))
     }
 
     /// The server's own AWS credentials, from the first source the environment sets up, in the
@@ -686,27 +645,21 @@ impl AwsStsClient {
     /// what to change. `region` is where the request goes: STS is asked there for a web identity
     /// when the server does not say which Region it runs in.
     pub async fn resolve_server_credentials(&self, region: &str) -> Result<AwsCredentials, String> {
-        if let Some(creds) = &self.base_credentials_override {
-            return Ok(creds.clone());
-        }
-        let found = if self.probe_instance_metadata {
-            self.chain.credentials(Some(region)).await
-        } else {
-            AwsDefaultCredentialChain::new(AwsChainOptions {
-                sources: vec![AwsCredentialSource::Environment],
-                ..AwsChainOptions::default()
-            })
-            .credentials(Some(region))
-            .await
-        };
-        found
-            .map(|credentials| AwsCredentials {
-                access_key_id: credentials.access_key_id,
-                secret_access_key: credentials.secret_access_key,
-                session_token: credentials.session_token,
-                expires_at: credentials.expires_at,
-            })
-            .map_err(|error| error.message)
+        let found = self.chain.credentials(Some(region)).await;
+        found.map(Into::into).map_err(|error| error.message)
+    }
+
+    /// AWS refused a request, with `code`, that was signed with the server's own credentials of
+    /// `access_key_id`. Ones that it does not know, or that expired, are forgotten. Whether the
+    /// next request is signed with others.
+    pub fn refused(&self, access_key_id: &str, code: &str) -> bool {
+        takes_credentials_no_more(code) && self.forget_server_credentials(access_key_id)
+    }
+
+    /// Forgets the server's own credentials of `access_key_id`, which AWS does not take any more.
+    /// Whether there can be others.
+    pub(crate) fn forget_server_credentials(&self, access_key_id: &str) -> bool {
+        self.chain.forget(access_key_id)
     }
 
     async fn send_sts_form(
@@ -807,11 +760,13 @@ impl AwsStsClient {
                 }
             }
             Err(err) => {
-                self.invalidate_if_refused(source, &err.code);
                 tracing::error!(
                     raw_error = %err.raw_detail,
                     "Amazon SES: AWS refused this OneUptime's own identity on GetCallerIdentity"
                 );
+                if self.forget_if_refused(&creds, source, &err.code) {
+                    return None;
+                }
                 remember(None)
             }
         }
@@ -830,15 +785,15 @@ impl AwsStsClient {
         role_arn: &str,
         project_id: &str,
         config_id: &str,
-    ) -> Result<(), AmazonSesRoleError> {
+    ) -> Result<(), AwsSignInError> {
         let Some(identity) = self.get_server_caller_identity().await else {
             if !self.is_role_identity_configured() {
-                return Err(AmazonSesRoleError {
+                return Err(AwsSignInError {
                     message: AMAZON_SES_ROLE_NO_SERVER_IDENTITY.to_owned(),
                     is_retryable: false,
                 });
             }
-            return Err(AmazonSesRoleError {
+            return Err(AwsSignInError {
                 message: AMAZON_SES_SERVER_ACCOUNT_UNKNOWN.to_owned(),
                 is_retryable: true,
             });
@@ -851,7 +806,7 @@ impl AwsStsClient {
                 role_arn,
                 "Amazon SES: refused to assume IAM role in OneUptime's own AWS account"
             );
-            return Err(AmazonSesRoleError {
+            return Err(AwsSignInError {
                 message: AMAZON_SES_ROLE_IN_SERVER_ACCOUNT.to_owned(),
                 is_retryable: false,
             });
@@ -866,7 +821,7 @@ impl AwsStsClient {
         role_arn: &str,
         role_session_name: &str,
         sts_region: &str,
-    ) -> Result<AwsRoleCheckVerdict, AmazonSesRoleError> {
+    ) -> Result<AwsRoleCheckVerdict, AwsSignInError> {
         let probe_ext = random_role_check_external_id();
         let form_body = format!(
             "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}&ExternalId={}&DurationSeconds={}&Policy={}",
@@ -883,7 +838,7 @@ impl AwsStsClient {
                 Ok(AwsRoleCheckVerdict::RequiresExternalId)
             }
             Err(err) => {
-                self.invalidate_if_refused(source, &err.code);
+                self.forget_if_refused(base, source, &err.code);
                 Err(describe_amazon_ses_role_failure(&err, role_arn, true))
             }
         }
@@ -899,20 +854,22 @@ impl AwsStsClient {
         )
     }
 
-    /// Drops a cached Amazon SES assumed-role session when SES rejects its token.
-    pub fn forget_amazon_ses_session(
+    /// Forgets the session of `access_key_id` in a project's role, which AWS does not take any
+    /// more. One signed in to since stays.
+    pub(crate) fn forget_amazon_ses_session(
         &self,
         project_id: &str,
         config_id: &str,
         role_arn: &str,
-        access_key_id: Option<&str>,
+        access_key_id: &str,
     ) {
         let key = Self::amazon_ses_cache_key(project_id, config_id, role_arn);
         let mut sessions = self.assumed_cache.lock();
-        if let Some(kept) = sessions.get(&key) {
-            if access_key_id.is_none_or(|ak| kept.access_key_id == ak) {
-                sessions.remove(&key);
-            }
+        if sessions
+            .get(&key)
+            .is_some_and(|kept| kept.access_key_id == access_key_id)
+        {
+            sessions.remove(&key);
         }
     }
 
@@ -927,20 +884,20 @@ impl AwsStsClient {
     pub async fn assume_amazon_ses_role(
         &self,
         input: &AmazonSesRoleAssumeInput<'_>,
-    ) -> Result<AwsCredentials, AmazonSesRoleError> {
+    ) -> Result<AwsCredentials, AwsSignInError> {
         let project_id = input.project_id.trim();
         let config_id = input.config_id.trim();
         let role_arn = input.role_arn.trim();
         let region = input.region.trim().to_ascii_lowercase();
 
         if project_id.is_empty() || config_id.is_empty() || region.is_empty() {
-            return Err(AmazonSesRoleError {
+            return Err(AwsSignInError {
                 message: AMAZON_SES_ROLE_CONFIG_INCOMPLETE.to_owned(),
                 is_retryable: false,
             });
         }
         if !is_valid_aws_iam_role_arn(role_arn) {
-            return Err(AmazonSesRoleError {
+            return Err(AwsSignInError {
                 message: AMAZON_SES_ROLE_ARN_INVALID.to_owned(),
                 is_retryable: false,
             });
@@ -966,7 +923,7 @@ impl AwsStsClient {
                     project_id,
                     config_id,
                     role_arn,
-                    Some(&session.access_key_id),
+                    &session.access_key_id,
                 );
             }
         }
@@ -980,7 +937,7 @@ impl AwsStsClient {
                     error = %err.message,
                     "Amazon SES: server could not obtain AWS credentials to assume project IAM role"
                 );
-                AmazonSesRoleError {
+                AwsSignInError {
                     message: if err.is_retryable {
                         AMAZON_SES_ROLE_SERVER_CREDENTIALS_UNAVAILABLE.to_owned()
                     } else {
@@ -1000,7 +957,7 @@ impl AwsStsClient {
             self.role_checks.verdict(&key).await
         };
         if kept_verdict == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
-            return Err(AmazonSesRoleError {
+            return Err(AwsSignInError {
                 message: AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned(),
                 is_retryable: false,
             });
@@ -1021,7 +978,7 @@ impl AwsStsClient {
                     "Amazon SES: role allowed AssumeRole with a random ExternalId; refused and probe session dropped unread"
                 );
                 self.role_checks.keep(&key, verdict, started_ms).await;
-                return Err(AmazonSesRoleError {
+                return Err(AwsSignInError {
                     message: AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned(),
                     is_retryable: false,
                 });
@@ -1041,7 +998,7 @@ impl AwsStsClient {
             .send_sts_form(&base, sts_region, form_body)
             .await
             .map_err(|err| {
-                self.invalidate_if_refused(source, &err.code);
+                self.forget_if_refused(&base, source, &err.code);
                 describe_amazon_ses_role_failure(&err, role_arn, false)
             })?;
 
@@ -1051,7 +1008,7 @@ impl AwsStsClient {
                 detail,
                 "Amazon SES: AWS STS AssumeRole returned incomplete credentials"
             );
-            AmazonSesRoleError {
+            AwsSignInError {
                 message: AMAZON_SES_ROLE_NO_CREDENTIALS_RETURNED.to_owned(),
                 is_retryable: false,
             }
@@ -1071,136 +1028,12 @@ impl AwsStsClient {
         }
         Ok(creds)
     }
-
-    /// Calls AWS STS `AssumeRole` using OneUptime's cross-account AWS identity with
-    /// same-account refusal, `#10405` ExternalId probe, and AWS error redaction.
-    pub async fn assume_role(
-        &self,
-        role_arn: &str,
-        external_id: Option<&str>,
-        region: &str,
-    ) -> Result<AwsCredentials, String> {
-        let role_arn = role_arn.trim();
-        if !is_valid_aws_iam_role_arn(role_arn) {
-            return Err(AMAZON_SES_ROLE_ARN_INVALID.to_owned());
-        }
-        let external_id = external_id.map(str::trim).filter(|s| !s.is_empty());
-        self.assert_not_in_server_account(role_arn, "direct", "direct")
-            .await
-            .map_err(|e| e.message)?;
-
-        let cache_key = format!(
-            "direct|{role_arn}|{}|{}",
-            external_id.unwrap_or(""),
-            region.trim().to_ascii_lowercase()
-        );
-        let now = Utc::now();
-        let cached = self.assumed_cache.lock().get(&cache_key).cloned();
-        if let Some(cached) = cached {
-            let verdict_ok = self.role_checks.verdict(&cache_key).await
-                == Some(AwsRoleCheckVerdict::RequiresExternalId);
-            if cached.is_fresh(now) && verdict_ok {
-                return Ok(cached);
-            }
-        }
-
-        let (base, source) = self
-            .resolve_role_identity_credentials()
-            .await
-            .map_err(|err| {
-                if err.is_retryable {
-                    AMAZON_SES_ROLE_SERVER_CREDENTIALS_UNAVAILABLE.to_owned()
-                } else {
-                    AMAZON_SES_ROLE_NO_SERVER_IDENTITY.to_owned()
-                }
-            })?;
-        let signing_region = sts_home_region(region);
-        let role_session_name = role_session_name_for("ses");
-
-        let kept_verdict = self.role_checks.verdict(&cache_key).await;
-        if kept_verdict == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
-            return Err(AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned());
-        }
-        let mut checked_at_ms: Option<i64> = None;
-        if kept_verdict != Some(AwsRoleCheckVerdict::RequiresExternalId) {
-            let started_ms = Utc::now().timestamp_millis();
-            checked_at_ms = Some(started_ms);
-            let verdict = self
-                .probe_role_external_id(&base, source, role_arn, &role_session_name, signing_region)
-                .await
-                .map_err(|e| e.message)?;
-            if verdict == AwsRoleCheckVerdict::TakesAnyExternalId {
-                self.role_checks.keep(&cache_key, verdict, started_ms).await;
-                return Err(AMAZON_SES_ROLE_WITHOUT_EXTERNAL_ID.to_owned());
-            }
-        }
-
-        let mut form_body = format!(
-            "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}&DurationSeconds={}",
-            encode_uri_component(role_arn),
-            encode_uri_component(&role_session_name),
-            ASSUMED_ROLE_SESSION_SECONDS,
-        );
-        if let Some(ext) = external_id {
-            form_body.push_str("&ExternalId=");
-            form_body.push_str(&encode_uri_component(ext));
-        }
-
-        let xml = self
-            .send_sts_form(&base, signing_region, form_body)
-            .await
-            .map_err(|err| {
-                self.invalidate_if_refused(source, &err.code);
-                describe_amazon_ses_role_failure(&err, role_arn, false).message
-            })?;
-
-        let creds = parse_sts_credentials_xml(&xml, true)
-            .map_err(|_| AMAZON_SES_ROLE_NO_CREDENTIALS_RETURNED.to_owned())?;
-        if let Some(ts) = checked_at_ms {
-            self.role_checks
-                .keep(&cache_key, AwsRoleCheckVerdict::RequiresExternalId, ts)
-                .await;
-        }
-        self.assumed_cache.lock().insert(cache_key, creds.clone());
-        Ok(creds)
-    }
-
-    /// Calls AWS STS `GetCallerIdentity` to resolve the server's caller ARN.
-    pub async fn get_caller_identity_arn(&self, region: &str) -> Result<String, String> {
-        if let Some(arn) = self.caller_arn_cache.lock().clone() {
-            return Ok(arn);
-        }
-        let (base, source) = self
-            .resolve_role_identity_credentials()
-            .await
-            .map_err(|e| e.message)?;
-        let signing_region = if region.trim().is_empty() {
-            self.identity_sts_region(source)
-        } else {
-            region.trim()
-        };
-        let xml = self
-            .send_sts_form(
-                &base,
-                signing_region,
-                "Action=GetCallerIdentity&Version=2011-06-15".to_owned(),
-            )
-            .await
-            .map_err(|err| {
-                self.invalidate_if_refused(source, &err.code);
-                format!("AWS STS GetCallerIdentity failed: {}", err.raw_detail)
-            })?;
-        let arn = extract_xml_tag(&xml, "Arn")
-            .ok_or_else(|| "AWS STS GetCallerIdentity response missing Arn".to_owned())?;
-        *self.caller_arn_cache.lock() = Some(arn.clone());
-        Ok(arn)
-    }
 }
 
 #[cfg(test)]
 mod aws_sts_unit_tests {
     use super::*;
-    use crate::aws_credentials::{AwsEnvironment, AWS_EC2_METADATA_DISABLED_ENV};
+    use crate::aws_credentials::AWS_EC2_METADATA_DISABLED_ENV;
     use axum::body::Bytes;
     use axum::http::StatusCode;
     use axum::routing::any;
@@ -1529,7 +1362,11 @@ mod aws_sts_unit_tests {
         assert!(!throttle_err.message.contains("111122223333"));
 
         // 6) GetCallerIdentity failure MUST fail closed (AMAZON_SES_SERVER_ACCOUNT_UNKNOWN).
-        client.clear_caches();
+        let client = AwsStsClient {
+            sts_origin_override: Some(base.clone()),
+            chain: Arc::clone(&client.chain),
+            ..AwsStsClient::default()
+        };
         mode.store(2, Ordering::SeqCst);
         let Err(fail_closed) = client
             .assume_amazon_ses_role(&AmazonSesRoleAssumeInput {

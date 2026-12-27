@@ -494,8 +494,12 @@ async fn callers_that_ask_together_share_one_fetch() -> TestResult {
     assert_eq!(second?.access_key_id, "ASIAEC2");
     assert_eq!(third?.access_key_id, "ASIAEC2");
     assert_eq!(metadata.requests().len(), 3);
+    // AWS no longer takes others that were fetched before: these stay.
+    assert!(instance.chain.forget("ASIAEARLIER"));
+    instance.chain.credentials(None).await?;
+    assert_eq!(metadata.requests().len(), 3);
     // Forgotten when AWS no longer takes them.
-    instance.chain.invalidate();
+    assert!(instance.chain.forget("ASIAEC2"));
     instance.chain.credentials(None).await?;
     assert_eq!(metadata.requests().len(), 6);
     Ok(())

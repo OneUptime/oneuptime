@@ -710,13 +710,17 @@ impl AwsDefaultCredentialChain {
         }
     }
 
-    /// Forgets the credentials and any failure remembered, so the next call fetches again: AWS
-    /// said the ones in hand expired or are not known.
-    pub fn invalidate(&self) {
+    /// Forgets the credentials of `access_key_id`, which AWS said expired or are not known, so the
+    /// next call fetches others. Ones fetched since stay. Whether there can be others: keys in the
+    /// environment are the only ones.
+    pub fn forget(&self, access_key_id: &str) -> bool {
         let mut state = self.state.lock();
-        state.cached = None;
-        state.last_failure = None;
-        state.last_outcome = None;
+        let kept = state.cached.as_ref().map(|(kept, _)| &kept.access_key_id);
+        if kept.is_some_and(|kept| kept == access_key_id) {
+            state.cached = None;
+            state.last_outcome = None;
+        }
+        self.source() != Some(AwsCredentialSource::Environment)
     }
 
     fn is_instance_metadata_disabled(&self) -> bool {

@@ -6,6 +6,7 @@ pub mod aws_credential_process;
 pub mod aws_credentials;
 pub mod aws_role_checks;
 pub mod aws_shared_config;
+pub mod aws_sign_in;
 pub mod aws_sts;
 pub mod blocked_projects;
 pub mod chat_ai;
