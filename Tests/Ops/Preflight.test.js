@@ -4594,64 +4594,68 @@ describe("the scale overlay's tiers", () => {
       return loaded.exports;
     }
 
+    const rustQueuesSource = fs.readFileSync(
+      path.join(REPO_ROOT, "rust", "crates", "ou-workers", "src", "queues.rs"),
+      "utf8",
+    );
+
     // The values of the server's QueueName enum, in its order.
     function serverQueueNames() {
-      const source = fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "rust",
-          "crates",
-          "ou-workers",
-          "src",
-          "queues.rs",
-        ),
-        "utf8",
+      const start = rustQueuesSource.indexOf("pub enum QueueName {");
+      const body = rustQueuesSource.slice(
+        start,
+        rustQueuesSource.indexOf("\n}", start),
       );
-      const start = source.indexOf("pub enum QueueName {");
-      const body = source.slice(start, source.indexOf("\n}", start));
 
       return Array.from(body.matchAll(/^\s+([A-Z]\w+),$/gm)).map((match) => {
         return match[1];
       });
     }
 
-    const WorkerQueuesModule = loadCommonModule("Types/Queue/WorkerQueues.ts");
+    // The critical queues from Rust's QueueName::is_critical.
+    function serverCriticalQueueNames() {
+      const match = rustQueuesSource.match(
+        /pub const fn is_critical\(self\) -> bool \{[\s\S]*?matches!\(\s*self,([\s\S]*?)\)/,
+      );
+
+      return Array.from(
+        (match ? match[1] : "").matchAll(/Self::([A-Z]\w+)/g),
+      ).map((entry) => {
+        return entry[1];
+      });
+    }
 
     test("knows the server's queues, and the critical workers' among them", () => {
       expect(QUEUE_NAMES).toEqual(serverQueueNames());
-      expect(CRITICAL_QUEUE_NAMES).toEqual(
-        WorkerQueuesModule.CRITICAL_WORKER_QUEUES,
-      );
+      expect(CRITICAL_QUEUE_NAMES).toEqual(serverCriticalQueueNames());
     });
 
     test.each([
-      "",
-      "-critical",
-      "critical",
-      "all",
-      "-all",
-      "Telemetry",
-      "telemetry,workercritical",
-      "Telemtry",
-      "-Telemetry",
-      "all,-WorkerCritical",
-      " - critical , Telemetry",
-      "-critical,MonitorIngest",
-      "WorkerCritical,MonitorIngest,TelemetryMonitorEvaluation,RecordCreatedFollowUp",
+      ["", []],
+      ["-critical", CRITICAL_QUEUE_NAMES],
+      ["critical", []],
+      ["all", []],
+      ["-all", CRITICAL_QUEUE_NAMES],
+      ["Telemetry", CRITICAL_QUEUE_NAMES],
+      [
+        "telemetry,workercritical",
+        CRITICAL_QUEUE_NAMES.filter((queue) => {
+          return queue !== "WorkerCritical";
+        }),
+      ],
+      ["Telemtry", []],
+      ["-Telemetry", []],
+      ["all,-WorkerCritical", ["WorkerCritical"]],
+      [" - critical , Telemetry", CRITICAL_QUEUE_NAMES],
+      ["-critical,MonitorIngest", CRITICAL_QUEUE_NAMES],
+      [
+        "WorkerCritical,MonitorIngest,TelemetryMonitorEvaluation,RecordCreatedFollowUp",
+        [],
+      ],
     ])(
       "reads WORKER_QUEUES=%j as the app and the worker containers do",
-      (value) => {
-        const setting = WorkerQueuesModule.readWorkerQueues({
-          value: value,
-          role: undefined,
-          allQueues: serverQueueNames(),
-        });
-
-        expect(criticalQueuesLeftOut(value)).toEqual(
-          CRITICAL_QUEUE_NAMES.filter((queue) => {
-            return setting.leftOut.indexOf(queue) !== -1;
-          }),
-        );
+      (value, expectedLeftOut) => {
+        expect(criticalQueuesLeftOut(value)).toEqual(expectedLeftOut);
       },
     );
 

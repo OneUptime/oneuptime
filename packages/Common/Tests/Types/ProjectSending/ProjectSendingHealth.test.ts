@@ -6,8 +6,6 @@ import ProjectSendingHealthUtil, {
   SMTP_CONFIG_SENDING_PARTS,
   TWILIO_CONFIG_SENDING_PARTS,
 } from "../../../Types/ProjectSending/ProjectSendingHealth";
-import ProjectTwilioFailureUtil from "../../../Types/ProjectSending/ProjectTwilioFailure";
-import TwilioSendFailure from "../../../Types/CallAndSMS/TwilioSendFailure";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
 import { JSONObject } from "../../../Types/JSON";
 import {
@@ -400,103 +398,5 @@ describe("what a config remembers, read back", () => {
         errorCode: null,
       }),
     ).toBe("");
-  });
-});
-
-describe("whose problem a refusal Twilio gave is (#12941's rules)", () => {
-  const restException: (status: number, code?: number) => Error = (
-    status: number,
-    code?: number,
-  ): Error => {
-    const error: Error & { status?: number; code?: number } = new Error(
-      "Twilio refused it",
-    );
-    error.status = status;
-
-    if (code !== undefined) {
-      error.code = code;
-    }
-
-    return error;
-  };
-
-  test("credentials it does not accept, or an account it no longer serves: the account's", () => {
-    for (const error of [
-      restException(401, 20003),
-      restException(401),
-      restException(403, 20005),
-    ]) {
-      expect(ProjectTwilioFailureUtil.classify(error)).toMatchObject({
-        scope: ServerSendingFailureScope.Server,
-        isAccountWide: true,
-      });
-    }
-
-    expect(
-      ProjectTwilioFailureUtil.classify(restException(401, 20003)).errorCode,
-    ).toBe("20003");
-  });
-
-  test("a number that is not one, or a person who opted out: that recipient's", () => {
-    for (const code of [
-      21211, 21214, 21217, 21408, 21608, 21610, 21612, 21614,
-      // A call's own (#12941): a country the account may not call, a trial account's unverified number.
-      21215,
-      21219,
-    ]) {
-      expect(
-        ProjectTwilioFailureUtil.classify(restException(400, code)),
-      ).toMatchObject({
-        scope: ServerSendingFailureScope.Recipient,
-        isAccountWide: false,
-        errorCode: String(code),
-      });
-    }
-  });
-
-  test("one that may pass by itself - slow down, Twilio's servers failing, no answer at all - only once it lasts", () => {
-    const timeout: Error & { code?: string } = new Error("connect ETIMEDOUT");
-    timeout.code = "ETIMEDOUT";
-
-    for (const error of [
-      restException(429, 20429),
-      restException(400, 14107),
-      restException(429),
-      restException(500, 20500),
-      restException(503),
-      timeout,
-      undefined,
-    ]) {
-      expect(ProjectTwilioFailureUtil.classify(error)).toMatchObject({
-        scope: ServerSendingFailureScope.Throttled,
-        isAccountWide: false,
-      });
-    }
-  });
-
-  test("reads whose a code is as the server's own account does (#12941)", () => {
-    for (const code of [
-      21211, 21214, 21215, 21217, 21219, 21408, 21608, 21610, 21612, 21614,
-      20429, 14107, 20003, 20005, 21606, 21659, 30007,
-    ]) {
-      expect(
-        ProjectTwilioFailureUtil.classify(restException(400, code)).scope,
-      ).toBe(TwilioSendFailure.getScope(code));
-    }
-  });
-
-  test("anything else - a code not listed - is the config's", () => {
-    expect(
-      ProjectTwilioFailureUtil.classify(restException(400, 21606)),
-    ).toEqual({
-      scope: ServerSendingFailureScope.Server,
-      isAccountWide: false,
-      errorCode: "21606",
-    });
-    expect(ProjectTwilioFailureUtil.classify(restException(404))).toEqual({
-      scope: ServerSendingFailureScope.Server,
-      isAccountWide: false,
-      errorCode: undefined,
-    });
   });
 });

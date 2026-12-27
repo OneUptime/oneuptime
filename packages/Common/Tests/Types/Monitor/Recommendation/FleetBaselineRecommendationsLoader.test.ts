@@ -9,7 +9,7 @@ import FleetAlertPolicyBuilder from "../../../../Types/Monitor/Recommendation/Fl
 import {
   getBaselineRecommendations,
   getCloudFleetBaselineRecommendations,
-} from "../../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
+} from "../../../Helpers/FleetBaselineRecommendations";
 import { loadBaselineRecommendations } from "../../../../Types/Monitor/Recommendation/FleetBaselineRecommendationsLoader";
 import { FLEET_SCOPED_RESOURCE_TYPES } from "../../../../Types/Monitor/Recommendation/FleetScopedResourceTypes";
 import MonitorRecommendationCatalog from "../../../../Types/Monitor/Recommendation/MonitorRecommendationCatalog";

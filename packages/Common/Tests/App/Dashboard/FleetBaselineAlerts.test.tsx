@@ -90,7 +90,7 @@ import { JSONObject } from "../../../Types/JSON";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import FleetAlertPolicyBuilder from "../../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
-import { getBaselineRecommendations } from "../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
+import { getBaselineRecommendations } from "../../Helpers/FleetBaselineRecommendations";
 // What the catalog offers a host: the tab hands its list the type's entry (#12734).
 import hostRecommendations from "../../../Types/Monitor/Recommendation/Catalog/HostRecommendations";
 import { MonitorRecommendationCoverageQuestion } from "../../../Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";

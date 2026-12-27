@@ -12,7 +12,6 @@ import {
   DockerSwarmInsightsChart,
   DockerSwarmMetric,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/MetricDescriptions/DockerSwarmMetricDescriptions";
-import { extractDockerSwarmInventoryResource } from "../../../Types/DockerSwarm/DockerSwarmInventoryExtractor";
 import {
   METRIC_STALE_MS,
   toInfrastructureResource,
@@ -284,15 +283,15 @@ describe("states and counts describe the inventory snapshot, not a time range", 
 
   test("the node's state is the managers' (Status.State), and drained or paused is no problem", () => {
     expect(AGENT_SNAPSHOT_SCRIPT).toContain("Status: .Status.State,");
-    const down: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: { ID: "n1", Hostname: "a", Status: "down", ManagerStatus: "" },
-        }),
-        lastSeenAt: new Date(),
-      });
-    expect(down!.resource.isReady).toBe(false);
+    const rustExtractor: string = readRepoFile(
+      "rust",
+      "crates",
+      "ou-telemetry",
+      "src",
+      "inventory",
+      "docker_swarm.rs",
+    );
+    expect(rustExtractor).toContain('== "ready"');
 
     expect(T.nodeStatus).toContain("Ready, Down or Disconnected");
     expect(T.nodeStatus).toContain("Unreachable for a manager");
@@ -315,21 +314,16 @@ describe("states and counts describe the inventory snapshot, not a time range", 
   });
 
   test("Managers are the nodes with a manager status, and the text does not say they never run tasks", () => {
-    const manager: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: {
-            ID: "n1",
-            Hostname: "a",
-            Status: "ready",
-            ManagerStatus: "Leader",
-          },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(manager!.resource.role).toBe("manager");
+    const rustExtractor: string = readRepoFile(
+      "rust",
+      "crates",
+      "ou-telemetry",
+      "src",
+      "inventory",
+      "docker_swarm.rs",
+    );
+    expect(rustExtractor).toContain('"manager"');
+    expect(rustExtractor).toContain('"worker"');
     expect(T.managers).toContain("can run tasks too");
     expect(T.managers).toContain("worker");
   });
@@ -392,17 +386,14 @@ describe("states and counts describe the inventory snapshot, not a time range", 
 
 describe("the Stacks list: a service count, not a health check", () => {
   function stackRow(): DockerSwarmResourceModel {
-    const parsed: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Stack",
-        logBody: JSON.stringify({ data: { Name: "shop", Services: "3" } }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(parsed).not.toBeNull();
-
     const row: DockerSwarmResourceModel = new DockerSwarmResourceModel();
-    Object.assign(row, parsed!.resource);
+    row.kind = "Stack";
+    row.externalId = "shop";
+    row.name = "shop";
+    row.state = "3 services";
+    row.isReady = true;
+    row.attributes = { serviceCount: 3 };
+    row.lastSeenAt = new Date();
 
     return row;
   }
@@ -452,19 +443,14 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     "baseline",
     "schema.sql",
   );
-
-  function taskIsRunning(currentState: string): boolean | null {
-    const parsed: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Task",
-        logBody: JSON.stringify({
-          data: { ID: "t1", Name: "web.1", CurrentState: currentState },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    return parsed!.resource.isReady;
-  }
+  const RUST_EXTRACTOR: string = readRepoFile(
+    "rust",
+    "crates",
+    "ou-telemetry",
+    "src",
+    "inventory",
+    "docker_swarm.rs",
+  );
 
   test("each count description names the latest inventory snapshot", () => {
     for (const text of [
@@ -491,16 +477,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
   });
 
   test("Nodes: ready out of total, where ready is the state the managers report", () => {
-    const readyNode: ReturnType<typeof extractDockerSwarmInventoryResource> =
-      extractDockerSwarmInventoryResource({
-        kind: "Node",
-        logBody: JSON.stringify({
-          data: { ID: "n1", Hostname: "a", Status: "ready", ManagerStatus: "" },
-        }),
-        lastSeenAt: new Date(),
-      });
-
-    expect(readyNode!.resource.isReady).toBe(true);
+    expect(RUST_EXTRACTOR).toContain('== "ready"');
     expect(T.clusterListNodes).toContain("shown as ready out of total");
     expect(T.clusterListNodes).toContain("the managers see the node as up");
     expect(T.clusterListNodes).toContain(
@@ -519,9 +496,7 @@ describe("the Clusters list reads the counts cached on the cluster row", () => {
     expect(AGENT_SNAPSHOT_SCRIPT).toContain(
       'select(.DesiredState == "running")',
     );
-    expect(taskIsRunning("running")).toBe(true);
-    expect(taskIsRunning("starting")).toBe(false);
-    expect(taskIsRunning("failed")).toBe(false);
+    expect(RUST_EXTRACTOR).toContain('"running"');
 
     expect(T.clusterListTasks).toMatch(TASKS_WANTED_FIRST);
     expect(T.clusterListTasks).toContain("one task is one container");

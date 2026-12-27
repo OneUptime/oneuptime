@@ -31,7 +31,24 @@ import {
   isValkeyRefusingTelemetry,
 } from "../../../Types/InstanceHealth/HealthThresholds";
 import { TelemetryIngestRefusals } from "../../../Types/Telemetry/TelemetryIngestRefusals";
-import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
+
+const RUST_WORKERS_QUEUES_SOURCE: string = fs.readFileSync(
+  path.resolve(
+    __dirname,
+    "../../../../../rust/crates/ou-workers/src/queues.rs",
+  ),
+  "utf8",
+);
+const CRITICAL_QUEUES_PATTERN: RegExp =
+  /pub const fn is_critical\(self\) -> bool \{[\s\S]*?matches!\(\s*self,([\s\S]*?)\)/;
+const SELF_VARIANT_PATTERN: RegExp = /Self::([A-Z]\w+)/g;
+const CRITICAL_QUEUES_MATCH: RegExpMatchArray | null =
+  RUST_WORKERS_QUEUES_SOURCE.match(CRITICAL_QUEUES_PATTERN);
+const CRITICAL_WORKER_QUEUES: Array<string> = [
+  ...(CRITICAL_QUEUES_MATCH?.[1] || "").matchAll(SELF_VARIANT_PATTERN),
+].map((match: RegExpMatchArray): string => {
+  return match[1] as string;
+});
 
 /*
  * ONE RULE FOR VALKEY'S MEMORY, THE BACKGROUND JOBS AND POSTGRESQL'S

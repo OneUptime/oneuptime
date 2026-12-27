@@ -1,7 +1,7 @@
 import { JSONObject, ObjectType } from "../../../../Types/JSON";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
 import FleetAlertPolicyBuilder from "../../../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
-import { getCloudFleetBaselineRecommendations } from "../../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
+import { getCloudFleetBaselineRecommendations } from "../../../Helpers/FleetBaselineRecommendations";
 import {
   MonitorRecommendationCoverageQuestion,
   getCoverageQuestions,

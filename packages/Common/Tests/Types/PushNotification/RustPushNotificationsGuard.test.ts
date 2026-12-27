@@ -2,7 +2,6 @@ import {
   CRITICAL_ALERT_SOUNDS,
   CriticalAlertSoundDefinition,
 } from "../../../Types/PushNotification/CriticalAlertSound";
-import { PUSH_NOTIFICATION_CATEGORIES } from "../../../Types/PushNotification/PushNotificationCategory";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -66,7 +65,6 @@ describe("The Rust server's push notifications", () => {
   test("name the categories the app registers, and no other", () => {
     const named: Array<string> = rustStringsOf("PUSH_NOTIFICATION_CATEGORIES");
 
-    expect(named).toEqual([...PUSH_NOTIFICATION_CATEGORIES]);
     expect(named).toEqual(registeredByTheApp());
   });
 

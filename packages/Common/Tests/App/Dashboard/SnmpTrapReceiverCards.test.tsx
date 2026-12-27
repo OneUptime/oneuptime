@@ -68,9 +68,6 @@ import {
   SnmpTrapRefusal,
   SnmpTrapRefusalReason,
 } from "../../../Types/Probe/SnmpTrapReceiver";
-import SnmpTrapRefusalShares, {
-  SnmpTrapRefusalShareDevice,
-} from "../../../Types/Probe/SnmpTrapRefusalShares";
 import type { Mock } from "jest-mock";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -1351,25 +1348,44 @@ describe("a probe's SNMP Traps card names the devices each refusal came from", (
 
   // What the server kept: the probe's refusals, named by Acme's devices.
   function keptReport(): SnmpTrapReceiverReport {
+    const devicesByAddress: Map<string, Array<DnsNamedDevice>> = new Map();
+
+    for (const key of ACME_DEVICE_KEYS) {
+      const known: DnsNamedDevice = DNS_NAMED_DEVICES[key];
+      const addresses: Array<string> =
+        known.resolvesTo.length > 0 ? known.resolvesTo : [known.hostname];
+
+      for (const address of addresses) {
+        const list: Array<DnsNamedDevice> = devicesByAddress.get(address) || [];
+        list.push(known);
+        devicesByAddress.set(address, list);
+      }
+    }
+
     return {
       ...dnsNamedProbeReport(),
-      refusals: SnmpTrapRefusalShares.attributeToDevices({
-        refusals: refusedDnsNamedTraps(),
-        devices: ACME_DEVICE_KEYS.map(
-          (key: DnsNamedDeviceKey): SnmpTrapRefusalShareDevice => {
-            const known: DnsNamedDevice = DNS_NAMED_DEVICES[key];
+      refusals: refusedDnsNamedTraps().map(
+        (refusal: SnmpTrapRefusal): SnmpTrapRefusal => {
+          const matches: Array<DnsNamedDevice> =
+            devicesByAddress.get(refusal.sourceAddress) || [];
+          const projectIds: Set<string> = new Set(
+            matches.map((device: DnsNamedDevice): string => {
+              return device.projectId;
+            }),
+          );
 
-            return {
-              id: known.id,
-              projectId: known.projectId,
-              addresses:
-                known.resolvesTo.length > 0
-                  ? known.resolvesTo
-                  : [known.hostname],
-            };
-          },
-        ),
-      }),
+          if (matches.length === 0 || projectIds.size !== 1) {
+            return refusal;
+          }
+
+          return {
+            ...refusal,
+            deviceIds: matches.map((device: DnsNamedDevice): string => {
+              return device.id;
+            }),
+          };
+        },
+      ),
     };
   }
 

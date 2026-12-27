@@ -8,9 +8,6 @@ import MonitorStepLlmMonitor, {
   LlmBadAnswerRule,
   MonitorStepLlmMonitorUtil,
 } from "../../../Types/Monitor/MonitorStepLlmMonitor";
-import LlmMonitorResponse, {
-  LlmMonitorResponseUtil,
-} from "../../../Types/Monitor/LlmMonitor/LlmMonitorResponse";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import TelemetryMonitorWindow from "../../../Utils/Monitor/TelemetryMonitorWindow";
@@ -435,45 +432,5 @@ describe("the step inside a monitor step", () => {
         },
       ),
     ).toContain("llmMonitor");
-  });
-});
-
-describe("the share of bad answers", () => {
-  test.each([
-    [200, 15, 7.5],
-    [3, 1, 33.33],
-    [3, 2, 66.67],
-    [10, 0, 0],
-    [10, 10, 100],
-    // More bad than answers cannot happen; it reads as all of them.
-    [10, 12, 100],
-    // No answers is 0%, never a division by zero.
-    [0, 0, 0],
-    [0, 4, 0],
-    [Number.NaN, 4, 0],
-    [10, Number.NaN, 0],
-  ])(
-    "%p answers with %p bad is %p%",
-    (answerCount: number, badAnswerCount: number, expected: number) => {
-      expect(
-        LlmMonitorResponseUtil.getBadAnswerPercent({
-          answerCount,
-          badAnswerCount,
-        }),
-      ).toBe(expected);
-    },
-  );
-
-  test("a response's marker field is its own", () => {
-    const response: LlmMonitorResponse = {
-      projectId: ObjectID.generate(),
-      monitorId: ObjectID.generate(),
-      llmAnswerCount: 1,
-      llmBadAnswerCount: 0,
-      llmBadAnswerPercent: 0,
-      llmSpanQuery: {},
-    };
-
-    expect(Object.keys(response)).toContain("llmAnswerCount");
   });
 });

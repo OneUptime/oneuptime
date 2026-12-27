@@ -41,15 +41,43 @@ import {
   withProductLevelsOnLists,
 } from "../../../Types/Product/ProductLevels";
 import {
-  CODE_REPOSITORY_COMMAND_COLUMNS,
-  CODE_REPOSITORY_RUNNER_COLUMNS,
-} from "../../../Types/CodeRepository/CodeRepositoryRunnerAuthoring";
-import {
   getProductsOfRecordTable,
   PRODUCT_RECORD_TABLES,
 } from "../../../Types/Product/ProductRecordTables";
-import { TABLES_OF_NO_PRODUCT } from "../../../Types/Product/TablesOfNoProduct";
+import { TABLES_OF_NO_PRODUCT } from "../../Helpers/TablesOfNoProduct";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
+
+const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../../..");
+const RUST_CODE_REPOSITORY_HOOK: string = fs.readFileSync(
+  path.join(
+    REPOSITORY_ROOT,
+    "rust/crates/ou-model-hooks/src/code_repository.rs",
+  ),
+  "utf8",
+);
+
+function rustStringSlice(source: string, name: string): Array<string> {
+  const match: RegExpMatchArray | null = source.match(
+    new RegExp(`const ${name}: &\\[&str\\] = &\\[([\\s\\S]*?)\\];`),
+  );
+
+  return [...(match?.[1] || "").matchAll(/"([^"]+)"/g)].map(
+    (entry: RegExpMatchArray): string => {
+      return entry[1] as string;
+    },
+  );
+}
+
+const CODE_REPOSITORY_COMMAND_COLUMNS: Array<string> = rustStringSlice(
+  RUST_CODE_REPOSITORY_HOOK,
+  "CODE_REPOSITORY_COMMAND_COLUMNS",
+);
+const CODE_REPOSITORY_RUNNER_COLUMNS: Array<string> = rustStringSlice(
+  RUST_CODE_REPOSITORY_HOOK,
+  "CODE_REPOSITORY_RUNNER_COLUMNS",
+);
 
 /*
  * ONE PRODUCT, AT A LEVEL, AND NOTHING ELSE (#10289), HELD TO EVERY LIST OF

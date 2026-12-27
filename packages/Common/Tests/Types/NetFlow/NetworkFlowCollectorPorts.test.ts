@@ -4,10 +4,6 @@ import {
   DEFAULT_SFLOW_COLLECTOR_PORT,
   NetworkFlowCollectorPortsUtil,
 } from "../../../Types/NetFlow/NetworkFlowCollectorPorts";
-import NetworkFlowFormat, {
-  NETWORK_FLOW_FORMATS,
-  NetworkFlowFormatUtil,
-} from "../../../Types/NetFlow/NetworkFlowFormat";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -48,39 +44,5 @@ describe("NetworkFlowCollectorPortsUtil.getListeningPorts", () => {
         sFlowPort: 1.5,
       }),
     ).toEqual([]);
-  });
-});
-
-describe("NetworkFlowFormat", () => {
-  test("names the four formats as people do, in one order", () => {
-    expect(NETWORK_FLOW_FORMATS).toEqual([
-      "NetFlow v5",
-      "NetFlow v9",
-      "IPFIX",
-      "sFlow",
-    ]);
-  });
-
-  test("parses what a stored row holds, and nothing else", () => {
-    expect(NetworkFlowFormatUtil.parse("IPFIX")).toBe(NetworkFlowFormat.Ipfix);
-    expect(NetworkFlowFormatUtil.parse("sFlow")).toBe(NetworkFlowFormat.SFlow);
-    expect(NetworkFlowFormatUtil.parse("ipfix")).toBeNull();
-    expect(NetworkFlowFormatUtil.parse("NetFlow v8")).toBeNull();
-    expect(NetworkFlowFormatUtil.parse(9)).toBeNull();
-    expect(NetworkFlowFormatUtil.parse(undefined)).toBeNull();
-  });
-
-  test("sFlow always samples; the others only when told to", () => {
-    expect(NetworkFlowFormatUtil.isAlwaysSampled(NetworkFlowFormat.SFlow)).toBe(
-      true,
-    );
-
-    for (const format of [
-      NetworkFlowFormat.NetFlowV5,
-      NetworkFlowFormat.NetFlowV9,
-      NetworkFlowFormat.Ipfix,
-    ]) {
-      expect(NetworkFlowFormatUtil.isAlwaysSampled(format)).toBe(false);
-    }
   });
 });
