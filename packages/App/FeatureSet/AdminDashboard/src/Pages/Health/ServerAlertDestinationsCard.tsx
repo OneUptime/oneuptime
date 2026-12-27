@@ -1,4 +1,4 @@
-import AdminModelAPI from "../../../Utils/ModelAPI";
+import AdminModelAPI from "../../Utils/ModelAPI";
 import Project from "Common/Models/DatabaseModels/Project";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -46,9 +46,10 @@ import React, {
  * sends master admins goes to each destination too - a webhook, signed;
  * Slack; Microsoft Teams; PagerDuty or Opsgenie, an incident that resolves
  * when it clears; or a OneUptime project's on-call, an alert labelled
- * oneuptime-server that resolves when it clears. Another OneUptime or
- * OneUptime Cloud is what the form recommends: a project on this server
- * goes down with it.
+ * oneuptime-server that resolves when it clears. The capacity emails that a
+ * limit is near do not: nobody is called at night for a disk that is 80%
+ * full (#18511). Another OneUptime or OneUptime Cloud is what the form
+ * recommends: a project on this server goes down with it.
  *
  * The server never answers a secret, a key or more of an address than a
  * log keeps (ServerAlertDestinationRow), so a destination is not edited:
@@ -112,7 +113,7 @@ export const SERVER_ALERT_DESTINATIONS_COPY: {
 } = {
   title: translationKey("Alert Destinations"),
   description: translationKey(
-    "Each outage notification also goes to every destination here: a webhook, Slack, Microsoft Teams, PagerDuty, Opsgenie or a OneUptime project's on-call.",
+    "Each destination here, such as Slack, Microsoft Teams or PagerDuty, is told what needs fixing and when it is over. A limit that is only near, such as a disk 80% full, is emailed to master admins alone.",
   ),
   add: translationKey("Add Destination"),
   none: translationKey(

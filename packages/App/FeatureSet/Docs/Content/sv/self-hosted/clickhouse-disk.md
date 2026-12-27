@@ -22,7 +22,7 @@ Den fullaste disken räknas: i ett kluster är det den fullaste disken av alla s
 | 80 %, tröskeln för meddelande | **OneUptime-hälsa > Kapacitet** visar **ClickHouse-disk** som nära sin gräns, med inställningen som ger den mer utrymme. Varje huvudadministratör får ett e-postmeddelande. |
 | Beräknas bli full inom 14 dagar | Samma som vid tröskeln. E-postmeddelandet säger när disken blir full. |
 | Beräknas bli full inom 3 dagar | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt. |
-| 90 % | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt, och en avisering om avbrott via push och SMS, genom kanalerna som valts under **Inställningar > Notifieringar > E-post** i administratörspanelen. |
+| 90 % | Varje huvudadministratör får det andra e-postmeddelandet, markerat som kritiskt, och en avisering om avbrott via push och SMS, genom kanalerna som valts under **OneUptime-hälsa > Aviseringar om avbrott** i administratörspanelen. |
 | 5 procentenheter under tröskeln (75 %) | Felfri igen. Nästa gång disken blir full får du veta det igen. |
 | Under 85 % efter en avisering om avbrott | En avisering om avbrott säger att disken har utrymme igen. |
 

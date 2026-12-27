@@ -1278,7 +1278,7 @@ Kör sedan `helm upgrade`.
 
 ### Aviseringar om avbrott når ingen
 
-När den här serverns e-post slutar fungera kan OneUptime inte meddela huvudadministratörerna via e-post. Den meddelar dem via push, på varje enhet där de har loggat in i OneUptime-appen, eller via SMS, till numret som anges på kortet **Aviseringar om avbrott** under **Inställningar > Notifieringar > E-post** i administratörspanelen. Fyndet säger att inget av sätten skulle nå någon: ingen huvudadministratör har en enhet som push når, och inget nummer får SMS. Logga in i OneUptime-appen som huvudadministratör, eller ange ett nummer att skicka SMS till på det kortet, vilket går via serverns egna SMS-inställningar. Välj sedan **Skicka test** där: det säger vad varje sätt gjorde. Se [Få veta när e-post eller sonderna slutar fungera](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera).
+När den här serverns e-post slutar fungera kan OneUptime inte meddela huvudadministratörerna via e-post. Den meddelar dem via push, på varje enhet där de har loggat in i OneUptime-appen, eller via SMS, till numret som anges på kortet **Aviseringar om avbrott** under **OneUptime-hälsa** i administratörspanelen. Fyndet säger att inget av sätten skulle nå någon: ingen huvudadministratör har en enhet som push når, och inget nummer får SMS. Logga in i OneUptime-appen som huvudadministratör, eller ange ett nummer att skicka SMS till på det kortet, vilket går via serverns egna SMS-inställningar. Välj sedan **Skicka test** där: det säger vad varje sätt gjorde. Se [Få veta när e-post eller sonderna slutar fungera](/docs/emails/email-providers#få-veta-när-e-post-eller-sonderna-slutar-fungera).
 
 :::tabs
 @tab Docker Compose

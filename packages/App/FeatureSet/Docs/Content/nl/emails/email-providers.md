@@ -258,7 +258,7 @@ Een gebeurtenis die niet is ondertekend met wat u hebt opgeslagen, wordt geweige
 
 ## Bericht krijgen als e-mail of de sondes stoppen
 
-Als de e-mail van de server niet meer werkt, geen enkele globale sonde meer rapporteert, een globale sonde achterloopt (haar monitoren worden minder vaak gecontroleerd, of haar netwerkapparaten minder vaak bevraagd, dan ingesteld), of de App-replica's de sondes hun werk niet meer geven (ze weigeren minutenlang de meeste werkverzoeken van sondes), krijgen de hoofdbeheerders bericht van OneUptime, en nog een keer zodra alles weer goed is. Een server waarvan alle sondes aangepaste sondes zijn, krijgt ook bericht over de App-replica's. Kies waarheen in de kaart **Storingsmeldingen** op dezelfde pagina:
+Als de e-mail van de server niet meer werkt, geen enkele globale sonde meer rapporteert, een globale sonde achterloopt (haar monitoren worden minder vaak gecontroleerd, of haar netwerkapparaten minder vaak bevraagd, dan ingesteld), of de App-replica's de sondes hun werk niet meer geven (ze weigeren minutenlang de meeste werkverzoeken van sondes), krijgen de hoofdbeheerders bericht van OneUptime, en nog een keer zodra alles weer goed is. Een server waarvan alle sondes aangepaste sondes zijn, krijgt ook bericht over de App-replica's. Kies waarheen in de kaart **Storingsmeldingen** onder **OneUptime-gezondheid** in het Admin Dashboard:
 
 - **Push naar de apparaten van hoofdbeheerders** stuurt een pushmelding naar elk apparaat waarop een hoofdbeheerder in de OneUptime-app is aangemeld. Die staat aan tot u hem uitzet.
 - **Sms naar dit nummer** stuurt een sms via de eigen sms-instellingen van de server.
@@ -283,6 +283,8 @@ Een back-up die mislukt, of een week zonder back-up, wordt ook gemeld, zoals **S
 
 Onder de keuzes somt de kaart alles op wat ze meldt, wanneer ze dat voor het laatst deed, en waar haar volgende bericht heen gaat. Ze zegt hoeveel apparaten push bereikt, en waarschuwt wanneer niemand zou horen dat e-mail is gestopt. **Test verzenden** stuurt een test via elke gekozen weg, en zegt wat elke weg deed.
 
+Wanneer OneUptime zelf stopt, of de PostgreSQL ervan, gaat er geen storingsmelding uit. [Laat het een heartbeat sturen](/docs/self-hosted/monitor-oneuptime#voordat-u-begint) naar een andere OneUptime of naar OneUptime Cloud om dat te horen.
+
 ### Een wekelijks overzicht
 
 Op maandagochtend, tussen 08:00 en 09:00 servertijd, krijgen elke hoofdbeheerder en de **Admin-meldings-e-mail** één e-mail die de week van OneUptime-gezondheid samenvat:
@@ -304,6 +306,8 @@ Voeg onder **Waarschuwingsbestemmingen**, onder de kaart **Storingsmeldingen**, 
 - **Opsgenie**: de sleutel van een API-integratie van een team, in de regio US of EU. Elk probleem opent één waarschuwing, die wordt gesloten wanneer het voorbij is.
 - **Een andere OneUptime of OneUptime Cloud**: de URL ervan en een API-sleutel van het project waarin waarschuwingen worden geopend.
 - **Een project op deze server**.
+
+Een bestemming hoort wat er moet worden opgelost, en wanneer het voorbij is. Een waarschuwing dat een limiet dichtbij is, zoals een schijf die 80% vol is, gaat alleen naar de hoofdbeheerders, per e-mail.
 
 Kies liever een andere OneUptime of OneUptime Cloud dan een project op deze server. Ligt deze server eruit, dan ligt een project erop ook plat, en dat roept zijn bereikbaarheidsdienst op via de eigen e-mail, sms, oproepen en push van deze server. Een project op deze server krijgt dus nooit een bericht over wat het oproepen zou stoppen: de e-mail, sms, oproepen, push, WhatsApp, Telegram, Microsoft Teams-app, aangepaste meldingskanalen, het achtergrondwerk en de Valkey- of PostgreSQL-verbindingen van deze server.
 

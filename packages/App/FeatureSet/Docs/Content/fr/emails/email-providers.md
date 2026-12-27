@@ -258,7 +258,7 @@ Un événement qui n'est pas signé avec ce que vous avez enregistré est refus�
 
 ## Être prévenu quand l'e-mail ou les sondes s'arrêtent
 
-Quand l'e-mail du serveur cesse de fonctionner, qu'aucune sonde globale ne rend plus compte, qu'une sonde globale prend du retard (ses moniteurs sont vérifiés, ou ses équipements réseau interrogés, moins souvent que prévu), ou que les réplicas App cessent de confier leur travail aux sondes (ils refusent la plupart de leurs demandes de travail pendant plusieurs minutes), OneUptime prévient les administrateurs principaux, puis encore une fois quand tout est rétabli. Un serveur dont toutes les sondes sont personnalisées est prévenu aussi pour les réplicas App. Choisissez où dans la carte **Notifications de panne** de la même page :
+Quand l'e-mail du serveur cesse de fonctionner, qu'aucune sonde globale ne rend plus compte, qu'une sonde globale prend du retard (ses moniteurs sont vérifiés, ou ses équipements réseau interrogés, moins souvent que prévu), ou que les réplicas App cessent de confier leur travail aux sondes (ils refusent la plupart de leurs demandes de travail pendant plusieurs minutes), OneUptime prévient les administrateurs principaux, puis encore une fois quand tout est rétabli. Un serveur dont toutes les sondes sont personnalisées est prévenu aussi pour les réplicas App. Choisissez où dans la carte **Notifications de panne**, sous **Santé OneUptime** dans l'Admin Dashboard :
 
 - **Push sur les appareils des administrateurs principaux** envoie une notification push à chaque appareil sur lequel un administrateur principal s'est connecté à l'app OneUptime. Elle est activée jusqu'à ce que vous la désactiviez.
 - **Envoyer un SMS à ce numéro** envoie un SMS par les paramètres SMS du serveur.
@@ -283,6 +283,8 @@ Une sauvegarde qui échoue, ou aucune sauvegarde depuis une semaine, est signal�
 
 Sous ses choix, la carte liste tout ce qu'elle signale, quand elle l'a fait pour la dernière fois, et où part son prochain message. Elle indique combien d'appareils le push atteint, et avertit quand personne ne serait prévenu de l'arrêt de l'e-mail. **Envoyer le test** envoie un test par chacun des moyens choisis, et indique ce que chacun a donné.
 
+Quand OneUptime lui-même s'arrête, ou son PostgreSQL, aucune notification de panne ne part. Pour l'apprendre, [faites-lui envoyer un heartbeat](/docs/self-hosted/monitor-oneuptime#avant-de-commencer) à un autre OneUptime ou à OneUptime Cloud.
+
 ### Un résumé hebdomadaire
 
 Le lundi matin, entre 08:00 et 09:00 heure du serveur, chaque administrateur principal et l'**E-mail de notification admin** reçoivent un e-mail qui résume la semaine de Santé OneUptime :
@@ -304,6 +306,8 @@ Sous **Destinations d'alerte**, sous la carte **Notifications de panne**, ajoute
 - **Opsgenie** : la clé de l'intégration API d'une équipe, dans la région US ou EU. Chaque problème ouvre une alerte, fermée quand il prend fin.
 - **Un autre OneUptime ou OneUptime Cloud** : son URL et une clé API du projet dans lequel ouvrir les alertes.
 - **Un projet de ce serveur**.
+
+Une destination apprend ce qui est à corriger, et quand c'est terminé. L'avertissement qu'une limite est proche, comme un disque plein à 80 %, va aux seuls administrateurs principaux, par e-mail.
 
 Préférez un autre OneUptime ou OneUptime Cloud à un projet de ce serveur. Quand ce serveur est en panne, un projet qu'il héberge l'est aussi, et ce projet alerte son astreinte par l'e-mail, les SMS, les appels et le push de ce même serveur. Un projet de ce serveur ne reçoit donc jamais de message sur ce qui l'empêcherait d'alerter : l'e-mail, les SMS, les appels, le push, WhatsApp, Telegram, l'application Microsoft Teams, les canaux de notification personnalisés, le travail en arrière-plan, Valkey ou les connexions PostgreSQL de ce serveur.
 

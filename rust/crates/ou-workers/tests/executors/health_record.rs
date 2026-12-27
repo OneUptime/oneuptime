@@ -9,7 +9,7 @@ use crate::fixtures::{deps, mail_to, run_job, server_email, start_job, Mailbox, 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use fred::interfaces::ClientLike;
-use ou_admin::health_catalogue::finding;
+use ou_admin::health_catalogue::{catalogue, finding};
 use ou_admin::health_findings::CHECKS_MADE;
 use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
@@ -606,6 +606,15 @@ async fn the_weekly_digest_is_sent_only_when_a_check_found_something_this_week()
     );
     assert!(
         body.contains("OneUptime Health: https://status.example.com/admin/health"),
+        "{body}"
+    );
+    // The page it is turned off on is one of the Admin Dashboard's.
+    let turned_off_on = catalogue().admin_path("serverSetup.outageNotifications");
+    assert!(
+        !turned_off_on.is_empty()
+            && body.ends_with(&format!(
+                " Master admins turn it off under Outage Notifications: https://status.example.com{turned_off_on}"
+            )),
         "{body}"
     );
 

@@ -292,7 +292,7 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     /*
      * Names every language writes as English (AdminOwnPagesStringsLocales'
      * READ_AS_WRITTEN): an app a OneUptime Health finding is about (#12944),
-     * and where outage notifications go (Settings > Email).
+     * and where outage notifications go (OneUptime Health's page of them).
      */
     "Matrix",
     "Mattermost",

@@ -104,7 +104,7 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Mattermost: "a product name",
   // A channel notifications are delivered by, beside the three above (#13453).
   Matrix: "a product name",
-  // Where outage notifications go (Settings > Email, ServerAlertDestinationsCard).
+  // Where outage notifications go (OneUptime Health, ServerAlertDestinationsCard).
   PagerDuty: "a product name",
   Opsgenie: "a product name",
   EU: "a PagerDuty or Opsgenie region's code, as those services name it",

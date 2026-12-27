@@ -125,8 +125,12 @@ describe("outage notifications that reach nobody", () => {
       ].words,
     );
     expect(finding.fix).toContain("Sign in to the OneUptime app");
+    // An address in PagerDuty or Slack is told without this server's email too.
+    expect(finding.fix).toContain("Alert Destinations");
     expect(finding.fix).toContain("Send Test");
-    expect(finding.adminPath).toBe(SERVER_SETUP_ADMIN_PATHS.email);
+    expect(finding.adminPath).toBe(
+      SERVER_SETUP_ADMIN_PATHS.outageNotifications,
+    );
   });
 
   test("push turned off and no number reaches nobody either", () => {

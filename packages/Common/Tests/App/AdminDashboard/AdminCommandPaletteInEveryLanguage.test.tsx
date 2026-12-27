@@ -321,7 +321,7 @@ describe("the Admin Dashboard's search names its pages as the menus do", () => {
       const words: AdminPaletteWords = wordsIn(language);
       const health: Array<MenuItem> = readMenu("Pages/Health/SideMenu.tsx");
 
-      expect(health).toHaveLength(19);
+      expect(health).toHaveLength(20);
 
       const unfound: Array<string> = health
         .filter((item: MenuItem): boolean => {

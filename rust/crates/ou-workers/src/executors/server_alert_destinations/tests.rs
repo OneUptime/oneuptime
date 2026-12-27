@@ -306,7 +306,6 @@ fn a_message_is_an_event_for_each_finding_it_tells_of() -> TestResult {
     let now = at("2026-12-16T10:00:00Z")?;
     let to_fix = FindingAlertItem {
         finding_key: "clickhouse-disk-default".to_string(),
-        kind: "clickhouse-disk".to_string(),
         title: "ClickHouse disk".to_string(),
         sentence: "The disk default is 93% full.".to_string(),
         opened_at: "2026-12-16T09:40:00.000Z".to_string(),
@@ -317,6 +316,7 @@ fn a_message_is_an_event_for_each_finding_it_tells_of() -> TestResult {
         fix: "Give the disk more space.".to_string(),
         admin_path: Some("/admin/health/clickhouse".to_string()),
         guide_path: Some("/docs/self-hosted/clickhouse-disk".to_string()),
+        email: None,
     };
     let bare = FindingAlertItem {
         finding_key: "migration-failed".to_string(),
@@ -837,7 +837,6 @@ async fn chats_pagerduty_and_opsgenie_are_told_and_what_is_open_is_resolved_agai
         channels: Vec::new(),
         items: vec![FindingAlertItem {
             finding_key: "disk-full".into(),
-            kind: "disk".into(),
             sentence: "Disk is full".into(),
             title: "Disk full".into(),
             opened_at: iso(now),
@@ -848,6 +847,7 @@ async fn chats_pagerduty_and_opsgenie_are_told_and_what_is_open_is_resolved_agai
             fix: "Free space".into(),
             admin_path: None,
             guide_path: Some("/docs/disk".into()),
+            email: None,
         }],
     };
     assert!(tell.tell_findings(&fmsg, "To fix: Disk full").await);

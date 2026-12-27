@@ -258,7 +258,7 @@ En händelse som inte är signerad med det du sparade avvisas, och det gör äve
 
 ## Få veta när e-post eller sonderna slutar fungera
 
-När serverns e-post slutar fungera, ingen global sond rapporterar längre, en global sond hamnar efter (dess monitorer kontrolleras, eller dess nätverksenheter avfrågas, mer sällan än inställt), eller App-replikerna slutar ge sonderna deras arbete (de avvisar de flesta av deras förfrågningar om arbete i flera minuter), meddelar OneUptime huvudadministratörerna, och en gång till när allt är i ordning. En server vars sonder alla är anpassade meddelas också om App-replikerna. Välj vart i kortet **Aviseringar om avbrott** på samma sida:
+När serverns e-post slutar fungera, ingen global sond rapporterar längre, en global sond hamnar efter (dess monitorer kontrolleras, eller dess nätverksenheter avfrågas, mer sällan än inställt), eller App-replikerna slutar ge sonderna deras arbete (de avvisar de flesta av deras förfrågningar om arbete i flera minuter), meddelar OneUptime huvudadministratörerna, och en gång till när allt är i ordning. En server vars sonder alla är anpassade meddelas också om App-replikerna. Välj vart i kortet **Aviseringar om avbrott** under **OneUptime-hälsa** i administratörspanelen:
 
 - **Push till huvudadministratörernas enheter** skickar en push-avisering till varje enhet där en huvudadministratör har loggat in i OneUptime-appen. Den är på tills du stänger av den.
 - **Skicka sms till det här numret** skickar ett sms via serverns egna sms-inställningar.
@@ -283,6 +283,8 @@ En säkerhetskopiering som misslyckas, eller ingen som gjorts på en vecka, medd
 
 Under sina val listar kortet allt som det meddelar, när det senast gjorde det och vart dess nästa meddelande går. Det säger hur många enheter push når, och varnar när ingen skulle få veta att e-posten slutade fungera. **Skicka test** skickar ett test via varje valt sätt och säger vad vart och ett gjorde.
 
+När OneUptime själv stannar, eller dess PostgreSQL, går ingen avisering om avbrott ut. [Låt den skicka en heartbeat](/docs/self-hosted/monitor-oneuptime#innan-du-börjar) till en annan OneUptime eller till OneUptime Cloud för att få veta det.
+
 ### En veckosammanfattning
 
 På måndagsmorgnar, mellan 08:00 och 09:00 enligt serverns tid, får varje huvudadministratör och **Admin-notifierings-e-post** ett e-postmeddelande som sammanfattar veckan i OneUptime-hälsa:
@@ -304,6 +306,8 @@ Under **Larmmål**, nedanför kortet **Aviseringar om avbrott**, lägger du till
 - **Opsgenie**: nyckeln till ett teams API-integration, i regionen US eller EU. Varje sak öppnar ett larm, som stängs när saken är över.
 - **En annan OneUptime eller OneUptime Cloud**: dess URL och en API-nyckel för det projekt som larm ska öppnas i.
 - **Ett projekt på den här servern**.
+
+Ett mål får veta vad som behöver åtgärdas, och när det är över. En varning om att en gräns är nära, till exempel en disk som är 80 % full, går bara till huvudadministratörerna, via e-post.
 
 Välj hellre en annan OneUptime eller OneUptime Cloud än ett projekt på den här servern. När den här servern är nere är ett projekt på den också nere, och det larmar sin jour via den här serverns egen e-post, sms, samtal och push. Så ett projekt på den här servern får aldrig något meddelande om det som skulle hindra det från att larma: den här serverns e-post, sms, samtal, push, WhatsApp, Telegram, Microsoft Teams-app, anpassade aviseringskanaler, bakgrundsarbete, Valkey eller PostgreSQL-anslutningar.
 

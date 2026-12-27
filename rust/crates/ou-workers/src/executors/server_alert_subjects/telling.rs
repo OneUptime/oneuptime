@@ -11,6 +11,7 @@ use crate::executors::finding_alerts::{
 use crate::executors::server_alert_destinations::{
     outage_event_key, SubjectEventMessage, TellDestinations,
 };
+use crate::executors::told_by_email::{email_of_subject, is_told_by_email};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
@@ -83,8 +84,13 @@ pub async fn tell_subjects(
                     // A capacity email said it to them already: told. Not a
                     // reminder, which a capacity email says once.
                     if !message.is_reminder
-                        && is_told_by_capacity_email(pool, message.subject, message.condition, now)
-                            .await
+                        && is_told_by_email(
+                            pool,
+                            &[email_of_subject(message.subject)],
+                            message.condition,
+                            now,
+                        )
+                        .await
                     {
                         true
                     } else {

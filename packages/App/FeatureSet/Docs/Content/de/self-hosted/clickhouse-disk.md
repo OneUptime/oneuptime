@@ -22,7 +22,7 @@ Es zählt der vollste Datenträger: In einem Cluster ist das der vollste Datentr
 | 80 %, die Benachrichtigungsschwelle | **OneUptime-Zustand > Kapazität** zeigt **ClickHouse-Festplatte** als nahe am Grenzwert, mit der Einstellung, die ihr mehr Platz gibt. Jeder Master-Admin erhält eine E-Mail. |
 | Laut Prognose innerhalb von 14 Tagen voll | Dasselbe wie bei der Schwelle. Die E-Mail sagt, wann der Datenträger voll ist. |
 | Laut Prognose innerhalb von 3 Tagen voll | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert. |
-| 90 % | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert, und eine Ausfallbenachrichtigung per Push und SMS, über die Kanäle, die unter **Einstellungen > Benachrichtigungen > E-Mails** im Admin-Dashboard gewählt sind. |
+| 90 % | Jeder Master-Admin erhält die zweite E-Mail, als kritisch markiert, und eine Ausfallbenachrichtigung per Push und SMS, über die Kanäle, die unter **OneUptime-Zustand > Ausfallbenachrichtigungen** im Admin-Dashboard gewählt sind. |
 | 5 Punkte unter der Schwelle (75 %) | Wieder fehlerfrei. Wenn sich der Datenträger das nächste Mal füllt, werden Sie erneut benachrichtigt. |
 | Unter 85 % nach einer Ausfallbenachrichtigung | Eine Ausfallbenachrichtigung meldet, dass der Datenträger wieder Platz hat. |
 

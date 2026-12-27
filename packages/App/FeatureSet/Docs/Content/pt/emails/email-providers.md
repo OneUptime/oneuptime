@@ -258,7 +258,7 @@ Um evento que não está assinado com o que você salvou é recusado, assim como
 
 ## Ser avisado quando o e-mail ou as sondas param
 
-Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, uma sonda global fica atrasada (seus monitores são verificados, ou seus dispositivos de rede consultados, com menos frequência do que o configurado), ou as réplicas do App deixam de entregar o trabalho às sondas (recusam a maioria dos pedidos de trabalho delas por minutos), o OneUptime avisa os administradores master, e mais uma vez quando tudo volta ao normal. Um servidor cujas sondas são todas personalizadas também é avisado das réplicas do App. Escolha onde no cartão **Notificações de interrupção** da mesma página:
+Quando o e-mail do servidor deixa de funcionar, nenhuma sonda global reporta, uma sonda global fica atrasada (seus monitores são verificados, ou seus dispositivos de rede consultados, com menos frequência do que o configurado), ou as réplicas do App deixam de entregar o trabalho às sondas (recusam a maioria dos pedidos de trabalho delas por minutos), o OneUptime avisa os administradores master, e mais uma vez quando tudo volta ao normal. Um servidor cujas sondas são todas personalizadas também é avisado das réplicas do App. Escolha onde no cartão **Notificações de interrupção**, em **Integridade do OneUptime** no Admin Dashboard:
 
 - **Push para os dispositivos dos administradores principais** envia uma notificação push a cada dispositivo em que um administrador master entrou no app do OneUptime. Fica ativado até você desativá-lo.
 - **Enviar SMS para este número** envia um SMS pelas configurações de SMS do próprio servidor.
@@ -283,6 +283,8 @@ Um backup que falha, ou nenhum feito em uma semana, também é avisado, como diz
 
 Abaixo das escolhas, o cartão lista tudo o que ele avisa, quando avisou pela última vez e para onde vai a próxima mensagem dele. Ele diz quantos dispositivos o push alcança, e avisa quando ninguém seria avisado de que o e-mail parou. **Enviar teste** envia um teste por cada forma escolhida e diz o que cada uma fez.
 
+Quando o próprio OneUptime para, ou o PostgreSQL dele, nenhuma notificação de interrupção é enviada. Para saber disso, [faça com que ele envie um heartbeat](/docs/self-hosted/monitor-oneuptime#antes-de-começar) para outro OneUptime ou para o OneUptime Cloud.
+
 ### Um resumo semanal
 
 Nas manhãs de segunda-feira, entre 08:00 e 09:00 no horário do servidor, cada administrador mestre e o **E-mail de notificação do admin** recebem um e-mail que resume a semana da Integridade do OneUptime:
@@ -304,6 +306,8 @@ Em **Destinos de alerta**, abaixo do cartão **Notificações de interrupção**
 - **Opsgenie**: a chave da integração de API de uma equipe, na região US ou EU. Cada ocorrência abre um alerta, fechado quando ela termina.
 - **Outro OneUptime ou o OneUptime Cloud**: a URL dele e uma chave de API do projeto em que os alertas são abertos.
 - **Um projeto neste servidor**.
+
+Um destino é avisado do que precisa ser corrigido, e de quando terminou. O aviso de que um limite está próximo, como um disco 80% cheio, vai apenas para os administradores mestres, por e-mail.
 
 Prefira outro OneUptime ou o OneUptime Cloud a um projeto neste servidor. Quando este servidor cai, um projeto nele cai junto, e ele aciona o plantão dele pelo próprio e-mail, SMS, chamadas e push deste servidor. Por isso, um projeto neste servidor nunca recebe uma mensagem sobre o que o impediria de acionar: o e-mail, o SMS, as chamadas, o push, o WhatsApp, o Telegram, o app do Microsoft Teams, os canais de notificação personalizados, o trabalho em segundo plano, o Valkey ou as conexões do PostgreSQL deste servidor.
 

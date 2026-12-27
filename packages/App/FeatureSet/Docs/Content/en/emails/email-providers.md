@@ -258,7 +258,7 @@ An event that is not signed with what you saved is refused, and so is every even
 
 ## Be told when email or the probes stop
 
-When the server's email stops working, every global probe stops reporting, a global probe falls behind (its monitors checked, or its network devices polled, less often than set), or the App replicas stop handing the probes their work (they answer most probe requests for it busy, for minutes), OneUptime tells the master admins, and once more when it is right again. A server whose probes are all custom ones is told of the App replicas too. Choose where in the **Outage Notifications** card on the same page:
+When the server's email stops working, every global probe stops reporting, a global probe falls behind (its monitors checked, or its network devices polled, less often than set), or the App replicas stop handing the probes their work (they answer most probe requests for it busy, for minutes), OneUptime tells the master admins, and once more when it is right again. A server whose probes are all custom ones is told of the App replicas too. Choose where in the **Outage Notifications** card, under **OneUptime Health** in the Admin Dashboard:
 
 - **Push to Master Admins' Devices** sends a push notification to every device a master admin signed in to the OneUptime app on. It is on until you turn it off.
 - **Text This Number** sends an SMS through the server's own SMS settings.
@@ -283,6 +283,8 @@ A backup that fails, or none made for a week, is told of too, as **Server Setup*
 
 Under its choices, the card lists everything it tells, when it last did, and where its next message goes. It says how many devices push reaches, and warns when nobody would be told that email stopped. **Send Test** sends a test through every way chosen, and says what each did.
 
+When OneUptime itself stops, or its PostgreSQL does, no outage notification goes out. To hear of that, [have it send a heartbeat](/docs/self-hosted/monitor-oneuptime#before-you-start) to another OneUptime or to OneUptime Cloud.
+
 ### A weekly summary
 
 On Monday mornings, between 08:00 and 09:00 server time, each master admin and the **Admin Notification Email** get one email that sums up the week of OneUptime Health:
@@ -304,6 +306,8 @@ Under **Alert Destinations**, below the **Outage Notifications** card, add up to
 - **Opsgenie**: the key of a team's API integration, in the US or EU region. Each thing opens one alert, closed when it is over.
 - **Another OneUptime or OneUptime Cloud**: its URL and an API key of the project to open alerts in.
 - **A project on this server**.
+
+A destination hears what needs fixing, and when it is over. A warning that a limit is near, such as a disk that is 80% full, goes to the master admins alone, by email.
 
 Prefer another OneUptime or OneUptime Cloud to a project on this server. When this server is down, a project on it is down too, and it pages its on-call through this server's own email, SMS, calls and push. So a project on this server is never sent a message about what would stop it paging: this server's email, SMS, calls, push, WhatsApp, Telegram, Microsoft Teams app, custom notification channels, background work, Valkey or PostgreSQL connections.
 

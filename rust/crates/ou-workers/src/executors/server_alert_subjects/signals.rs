@@ -201,7 +201,7 @@ pub fn global_probes_behind_alarm(
         })
         .collect();
     let told = if channels.is_empty() {
-        "No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.".to_string()
+        "No master admin is told: none of the ways chosen can carry it. Choose one in the Admin Dashboard, under OneUptime Health > Outage Notifications.".to_string()
     } else {
         let words: Vec<&str> = channels
             .iter()

@@ -1,4 +1,4 @@
-//! Server alert subject message wording, backups checks, and capacity-log dedup.
+//! What a message about each subject says, and where the server's backups stand.
 
 use super::gone::gone_text;
 use super::planning::*;
@@ -8,7 +8,7 @@ use crate::executors::finding_alerts::{
     for_how_long, ServerAlertCondition, ServerAlertSubject, SERVER_ALERT_SEE_WHY,
 };
 use crate::executors::server_sending_states::ServerChannelState;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use ou_admin::custom_channels::CustomChannelFact;
 use ou_admin::health_catalogue::catalogue;
 use ou_admin::own_work::GlobalRunner;
@@ -827,80 +827,4 @@ pub(super) fn clickhouse_disk_text(
             None => format!("{disk} is almost full. Once it is full, ClickHouse stops saving telemetry. {SERVER_ALERT_SEE_WHY}"),
         },
     )
-}
-
-// ============================================================================
-// What the capacity emails said
-// ============================================================================
-
-/// The capacity email that speaks of a subject (`CAPACITY_EVENT_OF`).
-pub(super) fn capacity_event_of(subject: ServerAlertSubject) -> Option<&'static str> {
-    match subject {
-        ServerAlertSubject::ValkeyPressure => Some("ValkeyCapacityNotification"),
-        ServerAlertSubject::PostgresConnections => Some("PostgresConnectionCapacityNotification"),
-        ServerAlertSubject::ClickhouseDisk => Some("ClickHouseCapacityNotification"),
-        _ => None,
-    }
-}
-
-/// The newest row of a capacity email's stream: its `status`, `metadata`
-/// and `createdAt`.
-pub type CapacityLogRow = (String, Option<Value>, DateTime<Utc>);
-
-/// Whether the latest row of a capacity email's stream says it told master
-/// admins the subject is `condition` (`CapacityEmailCoverage.isToldBy`):
-/// while its notification is on, either way; that it is over, within the
-/// hour its resolved email went out.
-pub fn is_told_by(
-    log: Option<&CapacityLogRow>,
-    condition: ServerAlertCondition,
-    now: DateTime<Utc>,
-) -> bool {
-    let Some((status, metadata, created_at)) = log else {
-        return false;
-    };
-    if status == "NotificationActive" {
-        return true;
-    }
-    let delivered = metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("resolvedEmailDelivered"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let age = now - *created_at;
-    condition == ServerAlertCondition::Working
-        && status == "Resolved"
-        && delivered
-        && age >= Duration::zero()
-        && age < CAPACITY_RESOLVED_EMAIL_COVERS
-}
-
-/// Whether a capacity email already told every master admin what a message
-/// about `subject` says (`CapacityEmailCoverage.isToldByCapacityEmail`); a
-/// stream that cannot be read leaves it to their own email.
-pub async fn is_told_by_capacity_email(
-    pool: &PgPool,
-    subject: ServerAlertSubject,
-    condition: ServerAlertCondition,
-    now: DateTime<Utc>,
-) -> bool {
-    let Some(event_type) = capacity_event_of(subject) else {
-        return false;
-    };
-    let log: Result<Option<CapacityLogRow>, sqlx::Error> = sqlx::query_as(
-        r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
-           WHERE "eventType" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT 1"#,
-    )
-    .bind(event_type)
-    .fetch_optional(pool)
-    .await;
-    match log {
-        Ok(log) => is_told_by(log.as_ref(), condition, now),
-        Err(err) => {
-            tracing::warn!(error = %err, "Could not read whether a capacity email told master admins that {} is {}; their own email says it.", subject.name(), condition.name());
-            false
-        }
-    }
 }

@@ -17,11 +17,11 @@
 //!     takes it, tried again an hour later.
 //!
 //! What an email of the Workers' own already told every master admin is not
-//! emailed to them again. Findings that open, stay or clear at once are told
-//! together, one message a change. What was told is kept under
-//! `GlobalConfig."serverAlertState"`'s `findings`, beside what the rest of the
-//! server keeps there, finding by finding, and forgotten a week after one
-//! cleared.
+//! emailed to them again (`told_by_email`). Findings that open, stay or clear
+//! at once are told together, one message a change. What was told is kept
+//! under `GlobalConfig."serverAlertState"`'s `findings`, beside what the rest
+//! of the server keeps there, finding by finding, and forgotten a week after
+//! one cleared.
 //!
 //! A message goes out through the channels master admins chose that can send
 //! now: never through one of the server's own channels that is not set up or is
@@ -65,6 +65,7 @@ use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::told_by_email::{email_of_finding, is_told_by_email};
 use crate::user_notifications::{
     ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout, PushPresentation,
 };
@@ -528,8 +529,6 @@ impl FindingAlertChange {
 pub struct FindingAlertItem {
     /// Its key.
     pub finding_key: String,
-    /// Its kind: `queue-backlog`.
-    pub kind: String,
     /// Its title.
     pub title: String,
     /// What is wrong, in OneUptime Health's words.
@@ -550,6 +549,9 @@ pub struct FindingAlertItem {
     pub admin_path: Option<String>,
     /// Its guide.
     pub guide_path: Option<String>,
+    /// The stream of the Workers' own email that says it too; none when no
+    /// email does (`told_by_email`).
+    pub email: Option<&'static str>,
 }
 
 /// One message: what changed, the findings, and the channels that may carry it.
@@ -623,7 +625,6 @@ fn to_item(period: &HistoryPeriod, since: String, cleared_at: Option<String>) ->
         .map_or_else(|| title.clone(), str::to_string);
     FindingAlertItem {
         finding_key: period.finding_key.clone(),
-        kind: period.kind.clone(),
         sentence,
         title,
         opened_at: iso(period.opened_at),
@@ -640,6 +641,7 @@ fn to_item(period: &HistoryPeriod, since: String, cleared_at: Option<String>) ->
             .to_string(),
         admin_path: period.finding_text("adminPath").map(str::to_string),
         guide_path: period.finding_text("guidePath").map(str::to_string),
+        email: email_of_finding(period),
     }
 }
 
@@ -1340,93 +1342,6 @@ pub async fn read_master_admins(pool: &PgPool) -> Result<Vec<MasterAdmin>, sqlx:
         .collect())
 }
 
-/// The finding kinds an email of the Workers' own tells, by its stream
-/// (`FINDING_KIND_EMAIL_EVENT`).
-const FINDING_KIND_EMAIL_EVENT: [(&str, &str); 5] = [
-    ("queue-backlog", "QueueBacklogNotification"),
-    ("tls-served-certificate", "ServedCertificateNotification"),
-    ("clickhouse-disk-forecast", "ClickHouseCapacityNotification"),
-    (
-        "valkey-persistence-failed",
-        "RedisPersistenceFailureNotification",
-    ),
-    ("postgres-wraparound", "PostgresWraparoundNotification"),
-];
-
-/// How long an email that said a condition is over speaks for it
-/// (`CAPACITY_RESOLVED_EMAIL_COVERS_MS`).
-const RESOLVED_EMAIL_COVERS: Duration = Duration::hours(1);
-
-/// The newest `InstanceHealthLog` row of an email's event: its `status`,
-/// `metadata` and `createdAt`.
-type EmailLogRow = (String, Option<Value>, DateTime<Utc>);
-
-/// Whether the stream's latest row says its email told master admins
-/// `condition` (`CapacityEmailCoverage.isFindingToldBy`): that it needs
-/// fixing while its notification is on, that it is over within the hour
-/// its resolved email went out.
-fn is_finding_told_by(
-    log: Option<&EmailLogRow>,
-    condition: ServerAlertCondition,
-    now: DateTime<Utc>,
-) -> bool {
-    let Some((status, metadata, created_at)) = log else {
-        return false;
-    };
-    if condition == ServerAlertCondition::Failing {
-        return status == "NotificationActive";
-    }
-    let delivered = metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("resolvedEmailDelivered"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let age = now - *created_at;
-    status == "Resolved" && delivered && age >= Duration::zero() && age < RESOLVED_EMAIL_COVERS
-}
-
-/// Whether an email of the Workers' own already told every master admin
-/// each of these findings (`CapacityEmailCoverage.areFindingsToldByEmail`).
-async fn are_findings_told_by_email(
-    pool: &PgPool,
-    kinds: &[&str],
-    condition: ServerAlertCondition,
-    now: DateTime<Utc>,
-) -> bool {
-    if kinds.is_empty() {
-        return false;
-    }
-    for kind in kinds {
-        let Some((_, event_type)) = FINDING_KIND_EMAIL_EVENT
-            .iter()
-            .find(|(finding, _)| finding == kind)
-        else {
-            return false;
-        };
-        let log: Result<Option<EmailLogRow>, sqlx::Error> = sqlx::query_as(
-            r#"SELECT "status", "metadata", "createdAt" FROM "InstanceHealthLog"
-                   WHERE "eventType" = $1 AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC
-                   LIMIT 1"#,
-        )
-        .bind(event_type)
-        .fetch_optional(pool)
-        .await;
-        match log {
-            Ok(log) => {
-                if !is_finding_told_by(log.as_ref(), condition, now) {
-                    return false;
-                }
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "Could not read whether an email told master admins of the {kind} finding; their own email says it.");
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// What telling the findings did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindingsTold {
@@ -1555,14 +1470,10 @@ pub async fn tell_findings(
                     }
                     // An email of the Workers' own said it to them already:
                     // told. Not a reminder, which no such email says.
-                    let kinds: Vec<&str> = message
-                        .items
-                        .iter()
-                        .map(|item| item.kind.as_str())
-                        .collect();
+                    let emails: Vec<Option<&'static str>> =
+                        message.items.iter().map(|item| item.email).collect();
                     if message.change != FindingAlertChange::StillOpen
-                        && are_findings_told_by_email(pool, &kinds, message.change.condition(), now)
-                            .await
+                        && is_told_by_email(pool, &emails, message.change.condition(), now).await
                     {
                         true
                     } else {
@@ -2388,47 +2299,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_email_speaks_for_a_finding_while_its_notification_is_on() -> TestResult {
-        let now = at("2026-12-16T10:00:00Z")?;
-        let active = (
-            "NotificationActive".to_string(),
-            None,
-            at("2026-12-16T08:00:00Z")?,
-        );
-        assert!(is_finding_told_by(
-            Some(&active),
-            ServerAlertCondition::Failing,
-            now
-        ));
-        assert!(!is_finding_told_by(
-            Some(&active),
-            ServerAlertCondition::Working,
-            now
-        ));
-        let resolved = (
-            "Resolved".to_string(),
-            Some(json!({"resolvedEmailDelivered": true})),
-            at("2026-12-16T09:30:00Z")?,
-        );
-        assert!(is_finding_told_by(
-            Some(&resolved),
-            ServerAlertCondition::Working,
-            now
-        ));
-        assert!(!is_finding_told_by(
-            Some(&resolved),
-            ServerAlertCondition::Working,
-            at("2026-12-16T10:31:00Z")?
-        ));
-        assert!(!is_finding_told_by(
-            None,
-            ServerAlertCondition::Failing,
-            now
-        ));
-        Ok(())
-    }
-
     struct CountingSenders {
         allow: bool,
         pushes: AtomicUsize,
@@ -2531,50 +2401,7 @@ mod tests {
         assert_eq!(admins.len(), 1);
         assert_eq!(admins[0].email, "master@example.com");
 
-        // 2. are_findings_told_by_email against live InstanceHealthLog.
-        assert!(!are_findings_told_by_email(&pool, &[], ServerAlertCondition::Failing, now).await);
-        assert!(
-            !are_findings_told_by_email(
-                &pool,
-                &["unknown-kind"],
-                ServerAlertCondition::Failing,
-                now
-            )
-            .await
-        );
-        seed_row(
-            &pool,
-            "",
-            "InstanceHealthLog",
-            json!({
-                "eventType": "QueueBacklogNotification",
-                "status": "NotificationActive",
-                "message": "Queue backlog notification active",
-                "metadata": {},
-                "createdAt": now.to_rfc3339()
-            }),
-        )
-        .await?;
-        assert!(
-            are_findings_told_by_email(
-                &pool,
-                &["queue-backlog"],
-                ServerAlertCondition::Failing,
-                now
-            )
-            .await
-        );
-        assert!(
-            !are_findings_told_by_email(
-                &pool,
-                &["queue-backlog"],
-                ServerAlertCondition::Working,
-                now
-            )
-            .await
-        );
-
-        // 3. Seed an open HealthFindingHistory period (check_count = 3) so tell_findings fires!
+        // 2. Seed an open HealthFindingHistory period (check_count = 3) so tell_findings fires!
         let opened = now - Duration::minutes(10);
         let finding_json = json!({
             "id": "tls-cert",
@@ -2695,7 +2522,7 @@ mod tests {
         .await;
         assert_eq!(res_ok.messages_told, 1);
 
-        // 4. tell_master_admins_server_alerts with expired deadline & live lease!
+        // 3. tell_master_admins_server_alerts with expired deadline & live lease!
         let expired = JobDeadline::with_timeout(StdDuration::from_secs(60));
         expired.end(DeadlineReason::Timeout("expired".into()));
         assert_eq!(tell_master_admins_server_alerts(&deps, &expired).await?, 0);

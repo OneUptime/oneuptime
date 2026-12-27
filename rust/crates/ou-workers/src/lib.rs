@@ -117,6 +117,7 @@ pub mod executors {
     pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
+    mod told_by_email;
     mod unfinished_monitors;
     pub mod upgrade_reports;
     pub mod user_on_call_log;

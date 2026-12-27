@@ -258,7 +258,7 @@ En hendelse som ikke er signert med det du lagret, avvises, og det samme gjør h
 
 ## Få beskjed når e-post eller sondene stopper
 
-Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), eller App-replikaene slutter å gi sondene arbeidet sitt (de avviser de fleste forespørslene deres om arbeid i flere minutter), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. En server der alle sondene er egendefinerte, får også beskjed om App-replikaene. Velg hvor i kortet **Varslinger om brudd** på samme side:
+Når e-posten fra serveren slutter å virke, ingen globale sonder rapporterer lenger, en global sonde kommer på etterskudd (monitorene sjekkes, eller nettverksenhetene polles, sjeldnere enn innstilt), eller App-replikaene slutter å gi sondene arbeidet sitt (de avviser de fleste forespørslene deres om arbeid i flere minutter), gir OneUptime hovedadministratorene beskjed, og én gang til når alt er i orden. En server der alle sondene er egendefinerte, får også beskjed om App-replikaene. Velg hvor i kortet **Varslinger om brudd** under **OneUptime-tilstand** i Admin Dashboard:
 
 - **Push til hovedadministratorenes enheter** sender en push-varsling til hver enhet der en hovedadministrator er logget inn i OneUptime-appen. Den er på til du slår den av.
 - **Send SMS til dette nummeret** sender en SMS gjennom serverens egne SMS-innstillinger.
@@ -283,6 +283,8 @@ En sikkerhetskopi som feiler, eller ingen tatt på en uke, meldes også, slik **
 
 Under valgene sine lister kortet opp alt det melder, når det sist gjorde det, og hvor den neste meldingen går. Det sier hvor mange enheter push når, og advarer når ingen ville fått beskjed om at e-posten stoppet. **Send test** sender en test gjennom hver valgte vei, og sier hva hver av dem gjorde.
 
+Når OneUptime selv stopper, eller PostgreSQL-en dens gjør det, går det ikke ut noen varsling om brudd. [La den sende et heartbeat](/docs/self-hosted/monitor-oneuptime#før-du-begynner) til en annen OneUptime eller til OneUptime Cloud for å få vite det.
+
 ### Et ukentlig sammendrag
 
 Mandag morgen, mellom 08:00 og 09:00 etter serverens tid, får hver hovedadministrator og **E-post for administratorvarslinger** én e-post som oppsummerer uken i OneUptime-tilstand:
@@ -304,6 +306,8 @@ Under **Varslingsmål**, nedenfor kortet **Varslinger om brudd**, legger du til 
 - **Opsgenie**: nøkkelen til en API-integrasjon for et team, i regionen US eller EU. Hvert problem åpner ett varsel, som lukkes når problemet er over.
 - **En annen OneUptime eller OneUptime Cloud**: URL-en dens og en API-nøkkel for prosjektet det skal åpnes varsler i.
 - **Et prosjekt på denne serveren**.
+
+Et mål får vite hva som må rettes, og når det er over. En advarsel om at en grense er nær, som en disk som er 80 % full, går bare til hovedadministratorene, på e-post.
 
 Velg heller en annen OneUptime eller OneUptime Cloud enn et prosjekt på denne serveren. Når denne serveren er nede, er et prosjekt på den også nede, og det tilkaller vakten sin gjennom serverens egen e-post, SMS, anrop og push. Derfor får et prosjekt på denne serveren aldri en melding om det som ville hindret det i å tilkalle: serverens e-post, SMS, anrop, push, WhatsApp, Telegram, Microsoft Teams-app, egendefinerte varslingskanaler, bakgrunnsarbeid, Valkey- eller PostgreSQL-tilkoblinger.
 

@@ -258,7 +258,7 @@ Un evento non firmato con ciò che hai salvato viene rifiutato, e così ogni eve
 
 ## Essere avvisati quando l'email o le sonde si fermano
 
-Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati, una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato) o le repliche App smettono di affidare il lavoro alle sonde (ne respingono la maggior parte delle richieste di lavoro per minuti), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Un server le cui sonde sono tutte personalizzate viene avvisato anche delle repliche App. Scegli dove nella scheda **Notifiche di interruzione** della stessa pagina:
+Quando l'email del server smette di funzionare, nessuna sonda globale invia più dati, una sonda globale resta indietro (i suoi monitor vengono controllati, o i suoi dispositivi di rete interrogati, meno spesso di quanto impostato) o le repliche App smettono di affidare il lavoro alle sonde (ne respingono la maggior parte delle richieste di lavoro per minuti), OneUptime avvisa gli amministratori principali, e ancora una volta quando tutto è a posto. Un server le cui sonde sono tutte personalizzate viene avvisato anche delle repliche App. Scegli dove nella scheda **Notifiche di interruzione**, in **Integrità di OneUptime** nell'Admin Dashboard:
 
 - **Push sui dispositivi degli amministratori principali** invia una notifica push a ogni dispositivo su cui un amministratore principale ha effettuato l'accesso all'app OneUptime. È attivo finché non lo disattivi.
 - **Invia SMS a questo numero** invia un SMS tramite le impostazioni SMS del server.
@@ -283,6 +283,8 @@ Viene segnalato anche un backup che non riesce, o nessun backup fatto in una set
 
 Sotto le sue scelte, la scheda elenca tutto ciò che segnala, quando lo ha fatto l'ultima volta e dove andrà il suo prossimo messaggio. Dice quanti dispositivi raggiunge il push, e avvisa quando nessuno verrebbe a sapere che l'email si è fermata. **Invia prova** invia una prova tramite ogni modo scelto, e dice cosa ha fatto ciascuno.
 
+Quando si ferma OneUptime stesso, o il suo PostgreSQL, non parte alcuna notifica di interruzione. Per saperlo, [fagli inviare un heartbeat](/docs/self-hosted/monitor-oneuptime#prima-di-iniziare) a un altro OneUptime o a OneUptime Cloud.
+
 ### Un riepilogo settimanale
 
 Il lunedì mattina, tra le 08:00 e le 09:00 ora del server, ogni amministratore principale e l'**E-mail di notifica admin** ricevono un'email che riassume la settimana di Integrità di OneUptime:
@@ -304,6 +306,8 @@ In **Destinazioni degli avvisi**, sotto la scheda **Notifiche di interruzione**,
 - **Opsgenie**: la chiave dell'integrazione API di un team, nella regione US o EU. Ogni cosa apre un avviso, chiuso quando è finita.
 - **Un altro OneUptime o OneUptime Cloud**: il suo URL e una chiave API del progetto in cui aprire gli avvisi.
 - **Un progetto su questo server**.
+
+Una destinazione viene avvisata di ciò che va risolto, e di quando è finito. L'avviso che un limite è vicino, come un disco pieno all'80%, va ai soli amministratori principali, via email.
 
 Preferisci un altro OneUptime o OneUptime Cloud a un progetto su questo server. Quando questo server è inattivo, lo è anche un progetto su di esso, che chiama i suoi reperibili tramite l'email, gli SMS, le chiamate e il push di questo stesso server. Per questo a un progetto su questo server non viene mai inviato un messaggio su ciò che gli impedirebbe di chiamare: l'email, gli SMS, le chiamate, il push, WhatsApp, Telegram, l'app Microsoft Teams, i canali di notifica personalizzati, il lavoro in background, le connessioni a Valkey o a PostgreSQL di questo server.
 
