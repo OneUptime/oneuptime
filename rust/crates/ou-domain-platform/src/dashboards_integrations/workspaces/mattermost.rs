@@ -1528,3 +1528,46 @@ pub(in super::super) async fn mattermost_dialog(
         None => Json(json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })).into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mattermost_cache_staleness_refusal_and_empty_teams_fallback_work() {
+        let now = Utc::now();
+        assert!(is_teams_cache_stale(&json!({}), now));
+        assert!(is_teams_cache_stale(
+            &json!({ "teamsReadAt": "not-a-date" }),
+            now
+        ));
+        let stale = (now - ChronoDuration::minutes(MATTERMOST_TEAMS_STALE_MINS))
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        assert!(is_teams_cache_stale(&json!({ "teamsReadAt": stale }), now));
+        let fresh = (now - ChronoDuration::minutes(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        assert!(!is_teams_cache_stale(&json!({ "teamsReadAt": fresh }), now));
+
+        let refused = refused_with(
+            StatusCode::FORBIDDEN,
+            &json!({ "id": "api.context.permissions.app_error", "message": "Forbidden" }),
+        );
+        assert!(!refused.is_empty());
+
+        // When `teams` array is empty, falls back to synthesizing the default team from misc fields.
+        let payload = describe_mattermost_teams_payload(
+            "team-fallback",
+            &json!({
+                "teamName": "ops",
+                "teamDisplayName": "Ops Fallback",
+                "serverUrl": "https://chat.example.com",
+                "botUsername": "oneuptime"
+            }),
+            None,
+        );
+        assert_eq!(payload["defaultTeamId"], json!("team-fallback"));
+        assert_eq!(payload["isBotInDefaultTeam"], json!(true));
+        assert_eq!(payload["areTeamsListed"], json!(false));
+        assert_eq!(payload["teams"][0]["id"], json!("team-fallback"));
+        assert_eq!(payload["teams"][0]["displayName"], json!("Ops Fallback"));
+    }
+}

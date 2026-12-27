@@ -1053,3 +1053,134 @@ impl AzureWafPolicyBlocklist {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_domain_core::cloud_savings::aws::AwsKeys;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    #[test]
+    fn no_room_reason_and_failure_explanations_cover_all_azure_waf_cases(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let clouds = Arc::new(Clouds::local(
+            "http://127.0.0.1:1",
+            AwsKeys {
+                access_key_id: "k".to_string(),
+                secret_access_key: "s".to_string(),
+                session_token: None,
+            },
+        )?);
+        let settings = ConnectionSettings::from_row(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "azure",
+            Some(&json!({
+                "tenantId": "11111111-1111-4111-8111-111111111111",
+                "clientId": "22222222-2222-4222-8222-222222222222",
+                "wafBlocklist": "rule"
+            })),
+            &ou_crypto::encrypt(r#"{"clientSecret":"sec"}"#, "test-secret"),
+            "test-secret",
+            None,
+        )
+        .map_err(|e| e.message)?;
+        let policy = AzureWafPolicyRef {
+            id: "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies/edge".to_string(),
+            subscription_id: "sub".to_string(),
+            resource_group: "rg".to_string(),
+            name: "edge".to_string(),
+            kind: AzureWafPolicyKind::ApplicationGateway,
+        };
+        let blocklist = AzureWafPolicyBlocklist::new(
+            clouds,
+            settings,
+            policy,
+            "Edge WAF".to_string(),
+            "1a2b3c4d".to_string(),
+            ClientAddress::SourceIp,
+            None,
+        );
+
+        let mut analysis = analyze_azure_waf_policy(
+            AzureWafPolicyKind::ApplicationGateway,
+            &json!({}),
+            "1a2b3c4d",
+            "RemoteAddr",
+            None,
+        );
+        assert_eq!(
+            blocklist
+                .no_room_reason(&analysis, CloudWafSlotRefusal::Full)
+                .template,
+            cloud_waf_reasons::FULL
+        );
+        analysis.pass_priority = None;
+        assert_eq!(
+            blocklist
+                .no_room_reason(&analysis, CloudWafSlotRefusal::NoFreePriority)
+                .template,
+            cloud_waf_reasons::NO_FREE_PRIORITY_AT_ALL
+        );
+        analysis.pass_priority = Some(50);
+        let no_free = blocklist.no_room_reason(&analysis, CloudWafSlotRefusal::NoFreePriority);
+        assert_eq!(no_free.template, cloud_waf_reasons::NO_FREE_PRIORITY);
+        assert_eq!(
+            no_free.values.get("priority").map(String::as_str),
+            Some("50")
+        );
+
+        assert_eq!(
+            read_azure_error(&CloudError::from_status(
+                "raw",
+                400,
+                r#"{"error":{"message":"  Policy locked  "}}"#.to_string()
+            )),
+            "Policy locked"
+        );
+        assert_eq!(
+            read_azure_error(&CloudError::from_status("fallback", 500, "bad".to_string())),
+            "fallback"
+        );
+        assert_eq!(
+            read_azure_error(&CloudError::from_status("", 500, String::new())),
+            "unknown error"
+        );
+
+        assert_eq!(
+            blocklist
+                .explain_read_failure(&CloudError::from_status("denied", 403, String::new()))
+                .reason
+                .template,
+            cloud_waf_reasons::MAY_NOT_READ
+        );
+        assert_eq!(
+            blocklist
+                .explain_read_failure(&CloudError::from_status("missing", 404, String::new()))
+                .reason
+                .template,
+            cloud_waf_reasons::POLICY_NOT_FOUND
+        );
+        assert_eq!(
+            blocklist
+                .explain_read_failure(&CloudError::from_status("boom", 500, String::new()))
+                .reason
+                .template,
+            cloud_waf_reasons::COULD_NOT_READ
+        );
+        assert_eq!(
+            blocklist
+                .explain_write_failure(&CloudError::from_status("denied", 403, String::new()))
+                .template,
+            cloud_waf_reasons::MAY_NOT_WRITE
+        );
+        assert_eq!(
+            blocklist
+                .explain_write_failure(&CloudError::from_status("missing", 404, String::new()))
+                .template,
+            cloud_waf_reasons::POLICY_NOT_FOUND
+        );
+        Ok(())
+    }
+}
