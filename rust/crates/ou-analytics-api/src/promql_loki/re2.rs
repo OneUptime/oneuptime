@@ -1042,4 +1042,25 @@ mod tests {
             assert_eq!(ends_in_a_quote(pattern), is_open, "{pattern}");
         }
     }
+
+    #[test]
+    fn posix_character_classes_match_and_reject_unknown_names() -> TestResult {
+        for name in [
+            "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print",
+            "punct", "space", "upper", "word", "xdigit",
+        ] {
+            read(&format!("[[:{name}:]]")).map_err(|problem| format!("[:{name}:]: {problem:?}"))?;
+            read(&format!("[[:^{name}:]]"))
+                .map_err(|problem| format!("[:^{name}:]: {problem:?}"))?;
+        }
+        read("(?i)[[:lower:]]").map_err(|problem| format!("case-insensitive: {problem:?}"))?;
+        let unknown = read("[[:bogus:]]").err();
+        assert_eq!(
+            unknown,
+            Some(PatternProblem::NoPattern(
+                "\"[:bogus:]\" in it names no class of characters".to_string()
+            ))
+        );
+        Ok(())
+    }
 }

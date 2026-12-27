@@ -2339,4 +2339,72 @@ mod tests {
                 >= 3
         );
     }
+
+    #[test]
+    fn instructions_include_app_context_and_cutoff_marker() {
+        assert_eq!(
+            joined_instructions("Base rules".into(), false, ""),
+            "Base rules"
+        );
+        assert_eq!(
+            joined_instructions("Base rules".into(), false, "App context"),
+            "Base rules\n\nApp context"
+        );
+        assert_eq!(
+            joined_instructions("Base rules".into(), true, "App context"),
+            "Base rules…\n\nApp context"
+        );
+        assert_eq!(
+            joined_instructions(String::new(), false, "Only context"),
+            "Only context"
+        );
+
+        let call = LlmConversationCall {
+            trace_id: "t-ctx".into(),
+            span_id: "s-ctx".into(),
+            parent_span_id: String::new(),
+            name: "chat".into(),
+            start_ms: 100,
+            end_ms: 200,
+            status_is_error: false,
+            status_message: String::new(),
+            kind: LlmCallKind::Answer,
+            model: "gpt-4o".into(),
+            provider: "openai".into(),
+            agent_name: String::new(),
+            tool_name: String::new(),
+            input_tokens: 10,
+            output_tokens: 5,
+            cost_usd: 0.0,
+            issues: Vec::new(),
+            user_label: String::new(),
+            service_id: "svc-1".into(),
+            content: LlmCallContent {
+                system_instructions: "Follow policy".into(),
+                instructions_cut_off: true,
+                input: vec![LlmMessage {
+                    role: "user".into(),
+                    name: String::new(),
+                    parts: vec![LlmMessagePart {
+                        part_type: LlmMessagePartType::AppContext,
+                        text: "Tenant: acme".into(),
+                        ..LlmMessagePart::text("")
+                    }],
+                    finish_reason: String::new(),
+                    cut_off: false,
+                }],
+                output: vec![LlmMessage {
+                    role: "assistant".into(),
+                    name: String::new(),
+                    parts: vec![LlmMessagePart::text("Ready")],
+                    finish_reason: "stop".into(),
+                    cut_off: false,
+                }],
+                ..LlmCallContent::default()
+            },
+        };
+        let tx = build_transcript(&[call], &[]);
+        assert_eq!(tx.instructions, "Follow policy…\n\nTenant: acme");
+        assert!(tx.instructions_cut_off);
+    }
 }

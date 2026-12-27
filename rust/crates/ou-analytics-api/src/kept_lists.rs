@@ -435,4 +435,41 @@ mod tests {
             asked(60 * minute, 65 * minute)
         );
     }
+
+    #[tokio::test]
+    async fn unserializable_list_returns_internal_error() {
+        struct Unserializable;
+        impl Serialize for Unserializable {
+            fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("cannot serialize"))
+            }
+        }
+        impl<'de> Deserialize<'de> for Unserializable {
+            fn deserialize<D: serde::Deserializer<'de>>(_d: D) -> Result<Self, D::Error> {
+                Ok(Self)
+            }
+        }
+
+        let lists = KeptLists::new(SnappedWindowCache::new(Arc::new(
+            ou_cache::LocalCacheBackend::new(16),
+        )));
+        let err = lists
+            .list(
+                Keep::Names,
+                "proj-1",
+                &serde_json::json!({"q": 1}),
+                || async {
+                    Ok(FoundList {
+                        entries: vec![Unserializable],
+                        is_complete: true,
+                    })
+                },
+            )
+            .await
+            .err();
+        assert!(
+            matches!(err, Some(AnalyticsApiError::Internal(ref msg)) if msg.contains("a list could not be kept as JSON")),
+            "{err:?}"
+        );
+    }
 }

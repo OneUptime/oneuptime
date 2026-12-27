@@ -1839,3 +1839,35 @@ async fn ai_is_not_put_to_work_where_it_could_not_or_may_not() -> TestResult {
     assert_eq!(runs, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_exception_with_no_trace_skips_reading_its_trace_and_logs() -> TestResult {
+    let Some(h) = telemetry_harness(&[EXPLANATION_ANSWER]).await? else {
+        return Ok(());
+    };
+    let path = format!("/telemetry-exception/ai-explanation/{LONER}");
+    let (status, _, body) = h
+        .call(
+            Method::POST,
+            &path,
+            Some("application/x-ndjson, application/json"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let last: Value = serde_json::from_str(body.lines().last().ok_or("no lines")?)?;
+    assert_eq!(last["type"], "result", "{body}");
+    assert_eq!(
+        last["data"]["steps"],
+        json!([
+            {"id": "read_exception", "status": "done"},
+            {"id": "read_latest_occurrence", "status": "done", "detail": {
+                "serviceName": "payments-api", "hasTrace": false,
+            }},
+            {"id": "read_deploys", "status": "done", "detail": {"count": 1}},
+            {"id": "read_trace", "status": "skipped", "detail": {"hasTrace": false}},
+            {"id": "read_logs", "status": "skipped", "detail": {"hasTrace": false}},
+            {"id": "write_explanation", "status": "done"},
+        ])
+    );
+    Ok(())
+}

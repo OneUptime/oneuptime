@@ -433,6 +433,11 @@ mod tests {
 
     #[test]
     fn a_node_uuid_is_hyphenated() {
+        let defaults = ProjectRetention::default();
+        assert_eq!(defaults.days, DEFAULT_TELEMETRY_RETENTION_IN_DAYS);
+        assert!(defaults.config.is_none());
+        assert!(defaults.max_override_days.is_none());
+
         assert!(parse_node_uuid("550E8400-e29b-41d4-a716-446655440000").is_some());
         assert!(parse_node_uuid("550e8400e29b41d4a716446655440000").is_none());
         assert!(parse_node_uuid("{550e8400-e29b-41d4-a716-446655440000}").is_none());

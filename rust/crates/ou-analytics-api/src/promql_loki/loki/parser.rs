@@ -995,3 +995,49 @@ fn joined(
     }
     join(std::iter::once(first).chain(others).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_metric_primary_handles_function_calls_and_errors() -> Result<(), String> {
+        let single_arg = parse_logql_ast(r#"abs(rate({app="web"}[5m]))"#)?;
+        assert!(matches!(
+            single_arg,
+            LogQLAst::Metric(LogQLMetricAst {
+                expr: RichPromExpr::Call { ref name, ref args },
+                ..
+            }) if name == "abs" && args.len() == 1
+        ));
+
+        let multi_arg = parse_logql_ast(r#"clamp_min(count_over_time({app="web"}[5m]), 1)"#)?;
+        assert!(matches!(
+            multi_arg,
+            LogQLAst::Metric(LogQLMetricAst {
+                expr: RichPromExpr::Call { ref name, ref args },
+                ..
+            }) if name == "clamp_min" && args.len() == 2
+        ));
+
+        let zero_arg = parse_logql_ast(r#"rate({app="web"}[5m]) + time()"#)?;
+        assert!(matches!(zero_arg, LogQLAst::Metric(_)));
+
+        let bad_args = parse_logql_ast(r#"clamp_min(count_over_time({app="web"}[5m]) 1)"#);
+        assert!(
+            bad_args
+                .as_ref()
+                .is_err_and(|e| e.contains("expected ',' or ')' in call to clamp_min")),
+            "{bad_args:?}"
+        );
+
+        let unknown_ident = parse_logql_ast(r#"rate({app="web"}[5m]) + unknown_symbol"#);
+        assert!(
+            unknown_ident
+                .as_ref()
+                .is_err_and(|e| e.contains("unsupported LogQL metric expression")),
+            "{unknown_ident:?}"
+        );
+        Ok(())
+    }
+}
