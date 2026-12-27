@@ -2316,6 +2316,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         resp["message"],
         json!("This AI insight is already resolved and cannot be resolved again.")
     );
+    assert_eq!(resp["refusalCode"], json!("insight_already_resolved"));
 
     // Nothing is open any more.
     let (st, highlights) = send_json(

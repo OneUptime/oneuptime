@@ -87,6 +87,13 @@ pub struct AiRunRefusal {
     pub message: &'static str,
 }
 
+impl AiRunRefusal {
+    /// What its answer says beside the sentence.
+    pub(crate) fn details(self) -> Map<String, Value> {
+        Map::from_iter([("refusalCode".to_string(), Value::from(self.code))])
+    }
+}
+
 const INCIDENT_NOT_FOUND: AiRunRefusal = AiRunRefusal {
     code: "incident_not_found",
     message: "Incident not found (or you do not have access to it).",
@@ -170,8 +177,6 @@ const NO_PROVIDER_TO_INVESTIGATE: AiRunRefusal = AiRunRefusal {
 pub enum CardError {
     /// An error as every AI route answers it.
     Ai(AiError),
-    /// 400, with the refusal's code beside its message.
-    Refusal(AiRunRefusal),
     /// 422 (Node's `NotAuthorizedException`).
     NotAuthorized(String),
 }
@@ -193,7 +198,7 @@ impl From<DbError> for CardError {
 
 impl From<AiRunRefusal> for CardError {
     fn from(refusal: AiRunRefusal) -> Self {
-        Self::Refusal(refusal)
+        Self::Ai(AiError::Refused(refusal))
     }
 }
 
@@ -211,30 +216,12 @@ fn read_failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> CardError {
 
 impl IntoResponse for CardError {
     fn into_response(self) -> Response {
-        let (code, message, details) = match self {
+        let message = match self {
             Self::Ai(err) => return err.into_response(),
-            Self::Refusal(refusal) => {
-                let mut details = Map::new();
-                details.insert(
-                    "refusalCode".to_string(),
-                    Value::String(refusal.code.to_string()),
-                );
-                (
-                    ExceptionCode::BadDataException,
-                    refusal.message.to_string(),
-                    Some(details),
-                )
-            }
-            Self::NotAuthorized(message) => (ExceptionCode::NotAuthorizedException, message, None),
+            Self::NotAuthorized(message) => message,
         };
-        let envelope = build_error_response(
-            code,
-            &message,
-            ErrorField::Message,
-            details.as_ref(),
-            None,
-            None,
-        );
+        let code = ExceptionCode::NotAuthorizedException;
+        let envelope = build_error_response(code, &message, ErrorField::Message, None, None, None);
         let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::BAD_REQUEST);
         (status, Json(Value::Object(envelope.body))).into_response()
     }
@@ -964,7 +951,7 @@ async fn investigation_card(
     let subject_id = Uuid::parse_str(&id)
         .ok()
         .filter(|_| is_uuid(&id))
-        .ok_or(CardError::Refusal(kind.not_found()))?;
+        .ok_or(kind.not_found())?;
     assert_subject_readable(&service, kind, subject_id, &viewer).await?;
 
     if body.get("summaryOnly") == Some(&Value::Bool(true)) {
@@ -1578,7 +1565,7 @@ pub async fn investigation_try_again(
         subject_viewer_may_investigate(&state, &headers, &body, StartAction::TryAgain).await?;
     let latest = latest_run(&pool, viewer.tenant, kind, subject_id)
         .await?
-        .ok_or(CardError::Refusal(kind.has_no_investigation()))?;
+        .ok_or(kind.has_no_investigation())?;
     if !TERMINAL_RUN_STATUSES.contains(&latest.status.as_str()) {
         return Err(kind.investigation_running().into());
     }

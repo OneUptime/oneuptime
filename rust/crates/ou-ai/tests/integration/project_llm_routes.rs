@@ -245,14 +245,14 @@ async fn the_insight_triage_panel_reads_and_never_calls_the_model() -> TestResul
         );
     }
 
-    // Another project's insight, or none, is not found.
+    // Another project's insight, or none, is refused alike.
     let (status, _) = post(
         &f.app,
         "/api/ai-insight/triage-run",
         json!({ "projectId": f.project_id, "insightId": Uuid::new_v4().to_string() }),
     )
     .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     assert!(f.project_llm.seen.lock().is_empty());
     assert_eq!(f.fallback.calls.load(Ordering::SeqCst), 0);

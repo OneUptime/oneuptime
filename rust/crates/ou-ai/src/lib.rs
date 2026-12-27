@@ -170,6 +170,7 @@ mod workflow_reads;
 
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use investigation_card::AiRunRefusal;
 use ou_runtime::requests::{answer_error, failed_because};
 use ou_wire::{ErrorField, ExceptionCode};
 use serde_json::{Map, Value};
@@ -364,6 +365,9 @@ pub enum AiError {
     /// HTTP 400 Bad Data.
     #[error("{0}")]
     BadData(String),
+    /// HTTP 400 Bad Data, with the code the Dashboard words it by in the reader's language.
+    #[error("{}", .0.message)]
+    Refused(AiRunRefusal),
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     Unauthorized(String),
@@ -415,7 +419,7 @@ impl AiError {
     /// Maps this error to OneUptime's exact `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) => ExceptionCode::BadDataException,
+            Self::BadData(_) | Self::Refused(_) => ExceptionCode::BadDataException,
             Self::Unauthorized(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
@@ -448,6 +452,11 @@ impl AiError {
             } => Some((*retry_after_seconds).max(1)),
             _ => None,
         };
+        let coded = match self {
+            Self::Refused(refusal) => Some(refusal.details()),
+            _ => None,
+        };
+        let details = coded.as_ref().or(details);
         let code = self.exception_code();
         answer_error(code, &message, ErrorField::Message, details, retry_after)
     }

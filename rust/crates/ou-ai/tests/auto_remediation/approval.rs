@@ -1328,7 +1328,7 @@ async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> 
             &reads_runbooks,
         )
         .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     let (status, _, answer) = server
         .post("/api/ai-insight/verdict", verdict, &member)
         .await?;

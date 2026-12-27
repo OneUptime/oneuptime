@@ -1211,7 +1211,7 @@ async fn no_closed_loop_event_is_made_up_for_triage_a_revert_or_a_workers_status
                 ))?,
         )
         .await?;
-    assert_eq!(triage_resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(triage_resp.status(), StatusCode::BAD_REQUEST);
 
     // 2. A deploy regression revert is refused on this server (no revert pull request can be
     //    opened), so it emits nothing: `deploy.regressed` is not claimed.

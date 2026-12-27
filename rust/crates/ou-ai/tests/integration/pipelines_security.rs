@@ -1415,8 +1415,8 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     .await?;
     assert_eq!(st_page, StatusCode::OK);
 
-    // A missing insight is refused as Node refuses it (`InsightNotFoundOrNoAccess`, 400), the
-    // same answer an insight of another project gets.
+    // Every route refuses a missing insight as one of another project (400), with the code the
+    // Dashboard words the refusal by.
     for (uri, body) in [
         (
             "/api/ai-insight/verdict",
@@ -1434,6 +1434,14 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             "/api/ai-insight/deploy-regression-revert",
             json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
         ),
+        (
+            "/api/ai-insight/triage-run",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
+        ),
+        (
+            "/api/ai-insight/triage-try-again",
+            json!({"projectId": f.project_a, "insightId": "missing-ins-owner"}),
+        ),
     ] {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
         assert_eq!(
@@ -1441,11 +1449,9 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
             StatusCode::BAD_REQUEST,
             "owner on missing insight at {uri} must get 400: {resp}"
         );
-        assert_eq!(
-            resp["message"],
-            json!(ou_ai::insights_api::INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE),
-            "{uri}"
-        );
+        let refusal = ou_ai::insights_api::INSIGHT_NOT_FOUND_OR_NO_ACCESS;
+        assert_eq!(resp["message"], json!(refusal.message), "{uri}");
+        assert_eq!(resp["refusalCode"], json!(refusal.code), "{uri}");
     }
     assert!(!f.store.is_run_cancelled("missing-run-owner").await?);
     assert!(f.store.get_insight("missing-ins-owner").await?.is_none());
