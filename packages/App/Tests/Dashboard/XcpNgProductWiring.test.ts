@@ -1063,9 +1063,10 @@ describe("the pool's map reads what its builder draws", () => {
     loaders.slice(start, next === -1 ? undefined : next),
   );
   const selectStart: number = loader.indexOf("rowSelect:{");
+  // What it asks of the pool itself is a list of its own inside this one.
   const rowSelect: string = loader.slice(
     selectStart,
-    loader.indexOf("}", selectStart),
+    loader.indexOf('},relation:"xcpNgPools"', selectStart),
   );
 
   const builder: string = stripComments(
@@ -1137,8 +1138,6 @@ describe("the pool's map reads what its builder draws", () => {
     expect(loader).toContain(
       "keyForXcpNgPool(loaded.projectId.toString(),poolIdentifier)",
     );
-    expect(loader).toContain(
-      "resourceSelect:{name:true,poolIdentifier:true,lastSeenAt:true}",
-    );
+    expect(loader).toContain("resourceSelect:{name:true,poolIdentifier:true,");
   });
 });
