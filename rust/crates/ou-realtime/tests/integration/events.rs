@@ -9,7 +9,7 @@ use ou_auth::store::{IdentityStore, InMemoryIdentityStore, UserRecord};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState};
 use ou_cache::{CacheError, PubSubBackend, ValkeyCacheBackend};
 use ou_db_pg::{
-    find_table, InMemoryPgExecutor, InteractionProps, PgExecutor, PgRow, PgService,
+    find_table, AccessChange, InMemoryPgExecutor, InteractionProps, PgExecutor, PgRow, PgService,
     PgServiceConfig, RealtimeEvent, RealtimeEventEmitter, SqlxPgExecutor, UpdateBy, UserPermission,
     UserTenantAccessPermission,
 };
@@ -748,7 +748,7 @@ async fn an_open_postmortem_takes_no_more_from_who_may_write_it_no_more() -> Tes
                     user_id: Some(member.clone()),
                     project_id: Some(project.clone()),
                 };
-                replica.server.announce_access_change(change).await;
+                replica.server.apply_access_change(change).await;
             }
         }
         let answer = ask(&mut open, 3, update, written()).await?;

@@ -4,52 +4,26 @@ use super::*;
 // Node parity: what each piece does, held to the Node code it ports
 // ============================================================================
 
-#[test]
-fn an_access_change_names_ids_in_the_form_object_id_takes() {
-    // ObjectID.isValidUUID: the hyphenated form, in any case, and nothing else.
-    let account = |user_id: &str| AccessChange::AccountChanged {
-        user_id: user_id.to_string(),
-    };
-    assert!(account(USER_1).is_valid());
-    assert!(account(&USER_1.to_ascii_uppercase()).is_valid());
-    for other_form in [
-        USER_1.replace('-', ""),
-        format!("{{{USER_1}}}"),
-        format!("urn:uuid:{USER_1}"),
-    ] {
-        assert!(!account(&other_form).is_valid(), "{other_form}");
-        assert!(!AccessChange::SessionsEnded {
-            user_id: None,
-            session_ids: Some(vec![other_form.clone()]),
-        }
-        .is_valid());
-        assert!(!AccessChange::ProjectUsageChanged {
-            project_id: other_form.clone(),
-        }
-        .is_valid());
-    }
-}
-
-fn usage_message(origin: &str) -> ClusterMessage {
-    ClusterMessage::ProjectUsage {
+fn opened(origin: &str) -> ClusterMessage {
+    ClusterMessage::PollingSessionOpened {
         origin: origin.to_string(),
-        tenant_id: TENANT_1.to_string(),
+        sid: "a-session".to_string(),
     }
 }
 
 #[tokio::test]
 async fn a_subscriber_that_falls_behind_keeps_its_subscription(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let bus = RealtimeBus::in_memory();
-    let peer = bus.peer_in_memory().ok_or("no peer")?;
+    let shared = Arc::new(LocalCacheBackend::new(100));
+    let bus = RealtimeBus::with_pubsub(shared.clone());
+    let peer = bus.peer();
     let mut cluster = bus.subscribe_cluster().await?;
     let mut access = bus.subscribe_access_changes().await?;
 
-    // More than the in-memory channel holds, published before the subscriber reads any.
+    // More than a channel holds, published before the subscriber reads any.
     for _ in 0..1_500 {
-        peer.publish_cluster(&usage_message(peer.node_id())).await?;
-        peer.publish_access_change(AccessChange::MasterApiKeyChanged)
-            .await?;
+        peer.publish_cluster(&opened(peer.node_id())).await?;
+        announce_access_change(shared.as_ref(), AccessChange::MasterApiKeyChanged).await?;
     }
     let mut cluster_heard = 0;
     while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), cluster.recv()).await {
@@ -74,11 +48,10 @@ async fn a_subscriber_that_falls_behind_keeps_its_subscription(
     assert!(said_that_some_was_missed);
 
     // And the subscription goes on.
-    peer.publish_cluster(&usage_message(peer.node_id())).await?;
-    peer.publish_access_change(AccessChange::SessionLengthsChanged)
-        .await?;
+    peer.publish_cluster(&opened(peer.node_id())).await?;
+    announce_access_change(shared.as_ref(), AccessChange::SessionLengthsChanged).await?;
     let next = tokio::time::timeout(Duration::from_secs(3), cluster.recv()).await?;
-    assert_eq!(next, Some(usage_message(peer.node_id())));
+    assert_eq!(next, Some(opened(peer.node_id())));
     let next = tokio::time::timeout(Duration::from_secs(3), access.recv()).await?;
     assert_eq!(next, Some(AccessChange::SessionLengthsChanged));
     Ok(())

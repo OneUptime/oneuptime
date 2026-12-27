@@ -41,8 +41,10 @@ pub(super) use yrs::updates::decoder::Decode as _;
 pub(super) use yrs::updates::encoder::Encode as _;
 pub(super) use yrs::{
     diff_updates_v1, encode_state_vector_from_update_v1, merge_updates_v1, Doc, IdSet, StateVector,
-    Transact as _, Update, XmlElementPrelim, XmlFragment as _,
+    Transact as _, Update,
 };
+#[cfg(any(test, feature = "testkit"))]
+use yrs::{XmlElementPrelim, XmlFragment as _};
 
 /// The field of the Yjs document the dashboard's editor writes (`COLLABORATIVE_DOCUMENT_FIELD`).
 pub use crate::collaborative_document::COLLABORATIVE_DOCUMENT_FIELD;
@@ -147,12 +149,6 @@ pub fn adds_content_beyond(
     Ok(!decoded.insertions(true).is_empty())
 }
 
-/// Whether `update` brings any content struct past the state vector of `stored` (`addsContent`).
-pub fn adds_content(update: &[u8], stored: &[u8]) -> Result<bool, PostmortemDocumentRefusal> {
-    let sv = encode_state_vector_from_update_v1(stored).map_err(failed)?;
-    adds_content_beyond(update, &sv)
-}
-
 /// Whether `update` brings nothing beyond `known`: no content past `known.state_vector` and no
 /// deletion outside `known.deleted` (`isKnownToDocument`).
 pub fn is_known_to_document(
@@ -176,26 +172,6 @@ pub fn is_known_to_document(
         }
     }
     Ok(true)
-}
-
-/// Whether two Yjs document states hold the same client clocks and deleted ranges
-/// (`isSameDocumentState`).
-pub fn is_same_document_state(
-    before: &[u8],
-    after: &[u8],
-) -> Result<bool, PostmortemDocumentRefusal> {
-    let sv_before =
-        StateVector::decode_v1(&encode_state_vector_from_update_v1(before).map_err(failed)?)
-            .map_err(failed)?;
-    let sv_after =
-        StateVector::decode_v1(&encode_state_vector_from_update_v1(after).map_err(failed)?)
-            .map_err(failed)?;
-    if sv_before != sv_after {
-        return Ok(false);
-    }
-    let known_before = read_known_document_state(before)?;
-    let known_after = read_known_document_state(after)?;
-    Ok(known_before.deleted == known_after.deleted)
 }
 
 // ============================================================================

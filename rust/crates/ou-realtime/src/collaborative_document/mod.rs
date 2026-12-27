@@ -339,33 +339,6 @@ pub fn get_document_plain_text(node: &DocumentNode) -> String {
     lines.join("\n")
 }
 
-/// Whether the document holds nothing a reader would see (`isDocumentEmpty`).
-pub fn is_document_empty(node: &DocumentNode) -> bool {
-    let mut has_content = false;
-    walk_document(node, |current, _| {
-        if has_content {
-            return;
-        }
-        let is_non_empty_text = current.kind == node_type::TEXT
-            && current
-                .text
-                .as_deref()
-                .is_some_and(|t| !t.trim().is_empty());
-        if is_non_empty_text
-            || matches!(
-                current.kind.as_str(),
-                node_type::IMAGE
-                    | node_type::MENTION
-                    | node_type::HORIZONTAL_RULE
-                    | node_type::TABLE
-            )
-        {
-            has_content = true;
-        }
-    });
-    !has_content
-}
-
 // ============================================================================
 // Markdown -> Document (`MarkdownToDocument.ts`)
 // ============================================================================

@@ -41,8 +41,8 @@ pub use permission_snapshot::{
     PERMISSION_SNAPSHOT_ROUTE, PROJECT_PERMISSIONS_HASH_HEADER,
 };
 pub use pg_auth::{
-    announce_all_access_changed, AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver,
-    PgAuthSettings, SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
+    announce_access_change, heard_access_change, AccessChange, AccessChangeAnnouncer, AuthClock,
+    PgAuthResolver, PgAuthSettings, SubscriptionPlan, SystemClock, ACCESS_CHANGES_CHANNEL,
     PERMISSION_MARK_KEYS_START,
 };
 #[cfg(any(test, feature = "testkit"))]

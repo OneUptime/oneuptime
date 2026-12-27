@@ -19,10 +19,10 @@
 //!   ([`PgService::find_one_updatable_by_id`]).
 
 use crate::access::{
-    AccessChange, AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError,
-    HandshakeAuthResult, HandshakeCredentials, PostmortemAccess, RealtimeAuthProvider,
-    RealtimeClock, RealtimeReader, RealtimeReaderIdentity, RealtimeReaders, RealtimeSocketSession,
-    SessionFacts, SessionLengths, SystemRealtimeClock,
+    AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, HandshakeAuthResult,
+    HandshakeCredentials, PostmortemAccess, RealtimeAuthProvider, RealtimeClock, RealtimeReader,
+    RealtimeReaderIdentity, RealtimeReaders, RealtimeSocketSession, SessionFacts, SessionLengths,
+    SystemRealtimeClock,
 };
 use async_trait::async_trait;
 use chrono::DateTime;
@@ -32,8 +32,8 @@ use ou_auth::crypto_tokens::{
 use ou_auth::store::IdentityStore;
 use ou_base_api::{AuthResolver, ProjectAuthState, SsoCheckStatus};
 use ou_db_pg::{
-    find_table, DatabaseRequestType, DbError, HeldPermissions, InteractionProps, PgService,
-    UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS,
+    find_table, AccessChange, DatabaseRequestType, DbError, HeldPermissions, InteractionProps,
+    PgService, UserTenantAccessPermission, OPERATIONAL_RESOURCE_WILDCARDS,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -633,7 +633,7 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
     }
 
     fn access_changed(&self, change: &AccessChange) {
-        self.sources.resolver.access_changed(&change.into());
+        self.sources.resolver.access_changed(change);
     }
 }
 

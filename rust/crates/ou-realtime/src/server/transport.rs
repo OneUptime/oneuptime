@@ -76,15 +76,6 @@ impl RealtimeServer {
             .unwrap_or(PostmortemAccess::Denied)
     }
 
-    /// Applies an `AccessChange` locally immediately AND broadcasts it (chunked `<= 500`
-    /// for `SessionsEnded`) over `oneuptime:realtime:access-changes` to sibling replicas.
-    pub async fn announce_access_change(&self, change: AccessChange) {
-        for part in change.split_for_publish() {
-            self.apply_access_change(part.clone()).await;
-            let _ = self.bus.publish_access_change(part).await;
-        }
-    }
-
     /// Forgets what is kept here of who may do what that `change` makes stale.
     fn forget_access(&self, change: &AccessChange) {
         self.provider.access_changed(change);
@@ -464,9 +455,6 @@ impl RealtimeServer {
                         )
                         .await;
                 });
-            }
-            ClusterMessage::ProjectUsage { tenant_id, .. } => {
-                self.deliver_project_usage_locally(&tenant_id).await;
             }
             ClusterMessage::PostmortemEvent {
                 tenant_id,

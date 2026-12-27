@@ -13,8 +13,7 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
 
     let bus1 = RealtimeBus::with_pubsub(shared_pubsub.clone());
     let bus2 = RealtimeBus::with_pubsub(shared_pubsub.clone());
-    assert!(bus1.is_ha_pubsub());
-    let _ = format!("{bus1:?}");
+    assert!(format!("{bus1:?}").contains(bus1.node_id()));
 
     let srv1 = RealtimeServer::with_components(
         provider.clone(),
@@ -169,8 +168,15 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
     let admin_inc2 = recv_text(&mut ws_admin).await?;
     assert!(admin_inc2.contains(INCIDENT_2));
 
-    // Emit ProjectUsageChanged via Replica 2 -> ws1 on Replica 1 receives `{}` on `{tenantId}-ProjectUsage`!
-    srv2.emit_project_usage_changed(TENANT_1).await;
+    // A write tells every server that the project's usage changed: ws1 receives `{}` on
+    // `{tenantId}-ProjectUsage`
+    announce_access_change(
+        shared_pubsub.as_ref(),
+        AccessChange::ProjectUsageChanged {
+            project_id: TENANT_1.to_string(),
+        },
+    )
+    .await?;
     let usage_raw = recv_text(&mut ws1).await?;
     assert!(usage_raw.contains(&project_usage_room_id(TENANT_1)));
 
@@ -269,26 +275,23 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         .await?
         .contains(r#""refusal":"NotJoined""#));
 
-    // ProjectBlockChanged announced on Replica 1 -> evicts ws2 (member on Replica 2) with ProjectRoomsLeft,
+    // ProjectBlockChanged announced -> evicts ws1 and ws2, each on its own server, with ProjectRoomsLeft,
     // while ws_admin (master admin) remains subscribed!
     provider
         .blocked_projects
         .lock()
         .insert(TENANT_1.to_string());
-    srv1.announce_access_change(AccessChange::ProjectBlockChanged {
+    let block_changed = AccessChange::ProjectBlockChanged {
         project_id: TENANT_1.to_string(),
-    })
-    .await;
+    };
+    announce_access_change(shared_pubsub.as_ref(), block_changed.clone()).await?;
     let left_ws1 = recv_text(&mut ws1).await?;
     assert!(left_ws1.contains(server_events::PROJECT_ROOMS_LEFT));
     let left_ws2 = recv_text(&mut ws2).await?;
     assert!(left_ws2.contains(server_events::PROJECT_ROOMS_LEFT));
     // Unblock project so ws1 can rejoin
     provider.blocked_projects.lock().clear();
-    srv1.announce_access_change(AccessChange::ProjectBlockChanged {
-        project_id: TENANT_1.to_string(),
-    })
-    .await;
+    srv1.apply_access_change(block_changed).await;
 
     // ws1 rejoins Incident room, then SignInRulesChanged (SSO now required) evicts ws1 with ProjectRoomsLeft + SsoAuthorizationRequired!
     let rejoin_pkt = SocketPacket::Event {
@@ -307,10 +310,13 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
         .sso_required_projects
         .lock()
         .insert(TENANT_1.to_string());
-    srv2.announce_access_change(AccessChange::SignInRulesChanged {
-        project_id: Some(TENANT_1.to_string()),
-    })
-    .await;
+    announce_access_change(
+        shared_pubsub.as_ref(),
+        AccessChange::SignInRulesChanged {
+            project_id: Some(TENANT_1.to_string()),
+        },
+    )
+    .await?;
     let sso_left = recv_text(&mut ws1).await?;
     let sso_req = recv_text(&mut ws1).await?;
     assert!(sso_left.contains(server_events::PROJECT_ROOMS_LEFT));
@@ -339,12 +345,15 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
     let expiring = recv_text(&mut ws1).await?;
     assert!(expiring.contains(server_events::SESSION_EXPIRING));
 
-    // Announce SessionsEnded from Replica 2 -> Replica 1 immediately evicts ws1 with AuthenticationRequired!
-    srv2.announce_access_change(AccessChange::SessionsEnded {
-        user_id: None,
-        session_ids: Some(vec![SESSION_1.to_string()]),
-    })
-    .await;
+    // SessionsEnded announced -> Replica 1 immediately evicts ws1 with AuthenticationRequired!
+    announce_access_change(
+        shared_pubsub.as_ref(),
+        AccessChange::SessionsEnded {
+            user_id: None,
+            session_ids: Some(vec![SESSION_1.to_string()]),
+        },
+    )
+    .await?;
     let evicted_msg = recv_text(&mut ws1).await?;
     assert!(evicted_msg.contains(server_events::AUTHENTICATION_REQUIRED));
 
@@ -365,26 +374,27 @@ async fn live_multi_replica_socketio_rooms_postmortem_session_expiring_and_evict
     assert_eq!(spent_ack, r#"4322[{"outcome":"AuthenticationRequired"}]"#);
 
     // Remaining AccessChange variants
-    srv1.announce_access_change(AccessChange::PermissionsChanged {
-        user_id: Some(USER_2.to_string()),
-        project_id: Some(TENANT_1.to_string()),
+    for change in [
+        AccessChange::PermissionsChanged {
+            user_id: Some(USER_2.to_string()),
+            project_id: Some(TENANT_1.to_string()),
+        },
+        AccessChange::AccountChanged {
+            user_id: USER_2.to_string(),
+        },
+        AccessChange::MasterApiKeyChanged,
+        AccessChange::SessionLengthsChanged,
+        AccessChange::ProjectUsageChanged {
+            project_id: TENANT_1.to_string(),
+        },
+    ] {
+        announce_access_change(shared_pubsub.as_ref(), change).await?;
+    }
+    until(|| {
+        srv1.master_api_key_invalidation_count() == 1
+            && srv2.master_api_key_invalidation_count() == 1
     })
-    .await;
-    srv1.announce_access_change(AccessChange::AccountChanged {
-        user_id: USER_2.to_string(),
-    })
-    .await;
-    srv1.announce_access_change(AccessChange::MasterApiKeyChanged)
-        .await;
-    srv1.announce_access_change(AccessChange::SessionLengthsChanged)
-        .await;
-    srv1.announce_access_change(AccessChange::ProjectUsageChanged {
-        project_id: TENANT_1.to_string(),
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(srv1.master_api_key_invalidation_count(), 1);
-    assert_eq!(srv2.master_api_key_invalidation_count(), 1);
+    .await?;
 
     // Hard session expiry via clock advance + tick_sessions on ws_admin
     clock.advance_ms(60_000);
@@ -426,7 +436,6 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
         ..EngineTimings::default()
     })
     .build();
-    assert!(!server.bus().is_ha_pubsub());
     let watcher = server.spawn_session_watcher(Duration::from_millis(25));
     let (port, srv_handle) = spawn_server(server.clone()).await?;
     let client = reqwest::Client::new();
@@ -553,7 +562,11 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
     ws.send(ClientWsMessage::Text("5".into())).await?;
 
     // Verify upgraded socket STILL receives ProjectUsage events on its preserved room!
-    server.emit_project_usage_changed(TENANT_1).await;
+    server
+        .apply_access_change(AccessChange::ProjectUsageChanged {
+            project_id: TENANT_1.to_string(),
+        })
+        .await;
     let usage_evt = recv_text(&mut ws).await?;
     assert!(usage_evt.contains(&project_usage_room_id(TENANT_1)));
 
@@ -655,20 +668,11 @@ async fn http_long_polling_transport_upgrade_and_join_refusal_paths(
         .await?
         .contains("AuthenticationRequired"));
 
-    // Check diagnostics accessors & batch emit on single-node server
+    // Check diagnostics accessors on single-node server
     assert!(server.connected_socket_count() >= 1);
     let _ = server.rooms().active_room_count();
     let _ = server.readers().len();
     let _ = server.sessions().live_count();
-    server
-        .emit_model_events_batch(
-            TENANT_1,
-            "Incident",
-            ModelEventType::Update,
-            &[INCIDENT_1.to_string(), INCIDENT_2.to_string()],
-        )
-        .await;
-
     watcher.abort();
     srv_handle.abort();
     Ok(())
@@ -873,30 +877,7 @@ async fn realtime_edge_cases_in_memory_bus_global_rechecks_and_postmortem_refusa
         Err(PostmortemDocumentRefusal::InvalidRequest)
     );
 
-    // 3. InMemory RealtimeBus subscribe_cluster & subscribe_access_changes
-    let in_mem_bus = RealtimeBus::in_memory();
-    let _ = format!("{in_mem_bus:?}");
-    let mut c_rx = in_mem_bus.subscribe_cluster().await?;
-    let a_rx = in_mem_bus.subscribe_access_changes().await?;
-    in_mem_bus
-        .publish_cluster(&ClusterMessage::ProjectUsage {
-            origin: "remote-node".to_string(),
-            tenant_id: TENANT_1.to_string(),
-        })
-        .await?;
-    in_mem_bus
-        .publish_access_change(AccessChange::MasterApiKeyChanged)
-        .await?;
-    let got_cluster = tokio::time::timeout(Duration::from_secs(1), c_rx.recv()).await?;
-    assert!(matches!(
-        got_cluster,
-        Some(ClusterMessage::ProjectUsage { .. })
-    ));
-    // Self-origin access change filtered out; drop rx cleanly
-    drop(a_rx);
-    drop(c_rx);
-
-    // 4. Server edge cases: StopListenToModelEvent, global SignInRulesChanged (project_id=None),
+    // 3. Server edge cases: StopListenToModelEvent, global SignInRulesChanged (project_id=None),
     // user-blocked recheck AuthenticationRequired, PermissionsChanged by project only,
     // SessionLengthsChanged eviction, ListenToProjectUsage refusals, Postmortem refusals,
     // unknown WS sid upgrade, and polling Close packet.

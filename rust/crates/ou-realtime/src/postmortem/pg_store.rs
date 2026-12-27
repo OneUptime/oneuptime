@@ -79,22 +79,6 @@ pub const FIND_DOCUMENTS_TO_SETTLE: &str = r#"SELECT "incidentId" FROM "Incident
          ORDER BY "lastEditedAt" ASC
          LIMIT $3"#;
 
-/// Node's statements, as this store runs them: each is in `IncidentPostmortemDocumentService`,
-/// its table names and columns written out.
-pub const NODE_STATEMENTS: [&str; 11] = [
-    INSERT_DOCUMENT,
-    LOCK_DOCUMENT,
-    READ_EDIT_LOG,
-    DELETE_FOLDED_EDITS,
-    ADD_EDIT,
-    FOLD_EDIT_LOG,
-    READ_DOCUMENT_STATE,
-    UPDATE_MERGED_DOCUMENT,
-    WRITE_BACK_DOCUMENT,
-    CLOSE_EDITING_SESSION,
-    FIND_DOCUMENTS_TO_SETTLE,
-];
-
 /// Reads the incident's project and postmortem note as OneUptime reads them (`readIncident`:
 /// by its id, as root, a deleted incident not there).
 pub(super) const READ_INCIDENT: &str = r#"SELECT "projectId", "postmortemNote" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;

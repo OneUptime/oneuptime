@@ -1,12 +1,11 @@
 //! Handshake credential extraction, `RealtimeJoinAccess`, `RealtimeReaders`
 //! (30s TTL / 10,000-entry LRU), `RealtimeAudience` (dedup + bounded concurrency),
-//! `RealtimeSessions` (60s renewal notice, hard expiry, 10k/1h ended-session LRU),
-//! and `RealtimeAccessChanges` (all 8 access-change kinds, chunked <=500).
+//! and `RealtimeSessions` (60s renewal notice, hard expiry, 10k/1h ended-session LRU).
 
 use crate::rooms::JoinOutcome;
 use async_trait::async_trait;
 use http::HeaderMap;
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{AccessChange, InteractionProps};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -36,12 +35,6 @@ pub const AUDIENCE_MAX_RUNNING: usize = 8;
 
 /// Per-project concurrent audience read limit (`READ_LIMITS.maxRunningPerProject = 4`).
 pub const AUDIENCE_MAX_RUNNING_PER_PROJECT: usize = 4;
-
-/// Valkey/PubSub channel for cross-replica access changes (`RealtimeAccessChanges.CHANNEL`).
-pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";
-
-/// Maximum session IDs carried in one `SessionsEnded` message (`MAX_SESSIONS_PER_MESSAGE = 500`).
-pub const MAX_SESSIONS_PER_MESSAGE: usize = 500;
 
 /// Clock abstraction for deterministic TTL and session-expiry testing.
 pub trait RealtimeClock: Send + Sync + std::fmt::Debug {
@@ -1455,167 +1448,6 @@ impl From<JoinRefusal> for JoinOutcome {
             JoinRefusal::SsoRequired => Self::SsoRequired,
             JoinRefusal::NotAuthorized => Self::NotAuthorized,
             JoinRefusal::Failed => Self::Failed,
-        }
-    }
-}
-
-// ============================================================================
-// 7. RealtimeAccessChanges (every kind, chunked <=500)
-// ============================================================================
-
-/// The cross-replica access-change event kinds: the 8 of `RealtimeAccessChanges.ts`, and one
-/// for when anything may have changed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum AccessChange {
-    /// Team membership or permissions changed for a user and/or project.
-    #[serde(rename_all = "camelCase")]
-    PermissionsChanged {
-        /// Affected user UUID (`None` means every member of `project_id`).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        user_id: Option<String>,
-        /// Affected project UUID (`None` means every project of `user_id`).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        project_id: Option<String>,
-    },
-    /// User blocked/unblocked or master-admin flag changed.
-    #[serde(rename_all = "camelCase")]
-    AccountChanged {
-        /// Affected user UUID.
-        user_id: String,
-    },
-    /// Sessions revoked/signed out or all sessions of a user ended (chunked `<= 500`).
-    #[serde(rename_all = "camelCase")]
-    SessionsEnded {
-        /// Affected user UUID (ends all sessions of this user).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        user_id: Option<String>,
-        /// Specific session UUIDs ended.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        session_ids: Option<Vec<String>>,
-    },
-    /// Project or global SSO sign-in rules changed.
-    #[serde(rename_all = "camelCase")]
-    SignInRulesChanged {
-        /// Project UUID, or `None` for global instance-wide rules.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        project_id: Option<String>,
-    },
-    /// Master admin blocked or unblocked a project.
-    #[serde(rename_all = "camelCase")]
-    ProjectBlockChanged {
-        /// Affected project UUID.
-        project_id: String,
-    },
-    /// Master admin updated server session-length settings.
-    SessionLengthsChanged,
-    /// Product usage changed in a project (triggers `{}` emit to `{tenantId}-ProjectUsage`).
-    #[serde(rename_all = "camelCase")]
-    ProjectUsageChanged {
-        /// Affected project UUID.
-        project_id: String,
-    },
-    /// Instance-wide master API key was rotated, hashed, or toggled.
-    MasterApiKeyChanged,
-    /// Anything may have changed, for everybody: a backup was restored, or messages were missed.
-    AllAccessChanged,
-}
-
-impl From<&AccessChange> for ou_db_pg::AccessChange {
-    fn from(change: &AccessChange) -> Self {
-        match change.clone() {
-            AccessChange::PermissionsChanged {
-                user_id,
-                project_id,
-            } => Self::PermissionsChanged {
-                user_id,
-                project_id,
-            },
-            AccessChange::AccountChanged { user_id } => Self::AccountChanged { user_id },
-            AccessChange::SessionsEnded {
-                user_id,
-                session_ids,
-            } => Self::SessionsEnded {
-                user_id,
-                session_ids,
-            },
-            AccessChange::SignInRulesChanged { project_id } => {
-                Self::SignInRulesChanged { project_id }
-            }
-            AccessChange::ProjectBlockChanged { project_id } => {
-                Self::ProjectBlockChanged { project_id }
-            }
-            AccessChange::SessionLengthsChanged => Self::SessionLengthsChanged,
-            AccessChange::ProjectUsageChanged { project_id } => {
-                Self::ProjectUsageChanged { project_id }
-            }
-            AccessChange::MasterApiKeyChanged => Self::MasterApiKeyChanged,
-            AccessChange::AllAccessChanged => Self::AllAccessChanged,
-        }
-    }
-}
-
-/// Wire envelope published on `oneuptime:realtime:access-changes`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccessChangeEnvelope {
-    /// Originating node ID so the sender does not double-apply its own publication.
-    pub origin: String,
-    /// Access-change payload.
-    pub change: AccessChange,
-}
-
-impl AccessChange {
-    /// Splits `SessionsEnded` containing more than `MAX_SESSIONS_PER_MESSAGE` (500)
-    /// session IDs into bounded chunks; all other variants return a 1-element `Vec`.
-    pub fn split_for_publish(self) -> Vec<Self> {
-        match self {
-            Self::SessionsEnded {
-                user_id,
-                session_ids: Some(ids),
-            } if ids.len() > MAX_SESSIONS_PER_MESSAGE => ids
-                .chunks(MAX_SESSIONS_PER_MESSAGE)
-                .map(|chunk| Self::SessionsEnded {
-                    user_id: user_id.clone(),
-                    session_ids: Some(chunk.to_vec()),
-                })
-                .collect(),
-            other => vec![other],
-        }
-    }
-
-    /// Validates that required UUID fields are present and well-formed
-    /// (`RealtimeAccessChanges.validate` parity).
-    pub fn is_valid(&self) -> bool {
-        let is_uuid = crate::rooms::is_object_id;
-        let opt_uuid = |opt: &Option<String>| opt.as_deref().is_none_or(is_uuid);
-
-        match self {
-            Self::PermissionsChanged {
-                user_id,
-                project_id,
-            } => {
-                (user_id.is_some() || project_id.is_some())
-                    && opt_uuid(user_id)
-                    && opt_uuid(project_id)
-            }
-            Self::AccountChanged { user_id } => is_uuid(user_id),
-            Self::SessionsEnded {
-                user_id,
-                session_ids,
-            } => {
-                (user_id.is_some() || session_ids.is_some())
-                    && opt_uuid(user_id)
-                    && session_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.iter().all(|id| is_uuid(id)))
-            }
-            Self::SignInRulesChanged { project_id } => opt_uuid(project_id),
-            Self::ProjectBlockChanged { project_id } | Self::ProjectUsageChanged { project_id } => {
-                is_uuid(project_id)
-            }
-            Self::SessionLengthsChanged | Self::MasterApiKeyChanged | Self::AllAccessChanged => {
-                true
-            }
         }
     }
 }
