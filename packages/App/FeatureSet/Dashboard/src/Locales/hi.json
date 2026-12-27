@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "नियम सहेजे जाने के एक मिनट के भीतर शुरू होकर हर मिनट अपना मेट्रिक लिखता है।",
   "The rule's LLM provider is no longer available, and there is no other to use": "नियम का LLM प्रदाता अब उपलब्ध नहीं है, और उपयोग के लिए कोई दूसरा नहीं है",
   "The rule's exception for {{value}} was added": "{{value}} के लिए नियम का अपवाद जोड़ा गया",
+  "The rule's exceptions stay with the original.": "नियम के अपवाद मूल नियम के साथ ही रहते हैं।",
   "The rule's filter, and every setting of its alert or incident.": "नियम का फ़िल्टर, और उसके अलर्ट या घटना की हर सेटिंग।",
   "The rule's lookup table has no row for it.": "नियम की लुकअप तालिका में इसकी कोई पंक्ति नहीं है।",
   "The rule, in a sentence": "नियम, एक वाक्य में",

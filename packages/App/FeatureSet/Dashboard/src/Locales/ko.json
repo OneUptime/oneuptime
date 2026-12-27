@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "규칙은 저장 후 1분 이내에 시작하여 매분 메트릭을 기록합니다.",
   "The rule's LLM provider is no longer available, and there is no other to use": "규칙의 LLM 공급자를 더 이상 사용할 수 없으며, 사용할 다른 공급자도 없음",
   "The rule's exception for {{value}} was added": "{{value}}에 대한 규칙 예외가 추가됨",
+  "The rule's exceptions stay with the original.": "규칙의 예외는 원본에 남습니다.",
   "The rule's filter, and every setting of its alert or incident.": "규칙의 필터와, 그 경고나 인시던트의 모든 설정.",
   "The rule's lookup table has no row for it.": "규칙의 조회 테이블에 이 디바이스의 행이 없습니다.",
   "The rule, in a sentence": "한 문장으로 된 규칙",

@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "این قاعده هر دقیقه متریک خود را می‌نویسد و ظرف یک دقیقه پس از ذخیره شدن شروع می‌کند.",
   "The rule's LLM provider is no longer available, and there is no other to use": "ارائه‌دهنده LLM قاعده دیگر در دسترس نیست و ارائه‌دهنده دیگری برای استفاده وجود ندارد",
   "The rule's exception for {{value}} was added": "استثنای قاعده برای {{value}} اضافه شد",
+  "The rule's exceptions stay with the original.": "استثناهای قاعده نزد قاعدهٔ اصلی می‌مانند.",
   "The rule's filter, and every setting of its alert or incident.": "فیلتر قانون و همهٔ تنظیمات هشدار یا حادثهٔ آن.",
   "The rule's lookup table has no row for it.": "جدول جست‌وجوی قاعده سطری برای آن ندارد.",
   "The rule, in a sentence": "قاعده، در یک جمله",

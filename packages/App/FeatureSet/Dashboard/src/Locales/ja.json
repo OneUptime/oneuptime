@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "ルールは保存から 1 分以内に、毎分のメトリクスの書き込みを開始します。",
   "The rule's LLM provider is no longer available, and there is no other to use": "ルールの LLM プロバイダーは使用できなくなり、ほかに使用できるプロバイダーもありません",
   "The rule's exception for {{value}} was added": "ルールに {{value}} の例外が追加されました",
+  "The rule's exceptions stay with the original.": "ルールの例外は元のルールに残ります。",
   "The rule's filter, and every setting of its alert or incident.": "ルールのフィルターと、そのアラートまたはインシデントのすべての設定。",
   "The rule's lookup table has no row for it.": "ルールの対応表にこのデバイスの行がありません。",
   "The rule, in a sentence": "ルールを一文で",

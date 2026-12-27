@@ -129,7 +129,7 @@ import useActiveRuleExceptionCounts, {
 } from "../../Components/SecurityEvents/RuleExceptions/useActiveRuleExceptionCounts";
 import DetectionRuleException from "Common/Models/DatabaseModels/DetectionRuleException";
 import Link from "Common/UI/Components/Link/Link";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
@@ -326,6 +326,10 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
         isEditable={true}
         isCreateable={true}
         showDuplicateButton={true}
+        // Exceptions are records of their own (DetectionRuleException).
+        duplicateFormDescription={translationKey(
+          "The rule's exceptions stay with the original.",
+        )}
         isViewable={false}
         createEditModalWidth={ModalWidth.Large}
         sortBy="name"
@@ -558,7 +562,7 @@ const DetectionRulesPage: FunctionComponent<PageComponentProps> = (
             /*
              * A new rule runs: the create sends no isEnabled and the
              * column's default, on, is stored (#5158). Turning it off is an
-             * edit.
+             * edit. A copy's form asks it, on the original's answer.
              */
             doNotShowWhenCreating: true,
           },

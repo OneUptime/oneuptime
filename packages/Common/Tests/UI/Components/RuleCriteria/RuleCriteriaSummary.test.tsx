@@ -7,6 +7,7 @@ import React from "react";
 import { I18nextProvider } from "react-i18next";
 import FilterCondition from "../../../../Types/Filter/FilterCondition";
 import RuleCriteria, {
+  RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN,
   RULE_CRITERIA_SCHEMA_VERSION,
   RuleCriteriaOperator,
 } from "../../../../Types/Rules/RuleCriteria";
@@ -410,6 +411,15 @@ describe("a rule's Match Criteria cell, in the reader's language", () => {
       expect(summary).not.toHaveTextContent("All monitors");
     },
   );
+
+  test("a rule whose conditions are gone matches nothing, and says no pattern nobody wrote", () => {
+    const rule: IncidentOnCallRule = new IncidentOnCallRule();
+    rule.incidentTitlePattern = RULE_CRITERIA_LEGACY_NEVER_MATCH_PATTERN;
+
+    expect(
+      getRuleCriteriaSummaryText({ fields: INCIDENT_FIELDS, item: rule }),
+    ).toBe(RULE_CRITERIA_SUMMARY_MATCHES_NOTHING);
+  });
 
   test("in English a condition reads as it always did", () => {
     const rule: IncidentOnCallRule = new IncidentOnCallRule();

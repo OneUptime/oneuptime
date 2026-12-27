@@ -52016,6 +52016,7 @@
   "The rule writes its metric every minute, starting within a minute of being saved.": "Regeln skriver sitt mätvärde varje minut, med start senast en minut efter att den har sparats.",
   "The rule's LLM provider is no longer available, and there is no other to use": "Regelns LLM-leverantör är inte längre tillgänglig, och det finns ingen annan att använda",
   "The rule's exception for {{value}} was added": "Regelns undantag för {{value}} lades till",
+  "The rule's exceptions stay with the original.": "Regelns undantag stannar hos originalet.",
   "The rule's filter, and every setting of its alert or incident.": "Regelns filter och varje inställning för dess larm eller incident.",
   "The rule's lookup table has no row for it.": "Regelns uppslagstabell har ingen rad för den.",
   "The rule, in a sentence": "Regeln, i en mening",
