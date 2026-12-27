@@ -4,7 +4,8 @@
 //! default takes it from the others ([`ProjectDefaultRow`]).
 //!
 //! A saved log view belongs to the page it was saved on, its `scope`: the Logs page's have
-//! none, a Kubernetes cluster's Logs tab's name that cluster. Each page has a default of its
+//! none, a Kubernetes cluster's Logs tab's name that cluster. A saved metric view is of the
+//! metrics Viewer or of the Metric Explorer, by its `viewType`. Each page has a default of its
 //! own.
 
 use crate::js;
@@ -18,9 +19,15 @@ use uuid::Uuid;
 /// with no scope.
 const EXPLORER_SAVED_VIEW_SCOPE: &str = "explorer";
 
-/// The column that marks a view as the default, and the one that names a log view's page.
+/// The column that marks a view as the default, and those that name the page of a log view and
+/// of a metric view.
 const IS_DEFAULT: &str = "isDefault";
 const SCOPE: &str = "scope";
+const VIEW_TYPE: &str = "viewType";
+
+/// The metrics Viewer's views (`TelemetrySavedViewType.List`), and those of no type, saved
+/// before a view had one.
+const VIEWER: &str = "list";
 
 /// A log view's page as the column holds it (`getSavedViewScopeColumnValue`): trimmed, and
 /// none at all for the Logs page and for a blank one.
@@ -33,8 +40,8 @@ pub fn saved_view_scope(scope: Option<&Value>) -> Option<&str> {
 #[derive(Debug, Clone, Copy)]
 pub struct SavedViewHooks {
     defaults: ProjectDefaultRow,
-    /// Whether a view belongs to a page (its `scope`).
-    has_pages: bool,
+    /// Whether a view names its page by a `scope`.
+    has_scopes: bool,
 }
 
 impl SavedViewHooks {
@@ -42,15 +49,23 @@ impl SavedViewHooks {
     pub const fn of_a_project() -> Self {
         Self {
             defaults: ProjectDefaultRow::new(IS_DEFAULT),
-            has_pages: false,
+            has_scopes: false,
         }
     }
 
-    /// Views with one default a page.
-    pub const fn of_a_page() -> Self {
+    /// The log views: one default for each `scope`.
+    pub const fn of_logs() -> Self {
         Self {
-            defaults: ProjectDefaultRow::new(IS_DEFAULT).per(&[SCOPE]),
-            has_pages: true,
+            defaults: ProjectDefaultRow::new(IS_DEFAULT).per(SCOPE, None),
+            has_scopes: true,
+        }
+    }
+
+    /// The metric views: one default for the Viewer and one for the Metric Explorer.
+    pub const fn of_metrics() -> Self {
+        Self {
+            defaults: ProjectDefaultRow::new(IS_DEFAULT).per(VIEW_TYPE, Some(VIEWER)),
+            has_scopes: false,
         }
     }
 }
@@ -64,7 +79,7 @@ impl ModelHooks for SavedViewHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if self.has_pages {
+        if self.has_scopes {
             match saved_view_scope(create_by.data.get(SCOPE)).map(str::to_string) {
                 Some(scope) => create_by
                     .data

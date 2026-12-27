@@ -148,6 +148,55 @@ async fn each_page_has_a_default_log_view_of_its_own() -> TestResult {
     Ok(())
 }
 
+/// The metrics Viewer and the Metric Explorer have a default view each (#20669). A view of no
+/// type is the Viewer's.
+#[tokio::test]
+async fn each_metrics_page_has_a_default_view_of_its_own() -> TestResult {
+    let api = ou_testkit::or_skip!(Api::start().await?);
+    let (table, path) = ("MetricSavedView", "metric-saved-view");
+    let view = |more: Value| {
+        let mut data = json!({ "name": "Requests", "query": {} });
+        if let (Some(data), Some(more)) = (data.as_object_mut(), more.as_object()) {
+            data.extend(more.clone());
+        }
+        data
+    };
+    let explorer = json!({ "viewType": "explorer" });
+    let unnamed = api.added(path, view(json!({}))).await?;
+    let explored = api.added(path, view(explorer.clone())).await?;
+    let listed = api.added(path, view(json!({ "viewType": "list" }))).await?;
+    let explored_next = api.added(path, view(explorer.clone())).await?;
+    let all = [unnamed, explored, listed, explored_next];
+    assert_eq!(
+        defaults(&api, table, &all).await?,
+        [true, true, false, false],
+        "each is its page's first"
+    );
+
+    // Made the default, saved as it, or moved to the other page as it: each takes the default
+    // from the views of its own page alone.
+    let make_default = json!({ "isDefault": true });
+    for (changed, change, held) in [
+        (listed, &make_default, [false, true, true, false]),
+        (explored_next, &make_default, [false, false, true, true]),
+        (unnamed, &make_default, [true, false, false, true]),
+        (unnamed, &explorer, [true, false, false, false]),
+        // Of a view that is no default, nothing is taken.
+        (listed, &explorer, [true, false, false, false]),
+    ] {
+        let (status, answer) = api.edit(path, changed, change.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(defaults(&api, table, &all).await?, held, "{change}");
+    }
+    let saved_as_it = json!({ "viewType": "list", "isDefault": true });
+    let viewers = api.added(path, view(saved_as_it)).await?;
+    assert_eq!(
+        defaults(&api, table, &[unnamed, viewers]).await?,
+        [true, true]
+    );
+    Ok(())
+}
+
 /// A project runs on one default AI agent.
 #[tokio::test]
 async fn a_project_has_one_default_ai_agent() -> TestResult {
