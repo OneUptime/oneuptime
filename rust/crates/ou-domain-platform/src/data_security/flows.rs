@@ -487,7 +487,7 @@ async fn services_among(
     ids: &[Uuid],
 ) -> Result<HashSet<Uuid>, sqlx::Error> {
     let found: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "Service" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
+        r#"SELECT "_id" FROM "Service" WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(ids)
@@ -831,5 +831,39 @@ mod tests {
         assert_eq!(without_port("db.example.com:5432"), "db.example.com");
         assert_eq!(without_port("db.example.com"), "db.example.com");
         assert_eq!(without_port("db.example.com:port"), "db.example.com:port");
+    }
+
+    #[tokio::test]
+    async fn services_among_excludes_soft_deleted_services(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let live_id = Uuid::new_v4();
+        let deleted_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Flows', $1::text)"#,
+        )
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        for (id, name, deleted) in [(live_id, "Live", false), (deleted_id, "Gone", true)] {
+            sqlx::query(
+                r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug", "serviceColor", "deletedAt")
+                   VALUES ($1, 1, $2, $3, $1::text, '#000000', CASE WHEN $4 THEN NOW() ELSE NULL END)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(name)
+            .bind(deleted)
+            .execute(&pool)
+            .await?;
+        }
+        let found = services_among(&pool, project_id, &[live_id, deleted_id]).await?;
+        assert!(found.contains(&live_id));
+        assert!(!found.contains(&deleted_id));
+        Ok(())
     }
 }

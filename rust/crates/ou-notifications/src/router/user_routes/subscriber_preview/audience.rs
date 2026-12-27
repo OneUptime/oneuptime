@@ -50,7 +50,7 @@ const SUBSCRIBERS: &str = r#"SELECT s."statusPageId",
            COUNT(*) FILTER (WHERE TRIM(s."microsoftTeamsIncomingWebhookUrl") <> ''),
            COUNT(*) FILTER (WHERE TRIM(s."subscriberWebhook") <> '')
     FROM "StatusPageSubscriber" s
-    JOIN "StatusPage" p ON p."_id" = s."statusPageId"
+    JOIN "StatusPage" p ON p."_id" = s."statusPageId" AND p."deletedAt" IS NULL
     CROSS JOIN LATERAL (
         SELECT LOWER(TRIM(COALESCE(s."subscriberEmail", ''))) AS "email",
                ARRAY(

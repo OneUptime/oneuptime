@@ -83,7 +83,8 @@ pub(super) async fn go_on_with_unfinished_monitors(
                       'createdByActorId', m."createdByActorId"
                   )
            FROM "Monitor" m
-           WHERE m."_id" = ANY($1)"#,
+           WHERE m."_id" = ANY($1)
+             AND m."deletedAt" IS NULL"#,
     )
     .bind(&ids)
     .fetch_all(&deps.pool)

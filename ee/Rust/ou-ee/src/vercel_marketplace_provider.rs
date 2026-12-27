@@ -931,10 +931,40 @@ impl VercelProvider {
             }
         };
         let purchase = self.resource(installation_id, &resource_id).await?;
+        let purchase = self.ensure_ingestion_key(purchase).await?;
         let purchase = self.ensure_status_page(purchase).await?;
         let mut answer = self.describe(&purchase);
         answer["secrets"] = self.secrets(&purchase).await?;
         Ok(answer)
+    }
+
+    /// The resource's ingestion key, made anew when its row is missing or soft-deleted
+    /// (`VercelMarketplaceResources.provision`), so a replayed provision never hands out a
+    /// revoked key or empty secrets (#21049).
+    async fn ensure_ingestion_key(
+        &self,
+        purchase: MarketplacePurchase,
+    ) -> Result<MarketplacePurchase, VercelRefusal> {
+        let mut details = ResourceDetails::read(&purchase);
+        let active: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "TelemetryIngestionKey"
+               WHERE _id::text = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(details.telemetry_ingestion_key_id.as_deref())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(project_id) = purchase.project_id.filter(|_| active.is_none()) else {
+            return Ok(purchase);
+        };
+        let key = self
+            .insert_ingestion_key(&self.pool, project_id, &details.name, None)
+            .await?;
+        self.tell_of_new_key(key).await;
+        details.telemetry_ingestion_key_id = Some(key.to_string());
+        self.save(&purchase, &details, None).await?;
+        let installation = purchase.external_customer_id.as_deref().unwrap_or_default();
+        self.resource(installation, &purchase.external_subscription_id)
+            .await
     }
 
     /// The resource's status page, made unless it has one, the person who added it turned it
@@ -1178,13 +1208,15 @@ impl VercelProvider {
     async fn secrets(&self, purchase: &MarketplacePurchase) -> Result<Value, VercelRefusal> {
         let key = ResourceDetails::read(purchase).telemetry_ingestion_key_id;
         let stored: Option<String> = sqlx::query_scalar(
-            r#"SELECT "secretKey" FROM "TelemetryIngestionKey" WHERE _id::text = $1"#,
+            r#"SELECT "secretKey" FROM "TelemetryIngestionKey"
+               WHERE _id::text = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(key)
         .fetch_optional(&self.pool)
         .await?;
+        let stored = stored.ok_or_else(|| "the resource's ingestion key is missing".to_string())?;
         let key = ou_crypto::decrypt_with_rotation(
-            &stored.unwrap_or_default(),
+            &stored,
             &self.encryption_secret,
             self.previous_encryption_secret.as_deref(),
         );

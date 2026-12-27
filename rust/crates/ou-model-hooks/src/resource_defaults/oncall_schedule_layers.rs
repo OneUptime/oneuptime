@@ -50,7 +50,7 @@ const SCHEDULES_OF_LAYERS: &str = r#"SELECT DISTINCT "onCallDutyPolicyScheduleId
 /// The people in a layer.
 const PEOPLE_OF_LAYER: &str = r#"SELECT DISTINCT "userId"
     FROM "OnCallDutyPolicyScheduleLayerUser"
-    WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "userId" IS NOT NULL"#;
+    WHERE "onCallDutyPolicyScheduleLayerId" = $1 AND "userId" IS NOT NULL AND "deletedAt" IS NULL"#;
 
 /// The schedule each of these layer users takes turns in, and the person.
 const SCHEDULES_OF_LAYER_USERS: &str = r#"SELECT DISTINCT
@@ -58,6 +58,7 @@ const SCHEDULES_OF_LAYER_USERS: &str = r#"SELECT DISTINCT
     FROM "OnCallDutyPolicyScheduleLayerUser" lu
     LEFT JOIN "OnCallDutyPolicyScheduleLayer" l ON l."_id" = lu."onCallDutyPolicyScheduleLayerId"
     WHERE lu."_id" = ANY($1)
+      AND lu."deletedAt" IS NULL
       AND COALESCE(lu."onCallDutyPolicyScheduleId", l."onCallDutyPolicyScheduleId") IS NOT NULL"#;
 
 /// Calendar feed cache key for a whole project (`on-call-calendar-feed-project-<pid>`).

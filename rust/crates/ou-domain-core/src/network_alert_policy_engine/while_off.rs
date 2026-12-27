@@ -131,7 +131,8 @@ impl PolicyEngine<'_> {
         if !off_already.is_empty() {
             sqlx::query(
                 r#"UPDATE "Monitor" SET "whileAlertPolicyIsOff" = $2
-                   WHERE "_id" = ANY($1) AND "disableActiveMonitoring"
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
+                     AND "disableActiveMonitoring"
                      AND "whileAlertPolicyIsOff" IS NULL"#,
             )
             .bind(&off_already)
@@ -180,7 +181,7 @@ impl PolicyEngine<'_> {
         }
         sqlx::query(
             r#"UPDATE "Monitor" SET "whileAlertPolicyIsOff" = NULL
-               WHERE "_id" = ANY($1) AND "whileAlertPolicyIsOff" = $2"#,
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "whileAlertPolicyIsOff" = $2"#,
         )
         .bind(&left)
         .bind(WhileOff::LeftAsItIs.as_str())

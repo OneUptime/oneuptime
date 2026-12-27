@@ -243,7 +243,7 @@ async fn rules_of_teams(
                   policy."_id" AS "policyId", policy."name" AS "policyName",
                   rule."_id" AS "ruleId", rule."name" AS "ruleName", rule."order" AS "ruleOrder"
            FROM "OnCallDutyPolicyEscalationRuleTeam" paged
-           JOIN "Team" team ON team."_id" = paged."teamId"
+           JOIN "Team" team ON team."_id" = paged."teamId" AND team."deletedAt" IS NULL
            JOIN "OnCallDutyPolicyEscalationRule" rule
              ON rule."_id" = paged."onCallDutyPolicyEscalationRuleId" AND rule."deletedAt" IS NULL
            JOIN "OnCallDutyPolicy" policy

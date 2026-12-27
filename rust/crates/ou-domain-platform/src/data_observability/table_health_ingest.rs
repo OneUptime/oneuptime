@@ -790,6 +790,7 @@ async fn create_asset(
 /// [`stop_judging_tables`]: crate::data_observability::watched_tables::stop_judging_tables
 const IS_STILL_WATCHED: &str = r#"EXISTS (SELECT FROM "DataStore" store
     WHERE store."_id" = "DataAsset"."dataStoreId"
+      AND store."deletedAt" IS NULL
       AND store."isTableHealthEnabled" = true AND store."isArchived" = false)"#;
 
 /// The row that an update of a table writes, as its statement names it.

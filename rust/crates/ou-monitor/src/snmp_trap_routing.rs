@@ -1227,6 +1227,7 @@ async fn find_monitors_for_network_device(
            FROM "MonitorNetworkDevice" mnd
            INNER JOIN "Monitor" m ON m."_id" = mnd."monitorId"
            WHERE mnd."networkDeviceId" = $1
+             AND mnd."deletedAt" IS NULL
              AND m."projectId" = $2
              AND m."monitorType" = 'Network Device'
              AND m."deletedAt" IS NULL

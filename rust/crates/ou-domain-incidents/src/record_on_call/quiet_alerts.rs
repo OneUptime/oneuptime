@@ -36,7 +36,8 @@ async fn suppressing_rule(
         r#"SELECT COALESCE(NULLIF(rule."name", ''), $3)
            FROM "AlertEpisodeMember" member
            JOIN "AlertGroupingRule" rule ON rule."_id" = member."matchedRuleId"
-           JOIN "AlertEpisode" episode ON episode."_id" = member."alertEpisodeId"
+           JOIN "AlertEpisode" episode
+             ON episode."_id" = member."alertEpisodeId" AND episode."deletedAt" IS NULL
            WHERE member."projectId" = $1 AND member."alertId" = $2 AND member."deletedAt" IS NULL
              AND rule."suppressAlertNotifications" AND rule."deletedAt" IS NULL
              AND (episode."resolvedAt" IS NULL OR episode."resolvedAt" > member."addedAt")
@@ -135,4 +136,106 @@ async fn has_run(pool: &PgPool, project_id: Uuid, alert_id: Uuid) -> Result<bool
     .fetch_one(pool)
     .await
     .map_err(pg_err("record_on_call"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn soft_deleted_episode_does_not_suppress_alert_paging(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let rule_id = Uuid::new_v4();
+        let episode_id = Uuid::new_v4();
+        let alert_id = Uuid::new_v4();
+        let member_id = Uuid::new_v4();
+        let suffix = project_id.simple().to_string();
+
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Quiet Alerts', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("qa-{suffix}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order")
+               VALUES ($1, 1, $2, 'Triggered', '#ff0000', 1)"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .bind(format!("sev-{suffix}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertGroupingRule" ("_id", "version", "projectId", "name", "isEnabled", "suppressAlertNotifications")
+               VALUES ($1, 1, $2, 'Suppress Rule', true, true)"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisode" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+               VALUES ($1, 1, $2, 'Episode 1', $3, $4)"#,
+        )
+        .bind(episode_id)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId")
+               VALUES ($1, 1, $2, 'Alert 1', $3, $4)"#,
+        )
+        .bind(alert_id)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisodeMember" ("_id", "version", "projectId", "alertEpisodeId", "alertId", "matchedRuleId", "addedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, NOW())"#,
+        )
+        .bind(member_id)
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(alert_id)
+        .bind(rule_id)
+        .execute(&pool)
+        .await?;
+
+        assert!(
+            is_paged_by_episode(&pool, project_id, alert_id).await?,
+            "active episode should suppress alert notifications"
+        );
+
+        sqlx::query(r#"UPDATE "AlertEpisode" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+            .bind(episode_id)
+            .execute(&pool)
+            .await?;
+
+        assert!(
+            !is_paged_by_episode(&pool, project_id, alert_id).await?,
+            "soft-deleted episode must not suppress alert notifications"
+        );
+        Ok(())
+    }
 }

@@ -117,7 +117,7 @@ pub(super) const ADD_MONITOR_PROBE: &str = r#"
     SELECT m."projectId", $2, m."_id", true, now(), now(), $3, 1, clock_timestamp(),
       clock_timestamp()
     FROM "Monitor" m
-    WHERE m."_id" = $1 AND NOT EXISTS (SELECT 1 FROM "MonitorProbe" mp
+    WHERE m."_id" = $1 AND m."deletedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM "MonitorProbe" mp
       WHERE mp."monitorId" = m."_id" AND mp."probeId" = $2 AND mp."deletedAt" IS NULL)"#;
 
 /// A status event written as given, and nothing when nothing changed.

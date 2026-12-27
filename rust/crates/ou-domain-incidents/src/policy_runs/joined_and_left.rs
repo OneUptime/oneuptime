@@ -399,7 +399,7 @@ async fn read_memberships(
     let rows: Vec<(Uuid, Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
         r#"SELECT member."_id", member."teamId", team."name", member."createdAt"
            FROM "TeamMember" member
-           JOIN "Team" team ON team."_id" = member."teamId"
+           JOIN "Team" team ON team."_id" = member."teamId" AND team."deletedAt" IS NULL
            WHERE member."projectId" = $1 AND member."userId" = $2
              AND member."hasAcceptedInvitation" = TRUE AND member."deletedAt" IS NULL"#,
     )

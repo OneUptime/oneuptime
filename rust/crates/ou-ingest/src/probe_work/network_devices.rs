@@ -199,7 +199,7 @@ impl PgProbeWorkStore {
                  SELECT nd."_id"
                  FROM "NetworkDevice" nd
                  INNER JOIN "Project" p ON nd."projectId" = p."_id"
-                 INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+                 INNER JOIN "Probe" pr ON nd."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                  WHERE nd."probeId" = $1
                    AND nd."nextPollAt" <= $2
                    AND nd."isPollingEnabled" = true
@@ -314,7 +314,7 @@ impl PgProbeWorkStore {
             r#"SELECT MIN(nd."nextPollAt")
                FROM "NetworkDevice" nd
                INNER JOIN "Project" p ON nd."projectId" = p."_id"
-               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id" AND pr."deletedAt" IS NULL
                WHERE nd."probeId" = $1
                  AND nd."nextPollAt" > $2
                  AND nd."isPollingEnabled" = true
