@@ -64,7 +64,7 @@ pub(super) async fn reason_to_skip(
             "Notification already sent when the incident was created. So, incident state change notification is skipped."
         }
         Kind::IncidentNoteCreated | Kind::IncidentNoteUpdated | Kind::IncidentStateChanged => {
-            let incident = record_of(pool, kind, "incidentId", id).await?;
+            let incident = record_of(pool, kind, id).await?;
             return about_incident(pool, incident, false).await;
         }
         Kind::EpisodeCreated => return about_episode(pool, Some(id)).await,
@@ -72,7 +72,7 @@ pub(super) async fn reason_to_skip(
             "Notification already sent when the episode was created. So, episode state change notification is skipped."
         }
         Kind::EpisodeNoteCreated | Kind::EpisodeNoteUpdated | Kind::EpisodeStateChanged => {
-            let episode = record_of(pool, kind, "incidentEpisodeId", id).await?;
+            let episode = record_of(pool, kind, id).await?;
             return about_episode(pool, episode).await;
         }
         Kind::ScheduledMaintenanceCreated => return about_event(pool, Some(id), now).await,
@@ -82,7 +82,7 @@ pub(super) async fn reason_to_skip(
         Kind::ScheduledMaintenanceNoteCreated
         | Kind::ScheduledMaintenanceNoteUpdated
         | Kind::ScheduledMaintenanceStateChanged => {
-            let event = record_of(pool, kind, "scheduledMaintenanceId", id).await?;
+            let event = record_of(pool, kind, id).await?;
             // Its subscribers hear of the event once it is published, and find the rest there.
             about_event(pool, event, now).await?.unwrap_or(
                 "Notifications skipped as scheduled maintenance is not published on status pages yet.",
@@ -98,14 +98,9 @@ pub(super) async fn reason_to_skip(
 }
 
 /// The record that the note or the state `id` is about. `None` when either is gone.
-async fn record_of(
-    pool: &PgPool,
-    kind: Kind,
-    column: &str,
-    id: Uuid,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let table = kind.meta().table;
-    let sql = format!(r#"SELECT "{column}" FROM "{table}" WHERE "_id" = $1"#);
+async fn record_of(pool: &PgPool, kind: Kind, id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    let (table, record) = (kind.meta().table, kind.record_column());
+    let sql = format!(r#"SELECT "{record}" FROM "{table}" WHERE "_id" = $1"#);
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(pool)

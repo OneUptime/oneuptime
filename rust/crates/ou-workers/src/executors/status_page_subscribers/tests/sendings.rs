@@ -100,6 +100,15 @@ impl Webhooks {
         std::mem::take(&mut *self.taking.asked.lock())
     }
 
+    /// What the webhooks were told since the last time, each message with its path.
+    pub(super) fn told(&self) -> TestResult<Vec<(String, Value)>> {
+        let told = std::mem::take(&mut *self.taking.told.lock());
+        let messages = self.asked().into_iter().zip(told);
+        messages
+            .map(|(path, told)| Ok((path, serde_json::from_str(&told)?)))
+            .collect()
+    }
+
     /// The same, in the order of [`paths`].
     fn asked_in_order(&self) -> Vec<String> {
         let mut asked = self.asked();
@@ -109,7 +118,7 @@ impl Webhooks {
 }
 
 /// The paths of `subscribers` webhooks, each once.
-fn paths(subscribers: usize) -> Vec<String> {
+pub(super) fn paths(subscribers: usize) -> Vec<String> {
     let mut paths: Vec<String> = (0..subscribers)
         .map(|number| format!("/{number}"))
         .collect();
@@ -132,58 +141,65 @@ where
 }
 
 /// Four subscribers are told at once.
-const FOUR_AT_ONCE: &[(&str, &str)] = &[("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY", "4")];
+pub(super) const FOUR_AT_ONCE: &[(&str, &str)] =
+    &[("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY", "4")];
+
+/// A record of `subject` that the shop's page shows, with the columns of `with` on top.
+pub(super) async fn record(shop: &Subscribed, subject: Subject, with: Value) -> TestResult<Uuid> {
+    let has_no_postmortem =
+        json!({ "subscriberNotificationStatusOnPostmortemPublished": "Skipped" });
+    match subject {
+        Subject::Incident => shop.incident(merged(has_no_postmortem, with)).await,
+        Subject::Episode => {
+            let incident = shop.incident(has_no_postmortem).await?;
+            let episode = json!({
+                "title": "Checkout outage",
+                "isVisibleOnStatusPage": true,
+                "currentIncidentStateId": shop.state,
+            });
+            let episode = shop.row("IncidentEpisode", merged(episode, with)).await?;
+            let member = json!({ "incidentEpisodeId": episode, "incidentId": incident });
+            shop.row("IncidentEpisodeMember", member).await?;
+            Ok(episode)
+        }
+        Subject::Maintenance => shop.maintenance(with).await,
+        Subject::Announcement => shop.announcement(with).await,
+    }
+}
+
+/// A state that a record of `subject` moves to, as a row of its timeline names it.
+pub(super) async fn state_called(
+    shop: &Subscribed,
+    subject: Subject,
+    name: &str,
+) -> TestResult<Value> {
+    let (table, column) = if subject == Subject::Maintenance {
+        ("ScheduledMaintenanceState", "scheduledMaintenanceStateId")
+    } else {
+        ("IncidentState", "incidentStateId")
+    };
+    let state = json!({ "name": name, "color": "#2563eb", "order": 2 });
+    Ok(json!({ column: shop.row(table, state).await? }))
+}
 
 /// What `kind` tells of, waiting to be sent.
-async fn queued(shop: &Subscribed, kind: Kind) -> TestResult<Uuid> {
-    let table = kind.meta().table;
-    // The columns of the record itself, unless it is a note or a state of one.
-    let with = |own: &str| {
-        if table == own {
-            waiting(kind)
-        } else {
-            json!({})
-        }
+pub(super) async fn queued(shop: &Subscribed, kind: Kind) -> TestResult<Uuid> {
+    let is_of_the_record = kind.record_column() == "_id";
+    let mut with = if is_of_the_record {
+        waiting(kind)
+    } else {
+        json!({})
     };
-    let next = json!({ "name": "Next", "color": "#2563eb", "order": 2 });
-    let (key, record, state) = match kind.subject() {
-        Subject::Announcement => return shop.announcement(waiting(kind)).await,
-        Subject::Maintenance => {
-            let event = shop.maintenance(with("ScheduledMaintenance")).await?;
-            let state = shop.row("ScheduledMaintenanceState", next).await?;
-            let state = json!({ "scheduledMaintenanceStateId": state });
-            ("scheduledMaintenanceId", event, state)
-        }
-        Subject::Incident | Subject::Episode => {
-            let postmortem = if kind == Kind::IncidentPostmortemPublished {
-                json!({ "postmortemNote": "A disk was full.", "showPostmortemOnStatusPage": true })
-            } else {
-                json!({ "subscriberNotificationStatusOnPostmortemPublished": "Skipped" })
-            };
-            let incident = merged(postmortem, with("Incident"));
-            let incident = shop.incident(incident).await?;
-            let state = shop.row("IncidentState", next).await?;
-            let state = json!({ "incidentStateId": state });
-            if kind.subject() == Subject::Incident {
-                ("incidentId", incident, state)
-            } else {
-                let episode = json!({
-                    "title": "Checkout outage",
-                    "isVisibleOnStatusPage": true,
-                    "currentIncidentStateId": shop.state,
-                });
-                let episode = merged(episode, with("IncidentEpisode"));
-                let episode = shop.row("IncidentEpisode", episode).await?;
-                let member = json!({ "incidentEpisodeId": episode, "incidentId": incident });
-                shop.row("IncidentEpisodeMember", member).await?;
-                ("incidentEpisodeId", episode, state)
-            }
-        }
-    };
-    if ["Incident", "IncidentEpisode", "ScheduledMaintenance"].contains(&table) {
+    if kind == Kind::IncidentPostmortemPublished {
+        with["postmortemNote"] = json!("A disk was full.");
+        with["showPostmortemOnStatusPage"] = json!(true);
+    }
+    let record = record(shop, kind.subject(), with).await?;
+    if is_of_the_record {
         return Ok(record);
     }
-    about(shop, kind, json!({ key: record }), state).await
+    let next = state_called(shop, kind.subject(), "Next").await?;
+    about(shop, kind, json!({ kind.record_column(): record }), next).await
 }
 
 /// Queues the notification again as Retry does, or changes its record otherwise, with `asks`
@@ -221,7 +237,7 @@ fn retry(kind: Kind) -> Value {
 
 /// How far the notification has come, as the database keeps it: the messages that were sent, and
 /// the subscribers whose messages are on their way.
-async fn kept(shop: &Subscribed, id: Uuid) -> TestResult<(u64, usize)> {
+pub(super) async fn kept(shop: &Subscribed, id: Uuid) -> TestResult<(u64, usize)> {
     let progress: Option<sqlx::types::Json<Progress>> = sqlx::query_scalar(
         r#"SELECT "progress" FROM public."ou_subscriber_sendings" WHERE "record_id" = $1"#,
     )
@@ -236,7 +252,7 @@ async fn kept(shop: &Subscribed, id: Uuid) -> TestResult<(u64, usize)> {
 
 /// Two minutes go by: what the run that was cut off had is anybody's, and nothing that it wrote
 /// last is still on its way.
-async fn two_minutes_later(shop: &Subscribed) -> TestResult {
+pub(super) async fn two_minutes_later(shop: &Subscribed) -> TestResult {
     let sql = r#"UPDATE public."ou_subscriber_sendings"
                  SET "free_at" = "free_at" - interval '2 minutes', "holder" = gen_random_uuid()"#;
     sqlx::query(sql).execute(&shop.pool).await?;
@@ -244,7 +260,7 @@ async fn two_minutes_later(shop: &Subscribed) -> TestResult {
 }
 
 /// Runs the job of `kind` until `is_there`, and cuts it off there, as a server that is killed does.
-async fn cut_off<F>(
+pub(super) async fn cut_off<F>(
     shop: &Subscribed,
     webhooks: &Webhooks,
     kind: Kind,

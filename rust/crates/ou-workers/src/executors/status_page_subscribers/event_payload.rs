@@ -7,11 +7,11 @@ use super::delivery_record::{PageDelivery, Settlement, Stopped};
 use super::feed_text::write_feed_entry;
 use super::pages::{prepare_send, PreparedPage, PreparedSend};
 use super::sending::{
-    asks_for_everybody, claim, cut_short_message, forget, take, Claimed, News, Notification, Place,
-    Progress, Said,
+    claim, cut_short_message, forget, take, Claimed, News, Place, Progress, Said,
 };
 use super::skip_reasons::{is_in_first_state, is_over, reason_to_skip, skip_pending_row};
 use super::turn::{Ended, Turn};
+use super::waiting::{is_due, waiting_query, Found, Waiting};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -26,8 +26,6 @@ use ou_db_pg::heap_future::boxed;
 use ou_markdown::description_for_visitors;
 use parking_lot::Mutex;
 use serde_json::Value;
-use sqlx::postgres::PgRow;
-use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -43,6 +41,9 @@ pub(super) struct Pace {
     pub(super) looks_every: Duration,
     /// How often a turn writes down how far it has come.
     pub(super) keeps_every: Duration,
+    /// How long after it began a run still looks again for a notification that waits for an older
+    /// one about the same record.
+    pub(super) looks_for: Duration,
 }
 
 impl Default for Pace {
@@ -51,6 +52,8 @@ impl Default for Pace {
             turn: Duration::from_secs(60),
             looks_every: Duration::from_secs(5),
             keeps_every: Duration::from_millis(250),
+            // The next run begins a minute after this one.
+            looks_for: Duration::from_secs(50),
         }
     }
 }
@@ -103,6 +106,7 @@ struct Run<'a> {
     deadline: &'a JobDeadline,
     kind: SubscriberNotificationJobKind,
     pace: Pace,
+    began: Instant,
     dispatcher: ChannelDispatcher,
     semaphore: Semaphore,
     /// How many notifications of one project are sent at once.
@@ -128,20 +132,6 @@ struct Hands {
     processed: u64,
     /// The first one.
     problem: Option<HandlerError>,
-}
-
-/// A notification that waits for its turn.
-struct Waiting {
-    of: Notification,
-    version: i32,
-    /// It waits to be sent, for the first time or by Retry. Else it is under way.
-    is_queued: bool,
-    /// How it stands with the notification this one tells an update of.
-    original: Option<String>,
-    /// How far it has come.
-    progress: Progress,
-    /// It is to be sent to everybody again.
-    starts_over: bool,
 }
 
 /// What became of a notification that had its turn.
@@ -183,37 +173,6 @@ impl Hands {
     }
 }
 
-impl Waiting {
-    /// What [`waiting_query`] read.
-    fn of_row(meta: JobMetadata, row: &PgRow) -> Result<Self, sqlx::Error> {
-        let status: String = row.try_get("status")?;
-        let is_queued = status == "Pending";
-        let progress: Option<Json<Progress>> = row.try_get("progress")?;
-        let progress = progress.map(|Json(progress)| progress).unwrap_or_default();
-        let message: Option<String> = row.try_get("message")?;
-        // An incident names the pages that were told. Emptied, it asks for all of them again.
-        let has_no_told_page: Option<bool> = row.try_get("hasNoToldPage")?;
-        let is_emptied = has_no_told_page == Some(true) && progress.values().any(Place::is_told);
-        let starts_over = is_queued && (is_emptied || asks_for_everybody(message.as_deref()));
-        Ok(Self {
-            of: Notification {
-                meta,
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-            },
-            version: row.try_get("version")?,
-            is_queued,
-            original: row.try_get("originalStatus")?,
-            progress: if starts_over {
-                Progress::default()
-            } else {
-                progress
-            },
-            starts_over,
-        })
-    }
-}
-
 impl<'a> Run<'a> {
     fn new(
         deps: &'a ExecutorDeps,
@@ -232,6 +191,7 @@ impl<'a> Run<'a> {
             deadline,
             kind,
             pace,
+            began: now,
             dispatcher: ChannelDispatcher::from_executor_deps(deps),
             semaphore: Semaphore::from_backend(deps.valkey.as_deref()),
             of_one_project: max_concurrent_sends_per_project_from_env(&deps.env),
@@ -277,27 +237,29 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The notification that has waited longest. While others are sent, it waits for one. `None`
-    /// when nothing is left to send, and when the time is up.
+    /// The notification that has waited longest. While others are sent, it waits for one, and a
+    /// while for one that comes after an older one. `None` when nothing is left to send, and when
+    /// the time is up.
     async fn next(&self) -> Option<Waiting> {
         let _looks = self.looks.lock().await;
         loop {
             if !self.has_time(self.last_turn) {
                 return None;
             }
-            match self.look().await {
-                Ok(Some(waiting)) => {
+            let looks_again = match self.look().await {
+                Ok(Found::Next(waiting)) => {
                     let of = waiting.of;
                     self.hands.lock().under_way.insert(of.id, of.project_id);
-                    return Some(waiting);
+                    return Some(*waiting);
                 }
-                Ok(None) => {}
+                Ok(Found::WaitForOlder) => self.began.elapsed() < self.pace.looks_for,
+                Ok(Found::Nothing) => false,
                 Err(error) => {
                     self.hands.lock().problem.get_or_insert(error);
                     return None;
                 }
-            }
-            if self.hands.lock().under_way.is_empty() {
+            };
+            if !looks_again && self.hands.lock().under_way.is_empty() {
                 return None;
             }
             tokio::select! {
@@ -309,9 +271,9 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Reads which notification has waited longest, of those that no hand has and whose project
-    /// has not as many turns as it may have at once.
-    async fn look(&self) -> Result<Option<Waiting>, HandlerError> {
+    /// Reads which notification has waited longest, of those that no hand has, that wait for no
+    /// older one, and whose project has not as many turns as it may have at once.
+    async fn look(&self) -> Result<Found, HandlerError> {
         let meta = self.kind.meta();
         loop {
             let (in_hand, busy) = self.hands.lock().taken(self.of_one_project);
@@ -321,15 +283,19 @@ impl<'a> Run<'a> {
                 .bind(meta.status_col)
                 .bind(in_hand)
                 .bind(busy);
-            if is_due(self.kind, "$5").is_some() {
+            if is_due(self.kind, "it", "$5").is_some() {
                 query = query.bind(Utc::now());
             }
             let row = query.fetch_optional(&self.deps.pool).await;
             let Some(row) = row.map_err(failed)? else {
-                return Ok(None);
+                return Ok(Found::Nothing);
             };
+            let waits_for_older: bool = row.try_get("waitsForOlder").map_err(failed)?;
+            if waits_for_older {
+                return Ok(Found::WaitForOlder);
+            }
             match Waiting::of_row(meta, &row) {
-                Ok(waiting) => return Ok(Some(waiting)),
+                Ok(waiting) => return Ok(Found::Next(Box::new(waiting))),
                 // Perhaps a later release wrote how far it has come. It holds up no other.
                 Err(error) => {
                     let id = row.try_get("_id").map_err(failed)?;
@@ -564,74 +530,6 @@ fn told_pages(payload: &EventNotificationPayload, progress: &Progress) -> Vec<St
     pages
 }
 
-/// Reads the notification of `kind` that has waited longest: one that is queued, or one that is
-/// under way and that no turn has. One that is due later is not read, and neither is one whose
-/// original is under way. Not those of the records `$3`, nor any of the projects `$4`.
-fn waiting_query(kind: SubscriberNotificationJobKind) -> String {
-    let meta = kind.meta();
-    let published = if meta.requires_published {
-        r#"AND it."isPublished" = TRUE"#
-    } else {
-        ""
-    };
-    let should_notify = meta
-        .should_notify_col
-        .map(|column| format!(r#"AND COALESCE(it."{column}", FALSE) = TRUE"#))
-        .unwrap_or_default();
-    let (original, original_has_ended) = match meta.create_status_col_for_update {
-        Some(column) => (
-            format!(r#"it."{column}""#),
-            format!(r#"AND it."{column}" IS DISTINCT FROM 'InProgress'"#),
-        ),
-        None => ("NULL::text".to_owned(), String::new()),
-    };
-    let has_no_told_page = if kind == SubscriberNotificationJobKind::IncidentCreated {
-        r#"it."statusPagesNotifiedOnCreation" = '[]'::jsonb"#
-    } else {
-        "NULL::boolean"
-    };
-    format!(
-        r#"SELECT it."_id", it."projectId", it."version", it."{status}" AS "status",
-                  it."{message}" AS "message", {original} AS "originalStatus",
-                  {has_no_told_page} AS "hasNoToldPage", kept."progress"
-           FROM "{table}" it
-           LEFT JOIN public."ou_subscriber_sendings" kept
-             ON kept."record_table" = $1 AND kept."status_column" = $2
-            AND kept."record_id" = it."_id"
-           WHERE it."deletedAt" IS NULL
-             AND it."{status}" IN ('Pending', 'InProgress')
-             AND ((it."{status}" = 'Pending' {should_notify})
-                  OR (it."{status}" = 'InProgress' AND kept."id" IS NOT NULL
-                      AND kept."ended_at" IS NULL))
-             AND (kept."id" IS NULL OR kept."free_at" <= now())
-             {original_has_ended}
-             {published}
-             {due}
-             AND NOT (it."_id" = ANY($3::uuid[]))
-             AND NOT (it."projectId" = ANY($4::uuid[]))
-           ORDER BY COALESCE(kept."free_at", it."createdAt"), it."_id"
-           LIMIT 1"#,
-        table = meta.table,
-        status = meta.status_col,
-        message = meta.msg_col,
-        due = is_due(kind, "$5").unwrap_or_default(),
-    )
-}
-
-/// The condition that the time of a row of `kind` has come, which the parameter `now` gives: an
-/// announcement waits until it is shown, a maintenance event until its status pages show it. No
-/// other row waits for a time.
-fn is_due(kind: SubscriberNotificationJobKind, now: &str) -> Option<String> {
-    let column = match kind {
-        SubscriberNotificationJobKind::AnnouncementCreated => "showAnnouncementAt",
-        SubscriberNotificationJobKind::ScheduledMaintenanceCreated => "publishOnStatusPageAt",
-        _ => return None,
-    };
-    Some(format!(
-        r#"AND ("{column}" IS NULL OR "{column}" <= {now})"#
-    ))
-}
-
 async fn skip_disabled_pending_rows(
     pool: &PgPool,
     kind: SubscriberNotificationJobKind,
@@ -646,14 +544,14 @@ async fn skip_disabled_pending_rows(
     } else {
         ""
     };
-    let is_due = is_due(kind, "$2");
+    let is_due = is_due(kind, "it", "$2");
     let skip_sql = format!(
         r#"UPDATE "{table}"
            SET "{status}" = 'Skipped',
                "{msg}" = 'Notifications are disabled for this event.',
                "updatedAt" = NOW()
            WHERE "_id" IN (
-               SELECT "_id" FROM "{table}"
+               SELECT "_id" FROM "{table}" it
                WHERE "deletedAt" IS NULL
                  AND "{status}" = 'Pending'
                  AND COALESCE("{should_col}", FALSE) = FALSE
@@ -748,12 +646,6 @@ type Addition = (
 /// it was posted with; its later versions tell of no change.
 fn addition_query(kind: SubscriberNotificationJobKind) -> Option<String> {
     use SubscriberNotificationJobKind as Kind;
-    let record = match kind.subject() {
-        Subject::Incident => "incidentId",
-        Subject::Episode => "incidentEpisodeId",
-        Subject::Maintenance => "scheduledMaintenanceId",
-        Subject::Announcement => return None,
-    };
     let state = match kind {
         Kind::IncidentStateChanged | Kind::EpisodeStateChanged => r#"said."incidentStateId""#,
         Kind::ScheduledMaintenanceStateChanged => r#"said."scheduledMaintenanceStateId""#,
@@ -774,7 +666,7 @@ fn addition_query(kind: SubscriberNotificationJobKind) -> Option<String> {
     } else {
         r#"said."note", COALESCE(said."postedAt", said."createdAt")"#
     };
-    let table = kind.meta().table;
+    let (table, record) = (kind.meta().table, kind.record_column());
     Some(format!(
         r#"SELECT said."{record}", {note}, state."name", state."color"
            FROM "{table}" said

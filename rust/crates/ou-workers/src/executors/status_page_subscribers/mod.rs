@@ -9,6 +9,8 @@
 //!      optional `alsoSet` skipping pending update notifications).
 //!    - Update-vs-create coordination (wait if create is `InProgress`, skip if
 //!      create is `Pending` or announcement is not yet shown).
+//!    - One record's notifications in the order in which it all happened: a
+//!      later one waits until the older ones have ended (`waiting.rs`).
 //!    - Keyset-paginated subscriber reads enforcing `isSubscriptionConfirmed`,
 //!      `isUnsubscribed`, `limitSubscribersToPrivateUsers`, and
 //!      `allowedSubscriberEmailDomains`, auto-minting 64-hex `unsubscribeToken`.
@@ -81,6 +83,7 @@ mod skip_reasons;
 mod tests;
 mod turn;
 mod undelivered_reports;
+mod waiting;
 mod webhook_body;
 
 pub use event_payload::run_subscriber_notification_job;
@@ -508,6 +511,38 @@ impl SubscriberNotificationJobKind {
             | Self::ScheduledMaintenanceStateChanged => Subject::Maintenance,
             Self::AnnouncementCreated | Self::AnnouncementUpdated => Subject::Announcement,
         }
+    }
+
+    /// The column of its row that names what the notification is about.
+    const fn record_column(self) -> &'static str {
+        match self {
+            Self::IncidentCreated
+            | Self::IncidentPostmortemPublished
+            | Self::EpisodeCreated
+            | Self::ScheduledMaintenanceCreated
+            | Self::AnnouncementCreated
+            | Self::AnnouncementUpdated => "_id",
+            Self::IncidentNoteCreated | Self::IncidentNoteUpdated | Self::IncidentStateChanged => {
+                "incidentId"
+            }
+            Self::EpisodeNoteCreated | Self::EpisodeNoteUpdated | Self::EpisodeStateChanged => {
+                "incidentEpisodeId"
+            }
+            Self::ScheduledMaintenanceNoteCreated
+            | Self::ScheduledMaintenanceNoteUpdated
+            | Self::ScheduledMaintenanceStateChanged => "scheduledMaintenanceId",
+        }
+    }
+
+    /// The message is the first about its record: it says that there is one.
+    const fn is_of_new_record(self) -> bool {
+        matches!(
+            self,
+            Self::IncidentCreated
+                | Self::EpisodeCreated
+                | Self::ScheduledMaintenanceCreated
+                | Self::AnnouncementCreated
+        )
     }
 
     const fn is_state_change(self) -> bool {

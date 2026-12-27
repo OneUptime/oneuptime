@@ -167,8 +167,16 @@ impl Subscribed {
         Ok(())
     }
 
-    /// A row of the project.
+    /// A row of the project. Subscribers were told that there is a new incident, episode, event or
+    /// announcement, unless `value` says otherwise.
     pub(super) async fn row(&self, table: &str, value: Value) -> TestResult<Uuid> {
+        let of_new_record = SubscriberNotificationJobKind::ALL
+            .into_iter()
+            .find(|kind| kind.is_of_new_record() && kind.meta().table == table);
+        let value = match of_new_record {
+            Some(kind) => merged(json!({ kind.meta().status_col: "Success" }), value),
+            None => value,
+        };
         let id = seed_row(&self.pool, &self.project.to_string(), table, value).await?;
         Ok(id.parse()?)
     }

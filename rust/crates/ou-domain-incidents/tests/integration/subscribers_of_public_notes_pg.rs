@@ -33,14 +33,17 @@ const STATUS_PAGE: Uuid = Uuid::from_u128(0x55555555_5555_4555_8555_555555555552
 const RESOLVED: Uuid = Uuid::from_u128(0x55555555_5555_4555_8555_555555555553);
 const ONGOING: Uuid = Uuid::from_u128(0x55555555_5555_4555_8555_555555555554);
 
-/// The jobs that tell subscribers of a note and of a state change.
-const JOBS: [SubscriberNotificationJobKind; 9] = [
+/// The jobs that tell subscribers of a new record, of a note and of a state change.
+const JOBS: [SubscriberNotificationJobKind; 12] = [
+    SubscriberNotificationJobKind::IncidentCreated,
     SubscriberNotificationJobKind::IncidentNoteCreated,
     SubscriberNotificationJobKind::IncidentNoteUpdated,
     SubscriberNotificationJobKind::IncidentStateChanged,
+    SubscriberNotificationJobKind::EpisodeCreated,
     SubscriberNotificationJobKind::EpisodeNoteCreated,
     SubscriberNotificationJobKind::EpisodeNoteUpdated,
     SubscriberNotificationJobKind::EpisodeStateChanged,
+    SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
     SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
     SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
     SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
@@ -114,8 +117,8 @@ fn changes_of(notes: Notes) -> Changes {
     }
 }
 
-/// The world of the notes with a status page that shows its records, and a subscriber of it whose
-/// webhook keeps each message.
+/// The world of the notes with a status page that shows its records, and a subscriber of it who was
+/// told of them and whose webhook keeps each message.
 struct Subscribed {
     world: World,
     deps: ExecutorDeps,
@@ -158,7 +161,10 @@ impl Subscribed {
                 VALUES (1, '{PROJ}', '{STATUS_PAGE}', '{webhook}', TRUE, TRUE, TRUE, TRUE);
                 INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INCIDENT}', '{MONITOR}');
                 INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId") VALUES ('{EVENT}', '{MONITOR}');
-                INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId") VALUES ('{EVENT}', '{STATUS_PAGE}');"##
+                INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId") VALUES ('{EVENT}', '{STATUS_PAGE}');
+                UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'Success';
+                UPDATE "IncidentEpisode" SET "subscriberNotificationStatusOnEpisodeCreated" = 'Success';
+                UPDATE "ScheduledMaintenance" SET "subscriberNotificationStatusOnEventScheduled" = 'Success';"##
         );
         for notes in EVERY_KIND {
             if notes.kind == PublicNoteKind::IncidentEpisode {
