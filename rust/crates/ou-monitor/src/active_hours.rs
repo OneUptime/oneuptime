@@ -11,7 +11,10 @@
 //! - Malformed hours (unknown timezone, empty windows, or end == start) -> fail open (`true`).
 //! - Overnight windows (end minute < start minute) span into the next morning/day.
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset,
+    TimeZone, Timelike, Utc,
+};
 use ou_tz::Tz;
 use serde_json::{Map, Value};
 
@@ -26,10 +29,65 @@ pub struct ActiveWindow {
 }
 
 impl ActiveWindow {
-    fn contains(&self, minute_of_week: u32) -> bool {
-        let delta =
-            (minute_of_week + MINUTES_IN_A_WEEK - self.start_minute_of_week) % MINUTES_IN_A_WEEK;
-        delta < self.length_in_minutes
+    /// Whether `at` falls inside an occurrence of this window placed on `tz`'s clock
+    /// (`WorkingHours.isWithinWindows`, #11522, #21226).
+    ///
+    /// Checking candidate openings across `[today - 8 days, today + 1 day]` against actual UTC
+    /// instants avoids disagreeing with DST transitions (spring-forward skipped hours and
+    /// fall-back repeated hours).
+    fn contains_at(&self, at: DateTime<Utc>, today: NaiveDate, tz: Tz) -> bool {
+        let weekday = self.start_minute_of_week / MINUTES_IN_A_DAY;
+        let minute_of_day = self.start_minute_of_week % MINUTES_IN_A_DAY;
+
+        for days_ago in -1i64..=8i64 {
+            let Some(day) = today.checked_sub_signed(Duration::days(days_ago)) else {
+                continue;
+            };
+            if day.weekday().num_days_from_monday() != weekday {
+                continue;
+            }
+            let Some(opens_naive) = day
+                .and_time(NaiveTime::MIN)
+                .checked_add_signed(Duration::minutes(i64::from(minute_of_day)))
+            else {
+                continue;
+            };
+            let Some(closes_naive) = opens_naive
+                .checked_add_signed(Duration::minutes(i64::from(self.length_in_minutes)))
+            else {
+                continue;
+            };
+            let (Some(opens), Some(closes)) = (
+                place_on_clock(tz, opens_naive),
+                place_on_clock(tz, closes_naive),
+            ) else {
+                continue;
+            };
+            if opens <= at && at < closes {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Resolves a wall-clock `NaiveDateTime` in `tz` as moment-timezone's `WorkingHours.placeOnClock`
+/// does (#11522):
+/// - a repeated fall-back wall time resolves to its first (earlier) occurrence;
+/// - a skipped spring-forward wall time resolves with the offset in force before the skip,
+///   landing after the gap by the exact jump (e.g. 02:30 -> 03:30 in `America/New_York`, or
+///   02:15 -> 02:45 in `Australia/Lord_Howe`).
+fn place_on_clock(tz: Tz, naive: NaiveDateTime) -> Option<DateTime<Utc>> {
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _) => Some(earliest.with_timezone(&Utc)),
+        LocalResult::None => {
+            let day_before = naive.checked_sub_signed(Duration::days(1)).unwrap_or(naive);
+            let before = tz.offset_from_utc_datetime(&day_before).fix();
+            naive
+                .checked_sub_offset(before)
+                .map(|utc| DateTime::<Utc>::from_naive_utc_and_offset(utc, Utc))
+        }
     }
 }
 
@@ -98,13 +156,8 @@ pub fn is_criteria_active(criteria: &Map<String, Value>, at: DateTime<Utc>) -> b
         return true;
     }
 
-    let local = at.with_timezone(&tz);
-    // Monday = 0 .. Sunday = 6 (matches moment.isoWeekday() - 1).
-    let weekday_idx = local.weekday().num_days_from_monday();
-    let minute_of_day = local.hour() * 60 + local.minute();
-    let minute_of_week = weekday_idx * MINUTES_IN_A_DAY + minute_of_day;
-
-    windows.iter().any(|w| w.contains(minute_of_week))
+    let today = at.with_timezone(&tz).date_naive();
+    windows.iter().any(|w| w.contains_at(at, today, tz))
 }
 
 fn unwrap_restriction_times(val: &Value) -> Option<&Map<String, Value>> {
@@ -307,7 +360,6 @@ fn parse_day_of_week(val: &Value) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use serde_json::json;
 
     #[test]
@@ -416,5 +468,140 @@ mod tests {
             bad_tz.as_object().unwrap_or(&Map::new()),
             wed_17_utc
         ));
+    }
+
+    fn utc(year: i32, month: u32, day: u32, hour: u32, min: u32) -> Result<DateTime<Utc>, String> {
+        Utc.with_ymd_and_hms(year, month, day, hour, min, 0)
+            .single()
+            .ok_or_else(|| format!("invalid UTC timestamp {year}-{month}-{day} {hour}:{min}"))
+    }
+
+    fn weekly_criteria(
+        tz: &str,
+        start_day: &str,
+        start: &str,
+        end_day: &str,
+        end: &str,
+    ) -> Map<String, Value> {
+        json!({
+            "activeHoursTimezone": tz,
+            "activeHours": {
+                "_type": "RestrictionTimes",
+                "value": {
+                    "restrictionType": "Weekly",
+                    "weeklyRestrictionTimes": [{
+                        "startDay": start_day,
+                        "endDay": end_day,
+                        "startTime": start,
+                        "endTime": end
+                    }]
+                }
+            }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+    }
+
+    /// Regression for #11522 / #21226: spring-forward skipped wall times open/close after the gap
+    /// by the jump size (02:30 -> 03:30 EDT in New York, 02:15 -> 02:45 LHDT on Lord Howe Island).
+    #[test]
+    fn spring_forward_windows_open_and_close_at_placed_instants() -> Result<(), String> {
+        // America/New_York springs forward on Sunday 2026-03-08: 01:59 EST (06:59 UTC) -> 03:00 EDT (07:00 UTC).
+        let opens_in_gap =
+            weekly_criteria("America/New_York", "Sunday", "02:30", "Sunday", "05:00");
+        // 03:00 EDT (07:00 UTC) and 03:29 EDT (07:29 UTC) are BEFORE 03:30 EDT -> inactive.
+        assert!(!is_criteria_active(&opens_in_gap, utc(2026, 3, 8, 7, 0)?));
+        assert!(!is_criteria_active(&opens_in_gap, utc(2026, 3, 8, 7, 29)?));
+        // 03:30 EDT (07:30 UTC) opens the window; 05:00 EDT (09:00 UTC) closes it.
+        assert!(is_criteria_active(&opens_in_gap, utc(2026, 3, 8, 7, 30)?));
+        assert!(is_criteria_active(&opens_in_gap, utc(2026, 3, 8, 8, 59)?));
+        assert!(!is_criteria_active(&opens_in_gap, utc(2026, 3, 8, 9, 0)?));
+
+        // Closing inside the spring-forward gap: 01:00 EST (06:00 UTC) -> 02:30 placed at 03:30 EDT (07:30 UTC).
+        let closes_in_gap =
+            weekly_criteria("America/New_York", "Sunday", "01:00", "Sunday", "02:30");
+        assert!(is_criteria_active(&closes_in_gap, utc(2026, 3, 8, 6, 30)?));
+        assert!(is_criteria_active(&closes_in_gap, utc(2026, 3, 8, 7, 0)?));
+        assert!(is_criteria_active(&closes_in_gap, utc(2026, 3, 8, 7, 29)?));
+        assert!(!is_criteria_active(&closes_in_gap, utc(2026, 3, 8, 7, 30)?));
+
+        // 30-minute spring-forward jump: Australia/Lord_Howe on Sunday 2026-10-04 skips 02:00..02:29
+        // (+10:30 -> +11:00), so 02:15 places at 02:45 LHDT (2026-10-03 15:45 UTC).
+        let lord_howe =
+            weekly_criteria("Australia/Lord_Howe", "Sunday", "02:15", "Sunday", "04:00");
+        assert!(!is_criteria_active(&lord_howe, utc(2026, 10, 3, 15, 30)?));
+        assert!(!is_criteria_active(&lord_howe, utc(2026, 10, 3, 15, 44)?));
+        assert!(is_criteria_active(&lord_howe, utc(2026, 10, 3, 15, 45)?));
+        assert!(is_criteria_active(&lord_howe, utc(2026, 10, 3, 16, 59)?));
+        assert!(!is_criteria_active(&lord_howe, utc(2026, 10, 3, 17, 0)?));
+        Ok(())
+    }
+
+    /// Regression for #11522 / #21226: fall-back repeated hours place boundaries at their first
+    /// occurrence, so an open window never drops out during the second pass and a closed window
+    /// never re-opens during the second pass.
+    #[test]
+    fn fall_back_windows_stay_continuous_across_repeated_hour() -> Result<(), String> {
+        // Europe/Warsaw falls back on Sunday 2026-10-25: 02:00..02:59 happens at 00:00..00:59 UTC (CEST)
+        // and again at 01:00..01:59 UTC (CET).
+        let opens_in_fold = weekly_criteria("Europe/Warsaw", "Sunday", "02:30", "Sunday", "05:00");
+        // First 02:29 CEST (00:29 UTC) -> closed; first 02:30 CEST (00:30 UTC) -> open.
+        assert!(!is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 0, 29)?
+        ));
+        assert!(is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 0, 30)?
+        ));
+        // Second 02:00..02:29 CET (01:00..01:29 UTC) MUST remain open (no 30-minute drop-out).
+        assert!(is_criteria_active(&opens_in_fold, utc(2026, 10, 25, 1, 0)?));
+        assert!(is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 1, 15)?
+        ));
+        assert!(is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 1, 29)?
+        ));
+        // Second 02:30 CET (01:30 UTC) -> still open; 05:00 CET (04:00 UTC) -> closed.
+        assert!(is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 1, 30)?
+        ));
+        assert!(is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 3, 59)?
+        ));
+        assert!(!is_criteria_active(
+            &opens_in_fold,
+            utc(2026, 10, 25, 4, 0)?
+        ));
+
+        // Closing inside the repeated hour: 01:00 CEST (Oct 24 23:00 UTC) -> first 02:30 CEST (Oct 25 00:30 UTC).
+        let closes_in_fold = weekly_criteria("Europe/Warsaw", "Sunday", "01:00", "Sunday", "02:30");
+        assert!(is_criteria_active(
+            &closes_in_fold,
+            utc(2026, 10, 25, 0, 29)?
+        ));
+        assert!(!is_criteria_active(
+            &closes_in_fold,
+            utc(2026, 10, 25, 0, 30)?
+        ));
+        // Second 02:00..02:29 CET (01:00..01:29 UTC) MUST stay closed (never re-open).
+        assert!(!is_criteria_active(
+            &closes_in_fold,
+            utc(2026, 10, 25, 1, 0)?
+        ));
+        assert!(!is_criteria_active(
+            &closes_in_fold,
+            utc(2026, 10, 25, 1, 15)?
+        ));
+        assert!(!is_criteria_active(
+            &closes_in_fold,
+            utc(2026, 10, 25, 1, 29)?
+        ));
+        Ok(())
     }
 }
