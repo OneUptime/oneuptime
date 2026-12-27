@@ -6,7 +6,8 @@
 //!
 //! `NetworkAlertPolicy:ReconcilePolicies` runs every five minutes, as Node's: the policies an
 //! event could not finish - a bulk write of devices, a run its monitor budget capped, a plan that
-//! has room again - are synced, those never synced first, then the stalest.
+//! has room again - are synced: those that were turned off and still have monitors that run, then
+//! those never synced, then the stalest.
 //!
 //! The budget and the plan's verdict are a project's, shared by its policies in one sweep: a
 //! project whose plan refused another monitor, or whose budget is spent, is left for the next

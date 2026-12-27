@@ -14,7 +14,8 @@
 //!   policies (`stopIfPlanRefusesAnotherMonitor`);
 //! - a monitor of the policy whose device the scope no longer covers is deleted, through the
 //!   monitors' own delete pipeline;
-//! - a disabled policy's monitors are paused, an enabled one's resumed;
+//! - a disabled policy's monitors are turned off, and on again once it is enabled; a monitor that a
+//!   person switched stays as they left it ([`while_off`]);
 //! - a policy pointed at another template moves its monitors there ([`template_move`]).
 //!
 //! A run - one sweep tick for one project, or one policy saved - may write at most
@@ -37,8 +38,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+use while_off::owned_monitors;
 
 mod template_move;
+mod while_off;
 
 /// Monitor writes one project's run may make (`MAX_MONITORS_PER_POLICY_SYNC`).
 pub const MAX_MONITORS_PER_POLICY_SYNC: usize = 500;
@@ -695,36 +698,6 @@ impl<'a> PolicyEngine<'a> {
         }
     }
 
-    async fn set_paused(
-        &self,
-        ctx: &mut PolicyRunContext,
-        monitor_id: Uuid,
-        policy_id: Uuid,
-        paused: bool,
-    ) -> Result<(), DbError> {
-        if !ctx.take_budget() {
-            return Ok(());
-        }
-        let table =
-            find_table("Monitor").ok_or_else(|| DbError::NotFound("Monitor".to_string()))?;
-        let mut data = Map::new();
-        data.insert("disableActiveMonitoring".to_string(), Value::Bool(paused));
-        let mut update = UpdateBy::new(
-            Self::monitor_query(ctx.project_id, monitor_id, policy_id),
-            data,
-            InteractionProps::root(),
-        );
-        update.limit = 1;
-        match self.service.update_by(table, update).await {
-            Ok(_) => ctx.monitors_paused += 1,
-            Err(err) => ctx.record_failure(format!(
-                "Could not {} policy-owned monitor {monitor_id}: {err}",
-                if paused { "pause" } else { "resume" }
-            )),
-        }
-        Ok(())
-    }
-
     /// Whether the device has a monitor a person moved off the policy - one the policy let go,
     /// or one made from the template and linked elsewhere since - which the policy neither makes
     /// again nor takes back (`isPolicyMonitorMovedByAPerson`).
@@ -999,28 +972,12 @@ impl<'a> PolicyEngine<'a> {
             ctx.monitors_deleted,
             ctx.monitors_paused,
         );
-        let owned: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as(
-            r#"SELECT "_id", "autoProvisionedNetworkDeviceId", COALESCE("disableActiveMonitoring", false)
-               FROM "Monitor"
-               WHERE "projectId" = $1 AND "networkAlertPolicyId" = $2 AND "deletedAt" IS NULL
-                 AND ($3::uuid[] IS NULL OR "autoProvisionedNetworkDeviceId" = ANY($3))
-               ORDER BY "_id" ASC"#,
-        )
-        .bind(project_id)
-        .bind(policy_id)
-        .bind(only)
-        .fetch_all(self.pool)
-        .await
-        .map_err(db)?;
+        let owned = owned_monitors(self.pool, project_id, policy_id, only).await?;
 
         // A disabled or template-less policy provisions nothing and removes nothing: its
-        // monitors wait, paused, until it is enabled again.
+        // monitors wait, turned off, until it is enabled again.
         let Some(template_id) = template_id.filter(|_| is_enabled) else {
-            for (monitor_id, _, is_paused) in &owned {
-                if !is_paused && !ctx.is_truncated {
-                    self.set_paused(ctx, *monitor_id, policy_id, true).await?;
-                }
-            }
+            self.turn_off_with_policy(ctx, policy_id, &owned).await?;
             if only.is_none() {
                 self.stamp(policy_id, None, None).await;
             }
@@ -1034,22 +991,21 @@ impl<'a> PolicyEngine<'a> {
             .covered_devices(project_id, scope.as_ref(), only)
             .await?;
         let covered_ids: HashSet<Uuid> = covered.iter().map(|device| device.id).collect();
+        self.forget_what_was_left(&owned).await?;
         let mut owned_devices: HashSet<Uuid> = HashSet::new();
-        for (monitor_id, device_id, is_paused) in &owned {
+        for monitor in &owned {
             if ctx.is_stopped || ctx.is_truncated {
                 break;
             }
-            match device_id {
-                Some(device_id) if covered_ids.contains(device_id) => {
-                    owned_devices.insert(*device_id);
-                    if *is_paused {
-                        self.set_paused(ctx, *monitor_id, policy_id, false).await?;
-                    }
+            match monitor.device_id {
+                Some(device_id) if covered_ids.contains(&device_id) => {
+                    owned_devices.insert(device_id);
+                    self.turn_on_with_policy(ctx, policy_id, monitor).await?;
                 }
                 _ => {
                     self.delete_monitor(
                         ctx,
-                        *monitor_id,
+                        monitor.id,
                         policy_id,
                         "its device is no longer one the policy covers",
                     )
@@ -1237,34 +1193,48 @@ impl OwnedMonitors<'_> {
     }
 }
 
-/// The policies a sweep syncs (`selectPoliciesToSync`): the enabled ones with a template,
-/// those never synced first, then the stalest.
+/// The policies that are off and still have monitors to turn off: more than the run after their save
+/// may write, or that run never came. One that a person turned on meanwhile is none of them.
+const POLICIES_NOT_OFF_YET: &str = r#"
+    SELECT p."_id", p."projectId" FROM "NetworkAlertPolicy" p
+    WHERE p."deletedAt" IS NULL AND p."isEnabled" = FALSE AND EXISTS (
+        SELECT 1 FROM "Monitor" m
+        WHERE m."networkAlertPolicyId" = p."_id" AND m."deletedAt" IS NULL
+          AND m."disableActiveMonitoring" = FALSE AND m."whileAlertPolicyIsOff" IS NULL)
+    ORDER BY p."lastSyncAt" ASC NULLS FIRST, p."_id" ASC LIMIT $1"#;
+
+/// The enabled policies with a template that were never synced.
+const POLICIES_NEVER_SYNCED: &str = r#"
+    SELECT "_id", "projectId" FROM "NetworkAlertPolicy"
+    WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE AND "monitorTemplateId" IS NOT NULL
+      AND "lastSyncAt" IS NULL
+    ORDER BY "createdAt" ASC, "_id" ASC LIMIT $1"#;
+
+/// The other enabled policies with a template, the stalest first.
+const POLICIES_SYNCED_BEFORE: &str = r#"
+    SELECT "_id", "projectId" FROM "NetworkAlertPolicy"
+    WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE AND "monitorTemplateId" IS NOT NULL
+      AND "lastSyncAt" IS NOT NULL
+    ORDER BY "lastSyncAt" ASC, "_id" ASC LIMIT $1"#;
+
+/// The policies a sweep syncs (`selectPoliciesToSync`): those that are off with monitors that still
+/// run, then the enabled ones with a template, those never synced first, then the stalest.
 pub async fn policies_to_sync(pool: &PgPool) -> Result<Vec<(Uuid, Uuid)>, DbError> {
-    let never: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId" FROM "NetworkAlertPolicy"
-           WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE AND "monitorTemplateId" IS NOT NULL
-             AND "lastSyncAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC LIMIT $1"#,
-    )
-    .bind(MAX_POLICIES_PER_RUN)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    let remaining = MAX_POLICIES_PER_RUN - i64::try_from(never.len()).unwrap_or(0);
-    if remaining <= 0 {
-        return Ok(never);
+    let mut policies: Vec<(Uuid, Uuid)> = Vec::new();
+    for due in [
+        POLICIES_NOT_OFF_YET,
+        POLICIES_NEVER_SYNCED,
+        POLICIES_SYNCED_BEFORE,
+    ] {
+        let room = MAX_POLICIES_PER_RUN.saturating_sub(i64::try_from(policies.len()).unwrap_or(0));
+        let found: Vec<(Uuid, Uuid)> = sqlx::query_as(due)
+            .bind(room)
+            .fetch_all(pool)
+            .await
+            .map_err(db)?;
+        policies.extend(found);
     }
-    let stalest: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId" FROM "NetworkAlertPolicy"
-           WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE AND "monitorTemplateId" IS NOT NULL
-             AND "lastSyncAt" IS NOT NULL
-           ORDER BY "lastSyncAt" ASC, "_id" ASC LIMIT $1"#,
-    )
-    .bind(remaining)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    Ok(never.into_iter().chain(stalest).collect())
+    Ok(policies)
 }
 
 #[cfg(test)]

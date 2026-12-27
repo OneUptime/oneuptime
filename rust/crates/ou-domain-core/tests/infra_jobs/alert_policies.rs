@@ -6,18 +6,18 @@
 //! with it, before it does (`NetworkAlertPolicyService.onBeforeDelete`), as do those made for a
 //! deleted device (`NetworkDeviceService.onBeforeDelete`).
 
-use crate::support::{keyless, run_waiting, signed_in, AnyError, TestResult};
+use crate::support::{keyless, run_job, run_waiting, signed_in, AnyError, TestResult};
 use async_trait::async_trait;
 use ou_billing::SubscriptionPlans;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     find_table, relation_id, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UpdateBy, UserPermission,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy, UserPermission,
 };
 use ou_domain_core::infra_jobs::alert_policies::{RECONCILE_POLICIES, SYNC_SAVED_POLICY};
 use ou_domain_core::network_alert_policy_engine::{
-    MonitorPlanCheck, PolicyEngine, PolicyRunContext, UNPAID_SUBSCRIPTION_MESSAGE,
+    policies_to_sync, MonitorPlanCheck, PolicyEngine, PolicyRunContext, UNPAID_SUBSCRIPTION_MESSAGE,
 };
 use ou_domain_core::network_parity::register_network_hooks;
 use ou_model_hooks::ModelHookDeps;
@@ -1091,5 +1091,290 @@ async fn a_monitor_that_another_run_made_meanwhile_is_the_policys() -> TestResul
         assert_eq!(devices, BTreeMap::from(covered));
         assert_eq!(stamp(&pool, fleet.policy).await?, (true, None, Some(2)));
     }
+    Ok(())
+}
+
+/// A fleet whose policy has its monitors, with what changes and syncs it.
+struct SyncedFleet<'a> {
+    fleet: Fleet,
+    pool: &'a PgPool,
+    deps: ExecutorDeps,
+    person: Uuid,
+}
+
+impl<'a> SyncedFleet<'a> {
+    async fn start(db: &ou_testkit::TestPgDatabase, pool: &'a PgPool) -> Result<Self, AnyError> {
+        Self::start_with(db, pool, service_watching(pool, &Arc::default())?).await
+    }
+
+    async fn start_with(
+        db: &ou_testkit::TestPgDatabase,
+        pool: &'a PgPool,
+        service: PgService,
+    ) -> Result<Self, AnyError> {
+        ou_jobs::PgJobQueue::new(pool.clone())
+            .ensure_schema()
+            .await?;
+        let fleet = fleet(db, None, None).await?;
+        let person = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version")
+               VALUES ($1, 'Ada', $2 || '@example.com', $2, 1)"#,
+        )
+        .bind(person)
+        .bind(person.to_string())
+        .execute(pool)
+        .await?;
+        let cache = Arc::new(LocalCacheBackend::new(16));
+        let stores = Self {
+            fleet,
+            pool,
+            deps: ExecutorDeps::new(pool.clone(), Arc::new(service), cache),
+            person,
+        };
+        stores.sweep().await?;
+        assert_eq!(stores.off().await?, stores.site(false, false));
+        Ok(stores)
+    }
+
+    /// The two devices at the policy's site, and whether the monitor of each is off.
+    fn site(&self, covered: bool, adoptable: bool) -> BTreeMap<Uuid, bool> {
+        BTreeMap::from([
+            (self.fleet.covered, covered),
+            (self.fleet.adoptable, adoptable),
+        ])
+    }
+
+    /// The devices that the policy has a monitor of, and whether each is off.
+    async fn off(&self) -> Result<BTreeMap<Uuid, bool>, sqlx::Error> {
+        paused_by_device(self.pool, self.fleet.policy).await
+    }
+
+    async fn sweep(&self) -> TestResult {
+        run_job(&self.deps, RECONCILE_POLICIES).await??;
+        Ok(())
+    }
+
+    async fn update(
+        &self,
+        table: &str,
+        id: Uuid,
+        change: Value,
+        props: InteractionProps,
+    ) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let change = change.as_object().cloned().ok_or("a change")?;
+        let update = UpdateBy::by_id(id, change, props);
+        assert_eq!(self.deps.service.update_by(table, update).await?, 1);
+        Ok(())
+    }
+
+    /// Saves the policy, and runs the job that syncs it.
+    async fn save_policy(&self, change: Value) -> TestResult {
+        let (policy, root) = (self.fleet.policy, InteractionProps::root());
+        self.update("NetworkAlertPolicy", policy, change, root)
+            .await?;
+        assert_eq!(run_waiting_syncs(&self.deps).await?.len(), 1);
+        Ok(())
+    }
+
+    /// Writes what a policy covers a device by, which syncs its policies.
+    async fn change_device(&self, device: Uuid) -> TestResult {
+        let change = json!({ "isArchived": false });
+        self.update("NetworkDevice", device, change, InteractionProps::root())
+            .await
+    }
+
+    /// A person switches the policy's monitor of `device`.
+    async fn switch(&self, device: Uuid, is_off: bool) -> TestResult {
+        let monitors = policy_monitors(self.pool, self.fleet.policy).await?;
+        let monitor = monitors.iter().find(|(_, of)| *of == Some(device));
+        let (monitor, _) = monitor.ok_or("the policy has no monitor of the device")?;
+        let change = json!({ "disableActiveMonitoring": is_off });
+        let person = signed_in(self.person, self.fleet.project, "ProjectOwner");
+        self.update("Monitor", *monitor, change, person).await
+    }
+}
+
+/// Issue #20583: whatever passes over its policy, a monitor that a person turned off stays off
+/// until a person turns it on.
+#[tokio::test]
+async fn a_monitor_that_a_person_turned_off_stays_off_until_a_person_turns_it_on() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let stores = SyncedFleet::start(&db, &pool).await?;
+    let replaced = stores.fleet.covered;
+    let it_is_off = stores.site(true, false);
+
+    stores.switch(replaced, true).await?;
+    stores.sweep().await?;
+    assert_eq!(stores.off().await?, it_is_off, "after the sweep");
+    stores
+        .save_policy(json!({ "name": "Stores", "isEnabled": true }))
+        .await?;
+    assert_eq!(stores.off().await?, it_is_off, "after a save");
+    stores.change_device(replaced).await?;
+    assert_eq!(stores.off().await?, it_is_off, "after a change");
+
+    stores.switch(replaced, false).await?;
+    stores.sweep().await?;
+    assert_eq!(stores.off().await?, stores.site(false, false));
+    Ok(())
+}
+
+/// A policy that is off turns off the monitors that run, and turns those on again once it is on.
+/// What people decide about a monitor stays, before the policy is turned off and while it is off.
+#[tokio::test]
+async fn a_policy_that_is_on_again_turns_on_what_it_turned_off_and_nothing_else() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let stores = SyncedFleet::start(&db, &pool).await?;
+    stores.save_policy(json!({ "scope": {} })).await?;
+    let fleet = &stores.fleet;
+    let off = |by_hand: bool, needed: bool, other: bool| {
+        BTreeMap::from([
+            (fleet.covered, by_hand),
+            (fleet.adoptable, needed),
+            (fleet.gone, other),
+        ])
+    };
+    assert_eq!(stores.off().await?, off(false, false, false));
+
+    stores.switch(fleet.covered, true).await?;
+    // The second time nothing is left of what people decided the first time.
+    for _ in 0..2 {
+        stores.save_policy(json!({ "isEnabled": false })).await?;
+        assert_eq!(stores.off().await?, off(true, true, true));
+
+        // Somebody needs one of them although the policy is off.
+        stores.switch(fleet.adoptable, false).await?;
+        stores.save_policy(json!({ "name": "Stores" })).await?;
+        stores.change_device(fleet.adoptable).await?;
+        stores.sweep().await?;
+        assert_eq!(stores.off().await?, off(true, false, true));
+
+        stores.save_policy(json!({ "isEnabled": true })).await?;
+        assert_eq!(stores.off().await?, off(true, false, false));
+        stores.sweep().await?;
+        assert_eq!(stores.off().await?, off(true, false, false));
+    }
+
+    // One that somebody turned on and off again while the policy is off is theirs too.
+    stores.save_policy(json!({ "isEnabled": false })).await?;
+    stores.switch(fleet.gone, false).await?;
+    stores.switch(fleet.gone, true).await?;
+    stores.save_policy(json!({ "isEnabled": true })).await?;
+    assert_eq!(stores.off().await?, off(true, false, true));
+    Ok(())
+}
+
+/// What an earlier version leaves: nothing says who turned off the monitors of a policy that is
+/// off, so they run again when it is turned on, as they did there. One of them that runs was
+/// turned on by a person, and one that is off although its policy is on was turned off by one.
+#[tokio::test]
+async fn a_policy_that_was_off_at_the_update_turns_its_monitors_on_again() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (off, on) = (
+        SyncedFleet::start(&db, &pool).await?,
+        SyncedFleet::start(&db, &pool).await?,
+    );
+    sqlx::query(r#"UPDATE "NetworkAlertPolicy" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(off.fleet.policy)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "Monitor" SET "disableActiveMonitoring" = TRUE
+           WHERE "autoProvisionedNetworkDeviceId" = ANY($1)"#,
+    )
+    .bind([off.fleet.covered, on.fleet.covered])
+    .execute(&pool)
+    .await?;
+
+    let update =
+        include_str!("../../../ou-db-pg/migrations/1809358570000-KeepMonitorsPeopleTurnedOff.sql");
+    sqlx::raw_sql(update).execute(&pool).await?;
+    for stores in [&off, &on] {
+        stores.sweep().await?;
+        assert_eq!(stores.off().await?, stores.site(true, false));
+    }
+    for (stores, covered) in [(&off, false), (&on, true)] {
+        stores.save_policy(json!({ "isEnabled": true })).await?;
+        assert_eq!(stores.off().await?, stores.site(covered, false));
+    }
+    Ok(())
+}
+
+/// A run writes so many monitors at most. The sweep turns off what it left of a policy that was
+/// turned off, and then has nothing more to do for the policy.
+#[tokio::test]
+async fn the_sweep_turns_off_what_a_run_left_of_a_policy_that_is_off() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let stores = SyncedFleet::start(&db, &pool).await?;
+    let Fleet {
+        policy, project, ..
+    } = stores.fleet;
+    sqlx::query(r#"UPDATE "NetworkAlertPolicy" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(policy)
+        .execute(&pool)
+        .await?;
+    let plans = MonitorPlanCheck::off();
+    let mut run = PolicyRunContext::with_budget(project, 1);
+    PolicyEngine::new(&stores.deps.service, &pool, &plans)
+        .sync_policy(policy, &mut run)
+        .await?;
+    assert!(run.is_truncated);
+    let off = stores.off().await?;
+    assert_eq!(off.values().filter(|is_off| **is_off).count(), 1);
+
+    assert_eq!(policies_to_sync(&pool).await?, [(policy, project)]);
+    stores.sweep().await?;
+    assert_eq!(stores.off().await?, stores.site(true, true));
+    assert!(policies_to_sync(&pool).await?.is_empty());
+    Ok(())
+}
+
+/// Somebody who turns off the monitor of `device` right before a run would.
+struct TurnedOffFirst {
+    device: Arc<Mutex<Option<Uuid>>>,
+}
+
+#[async_trait]
+impl ModelHooks for TurnedOffFirst {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let device = *self.device.lock();
+        let turns_off = update_by.data.get("disableActiveMonitoring") == Some(&json!(true));
+        if let (Some(device), true, Some(pool)) = (device, turns_off, ctx.service.primary_pool()) {
+            sqlx::query(
+                r#"UPDATE "Monitor" SET "disableActiveMonitoring" = TRUE
+                   WHERE "autoProvisionedNetworkDeviceId" = $1"#,
+            )
+            .bind(device)
+            .execute(pool)
+            .await
+            .map_err(|err| DbError::Database(err.to_string()))?;
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// A run takes a while: a monitor that a person turned off after the run had read it is theirs.
+#[tokio::test]
+async fn a_monitor_that_a_person_turned_off_during_a_run_is_theirs() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let device = Arc::new(Mutex::new(None));
+    let first = TurnedOffFirst {
+        device: Arc::clone(&device),
+    };
+    let service = service_with(&pool, Arc::new(first))?;
+    let stores = SyncedFleet::start_with(&db, &pool, service).await?;
+
+    *device.lock() = Some(stores.fleet.covered);
+    stores.save_policy(json!({ "isEnabled": false })).await?;
+    assert_eq!(stores.off().await?, stores.site(true, true));
+    *device.lock() = None;
+    stores.save_policy(json!({ "isEnabled": true })).await?;
+    assert_eq!(stores.off().await?, stores.site(true, false));
     Ok(())
 }
