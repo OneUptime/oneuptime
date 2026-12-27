@@ -109,7 +109,7 @@ impl DomainJobExecutor for RunToolImportExecutor {
         run_deps.settings.pays_as_it_goes = self.pays_as_it_goes.clone();
         let outcome = execute_run(&run_deps, &run_id)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let summary = match outcome {
             ExecuteOutcome::Read => format!("Read the tool of import {run_id}"),
             ExecuteOutcome::Imported => format!("Imported what was chosen in import {run_id}"),
@@ -146,7 +146,7 @@ impl DomainJobExecutor for SweepToolImportsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let summary = sweep(&self.deps.pool, chrono::Utc::now())
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         Ok(JobExecutionResult {
             records_processed: summary.failed + summary.expired,
             summary: format!(

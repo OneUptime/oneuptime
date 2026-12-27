@@ -1279,8 +1279,9 @@ impl CheckHeartbeat {
             .iter()
             .map(ToString::to_string)
             .collect();
-        let failed =
-            |error: sqlx::Error| HandlerError::Failed(format!("{CHECK_HEARTBEAT}: {error}"));
+        let failed = |error: sqlx::Error| {
+            HandlerError::failed_because(format!("{CHECK_HEARTBEAT}: {error}"), &error)
+        };
         let mut cursor: Option<Uuid> = None;
         let mut judged = 0u64;
         let mut dispatched = 0u64;

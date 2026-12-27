@@ -439,7 +439,7 @@ pub(crate) async fn tell_owners(deps: &ExecutorDeps, payload: &Value) -> Result<
     if not_told.is_empty() {
         return Ok(told);
     }
-    Err(failed(format!(
+    Err(HandlerError::Failed(format!(
         "{} of the owners of incident {} could not be told that it missed its SLA {} deadline: {}",
         not_told.len(),
         breach.incident_id,

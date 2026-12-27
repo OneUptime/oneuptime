@@ -608,7 +608,10 @@ async fn an_audit_log_entry_tried_again_is_stored_once() -> TestResult {
     let entries = [entry(first), entry(second)];
     let unheard = try_to_store(&answers_too_late, &entries, 1).await;
     assert!(
-        matches!(unheard, Err(HandlerError::Failed(_))),
+        matches!(
+            unheard,
+            Err(HandlerError::Failed(_) | HandlerError::Caused { .. })
+        ),
         "{unheard:?}"
     );
     let mut waits = 0;

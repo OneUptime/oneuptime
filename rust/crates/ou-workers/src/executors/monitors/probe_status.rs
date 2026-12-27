@@ -583,7 +583,7 @@ pub(super) async fn update_probe_connection_status(
     if not_written.is_empty() {
         return Ok(updated_count);
     }
-    Err(failed(format!(
+    Err(HandlerError::Failed(format!(
         "{} of the probes that connected or disconnected could not be written, and the next run tries again: {}",
         not_written.len(),
         not_written.join("; ")

@@ -1019,10 +1019,14 @@ async fn the_dispatch_job_fails_when_its_jobs_cannot_be_queued() -> TestResult {
         .get_handler(OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME)
         .ok_or("the dispatch job is registered")?;
     match handler.run(dispatch_context()).await {
-        Err(ou_workers::cron::HandlerError::Failed(message)) => {
+        Err(
+            err @ (ou_workers::cron::HandlerError::Failed(_)
+            | ou_workers::cron::HandlerError::Caused { .. }),
+        ) => {
             assert!(
-                message.starts_with("owner notification enqueue failed:"),
-                "{message}"
+                err.message()
+                    .starts_with("owner notification enqueue failed:"),
+                "{err}"
             );
         }
         other => return Err(format!("expected the run to fail, got {other:?}").into()),

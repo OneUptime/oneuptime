@@ -400,7 +400,7 @@ impl DomainJobExecutor for ProbeBehindExecutor {
         let now = now_in_ms();
         let run = update_probes_behind(&self.pool, &self.watchers, now, &ctx.report)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         Ok(JobExecutionResult {
             records_processed: run.written,
             summary: format!(

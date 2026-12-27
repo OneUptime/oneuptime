@@ -419,7 +419,7 @@ impl Notice for IncidentNotices {
             Ok(incident) => incident
                 .decide(deps, self.project_id)
                 .await
-                .map_err(failed)?,
+                .map_err(HandlerError::Failed)?,
             Err(_) => Some(self.notices.clone()),
         };
         let Some(Value::Object(notices)) = notices else {
@@ -484,7 +484,7 @@ impl Notice for MaintenanceNotices {
         };
         record_for_maintenance(&deps.service, &deps.pool, &event)
             .await
-            .map_err(failed)
+            .map_err(HandlerError::Failed)
     }
 }
 

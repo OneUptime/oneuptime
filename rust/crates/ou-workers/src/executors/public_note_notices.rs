@@ -5,7 +5,7 @@
 
 use crate::catalog::{DomainExecutorRegistry, JobDomain};
 use crate::cron::HandlerError;
-use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::support::ExecutorDeps;
 use crate::owed_notices::{register_notice, Notice, Telling};
 use async_trait::async_trait;
 use ou_db_pg::owed_notices::OwedNotice;
@@ -110,8 +110,11 @@ impl Notice for PublicNoteDecided {
 }
 
 fn approvals_of(deps: &ExecutorDeps) -> Result<&dyn PublicNoteApprovals, HandlerError> {
-    (deps.public_note_approvals.as_deref())
-        .ok_or_else(|| failed("nothing here approves public notes, so nobody was asked or told"))
+    (deps.public_note_approvals.as_deref()).ok_or_else(|| {
+        HandlerError::Failed(
+            "nothing here approves public notes, so nobody was asked or told".to_string(),
+        )
+    })
 }
 
 /// Registers both.

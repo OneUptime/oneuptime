@@ -14,7 +14,7 @@ use sqlx::PgPool;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
-use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::support::ExecutorDeps;
 use crate::workspace_summary::SummarySender;
 
 /// What posts as projects' bots for a server: the connections in `pool`, read through
@@ -58,5 +58,5 @@ pub async fn send_workspace_summaries(
     )
     .send_due_summaries(|| !deadline.has_passed())
     .await
-    .map_err(failed)
+    .map_err(HandlerError::Failed)
 }

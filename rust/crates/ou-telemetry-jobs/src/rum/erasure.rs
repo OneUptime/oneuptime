@@ -1183,7 +1183,7 @@ impl DomainJobExecutor for ProcessSessionErasureRequests {
     ) -> Result<JobExecutionResult, HandlerError> {
         let summary = process_pending_erasure_requests(&self.deps, Utc::now())
             .await
-            .map_err(|error| {
+            .map_err(|error: String| {
                 tracing::error!("{PROCESS_SESSION_ERASURE_REQUESTS}: {error}");
                 HandlerError::Failed(format!("{PROCESS_SESSION_ERASURE_REQUESTS}: {error}"))
             })?;

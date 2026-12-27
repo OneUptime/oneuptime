@@ -198,7 +198,7 @@ pub(super) async fn enforce_product_analytics_retention(
     // DDL mutations through the long-timeout client (#16596).
     let ch = &ch_base.reading_from_primary();
     let (ddl_ch, ddl_settings) =
-        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(failed)?;
+        clickhouse_ddl_client_and_settings(ch_base, &deps.env).map_err(HandlerError::Failed)?;
 
     let db = ch.database();
     let cluster_clause = clickhouse_on_cluster_clause(deps, ch).await;

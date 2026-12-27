@@ -75,7 +75,7 @@ impl TableUsageExecutor {
         let pool = &self.deps.pool;
         let projects = projects_to_discover(pool)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let mut queued = 0;
         for project_id in projects {
             if ctx.deadline.has_passed() {

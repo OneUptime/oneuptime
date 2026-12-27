@@ -192,13 +192,16 @@ impl RecordCreatedFollowUpConsumer {
                 }
             }
             FollowUpHandlerKind::RecordChanged => match &self.deps.on_call_policy_starter {
-                Some(starter) => starter.page_for_change(data).await.map_err(failed),
+                Some(starter) => starter
+                    .page_for_change(data)
+                    .await
+                    .map_err(HandlerError::Failed),
                 None => Ok(()),
             },
             FollowUpHandlerKind::DeclaredAlerts => match &self.deps.on_call_policy_starter {
                 Some(starter) => {
                     let moved = starter.go_on_with_declared_alerts(data).await;
-                    moved.map_err(failed)
+                    moved.map_err(HandlerError::Failed)
                 }
                 None => Ok(()),
             },
@@ -505,8 +508,9 @@ impl RecordCreatedFollowUpConsumer {
                     .await
                     .map_err(failed)?;
             if is_privacy_open {
-                return Err(failed(
-                    "no channel hears of a new record whose privacy rules could not be read yet",
+                return Err(HandlerError::Failed(
+                    "no channel hears of a new record whose privacy rules could not be read yet"
+                        .to_string(),
                 ));
             }
             self.tell_channels(&record, &row, is_quiet, this_run).await
@@ -572,7 +576,9 @@ impl RecordCreatedFollowUpConsumer {
         let (Some(timeline), Some(line_id)) =
             (timeline.and_then(find_table), parse_uuid(data, &["lineId"]))
         else {
-            return Err(failed("the job of a state change does not say of which"));
+            return Err(HandlerError::Failed(
+                "the job of a state change does not say of which".to_string(),
+            ));
         };
         let kept = data.get(CREATE_TO_GO_ON_WITH).unwrap_or(&Value::Null);
         let kept = CreateToGoOnWith::deserialize(kept).map_err(failed)?;
@@ -764,7 +770,7 @@ impl RecordCreatedFollowUpConsumer {
         starter
             .is_paged_by_episode(project_id, id)
             .await
-            .map_err(failed)
+            .map_err(HandlerError::Failed)
     }
 
     /// Starts the on-call policies of a new record its create did not: none of an alert whose
@@ -790,7 +796,7 @@ impl RecordCreatedFollowUpConsumer {
                 .start_policies_for_record(table, project_id, id)
                 .await
         };
-        started.map_err(failed)
+        started.map_err(HandlerError::Failed)
     }
 
     /// Tells a new record's chats of it, and then what was said about it meanwhile. When what that
@@ -816,7 +822,7 @@ impl RecordCreatedFollowUpConsumer {
         }
         let waiting = WaitingPosts::OfNewRecord(record);
         let posted = messaging.post_waiting(waiting, is_last_try).await;
-        posted.map_err(failed)?;
+        posted.map_err(HandlerError::Failed)?;
         self.draw_on_call_runs(record).await?;
         // Video calls requested by matching workspace notification rules, after the record's
         // channels, Created card, and held messages (Node's `IncidentService.followUpCreated` /
@@ -855,7 +861,7 @@ impl RecordCreatedFollowUpConsumer {
             is_last_try,
         };
         let announced = self.messaging.announce_record(&new).await;
-        announced.map_err(failed)?;
+        announced.map_err(HandlerError::Failed)?;
         if created.is_some() {
             self.note_created_posted(record).await?;
         }
@@ -881,7 +887,7 @@ impl RecordCreatedFollowUpConsumer {
             return Ok(());
         }
         let started = self.messaging.start_video_calls_for_record(&record).await;
-        started.map_err(failed)
+        started.map_err(HandlerError::Failed)
     }
 
     /// The message that says what a new record is, with its card.
@@ -915,7 +921,7 @@ impl RecordCreatedFollowUpConsumer {
     async fn do_what_is_owed(&self, data: &Value, is_last_try: bool) -> Result<(), HandlerError> {
         if let Some(run_id) = parse_uuid(data, &["runId"]) {
             return match &self.deps.on_call_policy_starter {
-                Some(starter) => starter.draw_run(run_id).await.map_err(failed),
+                Some(starter) => starter.draw_run(run_id).await.map_err(HandlerError::Failed),
                 None => Ok(()),
             };
         }
@@ -924,7 +930,7 @@ impl RecordCreatedFollowUpConsumer {
         };
         let waiting = WaitingPosts::Owed(line);
         let done = self.messaging.post_waiting(waiting, is_last_try).await;
-        done.map_err(failed)
+        done.map_err(HandlerError::Failed)
     }
 
     /// Draws the messages of the runs that page about a record: they waited for its own.
@@ -935,7 +941,10 @@ impl RecordCreatedFollowUpConsumer {
             return Ok(());
         };
         let id = Uuid::parse_str(&record.id).map_err(failed)?;
-        starter.draw_runs_of_record(table, id).await.map_err(failed)
+        starter
+            .draw_runs_of_record(table, id)
+            .await
+            .map_err(HandlerError::Failed)
     }
 
     /// Whether a record with states is in a resolved one.

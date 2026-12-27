@@ -184,9 +184,12 @@ impl MeterTelemetryUsage {
             Ok(lock) => Ok(Some(lock)),
             Err(error) if error.is_timeout() => Ok(None),
             // Valkey could not be asked: the run fails, and says why.
-            Err(error) => Err(HandlerError::Failed(format!(
+            Err(error) => Err(HandlerError::failed_because(
+                format!(
                 "{METER_TELEMETRY_USAGE} could not take the run's lock, so it did not run: {error}"
-            ))),
+            ),
+                &error,
+            )),
         }
     }
 }
@@ -248,9 +251,10 @@ impl DomainJobExecutor for MeterTelemetryUsage {
             tracing::error!("{METER_TELEMETRY_USAGE}: could not release the run's lock: {error}");
         }
         let summary = outcome.map_err(|error| {
-            HandlerError::Failed(format!(
-                "{METER_TELEMETRY_USAGE}: the run failed reading the projects: {error}"
-            ))
+            HandlerError::failed_because(
+                format!("{METER_TELEMETRY_USAGE}: the run failed reading the projects: {error}"),
+                &error,
+            )
         })?;
         let words = format!(
             "{METER_TELEMETRY_USAGE}: {}, {} project(s) counted, {} usage row(s) written, {} failure(s) left for the next run.",

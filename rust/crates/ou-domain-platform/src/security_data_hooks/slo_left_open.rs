@@ -285,7 +285,7 @@ impl DomainJobExecutor for CloseLeftOpen {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let open = LeftOpen::deserialize(&ctx.payload["data"])
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let db = SloRecordsDb {
             service: &self.deps.service,
             pool: &self.deps.pool,

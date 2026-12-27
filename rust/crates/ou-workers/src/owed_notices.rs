@@ -651,7 +651,7 @@ impl Telling<'_> {
     /// its job runs again.
     fn end(self) -> Result<u64, HandlerError> {
         if !self.not_told.is_empty() {
-            return Err(failed(format!(
+            return Err(HandlerError::Failed(format!(
                 "{} of those who are to have the notice {} could not be told: {}",
                 self.not_told.len(),
                 self.name,

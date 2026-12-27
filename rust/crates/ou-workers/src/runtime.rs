@@ -366,7 +366,7 @@ impl DomainJobExecutor for OwnerDispatchJobExecutor {
             .dispatcher
             .dispatch(Utc::now(), &self.enqueuer)
             .await
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            .map_err(|e| HandlerError::caused_by(&e))?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(outcome.dispatched_jobs.len()).unwrap_or(0),
             summary: format!(

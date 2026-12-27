@@ -294,8 +294,8 @@ impl EnterpriseJobExecutor {
     }
 }
 
-fn job_err(err: impl fmt::Display) -> HandlerError {
-    HandlerError::Failed(err.to_string())
+fn job_err(err: impl std::error::Error + 'static) -> HandlerError {
+    HandlerError::caused_by(&err)
 }
 
 /// The project a queued billing job is for: its `data.projectId`, where the billing hooks put
@@ -340,7 +340,7 @@ impl EnterpriseJobExecutor {
                     .audit_recorder
                     .end_sessions_that_ran_out(lengths, now)
                     .await
-                    .map_err(job_err)?;
+                    .map_err(HandlerError::Failed)?;
                 Ok((count, format!("ended {count} expired user session(s)")))
             }
             "AuditLogExport:ExportAuditLogs" => {
@@ -403,7 +403,7 @@ impl EnterpriseJobExecutor {
                     .backups
                     .tick(&self.ctx.env, is_backups_active, now)
                     .await
-                    .map_err(job_err)?;
+                    .map_err(HandlerError::Failed)?;
                 Ok((tick.count(), tick.summary()))
             }
             "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
@@ -444,7 +444,7 @@ impl EnterpriseJobExecutor {
             }
             _ => crate::instance_health::run_instance_health_job(&self.ctx, spec.name, now)
                 .await
-                .map_err(job_err),
+                .map_err(HandlerError::Failed),
         }
     }
 
@@ -460,7 +460,7 @@ impl EnterpriseJobExecutor {
                 let outcome =
                     run_report_user_count(license_store, &self.ctx.license, &self.ctx.env, now)
                         .await
-                        .map_err(job_err)?;
+                        .map_err(HandlerError::Failed)?;
                 Ok((
                     u64::from(outcome.reported),
                     format!(
@@ -582,7 +582,7 @@ impl EnterpriseJobExecutor {
                     let run = billing
                         .report_all(spec.name, &ctx.deadline)
                         .await
-                        .map_err(job_err)?;
+                        .map_err(HandlerError::Failed)?;
                     let done = run.started - run.failed;
                     ctx.report
                         .partial("purchases", run.failed, done, run.first_error.clone());
@@ -597,7 +597,7 @@ impl EnterpriseJobExecutor {
                     let run = billing
                         .sync_all(spec.name, &ctx.deadline)
                         .await
-                        .map_err(job_err)?;
+                        .map_err(HandlerError::Failed)?;
                     let done = run.started - run.failed;
                     ctx.report
                         .partial("purchases", run.failed, done, run.first_error.clone());
@@ -643,7 +643,7 @@ impl EnterpriseJobExecutor {
                 };
                 let run = billing.run_all(&self.ctx.records, spec.name, &ctx.deadline);
                 let run = run.await;
-                let run = run.map_err(job_err)?;
+                let run = run.map_err(HandlerError::Failed)?;
                 let done = run.started - run.failed;
                 ctx.report.partial(
                     "Vercel installations",
@@ -692,7 +692,7 @@ impl EnterpriseJobExecutor {
                         now,
                     )
                     .await
-                    .map_err(job_err)?;
+                    .map_err(HandlerError::Failed)?;
                 (
                     count,
                     format!("reported the active monitors of project {project_id}"),
@@ -712,7 +712,7 @@ impl EnterpriseJobExecutor {
                         &ctx.deadline,
                     )
                     .await
-                    .map_err(job_err)?;
+                    .map_err(HandlerError::Failed)?;
                 (
                     count,
                     format!("reported {count} telemetry metered billing row(s)"),
@@ -735,7 +735,7 @@ impl EnterpriseJobExecutor {
                             &ctx.deadline,
                         )
                         .await
-                        .map_err(job_err)?;
+                        .map_err(HandlerError::Failed)?;
                     let done = run.subscriptions_read.saturating_sub(run.failed);
                     ctx.report
                         .partial("subscriptions", run.failed, done, run.first_error);
@@ -805,7 +805,7 @@ impl EnterpriseJobExecutor {
                             &self.ctx.semaphore,
                         )
                         .await
-                        .map_err(job_err)?;
+                        .map_err(HandlerError::Failed)?;
                     (
                         count,
                         format!("updated team seat count on {count} project(s)"),
@@ -825,7 +825,7 @@ impl EnterpriseJobExecutor {
                 let seats = billing_store
                     .sync_project_seats_locked(project_id, Some(provider), &self.ctx.semaphore)
                     .await
-                    .map_err(job_err)?;
+                    .map_err(HandlerError::Failed)?;
                 (
                     1,
                     format!("synced the seats of project {project_id} to {seats}"),

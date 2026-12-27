@@ -139,7 +139,7 @@ pub(super) async fn all_told(
     if not_told.is_empty() {
         return Ok(told);
     }
-    Err(failed(format!(
+    Err(HandlerError::Failed(format!(
         "{} of the notices that probe {} is {} could not be given: {}",
         not_told.len(),
         probe.id,

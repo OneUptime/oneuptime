@@ -245,7 +245,10 @@ impl DomainJobExecutor for WriteOwedMetricsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         let owed: OwedMetrics = serde_json::from_value(data.clone()).map_err(|error| {
-            HandlerError::Failed(format!("The job does not say what is owed: {error}"))
+            HandlerError::failed_because(
+                format!("The job does not say what is owed: {error}"),
+                &error,
+            )
         })?;
         let Some(clickhouse) = self.deps.clickhouse.clone() else {
             return Err(HandlerError::Failed(

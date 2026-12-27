@@ -276,9 +276,9 @@ impl WorkerJobHandler for TelemetryConsumer {
                 MAX_ZSTD_WINDOW_BYTES,
             )
             .map_err(|err| {
-                HandlerError::Failed(format!(
+                HandlerError::failed_because(format!(
                     "Telemetry ({telemetry_type}): staged payload decompression failed for {key}: {err}"
-                ))
+                ), &err)
             })?;
             (Some(plain), None)
         } else {
@@ -381,10 +381,13 @@ impl TelemetryConsumer {
             (Some(bytes), _) => (Cow::Borrowed(bytes), detect_protobuf(data, bytes)),
             (None, Some(val)) => {
                 let encoded = serde_json::to_vec(val).map_err(|err| {
-                    HandlerError::Failed(format!(
-                        "Telemetry ({}): failed to serialize inline OTLP payload: {err}",
-                        meta.telemetry_type
-                    ))
+                    HandlerError::failed_because(
+                        format!(
+                            "Telemetry ({}): failed to serialize inline OTLP payload: {err}",
+                            meta.telemetry_type
+                        ),
+                        &err,
+                    )
                 })?;
                 (Cow::Owned(encoded), false)
             }
@@ -448,10 +451,13 @@ async fn ingest_otlp_payload(
                 record_clickhouse_backpressure(deps).await;
             }
         }
-        return Err(HandlerError::Failed(format!(
-            "Telemetry ({}): OTLP ingest failed: {err}",
-            meta.telemetry_type
-        )));
+        return Err(HandlerError::failed_because(
+            format!(
+                "Telemetry ({}): OTLP ingest failed: {err}",
+                meta.telemetry_type
+            ),
+            &err,
+        ));
     }
 
     drain_job_wal(deps, ch, &wal_writer, meta).await
@@ -467,10 +473,13 @@ fn open_job_wal(
     let mut batcher_cfg = WalBatcherConfig::new(wal_cfg);
     batcher_cfg.durable_commit_on_accept = false;
     let wal_writer = WalBatchWriter::open(batcher_cfg).map_err(|err| {
-        HandlerError::Failed(format!(
-            "Telemetry ({}): failed to open ephemeral job WAL: {err}",
-            meta.telemetry_type
-        ))
+        HandlerError::failed_because(
+            format!(
+                "Telemetry ({}): failed to open ephemeral job WAL: {err}",
+                meta.telemetry_type
+            ),
+            &err,
+        )
     })?;
     Ok(Arc::new(wal_writer))
 }
@@ -486,10 +495,13 @@ async fn drain_job_wal(
         if is_wal_storage_refusal(&err) {
             record_clickhouse_backpressure(deps).await;
         }
-        return Err(HandlerError::Failed(format!(
-            "Telemetry ({}): ClickHouse drain failed: {err}",
-            meta.telemetry_type
-        )));
+        return Err(HandlerError::failed_because(
+            format!(
+                "Telemetry ({}): ClickHouse drain failed: {err}",
+                meta.telemetry_type
+            ),
+            &err,
+        ));
     }
 
     let stats = wal_writer.stats();
@@ -588,9 +600,10 @@ fn resolve_content_encoding(data: &Value, raw: &[u8]) -> Result<ContentEncoding,
             return Ok(ContentEncoding::Identity);
         }
         return parse_single_encoding(enc).map_err(|err| {
-            HandlerError::Failed(format!(
-                "Telemetry: unsupported contentEncoding '{enc}': {err}"
-            ))
+            HandlerError::failed_because(
+                format!("Telemetry: unsupported contentEncoding '{enc}': {err}"),
+                &err,
+            )
         });
     }
 
@@ -695,17 +708,14 @@ async fn record_clickhouse_backpressure(deps: &ExecutorDeps) {
 /// Reads raw staged bytes from Valkey (binary-safe via `fred`) or `deps.cache`.
 async fn read_staged_body(deps: &ExecutorDeps, key: &str) -> Result<Option<Vec<u8>>, HandlerError> {
     if let Some(valkey) = &deps.valkey {
-        let bytes: Option<Vec<u8>> =
-            valkey.client().get(key).await.map_err(|err| {
-                HandlerError::Failed(format!("Valkey read failed for {key}: {err}"))
-            })?;
+        let bytes: Option<Vec<u8>> = valkey.client().get(key).await.map_err(|err| {
+            HandlerError::failed_because(format!("Valkey read failed for {key}: {err}"), &err)
+        })?;
         return Ok(bytes);
     }
-    let text = deps
-        .cache
-        .get(key)
-        .await
-        .map_err(|err| HandlerError::Failed(format!("Cache read failed for {key}: {err}")))?;
+    let text = deps.cache.get(key).await.map_err(|err| {
+        HandlerError::failed_because(format!("Cache read failed for {key}: {err}"), &err)
+    })?;
     Ok(text.map(String::into_bytes))
 }
 

@@ -424,7 +424,10 @@ impl DomainJobExecutor for SetUpSavedRecordsExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         let mut left: RecordsToSetUp = serde_json::from_value(data.clone()).map_err(|error| {
-            HandlerError::Failed(format!("The job does not say what to set up: {error}"))
+            HandlerError::failed_because(
+                format!("The job does not say what to set up: {error}"),
+                &error,
+            )
         })?;
         let setting_up = SettingUp::new(
             (*self.deps.service).clone(),
@@ -452,7 +455,7 @@ impl DomainJobExecutor for SetUpSavedRecordsExecutor {
             let rest = set_up_saved_records_job(left.kind, later, left.props);
             queue(&self.deps.pool, &rest)
                 .await
-                .map_err(|error| HandlerError::Failed(error.to_string()))?;
+                .map_err(|error| HandlerError::caused_by(&error))?;
         }
         Ok(JobExecutionResult {
             records_processed: set_up,

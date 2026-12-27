@@ -3578,8 +3578,6 @@ rust/crates/ou-workers/src/cron.rs
   EVERY_TWO_MINUTES - leftover
   EVERY_WEEK - leftover
   FnJobHandler - leftover
-  HandlerError::caused_by - leftover
-  HandlerError::failed_because - leftover
   InMemoryServerAlertsCheckStore - leftover
   JobDictionary::handler_count - leftover
   ScheduledJobRegistry - leftover

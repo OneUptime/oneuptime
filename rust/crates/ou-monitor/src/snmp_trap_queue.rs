@@ -469,7 +469,7 @@ impl WorkerJobHandler for WaitingSnmpTraps {
             return Ok(());
         };
         let judged = self.judge(list).await;
-        judged.map_err(|error| HandlerError::Failed(error.to_string()))
+        judged.map_err(|error| HandlerError::caused_by(&error))
     }
 }
 
@@ -490,7 +490,7 @@ impl WorkerJobHandler for SingleTraps {
             .queue
             .push_to_lists(SNMP_TRAP_LISTS_QUEUE, &lists, MAX_WAITING_TRAPS_PER_SENDER)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         say_dropped_traps(&dropped);
         Ok(())
     }

@@ -344,7 +344,7 @@ pub async fn send_sign_in_settings_cleared_email(
                 reason: error.to_string(),
             }
         } else {
-            HandlerError::Failed(error.to_string())
+            HandlerError::caused_by(&error)
         }
     })?;
     let was_sent = mark.is_some_and(|mark| mark == SENT_MARK);

@@ -529,8 +529,10 @@ impl Notice for StoppedByPlan {
         // The project may have changed its plan again: what works on that one is not stopped.
         let now_on = plan_type_of(&plans, plan_id.as_deref()).unwrap_or(to);
         let mut kinds = Vec::new();
-        for kind in credentials_stopped_by_move(&plans, Some(from), to).map_err(failed)? {
-            if !is_on_plan(&plans, kind, now_on).map_err(failed)? {
+        for kind in
+            credentials_stopped_by_move(&plans, Some(from), to).map_err(HandlerError::Failed)?
+        {
+            if !is_on_plan(&plans, kind, now_on).map_err(HandlerError::Failed)? {
                 kinds.push(kind);
             }
         }

@@ -61,9 +61,14 @@ async fn monitors_of_rule(
     rule_id: Uuid,
 ) -> Result<Vec<Uuid>, HandlerError> {
     let Some(rules) = &deps.auto_import_rules else {
-        return Err(failed("This server does not run auto import rules."));
+        return Err(HandlerError::Failed(
+            "This server does not run auto import rules.".to_string(),
+        ));
     };
-    rules.of_rule(project_id, rule_id).await.map_err(failed)
+    rules
+        .of_rule(project_id, rule_id)
+        .await
+        .map_err(HandlerError::Failed)
 }
 
 /// The monitors the rule made from its old template while the change dealt with those `known`,
@@ -91,8 +96,8 @@ pub(super) async fn monitors_made_meanwhile(
     if made.is_empty() || actor.props().is_root || actor.props().is_master_admin {
         return Ok(made);
     }
-    let table =
-        find_table("Monitor").ok_or_else(|| failed("Monitor table missing from schema."))?;
+    let table = find_table("Monitor")
+        .ok_or_else(|| HandlerError::Failed("Monitor table missing from schema.".to_string()))?;
     let query = Map::from_iter([
         ("projectId".to_string(), json!(project_id.to_string())),
         (

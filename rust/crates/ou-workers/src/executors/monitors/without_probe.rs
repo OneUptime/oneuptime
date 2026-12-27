@@ -170,7 +170,7 @@ pub(super) async fn tell_of_monitors_without_probe(
     if not_told.is_empty() {
         return Ok(told);
     }
-    Err(failed(format!(
+    Err(HandlerError::Failed(format!(
         "{} of the notices of monitors without a probe could not be given: {}",
         not_told.len(),
         not_told.join("; ")

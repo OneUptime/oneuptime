@@ -54,9 +54,12 @@ impl DomainJobExecutor for MakeGroupsExecutor {
         if let Some(view_id) = queued_view(&ctx.payload) {
             let made = maker.make_for_view(view_id, DeletedGroups::StayAway).await;
             let made = made.map_err(|error| {
-                HandlerError::Failed(format!(
+                HandlerError::failed_because(
+                    format!(
                     "Cost view {view_id}'s groups could not be made after it was saved: {error}"
-                ))
+                ),
+                    &error,
+                )
             })?;
             return Ok(JobExecutionResult {
                 records_processed: made as u64,
@@ -73,7 +76,7 @@ async fn make_all(
     ctx: &WorkerJobContext,
 ) -> Result<JobExecutionResult, HandlerError> {
     let views = read_made_views(&deps.pool).await.map_err(|error| {
-        HandlerError::Failed(format!("The cost views could not be read: {error}"))
+        HandlerError::failed_because(format!("The cost views could not be read: {error}"), &error)
     })?;
     let projects: Vec<Uuid> = views
         .iter()

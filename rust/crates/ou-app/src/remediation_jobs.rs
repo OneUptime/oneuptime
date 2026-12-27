@@ -148,7 +148,10 @@ impl DomainJobExecutor for SettleStrandedFixes {
         let report = stranded::settle_stranded_suggestions(&services, Utc::now(), &keep_going)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!("The stranded fixes could not be read: {error}"))
+                HandlerError::failed_because(
+                    format!("The stranded fixes could not be read: {error}"),
+                    &error,
+                )
             })?;
         if report.failed > 0 {
             ctx.report.partial(
@@ -182,9 +185,10 @@ impl DomainJobExecutor for VerifyFixes {
         let report = verifier::verify_remediations(&services, Utc::now(), &keep_going)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!(
-                    "The fixes that are being watched could not be read: {error}"
-                ))
+                HandlerError::failed_because(
+                    format!("The fixes that are being watched could not be read: {error}"),
+                    &error,
+                )
             })?;
         if report.errors > 0 {
             ctx.report.partial(
@@ -241,7 +245,10 @@ impl DomainJobExecutor for DecideAgain {
         let deps = &self.0;
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         let job: DecideFixesAgain = serde_json::from_value(data.clone()).map_err(|error| {
-            HandlerError::Failed(format!("The job does not say what happened: {error}"))
+            HandlerError::failed_because(
+                format!("The job does not say what happened: {error}"),
+                &error,
+            )
         })?;
         let locks = Semaphore::from_backend(deps.valkey.as_deref());
         let decided = ou_ai::decide_fixes_again(&deps.pool, &locks, job)
@@ -288,7 +295,10 @@ impl DomainJobExecutor for EvaluateAutonomy {
         let report = adaptive_autonomy::evaluate_all(&services, Utc::now(), &has_time)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!("The projects could not be listed: {error}"))
+                HandlerError::failed_because(
+                    format!("The projects could not be listed: {error}"),
+                    &error,
+                )
             })?;
         if report.failed > 0 {
             ctx.report.partial(

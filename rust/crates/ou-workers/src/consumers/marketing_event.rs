@@ -82,7 +82,10 @@ impl WorkerJobHandler for MarketingEventConsumer {
 
         // Serialize once so the exact body bytes sent are signed.
         let body = serde_json::to_string(event).map_err(|err| {
-            HandlerError::Failed(format!("failed to serialize marketing event: {err}"))
+            HandlerError::failed_because(
+                format!("failed to serialize marketing event: {err}"),
+                &err,
+            )
         })?;
         let signature = sign_marketing_webhook_body(&secret, &body)?;
 
@@ -97,9 +100,12 @@ impl WorkerJobHandler for MarketingEventConsumer {
             .send_measured()
             .await
             .map_err(|err| {
-                HandlerError::Failed(format!(
-                    "Marketing webhook delivery failed for {event_type} ({event_id}): {err}"
-                ))
+                HandlerError::failed_because(
+                    format!(
+                        "Marketing webhook delivery failed for {event_type} ({event_id}): {err}"
+                    ),
+                    &err,
+                )
             })?;
 
         let status = response.status();
@@ -240,10 +246,13 @@ mod tests {
             .is_err());
 
         let mut dead_env = EnvSource::new();
-        dead_env.set("MARKETING_WEBHOOK_URL", "http://127.0.0.1:1/unreachable");
+        dead_env.set(
+            "MARKETING_WEBHOOK_URL",
+            "http://reader:secretpass123@127.0.0.1:1/unreachable",
+        );
         dead_env.set("MARKETING_WEBHOOK_SECRET", "top-secret");
         let c_dead = MarketingEventConsumer::new(test_deps(lazy_pool).with_env(dead_env));
-        assert!(c_dead
+        let transport_err = c_dead
             .run(WorkerJobContext::new(
                 MARKETING_EVENT_HANDLER_NAME,
                 QueueName::MarketingEvent,
@@ -251,7 +260,19 @@ mod tests {
                 JobDeadline::none(),
             ))
             .await
-            .is_err());
+            .err()
+            .ok_or("expected transport failure")?;
+        assert!(
+            !transport_err.causes().is_empty(),
+            "expected reqwest cause chain to be preserved, got: {transport_err:?}"
+        );
+        let stack = crate::job_failures::attempt_stack(
+            1,
+            &transport_err.to_string(),
+            transport_err.causes(),
+        );
+        assert!(stack.contains("Caused by: "), "{stack}");
+        assert!(!stack.contains("secretpass123"), "{stack}");
 
         server.abort();
         Ok(())

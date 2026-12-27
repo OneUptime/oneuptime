@@ -125,7 +125,9 @@ pub(super) async fn tell_owners(
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())
     else {
-        return Err(failed("the job names no incoming call log"));
+        return Err(HandlerError::Failed(
+            "the job names no incoming call log".to_string(),
+        ));
     };
     let pool = &deps.pool;
     let Some(missed) = read_missed_call(pool, &deps.public_base_url(), call_log_id)
@@ -166,7 +168,7 @@ pub(super) async fn tell_owners(
     if not_told.is_empty() {
         return Ok(told);
     }
-    Err(failed(format!(
+    Err(HandlerError::Failed(format!(
         "{} of the owners of incoming call policy {} could not be told of missed call {call_log_id}: {}",
         not_told.len(),
         missed.policy_id,

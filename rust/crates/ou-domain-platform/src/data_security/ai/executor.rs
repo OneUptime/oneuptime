@@ -386,7 +386,7 @@ impl DataSecurityAiExecutor {
         if self.is_data_security_off().await {
             return Ok(done(0, "Data Security is off".into()));
         }
-        let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
+        let failed = |error: sqlx::Error| HandlerError::caused_by(&error);
         let mut ended = 0usize;
         let projects = match name {
             DECIDE_DATA_TYPES_SCHEDULE => {

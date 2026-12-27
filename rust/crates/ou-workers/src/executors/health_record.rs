@@ -87,9 +87,10 @@ where
     let lease = SharedLock::try_hold(&deps.pool, label)
         .await
         .map_err(|err| {
-            HandlerError::Failed(format!(
-                "the instance-health lease ({label}) could not be taken: {err}"
-            ))
+            HandlerError::failed_because(
+                format!("the instance-health lease ({label}) could not be taken: {err}"),
+                &err,
+            )
         })?;
     let Some(lease) = lease else {
         return Ok(None);

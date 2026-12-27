@@ -65,9 +65,10 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
             .sweep_once(Utc::now(), &keep_going)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!(
-                    "The GitHub runs owed an answer could not be read: {error}"
-                ))
+                HandlerError::failed_because(
+                    format!("The GitHub runs owed an answer could not be read: {error}"),
+                    &error,
+                )
             })?;
         if report.failed > 0 {
             ctx.report.partial(
@@ -82,9 +83,12 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
             .sweep_once(Utc::now(), &keep_going)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!(
+                HandlerError::failed_because(
+                    format!(
                     "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
-                ))
+                ),
+                    &error,
+                )
             })?;
         if on_code_hosts.failed > 0 {
             ctx.report.partial(
@@ -129,9 +133,10 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
             .try_revoke_ended(Utc::now())
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!(
-                    "The tokens code fixes were handed could not be read: {error}"
-                ))
+                HandlerError::failed_because(
+                    format!("The tokens code fixes were handed could not be read: {error}"),
+                    &error,
+                )
             })?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
@@ -508,7 +513,7 @@ impl DomainJobExecutor for VerifyFixesInProductionExecutor {
             .verifier
             .verify_all(&|| ctx.deadline.has_passed())
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(report.checked).unwrap_or(u64::MAX),
             summary: report.summary(),
@@ -534,7 +539,7 @@ impl DomainJobExecutor for SyncPullRequestStatesExecutor {
             .sync
             .run(&ctx.deadline)
             .await
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(report.read).unwrap_or(u64::MAX),
             summary: report.summary(),
@@ -663,7 +668,7 @@ async fn has_active_ai_subject_lane_run(
     .bind(insight_id)
     .fetch_one(pool)
     .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+    .map_err(|e| HandlerError::caused_by(&e))?;
     Ok(active)
 }
 
@@ -694,7 +699,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
         if let Some(rid) = run_id {
             let Some(mut run) = QueuedAiRun::load(&self.pool, rid)
                 .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?
+                .map_err(|e| HandlerError::caused_by(&e))?
             else {
                 return Ok(());
             };
@@ -757,7 +762,7 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             .bind(now)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            .map_err(|e| HandlerError::caused_by(&e))?;
 
             let Some(claims) = claims else {
                 return Ok(());

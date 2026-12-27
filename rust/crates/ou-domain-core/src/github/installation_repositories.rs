@@ -241,7 +241,7 @@ impl DomainJobExecutor for UpdateRepositories {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let change = RepositoriesChange::deserialize(&ctx.payload["data"])
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let left = StepsLeft::default();
         change
             .update(&self.store, self.github.as_ref(), true, &left)

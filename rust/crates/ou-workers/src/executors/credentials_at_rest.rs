@@ -604,10 +604,10 @@ fn describe(error: &sqlx::Error, values: &[String]) -> String {
 
 /// A run that could not go on: the next one tries again, and every credential keeps working.
 fn described(error: sqlx::Error) -> HandlerError {
-    HandlerError::Failed(format!(
+    HandlerError::failed_because(format!(
         "{CREDENTIALS_AT_REST_JOB_NAME}: encrypting the credentials stored as written failed; the next run tries again, and every credential keeps working meanwhile: {}",
         describe(&error, &[])
-    ))
+    ), &error)
 }
 
 /// Masks all webhook addresses logged whole across `"WebhookLog"` and

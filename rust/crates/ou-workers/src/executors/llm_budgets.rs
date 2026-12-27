@@ -1283,7 +1283,7 @@ pub async fn evaluate_llm_cost_budgets(
 ) -> Result<JobExecutionResult, HandlerError> {
     let budgets = load_enabled_budgets(&deps.pool)
         .await
-        .map_err(|error| HandlerError::Failed(describe(error)))?;
+        .map_err(|error| HandlerError::caused_by(&error))?;
     // Only the budgets an evaluation stamps: one it skips would keep its project first in line.
     let budgets: Vec<LlmCostBudget> = budgets
         .into_iter()

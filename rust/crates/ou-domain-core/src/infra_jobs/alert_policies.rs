@@ -106,7 +106,7 @@ pub async fn sweep(
         started + Duration::seconds(SWEEP_TIMEOUT_MINUTES * 60 * SOFT_BUDGET_SHARE_PERCENT / 100);
     let policies = policies_to_sync(&deps.pool)
         .await
-        .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        .map_err(|err| HandlerError::caused_by(&err))?;
     let engine = PolicyEngine::new(deps.service.as_ref(), &deps.pool, plans);
     let mut runs: HashMap<Uuid, PolicyRunContext> = HashMap::new();
     let mut order: Vec<Uuid> = Vec::new();
@@ -233,7 +233,7 @@ impl DomainJobExecutor for SyncSavedPolicy {
         } else {
             engine.sync_policy(policy_id, &mut run).await
         };
-        let synced = synced.map_err(|err| HandlerError::Failed(err.to_string()))?;
+        let synced = synced.map_err(|err| HandlerError::caused_by(&err))?;
         Ok(JobExecutionResult {
             records_processed: u64::from(synced.is_some()),
             summary: synced.map_or_else(

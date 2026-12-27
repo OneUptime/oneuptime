@@ -62,7 +62,10 @@ pub(crate) async fn hold_sweep_lock(
         .acquire(&sweep_lock_key(job_name), SWEEP_LOCK_TTL)
         .await
         .map_err(|error| {
-            HandlerError::Failed(format!("{job_name} could not take the sweep lock: {error}"))
+            HandlerError::failed_because(
+                format!("{job_name} could not take the sweep lock: {error}"),
+                &error,
+            )
         })?;
     let Some(lease) = taken else {
         tracing::debug!("{job_name}: skipping tick because another sweep is running");

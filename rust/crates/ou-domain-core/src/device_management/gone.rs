@@ -378,10 +378,10 @@ impl DomainJobExecutor for CloseWhatIsLeft {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let gone = GoneConnection::deserialize(&ctx.payload["data"])
-            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+            .map_err(|error| HandlerError::caused_by(&error))?;
         let (id, pool) = (gone.id(), &self.deps.pool);
         let is_still_gone = gone.is_still_gone(pool).await;
-        if !is_still_gone.map_err(|error| HandlerError::Failed(error.to_string()))? {
+        if !is_still_gone.map_err(|error| HandlerError::caused_by(&error))? {
             return Ok(JobExecutionResult {
                 records_processed: 0,
                 summary: format!("Device management connection {id} is no longer as it was left."),

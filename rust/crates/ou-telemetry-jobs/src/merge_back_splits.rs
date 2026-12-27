@@ -1047,9 +1047,9 @@ impl DomainJobExecutor for MergeBackSplitsExecutor {
                 tracing::error!(
                     "{MERGE_BACK_SPLITS_JOB_NAME}: the sweep stopped; the next run goes on from where it did: {err}"
                 );
-                Err(HandlerError::Failed(format!(
+                Err(HandlerError::failed_because(format!(
                     "{MERGE_BACK_SPLITS_JOB_NAME}: the sweep stopped; the next run goes on from where it did: {err}"
-                )))
+                ), &err))
             }
         }
     }

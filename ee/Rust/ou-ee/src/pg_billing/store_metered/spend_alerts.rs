@@ -374,7 +374,7 @@ impl Notice for TelemetrySpend {
     ) -> Result<(), HandlerError> {
         let (project_id, month) = (self.project_id, self.alert.month());
         let told = told_of_spend(&deps.service, &deps.pool, project_id).await;
-        let Some(told) = told.map_err(failed)? else {
+        let Some(told) = told.map_err(HandlerError::Failed)? else {
             return Ok(());
         };
         let store = PgBillingStore::new(deps.pool.clone());

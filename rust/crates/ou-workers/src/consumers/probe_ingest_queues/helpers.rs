@@ -375,5 +375,5 @@ pub(super) async fn append_xcp_ng_connection_warnings(
 }
 
 pub(super) fn db_err(err: sqlx::Error) -> HandlerError {
-    HandlerError::Failed(err.to_string())
+    HandlerError::caused_by(&err)
 }

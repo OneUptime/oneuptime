@@ -307,7 +307,7 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                 let has_passed = move || deadline.has_passed();
                 let count = claim_and_queue_due_stores(&self.deps.pool, &has_passed)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                    .map_err(|e| HandlerError::caused_by(&e))?;
                 Ok(JobExecutionResult {
                     records_processed: u64::try_from(count).unwrap_or(0),
                     summary: format!("Queued the collection of {count} due stores"),
@@ -378,7 +378,7 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                 };
                 let count = sync_all_bi_connections(reads, chrono::Utc::now(), &ctx.deadline)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                    .map_err(|e| HandlerError::caused_by(&e))?;
                 Ok(JobExecutionResult {
                     records_processed: u64::try_from(count).unwrap_or(0),
                     summary: format!("Read {count} BI tools"),

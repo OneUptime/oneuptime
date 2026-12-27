@@ -167,7 +167,7 @@ impl DomainJobExecutor for TelemetryOfDeletedProjects {
         if cleanup.has_deleted() {
             tracing::info!("{summary}");
         }
-        ended.map_err(|error| {
+        ended.map_err(|error: String| {
             HandlerError::Failed(format!("{DELETE_TELEMETRY_OF_DELETED_PROJECTS}: {error}"))
         })?;
         Ok(JobExecutionResult {

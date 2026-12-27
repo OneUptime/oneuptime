@@ -280,7 +280,7 @@ pub async fn check_for_updates(
         );
         return Ok(0);
     }
-    let github = GitHubUpdateCheck::new(deadline.clone()).map_err(failed)?;
+    let github = GitHubUpdateCheck::new(deadline.clone()).map_err(HandlerError::Failed)?;
     run_update_check(deps, &settings, &github).await
 }
 

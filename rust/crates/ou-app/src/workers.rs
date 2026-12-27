@@ -1269,12 +1269,12 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
             "DataObservability:CheckBiRefreshes" => {
                 check_all_bi_refreshes(&self.pool, &self.writer, retention, now)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                    .map_err(|e| HandlerError::caused_by(&e))?
             }
             "DataObservability:CheckDataProducts" => {
                 check_all_products(&self.pool, &self.writer, retention, now)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                    .map_err(|e| HandlerError::caused_by(&e))?
             }
             "DataObservability:CheckPipelineSchedules" => {
                 let off = self
@@ -1284,12 +1284,12 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
                     .is_some();
                 check_all_pipelines(&self.pool, &self.writer, retention, off, now)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                    .map_err(|e| HandlerError::caused_by(&e))?
             }
             "DataObservability:CompareReconciliations" => {
                 compare_all_reconciliations(&self.pool, &self.writer, retention, now)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                    .map_err(|e| HandlerError::caused_by(&e))?
             }
             _ => 0,
         };

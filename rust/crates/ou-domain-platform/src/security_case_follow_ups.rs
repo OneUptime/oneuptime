@@ -420,7 +420,7 @@ impl DomainJobExecutor for FollowUps {
 }
 
 fn read<T: DeserializeOwned>(ctx: &WorkerJobContext) -> Result<T, HandlerError> {
-    T::deserialize(job_data(ctx)).map_err(|error| HandlerError::Failed(error.to_string()))
+    T::deserialize(job_data(ctx)).map_err(|error| HandlerError::caused_by(&error))
 }
 
 impl FollowUps {

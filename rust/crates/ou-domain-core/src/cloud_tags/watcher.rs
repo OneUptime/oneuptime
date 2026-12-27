@@ -1052,9 +1052,10 @@ impl DomainJobExecutor for WatchCloudTagsExecutor {
         let report = run_all(&self.deps, Utc::now(), ctx)
             .await
             .map_err(|error| {
-                HandlerError::Failed(format!(
-                    "The projects with required tags could not be read: {error}"
-                ))
+                HandlerError::failed_because(
+                    format!("The projects with required tags could not be read: {error}"),
+                    &error,
+                )
             })?;
         run_result(&report)
     }

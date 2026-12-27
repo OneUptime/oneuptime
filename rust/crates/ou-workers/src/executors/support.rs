@@ -663,9 +663,9 @@ pub(crate) async fn may_read(
     }
 }
 
-/// A run that failed with `err`, as the job's own error.
-pub fn failed(err: impl fmt::Display) -> HandlerError {
-    HandlerError::Failed(describe(err))
+/// A run that failed with `err`, keeping the errors that caused it.
+pub fn failed(err: impl std::error::Error + 'static) -> HandlerError {
+    HandlerError::caused_by(&err)
 }
 
 /// What went wrong, in the error's own words (Node's `error.message`).
@@ -880,7 +880,30 @@ mod tests {
 
     #[test]
     fn errors_are_the_jobs_own() {
-        assert_eq!(failed("no"), HandlerError::Failed("no".to_string()));
+        let leaf = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connection refused");
+        let outer = std::io::Error::other(leaf);
+        let caused = failed(outer);
+        assert_eq!(caused.message(), "connection refused");
+        assert!(caused.causes().is_empty());
+
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("error sending request")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let nested = failed(Wrapped(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connection refused",
+        )));
+        assert_eq!(nested.message(), "error sending request");
+        assert_eq!(nested.causes(), ["connection refused".to_string()]);
         assert!(table("ScheduledMaintenance").is_ok());
         assert_eq!(
             table("NoSuchTable").err(),

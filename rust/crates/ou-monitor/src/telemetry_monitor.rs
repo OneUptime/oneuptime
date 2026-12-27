@@ -649,7 +649,7 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
                 self.evaluator
                     .evaluate_due_monitors(now, 100)
                     .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                    .map_err(|err| HandlerError::caused_by(&err))?;
                 Ok(())
             }
         }
@@ -716,7 +716,7 @@ impl DomainJobExecutor for TelemetryMonitorSweepExecutor {
                 .evaluator
                 .evaluate_due_monitors(now, 100)
                 .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+                .map_err(|err| HandlerError::caused_by(&err))?;
             return Ok(JobExecutionResult {
                 records_processed: count as u64,
                 summary: format!(
@@ -728,7 +728,7 @@ impl DomainJobExecutor for TelemetryMonitorSweepExecutor {
             .evaluator
             .enqueue_all_due_monitors(now)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            .map_err(|err| HandlerError::caused_by(&err))?;
         Ok(JobExecutionResult {
             records_processed: count as u64,
             summary: format!("{TELEMETRY_MONITOR_SWEEP_JOB}: enqueued {count} telemetry monitors"),
