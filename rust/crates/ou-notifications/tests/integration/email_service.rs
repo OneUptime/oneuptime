@@ -58,6 +58,7 @@ struct FakeStore {
     fail_result: AtomicBool,
     fail_settings: AtomicBool,
     fail_server_log: AtomicBool,
+    server_log_error: Mutex<Option<String>>,
 }
 
 fn broken(what: &str) -> DbError {
@@ -84,6 +85,9 @@ impl EmailStore for FakeStore {
 
     async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError> {
         self.server_logs.lock().push(row);
+        if let Some(message) = self.server_log_error.lock().clone() {
+            return Err(DbError::Database(message));
+        }
         if self.fail_server_log.load(Ordering::SeqCst) {
             return Err(broken("The server's email log"));
         }
@@ -962,5 +966,34 @@ async fn an_email_for_no_project_or_one_not_blocked_is_sent() -> TestResult {
         .await?;
     assert_eq!(h.store.block_reads.load(Ordering::SeqCst), 1);
     assert_eq!(h.transports.sent.lock().len(), 2);
+    Ok(())
+}
+
+/// A server email log row that could not be written is logged as an error with the reason and
+/// without the recipient's address, while the email itself still goes out (#20689).
+#[tokio::test]
+async fn a_failed_server_email_log_write_is_logged_without_the_recipients_address() -> TestResult {
+    let logs = Logs::capture();
+    let h = harness(ServerEmailEnvironmentReading::default());
+    *h.store.saved.lock() = Some(sendgrid_settings());
+    *h.store.server_log_error.lock() =
+        Some("PostgreSQL restarting while writing Ada@example.com / ada@example.com".to_owned());
+    let mut outgoing = email("<p>Reset</p>");
+    outgoing.to_email = "Ada@example.com".to_owned();
+
+    h.service
+        .send(&outgoing, &EmailSendOptions::default())
+        .await?;
+
+    assert_eq!(h.transports.sent.lock().len(), 1);
+    assert_eq!(h.store.server_logs.lock().len(), 1);
+    let lines = logs.lines();
+    let logged = lines
+        .iter()
+        .find(|line| line.contains("The server's email log could not keep an email's row"))
+        .ok_or("expected server email log failure error in logs")?;
+    assert!(logged.contains("PostgreSQL restarting"), "{logged}");
+    assert!(!logged.contains("ada@example.com"), "{logged}");
+    assert!(!logged.contains("Ada@example.com"), "{logged}");
     Ok(())
 }
