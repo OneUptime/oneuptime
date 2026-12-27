@@ -232,6 +232,11 @@ export default class MonitorTemplateSyncFieldUtil {
         "cloudIdentifier",
         translationKey("OpenStack cloud"),
       ],
+      [MonitorType.VMware]: [
+        "vmwareMonitor",
+        "vcenterIdentifier",
+        translationKey("VMware vCenter"),
+      ],
       [MonitorType.XcpNg]: [
         "xcpNgMonitor",
         "poolIdentifier",
