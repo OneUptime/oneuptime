@@ -100,7 +100,7 @@ fn encode(bytes: &[u8]) -> String {
 }
 
 /// One conversation, from the client's side.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ScramClient {
     mechanism: ScramMechanism,
     username: String,
@@ -108,6 +108,17 @@ pub struct ScramClient {
     nonce: String,
     first_bare: String,
     server_signature: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ScramClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScramClient")
+            .field("mechanism", &self.mechanism)
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("has_server_signature", &self.server_signature.is_some())
+            .finish()
+    }
 }
 
 /// The server's first message, read.
@@ -260,5 +271,18 @@ mod tests {
             .final_message("r=other,s=rQ9ZY3MntBeuP3E1TDVC4w==,i=10000")
             .is_err());
         Ok(())
+    }
+
+    #[test]
+    fn scram_client_debug_redacts_password() {
+        let client = ScramClient::new(
+            ScramMechanism::Sha256,
+            "dbuser",
+            "super-secret-scram-pw",
+            "nonce123",
+        );
+        let dbg = format!("{client:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("super-secret-scram-pw"));
     }
 }

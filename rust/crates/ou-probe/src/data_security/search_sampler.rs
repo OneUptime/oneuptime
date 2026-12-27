@@ -33,7 +33,7 @@ pub(super) const MAPPING_RULES: MappingRules<'static> = MappingRules {
 };
 
 /// Parsed Elasticsearch/OpenSearch connection (`SearchConnection`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SearchConnection {
     /// Cluster base URL with no credentials, query string, fragment, or trailing slash.
     pub base_url: String,
@@ -45,6 +45,24 @@ pub struct SearchConnection {
     pub danger_accept_invalid_certs: bool,
     /// Optional custom PEM CA certificate.
     pub ca_certificate_pem: Option<String>,
+}
+
+impl std::fmt::Debug for SearchConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchConnection")
+            .field("base_url", &self.base_url)
+            .field("is_https", &self.is_https)
+            .field(
+                "authorization",
+                &self.authorization.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "danger_accept_invalid_certs",
+                &self.danger_accept_invalid_certs,
+            )
+            .field("has_ca_certificate_pem", &self.ca_certificate_pem.is_some())
+            .finish()
+    }
 }
 
 pub(super) fn to_api_key_authorization(api_key: &str) -> Result<String, String> {
