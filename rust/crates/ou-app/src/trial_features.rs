@@ -460,9 +460,13 @@ pub(crate) fn register_trial_feature_hooks(
 mod tests {
     use super::*;
     use ou_db_pg::metadata::find_table;
-    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_db_pg::testing::{any_record, store_record};
+    use ou_db_pg::{
+        PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    };
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use uuid::Uuid;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -794,6 +798,136 @@ mod tests {
                 let changed = update(&gate, table, written.clone(), member()).await?;
                 assert_eq!(changed, answer, "{table} {written}");
             }
+        }
+        Ok(())
+    }
+
+    /// What an update says of the kind of the records it writes, and what it leaves to them.
+    #[tokio::test]
+    async fn a_change_that_does_not_say_what_a_record_is_asks_the_record() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let gate: Arc<dyn TrialFeatureGate> = Arc::new(NobodyPays::default());
+        let mut config = PgServiceConfig::default();
+        register_trial_feature_hooks(&mut config.hooks, &gate)?;
+        let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config);
+        let mut owner = member();
+        let everything = UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        };
+        owner
+            .user_tenant_access_permission
+            .insert(PROJECT.to_string(), everything);
+
+        let renamed = json!({ "name": "Orders" });
+        let configured = json!({ "providerConfig": { "host": "sms.example.com" } });
+        let steps = json!({ "monitorSteps": { "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [] } } });
+        let javascript = json!({ "monitorSteps": { "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [], "filters": [{ "checkOn": "JavaScript Expression" }] } } });
+        let stores = Some(TrialHeldBackFeature::DataStores);
+        let providers = Some(TrialHeldBackFeature::SmsAndCallProviders);
+        let code = Some(TrialHeldBackFeature::CustomCodeMonitors);
+        let databases = Some(TrialHeldBackFeature::DatabaseMonitors);
+        let criteria = Some(TrialHeldBackFeature::JavaScriptCriteria);
+        // The records an update writes, by the column that says what they are; what is written;
+        // and the feature a card is asked for.
+        for (table, column, kinds, written, feature) in [
+            ("DataStore", "kind", &["Logs"][..], &renamed, None),
+            ("DataStore", "kind", &["PostgreSQL"], &renamed, stores),
+            (
+                "DataStore",
+                "kind",
+                &["Logs", "PostgreSQL"],
+                &renamed,
+                stores,
+            ),
+            (
+                "ProjectCallSMSConfig",
+                "providerType",
+                &["Twilio"],
+                &configured,
+                None,
+            ),
+            (
+                "ProjectCallSMSConfig",
+                "providerType",
+                &["SMPP"],
+                &renamed,
+                None,
+            ),
+            (
+                "ProjectCallSMSConfig",
+                "providerType",
+                &["SMPP"],
+                &configured,
+                providers,
+            ),
+            (
+                "ProjectCallSMSConfig",
+                "providerType",
+                &["Twilio", "SMPP"],
+                &configured,
+                providers,
+            ),
+            ("Monitor", "monitorType", &["Website"], &steps, None),
+            (
+                "Monitor",
+                "monitorType",
+                &["Synthetic Monitor"],
+                &renamed,
+                None,
+            ),
+            (
+                "Monitor",
+                "monitorType",
+                &["Synthetic Monitor"],
+                &steps,
+                code,
+            ),
+            ("Monitor", "monitorType", &["SQL Query"], &steps, databases),
+            (
+                "Monitor",
+                "monitorType",
+                &["Website", "SQL Query"],
+                &steps,
+                databases,
+            ),
+            (
+                "Monitor",
+                "monitorType",
+                &["Website"],
+                &javascript,
+                criteria,
+            ),
+            (
+                "MonitorTemplate",
+                "monitorType",
+                &["SQL Query"],
+                &steps,
+                databases,
+            ),
+        ] {
+            let descriptor = find_table(table).ok_or("no such table")?;
+            let project = Uuid::parse_str(PROJECT)?;
+            let mut ids = Vec::new();
+            for kind in kinds {
+                let id = Uuid::new_v4();
+                let mut stored = any_record(descriptor, id, project, |column| !column.nullable);
+                stored.insert(column.to_string(), json!(kind));
+                store_record(&pool, table, &stored).await?;
+                ids.push(id);
+            }
+            let query = row(json!({ "_id": { "_type": "Includes", "value": ids } }));
+            let changed = service
+                .update_by(
+                    descriptor,
+                    UpdateBy::new(query, row(written.clone()), owner.clone()),
+                )
+                .await;
+            let expected = match feature {
+                Some(feature) => Err(DbError::PaymentRequired(feature.held_back_message())),
+                None => Ok(u64::try_from(kinds.len())?),
+            };
+            assert_eq!(changed, expected, "{table} {kinds:?} {written}");
         }
         Ok(())
     }
