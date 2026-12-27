@@ -29,7 +29,7 @@ Cliquez sur **Créer : Runbook**, saisissez un **Nom** et, si vous le souhaitez,
 
 ### Ajouter des étapes
 
-Sous **Commencez votre runbook**, choisissez le type de la première étape ; sous la dernière étape, **Ajouter une autre étape** propose les mêmes sept types. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**. Dès que le runbook a une étape, **Ajouter une étape**, en haut de la carte, ajoute une étape Manual.
+Sous **Commencez votre runbook**, choisissez le type de la première étape. Dès que le runbook a une étape, **Ajouter une étape**, sous la dernière, ouvre les mêmes sept types, chacun avec ce qu'il fait : choisissez-en un pour l'ajouter à la fin. Chaque étape s'ouvre avec son **Titre** et ce dont son type a besoin ; le reste, comme sa **Description** et ses délais, est replié sous **Plus de champs**.
 
 ### Ordonner les étapes
 

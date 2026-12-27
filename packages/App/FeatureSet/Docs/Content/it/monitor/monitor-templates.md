@@ -213,7 +213,7 @@ Omettete l'array o impostatelo a `[]` per sincronizzare tutte le impostazioni de
 | Log, Eventi di sicurezza, Tracce, IA / LLM, Metriche, Eccezioni, Profili | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor` (l'intera configurazione del monitor) |
 | Stato della sonda | `probeStatusMonitor.probeIds` |
 
-I monitor dell'infrastruttura (Kubernetes, Container Docker, Host, Container Podman, Proxmox, Docker Swarm, Ceph, Array di storage, Dispositivo IoT) offrono il loro selettore di risorse, i filtri (tutti tranne Host), le query delle metriche e la finestra temporale della query. I loro nomi sono elencati in **Impostazioni di sincronizzazione del modello** su un modello di quel tipo.
+I monitor dell'infrastruttura (Kubernetes, Container Docker, Host, Container Podman, Proxmox, OpenStack, XCP-ng, Docker Swarm, Ceph, Array di storage, Dispositivo IoT) offrono il loro selettore di risorse, i filtri (tutti tranne Host), le query delle metriche e la finestra temporale della query. I loro nomi sono elencati in **Impostazioni di sincronizzazione del modello** su un modello di quel tipo.
 :::
 
 ## Risoluzione dei problemi

@@ -148,7 +148,7 @@ Fyll ut **Vert eller nettverk**, **Port** og **Protokoll** for å avgrense oppta
 
 ### Sjekk grensene
 
-**Flere felt** inneholder **Varighet**, **Pakkegrense** og **Grense for filstørrelse (MB)**. Sammendraget sier når opptaket stopper: `Stopper etter 1 minutt, 100 000 pakker eller 10 MB, det som kommer først.`
+**Flere felt** inneholder **Varighet**, **Pakkegrense** og **Grense for filstørrelse (MB)**. Sammendraget sier når opptaket stopper: «Stopper etter 1 minutt, 100 000 pakker eller 10 MB, det som kommer først.»
 
 ### Klikk Start opptak
 

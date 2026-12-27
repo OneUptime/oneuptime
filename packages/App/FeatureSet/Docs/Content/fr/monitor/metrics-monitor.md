@@ -53,7 +53,7 @@ Dans **Ce qui se passe**, choisissez **Créer une alerte**, **Déclarer un incid
 
 ### Créer le moniteur
 
-Cliquez sur **Créer un moniteur**. Le moniteur s'ouvre sur sa page **Vue d'ensemble**, et sa première évaluation a lieu dans la minute.
+Cliquez sur **Créer un moniteur**. Le moniteur s'ouvre sur sa page **Vue d'ensemble**, et sa première évaluation a lieu dans la minute. La carte en haut de la page trace ce que le moniteur vérifie, tel qu'il le lit, sur les trois dernières heures : la valeur de chaque critère est une ligne sur la requête ou la formule qu'il compare, le côté qui alerte est ombré, et les changements de statut du moniteur ainsi que les incidents et les alertes qu'il ouvre sont marqués sur la chronologie, pour que vous voyiez à quel point la métrique est proche d'alerter. Choisissez une autre plage de temps, faites glisser sur un graphique pour zoomer, ou changez et ajoutez des métriques sur place ; une valeur sur une somme ou un nombre est tracée sur les plages dont les points durent une minute, comme le moniteur les compte.
 :::
 
 ## Ce qu'il interroge

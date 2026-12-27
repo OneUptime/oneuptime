@@ -161,7 +161,7 @@ Agenten bruker OpenTelemetry-mottakeren `docker_stats` mot Docker-socketen hvert
 | `container.restarts.increase` | Omstarter siden agentens forrige måling av containeren, sendt med hver måling. Summen over et vindu er omstartene i det, så varsle på denne i stedet for telleren over hele levetiden. |
 | `container.pids.count` | Oppgaver i containeren. Cgroup-ens pids-kontroller teller tråder så vel som prosesser. |
 
-`container.cpu.throttling_data.throttled_periods` står ikke i listen; spør etter den fra **Avansert**.
+`container.cpu.throttling_data.throttled_periods` står ikke i listen **Docker-måling**; spør etter den fra **Avansert**.
 
 ## Overvåkingskriterier
 

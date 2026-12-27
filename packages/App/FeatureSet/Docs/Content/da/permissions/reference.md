@@ -10,8 +10,8 @@ Hver rolle og hver tilladelse har en række med disse kolonner:
 
 - **Rolle** eller **Tilladelse**: navnet, som dashboardet viser.
 - **Tilladelsesnøgle**: værdien, du bruger med [API'et](/docs/api-reference/api-reference), [CLI'en](/docs/cli/index) og [Terraform-udbyderen](/docs/terraform/index).
-- **Omfang** (kun roller): `Alle, Ejede eller Labels` betyder, at du vælger, hvor langt rollen rækker, når du tildeler den. `Kun hele projektet` betyder, at rollen altid gælder i hele projektet.
-- **Begræns efter labels** (kun tilladelser): `Ja` betyder, at en tildeling af tilladelsen kan begrænses til ressourcer med bestemte labels.
+- **Omfang** (kun roller): »Alle, Ejede eller Labels« betyder, at du vælger, hvor langt rollen rækker, når du tildeler den. »Kun hele projektet« betyder, at rollen altid gælder i hele projektet.
+- **Begræns efter labels** (kun tilladelser): »Ja« betyder, at en tildeling af tilladelsen kan begrænses til ressourcer med bestemte labels.
 - **Beskrivelse**: hvad rollen eller tilladelsen giver lov til.
 
 > [!TIP]

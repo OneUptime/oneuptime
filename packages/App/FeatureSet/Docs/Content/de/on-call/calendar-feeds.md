@@ -184,8 +184,8 @@ Feed-URLs leiten nie um. Sie antworten mit `200` auf jedem Schema, das OneUptime
 Kalender-Apps liefern keine Alarme aus abonnierten Feeds — Google verwirft sie, Apple entfernt sie standardmäßig, Outlook flacht sie ab —, deshalb sendet OneUptime eigene.
 
 :::steps
-1. Öffnen Sie **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed**.
-2. Wählen Sie auf der Karte **Vor Schichten erinnern** Vorlaufzeiten: **1 Woche**, **1 Tag**, **1 Stunde**, **15 Min.** oder, mit **Benutzerdefiniert**, einen eigenen Wert zwischen 15 Minuten und 14 Tagen. Sie können mehrere gleichzeitig wählen.
+1. Öffnen Sie **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft) unter **Bevor meine Bereitschaftsschicht beginnt** oder **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** auf der Karte **Vor Schichten erinnern**.
+2. Wählen Sie Vorlaufzeiten: **1 Woche**, **1 Tag** (standardmäßig an), **1 Stunde**, **15 Min.** oder, mit **Benutzerdefiniert**, einen eigenen Wert zwischen 15 Minuten und 14 Tagen. Sie können mehrere gleichzeitig wählen.
 3. Wählen Sie, wie Erinnerungen Sie erreichen, unter **Bevor meine Bereitschaftsschicht beginnt** in **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft). E-Mail und Push sind standardmäßig an.
 :::
 

@@ -4,7 +4,7 @@ En XCP-ng-monitor övervakar en XCP-ng-pool – dess värdar, VM:ar, lagringsrep
 
 :::cards
 - [Skapa monitorn](#skapa-en-xcp-ng-monitor): Sex steg i instrumentpanelen.
-- [Mallar](#färdiga-larmmallar): Tio färdiga larm, en incident per värd, VM eller lagringsrepository.
+- [Mallar](#färdiga-larmmallar): Tolv färdiga larm, en incident per värd, VM eller lagringsrepository.
 - [Resursidentitet](#resursidentitet): Så riktar du in dig på en värd, VM eller ett lagringsrepository.
 - [Mätvärden](#insamlade-mätvärden): Varje serie som monitorn kan varna på.
 :::

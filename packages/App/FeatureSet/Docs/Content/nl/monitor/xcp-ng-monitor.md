@@ -4,7 +4,7 @@ Een XCP-ng-monitor bewaakt één XCP-ng-pool – zijn hosts, VM's, opslagreposit
 
 :::cards
 - [De monitor maken](#een-xcp-ng-monitor-maken): Zes stappen in het dashboard.
-- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Tien kant-en-klare waarschuwingen, één incident per host, VM of opslagrepository.
+- [Sjablonen](#kant-en-klare-waarschuwingssjablonen): Twaalf kant-en-klare waarschuwingen, één incident per host, VM of opslagrepository.
 - [Resource-identiteit](#resource-identiteit): Hoe u één host, VM of opslagrepository target.
 - [Metrieken](#verzamelde-metrieken): Elke reeks waarop de monitor kan waarschuwen.
 :::

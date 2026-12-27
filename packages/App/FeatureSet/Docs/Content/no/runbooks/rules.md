@@ -81,7 +81,7 @@ Hver betingelse sammenligner én ting ved hendelsen, varselet eller vedlikeholds
 | **Hendelsesetiketter** / **Varseletiketter** | Etikettene på selve hendelsen, varselet eller vedlikeholdshendelsen (for planlagt vedlikehold heter kriteriet også **Hendelsesetiketter**), inkludert dem etikettregler la til ved opprettelsen. |
 | **Monitoretiketter** | Etikettene på monitorene. Gi monitorene dine etiketten `production` eller `staging` for å kjøre et runbook bare i ett miljø. |
 | **Hendelsestittel** / **Varseltittel** | Tittelen (også for planlagt vedlikehold, der dashbordet bruker **Hendelsestittel**). |
-| **Hendelsesbeskrivelse** / **Varselbeskrivelse** | Beskrivelsen (også for planlagt vedlikehold, der dashbordet bruker samme betegnelse). |
+| **Hendelsesbeskrivelse** / **Varselbeskrivelse** / **Hendelsesbeskrivelse** | Beskrivelsen. |
 | **Monitornavn** / **Monitorbeskrivelse** | Navnet eller beskrivelsen til monitorene. |
 
 Velg en operator for hver betingelse:

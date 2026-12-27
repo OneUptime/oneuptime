@@ -148,7 +148,7 @@ Fyll i **Värd eller nätverk**, **Port** och **Protokoll** för att avgränsa i
 
 ### Kontrollera gränserna
 
-**Fler fält** innehåller **Varaktighet**, **Paketgräns** och **Gräns för filstorlek (MB)**. Sammanfattningen säger när inspelningen stoppar: `Stoppar efter 1 minut, 100 000 paket eller 10 MB, beroende på vad som kommer först.`
+**Fler fält** innehåller **Varaktighet**, **Paketgräns** och **Gräns för filstorlek (MB)**. Sammanfattningen säger när inspelningen stoppar: ”Stoppar efter 1 minut, 100 000 paket eller 10 MB, beroende på vad som kommer först.”
 
 ### Klicka på Starta inspelning
 

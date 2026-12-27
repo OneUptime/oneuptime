@@ -10,8 +10,8 @@ Ogni ruolo e ogni autorizzazione ha una riga con queste colonne:
 
 - **Ruolo** o **Autorizzazione**: il nome mostrato dalla dashboard.
 - **Chiave autorizzazione**: il valore da usare con l'[API](/docs/api-reference/api-reference), la [CLI](/docs/cli/index) e il [provider Terraform](/docs/terraform/index).
-- **Ambito** (solo ruoli): `Tutte, Possedute o Etichette` significa che scegli fin dove arriva il ruolo quando lo concedi. `Solo a livello di progetto` significa che il ruolo vale sempre per l'intero progetto.
-- **Limitabile per etichette** (solo autorizzazioni): `Sì` significa che una concessione di questa autorizzazione può essere limitata alle risorse con determinate etichette.
+- **Ambito** (solo ruoli): «Tutte, Possedute o Etichette» significa che scegli fin dove arriva il ruolo quando lo concedi. «Solo a livello di progetto» significa che il ruolo vale sempre per l'intero progetto.
+- **Limitabile per etichette** (solo autorizzazioni): «Sì» significa che una concessione di questa autorizzazione può essere limitata alle risorse con determinate etichette.
 - **Descrizione**: che cosa consente il ruolo o l'autorizzazione.
 
 > [!TIP]

@@ -148,7 +148,7 @@ Compila **Host o rete**, **Porta** e **Protocollo** per restringere la cattura, 
 
 ### Controlla i limiti
 
-**Altri campi** contiene **Durata**, **Limite di pacchetti** e **Limite di dimensione del file (MB)**. Il suo riepilogo dice quando si ferma la cattura: `Si ferma dopo 1 minuto, 100.000 pacchetti o 10 MB, a seconda di cosa avviene prima.`
+**Altri campi** contiene **Durata**, **Limite di pacchetti** e **Limite di dimensione del file (MB)**. Il suo riepilogo dice quando si ferma la cattura: «Si ferma dopo 1 minuto, 100.000 pacchetti o 10 MB, a seconda di cosa avviene prima.»
 
 ### Fai clic su Avvia cattura
 

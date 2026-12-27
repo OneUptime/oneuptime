@@ -10,8 +10,8 @@ Cada rol y cada permiso tiene una fila con estas columnas:
 
 - **Rol** o **Permiso**: el nombre que muestra el panel.
 - **Clave de permiso**: el valor que se usa con la [API](/docs/api-reference/api-reference), la [CLI](/docs/cli/index) y el [proveedor de Terraform](/docs/terraform/index).
-- **Alcance** (solo roles): `Todos, Propios o Etiquetas` significa que eliges hasta dónde llega el rol al concederlo. `Solo a nivel de proyecto` significa que el rol se aplica siempre a todo el proyecto.
-- **Restringir por etiquetas** (solo permisos): `Sí` significa que una concesión de este permiso puede limitarse a los recursos que llevan determinadas etiquetas.
+- **Alcance** (solo roles): «Todos, Propios o Etiquetas» significa que eliges hasta dónde llega el rol al concederlo. «Solo a nivel de proyecto» significa que el rol se aplica siempre a todo el proyecto.
+- **Restringir por etiquetas** (solo permisos): «Sí» significa que una concesión de este permiso puede limitarse a los recursos que llevan determinadas etiquetas.
 - **Descripción**: lo que permite el rol o el permiso.
 
 > [!TIP]

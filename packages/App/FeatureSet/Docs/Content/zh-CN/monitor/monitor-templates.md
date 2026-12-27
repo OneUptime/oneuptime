@@ -213,7 +213,7 @@ flowchart TB
 | 日志、安全事件、追踪、AI / LLM、指标、异常、配置文件 | `logMonitor`, `securityEventsMonitor`, `traceMonitor`, `llmMonitor`, `metricMonitor`, `exceptionMonitor`, `profileMonitor`（监视器的整个配置） |
 | 探测器状态 | `probeStatusMonitor.probeIds` |
 
-基础设施监视器（Kubernetes、Docker 容器、主机、Podman 容器、Proxmox、Docker Swarm、Ceph、存储阵列、IoT 设备）可以保护它们的资源选择器、筛选条件（主机除外）、指标查询和查询时间窗口。这些名称列在该类型模板的 **模板同步设置** 中。
+基础设施监视器（Kubernetes、Docker 容器、主机、Podman 容器、Proxmox、OpenStack、XCP-ng、Docker Swarm、Ceph、存储阵列、IoT 设备）可以保护它们的资源选择器、筛选条件（主机除外）、指标查询和查询时间窗口。这些名称列在该类型模板的 **模板同步设置** 中。
 :::
 
 ## 故障排查

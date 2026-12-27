@@ -184,8 +184,8 @@ Feed-URL-er videresender aldri. De svarer `200` på det skjemaet som når OneUpt
 Kalenderapper leverer ikke alarmer fra abonnerte feeder — Google forkaster dem, Apple fjerner dem som standard, Outlook flater dem ut — så OneUptime sender sine egne.
 
 :::steps
-1. Åpne **Brukerinnstillinger** > **Profil og kalender** > **Kalenderfeed**.
-2. Velg på kortet **Påminn meg før vakter** hvor lang tid i forveien: **1 uke**, **1 dag**, **1 time**, **15 min** eller, med **Egendefinert**, en egen verdi mellom 15 minutter og 14 dager. Du kan velge flere samtidig.
+1. Åpne **Brukerinnstillinger** > **Varslingsinnstillinger** (fanen Vakt) under **Før vakten min starter**, eller **Brukerinnstillinger** > **Profil og kalender** > **Kalenderfeed** på kortet **Påminn meg før vakter**.
+2. Velg hvor lang tid i forveien: **1 uke**, **1 dag** (på som standard), **1 time**, **15 min** eller, med **Egendefinert**, en egen verdi mellom 15 minutter og 14 dager. Du kan velge flere samtidig.
 3. Velg hvordan påminnelser når deg under **Før vakten min starter** på **Brukerinnstillinger** > **Varslingsinnstillinger** (fanen Vakt). E-post og push er på som standard.
 :::
 

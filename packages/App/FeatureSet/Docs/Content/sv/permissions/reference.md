@@ -10,8 +10,8 @@ Varje roll och varje behörighet har en rad med dessa kolumner:
 
 - **Roll** eller **Behörighet**: namnet som instrumentpanelen visar.
 - **Behörighetsnyckel**: värdet du använder med [API:et](/docs/api-reference/api-reference), [CLI:t](/docs/cli/index) och [Terraform-leverantören](/docs/terraform/index).
-- **Omfattning** (endast roller): `Alla, Ägda eller Etiketter` betyder att du väljer hur långt rollen når när du ger den. `Endast hela projektet` betyder att rollen alltid gäller i hela projektet.
-- **Begränsa med etiketter** (endast behörigheter): `Ja` betyder att en tilldelning av behörigheten kan begränsas till resurser med vissa etiketter.
+- **Omfattning** (endast roller): ”Alla, Ägda eller Etiketter” betyder att du väljer hur långt rollen når när du ger den. ”Endast hela projektet” betyder att rollen alltid gäller i hela projektet.
+- **Begränsa med etiketter** (endast behörigheter): ”Ja” betyder att en tilldelning av behörigheten kan begränsas till resurser med vissa etiketter.
 - **Beskrivning**: vad rollen eller behörigheten tillåter.
 
 > [!TIP]

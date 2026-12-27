@@ -4,7 +4,7 @@ Un moniteur XCP-ng surveille un pool XCP-ng – ses hôtes, ses VM, ses référe
 
 :::cards
 - [Créer le moniteur](#créer-un-moniteur-xcp-ng): Six étapes dans le tableau de bord.
-- [Modèles](#modèles-dalerte-prêts-à-lemploi): Dix alertes prêtes à l'emploi, un incident par hôte, VM ou référentiel de stockage.
+- [Modèles](#modèles-dalerte-prêts-à-lemploi): Douze alertes prêtes à l'emploi, un incident par hôte, VM ou référentiel de stockage.
 - [Identité des ressources](#identité-des-ressources): Comment cibler un hôte, une VM ou un référentiel de stockage.
 - [Métriques](#métriques-collectées): Chaque série sur laquelle le moniteur peut alerter.
 :::

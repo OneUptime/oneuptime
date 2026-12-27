@@ -49,7 +49,7 @@ Em **Servidor NTP**, informe o nome do host ou o endereço IP do servidor, como 
 
 ### Dar um nome
 
-O **Nome** é preenchido com o que você informou, como `time.example.com`. Mantenha-o ou informe um seu, como `Servidor de hora GPS`, e clique em **Próximo**.
+O **Nome** é preenchido com o que você informou, como `time.example.com`. Mantenha-o ou informe um seu, como `GPS time server`, e clique em **Próximo**.
 
 ### Testar
 

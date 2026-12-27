@@ -423,7 +423,7 @@ Hvert teams tillatelse rekker til reglene som teamet eier. Den som er med i to t
 Når tilgangen ikke er som du venter:
 
 :::details Noen kan ikke se eller endre noe de burde kunne
-Sjekk at de har godtatt invitasjonen: et ventende teammedlem har ingen tillatelser. Åpne deretter hvert av teamene deres: en blokkering uten etiketter på et hvilket som helst team tar bort evnen, og et omfang Eide eller med etiketter når bare eide eller merkede ressurser. En låst knapp nevner tillatelsen den krever, eller blokkeringen som avviser den. For en privat hendelse, et privat varsel eller en privat episode teller bare tillatelsene til teamene som eier den, og til personene som er oppført som eiere av den: se [Private hendelser, varsler og episoder](/docs/permissions/index#private-hendelser-varsler-og-episoder).
+Sjekk at de har godtatt invitasjonen: et ventende teammedlem har ingen tillatelser. Åpne deretter hvert av teamene deres: en blokkering uten etiketter på et hvilket som helst team tar bort evnen, og et omfang **Eide** eller med etiketter når bare eide eller merkede ressurser. En låst knapp nevner tillatelsen den krever, eller blokkeringen som avviser den. For en privat hendelse, et privat varsel eller en privat episode teller bare tillatelsene til teamene som eier den, og til personene som er oppført som eiere av den: se [Private hendelser, varsler og episoder](/docs/permissions/index#private-hendelser-varsler-og-episoder).
 :::
 
 :::details Noen kan mer enn du venter

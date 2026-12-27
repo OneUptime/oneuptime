@@ -53,7 +53,7 @@ Wählen Sie in **Was passiert** **Warnung erstellen**, **Vorfall melden** oder *
 
 ### Den Monitor erstellen
 
-Klicken Sie auf **Monitor erstellen**. Der Monitor öffnet sich auf seiner Seite **Übersicht**, und seine erste Auswertung läuft innerhalb einer Minute.
+Klicken Sie auf **Monitor erstellen**. Der Monitor öffnet sich auf seiner Seite **Übersicht**, und seine erste Auswertung läuft innerhalb einer Minute. Die Karte oben auf der Seite zeigt, was der Monitor prüft, so wie er es liest, über die letzten drei Stunden: Der Wert jedes Kriteriums ist eine Linie über der Abfrage oder Formel, die es vergleicht, die Seite, auf der es alarmiert, ist schattiert, und die Statusänderungen des Monitors sowie die Vorfälle und Warnungen, die er eröffnet, sind auf der Zeitachse markiert, sodass Sie sehen, wie nah die Metrik an einer Alarmierung ist. Wählen Sie einen anderen Zeitraum, ziehen Sie über ein Diagramm, um hineinzuzoomen, oder ändern und ergänzen Sie Metriken direkt dort; ein Wert zu einer Summe oder Anzahl wird bei Zeiträumen gezeichnet, deren Punkte eine Minute lang sind, so wie der Monitor sie zählt.
 :::
 
 ## Was er abfragt

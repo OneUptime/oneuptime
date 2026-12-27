@@ -1,6 +1,6 @@
 # Runner
 
-**Runbook エージェント** （ダッシュボードでの名前は **Runner** ）は、Runbook の JavaScript、Bash、SSH、kubectl のステップを **自社インフラで** 実行する、小さなセルフホストのプロセスです。OneUptime Worker がスクリプトを実行することはありません。Worker はスクリプトをキューに入れ、ステップの作成者が選んだ Runner が各ジョブを取得して実行し、結果を返します。このページは Runner をインストールして運用する人のためのものです。 Runner を選ばないステップは、設定していれば [プロジェクトのデフォルト Runner](#プロジェクトのデフォルト-runner) で実行されます。設定していなければ、JavaScript のステップは [グローバル Runner](#グローバル-runner) で実行されます。これは OneUptime がすべてのプロジェクトのために動かす Runner です。
+**Runner** （Runbook エージェントとも呼ばれます）は、Runbook の JavaScript、Bash、SSH、kubectl のステップを **自社インフラで** 実行する、小さなセルフホストのプロセスです。OneUptime Worker がスクリプトを実行することはありません。Worker はスクリプトをキューに入れ、ステップの作成者が選んだ Runner が各ジョブを取得して実行し、結果を返します。このページは Runner をインストールして運用する人のためのものです。 Runner を選ばないステップは、設定していれば [プロジェクトのデフォルト Runner](#プロジェクトのデフォルト-runner) で実行されます。設定していなければ、JavaScript のステップは [グローバル Runner](#グローバル-runner) で実行されます。これは OneUptime がすべてのプロジェクトのために動かす Runner です。
 
 :::cards
 - [Runner をインストールする](#runner-をインストールする): ダッシュボードから接続済みのコンテナまで 5 ステップ。

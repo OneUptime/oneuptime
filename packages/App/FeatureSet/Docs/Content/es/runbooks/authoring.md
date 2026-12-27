@@ -29,7 +29,7 @@ Haz clic en **Crear Runbook**, escribe un **Nombre** y, si quieres, una **Descri
 
 ### Añadir pasos
 
-En **Inicia tu runbook**, elige el tipo del primer paso; debajo del último paso, **Añadir otro paso** ofrece los mismos siete tipos. Cada paso se abre con su **Título** y lo que necesita su tipo; el resto, como su **Descripción** y los tiempos de espera, queda plegado en **Más campos**. En cuanto el runbook tiene un paso, **Añadir paso**, en la parte superior de la tarjeta, añade un paso Manual.
+En **Inicia tu runbook**, elige el tipo del primer paso. En cuanto el runbook tiene un paso, **Añadir paso**, debajo del último, abre los mismos siete tipos, cada uno con lo que hace: elige uno para añadirlo al final. Cada paso se abre con su **Título** y lo que necesita su tipo; el resto, como su **Descripción** y los tiempos de espera, queda plegado en **Más campos**.
 
 ### Ordenar los pasos
 

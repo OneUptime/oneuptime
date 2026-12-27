@@ -157,7 +157,7 @@ De agent gebruikt de OpenTelemetry-receiver `docker_stats`, gericht op de Docker
 | `container.restarts.increase` | Herstarts sinds de vorige meting van de container door de agent, met elke meting meegestuurd. De som ervan over een venster is het aantal herstarts daarin, dus waarschuw op deze en niet op het lopende totaal. |
 | `container.pids.count` | Taken in de container. De pids-controller van de cgroup telt threads net zo goed als processen. |
 
-`container.cpu.throttling_data.throttled_periods` staat niet in de lijst; vraag hem op via **Geavanceerd**.
+`container.cpu.throttling_data.throttled_periods` staat niet in de lijst **Podman Metric**; vraag hem op via **Geavanceerd**.
 
 ## Bewakingscriteria
 

@@ -423,7 +423,7 @@ Varje teams behörighet når de regler som teamet äger. Den som är med i två 
 När åtkomsten inte är som du väntar dig:
 
 :::details Någon kan inte se eller ändra något som hen borde kunna
-Kontrollera att hen har accepterat inbjudan: en väntande teammedlem har inga behörigheter. Öppna sedan vart och ett av hens team: en blockering utan etiketter i vilket team som helst tar bort förmågan, och en omfattning Ägda eller med etiketter når bara ägda eller etiketterade resurser. En låst knapp nämner behörigheten den kräver, eller blockeringen som avvisar den. För en privat incident, ett privat larm eller en privat episod räknas bara behörigheterna för de team som äger den och för de personer som anges som dess ägare: se [Privata incidenter, larm och episoder](/docs/permissions/index#privata-incidenter-larm-och-episoder).
+Kontrollera att hen har accepterat inbjudan: en väntande teammedlem har inga behörigheter. Öppna sedan vart och ett av hens team: en blockering utan etiketter i vilket team som helst tar bort förmågan, och en omfattning **Ägda** eller med etiketter når bara ägda eller etiketterade resurser. En låst knapp nämner behörigheten den kräver, eller blockeringen som avvisar den. För en privat incident, ett privat larm eller en privat episod räknas bara behörigheterna för de team som äger den och för de personer som anges som dess ägare: se [Privata incidenter, larm och episoder](/docs/permissions/index#privata-incidenter-larm-och-episoder).
 :::
 
 :::details Någon får göra mer än du väntar dig
