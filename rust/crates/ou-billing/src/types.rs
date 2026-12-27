@@ -61,18 +61,6 @@ pub struct InvoiceCharge<'a> {
     pub amount_in_usd: f64,
 }
 
-/// Optional email delivery settings for a prepaid top-up invoice
-/// (Node's `generateInvoiceAndChargeCustomer` options).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct InvoiceEmailOptions<'a> {
-    /// Whether to email the finalized invoice after payment succeeds.
-    pub send_invoice_by_email: bool,
-    /// Explicit finance/accounting recipient email addresses (falls back to Stripe customer email when empty).
-    pub recipient_emails: &'a [&'a str],
-    /// Project ID for dashboard billing links and logging.
-    pub project_id: Option<&'a str>,
-}
-
 /// Which prepaid balance a recharge tops up (Node's `ProjectBalanceType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MarketplaceBalanceType {
@@ -417,12 +405,6 @@ mod tests {
 
         assert_eq!(MarketplaceBalanceType::Ai.as_str(), "AI");
         assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SmsOrCall");
-        let email_opts = InvoiceEmailOptions {
-            send_invoice_by_email: true,
-            recipient_emails: &["finance@example.com"],
-            project_id: Some("proj-1"),
-        };
-        assert!(email_opts.send_invoice_by_email);
         let mp_recharge = MarketplaceBalanceRecharge {
             project_id: "proj-1",
             balance_type: MarketplaceBalanceType::Ai,

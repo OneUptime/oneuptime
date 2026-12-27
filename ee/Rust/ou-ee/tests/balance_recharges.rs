@@ -1,7 +1,7 @@
 //! A project's prepaid balances are recharged on a live PostgreSQL (#18233): by card, with a
 //! stand-in for Stripe whose answers can be lost, and through a cloud marketplace. Whatever is
-//! lost, and wherever the server ends, the customer is charged once and the balance gets what was
-//! paid for, once.
+//! lost, and wherever the server ends, the customer is charged once, the balance gets what was
+//! paid for, once, and the project is emailed the invoice of what was paid, once (#20894).
 
 #[path = "support/identity.rs"]
 mod identity;
@@ -19,7 +19,7 @@ use ou_ai::store::pg::PgAiStore;
 use ou_app::ai_billing::BillingProviderAiCreditCharger;
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, InvoiceCharge,
-    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
@@ -27,14 +27,18 @@ use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ee::billing::{
     build_pg_billing_router, sign_stripe_webhook_payload, EnterpriseBillingProvider,
-    PgBillingApiState, PgBillingStore, StripeBillingProvider, SETTLE_BALANCE_RECHARGES_JOB,
+    NotificationBillingMailer, PgBillingApiState, PgBillingStore, StripeBillingProvider,
+    SETTLE_BALANCE_RECHARGES_JOB,
 };
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_notifications::email_service::MailService;
+use ou_notifications::owed_emails::send_queued_emails;
 use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
+use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::DomainJobExecutor;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -60,13 +64,17 @@ const BALANCES: [MarketplaceBalanceType; 2] = [
 /// What both balances of the project are at the start.
 const AT_THE_START: i64 = 300;
 
-/// A server of OneUptime Cloud, Stripe, and a project that pays by card.
+/// A server of OneUptime Cloud, Stripe, and a project that pays by card and has its invoices
+/// emailed to its accountants.
 #[derive(Clone)]
 struct World {
     pool: PgPool,
     stripe: StripeInvoices,
     provider: Arc<dyn BillingProvider>,
     cache: Arc<dyn CacheBackend>,
+    /// The mail server, and what sends to it.
+    inbox: TestMail,
+    mail: Arc<MailService>,
     project: Uuid,
 }
 
@@ -75,8 +83,9 @@ impl World {
         let project = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderCustomerId",
-                   "aiCurrentBalanceInUSDCents", "smsOrCallCurrentBalanceInUSDCents")
-               VALUES ($1, 1, 'Acme', 'acme', 'cus_acme', $2, $2)"#,
+                   "aiCurrentBalanceInUSDCents", "smsOrCallCurrentBalanceInUSDCents",
+                   "sendInvoicesByEmail", "financeAccountingEmail")
+               VALUES ($1, 1, 'Acme', 'acme', 'cus_acme', $2, $2, true, 'books@acme.test')"#,
         )
         .bind(project)
         .bind(AT_THE_START)
@@ -86,15 +95,43 @@ impl World {
         let calls = StripeBillingProvider::new("sk_test_acme", Some(stripe.serve().await?))?
             .with_retry_scale_ms(1);
         let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
-        let provider = EnterpriseBillingProvider::new(Arc::new(calls), pool.clone(), None, "")
-            .with_cache(Arc::clone(&cache));
+        let executor = Arc::new(SqlxPgExecutor::new(pool.clone(), None));
+        let inbox = TestMail::default();
+        let mail = inbox.service(Arc::new(PgService::new(
+            executor,
+            PgServiceConfig::default(),
+        )));
+        let mailer = NotificationBillingMailer::new(Arc::clone(&mail));
+        let provider = EnterpriseBillingProvider::new(
+            Arc::new(calls),
+            pool.clone(),
+            Some(Arc::new(mailer)),
+            "https://cloud.test",
+        )
+        .with_cache(Arc::clone(&cache));
         Ok(Self {
             stripe,
             provider: Arc::new(provider),
             cache,
+            inbox,
+            mail,
             project,
             pool,
         })
+    }
+
+    /// The invoices that were emailed so far, in the order of their numbers.
+    async fn emailed(&self) -> TestResult<Vec<String>> {
+        send_queued_emails(&self.pool, &self.mail).await?;
+        let mut emailed = Vec::new();
+        for (to, subject) in self.inbox.taken() {
+            assert_eq!(to, "books@acme.test");
+            let number = subject.strip_prefix("Invoice #");
+            let number = number.and_then(|rest| rest.strip_suffix(" from OneUptime"));
+            emailed.push(number.ok_or(subject.clone())?.to_string());
+        }
+        emailed.sort();
+        Ok(emailed)
     }
 
     async fn ask(
@@ -111,11 +148,6 @@ impl World {
                 customer_id: "cus_acme",
                 item_text: "Balance Recharge",
                 amount_in_usd: usd,
-            },
-            email: InvoiceEmailOptions {
-                project_id: Some(&project),
-                send_invoice_by_email: true,
-                recipient_emails: &[],
             },
             fills_low_balance,
         };
@@ -166,12 +198,14 @@ impl World {
 
     /// Stripe tells this server that `invoice` was paid.
     async fn is_told_of(&self, invoice: &Value) -> TestResult<StatusCode> {
+        let mailer = NotificationBillingMailer::new(Arc::clone(&self.mail));
         let state = PgBillingApiState::new(
             true,
             WEBHOOK_SECRET,
             None,
             Arc::new(PgBillingStore::new(self.pool.clone())),
         )
+        .with_mailer(Some(Arc::new(mailer)))
         .with_cache(Some(Arc::clone(&self.cache)));
         let data = json!({ "object": invoice });
         let body = json!({ "id": "evt_1", "type": "invoice.paid", "data": data }).to_string();
@@ -283,7 +317,7 @@ fn says(answer: &Result<BalanceRecharged, BillingError>, words: &str) -> bool {
 /// An answer is lost at each step, whether Stripe did it or not, and also when the server looks
 /// what became of it. The customer pays when Stripe did the payment, and is told so, or that
 /// nobody knows yet; otherwise nothing of the recharge can be charged later. The balance gets
-/// what was paid, once the job has looked.
+/// what was paid, and the project its invoice, once the job has looked.
 #[tokio::test]
 async fn whatever_answer_is_lost_the_balance_gets_what_was_paid_for_once() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -320,6 +354,7 @@ async fn whatever_answer_is_lost_the_balance_gets_what_was_paid_for_once() -> Te
                     let left = world.stripe.could_still_be_charged();
                     assert!(left.is_empty(), "{what}: {left:?}");
                     assert_eq!(world.job().await?, 0, "{what}: nothing is open any more");
+                    assert_eq!(world.emailed().await?, world.stripe.paid(), "{what}");
                 }
             }
         }
@@ -374,6 +409,7 @@ async fn a_recharge_is_added_when_the_server_ended_after_the_payment() -> TestRe
             assert_eq!(world.job().await?, 0);
             assert_eq!(world.added_to(balance).await?, before + 2000, "{found_by}");
             assert_eq!(world.stripe.taken(), taken + 2000, "{found_by}");
+            assert_eq!(world.emailed().await?, world.stripe.paid(), "{found_by}");
         }
     }
     assert!(world.stripe.could_still_be_charged().is_empty());
@@ -420,6 +456,7 @@ async fn the_same_payment_heard_of_from_all_sides_is_added_once() -> TestResult 
     );
     assert_eq!(world.added_to(balance).await?, 4000);
     assert_eq!(world.stripe.taken(), 4000);
+    assert_eq!(world.emailed().await?, world.stripe.paid());
     Ok(())
 }
 
@@ -652,9 +689,11 @@ async fn a_declined_card_leaves_nothing_that_is_charged_later() -> TestResult {
     assert_eq!(world.job().await?, 1);
     assert!(world.stripe.could_still_be_charged().is_empty());
 
+    assert!(world.emailed().await?.is_empty(), "nothing was paid");
     world.stripe.customer_pays(Pays::OnStripesPage);
     assert_eq!(world.recharge(balance, 20.0).await, credited(20, 2000));
     assert_eq!(world.stripe.taken(), 2000);
+    assert_eq!(world.emailed().await?, world.stripe.paid());
     Ok(())
 }
 
@@ -677,6 +716,7 @@ async fn a_bank_debit_is_added_when_it_is_on_its_way() -> TestResult {
         assert_eq!(world.is_told_of(&arrived).await?, StatusCode::OK);
         assert_eq!(world.added_to(MarketplaceBalanceType::Ai).await?, added);
         assert_eq!(world.stripe.taken(), added);
+        assert_eq!(world.emailed().await?, world.stripe.paid());
     }
     Ok(())
 }
@@ -740,6 +780,7 @@ async fn a_payment_for_a_deleted_project_is_reported_once() -> TestResult {
             .fetch_one(&world.pool)
             .await?;
     assert!(!is_credited);
+    assert!(world.emailed().await?.is_empty());
     Ok(())
 }
 
@@ -779,6 +820,7 @@ async fn a_paid_invoice_says_itself_what_it_was_for() -> TestResult {
             assert_eq!(world.added_to(balance).await?, 2000, "{balance:?}");
         }
         assert_eq!(world.job().await?, 0);
+        assert_eq!(world.emailed().await?, world.stripe.paid());
     }
     Ok(())
 }
@@ -815,7 +857,6 @@ async fn nothing_is_charged_that_cannot_be_written_down() -> TestResult {
             item_text: "Balance Recharge",
             amount_in_usd: 20.0,
         },
-        email: InvoiceEmailOptions::default(),
         fills_low_balance: false,
     };
     let answer = world.provider.recharge_balance(nobody).await;

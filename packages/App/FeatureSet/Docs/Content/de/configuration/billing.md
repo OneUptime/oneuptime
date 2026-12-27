@@ -94,7 +94,7 @@ Die Karte **Gesch채ftsdaten / Rechnungsadresse** enth채lt, was Ihre Rechnungen �
 | Schritt | Felder |
 | --- | --- |
 | **Rechnungsadresse** | **Gesch채ftsdaten / Rechnungsadresse**: der rechtliche Name Ihres Unternehmens, seine Adresse und Steuer- oder USt-IdNr. **Land**: Ihr Rechnungsland. |
-| **Rechnungen** | **E-Mail f체r Finanzen / Buchhaltung**: wohin Rechnungen, Belege und Abrechnungshinweise gehen, mehrere Adressen durch Kommas getrennt. **Rechnungen per E-Mail senden**: jede Rechnung bei Ausstellung dorthin senden. |
+| **Rechnungen** | **E-Mail f체r Finanzen / Buchhaltung**: wohin Rechnungen, Belege und Abrechnungshinweise gehen, mehrere Adressen durch Kommas getrennt. **Rechnungen per E-Mail senden**: jede Rechnung bei Ausstellung dorthin senden, die einer Aufladung, sobald sie bezahlt ist. |
 
 ## Rechnungen
 

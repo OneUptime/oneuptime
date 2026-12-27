@@ -55,7 +55,7 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
 
 const PROJECT_AI_ROW: &str = r#"SELECT "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
-const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "createdOwnerName", "createdOwnerEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 /// TypeORM's `decrement`, as `atomicDecrementColumnValueBy` runs it: the update's version and
 /// time are moved on with it.
@@ -196,8 +196,6 @@ impl ProjectAiStore for PgAiStore {
                 name: row.try_get("name")?,
                 payment_provider_customer_id: row.try_get("paymentProviderCustomerId")?,
                 billing_marketplace: row.try_get("billingMarketplace")?,
-                send_invoices_by_email: row.try_get("sendInvoicesByEmail")?,
-                finance_accounting_email: row.try_get("financeAccountingEmail")?,
                 created_owner_name: row.try_get("createdOwnerName")?,
                 created_owner_email: row.try_get("createdOwnerEmail")?,
             })

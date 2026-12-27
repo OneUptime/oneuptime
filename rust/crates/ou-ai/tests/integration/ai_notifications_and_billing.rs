@@ -267,7 +267,6 @@ async fn insert_project_with_owner(
             "aiDailyTokenLimit", "aiDailySpendLimitInUSD",
             "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt",
             "paymentProviderCustomerId", "billingMarketplace",
-            "sendInvoicesByEmail", "financeAccountingEmail",
             "createdOwnerName", "createdOwnerEmail",
             "failedAiBalanceChargeNotificationSentToOwners",
             "notEnabledAiNotificationSentToOwners"
@@ -281,7 +280,6 @@ async fn insert_project_with_owner(
             $12, $13,
             $14, $15,
             $16, $17,
-            $18, $19,
             false, false
         )"#,
     )
@@ -306,8 +304,6 @@ async fn insert_project_with_owner(
     .bind(ai.ai_daily_spend_limit_reached_at)
     .bind(billing.payment_provider_customer_id.clone())
     .bind(billing.billing_marketplace.clone())
-    .bind(billing.send_invoices_by_email)
-    .bind(billing.finance_accounting_email.clone())
     .bind(billing.created_owner_name.clone())
     .bind(billing.created_owner_email.clone())
     .execute(pool)

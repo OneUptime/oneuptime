@@ -7,10 +7,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ou_ai::billing::{
-    auto_recharge_settings, parse_email_list, AiBilling, AiCreditCharger, AutoRechargeChange,
-    AutoRechargeSettings, AutoRechargeState, ChargeError, CustomerCharge, RechargeGuard,
-    AI_BALANCE_RECHARGE_ITEM, BILLING_NOT_ENABLED_MESSAGE, NO_PAYMENT_METHODS_MESSAGE,
-    NO_PAYMENT_PROVIDER_MESSAGE,
+    auto_recharge_settings, AiBilling, AiCreditCharger, AutoRechargeChange, AutoRechargeSettings,
+    AutoRechargeState, ChargeError, CustomerCharge, RechargeGuard, AI_BALANCE_RECHARGE_ITEM,
+    BILLING_NOT_ENABLED_MESSAGE, NO_PAYMENT_METHODS_MESSAGE, NO_PAYMENT_PROVIDER_MESSAGE,
 };
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject};
 use ou_ai::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails};
@@ -87,8 +86,6 @@ pub fn project(balance: i64, auto: bool) -> InMemoryProject {
             name: Some("Acme".to_string()),
             payment_provider_customer_id: Some("cus_acme".to_string()),
             billing_marketplace: None,
-            send_invoices_by_email: true,
-            finance_accounting_email: Some("AP@acme.test; books@acme.test".to_string()),
             ..ProjectBillingDetails::default()
         },
         ..InMemoryProject::default()
@@ -133,8 +130,6 @@ async fn recharges_by_hand() -> TestResult {
             customer_id: Some("cus_acme".to_string()),
             item: AI_BALANCE_RECHARGE_ITEM,
             amount_in_usd: 20.5,
-            send_invoice_by_email: true,
-            recipient_emails: vec!["ap@acme.test".to_string(), "books@acme.test".to_string()],
             project_id: PROJECT,
             fills_low_balance: false,
         }]
@@ -728,17 +723,5 @@ fn the_guard_names_nodes_keys() {
     assert_eq!(
         RechargeGuard::failure_key(project),
         format!("ai-auto-recharge-failed-{project}")
-    );
-}
-
-#[test]
-fn invoices_go_to_each_address_once() {
-    assert_eq!(parse_email_list(None), Vec::<String>::new());
-    assert_eq!(parse_email_list(Some("")), Vec::<String>::new());
-    assert_eq!(
-        parse_email_list(Some(
-            " AP@acme.test, books@acme.test;ap@acme.test\nother@acme.test "
-        )),
-        vec!["ap@acme.test", "books@acme.test", "other@acme.test"]
     );
 }

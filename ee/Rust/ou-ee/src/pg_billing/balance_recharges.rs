@@ -1,12 +1,15 @@
 //! What the projects' prepaid balances are recharged with by card (#18233). A recharge is written
 //! down before the payment provider is asked to charge it, and once it is known to be paid it is
-//! added to its balance, one time, in the transaction that writes down that it was.
+//! added to its balance, one time, in the transaction that writes down that it was. The same
+//! transaction has its invoice emailed (#20894).
 //!
 //! - It may be known from the payment itself, from Stripe's `invoice.paid`, or from its invoice,
 //!   which is looked up when an answer did not come or this server ended in between: by a job
 //!   ([`SETTLE_BALANCE_RECHARGES_JOB`]), or by the next recharge of the same balance.
 //! - One recharge of a balance is open at a time, and nothing is charged for another meanwhile.
 
+use super::invoice_emails::{EmailedInvoice, InvoiceEmails};
+use super::parse_email_list;
 use super::store_core::pg_billing_err;
 use crate::billing::{BillingError, StripeBillingProvider};
 use crate::server::or_logged;
@@ -22,7 +25,7 @@ use ou_cache::CacheBackend;
 use ou_notifications::sms_or_call_auto_recharge::{add_sms_or_call_balance, SmsOrCallAutoRecharge};
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgExecutor, PgPool};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -54,9 +57,9 @@ const TAKE_OVER: &str = r#"UPDATE "ou_balance_recharges"
  WHERE "project_id" = $1 AND "balance" = $2 AND "settled_at" IS NULL AND "busy_until" <= now()
 RETURNING "id", "amount_in_cents", "customer_id", "started_at""#;
 
-/// Answers the invoice of one that was added to its balance meanwhile.
+/// Answers whether it was added to its balance meanwhile.
 const LET_GO: &str = r#"UPDATE "ou_balance_recharges" SET "busy_until" = now() WHERE "id" = $1
-RETURNING CASE WHEN "credited_at" IS NOT NULL THEN "invoice_id" END"#;
+RETURNING "credited_at" IS NOT NULL"#;
 
 const OPEN: &str = r#"SELECT "project_id", "balance" FROM "ou_balance_recharges"
  WHERE "settled_at" IS NULL AND "busy_until" <= now() ORDER BY "started_at" LIMIT 100"#;
@@ -77,6 +80,10 @@ const CREDITED: &str = r#"SELECT r."amount_in_cents", coalesce(CASE r."balance"
   FROM "ou_balance_recharges" r JOIN "Project" p ON p."_id" = r."project_id"
  WHERE r."id" = $1"#;
 
+/// Whether a project has its invoices emailed, and to whom.
+const INVOICES_BY_EMAIL: &str = r#"SELECT coalesce("sendInvoicesByEmail", false), "financeAccountingEmail"
+  FROM "Project" WHERE "_id" = $1"#;
+
 const NOT_CREDITED: &str =
     r#"UPDATE "ou_balance_recharges" SET "credited_at" = NULL WHERE "id" = $1"#;
 
@@ -86,15 +93,6 @@ const FROM_ITS_INVOICE: &str = r#"INSERT INTO "ou_balance_recharges"
        ("id", "project_id", "balance", "amount_in_cents", "customer_id", "busy_until", "settled_at")
 SELECT $1, "_id", $3, $4, $5, now(), now() FROM "Project" WHERE "_id" = $2
     ON CONFLICT DO NOTHING"#;
-
-/// A recharge that is paid and added to its balance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Paid {
-    /// Its invoice at Stripe.
-    pub(super) invoice_id: String,
-    /// What it added, and what the balance is now.
-    pub(super) recharged: BalanceRecharged,
-}
 
 /// An open recharge that is this server's to look up.
 struct Open {
@@ -109,14 +107,25 @@ pub(super) struct BalanceRecharges {
     pool: PgPool,
     /// Where Auto Recharge remembers that a recharge failed.
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    /// What emails the invoices.
+    emails: Option<InvoiceEmails>,
 }
 
 impl BalanceRecharges {
-    pub(super) fn new(pool: PgPool, cache: Option<Arc<dyn CacheBackend>>) -> Self {
-        Self { pool, cache }
+    pub(super) fn new(
+        pool: PgPool,
+        cache: Option<Arc<dyn CacheBackend>>,
+        emails: Option<InvoiceEmails>,
+    ) -> Self {
+        Self {
+            pool,
+            cache,
+            emails,
+        }
     }
 
-    /// Charges a recharge and adds it to its balance.
+    /// Charges a recharge, adds it to its balance, and answers what it added and what the balance
+    /// is now.
     ///
     /// An earlier one that is open is looked up first. When it was paid it counts as this one, if
     /// it is of the same amount or this one only fills a low balance up: whoever was told that
@@ -126,7 +135,7 @@ impl BalanceRecharges {
         &self,
         stripe: &StripeBillingProvider,
         wanted: &BalanceRecharge<'_>,
-    ) -> Result<Paid, BillingError> {
+    ) -> Result<BalanceRecharged, BillingError> {
         let project_id = Uuid::parse_str(wanted.project_id)
             .map_err(|_| BillingError::BadData("Invalid project ID".to_string()))?;
         let balance = wanted.balance.as_str();
@@ -137,9 +146,9 @@ impl BalanceRecharges {
             let earlier = self.take_over(project_id, balance).await;
             if let Some(earlier) = earlier.map_err(not_begun)? {
                 let settled = self.settle(stripe, project_id, balance, &earlier).await?;
-                if let Some(paid) = settled {
+                if let Some(recharged) = settled {
                     if wanted.fills_low_balance || earlier.amount_in_cents == cents {
-                        return Ok(paid);
+                        return Ok(recharged);
                     }
                     let usd = earlier.amount_in_cents as f64 / 100.0;
                     return Err(BillingError::BadData(format!(
@@ -162,7 +171,7 @@ impl BalanceRecharges {
             ],
         };
         let NotPaid { why, is_taken_back } = match stripe.charge_prepaid(&prepaid).outside().await {
-            Ok(invoice_id) => return self.add(id, invoice_id).await,
+            Ok(invoice) => return self.add(id, &invoice).await,
             Err(not_paid) => not_paid,
         };
         if is_taken_back {
@@ -170,10 +179,14 @@ impl BalanceRecharges {
             return Err(why);
         }
         // Stripe may have told this server meanwhile that it was paid.
-        match self.let_go(id).await {
-            Some(invoice_id) => self.add(id, invoice_id).await,
-            None => Err(why),
-        }
+        let is_added = self.let_go(id).await;
+        let added = if is_added {
+            let read = what_was_added(id, &self.pool).await;
+            or_logged(read, "What a balance recharge added is not told").flatten()
+        } else {
+            None
+        };
+        added.ok_or(why)
     }
 
     /// Finds out what became of the open recharges that nobody is busy with, the oldest first, and
@@ -235,7 +248,8 @@ impl BalanceRecharges {
                 .execute(&self.pool)
                 .await?;
         }
-        self.credit(id, invoice_id).await?;
+        self.credit(id, &EmailedInvoice::of(invoice_id, invoice))
+            .await?;
         Ok(())
     }
 
@@ -289,13 +303,13 @@ impl BalanceRecharges {
         project_id: Uuid,
         balance: &str,
         recharge: &Open,
-    ) -> Result<Option<Paid>, BillingError> {
+    ) -> Result<Option<BalanceRecharged>, BillingError> {
         let looked_up = stripe
             .settle_prepaid(recharge.id, &recharge.customer_id, recharge.started_at)
             .outside()
             .await;
         match looked_up {
-            Ok(Settled::Paid(invoice_id)) => self.add(recharge.id, invoice_id).await.map(Some),
+            Ok(Settled::Paid(invoice)) => self.add(recharge.id, &invoice).await.map(Some),
             Ok(Settled::TakenBack) => {
                 self.taken_back(recharge.id).await;
                 self.forget_failure(project_id, balance).await;
@@ -310,17 +324,16 @@ impl BalanceRecharges {
     }
 
     /// Adds a paid recharge to its balance, for somebody who is told how that went.
-    async fn add(&self, id: Uuid, invoice_id: String) -> Result<Paid, BillingError> {
-        let said = match self.credit(id, &invoice_id).await {
-            Ok(Some(recharged)) => {
-                return Ok(Paid {
-                    invoice_id,
-                    recharged,
-                })
-            }
+    async fn add(
+        &self,
+        id: Uuid,
+        invoice: &EmailedInvoice,
+    ) -> Result<BalanceRecharged, BillingError> {
+        let said = match self.credit(id, invoice).await {
+            Ok(Some(recharged)) => return Ok(recharged),
             Ok(None) => BillingError::BadData(PAID_FOR_A_DELETED_PROJECT.to_string()),
             Err(error) => {
-                tracing::error!(%error, "Invoice {invoice_id} is paid, and could not be added to the balance it recharges: this is tried again");
+                tracing::error!(%error, "Invoice {} is paid, and could not be added to the balance it recharges: this is tried again", invoice.id);
                 BillingError::PaymentOutcomeUnknown(PAID_NOT_ADDED.to_string())
             }
         };
@@ -328,17 +341,18 @@ impl BalanceRecharges {
         Err(said)
     }
 
-    /// Adds a paid recharge to its balance unless that was done before, and answers what it added
-    /// and what the balance is now; `None` without the recharge or its project.
+    /// Adds a paid recharge to its balance and has its invoice emailed, unless that was done
+    /// before, and answers what it added and what the balance is now; `None` without the recharge
+    /// or its project.
     async fn credit(
         &self,
         id: Uuid,
-        invoice_id: &str,
+        invoice: &EmailedInvoice,
     ) -> Result<Option<BalanceRecharged>, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
         let due: Option<(Uuid, String, i64)> = sqlx::query_as(CREDIT)
             .bind(id)
-            .bind(invoice_id)
+            .bind(&invoice.id)
             .fetch_optional(&mut *transaction)
             .await?;
         if let Some((project_id, balance, cents)) = &due {
@@ -348,25 +362,64 @@ impl BalanceRecharges {
                 add_sms_or_call_balance(&mut transaction, *project_id, *cents).await?;
             }
         }
-        let credited: Option<(i64, i64)> = sqlx::query_as(CREDITED)
-            .bind(id)
-            .fetch_optional(&mut *transaction)
-            .await?;
-        if let (Some((project_id, ..)), None) = (&due, credited) {
-            tracing::error!("Invoice {invoice_id} is paid, and project {project_id}, whose balance it recharges, is deleted: give the payment back at Stripe");
-            let not_credited = sqlx::query(NOT_CREDITED).bind(id);
-            not_credited.execute(&mut *transaction).await?;
+        let credited = what_was_added(id, &mut *transaction).await?;
+        match (&due, credited) {
+            (Some((project_id, ..)), None) => {
+                tracing::error!("Invoice {} is paid, and project {project_id}, whose balance it recharges, is deleted: give the payment back at Stripe", invoice.id);
+                let not_credited = sqlx::query(NOT_CREDITED).bind(id);
+                not_credited.execute(&mut *transaction).await?;
+            }
+            (Some((project_id, ..)), Some(_)) => {
+                or_logged(
+                    self.owe_invoice(&mut transaction, *project_id, invoice)
+                        .await,
+                    format_args!(
+                        "Invoice {} of a balance recharge is not emailed",
+                        invoice.id
+                    ),
+                );
+            }
+            (None, _) => {}
         }
         transaction.commit().await?;
         if let Some((project_id, balance, _)) = due {
             self.forget_failure(project_id, &balance).await;
         }
-        Ok(credited.map(
-            |(amount_in_cents, balance_in_cents)| BalanceRecharged::Credited {
-                amount_in_cents,
-                balance_in_cents,
-            },
-        ))
+        Ok(credited)
+    }
+
+    /// Has the invoice of a recharge emailed once `added`, which adds it to its balance, is
+    /// committed, where the project has its invoices emailed. An error leaves `added` as it was:
+    /// the recharge is added whatever becomes of its invoice.
+    async fn owe_invoice(
+        &self,
+        added: &mut PgConnection,
+        project_id: Uuid,
+        invoice: &EmailedInvoice,
+    ) -> Result<(), String> {
+        let Some(emails) = &self.emails else {
+            return Ok(());
+        };
+        let failed = |error: sqlx::Error| error.to_string();
+        let mut write = added.begin().await.map_err(failed)?;
+        let (is_asked_for, recipients): (bool, Option<String>) = sqlx::query_as(INVOICES_BY_EMAIL)
+            .bind(project_id)
+            .fetch_one(&mut *write)
+            .await
+            .map_err(failed)?;
+        if is_asked_for {
+            let recipients = parse_email_list(recipients.as_deref().unwrap_or_default());
+            emails
+                .owe(
+                    &mut write,
+                    invoice,
+                    recipients,
+                    Some(project_id),
+                    Utc::now(),
+                )
+                .await?;
+        }
+        write.commit().await.map_err(failed)
     }
 
     /// Nothing of a recharge is left at Stripe that could be paid.
@@ -378,14 +431,15 @@ impl BalanceRecharges {
         );
     }
 
-    /// Leaves an open recharge to whoever looks it up next. Answers its invoice when it was added
-    /// to its balance meanwhile.
-    async fn let_go(&self, id: Uuid) -> Option<String> {
+    /// Leaves an open recharge to whoever looks it up next, and answers whether it was added to
+    /// its balance meanwhile.
+    async fn let_go(&self, id: Uuid) -> bool {
         let left = sqlx::query_scalar(LET_GO).bind(id);
         or_logged(
             left.fetch_one(&self.pool).await,
             format_args!("Balance recharge {id} is looked up in ten minutes only"),
-        )?
+        )
+        .unwrap_or(false)
     }
 
     /// Lets Auto Recharge charge again: it is known now what became of the recharge that it waits
@@ -403,6 +457,24 @@ impl BalanceRecharges {
             );
         }
     }
+}
+
+/// What a recharge added to its balance, and what the balance is now; `None` without the recharge
+/// or its project.
+async fn what_was_added(
+    id: Uuid,
+    read: impl PgExecutor<'_>,
+) -> Result<Option<BalanceRecharged>, sqlx::Error> {
+    let credited: Option<(i64, i64)> = sqlx::query_as(CREDITED)
+        .bind(id)
+        .fetch_optional(read)
+        .await?;
+    Ok(credited.map(
+        |(amount_in_cents, balance_in_cents)| BalanceRecharged::Credited {
+            amount_in_cents,
+            balance_in_cents,
+        },
+    ))
 }
 
 /// What is said when a recharge could not be written down, and so was not charged.

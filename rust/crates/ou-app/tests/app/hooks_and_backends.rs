@@ -55,10 +55,10 @@ use ou_app::telemetry_import::ServerTelemetryImporter;
 use ou_base_api::InMemoryAuthResolver;
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+    InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{
     AtomicCacheBackend, AttemptPace, CacheBackend, DistributedLock, FailedSignInBound,
@@ -972,8 +972,6 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
             customer_id: None,
             item: "AI",
             amount_in_usd: 10.0,
-            send_invoice_by_email: false,
-            recipient_emails: Vec::new(),
             fills_low_balance: false,
         })
         .await;
@@ -1101,7 +1099,6 @@ async fn ai_billing_and_billing_provider_relay_cover_all_error_mappings_and_forw
                     item_text: "Item",
                     amount_in_usd: 10.0,
                 },
-                email: InvoiceEmailOptions::default(),
                 fills_low_balance: false,
             })
             .await?,

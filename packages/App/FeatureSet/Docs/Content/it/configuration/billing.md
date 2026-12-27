@@ -94,7 +94,7 @@ La scheda **Dettagli aziendali / Indirizzo di fatturazione** contiene ciò che l
 | Passaggio | Campi |
 | --- | --- |
 | **Indirizzo di fatturazione** | **Dettagli aziendali / Indirizzo di fatturazione**: la ragione sociale dell'azienda, l'indirizzo e la partita IVA o il codice fiscale. **Paese**: il tuo paese di fatturazione. |
-| **Fatture** | **Email amministrazione / contabilità**: dove vanno fatture, ricevute e avvisi di fatturazione, più indirizzi separati da virgole. **Invia le fatture via email**: inviare lì ogni fattura appena viene emessa. |
+| **Fatture** | **Email amministrazione / contabilità**: dove vanno fatture, ricevute e avvisi di fatturazione, più indirizzi separati da virgole. **Invia le fatture via email**: inviare lì ogni fattura appena viene emessa, e quella di una ricarica una volta pagata. |
 
 ## Fatture
 

@@ -19,9 +19,7 @@ pub use crate::pg_billing::*;
 pub use crate::stripe_api::{
     PAYMENT_READ_MAX_RETRIES, PAYMENT_READ_MAX_RETRY_DELAY_MS, STRIPE_NETWORK_RETRY_DELAY_MS,
 };
-pub use crate::stripe_calls::{
-    StripeInvoiceEmailDetails, NO_PAYMENT_METHODS_MESSAGE, PAYMENT_METHOD_TYPES,
-};
+pub use crate::stripe_calls::{NO_PAYMENT_METHODS_MESSAGE, PAYMENT_METHOD_TYPES};
 /// The billing provider's contract and its types are the Community
 /// Edition's (`ou-billing`, Node's `Common/Server/Types/Billing`), which core
 /// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
@@ -29,10 +27,10 @@ pub use crate::stripe_calls::{
 pub use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription,
     ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, LiveUsageAuthorization,
-    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
-    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
-    PlanSubscription, ProductType, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
+    InvoiceCharge, InvoicePaymentResult, LiveUsageAuthorization, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredSubscription,
+    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
+    ProductType, ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionPlan, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusEntry, SubscriptionStatusPage,
 };
@@ -230,14 +228,6 @@ impl StripeBillingProvider {
         self
     }
 
-    /// Reads full Stripe invoice metadata for composing an `Invoice.hbs` email.
-    pub async fn get_invoice_email_details(
-        &self,
-        invoice_id: &str,
-    ) -> Result<StripeInvoiceEmailDetails, BillingError> {
-        self.api().get_invoice_email_details(invoice_id).await
-    }
-
     /// Charges `charge` on an invoice of its own, answered by its ID, or takes that back
     /// ([`Self::charge_prepaid`]). Nobody writes down what it was for: a balance is recharged
     /// with [`BillingProvider::recharge_balance`].
@@ -250,8 +240,10 @@ impl StripeBillingProvider {
             charge,
             metadata: &[],
         };
-        let paid = self.charge_prepaid(&prepaid).await;
-        paid.map_err(|not_paid| not_paid.why)
+        match self.charge_prepaid(&prepaid).await {
+            Ok(invoice) => Ok(invoice.id),
+            Err(not_paid) => Err(not_paid.why),
+        }
     }
 
     /// Lists paid invoices for `customer_id`, newest first (up to 20 pages of 100,

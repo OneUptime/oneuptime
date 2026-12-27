@@ -24,10 +24,10 @@ use axum::http::StatusCode;
 use axum::Router;
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingSubscription, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+    InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
+    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusPage,
 };
 use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
 use ou_db_pg::testing::owed_notices;
@@ -76,9 +76,7 @@ struct Charged {
     customer_id: String,
     item: String,
     amount_in_usd: f64,
-    send_invoice_by_email: bool,
-    recipient_emails: Vec<String>,
-    project_id: Option<String>,
+    project_id: String,
 }
 
 /// A top-up the fake marketplace was asked to bill.
@@ -240,31 +238,26 @@ impl BillingProvider for FakePayments {
     }
     async fn generate_invoice_and_charge_customer(
         &self,
-        charge: InvoiceCharge<'_>,
+        _: InvoiceCharge<'_>,
     ) -> Result<(), BillingError> {
-        self.generate_invoice_and_charge_customer_with_email(charge, None)
-            .await
+        Err(BillingError::NotEnabled)
     }
-    async fn generate_invoice_and_charge_customer_with_email(
+    async fn recharge_balance(
         &self,
-        charge: InvoiceCharge<'_>,
-        email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
+        recharge: BalanceRecharge<'_>,
+    ) -> Result<BalanceRecharged, BillingError> {
+        assert_eq!(recharge.balance, MarketplaceBalanceType::SmsOrCall);
+        self.fills_low_balance
+            .lock()
+            .push(recharge.fills_low_balance);
+        if let Some(answer) = self.keeps_records.lock().clone() {
+            return answer;
+        }
         let charged = Charged {
-            customer_id: charge.customer_id.to_string(),
-            item: charge.item_text.to_string(),
-            amount_in_usd: charge.amount_in_usd,
-            send_invoice_by_email: email.is_some_and(|email| email.send_invoice_by_email),
-            recipient_emails: email
-                .map(|email| {
-                    email
-                        .recipient_emails
-                        .iter()
-                        .map(|e| e.to_string())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            project_id: email.and_then(|email| email.project_id.map(str::to_string)),
+            customer_id: recharge.charge.customer_id.to_string(),
+            item: recharge.charge.item_text.to_string(),
+            amount_in_usd: recharge.charge.amount_in_usd,
+            project_id: recharge.project_id.to_string(),
         };
         self.tries.lock().push(charged.clone());
         let takes = *self.charge_takes.lock();
@@ -279,22 +272,7 @@ impl BillingProvider for FakePayments {
             });
         }
         self.charged.lock().push(charged);
-        Ok(())
-    }
-    async fn recharge_balance(
-        &self,
-        recharge: BalanceRecharge<'_>,
-    ) -> Result<BalanceRecharged, BillingError> {
-        assert_eq!(recharge.balance, MarketplaceBalanceType::SmsOrCall);
-        self.fills_low_balance
-            .lock()
-            .push(recharge.fills_low_balance);
-        if let Some(answer) = self.keeps_records.lock().clone() {
-            return answer;
-        }
-        self.generate_invoice_and_charge_customer_with_email(recharge.charge, Some(recharge.email))
-            .await
-            .map(|()| BalanceRecharged::Charged)
+        Ok(BalanceRecharged::Charged)
     }
     async fn record_marketplace_balance_recharge(
         &self,
@@ -404,12 +382,11 @@ impl World {
                    "smsOrCallCurrentBalanceInUSDCents", "enableAutoRechargeSmsOrCallBalance",
                    "autoRechargeSmsOrCallByBalanceInUSD",
                    "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
-                   "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail",
-                   "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail",
+                   "paymentProviderCustomerId", "billingMarketplace",
+                   "createdOwnerName", "createdOwnerEmail",
                    "lowCallAndSMSBalanceNotificationSentToOwners", "version"
-               ) VALUES ($1, 'Acme', $2, TRUE, TRUE, $3, TRUE, 25, 10, $4, $5, TRUE,
-                         'Finance@Acme.test; ap@acme.test', 'Jane Doe', 'jane@acme.test',
-                         TRUE, 1)"#,
+               ) VALUES ($1, 'Acme', $2, TRUE, TRUE, $3, TRUE, 25, 10, $4, $5,
+                         'Jane Doe', 'jane@acme.test', TRUE, 1)"#,
         )
         .bind(project_id)
         .bind(project_id.to_string())
@@ -693,10 +670,10 @@ async fn seed_owner(pool: &PgPool, project_id: Uuid) -> Result<(), BoxError> {
 }
 
 /// An empty balance with Auto Recharge on is charged once - what Auto Recharge adds, invoiced
-/// "SMS or Call Balance Recharge" to the finance addresses as the project asks - and the SMS goes
-/// out, paid from the balance it added. The credit re-arms the owners' balance notices, no owner
-/// is emailed about a recharge nobody pressed anything for, and the operator's Slack channel hears
-/// of the refill. A message the balance pays for asks for no recharge.
+/// "SMS or Call Balance Recharge" - and the SMS goes out, paid from the balance it added. The
+/// credit re-arms the owners' balance notices, no owner is emailed about a recharge nobody pressed
+/// anything for, and the operator's Slack channel hears of the refill. A message the balance pays
+/// for asks for no recharge.
 #[tokio::test]
 async fn an_empty_balance_with_auto_recharge_on_is_charged_once_and_the_sms_goes_out() -> TestResult
 {
@@ -713,9 +690,7 @@ async fn an_empty_balance_with_auto_recharge_on_is_charged_once_and_the_sms_goes
             customer_id: CUSTOMER.to_string(),
             item: SMS_OR_CALL_BALANCE_RECHARGE_ITEM.to_string(),
             amount_in_usd: 25.0,
-            send_invoice_by_email: true,
-            recipient_emails: vec!["finance@acme.test".to_string(), "ap@acme.test".to_string()],
-            project_id: Some(world.project_id.to_string()),
+            project_id: world.project_id.to_string(),
         }]
     );
     assert_eq!(world.payments.marketplace.lock().len(), 0);

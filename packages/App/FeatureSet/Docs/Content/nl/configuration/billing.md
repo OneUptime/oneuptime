@@ -94,7 +94,7 @@ De kaart **Bedrijfsgegevens / factuuradres** bevat wat uw facturen over u zeggen
 | Stap | Velden |
 | --- | --- |
 | **Factuuradres** | **Bedrijfsgegevens / factuuradres**: de juridische naam van uw bedrijf, het adres en het btw- of belastingnummer. **Land**: uw factuurland. |
-| **Facturen** | **E-mail financiën / boekhouding**: waar facturen, ontvangstbewijzen en factureringsberichten heen gaan, meerdere adressen gescheiden door komma's. **Facturen per e-mail verzenden**: elke factuur daarheen sturen zodra die is uitgegeven. |
+| **Facturen** | **E-mail financiën / boekhouding**: waar facturen, ontvangstbewijzen en factureringsberichten heen gaan, meerdere adressen gescheiden door komma's. **Facturen per e-mail verzenden**: elke factuur daarheen sturen zodra die is uitgegeven, en die van een opwaardering zodra die is betaald. |
 
 ## Facturen
 

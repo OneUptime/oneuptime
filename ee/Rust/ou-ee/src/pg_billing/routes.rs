@@ -1,17 +1,17 @@
-//! Notification/AI balance recharge service and PostgreSQL-backed `/api/billing/*` HTTP router.
+//! PostgreSQL-backed `/api/billing/*` HTTP router.
 
 use super::balance_recharges::BalanceRecharges;
+use super::invoice_emails::{EmailedInvoice, InvoiceEmails};
 use super::pay_by_card::{customer_after_a_purchase, pg_pay_by_card};
-use super::store_core::pg_billing_err;
 use super::*;
 use crate::billing::{
-    verify_stripe_webhook_signature, BillingError, BillingProvider, BillingSettings, InvoiceCharge,
-    InvoiceEmailOptions, MarketplaceBalanceRecharge, MarketplaceBalanceType, ResellerCouponRequest,
-    StripeInvoiceEmailDetails, StripeWebhookEvent, SubscriptionPlans, NO_PAYMENT_METHODS_MESSAGE,
+    verify_stripe_webhook_signature, BillingError, BillingProvider, BillingSettings,
+    ResellerCouponRequest, StripeWebhookEvent, SubscriptionPlans,
     PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
 use crate::caller::{thrown, thrown_error, unexplained, with_callers, Caller, EeAuth, Session};
 use crate::server::or_logged;
+use crate::stripe_prepaid::is_of_a_recharge;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -23,8 +23,8 @@ use ou_auth::crypto_tokens::{
     DecodeOptions, JsonWebToken, JsonWebTokenPurpose, ResellerClaims, TokenSigningKey,
 };
 use ou_base_api::session_token::is_valid_email;
-use ou_billing::{payment_not_completed_message, BalanceRecharged};
-use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_billing::payment_not_completed_message;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -32,263 +32,12 @@ use ou_db_pg::{
 use ou_runtime::app_metrics::access::{count_billing_webhook, BillingWebhookOutcome};
 use ou_runtime::requests::failed_because;
 use serde_json::{json, Map, Value};
-use sqlx::Row;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 /// Why a request fails on a server that bills and has nothing to bill with.
 const NO_PROVIDER: &str = "billing has no payment provider";
-
-// ============================================================================
-// SMS / Call Notification Balance Recharge Service (#13892)
-// ============================================================================
-
-/// Parameters for [`PgNotificationRechargeService::recharge_balance`].
-#[derive(Debug, Clone, Copy)]
-pub struct NotificationRechargeRequest {
-    /// Project being recharged.
-    pub project_id: Uuid,
-    /// Amount in USD (`20.0..=1000.0`).
-    pub amount_in_usd: f64,
-    /// `true` for Auto Recharge, `false` for manual recharge.
-    pub is_automatic: bool,
-    /// Whether to email project owners confirming the recharge.
-    pub send_owner_confirmation_email: bool,
-}
-
-/// PostgreSQL + Semaphore + BillingProvider SMS/Call balance recharge service
-/// (`NotificationService.rechargeBalance` / `chargeAndCredit`).
-#[derive(Clone)]
-pub struct PgNotificationRechargeService {
-    store: Arc<PgBillingStore>,
-    semaphore: Arc<Semaphore>,
-    mailer: Option<Arc<dyn BillingMailer>>,
-    dashboard_url: String,
-    lock_acquire_timeout: Duration,
-}
-
-impl fmt::Debug for PgNotificationRechargeService {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PgNotificationRechargeService")
-            .field("has_mailer", &self.mailer.is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl PgNotificationRechargeService {
-    /// Creates a new [`PgNotificationRechargeService`].
-    pub fn new(
-        store: Arc<PgBillingStore>,
-        semaphore: Arc<Semaphore>,
-        mailer: Option<Arc<dyn BillingMailer>>,
-        dashboard_url: impl Into<String>,
-    ) -> Self {
-        Self {
-            store,
-            semaphore,
-            mailer,
-            dashboard_url: dashboard_url.into(),
-            lock_acquire_timeout: Duration::from_secs(15),
-        }
-    }
-
-    /// Overrides how long recharge waits for the per-project distributed lock.
-    pub fn with_lock_acquire_timeout(mut self, timeout: Duration) -> Self {
-        self.lock_acquire_timeout = timeout;
-        self
-    }
-
-    /// Charges the project's cloud marketplace or Stripe card under a distributed lock,
-    /// atomically increments `"Project"."smsOrCallCurrentBalanceInUSDCents"`, optionally
-    /// sends owner confirmation emails, and returns the updated balance in USD cents.
-    pub async fn recharge_balance(
-        &self,
-        req: NotificationRechargeRequest,
-        is_billing_enabled: bool,
-        provider: Option<&dyn BillingProvider>,
-    ) -> Result<i64, BillingError> {
-        if !is_billing_enabled {
-            return Err(BillingError::BadData("Billing is not enabled".to_string()));
-        }
-        if !req.amount_in_usd.is_finite()
-            || !(MIN_NOTIFICATION_RECHARGE_USD..=MAX_NOTIFICATION_RECHARGE_USD)
-                .contains(&req.amount_in_usd)
-        {
-            return Err(BillingError::BadData(
-                "Amount should be between $20 and $1000.".to_string(),
-            ));
-        }
-        let Some(provider) = provider else {
-            return Err(BillingError::NotEnabled);
-        };
-
-        let held = self
-            .semaphore
-            .lock(LockRequest {
-                namespace: NOTIFICATION_RECHARGE_LOCK_NAMESPACE.to_string(),
-                key: req.project_id.to_string(),
-                lock_timeout: Some(Duration::from_secs(30)),
-                acquire_timeout: Some(self.lock_acquire_timeout),
-                ..LockRequest::default()
-            })
-            .await
-            .map_err(|e| BillingError::ServiceUnavailable(e.to_string()))?;
-
-        let result = self.charge_and_credit(req, provider).await;
-        let _ = self.semaphore.release(&held).await;
-        result
-    }
-
-    async fn charge_and_credit(
-        &self,
-        req: NotificationRechargeRequest,
-        provider: &dyn BillingProvider,
-    ) -> Result<i64, BillingError> {
-        type RechargeProjectRow = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<bool>,
-            Option<String>,
-        );
-        let row: Option<RechargeProjectRow> = sqlx::query_as(
-            r#"SELECT name, "paymentProviderCustomerId", "billingMarketplace",
-                      "sendInvoicesByEmail", "financeAccountingEmail"
-               FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(req.project_id)
-        .fetch_optional(&self.store.pool)
-        .await
-        .map_err(pg_billing_err)?;
-
-        let Some((project_name, customer_id, billing_marketplace, send_invoices, finance_email)) =
-            row
-        else {
-            return Err(BillingError::BadData("Project not found".to_string()));
-        };
-
-        let recharged = if billing_marketplace.is_some() {
-            let pid_str = req.project_id.to_string();
-            provider
-                .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
-                    project_id: &pid_str,
-                    balance_type: MarketplaceBalanceType::SmsOrCall,
-                    amount_in_usd: req.amount_in_usd,
-                    is_automatic: req.is_automatic,
-                })
-                .await?
-        } else {
-            let Some(cid) = customer_id.filter(|s| !s.is_empty()) else {
-                return Err(BillingError::BadData(
-                    "Payment Provider customer not found".to_string(),
-                ));
-            };
-            if !provider.has_payment_methods(&cid).await? {
-                return Err(BillingError::BadData(
-                    NO_PAYMENT_METHODS_MESSAGE.to_string(),
-                ));
-            }
-            let finance_emails = finance_email
-                .as_deref()
-                .map(parse_email_list)
-                .unwrap_or_default();
-            let finance_email_refs: Vec<&str> = finance_emails.iter().map(String::as_str).collect();
-            let pid_str = req.project_id.to_string();
-            provider
-                .generate_invoice_and_charge_customer_with_email(
-                    InvoiceCharge {
-                        customer_id: &cid,
-                        item_text: "SMS and Call Balance Recharge",
-                        amount_in_usd: req.amount_in_usd,
-                    },
-                    Some(InvoiceEmailOptions {
-                        send_invoice_by_email: send_invoices.unwrap_or(false),
-                        recipient_emails: &finance_email_refs,
-                        project_id: Some(&pid_str),
-                    }),
-                )
-                .await
-                .map_err(|err| match err {
-                    BillingError::StripeApi { message, .. } => {
-                        BillingError::BadData(payment_not_completed_message(&message))
-                    }
-                    other => other,
-                })?;
-            BalanceRecharged::Charged
-        };
-
-        let new_balance_cents = match recharged {
-            BalanceRecharged::Credited {
-                balance_in_cents, ..
-            } => balance_in_cents,
-            BalanceRecharged::Charged => {
-                let added_cents = (req.amount_in_usd * 100.0).round() as i64;
-                let new_balance_row = sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "smsOrCallCurrentBalanceInUSDCents" = COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) + $2,
-                           "updatedAt" = NOW()
-                       WHERE _id = $1 AND "deletedAt" IS NULL
-                       RETURNING "smsOrCallCurrentBalanceInUSDCents"::bigint AS balance"#,
-                )
-                .bind(req.project_id)
-                .bind(added_cents)
-                .fetch_one(&self.store.pool)
-                .await
-                .map_err(pg_billing_err)?;
-                new_balance_row.get("balance")
-            }
-        };
-
-        if req.send_owner_confirmation_email {
-            if let Some(mailer) = self.mailer.as_deref() {
-                let owners = self
-                    .store
-                    .find_project_owners(req.project_id)
-                    .await
-                    .unwrap_or_default();
-                let trimmed_base = self.dashboard_url.trim_end_matches('/');
-                let subject =
-                    format!("SMS and Call balance recharged for project - {project_name}");
-                for (_owner_id, email) in owners {
-                    let mut vars = Map::new();
-                    vars.insert("title".to_string(), Value::String(subject.clone()));
-                    vars.insert(
-                        "message".to_string(),
-                        Value::String(format!(
-                            "Your SMS and Call balance for project {project_name} was recharged by ${:.2}. Current balance: ${:.2}.",
-                            req.amount_in_usd,
-                            new_balance_cents as f64 / 100.0
-                        )),
-                    );
-                    vars.insert(
-                        "dashboardLink".to_string(),
-                        Value::String(format!(
-                            "{trimmed_base}/dashboard/{}/settings/notification-settings",
-                            req.project_id
-                        )),
-                    );
-                    let sent = mailer
-                        .send_template(
-                            &email,
-                            &subject,
-                            "SimpleMessage.hbs",
-                            vars,
-                            Some(req.project_id),
-                        )
-                        .await;
-                    let project_id = req.project_id;
-                    or_logged(sent, format_args!("The balance of project {project_id} was recharged, and one of its owners could not be told"));
-                }
-            }
-        }
-
-        Ok(new_balance_cents)
-    }
-}
 
 // ============================================================================
 // PostgreSQL-backed `/api/billing/*` and Custom Billing POST Router (#14239)
@@ -385,7 +134,7 @@ impl PgBillingApiState {
         self
     }
 
-    /// Attaches a [`BillingMailer`] for `invoice.finalized` email delivery.
+    /// Attaches a [`BillingMailer`], which emails the invoices that Stripe tells of.
     pub fn with_mailer(mut self, mailer: Option<Arc<dyn BillingMailer>>) -> Self {
         self.mailer = mailer;
         self
@@ -407,6 +156,12 @@ impl PgBillingApiState {
     pub fn with_token_signing_key(mut self, token_signing_key: TokenSigningKey) -> Self {
         self.token_signing_key = token_signing_key;
         self
+    }
+
+    /// What emails the projects' invoices, on a server that sends emails.
+    fn invoice_emails(&self) -> Option<InvoiceEmails> {
+        let mailer = self.mailer.clone()?;
+        Some(InvoiceEmails::new(mailer, self.dashboard_url.clone()))
     }
 
     fn payg(&self) -> PgPayAsYouGoService {
@@ -961,7 +716,11 @@ async fn pg_billing_webhook(
     // First of all what was paid for is added to its balance. It is added once, so Stripe may
     // send the event again when something fails here or after it.
     if event.event_type == "invoice.paid" {
-        let recharges = BalanceRecharges::new(state.store.pool.clone(), state.cache.clone());
+        let recharges = BalanceRecharges::new(
+            state.store.pool.clone(),
+            state.cache.clone(),
+            state.invoice_emails(),
+        );
         if let Err(err) = recharges.credit_paid_invoice(obj).await {
             tracing::error!(
                 "What event {} says was paid is not added to its balance yet: {err}",
@@ -1086,8 +845,10 @@ async fn pg_billing_webhook(
     (StatusCode::OK, Json(json!({ "received": true }))).into_response()
 }
 
-/// Emails the invoice of `event` to those who get the project's invoices. An error says that it
-/// is not known who that is, or that none of them will be sent it.
+/// Emails the invoice of `event` to those who get the project's invoices, unless it recharges a
+/// balance: Stripe finalizes that one before a card is tried, and it is emailed once it is paid
+/// ([`BalanceRecharges`]). An error says that it is not known who gets it, or that none of them
+/// will be sent it.
 async fn handle_invoice_finalized_webhook(
     state: &PgBillingApiState,
     event: &StripeWebhookEvent,
@@ -1100,8 +861,10 @@ async fn handle_invoice_finalized_webhook(
     let Some(invoice_id) = obj["id"].as_str().filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let (Some(provider), Some(mailer)) = (state.provider.as_deref(), state.mailer.as_deref())
-    else {
+    if is_of_a_recharge(obj) {
+        return Ok(());
+    }
+    let (Some(provider), Some(emails)) = (state.provider.as_deref(), state.invoice_emails()) else {
         return Ok(());
     };
     let should_send = provider
@@ -1128,26 +891,13 @@ async fn handle_invoice_finalized_webhook(
         None => (None, Vec::new()),
     };
 
-    let details = StripeInvoiceEmailDetails {
-        id: invoice_id.to_string(),
-        number: obj["number"].as_str().map(str::to_string),
-        created: obj["created"].as_i64().filter(|ts| *ts != 0),
-        amount_due: obj["amount_due"].as_i64().unwrap_or(0),
-        currency: obj["currency"].as_str().unwrap_or("usd").to_string(),
-        invoice_pdf: obj["invoice_pdf"].as_str().map(str::to_string),
-        description: obj["description"].as_str().map(str::to_string),
-        customer_email: obj["customer_email"].as_str().map(str::to_string),
-        customer_id: Some(customer_id.to_string()),
-    };
-    send_invoice_email(
-        mailer,
-        &details,
-        &finance_emails,
-        project_id,
-        &state.dashboard_url,
-        now,
-    )
-    .await
+    let invoice = EmailedInvoice::of(invoice_id, obj);
+    let failed = |error: sqlx::Error| error.to_string();
+    let mut write = state.store.pool.begin().await.map_err(failed)?;
+    emails
+        .owe(&mut write, &invoice, finance_emails, project_id, now)
+        .await?;
+    write.commit().await.map_err(failed)
 }
 
 async fn pg_pay_as_you_go_status(
@@ -1244,113 +994,6 @@ async fn pg_customer_balance(
         Err(err) => {
             tracing::error!(error = %err, "Reading a project's Stripe balance failed.");
             unexplained(&headers)
-        }
-    }
-}
-
-impl PgNotificationRechargeService {
-    /// Atomically charges and credits a project's AI credit balance under the project's
-    /// distributed lock (`#14484` Finding 7).
-    pub async fn recharge_ai_balance(
-        &self,
-        req: NotificationRechargeRequest,
-        provider: &dyn BillingProvider,
-    ) -> Result<i64, BillingError> {
-        let held = self
-            .semaphore
-            .lock(LockRequest {
-                namespace: NOTIFICATION_RECHARGE_LOCK_NAMESPACE.to_string(),
-                key: format!("ai-{}", req.project_id),
-                lock_timeout: Some(Duration::from_secs(30)),
-                acquire_timeout: Some(self.lock_acquire_timeout),
-                ..LockRequest::default()
-            })
-            .await
-            .map_err(|err| BillingError::ServiceUnavailable(err.to_string()))?;
-
-        let result = self.recharge_ai_balance_locked(req, provider).await;
-        let _ = self.semaphore.release(&held).await;
-        result
-    }
-
-    async fn recharge_ai_balance_locked(
-        &self,
-        req: NotificationRechargeRequest,
-        provider: &dyn BillingProvider,
-    ) -> Result<i64, BillingError> {
-        if !req.amount_in_usd.is_finite() || req.amount_in_usd <= 0.0 {
-            return Err(BillingError::BadData("Invalid recharge amount".to_string()));
-        }
-        type AiProjRow = (Option<String>, Option<String>, Option<bool>, Option<String>);
-        let row: Option<AiProjRow> = sqlx::query_as(
-            r#"SELECT "paymentProviderCustomerId", "billingMarketplace",
-                      "sendInvoicesByEmail", "financeAccountingEmail"
-               FROM "Project"
-               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
-        )
-        .bind(req.project_id)
-        .fetch_optional(&self.store.pool)
-        .await
-        .map_err(pg_billing_err)?;
-        let Some((customer_id, marketplace, send_invoices, finance_email)) = row else {
-            return Err(BillingError::BadData("Project not found".to_string()));
-        };
-        let pid_str = req.project_id.to_string();
-        let recharged = if marketplace.is_some() {
-            provider
-                .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
-                    project_id: &pid_str,
-                    balance_type: MarketplaceBalanceType::Ai,
-                    amount_in_usd: req.amount_in_usd,
-                    is_automatic: req.is_automatic,
-                })
-                .await?
-        } else {
-            let cid = customer_id.filter(|s| !s.is_empty()).ok_or_else(|| {
-                BillingError::BadData("Payment Provider customer not found".to_string())
-            })?;
-            let finance_emails = finance_email
-                .as_deref()
-                .map(parse_email_list)
-                .unwrap_or_default();
-            let refs: Vec<&str> = finance_emails.iter().map(String::as_str).collect();
-            provider
-                .generate_invoice_and_charge_customer_with_email(
-                    InvoiceCharge {
-                        customer_id: &cid,
-                        item_text: "AI Balance Recharge",
-                        amount_in_usd: req.amount_in_usd,
-                    },
-                    Some(InvoiceEmailOptions {
-                        send_invoice_by_email: send_invoices.unwrap_or(false),
-                        recipient_emails: &refs,
-                        project_id: Some(&pid_str),
-                    }),
-                )
-                .await?;
-            BalanceRecharged::Charged
-        };
-
-        match recharged {
-            BalanceRecharged::Credited {
-                balance_in_cents, ..
-            } => Ok(balance_in_cents),
-            BalanceRecharged::Charged => {
-                let added_cents = (req.amount_in_usd * 100.0).round() as i64;
-                sqlx::query_scalar(
-                    r#"UPDATE "Project"
-                       SET "aiCurrentBalanceInUSDCents" =
-                               COALESCE("aiCurrentBalanceInUSDCents", 0) + $2,
-                           "updatedAt" = NOW()
-                       WHERE _id = $1 AND "deletedAt" IS NULL
-                       RETURNING "aiCurrentBalanceInUSDCents"::bigint"#,
-                )
-                .bind(req.project_id)
-                .bind(added_cents)
-                .fetch_one(&self.store.pool)
-                .await
-                .map_err(pg_billing_err)
-            }
         }
     }
 }

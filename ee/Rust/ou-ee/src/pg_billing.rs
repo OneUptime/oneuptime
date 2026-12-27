@@ -1,8 +1,7 @@
 //! PostgreSQL-backed Enterprise Billing store, `/api/billing/*` & custom billing POST routes,
-//! `EnterpriseBillingProvider`, `PgPayAsYouGoService`, `PgNotificationRechargeService`, and
-//! all 8 billing reconciliation/reporting jobs over `Project`, `BillingInvoice`,
-//! `BillingPaymentMethod`, `PromoCode`, `TeamMember`, `Monitor`, `MonitorProbe`, and
-//! `TelemetryUsageBilling`.
+//! `EnterpriseBillingProvider`, `PgPayAsYouGoService`, and all 8 billing reconciliation/reporting
+//! jobs over `Project`, `BillingInvoice`, `BillingPaymentMethod`, `PromoCode`, `TeamMember`,
+//! `Monitor`, `MonitorProbe`, and `TelemetryUsageBilling`.
 
 use crate::billing::{BillingSettings, SubscriptionPlans, SubscriptionStatus};
 use ou_base_api::session_token::is_valid_email;
@@ -11,6 +10,7 @@ use parking_lot::Mutex as ParkingMutex;
 use std::time::{Duration, Instant};
 
 mod balance_recharges;
+mod invoice_emails;
 mod mailer_and_provider;
 mod pay_by_card;
 mod payg;
@@ -19,6 +19,7 @@ mod store_core;
 mod store_metered;
 mod subscriptions_to_end;
 pub use balance_recharges::SETTLE_BALANCE_RECHARGES_JOB;
+pub(crate) use invoice_emails::EmailedInvoice;
 pub use mailer_and_provider::*;
 pub use payg::*;
 pub use routes::*;
@@ -76,9 +77,6 @@ pub const METERED_REPORT_LOCK_NAMESPACE: &str = "Workers.Cron";
 /// Semaphore key for the daily metered-usage cron pass.
 pub const METERED_REPORT_LOCK_KEY: &str = "MeteredPlan:ReportTelemetryMeteredPlan";
 
-/// Semaphore namespace for SMS/Call notification balance recharge.
-pub const NOTIFICATION_RECHARGE_LOCK_NAMESPACE: &str = "NotificationService.recharge";
-
 /// Semaphore namespace for per-project team seat synchronization.
 pub const TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE: &str = "TeamMemberService.syncSeats";
 
@@ -116,12 +114,6 @@ pub const SUBSCRIPTION_STATUS_WEBHOOK_EVENTS: &[&str] = &[
 
 /// Node's `PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE`.
 pub const PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE: &str = "Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry. These features have usage charges even on the Free plan. Manual monitors remain free.";
-
-/// Node's minimum SMS/Call manual recharge amount in USD.
-pub const MIN_NOTIFICATION_RECHARGE_USD: f64 = 20.0;
-
-/// Node's maximum SMS/Call manual recharge amount in USD.
-pub const MAX_NOTIFICATION_RECHARGE_USD: f64 = 1000.0;
 
 const ZERO_DECIMAL_CURRENCIES: &[&str] = &[
     "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv",

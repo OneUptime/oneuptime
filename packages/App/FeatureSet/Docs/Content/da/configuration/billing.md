@@ -94,7 +94,7 @@ Kortet **Virksomhedsoplysninger / faktureringsadresse** rummer det, dine faktura
 | Trin | Felter |
 | --- | --- |
 | **Faktureringsadresse** | **Virksomhedsoplysninger / faktureringsadresse**: virksomhedens juridiske navn, adresse og moms- eller skatte-ID. **Land**: dit faktureringsland. |
-| **Fakturaer** | **E-mail til økonomi/regnskab**: hvor fakturaer, kvitteringer og faktureringsbeskeder sendes hen, flere adresser adskilt af kommaer. **Send fakturaer via e-mail**: send hver faktura dertil, så snart den udstedes. |
+| **Fakturaer** | **E-mail til økonomi/regnskab**: hvor fakturaer, kvitteringer og faktureringsbeskeder sendes hen, flere adresser adskilt af kommaer. **Send fakturaer via e-mail**: send hver faktura dertil, så snart den udstedes, og fakturaen for en opfyldning, når den er betalt. |
 
 ## Fakturaer
 

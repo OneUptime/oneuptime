@@ -43,11 +43,11 @@ use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BalanceRecharge, BalanceRecharged, BillingError, BillingProvider, BillingService,
-    BillingSettings, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
-    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
-    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans,
-    SubscriptionStatus, SubscriptionStatusPage,
+    BillingSettings, BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult,
+    MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan,
+    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
+    SubscriptionStatusPage,
 };
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, LockWhileAwayToo};
@@ -421,16 +421,6 @@ impl BillingProvider for BillingProviderRelay {
     async fn should_send_invoices_by_email(&self, customer_id: &str) -> Result<bool, BillingError> {
         self.provider()?
             .should_send_invoices_by_email(customer_id)
-            .await
-    }
-
-    async fn generate_invoice_and_charge_customer_with_email(
-        &self,
-        charge: InvoiceCharge<'_>,
-        email: Option<InvoiceEmailOptions<'_>>,
-    ) -> Result<(), BillingError> {
-        self.provider()?
-            .generate_invoice_and_charge_customer_with_email(charge, email)
             .await
     }
 

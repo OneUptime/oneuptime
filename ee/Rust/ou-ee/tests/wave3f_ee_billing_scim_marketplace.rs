@@ -3,7 +3,7 @@
 //!   `update_customer_business_details`, `create_coupon`, seat preservation, 404 cancel),
 //!   telemetry metering/waiver/spend alerts, active monitor counts excluding Manual + PAYG 0,
 //!   trial extension, plan change atomic + downgrade notice + Slack webhook, reactivation,
-//!   repair missing customer, AI balance recharge, reseller plan action route, billing hooks
+//!   repair missing customer, reseller plan action route, billing hooks
 //!   (`Project`, `Monitor`, `StatusPage`, `StatusPageSubscriber`, `TelemetryIngestionKey`).
 //! - `#14489`: SCIM verified user + password + default notification rules + repair,
 //!   leave clean-up, PATCH/PUT attribute updates + account policy, `getAccountEmail`,
@@ -38,7 +38,7 @@ use ou_billing::{
     ExtendTrialRequest, ProductType, ResellerCouponRequest, SubscriptionItemSpec, SubscriptionPlan,
     SubscriptionPlans,
 };
-use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::testing::owed_notices;
@@ -48,8 +48,8 @@ use ou_db_pg::{
 };
 use ou_ee::billing::{
     build_pg_billing_router, BillingMailer, BillingService, EnterpriseBillingProvider,
-    NotificationRechargeRequest, PgBillingApiState, PgBillingStore, PgNotificationRechargeService,
-    PgPayAsYouGoService, StripeBillingProvider, StripeWebhookEvent, SUBSCRIPTION_STATUS_RUN_BUDGET,
+    PgBillingApiState, PgBillingStore, PgPayAsYouGoService, StripeBillingProvider,
+    StripeWebhookEvent, SUBSCRIPTION_STATUS_RUN_BUDGET,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, ProjectBillingHooks,
@@ -76,7 +76,6 @@ use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::AssertSqlSafe;
 use std::sync::Arc;
-use std::time::Duration;
 use stripe::{list, refusal, reply, MockStripe};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -708,7 +707,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     let owed = owed_notices(&pool, "Project:TellWhatItsTelemetryCosts").await?;
     assert!(!owed.is_empty(), "its people are owed what it costs");
 
-    // 3. EnterpriseBillingProvider trait delegations + AI balance atomic recharge (#14484 #6)
+    // 3. EnterpriseBillingProvider trait delegations (#14484 #6)
     let ent_prov = EnterpriseBillingProvider::new(
         stripe_prov.clone(),
         pool.clone(),
@@ -744,42 +743,6 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
             .await?,
         "cpn_ent"
     );
-    mock.customer_holds("cus_acme", &["pm_acme"]);
-    mock.on(
-        "POST /invoices",
-        vec![reply(200, json!({ "id": "in_ai_1", "status": "draft" }))],
-    );
-    mock.on(
-        "POST /invoiceitems",
-        vec![reply(200, json!({ "id": "ii_ai_1" }))],
-    );
-    mock.on(
-        "POST /invoices/in_ai_1/finalize",
-        vec![reply(200, json!({ "id": "in_ai_1", "status": "open" }))],
-    );
-    mock.on(
-        "POST /invoices/in_ai_1/pay",
-        vec![reply(200, json!({ "id": "in_ai_1", "status": "paid" }))],
-    );
-    let recharger = PgNotificationRechargeService::new(
-        store.clone(),
-        semaphore.clone(),
-        Some(mailer.clone()),
-        "https://oneuptime.test",
-    );
-    let new_ai_bal = recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: proj,
-                amount_in_usd: 25.0,
-                is_automatic: false,
-                send_owner_confirmation_email: true,
-            },
-            &ent_prov,
-        )
-        .await?;
-    assert_eq!(new_ai_bal, 2600); // 100 cents + $25 (2500 cents)
-
     // 4. extend_project_trial
     sqlx::query(
         r#"INSERT INTO "ProjectSCIM" (_id, version, "projectId", name, "bearerToken")
@@ -2612,96 +2575,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         )
         .await
         .is_err());
-
-    // 3i. recharge_ai_balance edge branches: invalid amount, missing project, missing customer_id, marketplace project, lock timeout
-    let recharger = PgNotificationRechargeService::new(
-        store.clone(),
-        semaphore.clone(),
-        Some(mailer.clone()),
-        "https://oneuptime.test",
-    )
-    .with_lock_acquire_timeout(Duration::from_millis(20));
-    assert!(recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: sp_proj,
-                amount_in_usd: 0.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            &ent_prov
-        )
-        .await
-        .is_err());
-    assert!(recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: Uuid::new_v4(),
-                amount_in_usd: 20.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            &ent_prov
-        )
-        .await
-        .is_err());
-    assert!(recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: rep_p_unk,
-                amount_in_usd: 20.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            &ent_prov
-        )
-        .await
-        .is_err());
-    let mp_proj = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" (_id, version, name, slug, "billingMarketplace", "aiCurrentBalanceInUSDCents")
-           VALUES ($1, 1, 'MpAi', 'mp-ai', 'AWS', 0)"#,
-    )
-    .bind(mp_proj).execute(&pool).await?;
-    sqlx::query(
-        r#"INSERT INTO "MarketplaceSubscription" (_id, version, marketplace, "externalSubscriptionId", "projectId", status)
-           VALUES ($1, 1, 'aws', 'aws-ai-sub', $2, 'active')"#,
-    )
-    .bind(Uuid::new_v4()).bind(mp_proj).execute(&pool).await?;
-    let mp_bal = recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: mp_proj,
-                amount_in_usd: 25.0,
-                is_automatic: true,
-                send_owner_confirmation_email: false,
-            },
-            &ent_prov,
-        )
-        .await?;
-    assert_eq!(mp_bal, 2500);
-    let held_ai = semaphore
-        .lock(LockRequest {
-            namespace: ou_ee::billing::NOTIFICATION_RECHARGE_LOCK_NAMESPACE.into(),
-            key: format!("ai-{mp_proj}"),
-            lock_timeout: Some(Duration::from_secs(10)),
-            acquire_timeout: Some(Duration::from_secs(1)),
-            ..LockRequest::default()
-        })
-        .await?;
-    assert!(recharger
-        .recharge_ai_balance(
-            NotificationRechargeRequest {
-                project_id: mp_proj,
-                amount_in_usd: 20.0,
-                is_automatic: false,
-                send_owner_confirmation_email: false
-            },
-            &ent_prov
-        )
-        .await
-        .is_err());
-    let _ = semaphore.release(&held_ai).await;
 
     // 3j. POST /reseller-plan/action/{reseller_id}: ALL auth, validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
     let ids = Identities::new();

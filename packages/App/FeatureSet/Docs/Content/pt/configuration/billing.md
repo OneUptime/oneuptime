@@ -94,7 +94,7 @@ O cartão **Detalhes da empresa / Endereço de cobrança** reúne o que suas fat
 | Etapa | Campos |
 | --- | --- |
 | **Endereço de cobrança** | **Detalhes da empresa / Endereço de cobrança**: a razão social da sua empresa, o endereço e o número fiscal ou de IVA. **País**: o seu país de cobrança. |
-| **Faturas** | **E-mail de Finanças / Contabilidade**: para onde vão as faturas, os recibos e os avisos de cobrança, vários endereços separados por vírgulas. **Enviar faturas por e-mail**: enviar cada fatura para lá assim que é emitida. |
+| **Faturas** | **E-mail de Finanças / Contabilidade**: para onde vão as faturas, os recibos e os avisos de cobrança, vários endereços separados por vírgulas. **Enviar faturas por e-mail**: enviar cada fatura para lá assim que é emitida, e a de uma recarga assim que é paga. |
 
 ## Faturas
 

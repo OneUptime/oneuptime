@@ -47,7 +47,7 @@ repository can do it, and until it is done none of these events is ever sent.
 
 | Stripe event                    | What OneUptime does with it                                                                                                                                      |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails.                                                                                   |
+| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails, unless it recharges a balance: that one is emailed once it is paid.               |
 | `invoice.paid`                  | `first_payment`, when the invoice is the first of a project that took money. Reads the project's subscription statuses again when one is not active or trialing. |
 | `invoice.payment_failed`        | Reads the project's subscription statuses again.                                                                                                                 |
 | `customer.subscription.created` | Stores the new subscription's status.                                                                                                                            |

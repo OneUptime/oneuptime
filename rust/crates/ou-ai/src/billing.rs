@@ -136,10 +136,6 @@ pub struct CustomerCharge {
     pub item: &'static str,
     /// What is charged, in US dollars.
     pub amount_in_usd: f64,
-    /// Whether the invoice is sent by email (`sendInvoicesByEmail`).
-    pub send_invoice_by_email: bool,
-    /// Who it is sent to (`financeAccountingEmail`, as `Email.parseList` reads it).
-    pub recipient_emails: Vec<String>,
     /// The project.
     pub project_id: Uuid,
     /// Whether it fills low credits up, rather than adding an amount that somebody chose.
@@ -398,22 +394,6 @@ impl RechargeGuard {
     }
 }
 
-/// The addresses a list names (`Email.parseList`): split on commas, semicolons and white
-/// space, each once.
-pub fn parse_email_list(value: Option<&str>) -> Vec<String> {
-    let mut emails: Vec<String> = Vec::new();
-    for part in value
-        .unwrap_or_default()
-        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-    {
-        let email = part.trim().to_lowercase();
-        if !email.is_empty() && !emails.contains(&email) {
-            emails.push(email);
-        }
-    }
-    emails
-}
-
 /// AI credits (`AIBillingService`).
 #[derive(Clone)]
 pub struct AiBilling {
@@ -645,10 +625,6 @@ impl AiBilling {
                             customer_id: customer_id.map(str::to_string),
                             item: AI_BALANCE_RECHARGE_ITEM,
                             amount_in_usd,
-                            send_invoice_by_email: project.send_invoices_by_email,
-                            recipient_emails: parse_email_list(
-                                project.finance_accounting_email.as_deref(),
-                            ),
                             project_id,
                             fills_low_balance: !is_by_hand,
                         };

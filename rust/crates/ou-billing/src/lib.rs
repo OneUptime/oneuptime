@@ -50,7 +50,7 @@ pub use subscribe::{
 };
 pub use types::{
     cloud_marketplace_display_name, is_subscription_active, BillingSubscription, Invoice,
-    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, MarketplaceBalanceRecharge,
-    MarketplaceBalanceType, PaymentIntentState, PaymentMethod, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    InvoiceCharge, InvoicePaymentResult, MarketplaceBalanceRecharge, MarketplaceBalanceType,
+    PaymentIntentState, PaymentMethod, SubscriptionItemSpec, SubscriptionStatus,
+    SubscriptionStatusEntry, SubscriptionStatusPage,
 };
