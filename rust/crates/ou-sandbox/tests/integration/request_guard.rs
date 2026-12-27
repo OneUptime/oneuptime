@@ -30,6 +30,17 @@ impl DnsLookup for NamedDns {
     }
 }
 
+/// DNS that gives every name a public address.
+#[derive(Debug)]
+struct PublicDns;
+
+#[async_trait]
+impl DnsLookup for PublicDns {
+    async fn lookup(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, SandboxError> {
+        Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 215, 14))])
+    }
+}
+
 const GLOBAL_RUNNER_HINT: &str = " Global Runners reach the internet only, and so do JavaScript steps on your own Runners. Use a Bash step on one of your own Runners to call an address on your network.";
 const OWN_RUNNER_HINT: &str = " A JavaScript step reaches public addresses only. Use a Bash step to call an address on this Runner's network.";
 
@@ -99,6 +110,36 @@ async fn an_own_runner_says_what_dns_answered() {
             "Error: Request URL hostname could not be resolved via DNS.",
         ])
     );
+}
+
+/// The addresses and names of a Kubernetes cluster's own services are refused as they are
+/// written, whatever DNS says of a name.
+#[tokio::test]
+async fn a_script_reaches_no_service_of_a_cluster() {
+    let bridge: Arc<dyn HttpBridge> = Arc::new(PinnedHttpBridge::with_dns(
+        SsrfPolicy::default(),
+        Arc::new(PublicDns),
+    ));
+    let targets = [
+        "https://34.118.224.1/healthz",
+        "http://34.118.234.15:9009/ping",
+        "https://kubernetes.default.svc/healthz",
+        "http://oneuptime-clickhouse.default.svc.cluster.local:9009/ping",
+        "http://oneuptime-clickhouse:9009/ping",
+    ];
+    for target in targets {
+        let result = SandboxRunner::new()
+            .run_code(
+                &format!("return await axios.get('{target}', {{ timeout: 2000 }});"),
+                SandboxOptions {
+                    http_bridge: Some(Arc::clone(&bridge)),
+                    ..SandboxOptions::default()
+                },
+            )
+            .await;
+        let refused = "Request URL points to a private network address and is not allowed.";
+        assert_eq!(result.script_error.as_deref(), Some(refused), "{target}");
+    }
 }
 
 #[tokio::test]

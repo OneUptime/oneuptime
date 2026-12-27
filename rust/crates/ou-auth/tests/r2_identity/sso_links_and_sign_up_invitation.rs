@@ -5,7 +5,7 @@
 //! - `POST /api/identity/signup` claiming an unclaimed invited account via
 //!   `miscDataProps.registrationToken` and `miscDataProps.invitationProjectId`
 
-use crate::common::{saml_provider, sends_email, App, Idp, TestResult, HOST, SECRET};
+use crate::common::{no_text, saml_provider, sends_email, App, Idp, TestResult, HOST, SECRET};
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
@@ -305,7 +305,7 @@ async fn sso_sign_in_links_are_emailed_in_the_language_on_the_account() -> TestR
 
 async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_token() -> TestResult
 {
-    let app = App::cloud()?;
+    let app = App::cloud()?.without_attempt_limits()?;
     let idp = Idp::new()?;
 
     let inviter = app
@@ -388,6 +388,16 @@ async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_to
         )
         .await?;
     assert_eq!((st, ans), (StatusCode::OK, json!({ "invitation": null })));
+    // So does what is no text.
+    for value in no_text() {
+        for field in ["email", "token"] {
+            let mut asked = json!({ "email": "newcomer@example.com", "token": reg_token });
+            asked[field] = value.clone();
+            let (st, _, ans) = app.post("/api/identity/sign-up-invitation", asked).await?;
+            let nothing = json!({ "invitation": null });
+            assert_eq!((st, ans), (StatusCode::OK, nothing), "{field}: {value}");
+        }
+    }
 
     let expired_token = Uuid::new_v4().to_string();
     app.store

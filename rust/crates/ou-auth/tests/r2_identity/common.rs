@@ -13,6 +13,7 @@ use chrono::{DateTime, Duration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
 use ou_auth::account_mail::{AccountMail, ExtendedAccountMail, InMemoryAccountMailer};
+use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::message_limits::MessageLimits;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
@@ -30,9 +31,12 @@ use ou_auth::testing::TwinStore;
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{DbError, PermissionRefresher};
-use ou_security::CaptchaVerifier;
+use ou_security::{
+    CaptchaVerifier, ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig,
+    InMemoryRateLimitStore,
+};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -256,6 +260,18 @@ impl App {
         })
     }
 
+    /// The same server, to which no number of attempts is too many.
+    pub fn without_attempt_limits(self) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut config = IdentityRateLimitConfig::default();
+        for bucket in config.buckets.values_mut() {
+            bucket.per_account_limit = u64::MAX;
+            bucket.per_ip_limit = u64::MAX;
+        }
+        let counts = IdentityRateLimit::new(Arc::new(InMemoryRateLimitStore::new()), config);
+        let limits = AttemptLimits::new(Arc::new(counts), ClientIpResolver::default());
+        self.changed(|state| state.with_attempt_limits(limits))
+    }
+
     pub async fn send(
         &self,
         req: Request<Body>,
@@ -452,6 +468,28 @@ pub fn saml_provider(id: &str, idp: &Idp, teams: &[&str]) -> SamlProviderConfig 
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
     }
+}
+
+/// What a request can hold in place of text: nothing, a number, a list, an object, and the
+/// conditions and typed values the API's queries are written with.
+pub fn no_text() -> Vec<Value> {
+    vec![
+        Value::Null,
+        json!(true),
+        json!(42),
+        json!([]),
+        json!(["ada@example.com"]),
+        json!({}),
+        json!({ "value": "ada@example.com" }),
+        json!({ "$ne": "" }),
+        json!({ "_type": "NotNull" }),
+        json!({ "_type": "NotEqual", "value": "" }),
+        json!({ "_type": "Includes", "value": ["ada@example.com"] }),
+        json!({ "_type": "Search", "value": "a" }),
+        json!({ "_type": "Email", "value": { "_type": "NotNull" } }),
+        json!({ "_type": "HashedString", "value": ["ada@example.com"] }),
+        json!({ "_type": "ObjectID", "value": 42 }),
+    ]
 }
 
 /// A verified, unblocked account with `password`.

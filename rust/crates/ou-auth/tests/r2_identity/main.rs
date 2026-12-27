@@ -42,5 +42,6 @@ mod sso_discovery;
 mod sso_links_and_sign_up_invitation;
 mod sso_routes;
 mod transport_and_session_metadata;
+mod values_that_are_no_text;
 mod verification_resend;
 mod wrapped_answers;

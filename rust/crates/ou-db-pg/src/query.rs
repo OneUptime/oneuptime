@@ -2987,6 +2987,36 @@ mod tests {
         Ok(())
     }
 
+    /// What a filter compares with is no value: written to a column of any kind but json, which
+    /// keeps what it is given, it is refused.
+    #[test]
+    fn a_condition_is_not_written_as_a_value() {
+        let conditions = [
+            json!({"_type": "NotNull"}),
+            json!({"_type": "IsNull"}),
+            json!({"_type": "NotEqual", "value": "x"}),
+            json!({"_type": "Includes", "value": [U1]}),
+            json!({"_type": "Search", "value": "x"}),
+            json!({"_type": "ObjectID", "value": {"_type": "NotNull"}}),
+            json!({"_type": "HashedString", "value": ["x"]}),
+            json!({"$ne": "x"}),
+            json!({}),
+            json!([U1]),
+        ];
+        let columns = ou_schema_ir::pg_tables().iter().flat_map(|t| t.columns());
+        let kinds: BTreeMap<_, _> = columns.map(|column| (column.sql_type, column)).collect();
+        assert!(kinds.len() > 6, "{:?}", kinds.keys());
+        for (kind, column) in kinds.into_iter().filter(|(kind, _)| *kind != "jsonb") {
+            for condition in &conditions {
+                let written = bind_column_value(column, condition, &mut ParamBinder::new());
+                assert!(
+                    matches!(written, Err(DbError::BadData(_))),
+                    "{kind}, {condition}: {written:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn plans_for_lookups_counts_and_updates() -> Result<(), Box<dyn std::error::Error>> {
         let incident = find_pg_table("Incident").ok_or("Incident")?;
