@@ -421,7 +421,7 @@ function read(url) {
     return ok(ServerTwilioEnvironment.answerFromJSON(null));
   }
 
-  // Settings > Emails' Outage Notifications card (#12787, #12788).
+  // OneUptime Health's Outage Notifications card (#12787, #12788).
   if (url.endsWith(SERVER_ALERTS_ROUTE)) {
     return ok(serverAlerts());
   }

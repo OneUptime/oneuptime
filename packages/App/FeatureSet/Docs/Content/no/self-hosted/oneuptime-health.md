@@ -1278,7 +1278,7 @@ Kjør deretter `helm upgrade`.
 
 ### Varslinger om brudd når ingen
 
-Når e-posten fra denne serveren slutter å virke, kan ikke OneUptime gi hovedadministratorene beskjed på e-post. Den gir dem beskjed med push, på hver enhet der de er logget inn i OneUptime-appen, eller med SMS, til nummeret som er oppgitt i kortet **Varslinger om brudd** på **Innstillinger > Varslinger > E-poster** i Admin Dashboard. Funnet sier at ingen av delene ville nådd noen: Ingen hovedadministrator har en enhet som push når, og det er ikke oppgitt noe nummer å sende SMS til. Logg inn i OneUptime-appen som hovedadministrator, eller oppgi i det kortet et nummer det skal sendes SMS til, gjennom serverens egne SMS-innstillinger. Velg deretter **Send test** der: Den sier hva hver av veiene gjorde. Se [Få beskjed når e-post eller sondene stopper](/docs/emails/email-providers#få-beskjed-når-e-post-eller-sondene-stopper).
+Når e-posten fra denne serveren slutter å virke, kan ikke OneUptime gi hovedadministratorene beskjed på e-post. Den gir dem beskjed med push, på hver enhet der de er logget inn i OneUptime-appen, eller med SMS, til nummeret som er oppgitt i kortet **Varslinger om brudd** under **OneUptime-tilstand** i Admin Dashboard. Funnet sier at ingen av delene ville nådd noen: Ingen hovedadministrator har en enhet som push når, og det er ikke oppgitt noe nummer å sende SMS til. Logg inn i OneUptime-appen som hovedadministrator, eller oppgi i det kortet et nummer det skal sendes SMS til, gjennom serverens egne SMS-innstillinger. Velg deretter **Send test** der: Den sier hva hver av veiene gjorde. Se [Få beskjed når e-post eller sondene stopper](/docs/emails/email-providers#få-beskjed-når-e-post-eller-sondene-stopper).
 
 :::tabs
 @tab Docker Compose

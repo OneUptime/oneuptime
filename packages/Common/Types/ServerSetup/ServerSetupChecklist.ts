@@ -293,6 +293,7 @@ export enum ServerSetupBackupMadeBy {
 export const SERVER_SETUP_ADMIN_PATHS: {
   setup: string;
   email: string;
+  outageNotifications: string;
   authentication: string;
   users: string;
   callAndSms: string;
@@ -304,6 +305,7 @@ export const SERVER_SETUP_ADMIN_PATHS: {
 } = {
   setup: "/admin/setup",
   email: "/admin/settings/smtp",
+  outageNotifications: "/admin/health/outage-notifications",
   authentication: "/admin/settings/authentication",
   // Who is a master admin, and who has two-factor authentication on.
   users: "/admin/users",
@@ -385,12 +387,12 @@ export const SERVER_SETUP_CHECKS: ReadonlyArray<ServerSetupCheckDefinition> = [
   {
     /*
      * Who is told when the server's email stops working (#12787): set on
-     * the Emails page's Outage Notifications card, which sends a test.
+     * OneUptime Health's Outage Notifications page, which sends a test.
      */
     id: ServerSetupCheckId.OutageNotifications,
     tier: ServerSetupCheckTier.Recommended,
     title: translationKey("Outage notifications"),
-    adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+    adminPath: SERVER_SETUP_ADMIN_PATHS.outageNotifications,
     choice: ServerSetupChoiceKind.Skipped,
     tests: [],
   },

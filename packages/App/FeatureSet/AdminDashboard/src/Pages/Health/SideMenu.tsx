@@ -39,6 +39,16 @@ const HealthSideMenu: () => JSX.Element = (): ReactElement => {
           }}
           icon={IconProp.Timeline}
         />
+        {/* Who is told of it, beside what it is (#18913). */}
+        <SideMenuItem
+          link={{
+            title: "Outage Notifications",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.HEALTH_OUTAGE_NOTIFICATIONS] as Route,
+            ),
+          }}
+          icon={IconProp.BellRinging}
+        />
       </SideMenuSection>
 
       {/*

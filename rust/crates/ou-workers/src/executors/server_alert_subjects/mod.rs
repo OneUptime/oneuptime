@@ -129,10 +129,6 @@ pub(super) const NOTIFICATIONS_QUEUE: &str = "WorkerNotifications";
 /// How long a read of a datastore may take before nothing is said of it.
 pub(super) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long an email that said a condition is over speaks for it
-/// (`CAPACITY_RESOLVED_EMAIL_COVERS_MS`).
-pub(super) const CAPACITY_RESOLVED_EMAIL_COVERS: Duration = Duration::hours(1);
-
 pub(super) const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
 // ============================================================================

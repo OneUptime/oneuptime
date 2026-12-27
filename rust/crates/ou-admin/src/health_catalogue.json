@@ -438,7 +438,7 @@
     "outage-notifications-reach-nobody": {
       "title": "Outage notifications reach nobody",
       "words": "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
-      "fix": "Sign in to the OneUptime app as a master admin, or give a number to text under Outage Notifications on the Emails page in the Admin Dashboard, under Settings. Send Test there says what each way did.",
+      "fix": "Sign in to the OneUptime app as a master admin, or, on the Outage Notifications page, give a number to text or add a destination under Alert Destinations. Send Test there says what each way did.",
       "guide": "/docs/self-hosted/oneuptime-health#outage-notifications-reach-nobody"
     },
     "own-checks-not-running": {
@@ -1228,6 +1228,7 @@
     "serverSetup.email": "/admin/settings/smtp",
     "serverSetup.globalRunners": "/admin/settings/global-runners",
     "serverSetup.llmProviders": "/admin/settings/llm-providers",
+    "serverSetup.outageNotifications": "/admin/health/outage-notifications",
     "serverSetup.probes": "/admin/settings/probes",
     "serverSetup.setup": "/admin/setup",
     "serverSetup.singleSignOn": "/admin/settings/sso",
@@ -1237,7 +1238,7 @@
     "setup.email": "/admin/settings/smtp",
     "setup.global-runners": "/admin/settings/global-runners",
     "setup.master-admin-two-factor": "/admin/users",
-    "setup.outage-notifications": "/admin/settings/smtp",
+    "setup.outage-notifications": "/admin/health/outage-notifications",
     "setup.probes": "/admin/settings/probes",
     "setup.signups": "/admin/settings/authentication",
     "setup.single-sign-on": "/admin/settings/sso",

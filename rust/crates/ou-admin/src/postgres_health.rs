@@ -51,6 +51,7 @@ use crate::health_catalogue::{
 };
 use crate::instance_capacity::{
     POSTGRES_CONNECTIONS_CRITICAL_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+    POSTGRES_DISK_CRITICAL_PERCENT, POSTGRES_DISK_NEAR_LIMIT_PERCENT,
 };
 use crate::status_health::InstallationHealthLevel;
 use crate::text::scrub_message;
@@ -95,9 +96,6 @@ const BLOAT_DEAD_SHARE: f64 = 0.2;
 const BLOAT_NOT_VACUUMED_SECONDS: f64 = 24.0 * 3600.0;
 /// `POSTGRES_BACKUP_APPLICATIONS`: what a backup or a restore connects as.
 const BACKUP_APPLICATIONS: [&str; 4] = ["pg_dump", "pg_dumpall", "pg_restore", "oneuptime-backup"];
-/// `POSTGRES_DISK_WARN_PERCENT` and `POSTGRES_DISK_FIX_PERCENT`.
-const DISK_WARN_PERCENT: f64 = 80.0;
-const DISK_FIX_PERCENT: f64 = 90.0;
 const GIGABYTE: f64 = 1_000_000_000.0;
 /// `POSTGRES_IDLE_SLOT_WARN_BYTES`, `POSTGRES_IDLE_SLOT_FIX_BYTES` and
 /// `POSTGRES_IDLE_SLOT_FIX_SHARE_OF_VOLUME`.
@@ -1416,7 +1414,7 @@ fn disk_findings(
             let used = databases + snapshot.wal_bytes.unwrap_or(0.0).max(0.0);
             (volume, used, used / volume.size_bytes as f64 * 100.0)
         })
-        .filter(|(_, _, percent)| *percent >= DISK_WARN_PERCENT);
+        .filter(|(_, _, percent)| *percent >= POSTGRES_DISK_NEAR_LIMIT_PERCENT);
     let refused = snapshot
         .disk_full_write
         .as_ref()
@@ -1441,7 +1439,7 @@ fn disk_findings(
             .time("time", at),
         (None, Some((volume, used, percent))) => of_postgres(
             "postgres-disk",
-            percent >= DISK_FIX_PERCENT || fix_slot.is_some(),
+            percent >= POSTGRES_DISK_CRITICAL_PERCENT || fix_slot.is_some(),
             install_kind,
         )
         // Rounded down: 89.9% is not said to be 90%.

@@ -321,7 +321,7 @@ pub fn setup_findings(answer: &Value, install_kind: InstallKind) -> Vec<HealthFi
                         InstallationHealthLevel::Warn,
                         install_kind,
                     )
-                    .admin_path(catalogue.admin_path("serverSetup.email"))
+                    .admin_path(catalogue.admin_path("serverSetup.outageNotifications"))
                     .build(),
                 );
             }
@@ -572,7 +572,10 @@ mod tests {
             [OUTAGE_NOTIFICATIONS_REACH_NOBODY, MASTER_ADMIN_WITHOUT_2FA]
         );
         assert_eq!(found[0].level, InstallationHealthLevel::Warn);
-        assert_eq!(found[0].admin_path.as_deref(), Some("/admin/settings/smtp"));
+        assert_eq!(
+            found[0].admin_path.as_deref(),
+            Some("/admin/health/outage-notifications")
+        );
         let named = &found[1];
         assert_eq!(named.level, InstallationHealthLevel::Warn);
         assert_eq!(

@@ -22,7 +22,7 @@ Den fyldteste disk tæller: på en klynge er det den fyldteste disk på noget sh
 | 80 %, tærsklen for underretning | **OneUptime-tilstand > Kapacitet** viser **ClickHouse-disk** som tæt på sin grænse, med den indstilling, der giver den mere plads. Hver masteradministrator får en e-mail. |
 | Forventes at blive fyldt inden for 14 dage | Det samme som ved tærsklen. E-mailen siger, hvornår disken bliver fyldt. |
 | Forventes at blive fyldt inden for 3 dage | Hver masteradministrator får den anden e-mail, markeret som kritisk. |
-| 90 % | Hver masteradministrator får den anden e-mail, markeret som kritisk, og en besked om nedbrud via push og SMS, gennem de kanaler, der er valgt under **Indstillinger > Notifikationer > E-mails** i Admin Dashboard. |
+| 90 % | Hver masteradministrator får den anden e-mail, markeret som kritisk, og en besked om nedbrud via push og SMS, gennem de kanaler, der er valgt under **OneUptime-tilstand > Besked om nedbrud** i Admin Dashboard. |
 | 5 point under tærsklen (75 %) | Sund igen. Næste gang disken bliver fyldt, får du besked igen. |
 | Under 85 % efter en besked om nedbrud | En besked om nedbrud siger, at disken har plads igen. |
 

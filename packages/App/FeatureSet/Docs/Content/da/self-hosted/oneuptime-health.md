@@ -1278,7 +1278,7 @@ Kør derefter `helm upgrade`.
 
 ### Beskeder om nedbrud når ingen
 
-Når serverens e-mail holder op med at virke, kan OneUptime ikke fortælle masteradministratorerne det via e-mail. Den fortæller dem det via push på hver enhed, de har logget ind i OneUptime-appen på, eller via SMS til det nummer, der er angivet på kortet **Besked om nedbrud** under **Indstillinger > Notifikationer > E-mails** i Admin-dashboardet. Fundet siger, at ingen af delene ville nå nogen: ingen masteradministrator har en enhed, som push når frem til, og der sendes ikke SMS til noget nummer. Log ind i OneUptime-appen som masteradministrator, eller angiv på det kort et nummer, der skal have SMS: den går gennem serverens egne SMS-indstillinger. Vælg derefter **Send test** der: den siger, hvad hver vej gjorde. Se [Få besked, når e-mail eller sonderne stopper](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper).
+Når serverens e-mail holder op med at virke, kan OneUptime ikke fortælle masteradministratorerne det via e-mail. Den fortæller dem det via push på hver enhed, de har logget ind i OneUptime-appen på, eller via SMS til det nummer, der er angivet på kortet **Besked om nedbrud** under **OneUptime-tilstand** i Admin-dashboardet. Fundet siger, at ingen af delene ville nå nogen: ingen masteradministrator har en enhed, som push når frem til, og der sendes ikke SMS til noget nummer. Log ind i OneUptime-appen som masteradministrator, eller angiv på det kort et nummer, der skal have SMS: den går gennem serverens egne SMS-indstillinger. Vælg derefter **Send test** der: den siger, hvad hver vej gjorde. Se [Få besked, når e-mail eller sonderne stopper](/docs/emails/email-providers#få-besked-når-e-mail-eller-sonderne-stopper).
 
 :::tabs
 @tab Docker Compose

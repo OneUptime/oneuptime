@@ -625,10 +625,9 @@ pub fn digest_text(
         lines.push(String::new());
     }
 
-    lines.push(
-        "This email comes on Monday mornings, only when there is something to say. Master admins turn it off under Outage Notifications on the Emails page in the Admin Dashboard."
-            .to_string(),
-    );
+    lines.push(format!(
+        "This email comes on Monday mornings, only when there is something to say. Master admins turn it off under Outage Notifications: {health_url}/outage-notifications"
+    ));
     (title, lines.join("\n"))
 }
 
@@ -964,7 +963,7 @@ mod tests {
             "",
             "OneUptime 18.9.0 is out; this server runs 18.8.0.",
             "",
-            "This email comes on Monday mornings, only when there is something to say. Master admins turn it off under Outage Notifications on the Emails page in the Admin Dashboard.",
+            "This email comes on Monday mornings, only when there is something to say. Master admins turn it off under Outage Notifications: https://status.example.com/admin/health/outage-notifications",
         ]
         .join("\n");
         assert_eq!(body, expected);
@@ -1000,6 +999,103 @@ mod tests {
         Ok(())
     }
 
+    /// Among what cleared, what was to fix comes before what was to watch,
+    /// however long that lasted; of one level, the longest first. Five are
+    /// listed, and the rest counted.
+    #[test]
+    fn what_cleared_is_listed_to_fix_first_then_the_longest_and_five_at_most() -> TestResult {
+        let now = at("2026-12-14T08:00:00Z")?;
+        let cleared = |key: &str, level: InstallationHealthLevel, hours: i64| {
+            let opened_at = now - Duration::days(4);
+            let over = opened_at + Duration::hours(hours);
+            period(key, level, opened_at, over, Some(over))
+        };
+        let (fix, warn) = (InstallationHealthLevel::Fix, InstallationHealthLevel::Warn);
+        let mut periods = vec![
+            cleared("watched-for-days", warn, 48),
+            cleared("fixed-in-an-hour", fix, 1),
+            cleared("fixed-in-a-day", fix, 24),
+        ];
+        let listed = |digest: &WeeklyHealthDigest| {
+            digest
+                .events
+                .iter()
+                .map(|event| event.finding_key.clone())
+                .collect::<Vec<_>>()
+        };
+        let text = |digest: &WeeklyHealthDigest| {
+            digest_text(
+                digest,
+                "status.example.com",
+                "https://status.example.com/admin/health",
+                &|_| String::new(),
+                now,
+            )
+        };
+        let digest = get_digest(&periods, &[], &[], now).ok_or("a digest")?;
+        assert_eq!(
+            listed(&digest),
+            ["fixed-in-a-day", "fixed-in-an-hour", "watched-for-days"]
+        );
+        // Nothing is open: the subject counts nothing.
+        let (title, body) = text(&digest);
+        assert_eq!(title, "OneUptime Health of status.example.com this week");
+        assert!(!body.contains("more on OneUptime Health"), "{body}");
+
+        periods.extend((2..6).map(|hours| cleared(&format!("fixed-in-{hours}"), fix, hours)));
+        let digest = get_digest(&periods, &[], &[], now).ok_or("a digest")?;
+        assert_eq!(digest.event_count, 7);
+        assert_eq!(
+            listed(&digest),
+            [
+                "fixed-in-a-day",
+                "fixed-in-5",
+                "fixed-in-4",
+                "fixed-in-3",
+                "fixed-in-2"
+            ]
+        );
+        let (_, body) = text(&digest);
+        assert!(
+            body.contains(
+                "\nAnd 2 more on OneUptime Health: https://status.example.com/admin/health\n"
+            ),
+            "{body}"
+        );
+        Ok(())
+    }
+
+    /// A newer release that was installed in the week is a finding that
+    /// cleared, and no newer release any more.
+    #[test]
+    fn a_release_installed_in_the_week_is_said_as_what_cleared() -> TestResult {
+        let now = at("2026-12-14T08:00:00Z")?;
+        let installed_at = at("2026-12-10T08:00:00Z")?;
+        let digest = get_digest(
+            &[period(
+                "update-available",
+                InstallationHealthLevel::Warn,
+                at("2026-11-20T08:00:00Z")?,
+                installed_at,
+                Some(installed_at),
+            )],
+            &[],
+            &[],
+            now,
+        )
+        .ok_or("a digest")?;
+        assert_eq!(digest.version, None);
+        assert_eq!(
+            digest
+                .events
+                .iter()
+                .map(|event| (event.title.as_str(), event.cleared_at))
+                .collect::<Vec<_>>(),
+            [("Title of update-available", Some(installed_at))]
+        );
+        Ok(())
+    }
+
     #[test]
     fn what_runs_out_within_30_days_is_said_soonest_first() -> TestResult {
         use ou_admin::instance_capacity::{
@@ -1027,7 +1123,7 @@ mod tests {
             evaluate_clickhouse_disk(Some(&[disk]), None, None, false),
             evaluate_valkey(
                 &[ValkeyReading {
-                    instance: CapacityValkey::Valkey,
+                    instance: CapacityValkey::QueueValkey,
                     used_bytes: Some(10.0),
                     max_bytes: Some(100.0),
                 }],
@@ -1073,7 +1169,7 @@ mod tests {
                     days: 12.4
                 },
                 DigestForecast {
-                    name: "Valkey memory".to_string(),
+                    name: "Queue Valkey memory".to_string(),
                     days: 0.6
                 },
                 DigestForecast {
@@ -1098,7 +1194,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![
                 "PostgreSQL connections",
-                "Valkey memory",
+                "Queue Valkey memory",
                 "ClickHouse disk default on ch-0"
             ]
         );
@@ -1111,21 +1207,27 @@ mod tests {
         );
         assert_eq!(title, "OneUptime Health of status.example.com this week");
         assert!(body.contains(
-            "Running out within 30\u{a0}days at its rate:\n- PostgreSQL connections: full now.\n- Valkey memory: in about 1\u{a0}day.\n- ClickHouse disk default on ch-0: in about 12\u{a0}days.\n"
+            "Running out within 30\u{a0}days at its rate:\n- PostgreSQL connections: full now.\n- Queue Valkey memory: in about 1\u{a0}day.\n- ClickHouse disk default on ch-0: in about 12\u{a0}days.\n"
         ), "{body}");
-        // Nothing runs out within 30 days: nothing to say.
-        assert_eq!(
-            get_digest(
-                &[],
-                &[],
-                &[DigestForecast {
-                    name: "Valkey memory".to_string(),
-                    days: 30.0
-                }],
-                now
-            ),
-            None
-        );
+        // Nothing runs out within 30 days, or not known when: nothing to say.
+        for (days, is_said) in [
+            (29.9, true),
+            (30.0, false),
+            (45.0, false),
+            (-1.0, false),
+            (f64::NAN, false),
+            (f64::INFINITY, false),
+        ] {
+            let forecast = DigestForecast {
+                name: "Valkey memory".to_string(),
+                days,
+            };
+            assert_eq!(
+                get_digest(&[], &[], &[forecast], now).is_some(),
+                is_said,
+                "{days} days"
+            );
+        }
         Ok(())
     }
 

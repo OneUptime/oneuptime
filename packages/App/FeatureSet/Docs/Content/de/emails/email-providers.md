@@ -258,7 +258,7 @@ Ein Ereignis, das nicht mit dem signiert ist, was Sie gespeichert haben, wird ab
 
 ## Erfahren, wenn E-Mail oder die Sonden ausfallen
 
-Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr meldet, eine globale Sonde in Rückstand gerät (ihre Monitore werden seltener geprüft oder ihre Netzwerkgeräte seltener abgefragt als eingestellt) oder die App-Replikate den Sonden ihre Arbeit nicht mehr übergeben (sie lehnen die meisten Arbeitsanfragen der Sonden minutenlang als ausgelastet ab), benachrichtigt OneUptime die Master-Admins, und noch einmal, sobald alles wieder stimmt. Ein Server, dessen Sonden alle benutzerdefiniert sind, erfährt es bei den App-Replikaten ebenfalls. Wählen Sie in der Karte **Ausfallbenachrichtigungen** auf derselben Seite, wohin:
+Wenn die E-Mail des Servers nicht mehr funktioniert, keine globale Sonde mehr meldet, eine globale Sonde in Rückstand gerät (ihre Monitore werden seltener geprüft oder ihre Netzwerkgeräte seltener abgefragt als eingestellt) oder die App-Replikate den Sonden ihre Arbeit nicht mehr übergeben (sie lehnen die meisten Arbeitsanfragen der Sonden minutenlang als ausgelastet ab), benachrichtigt OneUptime die Master-Admins, und noch einmal, sobald alles wieder stimmt. Ein Server, dessen Sonden alle benutzerdefiniert sind, erfährt es bei den App-Replikaten ebenfalls. Wählen Sie in der Karte **Ausfallbenachrichtigungen** unter **OneUptime-Zustand** im Admin-Dashboard, wohin:
 
 - **Push an die Geräte der Master-Administratoren** sendet eine Push-Benachrichtigung an jedes Gerät, auf dem ein Master-Admin in der OneUptime-App angemeldet ist. Sie ist eingeschaltet, bis Sie sie ausschalten.
 - **SMS an diese Nummer** sendet eine SMS über die SMS-Einstellungen des Servers.
@@ -283,6 +283,8 @@ Auch ein Backup, das fehlschlägt, oder eine Woche ohne Backup wird gemeldet, so
 
 Unter ihren Auswahlmöglichkeiten listet die Karte alles auf, was sie meldet, wann sie es zuletzt getan hat und wohin ihre nächste Nachricht geht. Sie sagt, wie viele Geräte Push erreicht, und warnt, wenn niemand erfahren würde, dass die E-Mail ausgefallen ist. **Test senden** sendet einen Test über jeden gewählten Weg und sagt, was jeder bewirkt hat.
 
+Wenn OneUptime selbst ausfällt oder sein PostgreSQL, geht keine Ausfallbenachrichtigung hinaus. Um davon zu erfahren, [lassen Sie es einen Heartbeat senden](/docs/self-hosted/monitor-oneuptime#bevor-sie-beginnen), an ein anderes OneUptime oder an OneUptime Cloud.
+
 ### Eine wöchentliche Übersicht
 
 Montags morgens, zwischen 08:00 und 09:00 Uhr Serverzeit, erhalten jeder Master-Admin und die **Admin-Benachrichtigungs-E-Mail** eine E-Mail, die die Woche von „OneUptime-Zustand“ zusammenfasst:
@@ -304,6 +306,8 @@ Fügen Sie unter **Alarmierungsziele**, unterhalb der Karte **Ausfallbenachricht
 - **Opsgenie**: der Schlüssel der API-Integration eines Teams, in der Region US oder EU. Jedes Problem öffnet eine Warnung, die geschlossen wird, wenn es vorbei ist.
 - **Ein anderes OneUptime oder OneUptime Cloud**: seine URL und ein API-Schlüssel des Projekts, in dem Warnungen geöffnet werden.
 - **Ein Projekt auf diesem Server**.
+
+Ein Ziel erfährt, was behoben werden muss und wann es vorbei ist. Eine Warnung, dass eine Grenze naht, etwa bei einem zu 80 % vollen Datenträger, geht nur an die Master-Admins, per E-Mail.
 
 Ziehen Sie ein anderes OneUptime oder OneUptime Cloud einem Projekt auf diesem Server vor. Ist dieser Server ausgefallen, ist ein Projekt auf ihm ebenfalls ausgefallen, und es alarmiert seine Bereitschaft über die eigenen E-Mails, SMS, Anrufe und Push-Benachrichtigungen dieses Servers. Daher erhält ein Projekt auf diesem Server nie eine Nachricht über das, was seine Alarmierung stoppen würde: die E-Mail, SMS, Anrufe, Push-Benachrichtigungen, WhatsApp, Telegram, Microsoft-Teams-App und benutzerdefinierten Benachrichtigungskanäle dieses Servers, seine Hintergrundarbeit und seine Verbindungen zu Valkey oder PostgreSQL.
 

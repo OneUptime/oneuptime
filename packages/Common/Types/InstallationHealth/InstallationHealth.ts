@@ -3262,7 +3262,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "When this server's email stops working, no master admin is told: none has a device push reaches, and no number is texted.",
     ),
     fix: translationKey(
-      "Sign in to the OneUptime app as a master admin, or give a number to text under Outage Notifications on the Emails page in the Admin Dashboard, under Settings. Send Test there says what each way did.",
+      "Sign in to the OneUptime app as a master admin, or, on the Outage Notifications page, give a number to text or add a destination under Alert Destinations. Send Test there says what each way did.",
     ),
   },
   [InstallationHealthFindingId.UpdateAvailable]: {
@@ -10460,7 +10460,7 @@ export default class InstallationHealthUtil {
             InstallationHealthUtil.ofCatalogue({
               id: InstallationHealthFindingId.OutageNotificationsReachNobody,
               level: InstallationHealthLevel.Warn,
-              adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+              adminPath: SERVER_SETUP_ADMIN_PATHS.outageNotifications,
             }),
           );
         }

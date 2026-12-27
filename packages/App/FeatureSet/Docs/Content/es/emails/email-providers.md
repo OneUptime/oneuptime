@@ -258,7 +258,7 @@ Se rechaza un evento que no está firmado con lo que guardaste, y también todos
 
 ## Recibir un aviso cuando el correo o las sondas se detienen
 
-Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada) o las réplicas de App dejan de dar a las sondas su trabajo (rechazan la mayoría de sus solicitudes de trabajo durante minutos), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Un servidor cuyas sondas son todas personalizadas también recibe el aviso de las réplicas de App. Elige dónde en la tarjeta **Avisos de caídas** de la misma página:
+Cuando el correo del servidor deja de funcionar, ninguna sonda global informa, una sonda global se retrasa (sus monitores se comprueban, o sus dispositivos de red se sondean, con menos frecuencia de la configurada) o las réplicas de App dejan de dar a las sondas su trabajo (rechazan la mayoría de sus solicitudes de trabajo durante minutos), OneUptime avisa a los administradores maestros, y una vez más cuando todo vuelve a estar bien. Un servidor cuyas sondas son todas personalizadas también recibe el aviso de las réplicas de App. Elige dónde en la tarjeta **Avisos de caídas**, en **Estado de OneUptime** del Admin Dashboard:
 
 - **Push a los dispositivos de los administradores maestros** envía una notificación push a cada dispositivo en el que un administrador maestro inició sesión en la app de OneUptime. Está activado hasta que lo desactives.
 - **Enviar SMS a este número** envía un SMS con los ajustes de SMS del propio servidor.
@@ -283,6 +283,8 @@ También se avisa de una copia de seguridad que falla, o de que no se haya hecho
 
 Debajo de sus opciones, la tarjeta enumera todo lo que avisa, cuándo lo hizo por última vez y adónde va su siguiente mensaje. Dice a cuántos dispositivos llega el push, y advierte cuando nadie se enteraría de que el correo se detuvo. **Enviar prueba** envía una prueba por cada vía elegida, y dice qué hizo cada una.
 
+Cuando se detiene el propio OneUptime, o su PostgreSQL, no sale ningún aviso de caída. Para enterarte, [haz que envíe un latido](/docs/self-hosted/monitor-oneuptime#antes-de-empezar) a otro OneUptime o a OneUptime Cloud.
+
 ### Un resumen semanal
 
 Los lunes por la mañana, entre las 08:00 y las 09:00 en la hora del servidor, cada administrador maestro y el **Correo de notificación admin** reciben un correo que resume la semana de Estado de OneUptime:
@@ -304,6 +306,8 @@ En **Destinos de alertas**, debajo de la tarjeta **Avisos de caídas**, añade h
 - **Opsgenie**: la clave de la integración de API de un equipo, en la región US o EU. Cada cosa abre una alerta, que se cierra cuando termina.
 - **Otro OneUptime o OneUptime Cloud**: su URL y una clave de API del proyecto en el que abrir alertas.
 - **Un proyecto de este servidor**.
+
+Un destino recibe lo que hay que arreglar, y cuándo ha terminado. La advertencia de que un límite está cerca, como un disco lleno al 80 %, va solo a los administradores maestros, por correo.
 
 Es preferible otro OneUptime o OneUptime Cloud a un proyecto de este servidor. Cuando este servidor está caído, también lo está un proyecto en él, que avisa a sus guardias a través del correo, los SMS, las llamadas y las notificaciones push de este mismo servidor. Por eso, a un proyecto de este servidor nunca se le envía un mensaje sobre lo que le impediría avisar: el correo, los SMS, las llamadas, las notificaciones push, WhatsApp, Telegram, la aplicación de Microsoft Teams, los canales de notificación personalizados, el trabajo en segundo plano, Valkey o las conexiones de PostgreSQL de este servidor.
 

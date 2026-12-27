@@ -1,6 +1,10 @@
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { SelfMonitoringCopy } from "../Settings/SelfMonitoring/SelfMonitoringCopy";
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
@@ -27,6 +31,7 @@ import {
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -54,10 +59,10 @@ import React, {
  * for when nobody does. What is told, when and by which way is the server's
  * to decide (server_alert_subjects and finding_alerts in Rust). The card
  * chooses the ways - a push to the master admins' own devices, an SMS to
- * the number given here, the Admin Notification Email above - and lists,
- * of each subject, what it last told and where its next message goes. The
- * alert destinations below it get every message too: a project on this
- * server added there pages its on-call.
+ * the number given here, beside the Admin Notification Email of Settings >
+ * Emails - and lists, of each subject, what it last told and where its next
+ * message goes. The alert destinations below it get every message too: a
+ * project on this server added there pages its on-call.
  *
  * Under the choices, whom they reach now (#12787, GET
  * /global-config/server-alerts): how many devices push reaches, and a
@@ -65,6 +70,11 @@ import React, {
  * new server's push reaches no device until a master admin signs in to
  * the OneUptime app. Send Test tries every way chosen, and says what each
  * did and what its provider said.
+ *
+ * Then the one outage none of them can tell of (#13075): that OneUptime
+ * itself stopped, or the PostgreSQL it reads all this from. A heartbeat to
+ * another OneUptime does, and the card links the page that sets it up. Not
+ * on OneUptime Cloud, which its own team watches.
  *
  * The Weekly Health Digest switch (#12801): whether the master admins and
  * the Admin Notification Email are emailed the week of OneUptime Health on
@@ -78,6 +88,8 @@ export const SERVER_ALERTS_NOBODY_TEST_ID: string = "server-alerts-nobody";
 export const SERVER_ALERTS_TEST_RESULTS_TEST_ID: string =
   "server-alerts-test-results";
 export const SERVER_ALERTS_DIGEST_TEST_ID: string = "server-alerts-digest";
+export const SERVER_ALERTS_HEARTBEAT_TEST_ID: string =
+  "server-alerts-heartbeat";
 
 export const SERVER_ALERTS_COPY: {
   title: string;
@@ -611,6 +623,26 @@ const ServerAlertsCard: FunctionComponent = (): ReactElement => {
             </div>
           ) : (
             <></>
+          )}
+          {BILLING_ENABLED ? (
+            <></>
+          ) : (
+            <p
+              className="mt-6 text-sm text-gray-600"
+              data-testid={SERVER_ALERTS_HEARTBEAT_TEST_ID}
+            >
+              {translator.translateText(
+                SelfMonitoringCopy.heartbeatDescription,
+              )}{" "}
+              <Link
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.SETTINGS_SELF_MONITORING] as Route,
+                )}
+                className="text-indigo-600 hover:underline"
+              >
+                {translator.translateText(SelfMonitoringCopy.openSettings)}
+              </Link>
+            </p>
           )}
           <ServerAlertsToldList told={told} />
         </>

@@ -19,7 +19,7 @@ import { getJestSpyOn } from "../../Spy";
 
 /*
  * WHERE MASTER ADMINS ARE TOLD WHEN EMAIL OR THE GLOBAL PROBES STOP (#6879),
- * on Settings > Emails.
+ * on OneUptime Health > Outage Notifications (#18913).
  *
  * The card says what is told, when and through what, and shows where it
  * goes: the number texted (or none) and whether pushes go to the master
@@ -64,6 +64,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
  * BILLING_ENABLED=true, OneUptime Cloud, where push stays off until its
  * operator turns it on.
  */
+let mockIsBillingEnabled: boolean = false;
+
 jest.mock("../../../UI/Config", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
     "../../../UI/Config",
@@ -73,7 +75,7 @@ jest.mock("../../../UI/Config", () => {
 
   Object.defineProperty(mockedConfig, "BILLING_ENABLED", {
     get: (): boolean => {
-      return false;
+      return mockIsBillingEnabled;
     },
   });
 
@@ -84,12 +86,15 @@ import ServerAlertsCard, {
   SERVER_ALERTS_CARD_TEST_ID,
   SERVER_ALERTS_COPY,
   SERVER_ALERTS_DIGEST_TEST_ID,
+  SERVER_ALERTS_HEARTBEAT_TEST_ID,
   SERVER_ALERTS_NOBODY_TEST_ID,
   SERVER_ALERTS_REACH_TEST_ID,
   SERVER_ALERTS_TEST_RESULTS_TEST_ID,
   SERVER_ALERTS_TOLD_TEST_ID,
   isServerAlertPushOn,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard";
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard";
+import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
@@ -178,6 +183,7 @@ async function renderIn(locale: string = "en"): Promise<void> {
 }
 
 beforeEach(() => {
+  mockIsBillingEnabled = false;
   stored = {};
   mockGetItem.mockReset();
   mockGetItem.mockImplementation(async (): Promise<unknown> => {
@@ -370,6 +376,61 @@ describe("whom it reaches", () => {
 
     expect(screen.queryByTestId(SERVER_ALERTS_REACH_TEST_ID)).toBeNull();
     expect(screen.queryByTestId(SERVER_ALERTS_NOBODY_TEST_ID)).toBeNull();
+  });
+});
+
+/*
+ * #13075: when OneUptime itself stops, or its PostgreSQL does, no outage
+ * notification goes out. Whoever sets them up reads so before the list of
+ * what they do tell, and is one click from what does tell of that.
+ */
+describe("the outage it cannot tell of", () => {
+  const SENTENCE: string =
+    "A OneUptime that stops cannot say so itself. Send a heartbeat to another OneUptime, or to OneUptime Cloud, to hear when it stops.";
+
+  test("says so before what it tells, and opens Monitor This OneUptime", async () => {
+    await renderIn();
+
+    const line: HTMLElement = screen.getByTestId(
+      SERVER_ALERTS_HEARTBEAT_TEST_ID,
+    );
+
+    expect(line).toHaveTextContent(SENTENCE);
+    expect(
+      within(line).getByRole("link", { name: "Monitor This OneUptime" }),
+    ).toHaveAttribute(
+      "href",
+      String(RouteMap[PageMap.SETTINGS_SELF_MONITORING]),
+    );
+    expect(
+      line.compareDocumentPosition(
+        screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("in the reader's language", async () => {
+    await renderIn("de");
+
+    const german: Locale = readLocale("de");
+    const line: HTMLElement = screen.getByTestId(
+      SERVER_ALERTS_HEARTBEAT_TEST_ID,
+    );
+
+    expect(line).toHaveTextContent(german[SENTENCE] as string);
+    expect(
+      within(line).getByRole("link", {
+        name: german["Monitor This OneUptime"] as string,
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("not on OneUptime Cloud, which its own team watches", async () => {
+    mockIsBillingEnabled = true;
+    await renderIn();
+
+    expect(screen.getByTestId(SERVER_ALERTS_TOLD_TEST_ID)).toBeInTheDocument();
+    expect(screen.queryByTestId(SERVER_ALERTS_HEARTBEAT_TEST_ID)).toBeNull();
   });
 });
 

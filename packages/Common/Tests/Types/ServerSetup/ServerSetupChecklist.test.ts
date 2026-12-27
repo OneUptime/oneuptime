@@ -645,14 +645,14 @@ describe("outage notifications", () => {
     return check(facts, ServerSetupCheckId.OutageNotifications).status;
   };
 
-  test("recommended, and set on the Emails page", () => {
+  test("recommended, and set on a page of OneUptime Health", () => {
     expect(
       SERVER_SETUP_CHECKS.find((definition: ServerSetupCheckDefinition) => {
         return definition.id === ServerSetupCheckId.OutageNotifications;
       }),
     ).toMatchObject({
       tier: ServerSetupCheckTier.Recommended,
-      adminPath: SERVER_SETUP_ADMIN_PATHS.email,
+      adminPath: SERVER_SETUP_ADMIN_PATHS.outageNotifications,
       choice: ServerSetupChoiceKind.Skipped,
       tests: [],
     });

@@ -279,7 +279,7 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
    * decides what it is sent with, and only that kind's rows are shown.
    */
   {
-    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx",
+    file: "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard.tsx",
     form: "BasicFormModal: server-alert-destination-add",
     reason:
       "Adding an alert destination to outage notifications: its kind, a name, then only what that kind is sent with - a webhook's URL and shared secret, a Slack or Teams address, a PagerDuty or Opsgenie key and its region, another OneUptime's URL and API key, or a project on this server and an on-call policy. Five rows at most, copied from one integration's setup page; as steps, Add would come a Next away from the address just pasted.",

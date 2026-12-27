@@ -7,6 +7,8 @@ enum PageMap {
   FEEDBACK = "FEEDBACK",
   HEALTH = "HEALTH",
   HEALTH_HISTORY = "HEALTH_HISTORY",
+  // Who is told when something on this server stops working (#18913).
+  HEALTH_OUTAGE_NOTIFICATIONS = "HEALTH_OUTAGE_NOTIFICATIONS",
   HEALTH_CAPACITY = "HEALTH_CAPACITY",
   HEALTH_QUEUES = "HEALTH_QUEUES",
   // Every server process, its restarts and its failed boots (#12763).

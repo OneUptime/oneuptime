@@ -258,7 +258,7 @@ En hændelse, der ikke er signeret med det, du har gemt, afvises, og det samme g
 
 ## Få besked, når e-mail eller sonderne stopper
 
-Når serverens e-mail holder op med at virke, alle globale sonder holder op med at rapportere, en global sonde kommer bagud (dens monitorer tjekkes, eller dens netværksenheder polles, sjældnere end indstillet), eller App-replikaerne holder op med at give sonderne deres arbejde (de afviser de fleste af deres anmodninger om arbejde i flere minutter), giver OneUptime masteradministratorerne besked, og igen når alt er i orden. En server, hvis sonder alle er brugerdefinerede, får også besked om App-replikaerne. Vælg hvor i kortet **Besked om nedbrud** på samme side:
+Når serverens e-mail holder op med at virke, alle globale sonder holder op med at rapportere, en global sonde kommer bagud (dens monitorer tjekkes, eller dens netværksenheder polles, sjældnere end indstillet), eller App-replikaerne holder op med at give sonderne deres arbejde (de afviser de fleste af deres anmodninger om arbejde i flere minutter), giver OneUptime masteradministratorerne besked, og igen når alt er i orden. En server, hvis sonder alle er brugerdefinerede, får også besked om App-replikaerne. Vælg hvor i kortet **Besked om nedbrud** under **OneUptime-tilstand** i Admin-dashboardet:
 
 - **Push til hovedadministratorernes enheder** sender en push-notifikation til alle enheder, hvor en masteradministrator er logget ind i OneUptime-appen. Den er slået til, indtil du slår den fra.
 - **Send sms til dette nummer** sender en sms gennem serverens egne sms-indstillinger.
@@ -283,6 +283,8 @@ En sikkerhedskopiering, der mislykkes, eller ingen sikkerhedskopi i en uge, meld
 
 Under sine valg viser kortet alt, hvad det melder, hvornår det sidst gjorde det, og hvor dets næste besked sendes hen. Det siger, hvor mange enheder push når, og advarer, når ingen ville få besked om, at e-mail er stoppet. **Send test** sender en test ad alle valgte veje og siger, hvad hver gjorde.
 
+Når selve OneUptime stopper, eller dens PostgreSQL gør, sendes der ingen besked om nedbrud. For at høre om det skal du [lade den sende et heartbeat](/docs/self-hosted/monitor-oneuptime#før-du-starter) til en anden OneUptime eller til OneUptime Cloud.
+
 ### En ugentlig oversigt
 
 Mandag morgen mellem 08:00 og 09:00 servertid får hver masteradministrator og **Admin-notifikations-e-mail** én e-mail, der opsummerer ugen i OneUptime-tilstand:
@@ -304,6 +306,8 @@ Under **Advarselsdestinationer**, under kortet **Besked om nedbrud**, kan du til
 - **Opsgenie**: nøglen til et teams API-integration, i regionen US eller EU. Hvert problem åbner én advarsel, der lukkes, når problemet er ovre.
 - **En anden OneUptime eller OneUptime Cloud**: dens URL og en API-nøgle til det projekt, advarslerne skal åbnes i.
 - **Et projekt på denne server**.
+
+En destination får besked om, hvad der skal rettes, og når det er ovre. En advarsel om, at en grænse er nær, som en disk, der er 80 % fuld, går kun til masteradministratorerne, via e-mail.
 
 Vælg hellere en anden OneUptime eller OneUptime Cloud end et projekt på denne server. Når denne server er nede, er et projekt på den også nede, og det tilkalder sin vagt via denne servers egen e-mail, SMS, opkald og push. Derfor får et projekt på denne server aldrig en besked om det, der ville forhindre det i at tilkalde: denne servers e-mail, SMS, opkald, push, WhatsApp, Telegram, Microsoft Teams-app, brugerdefinerede notifikationskanaler, baggrundsarbejde, Valkey- eller PostgreSQL-forbindelser.
 

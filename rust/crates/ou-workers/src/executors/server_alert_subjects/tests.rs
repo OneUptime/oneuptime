@@ -1400,7 +1400,7 @@ fn the_alarm_says_minutes_on_which_probes_are_behind_and_who_is_told() -> TestRe
     ];
     assert!(global_probes_behind_alarm(&two, &[], now).is_some_and(|text| text
         .starts_with("2 global probes have been behind for 5 minutes or more: eu on monitor checks")
-        && text.ends_with("No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.")));
+        && text.ends_with("No master admin is told: none of the ways chosen can carry it. Choose one in the Admin Dashboard, under OneUptime Health > Outage Notifications.")));
     Ok(())
 }
 
@@ -1421,39 +1421,6 @@ fn the_state_reads_and_writes_as_node_keeps_it() {
             json!({"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"})
         )
     );
-}
-
-#[test]
-fn a_capacity_email_speaks_for_the_subject_while_it_is_on() -> TestResult {
-    let now = at("2026-12-16T12:00:00.000Z")?;
-    let active = ("NotificationActive".to_string(), None, now);
-    assert!(is_told_by(
-        Some(&active),
-        ServerAlertCondition::Failing,
-        now
-    ));
-    let resolved = (
-        "Resolved".to_string(),
-        Some(json!({"resolvedEmailDelivered": true})),
-        now - Duration::minutes(30),
-    );
-    assert!(is_told_by(
-        Some(&resolved),
-        ServerAlertCondition::Working,
-        now
-    ));
-    assert!(!is_told_by(
-        Some(&resolved),
-        ServerAlertCondition::Failing,
-        now
-    ));
-    assert!(!is_told_by(
-        Some(&resolved),
-        ServerAlertCondition::Working,
-        now + Duration::hours(1)
-    ));
-    assert!(!is_told_by(None, ServerAlertCondition::Failing, now));
-    Ok(())
 }
 
 fn script_run(
@@ -1806,7 +1773,7 @@ fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestR
 }
 
 #[tokio::test]
-async fn live_subject_signals_wording_fallbacks_and_capacity_email_coverage() -> TestResult {
+async fn live_subject_signals_and_wording_fallbacks() -> TestResult {
     // 1. Wording fallbacks when optional signals are None or have specific queues/digits.
     let (bt_ok, _) = background_work_text(false, "srv", None);
     assert!(bt_ok.contains("runs again"));
@@ -1853,51 +1820,10 @@ async fn live_subject_signals_wording_fallbacks_and_capacity_email_coverage() ->
     let (_, ch_none_ok) = clickhouse_disk_text(false, "srv", None);
     assert!(ch_none_ok.contains("no longer almost full"));
 
-    // 2. Live PG capacity email coverage & signal readers.
+    // 2. Live PG signal readers.
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let now = Utc::now();
-    assert!(
-        !is_told_by_capacity_email(
-            &pool,
-            ServerAlertSubject::Email,
-            ServerAlertCondition::Failing,
-            now
-        )
-        .await
-    );
-    assert!(
-        !is_told_by_capacity_email(
-            &pool,
-            ServerAlertSubject::ClickhouseDisk,
-            ServerAlertCondition::Failing,
-            now
-        )
-        .await
-    );
-    crate::test_helpers::seed_row(
-        &pool,
-        "",
-        "InstanceHealthLog",
-        json!({
-            "eventType": "ClickHouseCapacityNotification",
-            "status": "NotificationActive",
-            "message": "ClickHouse disk near capacity",
-            "metadata": {},
-            "createdAt": now.to_rfc3339()
-        }),
-    )
-    .await?;
-    assert!(
-        is_told_by_capacity_email(
-            &pool,
-            ServerAlertSubject::ClickhouseDisk,
-            ServerAlertCondition::Failing,
-            now
-        )
-        .await
-    );
     // Postgres connection usage reader against live PG.
     let _ = read_postgres_connections(&pool).await;
     Ok(())
@@ -2135,7 +2061,7 @@ fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_co
         Some("Twilio error 99999.")
     );
 
-    // clickhouse_disk_text with signal failing & working + capacity_event_of all arms
+    // clickhouse_disk_text with signal failing & working
     let disk_sig = ClickhouseDiskSignal {
         host: "ch-1".into(),
         disk_name: "default".into(),
@@ -2149,14 +2075,6 @@ fn wording_covers_all_subjects_reminders_channels_backups_replicas_and_twilio_co
     assert!(clickhouse_disk_text(false, "srv", Some(&disk_sig))
         .1
         .contains("no longer almost full"));
-    assert_eq!(
-        capacity_event_of(ServerAlertSubject::ValkeyPressure),
-        Some("ValkeyCapacityNotification")
-    );
-    assert_eq!(
-        capacity_event_of(ServerAlertSubject::PostgresConnections),
-        Some("PostgresConnectionCapacityNotification")
-    );
 }
 
 #[tokio::test]

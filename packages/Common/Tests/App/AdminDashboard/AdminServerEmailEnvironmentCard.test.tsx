@@ -84,25 +84,9 @@ jest.mock(
   },
 );
 
-/*
- * The Alert Destinations card (#12789) lists this server's projects through
- * the Admin Dashboard's ModelAPI, a class of the ModelAPI mocked above as an
- * object, which no class can extend. It is not what this test reads, and its
- * own test draws it (ServerAlertDestinationsCard.test.tsx).
- */
-jest.mock(
-  "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard",
-  () => {
-    return {
-      __esModule: true,
-      default: (): null => {
-        return null;
-      },
-    };
-  },
-);
-
 import EmailSettings from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/Index";
+import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
+import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import {
   SERVER_EMAIL_ENVIRONMENT_CARD_TEST_ID,
   SERVER_EMAIL_ENVIRONMENT_FIELD_TITLES,
@@ -817,6 +801,25 @@ describe("opened from Server Setup's Set up email", () => {
       EMAIL["smtpEditButton"],
       EMAIL["adminNotificationEditButton"],
     ]);
+  });
+
+  test("the other ways to be told of an outage are one click away, and not on this page (#18913)", async () => {
+    await renderPage();
+    await savedCardEditButton(EMAIL["adminNotificationEditButton"]!);
+
+    expect(
+      screen.getByText(/also tell you of an outage by push, SMS, Slack/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Outage Notifications" }),
+    ).toHaveAttribute(
+      "href",
+      String(RouteMap[PageMap.HEALTH_OUTAGE_NOTIFICATIONS]),
+    );
+
+    for (const name of ["Outage Notifications", "Alert Destinations"]) {
+      expect(screen.queryByRole("heading", { name: name })).toBeNull();
+    }
   });
 });
 

@@ -22,7 +22,7 @@ Den fulleste disken teller: I en klynge er det den fulleste disken i noen shard 
 | 80 %, varslingsterskelen | **OneUptime-tilstand > Kapasitet** viser **ClickHouse-disk** som nær grensen sin, med innstillingen som gir den mer plass. Hver hovedadministrator får en e-post. |
 | Blir full innen 14 dager etter prognosen | Det samme som ved terskelen. E-posten sier når disken blir full. |
 | Blir full innen 3 dager etter prognosen | Hver hovedadministrator får den andre e-posten, merket som kritisk. |
-| 90 % | Hver hovedadministrator får den andre e-posten, merket som kritisk, og en varsling om brudd via push og SMS, gjennom kanalene som er valgt under **Innstillinger > Varslinger > E-poster** i Admin Dashboard. |
+| 90 % | Hver hovedadministrator får den andre e-posten, merket som kritisk, og en varsling om brudd via push og SMS, gjennom kanalene som er valgt under **OneUptime-tilstand > Varslinger om brudd** i Admin Dashboard. |
 | 5 prosentpoeng under terskelen (75 %) | Frisk igjen. Neste gang disken fylles opp, får du beskjed igjen. |
 | Under 85 % etter en varsling om brudd | En varsling om brudd sier at disken har plass igjen. |
 

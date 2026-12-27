@@ -2115,42 +2115,42 @@
       "method": "GET",
       "path": "/api/global-config/server-alerts",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard.tsx"
       ]
     },
     {
       "method": "GET",
       "path": "/api/global-config/server-alerts/destinations",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
       "method": "POST",
       "path": "/api/global-config/server-alerts/destinations",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
       "method": "POST",
       "path": "/api/global-config/server-alerts/destinations/remove",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
       "method": "POST",
       "path": "/api/global-config/server-alerts/destinations/test",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard.tsx"
       ]
     },
     {
       "method": "POST",
       "path": "/api/global-config/server-alerts/test",
       "callers": [
-        "packages/App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertsCard.tsx"
+        "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertsCard.tsx"
       ]
     },
     {

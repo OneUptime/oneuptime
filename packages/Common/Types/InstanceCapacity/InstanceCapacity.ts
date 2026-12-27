@@ -586,7 +586,7 @@ export const INSTANCE_CAPACITY_STATES: Readonly<
 };
 
 // The Valkeys by the names the doctor gives them.
-export const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
+const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
   Record<InstanceCapacityValkey, string>
 > = {
   [InstanceCapacityValkey.Valkey]: translationKey("Valkey"),

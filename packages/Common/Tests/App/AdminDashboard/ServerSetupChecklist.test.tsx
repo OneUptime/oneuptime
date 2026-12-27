@@ -652,10 +652,10 @@ describe("the rows of a server that has just started", () => {
   /*
    * #12787: a new server's outage notifications reach nobody - no master
    * admin has signed in to the app, and no number is texted. The row says
-   * so, and opens Settings > Emails, where the Outage Notifications card
-   * is and Send Test says what each way did.
+   * so, and opens OneUptime Health > Outage Notifications, where Send Test
+   * says what each way did.
    */
-  test("outage notifications: nobody is told; set them up on Settings > Emails, or not needed", () => {
+  test("outage notifications: nobody is told; set them up on their page, or not needed", () => {
     const outage: ServerSetupRow = row(
       rows,
       ServerSetupCheckId.OutageNotifications,
@@ -666,7 +666,7 @@ describe("the rows of a server that has just started", () => {
       "Nobody is told when this server's email stops working: no master admin has a device push reaches, and no number is texted.",
     );
     expect(actionsOf(outage)).toEqual([
-      "route | Set up outage notifications | /admin/settings/smtp",
+      "route | Set up outage notifications | /admin/health/outage-notifications",
       "choose | Not needed | secondary",
     ]);
 

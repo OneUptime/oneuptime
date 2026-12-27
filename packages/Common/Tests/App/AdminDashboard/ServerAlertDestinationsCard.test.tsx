@@ -19,7 +19,7 @@ import ServerAlertDestinationsCard, {
   SERVER_ALERT_DESTINATION_ROW_TEST_ID,
   SERVER_ALERT_DESTINATION_TEST_RESULT_TEST_ID,
   toServerAlertDestinationInput,
-} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/Email/ServerAlertDestinationsCard";
+} from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/ServerAlertDestinationsCard";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
@@ -214,6 +214,25 @@ describe("the card", () => {
     expect(row).toHaveTextContent(C.kinds[ServerAlertDestinationKind.Webhook]);
     expect(row).toHaveTextContent("https://hooks.example.test/•••");
     expect(row.getAttribute("data-kind")).toBe("webhook");
+  });
+
+  /*
+   * An operator could not see that a critical disk already goes to their
+   * Teams channel, and that one at 80% does not (#18511).
+   */
+  test("says what a destination is told, and what only master admins are", async () => {
+    await renderCard();
+
+    const card: HTMLElement = screen.getByTestId(
+      SERVER_ALERT_DESTINATIONS_CARD_TEST_ID,
+    );
+
+    expect(card).toHaveTextContent(
+      "Each destination here, such as Slack, Microsoft Teams or PagerDuty, is told what needs fixing and when it is over.",
+    );
+    expect(card).toHaveTextContent(
+      "A limit that is only near, such as a disk 80% full, is emailed to master admins alone.",
+    );
   });
 
   test("with none, says outage notifications go to master admins alone", async () => {
