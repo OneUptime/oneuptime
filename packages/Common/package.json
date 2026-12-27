@@ -130,7 +130,6 @@
     "remark-parse": "^11.0.0",
     "sharp": "^0.35.5",
     "slackify-markdown": "^4.4.0",
-    "slugify": "^1.6.5",
     "socket.io": "^4.7.4",
     "socket.io-client": "^4.7.5",
     "tailwind-merge": "^2.6.0",
