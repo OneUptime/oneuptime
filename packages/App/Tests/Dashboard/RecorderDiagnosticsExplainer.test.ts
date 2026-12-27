@@ -3,6 +3,7 @@ import fs from "fs";
 import nodePath from "path";
 import {
   RECORDER_DEBUG_CODE_COPY,
+  RecorderDiagnosticsExplanation,
   RecorderDiagnosticsResult,
   UNKNOWN_RECORDER_DEBUG_CODE_COPY,
   explainRecorderDebugCode,
@@ -306,6 +307,72 @@ describe("RecorderDiagnosticsExplainer refusals of the key", () => {
     for (const status of statuses) {
       expect(explanation).toMatch(new RegExp(`\\b${status} (?:means|that) `));
     }
+  });
+});
+
+/*
+ * A project whose plan does not include session replay is not recorded
+ * (#20436). No switch changes that, so the copy names the plan and not the
+ * switches: when the page asked, and when the plan changed while it recorded.
+ */
+describe("RecorderDiagnosticsExplainer on a plan without session replay", () => {
+  type Detail = Record<string, string>;
+
+  const explain: (
+    code: string,
+    detail: Detail,
+  ) => RecorderDiagnosticsExplanation = (
+    code: string,
+    detail: Detail,
+  ): RecorderDiagnosticsExplanation => {
+    const result: RecorderDiagnosticsResult = explainRecorderDiagnostics(
+      JSON.stringify({ records: [{ code: code, level: "warn", detail }] }),
+    );
+
+    if (!result.ok) {
+      throw new Error(result.error);
+    }
+
+    return result.explanation;
+  };
+
+  const refusals: Array<[string, Detail]> = [
+    [
+      "config-disabled",
+      {
+        disabledReason: "not-enabled-for-application",
+        disabledDetail: "plan-not-included",
+      },
+    ],
+    ["recorder-stopped-by-server", { reason: "plan-not-included" }],
+  ];
+
+  test.each(refusals)(
+    "%s names the plan and what to do about it",
+    (code: string, detail: Detail) => {
+      const explained: RecorderDiagnosticsExplanation = explain(code, detail);
+
+      expect(explained.headline).toBe(
+        "This project's plan does not include session replay, so nothing is recorded.",
+      );
+      expect(explained.records[0]?.explanation).toBe(explained.headline);
+      expect(explained.records[0]?.action).toContain(
+        "Session replay needs the Growth plan.",
+      );
+    },
+  );
+
+  test("a switch that is off is still answered with the switches", () => {
+    const explained: RecorderDiagnosticsExplanation = explain(
+      "config-disabled",
+      {
+        disabledReason: "not-enabled-for-application",
+        disabledDetail: "project-not-allowed",
+      },
+    );
+
+    expect(explained.headline).toContain("session replay is off");
+    expect(explained.records[0]?.action).toContain("Replay Policy");
   });
 });
 

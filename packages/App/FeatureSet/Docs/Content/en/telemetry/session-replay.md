@@ -38,6 +38,7 @@ To store less, two settings of the application's policy work together:
 
 - A RUM application. Create one under **Products → Resources → Real User Monitoring**, or let your telemetry create it: see [Managing Applications](/docs/rum/applications).
 - A **Browser** ingestion key, from **Project Settings → Telemetry & APM → Ingestion Keys**. A Browser key works only from the origins you list on it: see [Set your allowed origins in production](#set-your-allowed-origins-in-production). A React Native app sends with the **Mobile** key it already ships instead.
+- **The Growth plan, on OneUptime Cloud.** On a lower plan nothing is recorded, and nothing is billed for Session Replay. Recording starts by itself once the project is on the plan, and stops when it leaves it: recordings made until then are kept for their retention, and open again on a plan that includes them. A self-hosted server needs no plan.
 
 Session Replay is on by default on OneUptime Cloud. A self-hosted server offers it once its operator turns it on: see [Self-hosted notes](#self-hosted-notes). Its settings are in three places:
 

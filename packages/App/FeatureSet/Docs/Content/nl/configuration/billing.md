@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Het abonnement | Een prijs per gebruiker per maand, maandelijks of jaarlijks gefactureerd. Iedereen in het project is een plaats. |
 | Telemetrie | $0.10 per opgenomen GB, met 15 dagen bewaring. Langere bewaring kost meer, en bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen: zie [Wat bewaring kost](/docs/telemetry/data-retention#wat-bewaring-kost). |
-| Session replays | $2 per GB, met 15 dagen bewaring. |
+| Session replays | $2 per GB, met 15 dagen bewaring. Alleen vanaf het Growth-abonnement: met een lager abonnement wordt niets opgenomen en niets gefactureerd. |
 | Actieve monitors | $1 per monitor per maand. Elke monitor behalve een handmatige is actief, ook als die is uitgeschakeld. |
 | Sms, oproepen, WhatsApp en Telegram | Betaald uit het saldo van het project terwijl elk bericht wordt verstuurd. |
 | OneUptime AI | Betaald uit de AI-tegoeden van het project, tenzij het op uw eigen LLM-provider draait. |
@@ -172,6 +172,8 @@ In OneUptime Cloud hebben deze beheerinstellingen een abonnement nodig. Een pagi
 | SSO, OIDC en SCIM | Scale |
 | Bewaringsuitzonderingen | Scale |
 | Auditlogboeken | Enterprise |
+
+Ook [Sessieherhaling](/docs/telemetry/session-replay) en [Productanalyse](/docs/rum/product-analytics) hebben het Growth-abonnement nodig.
 
 ## Het abonnement opzeggen
 

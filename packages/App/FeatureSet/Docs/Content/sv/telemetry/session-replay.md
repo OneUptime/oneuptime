@@ -38,6 +38,7 @@ För att lagra mindre samverkar två inställningar i applikationens policy:
 
 - En RUM-applikation. Skapa en under **Produkter → Resurser → Övervakning av verkliga användare**, eller låt din telemetri skapa den: se [Hantera applikationer](/docs/rum/applications).
 - En **Webbläsare**-intagningsnyckel, från **Projektinställningar → Telemetri och APM → Intagningsnycklar**. En Browser-nyckel fungerar bara från de ursprung som du anger på den: se [Ange dina tillåtna ursprung i produktion](#ange-dina-tillåtna-ursprung-i-produktion). En React Native-app skickar i stället med den **Mobil**-nyckel som den redan har med sig.
+- **Growth-planen, på OneUptime Cloud.** På en lägre plan spelas inget in, och inget faktureras för sessionsuppspelning. Inspelningen startar av sig själv när projektet har planen och slutar när det lämnar den: inspelningar som gjorts fram till dess behålls under sin lagringstid och går att öppna igen på en plan som innehåller dem. En självhostad server behöver ingen plan.
 
 Sessionsuppspelning är påslagen som standard på OneUptime Cloud. En självhostad server erbjuder den när dess operatör slår på den: se [Anteckningar om egen drift](#anteckningar-om-egen-drift). Dess inställningar finns på tre ställen:
 

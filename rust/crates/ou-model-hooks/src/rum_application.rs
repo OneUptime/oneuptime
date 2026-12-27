@@ -11,6 +11,7 @@
 mod css_selector;
 mod page_paths;
 pub mod replay_gate;
+pub mod replay_plan;
 pub mod replay_settings;
 mod signals;
 

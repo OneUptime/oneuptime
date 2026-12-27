@@ -1,6 +1,6 @@
 //! What an application's session replay may record: Node's
 //! `SessionReplayGateCache` and the settings it reads, from the project's
-//! switch and the application's `RumApplication` row.
+//! switch and plan and the application's `RumApplication` row.
 //!
 //! A policy is kept a minute (`POLICY_CACHE_TTL_MS`), whatever it said. A
 //! change is felt sooner (`ou_model_hooks::rum_application::replay_gate`): a
@@ -20,6 +20,7 @@ use ou_model_hooks::resource_rules::{
 };
 use ou_model_hooks::rum_application::normalize_user_property_keys;
 use ou_model_hooks::rum_application::replay_gate::{kill_key, REPLAY_SETTINGS_NAMESPACE};
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::rum_application::replay_settings::{
     read_allowed_origins, read_capture_trigger, read_consent_mode, read_masking_mode, StoredTexts,
 };
@@ -61,18 +62,21 @@ pub enum SessionReplayPolicyRefusal {
     ApplicationUnknown,
     /// The project's kill key is set.
     ProjectKilled,
+    /// The project's plan does not include recordings: nobody in it could open one.
+    PlanNotIncluded,
     /// The request named no application.
     IdentifierMissing,
 }
 
 impl SessionReplayPolicyRefusal {
-    /// The refusal as Node says it.
+    /// The refusal as recorders are told it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ProjectNotAllowed => "project-not-allowed",
             Self::ApplicationNotEnabled => "application-not-enabled",
             Self::ApplicationUnknown => "application-unknown",
             Self::ProjectKilled => "project-killed",
+            Self::PlanNotIncluded => "plan-not-included",
             Self::IdentifierMissing => "app-identifier-missing",
         }
     }
@@ -288,6 +292,10 @@ pub struct SessionReplayPolicyResolution {
     pub policy: Option<Arc<SessionReplayGatePolicy>>,
     /// Why there is none.
     pub refusal: Option<SessionReplayPolicyRefusal>,
+    /// The policy of an application that is not recorded because its project's plan does not
+    /// include recordings ([`SessionReplayPolicyRefusal::PlanNotIncluded`]). Its product
+    /// analytics events go on by it: every plan reads what is counted of them.
+    pub unrecorded: Option<Arc<SessionReplayGatePolicy>>,
 }
 
 impl SessionReplayPolicyResolution {
@@ -295,7 +303,13 @@ impl SessionReplayPolicyResolution {
         Self {
             policy: None,
             refusal: Some(refusal),
+            unrecorded: None,
         }
+    }
+
+    /// The policy the application's product analytics events go by, recorded or not.
+    pub fn events_policy(&self) -> Option<&Arc<SessionReplayGatePolicy>> {
+        self.policy.as_ref().or(self.unrecorded.as_ref())
     }
 }
 
@@ -311,14 +325,23 @@ pub struct RumApplicationRow {
     pub view: Map<String, Value>,
 }
 
+/// What a project lets its applications record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectReplay {
+    /// Its switch (`isSessionReplayAllowed`).
+    pub is_allowed: bool,
+    /// Whether its plan includes recordings.
+    pub is_in_plan: bool,
+}
+
 /// What `loadPolicy` reads.
 #[async_trait]
 pub trait SessionReplayPolicySource: Send + Sync + fmt::Debug {
-    /// The project's `isSessionReplayAllowed`; none for no such project.
-    async fn project_allows_replay(
+    /// What the project lets its applications record; none for no such project.
+    async fn project_replay(
         &self,
         project_id: &str,
-    ) -> Result<Option<bool>, PolicyReadError>;
+    ) -> Result<Option<ProjectReplay>, PolicyReadError>;
     /// The project's application of this identifier, whatever its case.
     async fn find_application(
         &self,
@@ -341,14 +364,14 @@ pub async fn load_policy(
     project_id: &str,
     app_identifier: &str,
 ) -> Result<SessionReplayPolicyResolution, PolicyReadError> {
-    let Some(is_project_allowed) = source.project_allows_replay(project_id).await? else {
+    let Some(project) = source.project_replay(project_id).await? else {
         return Ok(SessionReplayPolicyResolution::refused(
             SessionReplayPolicyRefusal::ProjectNotAllowed,
         ));
     };
     let mut app = source.find_application(project_id, app_identifier).await?;
     if app.is_none() {
-        if !is_project_allowed {
+        if !project.is_allowed {
             return Ok(SessionReplayPolicyResolution::refused(
                 SessionReplayPolicyRefusal::ProjectNotAllowed,
             ));
@@ -363,7 +386,7 @@ pub async fn load_policy(
             SessionReplayPolicyRefusal::ApplicationUnknown,
         ));
     };
-    if !is_project_allowed {
+    if !project.is_allowed {
         return Ok(SessionReplayPolicyResolution::refused(
             SessionReplayPolicyRefusal::ProjectNotAllowed,
         ));
@@ -373,9 +396,18 @@ pub async fn load_policy(
             SessionReplayPolicyRefusal::ApplicationNotEnabled,
         ));
     }
-    Ok(SessionReplayPolicyResolution {
-        policy: Some(Arc::new(policy_of(project_id, &app))),
-        refusal: None,
+    let policy = Some(Arc::new(policy_of(project_id, &app)));
+    Ok(if project.is_in_plan {
+        SessionReplayPolicyResolution {
+            policy,
+            refusal: None,
+            unrecorded: None,
+        }
+    } else {
+        SessionReplayPolicyResolution {
+            unrecorded: policy,
+            ..SessionReplayPolicyResolution::refused(SessionReplayPolicyRefusal::PlanNotIncluded)
+        }
     })
 }
 
@@ -559,7 +591,7 @@ impl SessionReplayGate {
                 loaded
             }
         };
-        if resolution.policy.is_some() && self.is_project_killed(project_id).await {
+        if resolution.events_policy().is_some() && self.is_project_killed(project_id).await {
             return Ok(SessionReplayPolicyResolution::refused(
                 SessionReplayPolicyRefusal::ProjectKilled,
             ));
@@ -623,8 +655,8 @@ pub const RUM_APPLICATION_POLICY_COLUMNS: [&str; 25] = [
 /// The longest name, identifier and slug a `RumApplication` row holds.
 const RUM_APPLICATION_TEXT_MAX_LENGTH: usize = 100;
 
-/// `ProjectService.findOneBy`: the project's replay switch.
-const PROJECT_SQL: &str = r#"SELECT "isSessionReplayAllowed" FROM "Project" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#;
+/// `ProjectService.findOneBy`: the project's replay switch, and the price of its plan.
+const PROJECT_SQL: &str = r#"SELECT "isSessionReplayAllowed", "paymentProviderPlanId" FROM "Project" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#;
 
 /// `RumApplicationService.create`'s insert of an application first seen
 /// (`findOrCreateByAppIdentifier`), with the defaults Node gives it.
@@ -650,29 +682,41 @@ fn find_application_sql() -> String {
 pub struct PgSessionReplayPolicySource {
     pool: PgPool,
     find_sql: String,
+    plans: ReplayPlans,
 }
 
 impl PgSessionReplayPolicySource {
-    /// The rows in `pool`.
+    /// The rows in `pool`, of a server without billing.
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             find_sql: find_application_sql(),
+            plans: ReplayPlans::default(),
         }
+    }
+
+    /// The same on a server that sells `plans`.
+    #[must_use]
+    pub fn on_plans(mut self, plans: ReplayPlans) -> Self {
+        self.plans = plans;
+        self
     }
 }
 
 #[async_trait]
 impl SessionReplayPolicySource for PgSessionReplayPolicySource {
-    async fn project_allows_replay(
+    async fn project_replay(
         &self,
         project_id: &str,
-    ) -> Result<Option<bool>, PolicyReadError> {
-        let allowed: Option<Option<bool>> = sqlx::query_scalar(PROJECT_SQL)
+    ) -> Result<Option<ProjectReplay>, PolicyReadError> {
+        let project: Option<(Option<bool>, Option<String>)> = sqlx::query_as(PROJECT_SQL)
             .bind(project_id)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(allowed.map(|allowed| allowed == Some(true)))
+        Ok(project.map(|(is_allowed, plan_id)| ProjectReplay {
+            is_allowed: is_allowed == Some(true),
+            is_in_plan: self.plans.include_replay(plan_id.as_deref()),
+        }))
     }
 
     async fn find_application(
@@ -810,7 +854,7 @@ struct HeldApplication {
 /// first seen made as PostgreSQL makes it ([`new_application_view`]).
 #[derive(Debug, Default)]
 pub struct InMemorySessionReplayPolicySource {
-    projects: Mutex<Vec<(String, bool)>>,
+    projects: Mutex<Vec<(String, ProjectReplay)>>,
     applications: Mutex<Vec<HeldApplication>>,
 }
 
@@ -820,11 +864,22 @@ impl InMemorySessionReplayPolicySource {
         Self::default()
     }
 
-    /// Sets the project's `isSessionReplayAllowed`.
+    /// Sets the project's `isSessionReplayAllowed`, on a plan that includes recordings.
     pub fn put_project(&self, project_id: &str, allows_replay: bool) {
+        self.put_project_replay(
+            project_id,
+            ProjectReplay {
+                is_allowed: allows_replay,
+                is_in_plan: true,
+            },
+        );
+    }
+
+    /// Sets what the project lets its applications record.
+    pub fn put_project_replay(&self, project_id: &str, replay: ProjectReplay) {
         let mut projects = self.projects.lock();
         projects.retain(|(id, _)| id != project_id);
-        projects.push((project_id.to_string(), allows_replay));
+        projects.push((project_id.to_string(), replay));
     }
 
     /// Puts the project's application of `app_identifier`, replacing one of
@@ -843,16 +898,16 @@ impl InMemorySessionReplayPolicySource {
 
 #[async_trait]
 impl SessionReplayPolicySource for InMemorySessionReplayPolicySource {
-    async fn project_allows_replay(
+    async fn project_replay(
         &self,
         project_id: &str,
-    ) -> Result<Option<bool>, PolicyReadError> {
+    ) -> Result<Option<ProjectReplay>, PolicyReadError> {
         Ok(self
             .projects
             .lock()
             .iter()
             .find(|(id, _)| id == project_id)
-            .map(|(_, allowed)| *allowed))
+            .map(|(_, replay)| *replay))
     }
 
     async fn find_application(

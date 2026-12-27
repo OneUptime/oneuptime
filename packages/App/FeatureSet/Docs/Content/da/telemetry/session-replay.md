@@ -38,6 +38,7 @@ For at gemme mindre arbejder to indstillinger i applikationens politik sammen:
 
 - En RUM-applikation. Opret en under **Produkter → Ressourcer → Overvågning af reelle brugere**, eller lad din telemetri oprette den: se [Administrer applikationer](/docs/rum/applications).
 - En **Browser**-indtagelsesnøgle, fra **Projektindstillinger → Telemetri og APM → Indtagelsesnøgler**. En Browser-nøgle virker kun fra de oprindelser, du angiver på den: se [Angiv dine tilladte oprindelser i produktion](#angiv-dine-tilladte-oprindelser-i-produktion). En React Native-app sender i stedet med den **Mobil**-nøgle, den allerede har med.
+- **Growth-planen, på OneUptime Cloud.** På en lavere plan optages intet, og intet faktureres for sessionsafspilning. Optagelsen begynder af sig selv, når projektet er på planen, og stopper, når det forlader den: optagelser lavet indtil da beholdes i deres opbevaringstid og kan åbnes igen på en plan, der omfatter dem. En selvhostet server kræver ingen plan.
 
 Sessionsafspilning er slået til som standard på OneUptime Cloud. En selvhostet server tilbyder den, når dens operatør slår den til: se [Noter om selvhosting](#noter-om-selvhosting). Dens indstillinger findes tre steder:
 

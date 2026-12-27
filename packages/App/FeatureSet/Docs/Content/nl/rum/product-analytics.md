@@ -11,6 +11,11 @@ Productanalyse telt de mensen die een RUM-applicatie gebruiken, hoe hun sessies 
 - [Gebruikersretentie](#gebruikersretentie): Wie terugkwam, cohort na cohort.
 :::
 
+## Voordat je begint
+
+- Een RUM-applicatie met [Sessieherhaling](/docs/telemetry/session-replay): de recorder daarvan neemt de sessies op die deze pagina's tellen, en verzendt de gebeurtenissen.
+- **Het Growth-abonnement, op OneUptime Cloud.** Met een lager abonnement gaan deze pagina's niet open en wordt er geen sessie opgenomen. De gebeurtenissen die je app verzendt, worden nog steeds aangenomen en staan hier zodra het project dat abonnement heeft. Een zelfgehoste server heeft geen abonnement nodig.
+
 ## Hoe mensen worden geteld
 
 Het zijmenu van een applicatie heeft een sectie **Productanalyse**: **Gebruikers**, **Sessies**, **Gebeurtenissen**, **Trechters**, **Gebruikersretentie**, **Gebruikersstromen** en **Analyse-instellingen**. **Gebruikers** en **Sessies** tellen de sessies die Sessieherhaling opneemt: ze beginnen dus wanneer de recorder van de applicatie begint, en een sessie die het herhalingsbeleid niet opneemt, wordt niet geteld. Op een installatie die is bijgewerkt vanaf een versie zonder Productanalyse, kopieert de upgrade de sessies die Sessieherhaling nog bewaarde, zodat ze beginnen bij de oudste opname die nog wordt bewaard. Elke sessie telt voor één persoon, of voor niemand:

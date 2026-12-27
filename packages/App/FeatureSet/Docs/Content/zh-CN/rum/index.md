@@ -27,7 +27,7 @@ flowchart TB
 
 - **每个应用一个应用程序。** 它的标识是 SDK 上报的 `service.name` ，OneUptime 会在收到第一批遥测数据时创建该应用程序。
 - **绝不重复计数。** 客户端遥测只属于其 RUM 应用程序，不会同时作为后端服务列出。
-- **会话回放是独立的可选层。** 它有自己的代码片段和隐私控制：参见 [会话回放](/docs/telemetry/session-replay) 。
+- **会话回放是独立的可选层。** 它有自己的代码片段和隐私控制：参见 [会话回放](/docs/telemetry/session-replay) 。在 OneUptime Cloud 上，它和 [产品分析](/docs/rum/product-analytics) 需要 Growth 套餐。
 
 ## 在哪里找到它
 

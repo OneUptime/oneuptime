@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::Utc;
 use fred::prelude::KeysInterface;
 use http_body_util::BodyExt;
+use ou_billing::SubscriptionPlans;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
@@ -31,6 +32,7 @@ use ou_ingest::session_replay::{
     SessionReplayState,
 };
 use ou_model_hooks::rum_application::replay_gate::kill_key;
+use ou_model_hooks::rum_application::replay_plan::ReplayPlans;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
@@ -124,6 +126,15 @@ impl Shop {
     async fn open_with(
         columns: Value,
         settings: SessionReplaySettings,
+    ) -> Result<Option<Self>, AnyError> {
+        Self::open_on(columns, settings, ReplayPlans::default()).await
+    }
+
+    /// The same, of a project that is on none of `plans`.
+    async fn open_on(
+        columns: Value,
+        settings: SessionReplaySettings,
+        plans: ReplayPlans,
     ) -> Result<Option<Self>, AnyError> {
         let Some((pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -229,7 +240,7 @@ impl Shop {
                 false,
             ),
             SessionReplayGate::new(
-                Arc::new(PgSessionReplayPolicySource::new(pool.clone())),
+                Arc::new(PgSessionReplayPolicySource::new(pool.clone()).on_plans(plans)),
                 Some(Arc::clone(&replay_valkey)),
                 Arc::new(SystemClock),
             ),
@@ -926,6 +937,40 @@ fn chunk(session: char, tab: &str, index: u32, signals: &[&str]) -> Vec<u8> {
         "signals": { "customSignals": signals },
     });
     format!("{envelope}\n[]").into_bytes()
+}
+
+/// What people do in an app is counted on every plan, also on one that opens no recording, where
+/// their sessions are not recorded (#20436).
+#[tokio::test]
+async fn a_plan_that_opens_no_recording_keeps_its_events() -> TestResult {
+    let on_no_plan = ReplayPlans::sold(SubscriptionPlans::default());
+    let shop = ou_testkit::or_skip!(Shop::open_on(json!({}), shop_settings(), on_no_plan).await?);
+    let mut sent = batch('a');
+    sent["events"] = json!([{ "kind": "session", "at": Utc::now().timestamp_millis() }]);
+    assert_eq!(
+        shop.send(&[], &sent).await?,
+        (StatusCode::ACCEPTED, "accepted".to_string())
+    );
+    let recording = chunk('b', "a", 0, &["Gave up"]);
+    let (status, headers, _) = shop
+        .post("/session-replay/v1/chunk", &[], recording)
+        .await?;
+    let reason = headers.get("x-oneuptime-replay-reason");
+    assert_eq!(
+        (status, reason.and_then(|reason| reason.to_str().ok())),
+        (StatusCode::NO_CONTENT, Some("plan-not-included"))
+    );
+    for (table, rows) in [("RumProductAnalyticsEventV1", 1), ("RumSessionChunkV1", 0)] {
+        let kept: Vec<Value> = shop
+            .ch
+            .query_json_rows(&format!(
+                "SELECT projectId FROM {table} WHERE projectId = '{}'",
+                shop.project
+            ))
+            .await?;
+        assert_eq!(kept.len(), rows, "{table}");
+    }
+    shop.forget(&[shop.claim_of('a')]).await
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | Der Tarif | Ein Preis pro Benutzer und Monat, monatlich oder jährlich abgerechnet. Jede Person im Projekt ist ein Platz. |
 | Telemetrie | $0.10 pro aufgenommenem GB, mit 15 Tagen Aufbewahrung. Längere Aufbewahrung kostet mehr, und Aufbewahrung unter 7 Tagen wird als 7 Tage abgerechnet: siehe [Was Aufbewahrung kostet](/docs/telemetry/data-retention#was-aufbewahrung-kostet). |
-| Session Replays | $2 pro GB, mit 15 Tagen Aufbewahrung. |
+| Session Replays | $2 pro GB, mit 15 Tagen Aufbewahrung. Nur ab dem Growth-Tarif: In einem niedrigeren Tarif wird nichts aufgezeichnet und nichts berechnet. |
 | Aktive Monitore | $1 pro Monitor und Monat. Jeder Monitor außer einem manuellen ist aktiv, auch wenn er ausgeschaltet ist. |
 | SMS, Anrufe, WhatsApp und Telegram | Aus dem Guthaben des Projekts bezahlt, sobald jede Nachricht gesendet wird. |
 | OneUptime AI | Aus dem KI-Guthaben des Projekts bezahlt, außer sie läuft auf Ihrem eigenen LLM-Anbieter. |
@@ -172,6 +172,8 @@ In OneUptime Cloud brauchen diese Verwaltungseinstellungen einen Tarif. Eine Sei
 | SSO, OIDC und SCIM | Scale |
 | Aufbewahrungs-Überschreibungen | Scale |
 | Audit-Protokolle | Enterprise |
+
+Auch die [Sitzungswiedergabe](/docs/telemetry/session-replay) und die [Produktanalyse](/docs/rum/product-analytics) brauchen den Growth-Tarif.
 
 ## Den Tarif kündigen
 

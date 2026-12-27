@@ -25,7 +25,7 @@ flowchart TB
 | --- | --- |
 | The plan | A price per user, per month, billed monthly or yearly. Every person in the project is a seat. |
 | Telemetry | $0.10 per GB ingested, with 15 days of retention. Longer retention costs more, and retention under 7 days is billed as 7 days: see [What retention costs](/docs/telemetry/data-retention#what-retention-costs). |
-| Session replays | $2 per GB, with 15 days of retention. |
+| Session replays | $2 per GB, with 15 days of retention. Only on the Growth plan and above: on a lower plan nothing is recorded, and nothing is billed. |
 | Active monitors | $1 per monitor per month. Every monitor but a Manual one is active, even while it is turned off. |
 | SMS, calls, WhatsApp and Telegram | Paid from the project's balance as each message is sent. |
 | OneUptime AI | Paid from the project's AI credits, unless it runs on your own LLM provider. |
@@ -172,6 +172,8 @@ On OneUptime Cloud, these administration settings need a plan. A page whose plan
 | SSO, OIDC and SCIM | Scale |
 | Retention overrides | Scale |
 | Audit logs | Enterprise |
+
+[Session Replay](/docs/telemetry/session-replay) and [Product Analytics](/docs/rum/product-analytics) need the Growth plan too.
 
 ## Cancel the plan
 

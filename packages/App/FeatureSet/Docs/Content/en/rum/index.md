@@ -27,7 +27,7 @@ flowchart TB
 
 - **One application per app.** Its identity is the `service.name` your SDK reports, and OneUptime creates the application on its first batch of telemetry.
 - **Never counted twice.** Client telemetry belongs to its RUM application only; it is not also listed as a backend service.
-- **Session Replay is a separate, optional layer.** It has its own snippet and privacy controls: see [Session Replay](/docs/telemetry/session-replay).
+- **Session Replay is a separate, optional layer.** It has its own snippet and privacy controls: see [Session Replay](/docs/telemetry/session-replay). On OneUptime Cloud, it and [Product Analytics](/docs/rum/product-analytics) need the Growth plan.
 
 ## Where to find it
 
