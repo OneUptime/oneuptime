@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Faites pointer l'enregistrement DNS du domaine vers l'équilibreur de charge du cluster, et laissez Let's Encrypt joindre les ports 80 et 443. Avec cert-manager, `kubectl describe certificate` indique pourquoi le certificat n'a pas été renouvelé.
 :::
 
+### Certificats des domaines personnalisés
+
+OneUptime ne peut pas renouveler les certificats des domaines personnalisés de certains projets, pour une cause propre à ce serveur : le port 80 est fermé à Internet, le serveur ne peut pas joindre Let's Encrypt, ou son compte Let's Encrypt a atteint une limite. Le constat s'ouvre quand les renouvellements échouent depuis un jour et qu'il reste moins de trois semaines à un certificat : il reste donc du temps avant que les navigateurs refusent le domaine. Un domaine qui échoue pour une cause qui lui est propre, comme son enregistrement DNS, n'est pas compté : ses propriétaires du projet reçoivent un e-mail à la place.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Ouvrez le port 80 à Internet, dans le pare-feu du serveur et chez votre fournisseur cloud, et faites-le arriver à OneUptime : un proxy placé devant doit laisser passer `/.well-known/acme-challenge/`. Laissez le serveur joindre `acme-v02.api.letsencrypt.org` en HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Laissez Let's Encrypt joindre le port 80 de l'équilibreur de charge du cluster, et faites qu'un proxy placé devant OneUptime laisse passer `/.well-known/acme-challenge/`. Laissez les pods de OneUptime joindre `acme-v02.api.letsencrypt.org` en HTTPS.
+:::
+
+Il n'y a rien à redémarrer : OneUptime réessaie de lui-même, au plus tard six heures après la dernière tentative. **Réseau et domaines** compte les domaines personnalisés dont le renouvellement échoue encore, par raison.
+
 ### Vérification des certificats TLS
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` désactive les vérifications de certificat pour chaque connexion HTTPS qu'établit OneUptime : n'importe qui sur le réseau peut donc lire et modifier ce qu'il envoie. Faites plutôt confiance à l'autorité de certification qu'utilise votre réseau, avec un seul paramètre : [Faire confiance à votre propre autorité de certification](/docs/self-hosted/private-network-access#faire-confiance-à-votre-propre-autorité-de-certification) donne chaque étape.

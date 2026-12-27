@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Peg domænets DNS-post på klyngens load balancer, og lad Let's Encrypt nå port 80 og 443. Med cert-manager siger `kubectl describe certificate`, hvorfor det ikke blev fornyet.
 :::
 
+### Certifikater for brugerdefinerede domæner
+
+OneUptime kan ikke forny certifikaterne for nogle projekters brugerdefinerede domæner, og årsagen ligger på denne server: Port 80 er lukket for internettet, serveren kan ikke nå Let's Encrypt, eller dens Let's Encrypt-konto har nået en grænse. Punktet vises, når fornyelserne har fejlet i et døgn, og et certifikat har under tre uger tilbage, så der er tid, før browsere afviser domænet. Et domæne, der fejler af en årsag, der er dets egen, for eksempel dets DNS-post, tælles ikke med: Dets projektejere får en e-mail i stedet.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Åbn port 80 mod internettet, i serverens firewall og hos din cloududbyder, og lad den nå OneUptime: En proxy foran skal sende `/.well-known/acme-challenge/` videre. Lad serveren nå `acme-v02.api.letsencrypt.org` over HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Lad Let's Encrypt nå port 80 på klyngens load balancer, og lad en proxy foran OneUptime sende `/.well-known/acme-challenge/` videre. Lad OneUptimes pods nå `acme-v02.api.letsencrypt.org` over HTTPS.
+:::
+
+Der er intet at genstarte: OneUptime prøver selv igen, højst seks timer efter det seneste forsøg. **Netværk og domæner** tæller de brugerdefinerede domæner, der stadig ikke kan fornyes, efter årsag.
+
 ### TLS-certifikatbekræftelse
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` slår certifikattjek fra for hver HTTPS-forbindelse, OneUptime opretter, så alle på netværket kan læse og ændre det, den sender. Stol i stedet på den certifikatudsteder, dit netværk bruger, med én indstilling: [Stol på din egen certifikatudsteder](/docs/self-hosted/private-network-access#stol-på-din-egen-certifikatudsteder) har hvert trin.

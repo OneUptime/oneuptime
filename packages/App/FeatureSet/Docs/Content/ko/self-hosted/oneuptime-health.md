@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 도메인의 DNS 레코드가 클러스터의 로드 밸런서를 가리키게 하고, Let's Encrypt가 포트 80과 443에 연결할 수 있게 하세요. cert-manager를 쓴다면 `kubectl describe certificate`가 갱신되지 않은 이유를 알려 줍니다.
 :::
 
+### 사용자 정의 도메인 인증서
+
+OneUptime이 일부 프로젝트의 사용자 정의 도메인 인증서를 갱신하지 못하고 있으며, 원인은 이 서버에 있습니다. 포트 80이 인터넷에 닫혀 있거나, 이 서버가 Let's Encrypt에 연결할 수 없거나, 서버의 Let's Encrypt 계정이 한도에 도달한 경우입니다. 이 항목은 갱신이 하루 동안 실패하고 인증서가 3주도 남지 않았을 때 나타나므로, 브라우저가 도메인을 거부하기 전에 고칠 시간이 있습니다. DNS 레코드처럼 도메인 자체의 이유로 실패하는 도메인은 세지 않으며, 대신 해당 프로젝트 소유자에게 이메일을 보냅니다.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+서버의 방화벽과 클라우드 제공업체에서 포트 80을 인터넷에 열고 OneUptime에 연결되게 하세요. 앞에 있는 프록시는 `/.well-known/acme-challenge/`를 전달해야 합니다. 서버가 HTTPS로 `acme-v02.api.letsencrypt.org`에 연결할 수 있게 하세요.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Let's Encrypt가 클러스터 로드 밸런서의 포트 80에 연결할 수 있게 하고, OneUptime 앞에 있는 프록시가 `/.well-known/acme-challenge/`를 전달하게 하세요. OneUptime의 파드가 HTTPS로 `acme-v02.api.letsencrypt.org`에 연결할 수 있게 하세요.
+:::
+
+다시 시작할 것은 없습니다. OneUptime이 마지막 시도 후 늦어도 6시간 안에 스스로 다시 시도합니다. **네트워크 및 도메인**에서 아직 갱신되지 않는 사용자 정의 도메인의 수를 이유별로 볼 수 있습니다.
+
 ### TLS 인증서 검증
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0`은 OneUptime이 만드는 모든 HTTPS 연결의 인증서 검사를 끄므로, 네트워크에 있는 누구나 OneUptime이 보내는 내용을 읽고 바꿀 수 있습니다. 대신 설정 하나로 네트워크가 사용하는 인증 기관을 신뢰하게 하세요. 각 단계는 [자체 인증 기관 신뢰하기](/docs/self-hosted/private-network-access#자체-인증-기관-신뢰하기)에 나와 있습니다.

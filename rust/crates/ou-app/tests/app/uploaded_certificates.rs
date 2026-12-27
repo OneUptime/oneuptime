@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
+use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_app::database::{register_model_hooks, workflow_hook_deps};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -433,7 +434,10 @@ fn a_certificate_uploaded_through_the_api_is_told_of_before_it_ends() -> TestRes
         let run = NoticeRun {
             now,
             may_tell: true,
-            primary_host: "oneuptime.example.com",
+            host: &TlsCertificateSettings {
+                host: "oneuptime.example.com".to_string(),
+                ..TlsCertificateSettings::default()
+            },
             deadline: None,
         };
         let cache = LocalCacheBackend::new(1_000);

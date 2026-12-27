@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Pek DNS-posten til domenet mot lastbalansereren til klyngen, og la Let's Encrypt nå port 80 og 443. Med cert-manager sier `kubectl describe certificate` hvorfor sertifikatet ikke ble fornyet.
 :::
 
+### Sertifikater for egendefinerte domener
+
+OneUptime kan ikke fornye sertifikatene for de egendefinerte domenene til noen prosjekter, og årsaken ligger på denne serveren: port 80 er stengt mot internett, serveren når ikke Let's Encrypt, eller Let's Encrypt-kontoen dens har nådd en grense. Funnet vises når fornyelsene har feilet i et døgn og et sertifikat har under tre uker igjen, så det er tid før nettlesere avviser domenet. Et domene som feiler av en årsak det selv har, for eksempel DNS-posten, telles ikke med: prosjekteierne får en e-post i stedet.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Åpne port 80 mot internett, i brannmuren til serveren og hos skyleverandøren din, og la den nå OneUptime: en proxy foran må slippe `/.well-known/acme-challenge/` gjennom. La serveren nå `acme-v02.api.letsencrypt.org` over HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+La Let's Encrypt nå port 80 på lastbalansereren til klyngen, og la en proxy foran OneUptime slippe `/.well-known/acme-challenge/` gjennom. La podene til OneUptime nå `acme-v02.api.letsencrypt.org` over HTTPS.
+:::
+
+Det er ingenting å starte på nytt: OneUptime prøver selv igjen, senest seks timer etter forrige forsøk. **Nettverk og domener** teller de egendefinerte domenene som fortsatt ikke fornyes, etter årsak.
+
 ### TLS-sertifikatverifisering
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` slår av sertifikatkontrollene for hver HTTPS-tilkobling OneUptime åpner, så hvem som helst på nettverket kan lese og endre det den sender. Stol heller på sertifiseringsinstansen nettverket ditt bruker, med én innstilling: [Stol på din egen sertifiseringsinstans](/docs/self-hosted/private-network-access#stol-på-din-egen-sertifiseringsinstans) har hvert steg.

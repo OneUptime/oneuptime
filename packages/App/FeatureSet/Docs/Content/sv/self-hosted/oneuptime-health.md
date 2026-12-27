@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Peka domänens DNS-post på klustrets lastbalanserare, och låt Let's Encrypt nå portarna 80 och 443. Med cert-manager säger `kubectl describe certificate` varför det inte förnyades.
 :::
 
+### Certifikat för anpassade domäner
+
+OneUptime kan inte förnya certifikaten för vissa projekts anpassade domäner, och orsaken finns på den här servern: port 80 är stängd mot internet, servern når inte Let's Encrypt, eller dess Let's Encrypt-konto har nått en gräns. Problemet visas när förnyelserna har misslyckats i ett dygn och ett certifikat har under tre veckor kvar, så det finns tid innan webbläsare avvisar domänen. En domän som misslyckas av en egen orsak, till exempel sin DNS-post, räknas inte: dess projektägare får ett e-postmeddelande i stället.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Öppna port 80 mot internet, i serverns brandvägg och hos din molnleverantör, och låt den nå OneUptime: en proxy framför måste släppa igenom `/.well-known/acme-challenge/`. Låt servern nå `acme-v02.api.letsencrypt.org` över HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Låt Let's Encrypt nå port 80 på klustrets lastbalanserare, och låt en proxy framför OneUptime släppa igenom `/.well-known/acme-challenge/`. Låt OneUptimes poddar nå `acme-v02.api.letsencrypt.org` över HTTPS.
+:::
+
+Det finns inget att starta om: OneUptime försöker själv igen, senast sex timmar efter det senaste försöket. **Nätverk och domäner** räknar de anpassade domäner som fortfarande inte förnyas, efter orsak.
+
 ### TLS-certifikatverifiering
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` stänger av certifikatkontrollen för varje HTTPS-anslutning som OneUptime gör, så vem som helst i nätverket kan läsa och ändra det den skickar. Lita i stället på den certifikatutfärdare som ditt nätverk använder, med en enda inställning: [Lita på din egen certifikatutfärdare](/docs/self-hosted/private-network-access#lita-på-din-egen-certifikatutfärdare) har varje steg.

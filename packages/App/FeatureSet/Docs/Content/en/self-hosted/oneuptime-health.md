@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Point the domain's DNS record at the cluster's load balancer, and let Let's Encrypt reach ports 80 and 443. With cert-manager, `kubectl describe certificate` says why it did not renew.
 :::
 
+### Custom domain certificates
+
+OneUptime cannot renew the certificates of some projects' custom domains, for a cause on this server: port 80 is closed to the internet, this server cannot reach Let's Encrypt, or its Let's Encrypt account has reached a limit. The finding opens once the renewals have failed for a day and a certificate has less than three weeks left, so there is time before browsers refuse the domain. A domain that fails for a reason of its own, such as its DNS record, is not counted: its Project Owners are emailed instead.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Open port 80 to the internet, in the server's firewall and at your cloud provider, and have it reach OneUptime: a proxy in front has to pass `/.well-known/acme-challenge/` on. Let the server reach `acme-v02.api.letsencrypt.org` over HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Let Let's Encrypt reach port 80 of the cluster's load balancer, and have a proxy in front of OneUptime pass `/.well-known/acme-challenge/` on. Let OneUptime's pods reach `acme-v02.api.letsencrypt.org` over HTTPS.
+:::
+
+There is nothing to restart: OneUptime tries again by itself, at most six hours after the last attempt. **Network & domains** counts the custom domains that still fail to renew, by reason.
+
 ### TLS certificate verification
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for every HTTPS connection OneUptime makes, so anyone on the network can read and change what it sends. Trust the certificate authority your network uses instead, with one setting: [Trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) has each step.

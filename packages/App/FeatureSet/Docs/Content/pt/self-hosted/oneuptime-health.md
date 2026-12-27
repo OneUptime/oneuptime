@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 Aponte o registro DNS do domínio para o balanceador de carga do cluster, e deixe o Let's Encrypt alcançar as portas 80 e 443. Com o cert-manager, `kubectl describe certificate` diz por que ele não renovou.
 :::
 
+### Certificados de domínios personalizados
+
+O OneUptime não consegue renovar os certificados dos domínios personalizados de alguns projetos, por uma causa neste servidor: a porta 80 está fechada para a internet, o servidor não alcança o Let's Encrypt, ou a conta dele no Let's Encrypt atingiu um limite. O achado aparece quando as renovações falham há um dia e restam menos de três semanas a um certificado, então há tempo antes de os navegadores recusarem o domínio. Um domínio que falha por uma causa própria, como o registro DNS dele, não é contado: em vez disso, os proprietários do projeto dele recebem um e-mail.
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+Abra a porta 80 para a internet, no firewall do servidor e no seu provedor de nuvem, e faça com que ela chegue ao OneUptime: um proxy na frente precisa repassar `/.well-known/acme-challenge/`. Deixe o servidor alcançar `acme-v02.api.letsencrypt.org` por HTTPS.
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+Deixe o Let's Encrypt alcançar a porta 80 do balanceador de carga do cluster, e faça um proxy na frente do OneUptime repassar `/.well-known/acme-challenge/`. Deixe os pods do OneUptime alcançarem `acme-v02.api.letsencrypt.org` por HTTPS.
+:::
+
+Não há nada para reiniciar: o OneUptime tenta de novo sozinho, no máximo seis horas depois da última tentativa. **Rede e domínios** conta os domínios personalizados que ainda não renovam, por motivo.
+
 ### Verificação de certificado TLS
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` desativa a verificação de certificados em toda conexão HTTPS que o OneUptime faz, então qualquer pessoa na rede pode ler e alterar o que ele envia. Em vez disso, confie na autoridade certificadora que a sua rede usa, com uma configuração: [Confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#confiar-na-sua-própria-autoridade-certificadora) tem cada passo.

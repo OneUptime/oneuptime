@@ -6,6 +6,7 @@ mod clickhouse_disk_forecast;
 mod clickhouse_insert_refusals;
 mod clickhouse_retention;
 mod custom_domain_allowed;
+mod custom_domain_renewals;
 mod datastore_health;
 mod datastore_versions;
 mod diagnostic_logs;

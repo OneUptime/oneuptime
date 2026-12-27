@@ -42,6 +42,7 @@ use crate::clickhouse_insert_refusals::INSERT_REFUSALS_KEY;
 use crate::clickhouse_schema::CLICKHOUSE_SCHEMA_DRIFT;
 use crate::clock_skew::CLOCKS_CHECK;
 use crate::custom_channels::{CUSTOM_CHANNELS_CHECK, CUSTOM_CHANNEL_FAILING};
+use crate::custom_domain_renewals::CUSTOM_DOMAIN_CERTIFICATES_NOT_RENEWED;
 use crate::delivery_ledger::{
     EMAIL_BOUNCE_RATE_HIGH, EMAIL_COMPLAINT_RATE_HIGH, NOTIFICATION_DELIVERY_CHECK,
     ON_CALL_PAGES_FAILING, ON_CALL_POLICY_RUNS_NOT_STARTED,
@@ -272,6 +273,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("chart-configuration", "runtime-config"),
     ("tls-certificate-expiry", "tls-certificates"),
     ("tls-served-certificate", "tls-certificates"),
+    (CUSTOM_DOMAIN_CERTIFICATES_NOT_RENEWED, "tls-certificates"),
     ("update-available", "version"),
 ];
 

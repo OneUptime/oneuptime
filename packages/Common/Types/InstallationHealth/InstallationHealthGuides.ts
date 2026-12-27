@@ -69,6 +69,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   liveUpdates: string;
   proxyInFront: string;
   tlsCertificate: string;
+  customDomainCertificates: string;
   tlsCertificateVerification: string;
   ownCertificateAuthority: string;
   environmentConfiguration: string;
@@ -141,6 +142,7 @@ export const ONEUPTIME_HEALTH_GUIDES: {
   // What the proxy in front lets through, as the address check found it (#12976).
   proxyInFront: sectionOf("the-proxy-in-front-of-oneuptime"),
   tlsCertificate: sectionOf("tls-certificate"),
+  customDomainCertificates: sectionOf("custom-domain-certificates"),
   tlsCertificateVerification: sectionOf("tls-certificate-verification"),
   // A file of your own certificate authorities, and one that expires (#12974).
   ownCertificateAuthority: sectionOf("your-own-certificate-authority"),

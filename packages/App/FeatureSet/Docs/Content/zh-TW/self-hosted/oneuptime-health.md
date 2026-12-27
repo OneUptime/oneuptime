@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 把網域的 DNS 記錄指向叢集的負載平衡器，並讓 Let's Encrypt 能連到連接埠 80 和 443。使用 cert-manager 時，`kubectl describe certificate` 會說明它為何沒有更新。
 :::
 
+### 自訂網域憑證
+
+OneUptime 無法為某些專案的自訂網域更新憑證，原因在此伺服器上：連接埠 80 對網際網路關閉、此伺服器無法連到 Let's Encrypt，或其 Let's Encrypt 帳戶已達到限制。更新失敗滿一天且某個憑證剩餘時間不到三週時，此問題才會出現，因此在瀏覽器拒絕該網域之前還有時間處理。因自身原因（例如其 DNS 記錄）而失敗的網域不計入，而是會寄電子郵件給其專案擁有者。
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+在伺服器的防火牆和雲端供應商處對網際網路開放連接埠 80，並讓它連到 OneUptime：前方的代理必須轉送 `/.well-known/acme-challenge/`。讓伺服器能透過 HTTPS 連到 `acme-v02.api.letsencrypt.org`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+讓 Let's Encrypt 能連到叢集負載平衡器的連接埠 80，並讓 OneUptime 前方的代理轉送 `/.well-known/acme-challenge/`。讓 OneUptime 的 Pod 能透過 HTTPS 連到 `acme-v02.api.letsencrypt.org`。
+:::
+
+無須重新啟動任何東西：OneUptime 會自行重試，最遲在上次嘗試後六小時。**網路與網域** 會依原因統計仍無法更新的自訂網域。
+
 ### TLS 憑證驗證
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` 會關閉 OneUptime 建立的每條 HTTPS 連線的憑證檢查，讓網路上的任何人都能讀取並變更它傳送的內容。請改為以一項設定信任你的網路所使用的憑證授權單位：[信任你自己的憑證授權單位](/docs/self-hosted/private-network-access#信任你自己的憑證授權單位) 有每個步驟。

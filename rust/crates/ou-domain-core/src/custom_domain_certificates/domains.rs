@@ -13,7 +13,7 @@ use super::orders::{
     remove_certificate, without_those_waiting_to_retry, CertificateOrderFailureCause,
     CertificateOrderOutcome, CertificateOrderReason, CertificateOrders, CnameCheck, FirstOrder,
     OrderCert, OrderFailure, OrderLock, OrderShare, RecordAsOrdered, StoredCertificate,
-    DOMAIN_LOOKUP_CHUNK_SIZE, RENEW_LEAD_TIME_MAX_IN_DAYS,
+    DOMAIN_LOOKUP_CHUNK_SIZE,
 };
 use super::reach::{check_cname, is_success, unchecked, CnameCheckRequest, DnsLookup, DomainReach};
 use crate::custom_domains::{
@@ -23,6 +23,7 @@ use crate::server_config::cname_record_target_of;
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, Timelike, Utc};
+use ou_admin::custom_domain_renewals::RENEW_LEAD_TIME_MAX_IN_DAYS;
 use ou_config::EnvSource;
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_workers::execution::JobDeadline;

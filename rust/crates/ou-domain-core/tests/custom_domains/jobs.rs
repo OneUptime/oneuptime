@@ -6,7 +6,7 @@ use crate::world::{
     certificate_of, long_ago, micros, store_certificate, targets, token, Flags, TestResult, World,
     SECRET, TARGET,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::custom_domain_certificates::domains::sweep_budget;
@@ -15,8 +15,8 @@ use ou_domain_core::custom_domain_certificates::jobs::{
     NOTIFY_CUSTOM_DOMAIN_OWNERS,
 };
 use ou_domain_core::custom_domain_certificates::orders::{
-    failures_of, record_failure, window_index, CertificateOrderError, CertificateOrderFailureCause,
-    CertificateOrderReason, ALLOWANCE_NAMESPACE, SHARE_NAMESPACE,
+    clear_failure, failures_of, record_failure, window_index, CertificateOrderError,
+    CertificateOrderFailureCause, CertificateOrderReason, ALLOWANCE_NAMESPACE, SHARE_NAMESPACE,
 };
 use ou_domain_core::custom_domain_certificates::primary_host::ENSURE_PRIMARY_HOST_CERTIFICATE;
 use ou_domain_core::state::CustomDomainKind;
@@ -1044,6 +1044,33 @@ mod notices {
             .map(|_| ())
     }
 
+    /// Adds the status page's domain `name`, ten days from its certificate's end, whose renewal
+    /// has failed for two days with `error`, of `cause`.
+    async fn fails_to_renew(
+        world: &World,
+        now: DateTime<Utc>,
+        name: &str,
+        error: &str,
+        cause: CertificateOrderFailureCause,
+    ) -> Result<Uuid, sqlx::Error> {
+        let since = micros(now - Duration::days(30));
+        let ordered = Flags {
+            verified: true,
+            ordered: true,
+            provisioned: true,
+            custom: false,
+        };
+        let id = world
+            .add_domain(CustomDomainKind::StatusPage, name, ordered, since)
+            .await?;
+        let (issued, expires) = (now - Duration::days(80), now + Duration::days(10));
+        store_certificate(&world.pool, name, issued, expires).await?;
+        for failed_at in [now - Duration::days(2), now - Duration::hours(1)] {
+            record_failure(world.cache.as_ref(), name, error, Some(cause), failed_at).await;
+        }
+        Ok(id)
+    }
+
     #[tokio::test]
     async fn the_owners_hear_once_of_each_domain_whose_certificate_is_about_to_stop_working(
     ) -> TestResult {
@@ -1060,59 +1087,27 @@ mod notices {
         };
 
         // A free certificate whose renewal has failed for two days, over a CAA record: ten days left.
-        let failing = world
-            .add_domain(
-                CustomDomainKind::StatusPage,
-                "failing.acme.test",
-                ordered,
-                since,
-            )
-            .await?;
-        store_certificate(
-            &world.pool,
+        let failing = fails_to_renew(
+            &world,
+            now,
             "failing.acme.test",
-            now - Duration::days(80),
-            now + Duration::days(10),
+            "A CAA record on failing.acme.test leaves Let's Encrypt out.",
+            CertificateOrderFailureCause::Caa,
         )
         .await?;
-        record_failure(
-            world.cache.as_ref(),
-            "failing.acme.test",
-            "A CAA record on failing.acme.test leaves Let's Encrypt out.",
-            Some(CertificateOrderFailureCause::Caa),
-            now - Duration::days(2),
-        )
-        .await;
-        record_failure(
-            world.cache.as_ref(),
-            "failing.acme.test",
-            "A CAA record on failing.acme.test leaves Let's Encrypt out.",
-            Some(CertificateOrderFailureCause::Caa),
-            now - Duration::hours(1),
-        )
-        .await;
         // A certificate its owner uploaded, expiring in 20 days.
         let uploaded = upload(&world, "uploaded.acme.test", 20).await?;
         // Port 80 closed for two domains: the server's, not a project's.
         for name in ["closed-a.acme.test", "closed-b.acme.test"] {
-            world
-                .add_domain(CustomDomainKind::StatusPage, name, ordered, since)
-                .await?;
-            store_certificate(
-                &world.pool,
+            let error = "Let's Encrypt could not connect to port 80.";
+            fails_to_renew(
+                &world,
+                now,
                 name,
-                now - Duration::days(80),
-                now + Duration::days(10),
+                error,
+                CertificateOrderFailureCause::Connection,
             )
             .await?;
-            record_failure(
-                world.cache.as_ref(),
-                name,
-                "Let's Encrypt could not connect to port 80.",
-                Some(CertificateOrderFailureCause::Connection),
-                now - Duration::days(3),
-            )
-            .await;
         }
         // Healthy.
         let healthy = world
@@ -1192,6 +1187,47 @@ mod notices {
         );
         assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
         assert_eq!(mail.taken().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn port_80_is_the_owners_to_hear_of_unless_nobody_gets_a_certificate_through_it(
+    ) -> TestResult {
+        let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let world = World::new(pool, targets(TARGET)).await?;
+        owner(&world, "olive@acme.test").await?;
+        let mail = TestMail::default();
+        let jobs = jobs(&world, &mail, "true");
+        let cache = world.cache.as_ref();
+        let error = "Let's Encrypt could not connect to port 80.";
+        let cause = CertificateOrderFailureCause::Connection;
+        let days = |days| Utc::now() + Duration::days(days);
+
+        // HOST fails there too.
+        fails_to_renew(&world, days(0), "one.acme.test", error, cause).await?;
+        record_failure(cache, "oneuptime.acme.test", error, Some(cause), days(-3)).await;
+        let summary = find(&jobs).await?;
+        assert!(summary.contains("0 domains told"), "{summary}");
+        clear_failure(cache, "oneuptime.acme.test").await;
+
+        // HOST is fine, but another domain fails, and the last certificate is of last week.
+        fails_to_renew(&world, days(0), "two.acme.test", error, cause).await?;
+        store_certificate(&world.pool, "last.acme.test", days(-7), days(83)).await?;
+        let summary = find(&jobs).await?;
+        assert!(summary.contains("0 domains told"), "{summary}");
+
+        // Somebody got one yesterday: each of the two has a reason of its own.
+        store_certificate(&world.pool, "newer.acme.test", days(-1), days(89)).await?;
+        let summary = find(&jobs).await?;
+        assert!(
+            summary.contains("2 domains told to the owners of 1 projects"),
+            "{summary}"
+        );
+        assert!(run_owed_notices(&jobs, &world.pool).await?.is_empty());
+        let html = mail.bodies().concat();
+        for name in ["one.acme.test", "two.acme.test"] {
+            assert!(html.contains(name), "{name}: {html}");
+        }
         Ok(())
     }
 

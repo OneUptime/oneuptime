@@ -12,7 +12,6 @@ use super::primary_host::{ensure_primary_host_certificate, ENSURE_PRIMARY_HOST_C
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_admin::ingress_certificates::strip_port;
 use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_config::EnvSource;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -218,8 +217,8 @@ pub(super) struct NoticeSettings {
     /// `CUSTOM_DOMAIN_CERTIFICATE_EMAILS`: whether the owners are emailed (default on); the rows
     /// keep what was found either way.
     pub(super) may_tell: bool,
-    /// HOST's name, without its port (`CertificateOwners.getPrimaryHostname`).
-    primary_host: String,
+    /// HOST, and how its certificate is ordered.
+    host: TlsCertificateSettings,
     /// The Dashboard's address (`DashboardClientUrl`), `None` without HOST.
     pub(super) dashboard_url: Option<String>,
 }
@@ -241,7 +240,7 @@ impl NoticeSettings {
         let protocol = env.http_protocol();
         Self {
             may_tell,
-            primary_host: strip_port(&host).trim().to_string(),
+            host: TlsCertificateSettings::from_env(env),
             dashboard_url: (!host.is_empty()).then(|| format!("{protocol}://{host}/dashboard")),
         }
     }
@@ -274,7 +273,7 @@ impl DomainJobExecutor for NotifyOwnersJob {
             NoticeRun {
                 now: Utc::now(),
                 may_tell: self.settings.may_tell,
-                primary_host: &self.settings.primary_host,
+                host: &self.settings.host,
                 deadline: Some(&ctx.deadline),
             },
         )
@@ -365,24 +364,19 @@ mod tests {
     #[test]
     fn the_notice_reads_hosts_name_and_the_dashboards_address() {
         let mut env = EnvSource::new();
-        assert_eq!(
-            NoticeSettings::from_env(&env),
-            NoticeSettings {
-                may_tell: true,
-                primary_host: String::new(),
-                dashboard_url: None,
-            }
-        );
+        let settings = NoticeSettings::from_env(&env);
+        assert!(settings.may_tell);
+        assert_eq!(settings.host.host_domain(), "");
+        assert_eq!(settings.dashboard_url, None);
         env.set("HOST", "OneUptime.Acme.test:8443");
         env.set("HTTP_PROTOCOL", "https");
         env.set("CUSTOM_DOMAIN_CERTIFICATE_EMAILS", "false");
+        let settings = NoticeSettings::from_env(&env);
+        assert!(!settings.may_tell);
+        assert_eq!(settings.host.host_domain(), "oneuptime.acme.test");
         assert_eq!(
-            NoticeSettings::from_env(&env),
-            NoticeSettings {
-                may_tell: false,
-                primary_host: "oneuptime.acme.test".to_string(),
-                dashboard_url: Some("https://oneuptime.acme.test:8443/dashboard".to_string()),
-            }
+            settings.dashboard_url.as_deref(),
+            Some("https://oneuptime.acme.test:8443/dashboard")
         );
         // Invalid bool value triggers warning path
         let mut bad_env = EnvSource::new();

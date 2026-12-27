@@ -49,6 +49,7 @@ pub mod clock;
 pub mod clock_skew;
 pub mod custom_channels;
 pub mod custom_domain_allowed;
+pub mod custom_domain_renewals;
 pub mod datastore_failure;
 mod datastore_ping;
 pub mod datastore_versions;

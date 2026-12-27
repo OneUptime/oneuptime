@@ -1081,6 +1081,27 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
 把该域名的 DNS 记录指向集群的负载均衡器，并让 Let's Encrypt 能访问端口 80 和 443。使用 cert-manager 时，`kubectl describe certificate` 会说明证书没有续订的原因。
 :::
 
+### 自定义域名证书
+
+OneUptime 无法为某些项目的自定义域名续订证书，原因在此服务器上：端口 80 对互联网关闭、此服务器无法访问 Let's Encrypt，或其 Let's Encrypt 账户已达到限制。续订失败满一天且某个证书剩余时间不足三周时，此问题才会出现，因此在浏览器拒绝该域名之前还有时间处理。因自身原因（例如其 DNS 记录）而失败的域名不计入，而是会向其项目所有者发送电子邮件。
+
+:::tabs
+@tab Docker Compose
+```bash
+sh Scripts/Install/WithConfig.sh docker compose logs app | grep -A 5 CoreSSL
+```
+
+在服务器的防火墙和云服务商处向互联网开放端口 80，并让它通到 OneUptime：前面的代理必须转发 `/.well-known/acme-challenge/`。让服务器能通过 HTTPS 访问 `acme-v02.api.letsencrypt.org`。
+@tab Kubernetes
+```bash
+kubectl logs deploy/my-oneuptime-app --tail=500 | grep -A 5 CoreSSL
+```
+
+让 Let's Encrypt 能访问集群负载均衡器的端口 80，并让 OneUptime 前面的代理转发 `/.well-known/acme-challenge/`。让 OneUptime 的 Pod 能通过 HTTPS 访问 `acme-v02.api.letsencrypt.org`。
+:::
+
+无需重启任何东西：OneUptime 会自行重试，最迟在上次尝试后六小时。**网络与域名** 会按原因统计仍无法续订的自定义域名。
+
 ### TLS 证书校验
 
 `NODE_TLS_REJECT_UNAUTHORIZED=0` 会关闭 OneUptime 建立的每个 HTTPS 连接的证书检查，因此网络上的任何人都能读取并篡改它发送的内容。请改为用一项设置信任你的网络所使用的证书颁发机构：[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)介绍了每个步骤。
