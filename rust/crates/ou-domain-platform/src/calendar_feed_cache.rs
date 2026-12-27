@@ -12,12 +12,13 @@
 //!
 //! What a body is kept under is everything it is rendered from
 //! ([`FeedCacheKeys`]): the feed (its kind, its link's token hash, its schedule
-//! filter and window), each schedule with its `shiftConfigVersion`, and the
-//! UTC day. A schedule edited (its version moves on), a link rotated (its hash
-//! changes), a person put on or taken off a schedule (the set changes), the
-//! window rolling at midnight: each is a key nothing is kept under, so the next
-//! poll renders. Who may read a feed at all (the feed on, the plan, the owner
-//! still a member) is decided before either cache is read.
+//! filter and window), each schedule with its `shiftConfigVersion`, the clock its
+//! person chose, and the UTC day. A schedule edited (its version moves on), a link
+//! rotated (its hash changes), a person put on or taken off a schedule (the set
+//! changes), another clock chosen, the window rolling at midnight: each is a key
+//! nothing is kept under, so the next poll renders. Who may read a feed at all (the
+//! feed on, the plan, the owner still a member) is decided before either cache is
+//! read.
 //!
 //! The last good body is kept under the feed and the sorted set of its
 //! schedules' ids alone: a roster edit or a new day still finds it, and a body
@@ -149,6 +150,16 @@ impl FeedCacheKeys {
         Self {
             body: format!("body:{}", digest(&body, STORED_KEY_DIGEST_CHARS)),
             last_good: format!("lastgood:{}", digest(&last_good, STORED_KEY_DIGEST_CHARS)),
+        }
+    }
+
+    /// The keys of a personal feed whose person chose the 12-hour clock. The last good body is
+    /// kept under the same key on both clocks: one on the other clock is better than none.
+    #[must_use]
+    pub fn on_twelve_hour_clock(self) -> Self {
+        Self {
+            body: format!("{}:12h", self.body),
+            ..self
         }
     }
 }
@@ -741,6 +752,10 @@ mod tests {
         let edited = keys(None, &[schedule("a", 2), schedule("b", 4)], now);
         assert_ne!(edited.body, base.body);
         assert_eq!(edited.last_good, base.last_good);
+        // Its person chose the 12-hour clock: the same.
+        let twelve_hour = keys(None, &ab, now).on_twelve_hour_clock();
+        assert_ne!(twelve_hour.body, base.body);
+        assert_eq!(twelve_hour.last_good, base.last_good);
         // The next UTC day: the same.
         let tomorrow = keys(None, &ab, now + chrono::Duration::hours(12));
         assert_ne!(tomorrow.body, base.body);

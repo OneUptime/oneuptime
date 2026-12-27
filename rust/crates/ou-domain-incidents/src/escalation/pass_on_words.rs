@@ -4,7 +4,8 @@
 //! (Node's `OnCallPagePassOn` and `OnCallPassOnWords`).
 
 use super::{PassOnOutcome, PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo};
-use crate::node_dates::{date_in_timezone, zone_abbreviation};
+use crate::node_dates::{date_in_timezone, prefers_twelve_hour, zone_abbreviation};
+use crate::state::PersonInWords;
 use chrono::{DateTime, Utc};
 use ou_i18n::dates::{Clock, DateShape};
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
@@ -18,8 +19,21 @@ const NO_BREAK_SPACE: &str = "\u{a0}";
 pub struct PassOnReader<'a> {
     /// The time zone they read times in; UTC without one.
     pub timezone: Option<&'a str>,
+    /// The clock they read times on ("24-hour"); the 12-hour one without a choice.
+    pub clock_format: Option<&'a str>,
     /// When they read it: a time on another day is told with its day.
     pub now: DateTime<Utc>,
+}
+
+impl<'a> PassOnReader<'a> {
+    /// `person`, who reads it at `now`.
+    pub(crate) fn new(person: &'a PersonInWords, now: DateTime<Utc>) -> Self {
+        Self {
+            timezone: person.timezone.as_deref(),
+            clock_format: person.clock_format.as_deref(),
+            now,
+        }
+    }
 }
 
 /// The words for one reader.
@@ -27,6 +41,8 @@ pub struct PassOnReader<'a> {
 pub struct PassOnWords<'a> {
     translator: ServerTranslator,
     reader: PassOnReader<'a>,
+    /// The clock a time is on.
+    clock: Clock,
     /// Whether a level's place ("Level 2 of 3") and a time stay on one line each.
     is_on_screen: bool,
 }
@@ -37,15 +53,18 @@ impl<'a> PassOnWords<'a> {
         Self {
             translator: ServerTranslator::plain(Some(DEFAULT_LANGUAGE)),
             reader,
+            clock: Clock::twelve_hour(prefers_twelve_hour(reader.clock_format)),
             is_on_screen: true,
         }
     }
 
-    /// For a call, in the language of `translator`.
+    /// For a call, in the language of `translator`. It says a time the same way to everybody: the
+    /// clock somebody chose is for the times they read.
     pub fn spoken(translator: ServerTranslator, reader: PassOnReader<'a>) -> Self {
         Self {
             translator,
             reader,
+            clock: Clock::TwelveHour,
             is_on_screen: false,
         }
     }
@@ -171,21 +190,25 @@ impl<'a> PassOnWords<'a> {
         })
     }
 
-    /// When the policy goes on, on the reader's clock (`getOnCallPassOnTime`): "5:28 AM UTC", and
-    /// "Oct 17, 2026, 12:10 AM UTC" on another day than today.
+    /// When the policy goes on, on the reader's clock (`getOnCallPassOnTime`): "5:28 AM UTC" or
+    /// "05:28 UTC", and "Oct 17, 2026, 12:10 AM UTC" on another day than today.
     fn time(&self, at: DateTime<Utc>) -> String {
         let zone = self.zone();
         let time = if self.is_today(at) {
+            let time_of_day = match self.clock {
+                Clock::TwelveHour => "%-I:%M %p",
+                Clock::TwentyFourHour => "%H:%M",
+            };
             format!(
                 "{} {}",
-                at.with_timezone(&zone).format("%-I:%M %p"),
+                at.with_timezone(&zone).format(time_of_day),
                 zone_abbreviation(zone, at)
             )
         } else {
             date_in_timezone(
                 at,
                 zone.name(),
-                DateShape::day_and_time(Clock::TwelveHour),
+                DateShape::day_and_time(self.clock),
                 self.translator.language(),
             )
         };
@@ -280,11 +303,13 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn words(timezone: Option<&str>) -> PassOnWords<'_> {
-        PassOnWords::on_screen(PassOnReader {
+    /// Who reads it on October 16, 2026, at 3 PM UTC.
+    fn reader<'a>(timezone: Option<&'a str>, clock_format: Option<&'a str>) -> PassOnReader<'a> {
+        PassOnReader {
             timezone,
+            clock_format,
             now: at(15, 0),
-        })
+        }
     }
 
     fn rule(order: i32, name: &str) -> Option<PassOnRuleInfo> {
@@ -419,7 +444,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                words(None).sentence(&result),
+                PassOnWords::on_screen(reader(None, None)).sentence(&result),
                 sentence.replace('_', NO_BREAK_SPACE)
             );
         }
@@ -427,20 +452,42 @@ mod tests {
 
     #[test]
     fn a_time_is_on_the_reader_s_clock_and_has_its_day_when_that_is_not_today() {
-        for (timezone, next_step_at, time) in [
-            (None, at(15, 27), "3:27 PM UTC"),
-            (Some("Europe/Berlin"), at(15, 27), "5:27 PM CEST"),
-            (Some("Nope/Zone"), at(15, 27), "3:27 PM UTC"),
-            (Some("America/Sao_Paulo"), at(15, 27), "12:27 PM GMT-03"),
-            (Some("Asia/Tokyo"), at(14, 59), "Oct 16, 2026, 11:59 PM JST"),
-            (Some("Asia/Tokyo"), at(15, 27), "12:27 AM JST"),
+        for (timezone, next_step_at, twelve, twenty_four) in [
+            (None, at(15, 27), "3:27 PM UTC", "15:27 UTC"),
+            (None, at(5, 28), "5:28 AM UTC", "05:28 UTC"),
+            (
+                Some("Europe/Berlin"),
+                at(15, 27),
+                "5:27 PM CEST",
+                "17:27 CEST",
+            ),
+            (Some("Nope/Zone"), at(15, 27), "3:27 PM UTC", "15:27 UTC"),
+            (
+                Some("America/Sao_Paulo"),
+                at(15, 27),
+                "12:27 PM GMT-03",
+                "12:27 GMT-03",
+            ),
+            (
+                Some("Asia/Tokyo"),
+                at(14, 59),
+                "Oct 16, 2026, 11:59 PM JST",
+                "Oct 16, 2026, 23:59 JST",
+            ),
+            (Some("Asia/Tokyo"), at(15, 27), "12:27 AM JST", "00:27 JST"),
         ] {
-            let words = words(timezone);
-            assert_eq!(
-                words.time(next_step_at),
-                time.replace(' ', NO_BREAK_SPACE),
-                "{timezone:?}"
-            );
+            for (clock_format, time) in [
+                (None, twelve),
+                (Some("12-hour"), twelve),
+                (Some("24-hour"), twenty_four),
+            ] {
+                let words = PassOnWords::on_screen(reader(timezone, clock_format));
+                assert_eq!(
+                    words.time(next_step_at),
+                    time.replace(' ', NO_BREAK_SPACE),
+                    "{timezone:?}, {clock_format:?}"
+                );
+            }
         }
     }
 
@@ -487,12 +534,9 @@ mod tests {
             rule_count: 3,
             ..PassOnResult::default()
         };
-        let reader = PassOnReader {
-            timezone: None,
-            now: at(15, 0),
-        };
         let spoken = |language: &str| {
-            PassOnWords::spoken(ServerTranslator::plain(Some(language)), reader).sentence(&result)
+            let translator = ServerTranslator::plain(Some(language));
+            PassOnWords::spoken(translator, reader(None, None)).sentence(&result)
         };
         assert_eq!(
             spoken("en"),

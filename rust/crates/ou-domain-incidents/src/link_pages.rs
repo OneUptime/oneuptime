@@ -34,7 +34,7 @@ use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainError, EpisodeKind, IncidentsDomainState,
-    StateTimelineRecordKind,
+    PersonInWords, StateTimelineRecordKind,
 };
 use answer::{read_ending, Ended, RecordLabels, Standing};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -228,17 +228,14 @@ struct RecordContext {
     is_test_page: bool,
     /// How the page ended. None while it waits for an answer.
     ended: Option<Ended>,
-    /// The time zone of the person the page went to, when they chose one.
-    timezone: Option<String>,
+    /// The person the page went to, who reads it.
+    reader: PersonInWords,
 }
 
 impl RecordContext {
     /// The words about escalating the page, for the person it went to.
     fn pass_on_words(&self, now: DateTime<Utc>) -> PassOnWords<'_> {
-        PassOnWords::on_screen(PassOnReader {
-            timezone: self.timezone.as_deref(),
-            now,
-        })
+        PassOnWords::on_screen(PassOnReader::new(&self.reader, now))
     }
 
     fn label(&self) -> String {
@@ -372,7 +369,7 @@ async fn read_known_record(
 async fn details_of(
     state: &IncidentsDomainState,
     run: &ExecutionLogRecord,
-    timezone: Option<&str>,
+    reader: &PersonInWords,
 ) -> Vec<Detail> {
     let (Some(pool), Some(kind), Ok(project_id), Ok(record_id)) = (
         state.incidents_store.pg_pool(),
@@ -382,7 +379,7 @@ async fn details_of(
     ) else {
         return Vec::new();
     };
-    read_details(pool, project_id, (kind, record_id), timezone)
+    read_details(pool, project_id, (kind, record_id), reader)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(%record_id, %error, "Could not read the details of the record of a page: its page shows none.");
@@ -402,13 +399,13 @@ async fn read_record_context(
         is_observer,
         is_test_page,
     } = RecordLink::of(state, item, run);
-    let timezone = state.oncall_store.timezone_of(&item.user_id).await?;
+    let reader = state.oncall_store.reader_of(&item.user_id).await?;
 
     let paged_as = run.map(|r| r.trigger_title.clone()).unwrap_or_default();
     let (known, details) = match run.filter(|r| !is_test_page && !r.record_id.is_empty()) {
         Some(run) => (
             read_known_record(state, run.record_kind, &run.record_id).await?,
-            details_of(state, run, timezone.as_deref()).await,
+            details_of(state, run, &reader).await,
         ),
         None => (None, Vec::new()),
     };
@@ -429,7 +426,7 @@ async fn read_record_context(
         is_observer,
         is_test_page,
         ended,
-        timezone,
+        reader,
     })
 }
 

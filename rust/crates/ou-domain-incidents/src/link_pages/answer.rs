@@ -230,6 +230,7 @@ mod tests {
     fn told(ended: &Ended, is_observer: bool, timezone: Option<&str>) -> String {
         let clock = PassOnWords::on_screen(PassOnReader {
             timezone,
+            clock_format: None,
             now: at(17, 12, 0),
         });
         let record = RecordLabels {

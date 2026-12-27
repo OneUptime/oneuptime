@@ -446,6 +446,51 @@ async fn a_page_that_is_over_names_who_ended_it_and_when() -> TestResult {
     Ok(())
 }
 
+/// Whoever chose a clock reads every time of these pages on it, as in their emails. Without a
+/// choice it is the 12-hour one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_time_is_on_the_clock_its_reader_chose() -> TestResult {
+    let w = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    in_new_york(&w).await?;
+    let policy = w.policy("Primary", &[(&[ADA], 30), (&[BOB], 30)]).await?;
+    let kind = Kind::AlertEpisode;
+    let record = w.open(kind, Severity::Critical, &[policy]).await?;
+    w.wait_for_people(kind, record, 1).await?;
+    w.settle().await;
+    w.move_to(kind, record, State::Acknowledged, &signed_in(DAN))
+        .await?;
+    w.settle().await;
+    moved_that_morning(&w, kind, record).await?;
+    let sql = format!(
+        r#"UPDATE "AlertEpisode" SET "createdAt" = '2026-01-15T09:30:00Z',
+               "lastAlertAddedAt" = '2026-10-17T03:28:00Z' WHERE "_id" = '{record}'"#
+    );
+    run_sql(&w.pool, sql).await?;
+
+    let links = Links::of(&w, kind, record).await?;
+    let label = label(&w, kind, record).await?;
+    for (clock, morning, night) in [
+        (
+            "'24-hour'",
+            "Jan 15, 2026, 04:30 EST",
+            "Oct 16, 2026, 23:28 EDT",
+        ),
+        ("'12-hour'", THAT_MORNING, "Oct 16, 2026, 11:28 PM EDT"),
+        ("NULL", THAT_MORNING, "Oct 16, 2026, 11:28 PM EDT"),
+    ] {
+        let sql = format!(r#"UPDATE "User" SET "clockFormat" = {clock} WHERE "_id" = '{ADA}'"#);
+        run_sql(&w.pool, sql).await?;
+        for page in ["acknowledge-page", "pass-on-page"] {
+            let page = links.open(&w, page).await?;
+            let ended = format!("{label} was already acknowledged by Dan Rather on {morning}");
+            assert!(page[1].starts_with(&ended), "{clock}: {page:#?}");
+            let times = ["Started At", morning, "Last Alert At", night];
+            assert!(tells(&page, &times), "{clock}: {page:#?}");
+        }
+    }
+    Ok(())
+}
+
 /// Whoever left the project since is named all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whoever_acknowledged_and_left_the_project_is_named() -> TestResult {

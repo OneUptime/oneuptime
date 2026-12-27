@@ -26,10 +26,12 @@ const ITEM: &str = "0e5c8f2a-1b3c-4d5e-8f90-123456789abc";
 const OTHER_ITEM: &str = "11111111-1b3c-4d5e-8f90-123456789abc";
 const KEY: &str = "keypad-test-signing-key";
 
-/// Whoever hears an answer, on the first of June 2026.
+/// Whoever hears an answer, on the first of June 2026. They read times on the 24-hour clock, and
+/// a call says them as it does to everybody.
 fn on_the_phone() -> Result<PassOnReader<'static>, AnyError> {
     Ok(PassOnReader {
         timezone: None,
+        clock_format: Some("24-hour"),
         now: at(2026, 6, 1, 5, 0)?,
     })
 }

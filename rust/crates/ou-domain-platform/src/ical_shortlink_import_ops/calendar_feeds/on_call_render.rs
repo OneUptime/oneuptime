@@ -18,6 +18,7 @@ use axum::http::Method;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
+use ou_workers::node_dates::clock_is_twelve_hour;
 use std::collections::{HashMap, HashSet};
 
 /// What one fetch of an on-call feed is served (`FeedRenderOutcome`).
@@ -149,6 +150,8 @@ pub(super) struct OnCallContext {
     pub(super) schedules: Vec<CalendarFeedSchedule>,
     pub(super) names: oncall::CalendarNames,
     pub(super) viewer_timezone: Option<String>,
+    /// Whether the person whose feed it is chose the 12-hour clock.
+    pub(super) is_twelve_hour: bool,
     pub(super) calendar_timezone: Option<String>,
 }
 
@@ -174,6 +177,7 @@ pub(super) fn on_call_context(
                 schedules: vec![schedule],
                 names,
                 viewer_timezone: None,
+                is_twelve_hour: false,
             })
         }
         CalendarFeedKind::OnCallProject => {
@@ -191,6 +195,7 @@ pub(super) fn on_call_context(
                 schedules: facts.schedules,
                 names,
                 viewer_timezone: None,
+                is_twelve_hour: false,
                 calendar_timezone: None,
             })
         }
@@ -211,11 +216,13 @@ pub(super) fn on_call_context(
                 };
                 return Err((reason, names, viewer));
             }
+            let clock = facts.owner_clock_format.as_deref();
             Ok(OnCallContext {
                 schedules: facts.schedules,
                 names,
                 calendar_timezone: viewer.clone(),
                 viewer_timezone: viewer,
+                is_twelve_hour: clock.and_then(clock_is_twelve_hour).unwrap_or(false),
             })
         }
     }
@@ -244,7 +251,7 @@ pub(super) async fn render_on_call_feed(
             return empty_outcome(kind, &names, timezone.as_deref(), reason, now);
         }
     };
-    let keys = FeedCacheKeys::new(
+    let mut keys = FeedCacheKeys::new(
         feed,
         hash,
         schedule_filter,
@@ -253,6 +260,9 @@ pub(super) async fn render_on_call_feed(
         &context.schedules,
         now,
     );
+    if context.is_twelve_hour {
+        keys = keys.on_twelve_hour_clock();
+    }
 
     // Rendered in the last 300 s: served that render, neither rendered again nor timed.
     if let Some(kept) = state.calendar_feed_cache.body(&keys.body).await {
@@ -421,6 +431,7 @@ async fn render_from_schedules(
         context_shifts: &all_shifts,
         dashboard_url: &dashboard_url,
         viewer_timezone: context.viewer_timezone.as_deref(),
+        is_twelve_hour: context.is_twelve_hour,
         calendar_timezone: context.calendar_timezone.as_deref(),
         names: &context.names,
         notes: &notes,
