@@ -11,7 +11,7 @@ The package OneUptime uploads to the ChatGPT plugin directory, which ChatGPT and
 
 `mcp.json` declares the server's sign-in under `extensions["com.openai"].auth`, where OpenAI's portal reads it. Agent Plugins 1.0.0 itself defines no authentication fields, so a client that only knows that format reads the server entry as invalid; this package is built for OpenAI's.
 
-`../Tests/ChatGPTPlugin.test.ts` holds both files to the published Agent Plugins schemas (copied in `../Tests/AgentPlugins/`) and to OpenAI's submission limits, and checks that every tool a test case names is one the server lists at the plugin's address: ChatGPT calls only tools it is shown, and with no `?toolsets=` the server shows its `core` toolset (`../Tools/Toolsets.ts`). It keeps prices, plans, subscriptions, trials, discounts and promotions out of the words the listing shows, which OpenAI's [guidelines](https://developers.openai.com/apps-sdk/app-submission-guidelines) forbid there and its scan flags: the listing says a project needs MCP access, and the server tells someone whose plan lacks it when they connect. It holds the skills to what OpenAI reads and asks of a skill: a name and a description, a line saying the person's own instructions come first, and no client named, since Cursor, Claude, ChatGPT and Codex load the same text. `../Tests/CodingAgentPlugin.test.ts` holds what the skills say to the server.
+[`Tests/Ops/ChatGPTPluginPackage.test.js`](../../../Tests/Ops/ChatGPTPluginPackage.test.js) holds what the listing says to what a person gets. ChatGPT calls only tools it is shown, and with no `?toolsets=` the server shows its `core` toolset (`CORE_TOOL_NAMES` in [`toolsets.rs`](../../../rust/crates/ou-mcp/src/toolsets.rs)). So each line under **What you can do** stands in the test with the tools that keep it: change the line in both places, and name tools of that set. It also checks the tools of the review's test cases, the number of skills in the release notes and the longest texts OpenAI takes, and keeps prices, plans, subscriptions, trials, discounts and promotions out of the words the listing shows, which OpenAI's [guidelines](https://developers.openai.com/apps-sdk/app-submission-guidelines) forbid there and its scan flags: the listing says a project needs MCP access, and the server tells someone whose plan lacks it when they connect. A skill needs a name and a description, a line saying the person's own instructions come first, and no client named, since Cursor, Claude, ChatGPT and Codex load the same text.
 
 ## Build the ZIP
 
@@ -89,6 +89,7 @@ Click **Save details**. **Next** moves to the next step and saves nothing, and a
 
 - Version 1.1.1 is the draft, and the server runs 18.2.0. The scan finishes, with the two findings above, and the domain is verified.
 - The reviewer account, the demo video and the review information are in place, ready to submit.
+- Since then, version 1.1.2 corrects what the listing says the plugin does (no changes to monitors, labels, announcements or scheduled maintenance) and how many skills it has. Upload its ZIP before the plugin is submitted.
 
 ## Updating the listing
 
