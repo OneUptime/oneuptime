@@ -132,6 +132,7 @@ impl RecordChannels {
     }
 
     /// How long changes of a record settle before its channels' topic follows them.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub(crate) fn with_settle_time(mut self, settle: Duration) -> Self {
         self.topics = self.topics.with_settle_time(settle);

@@ -278,6 +278,7 @@ pub fn parse_wav_to_pcm16_mono8k(wav: &[u8]) -> Result<Vec<i16>, GatewayError> {
 }
 
 /// The two frequencies of each DTMF key.
+#[cfg(any(test, feature = "testkit"))]
 fn dtmf_frequencies(digit: char) -> Option<(f64, f64)> {
     Some(match digit {
         '1' => (697.0, 1209.0),
@@ -321,6 +322,7 @@ pub fn generate_sine_tone_pcm16(
 }
 
 /// A DTMF key's tone (`generateDtmfTonePcm16`).
+#[cfg(any(test, feature = "testkit"))]
 pub fn generate_dtmf_tone_pcm16(
     digit: &str,
     duration_ms: f64,

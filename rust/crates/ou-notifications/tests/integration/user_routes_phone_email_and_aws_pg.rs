@@ -42,8 +42,7 @@ use ou_notifications::aws_credentials::{
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_senders::{
     send_confirm_status_page_subscription, send_manage_status_page_subscription,
-    send_private_user_invitation, send_subscribed_to_status_page, PrivateUserInvitationEmail,
-    StatusPageSubscriptionEmail,
+    send_subscribed_to_status_page, StatusPageSubscriptionEmail,
 };
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, MailTransports,
@@ -1287,18 +1286,6 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &opts,
     )
     .await?;
-    send_private_user_invitation(
-        &mail,
-        &PrivateUserInvitationEmail {
-            to_email: "priv@example.test",
-            resource_name: "Status <EU> {{x}}",
-            resource_type: "StatusPage",
-            invitation_link: "https://oneuptime.test/priv",
-            home_url: PUBLIC_BASE,
-        },
-        &opts,
-    )
-    .await?;
     let sub_params = StatusPageSubscriptionEmail {
         to_email: "sub@example.test",
         status_page_name: "Acme Status",
@@ -1329,7 +1316,7 @@ async fn email_events_senders_and_settings_end_to_end() -> TestResult {
         &opts,
     )
     .await?;
-    assert_eq!(sent.lock().len(), 5);
+    assert_eq!(sent.lock().len(), 4);
 
     // 3) `email_settings`: `is_aws_role_arn` & `project_smtp_config_to_email_server`
     assert!(is_aws_role_arn(

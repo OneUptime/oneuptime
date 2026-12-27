@@ -112,7 +112,6 @@ impl ScheduledSendMoment {
 
 tokio::task_local! {
     static MONITOR_DATA_RECEIVED_AT: Option<DateTime<Utc>>;
-    static RECORD_CREATION_START: Option<PageStartMoment>;
     static PAGE_START: Option<PageStartMoment>;
     static SCHEDULED_SEND: Option<ScheduledSendMoment>;
 }
@@ -163,29 +162,9 @@ pub fn record_creation_page_start(record_created_at: DateTime<Utc>) -> PageStart
     }
 }
 
-/// Runs a record's on-call fan-out inside a record-creation timing scope
-/// (`OnCallPageTiming.runAsRecordIsCreated`).
-pub async fn run_as_record_is_created<T, F: Future<Output = T>>(
-    record_created_at: DateTime<Utc>,
-    fut: F,
-) -> T {
-    let moment = record_creation_page_start(record_created_at);
-    RECORD_CREATION_START.scope(Some(moment), fut).await
-}
-
-/// Returns the active task's record-creation start moment, if inside
-/// [`run_as_record_is_created`].
-pub fn current_record_creation_start() -> Option<PageStartMoment> {
-    RECORD_CREATION_START.try_with(|v| *v).ok().flatten()
-}
-
-/// Resolves when a page starting now began (`OnCallPageTiming.startPage`): the active record
-/// creation trigger when inside [`run_as_record_is_created`], otherwise `PageStarted` at
-/// `get_due_moment(due_at, now)`.
+/// When a page that starts now began (`OnCallPageTiming.startPage`): when it was due, and never
+/// later than now. That of a record's creation is [`record_creation_page_start`].
 pub fn start_page(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> PageStartMoment {
-    if let Some(record_moment) = current_record_creation_start() {
-        return record_moment;
-    }
     PageStartMoment {
         started_at: get_due_moment(due_at, now),
         start: PageStartKind::PageStarted,
@@ -739,16 +718,12 @@ mod tests {
         assert_eq!(get_due_moment(Some(future), now), now);
         assert_eq!(get_due_moment(None, now), now);
 
-        // start_page outside vs inside run_as_record_is_created.
+        // A page of its own, and one of a record's creation.
         let outside = start_page(Some(past), now);
         assert_eq!(outside.start, PageStartKind::PageStarted);
         assert_eq!(outside.started_at, past);
 
-        let inside = run_as_record_is_created(past, async {
-            assert!(current_record_creation_start().is_some());
-            start_page(Some(now), now)
-        })
-        .await;
+        let inside = record_creation_page_start(past);
         assert_eq!(inside.start, PageStartKind::RecordCreated);
         assert_eq!(inside.started_at, past);
 

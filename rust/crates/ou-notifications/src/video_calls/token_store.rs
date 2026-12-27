@@ -145,21 +145,6 @@ pub enum VideoCallTokenError {
 }
 
 impl VideoCallTokenError {
-    /// Whether this error is a permanent auth/config refusal (400/401/403 or missing config/creds)
-    /// rather than a transient provider/network/DB failure.
-    pub fn is_permanent_refusal(&self) -> bool {
-        match self {
-            Self::NotConfigured(_) | Self::MissingCredential(_) => true,
-            Self::ProviderHttp { status, .. } => matches!(*status, 400 | 401 | 403),
-            Self::NotFound(_)
-            | Self::Timeout(_)
-            | Self::Network(_)
-            | Self::InvalidResponse(_)
-            | Self::Database(_)
-            | Self::Lock(_) => false,
-        }
-    }
-
     /// Formats the error for `ou-domain-platform` / `ou-app::call_transcripts` callers whose
     /// classifier matches `returned HTTP 400|401|403` and `" has no "` / `" is missing "` /
     /// `" is not set up"` / `" is not configured"`.
@@ -257,6 +242,7 @@ impl UnifiedVideoCallTokenStore {
     }
 
     /// Overrides distributed lock TTL and acquire timeout (for tests).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_lock_timeouts(
         mut self,
         lock_timeout: Duration,

@@ -17,7 +17,6 @@ use ou_http_kit::SsrfPolicy;
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
@@ -37,6 +36,8 @@ use crate::sending_health::{
 use crate::smtp_egress::SystemResolver;
 use crate::webhook_address::{mask_webhook_address_in, WEBHOOK_ADDRESS_MASK};
 use crate::webhook_target::allowed_webhook_target;
+#[cfg(any(test, feature = "testkit"))]
+use sha2::{Digest, Sha256};
 
 /// Default OneUptime push relay send URL used by self-hosted servers when
 /// `EXPO_ACCESS_TOKEN` is not configured (`EnvironmentConfig.ts:3046-3048`).
@@ -79,13 +80,8 @@ pub const CRITICAL_ALERT_SOUND_NAMES: [&str; 6] = [
     "rising",
 ];
 
-/// Returns `true` if `sound` is a recognized critical alert sound name.
-pub fn is_valid_critical_alert_sound(sound: &str) -> bool {
-    let trimmed = sound.trim();
-    CRITICAL_ALERT_SOUND_NAMES.contains(&trimmed)
-}
-
 /// Computes the deterministic SHA-256 hex fingerprint of a push device token.
+#[cfg(any(test, feature = "testkit"))]
 pub fn hash_push_device_token(device_token: &str) -> String {
     hex::encode(Sha256::digest(device_token.trim().as_bytes()))
 }
@@ -1061,23 +1057,6 @@ mod tests {
         assert_eq!(direct.send_url, EXPO_DIRECT_SEND_URL);
         assert_eq!(direct.receipts_url, EXPO_DIRECT_RECEIPTS_URL);
         assert_eq!(direct.access_token.as_deref(), Some("expo-tok-1"));
-    }
-
-    #[test]
-    fn critical_alert_sound_list_matches_mobile_app() {
-        for sound in [
-            "default",
-            "klaxon",
-            "siren",
-            "digital",
-            "smoke_alarm",
-            "rising",
-        ] {
-            assert!(is_valid_critical_alert_sound(sound));
-        }
-        assert!(!is_valid_critical_alert_sound("alarm"));
-        assert!(!is_valid_critical_alert_sound("chime"));
-        assert!(!is_valid_critical_alert_sound("urgent"));
     }
 
     #[tokio::test]

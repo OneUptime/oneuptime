@@ -59,6 +59,7 @@ pub enum GatewayError {
     Io(#[from] std::io::Error),
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl GatewayError {
     /// OpenSSL's code for a refused certificate (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`).
     pub fn certificate_code(&self) -> Option<&'static str> {

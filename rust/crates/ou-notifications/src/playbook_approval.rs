@@ -90,6 +90,7 @@ pub struct ApprovalSigningKey(Arc<OnceLock<String>>);
 
 impl ApprovalSigningKey {
     /// A key known from the start.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn known(token_signing_key: impl Into<String>) -> Self {
         let key = Self::default();
         key.set(token_signing_key);

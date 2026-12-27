@@ -76,11 +76,6 @@ impl SipSrtpMode {
     }
 }
 
-/// Whether `value` names a supported suite exactly (`isSupportedSrtpSuite`).
-pub fn is_supported_srtp_suite(value: &str) -> bool {
-    SrtpCryptoSuite::parse(value).is_some()
-}
-
 pub const SRTP_MASTER_KEY_LENGTH: usize = 16;
 pub const SRTP_MASTER_SALT_LENGTH: usize = 14;
 pub const SRTP_KEY_MATERIAL_LENGTH: usize = SRTP_MASTER_KEY_LENGTH + SRTP_MASTER_SALT_LENGTH;
@@ -303,10 +298,7 @@ impl SrtpContext {
         })
     }
 
-    pub fn session_keys(&self) -> &SrtpSessionKeys {
-        &self.session_keys
-    }
-
+    #[cfg(any(test, feature = "testkit"))]
     pub fn roc(&self) -> u32 {
         self.roc
     }
@@ -457,6 +449,17 @@ impl SrtpContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether `value` names a supported suite exactly (`isSupportedSrtpSuite`).
+    fn is_supported_srtp_suite(value: &str) -> bool {
+        SrtpCryptoSuite::parse(value).is_some()
+    }
+
+    impl SrtpContext {
+        fn session_keys(&self) -> &SrtpSessionKeys {
+            &self.session_keys
+        }
+    }
 
     #[test]
     fn scrubs_every_inline_key() {

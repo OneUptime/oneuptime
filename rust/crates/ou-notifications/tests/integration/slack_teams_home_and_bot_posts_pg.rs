@@ -57,10 +57,10 @@ use ou_notifications::remediation_approval::{
     VIEW_APPROVE_REMEDIATION,
 };
 use ou_notifications::router::{NotificationRouterState, CHAT_AI_NOT_AVAILABLE};
-use ou_notifications::slack::{SlackClient, SlackError};
+use ou_notifications::slack::SlackClient;
 use ou_notifications::slack_home::{refresh_after_connect, SlackHomeRefreshContext};
 use ou_notifications::teams::{
-    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton,
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
 use ou_notifications::teams_message_markdown::{author, posted_at, read_time, to_markdown};
 use ou_notifications::workspace_bot_posts::{BotPost, MessagePlace, PostBlock, WorkspaceBotPosts};
@@ -2553,26 +2553,8 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
 
     // 1) Direct SlackClient coverage across missed methods
     let slack = SlackClient::new(base_url.clone(), false);
-    let created = slack
-        .conversations_create("xoxb-1", "inc-new", true)
-        .await?;
-    assert_eq!(created.id, "CNEW01");
     *mode.lock() = "missing_id".to_owned();
-    assert!(matches!(
-        slack.conversations_create("xoxb-1", "inc-new", false).await,
-        Err(SlackError::Api { .. })
-    ));
     *mode.lock() = "ok".to_owned();
-    slack
-        .conversations_invite(
-            "xoxb-1",
-            "CNEW01",
-            &["U1".to_owned(), "UALREADY".to_owned()],
-        )
-        .await?;
-    slack
-        .conversations_invite("xoxb-1", "CNEW01", &["U1".to_owned(), "UFAIL".to_owned()])
-        .await?;
     slack.conversations_archive("xoxb-1", "CNEW01").await?;
     *mode.lock() = "already_archived".to_owned();
     slack.conversations_archive("xoxb-1", "CNEW01").await?;
@@ -2582,9 +2564,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         .await
         .is_err());
     *mode.lock() = "ok".to_owned();
-    slack
-        .conversations_set_topic("xoxb-1", "CNEW01", "New topic")
-        .await?;
     slack.conversations_join("xoxb-1", "CNEW01").await?;
     let (listed, next_cur) = slack
         .conversations_list("xoxb-1", "public_channel", None)
@@ -2628,23 +2607,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     slack
         .views_publish("xoxb-1", "U1", &json!({ "type": "home" }), None)
         .await?;
-    slack
-        .usergroups_users_update("xoxb-1", "S1", &["U1".to_owned()])
-        .await?;
-    slack.usergroups_enable("xoxb-1", "S1").await?;
-    slack.usergroups_disable("xoxb-1", "S1").await?;
-    assert_eq!(
-        slack
-            .users_lookup_by_email("xoxb-1", "alice@acme.test")
-            .await?,
-        Some("UFOUND1".to_owned())
-    );
-    assert_eq!(
-        slack
-            .users_lookup_by_email("xoxb-1", "missing@acme.test")
-            .await?,
-        None
-    );
     assert_eq!(
         slack.users_info_name("xoxb-1", "UFOUND1").await?,
         Some("alice".to_owned())
@@ -2671,11 +2633,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
     teams.graph_origin_override = Some(base_url.clone());
     teams.retry_base_delay = Duration::from_millis(1);
     teams.retry_max_delay = Duration::from_millis(2);
-    let (cid, cname) = teams
-        .create_team_channel("gtok", "team-1", "inc-teams", Some("desc"))
-        .await?;
-    assert_eq!(cid, "19:newch@thread.tacv2");
-    assert_eq!(cname, "inc-teams");
     let msgs = teams
         .channel_messages("gtok", "team-1", "19:std@thread.tacv2", 10, None)
         .await?;
@@ -2691,9 +2648,6 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
             .len(),
         2
     );
-    teams
-        .archive_team_channel("gtok", "team-1", "19:std@thread.tacv2")
-        .await?;
     let conv_id = teams
         .create_personal_conversation(
             Some(&base_url),
@@ -2704,29 +2658,9 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         )
         .await?;
     assert_eq!(conv_id, "19:dm-conv-1");
-    let updated_id = teams
-        .update_proactive_card(
-            Some(&base_url),
-            "19:dm-conv-1",
-            "act-1",
-            "bot-tok",
-            "Incident",
-            "Updated body",
-            &[TeamsCardButton {
-                title: "Ack".to_owned(),
-                url: None,
-                data: Some(json!({ "actionId": "Ack", "actionValue": "1" })),
-            }],
-        )
-        .await?;
-    assert_eq!(updated_id, "act-1");
     *mode.lock() = "err".to_owned();
     assert!(teams
         .channel_messages("gtok", "team-1", "19:std@thread.tacv2", 10, None)
-        .await
-        .is_err());
-    assert!(teams
-        .archive_team_channel("gtok", "team-1", "19:std@thread.tacv2")
         .await
         .is_err());
     assert!(teams

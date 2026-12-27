@@ -12,8 +12,10 @@ pub(super) use crate::rules::is_js_truthy;
 pub(super) use crate::tries::ProviderAnswer;
 pub(super) use crate::voice_sms::scrubbed_provider_text;
 pub(super) use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
+#[cfg(any(test, feature = "testkit"))]
+use aws_lc_rs::agreement::{agree, PrivateKey};
 pub(super) use aws_lc_rs::agreement::{
-    agree, agree_ephemeral, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, ECDH_P256,
+    agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256,
 };
 pub(super) use aws_lc_rs::error::Unspecified;
 pub(super) use aws_lc_rs::hmac;
@@ -31,8 +33,8 @@ pub(super) use ou_http_kit::{
     trusting_only, trusting_process_roots, verify_sha256_signature, CertificateProblem, SsrfPolicy,
 };
 pub(super) use ou_markdown::{
-    fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,
-    utf16_len, MAX_DISCORD_MESSAGE_LENGTH, MAX_PUSH_TEXT_BYTES, TRUNCATED_TEXT_NOTE,
+    fit_push_texts, fit_telegram_message, fit_whatsapp_template_variables, utf16_len,
+    MAX_PUSH_TEXT_BYTES,
 };
 pub(super) use reqwest::{redirect, Client, RequestBuilder, Response};
 pub(super) use serde::{Deserialize, Serialize};

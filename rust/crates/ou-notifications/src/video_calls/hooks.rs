@@ -709,6 +709,7 @@ impl VideoCallCreateHooks {
     }
 
     /// Constructs hooks with explicit provider endpoints (for live tests against mock servers).
+    #[cfg(any(test, feature = "testkit"))]
     pub fn with_endpoints(endpoints: VideoCallProviderEndpoints, is_incident: bool) -> Self {
         Self {
             endpoints,

@@ -1603,7 +1603,7 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     };
     assert!(!describe_teams_error(&err_empty).is_empty());
 
-    // 5. Mock HTTP server for WhatsApp templates_status (all priority statuses), Teams create_team_channel 403,
+    // 5. Mock HTTP server for WhatsApp templates_status (all priority statuses),
     //    Slack ChannelMembers email lookup + pending invitee withheld, Mattermost non-JSON answer
     let mock_app = Router::new()
         .route(
@@ -1620,15 +1620,6 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
                         { "name": "oneuptime_created_alert", "status": "OTHER_UNKNOWN", "language": "en" }
                     ]
                 }))
-            }),
-        )
-        .route(
-            "/v1.0/teams/{team}/channels",
-            post(|| async {
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({ "error": { "code": "Forbidden", "message": "No Teams channel permission" } })),
-                )
             }),
         )
         .route(
@@ -1786,20 +1777,6 @@ async fn wave_h_members_withheld_debug_redaction_whatsapp_templates_teams_errors
     let wa = WhatsAppClient::new(base.clone());
     let tpl_status = wa.templates_status(META_TOKEN, "123456789012345").await?;
     assert!(tpl_status.total_required > 0);
-
-    // 5b. Teams create_team_channel 403 API error
-    let mut teams_cli = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
-    teams_cli.graph_origin_override = Some(base.clone());
-    let tc_err = teams_cli
-        .create_team_channel("gtok", "team-1", "inc-1", None)
-        .await;
-    assert!(matches!(
-        tc_err,
-        Err(TeamsError::Api {
-            status_code: 403,
-            ..
-        })
-    ));
 
     // 6. Live Postgres: WorkspaceAppHealthRecorder::from_lookup, ChannelMembers (email lookup + withheld + Teams NotConnected + Mattermost unreadable),
     //    Mattermost closed-port post failure, phone_numbers auth guards, incoming_call alt-secret Forbidden, Slack remediation missing fix!
@@ -2716,45 +2693,6 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
     );
     assert!(teams_list_md.contains("First line"));
     assert!(teams_list_md.contains("Second line"));
-
-    // 1b. slack/client.rs conversations_invite batch fallback (partial failure -> retries 1-by-1)
-    let inv_calls = Arc::new(AtomicUsize::new(0));
-    let slack_inv_app = Router::new().route(
-        "/slack/conversations.invite",
-        post({
-            let inv_calls = Arc::clone(&inv_calls);
-            move || {
-                let inv_calls = Arc::clone(&inv_calls);
-                async move {
-                    match inv_calls.fetch_add(1, Ordering::SeqCst) {
-                        0 => (
-                            StatusCode::OK,
-                            Json(json!({ "ok": false, "error": "user_not_found" })),
-                        ),
-                        1 => (
-                            StatusCode::OK,
-                            Json(json!({ "ok": false, "error": "already_in_channel" })),
-                        ),
-                        _ => (
-                            StatusCode::OK,
-                            Json(json!({ "ok": false, "error": "cant_invite_self" })),
-                        ),
-                    }
-                }
-            }
-        }),
-    );
-    let il = TcpListener::bind("127.0.0.1:0").await?;
-    let ibase = format!("http://{}", il.local_addr()?);
-    let isrv = tokio::spawn(async move {
-        let _ = axum::serve(il, slack_inv_app).await;
-    });
-    let sc_inv = SlackClient::new(format!("{ibase}/slack"), false);
-    let failed_inv = sc_inv
-        .conversations_invite("xoxb-1", "C1", &["U1".to_owned(), "U2".to_owned()])
-        .await?;
-    assert_eq!(failed_inv, vec!["U2".to_owned()]);
-    isrv.abort();
 
     // 1c. router/alt_callbacks/handlers.rs guard matrix: data_store=None, not-found, wrong-token,
     //     invalid JSON, Azure ACS wrong secret & single-object envelope across SMS & Call alt callbacks!

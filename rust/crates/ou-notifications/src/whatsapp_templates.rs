@@ -9,8 +9,6 @@
 
 use std::collections::HashMap;
 
-use crate::messaging_push::WHATSAPP_AUTHENTICATION_TEMPLATES;
-
 /// Every Meta-approved WhatsApp template identifier (`WhatsAppTemplateIds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhatsAppTemplateId {
@@ -555,35 +553,6 @@ pub fn whatsapp_template_spec(id: WhatsAppTemplateId) -> &'static WhatsAppTempla
     &WHATSAPP_TEMPLATES[0]
 }
 
-/// Looks up a Meta-approved template specification by its Meta template name.
-pub fn find_whatsapp_template_by_name(name: &str) -> Option<&'static WhatsAppTemplateSpec> {
-    let trimmed = name.trim();
-    WHATSAPP_TEMPLATES.iter().find(|spec| spec.name == trimmed)
-}
-
-/// Whether `template_name` is an approved Meta authentication template.
-pub fn is_whatsapp_authentication_template(template_name: &str) -> bool {
-    WHATSAPP_AUTHENTICATION_TEMPLATES.contains(&template_name.trim())
-}
-
-/// Extracts `{{placeholder}}` names in left-to-right appearance order from a template body.
-pub fn extract_whatsapp_placeholders(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = body;
-    while let Some(start) = rest.find("{{") {
-        let after_open = &rest[start + 2..];
-        let Some(end) = after_open.find("}}") else {
-            break;
-        };
-        let key = after_open[..end].trim();
-        if !key.is_empty() && !out.iter().any(|existing| existing == key) {
-            out.push(key.to_owned());
-        }
-        rest = &after_open[end + 2..];
-    }
-    out
-}
-
 /// Renders a Meta-approved template's preview text by replacing every `{{name}}`
 /// placeholder with the corresponding value from `variables`.
 pub fn render_whatsapp_template_preview(
@@ -725,10 +694,40 @@ pub fn build_whatsapp_test_notification() -> BuiltWhatsAppTemplateMessage {
     build_whatsapp_template_from_map(WhatsAppTemplateId::TestNotification, HashMap::new())
 }
 
+/// Looks up a Meta-approved template specification by its Meta template name.
+pub fn find_whatsapp_template_by_name(name: &str) -> Option<&'static WhatsAppTemplateSpec> {
+    let trimmed = name.trim();
+    WHATSAPP_TEMPLATES.iter().find(|spec| spec.name == trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::messaging_push::WHATSAPP_AUTHENTICATION_TEMPLATES;
     use std::collections::HashSet;
+
+    /// Whether `template_name` is an approved Meta authentication template.
+    fn is_whatsapp_authentication_template(template_name: &str) -> bool {
+        WHATSAPP_AUTHENTICATION_TEMPLATES.contains(&template_name.trim())
+    }
+
+    /// Extracts `{{placeholder}}` names in left-to-right appearance order from a template body.
+    fn extract_whatsapp_placeholders(body: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = body;
+        while let Some(start) = rest.find("{{") {
+            let after_open = &rest[start + 2..];
+            let Some(end) = after_open.find("}}") else {
+                break;
+            };
+            let key = after_open[..end].trim();
+            if !key.is_empty() && !out.iter().any(|existing| existing == key) {
+                out.push(key.to_owned());
+            }
+            rest = &after_open[end + 2..];
+        }
+        out
+    }
 
     #[test]
     fn every_template_param_list_matches_body_placeholders_exactly() {

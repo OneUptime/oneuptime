@@ -3,13 +3,12 @@
 //! `WhatsAppService.ts`), how the answers are read, and which messages are sent again.
 use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult};
 use ou_http_kit::sign_oneuptime_webhook;
-use ou_markdown::{utf16_len, MAX_DISCORD_MESSAGE_LENGTH, TRUNCATED_TEXT_NOTE};
+use ou_markdown::utf16_len;
 use ou_notifications::messaging_push::whatsapp_failure_reason;
 use ou_notifications::tries::{Failure, Tries};
 use ou_notifications::{
     is_valid_discord_webhook_url, is_valid_telegram_secret_token, scrub_telegram_bot_token,
-    send_discord_webhook, verify_whatsapp_signature, MessagingError, TelegramClient,
-    WhatsAppClient,
+    verify_whatsapp_signature, MessagingError, TelegramClient, WhatsAppClient,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -522,62 +521,4 @@ fn discord_webhook_urls_are_discords_own() {
     ] {
         assert!(!is_valid_discord_webhook_url(invalid), "{invalid}");
     }
-}
-
-#[tokio::test]
-async fn discord_message_is_posted_as_content_fitted_to_2000_characters() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(204, "")]).await?;
-    send_discord_webhook(&server.base, &"word ".repeat(1_000), false).await?;
-    let sent = server.request(0)?.json()?;
-    let content = sent["content"].as_str().unwrap_or_default();
-    assert!(utf16_len(content) <= MAX_DISCORD_MESSAGE_LENGTH);
-    assert!(content.ends_with(TRUNCATED_TEXT_NOTE));
-    Ok(())
-}
-
-#[tokio::test]
-async fn discord_refusal_is_a_provider_error() -> TestResult {
-    let server = FakeServer::start(vec![
-        Answer::json(404, &json!({ "message": "Unknown Webhook", "code": 10015 })),
-        Answer::new(502, "<html>Bad Gateway</html>"),
-        Answer::json(400, &json!({ "code": 50006 })),
-    ])
-    .await?;
-    let json_err = send_discord_webhook(&server.base, "hi", false)
-        .await
-        .err()
-        .ok_or("refused")?;
-    assert_eq!(
-        provider_error(&json_err),
-        Some(("Discord", 404, "Unknown Webhook"))
-    );
-
-    let html_err = send_discord_webhook(&server.base, "hi", false)
-        .await
-        .err()
-        .ok_or("html refused")?;
-    assert_eq!(provider_error(&html_err), Some(("Discord", 502, "")));
-    assert_eq!(html_err.to_string(), "Discord returned HTTP 502.");
-
-    let no_words = send_discord_webhook(&server.base, "hi", false)
-        .await
-        .err()
-        .ok_or("json without words")?;
-    assert_eq!(provider_error(&no_words), Some(("Discord", 400, "")));
-    assert_eq!(no_words.to_string(), "Discord returned HTTP 400.");
-    Ok(())
-}
-
-#[tokio::test]
-async fn discord_url_is_checked_before_anything_is_sent() -> TestResult {
-    let server = FakeServer::start(vec![Answer::new(204, "")]).await?;
-    let error = send_discord_webhook(&server.base, "hi", true)
-        .await
-        .err()
-        .ok_or("refused")?;
-    assert!(matches!(error, MessagingError::Validation(_)));
-    assert_eq!(server.hits(), 0);
-    let unreachable = send_discord_webhook(&refused_url().await?, "hi", false).await;
-    assert!(matches!(unreachable, Err(MessagingError::NotReached(_))));
-    Ok(())
 }

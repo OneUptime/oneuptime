@@ -19,8 +19,7 @@ use ou_markdown::{
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackButton, SlackClient};
 use ou_notifications::teams::{
-    build_incoming_webhook_message_card, build_incoming_webhook_message_card_from_markdown,
-    MicrosoftTeamsClient, MicrosoftTeamsCloud,
+    build_incoming_webhook_message_card, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -55,7 +54,7 @@ fn teams_message_card_matches_node_sections_facts_tables_and_actions_golden() {
         "[View Incident](https://oneuptime.example/incidents/42) | [View Status Page](https://status.example)\n",
     );
 
-    let card = build_incoming_webhook_message_card_from_markdown(markdown);
+    let card = build_incoming_webhook_message_card("", markdown);
 
     assert_eq!(card["@type"], json!("MessageCard"));
     assert_eq!(card["@context"], json!("https://schema.org/extensions"));

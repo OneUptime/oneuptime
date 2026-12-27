@@ -877,88 +877,6 @@ impl MicrosoftTeamsClient {
         })
     }
 
-    /// Updates an existing Bot Framework Adaptive Card activity in place
-    /// (`PUT {serviceUrl}/v3/conversations/{conversationId}/activities/{activityId}`).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_proactive_card(
-        &self,
-        service_url: Option<&str>,
-        conversation_id: &str,
-        activity_id: &str,
-        bot_token: &str,
-        title: &str,
-        markdown: &str,
-        buttons: &[TeamsCardButton],
-    ) -> Result<String, TeamsError> {
-        let resolved = self.resolve_service_url(service_url)?;
-        let card = build_adaptive_card_v15(
-            title,
-            markdown,
-            buttons,
-            MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES[0],
-            true,
-        );
-        self.update_card(
-            &resolved,
-            conversation_id,
-            activity_id,
-            bot_token,
-            &card,
-            None,
-        )
-        .await?;
-        Ok(activity_id.to_owned())
-    }
-
-    /// Creates a standard channel in a Microsoft Teams team via Microsoft Graph.
-    pub async fn create_team_channel(
-        &self,
-        graph_token: &str,
-        team_id: &str,
-        display_name: &str,
-        description: Option<&str>,
-    ) -> Result<(String, String), TeamsError> {
-        let graph = self.graph_origin();
-        let url = format!(
-            "{graph}/v1.0/teams/{}/channels",
-            encode_uri_segment(team_id)
-        );
-        let body = json!({
-            "displayName": display_name,
-            "description": description.unwrap_or(""),
-            "membershipType": "standard",
-        });
-        let resp = self
-            .ask(WayOut::ChatPost, "Microsoft Graph", || {
-                self.client.post(&url).bearer_auth(graph_token).json(&body)
-            })
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() {
-            let id = parsed
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let name = parsed
-                .get("displayName")
-                .and_then(Value::as_str)
-                .unwrap_or(display_name)
-                .to_owned();
-            return Ok((id, name));
-        }
-        Err(TeamsError::Api {
-            status_code: status.as_u16(),
-            code: parsed
-                .pointer("/error/code")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            message: text,
-        })
-    }
-
     /// Reads the display topic of a Microsoft Teams chat via Microsoft Graph
     /// (`GET /v1.0/chats/{chatId}?$select=id,topic,chatType`).
     /// Returns `Ok(Some(topic))` when named, `Ok(None)` when unnamed, or
@@ -1095,39 +1013,6 @@ impl MicrosoftTeamsClient {
             }
         }
         Ok(said)
-    }
-
-    /// Archives a Microsoft Teams channel via Microsoft Graph.
-    pub async fn archive_team_channel(
-        &self,
-        graph_token: &str,
-        team_id: &str,
-        channel_id: &str,
-    ) -> Result<(), TeamsError> {
-        let graph = self.graph_origin();
-        let url = format!(
-            "{graph}/v1.0/teams/{}/channels/{}/archive",
-            encode_uri_segment(team_id),
-            encode_uri_segment(channel_id)
-        );
-        let resp = self
-            .ask(WayOut::ChatRequest, "Microsoft Graph", || {
-                self.client
-                    .post(&url)
-                    .bearer_auth(graph_token)
-                    .json(&json!({}))
-            })
-            .await?;
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let text = resp.text().await.unwrap_or_default();
-        Err(TeamsError::Api {
-            status_code: status.as_u16(),
-            code: None,
-            message: text,
-        })
     }
 
     /// Sends a `MessageCard` (`<= 24 KiB`) to an allowlisted Teams Incoming Webhook URL.

@@ -326,15 +326,6 @@ impl MicrosoftTeamsCloud {
         }
     }
 
-    /// Returns `true` when `host` is a Microsoft Graph host in any supported cloud.
-    pub fn is_graph_host(host: &str) -> bool {
-        let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
-        matches!(
-            bare.as_str(),
-            "graph.microsoft.com" | "graph.microsoft.us" | "dod-graph.microsoft.us"
-        )
-    }
-
     /// Returns `true` when `host` is Microsoft Teams on the web in any supported cloud
     /// (`MicrosoftTeamsCloudUtil.isTeamsWebHost`).
     pub fn is_teams_web_host(host: &str) -> bool {

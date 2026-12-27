@@ -283,6 +283,7 @@ impl SipClient {
         }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     pub fn endpoint(&self) -> &SipEndpointConfig {
         &self.endpoint
     }

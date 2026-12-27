@@ -345,6 +345,7 @@ pub struct OnCallRuleClaimInFlight {
 }
 
 /// Result of settling an in-flight claim on a subsequent worker tick.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OnCallRuleClaimSettlement {
     NotYet,
@@ -401,6 +402,7 @@ impl OnCallRuleClaimStore {
     }
 
     /// Give back a claim only if it still carries the exact `claimed_at_ms` timestamp.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn release_claim(&self, log_id: &str, claim_key: &str, claimed_at_ms: i64) -> bool {
         let mut guard = self.claims.lock();
         let Some(entry) = guard.get_mut(log_id) else {
@@ -433,6 +435,7 @@ impl OnCallRuleClaimStore {
     }
 
     /// Snapshot full `(claim_key -> claimed_at_ms)` map for `log_id`.
+    #[cfg(any(test, feature = "testkit"))]
     pub fn claims_map(&self, log_id: &str) -> HashMap<String, i64> {
         let guard = self.claims.lock();
         guard.get(log_id).cloned().unwrap_or_default()
@@ -461,6 +464,7 @@ impl OnCallRuleClaimStore {
     }
 
     /// Read an in-flight claim marker if present: the cache's, else the local mirror's.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn read_in_flight(&self, log_id: &str) -> Option<OnCallRuleClaimInFlight> {
         if let Some(cache) = &self.cache {
             let kept = cache.get(&Self::cache_key(log_id)).await.ok().flatten();
@@ -473,6 +477,7 @@ impl OnCallRuleClaimStore {
 
     /// Node's `OnCallRuleClaims.fromCacheValue`: the kept claim, or `None` for anything
     /// that is not one (no claim key, no positive claim moment, not JSON).
+    #[cfg(any(test, feature = "testkit"))]
     fn from_cache_value(value: &str) -> Option<OnCallRuleClaimInFlight> {
         serde_json::from_str::<OnCallRuleClaimInFlight>(value)
             .ok()
@@ -480,6 +485,7 @@ impl OnCallRuleClaimStore {
     }
 
     /// Forget an in-flight claim marker after send handoff or give-back.
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn forget_in_flight(&self, log_id: &str) {
         self.in_flight_local.lock().remove(log_id);
         if let Some(cache) = &self.cache {
@@ -496,6 +502,7 @@ impl OnCallRuleClaimStore {
     ///   stands, `Settled`;
     /// - any other is given back when the log still holds it at the same moment
     ///   (`GivenBack`, so the rule is sent again), and stands when it does not (`Settled`).
+    #[cfg(any(test, feature = "testkit"))]
     pub async fn settle_in_flight_claim(
         &self,
         log_id: &str,

@@ -12,13 +12,13 @@ use ou_notifications::aws_credentials::{
     AwsChainOptions, AwsDefaultCredentialChain, AwsEnvironment, AWS_EC2_METADATA_DISABLED_ENV,
     NO_AWS_CREDENTIALS_MESSAGE,
 };
+use ou_notifications::aws_sts::AMAZON_SES_ROLE_NO_SERVER_IDENTITY;
 use ou_notifications::email::{SmtpAuth, SmtpTlsMode};
 use ou_notifications::email_service::{
     EmailSendError, MailTransports, ProviderMailTransports, AMAZON_SES_IAM_ROLE_REGION_MESSAGE,
     AMAZON_SES_PROJECT_IAM_ROLE_MESSAGE, AMAZON_SES_ROLE_CONFIG_INCOMPLETE_MESSAGE,
-    AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE, PROJECT_SENDGRID_KEY_REQUIRED_MESSAGE,
-    SMTP_HOST_AND_PORT_REQUIRED_MESSAGE, SMTP_OAUTH_INCOMPLETE_MESSAGE,
-    SMTP_OAUTH_USERNAME_REQUIRED_MESSAGE,
+    PROJECT_SENDGRID_KEY_REQUIRED_MESSAGE, SMTP_HOST_AND_PORT_REQUIRED_MESSAGE,
+    SMTP_OAUTH_INCOMPLETE_MESSAGE, SMTP_OAUTH_USERNAME_REQUIRED_MESSAGE,
 };
 use ou_notifications::email_settings::{
     EmailServer, MailTransportType, SendGridConfig, AMAZON_SES_SERVER_IAM_ROLE, OAUTH_JWT_BEARER,
@@ -197,7 +197,7 @@ async fn amazon_ses_signs_in_as_nodes_provider_allows() -> TestResult {
         ),
         (
             project_role(Some("project")),
-            AMAZON_SES_ROLE_NOT_AVAILABLE_MESSAGE,
+            AMAZON_SES_ROLE_NO_SERVER_IDENTITY,
         ),
     ];
     for (mail_server, words) in cases {

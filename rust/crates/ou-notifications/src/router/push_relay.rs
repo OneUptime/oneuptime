@@ -243,11 +243,6 @@ impl RelayRouteRateLimit {
         }
     }
 
-    /// Creates a route rate limiter backed by a shared [`RateLimitStore`] (e.g. Valkey).
-    pub fn with_rate_limit_store(route: &'static str, store: Arc<dyn RateLimitStore>) -> Self {
-        Self::with_rate_limit_store_and_prefix(route, store, String::new())
-    }
-
     /// Creates a route rate limiter backed by a shared [`RateLimitStore`] with a key prefix.
     pub fn with_rate_limit_store_and_prefix(
         route: &'static str,
@@ -261,6 +256,7 @@ impl RelayRouteRateLimit {
     }
 
     /// Returns whether this route rate limiter is backed by a shared [`RateLimitStore`].
+    #[cfg(any(test, feature = "testkit"))]
     pub fn has_shared_store(&self) -> bool {
         self.shared_store.is_some()
     }

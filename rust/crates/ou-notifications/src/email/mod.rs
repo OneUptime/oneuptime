@@ -1,6 +1,6 @@
 //! Email delivery engine, all 7 transports (SMTP + XOAUTH2, Amazon SES v2 SigV4,
 //! Microsoft Graph, Mailgun, Postmark, Resend, SendGrid), inline-image refusal
-//! fallback, delivery event webhook verifiers and BroadcastEmail (batches of 100).
+//! fallback, and the checks of the webhooks that say how an email was delivered.
 //! Emails are rendered from Node's own templates (`email_templates`).
 
 use ou_runtime::job_places::WaitsOutside;
@@ -52,7 +52,6 @@ pub(super) use crate::email_mime::{
     compose_mime, decode_base64, local_hostname, smtp_client_name, smtp_data, ComposedMessage,
     MimeIds, MimeMail,
 };
-pub(super) use crate::email_providers::api_mailbox;
 pub use crate::email_providers::{
     AmazonSesTransport, GraphOAuth, MailApiRequest, MailgunRegion, MailgunTransport,
     MicrosoftGraphTransport, PostmarkTransport, ResendTransport, SendDraw, SendGridTransport,
@@ -70,8 +69,6 @@ pub use transports_webhooks::*;
 // Constants & Errors
 // ============================================================================
 
-/// Maximum recipients per `BroadcastEmail` batch (`100`).
-pub const BROADCAST_EMAIL_BATCH_SIZE: usize = 100;
 /// Maximum provider detail length recorded in email logs.
 pub const MAX_PROVIDER_DETAIL_LENGTH: usize = 500;
 /// What a mail service's API that no connection came about with is said to be: it has not taken

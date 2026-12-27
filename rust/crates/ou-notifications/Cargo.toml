@@ -73,7 +73,9 @@ rustix = { workspace = true, features = ["fs"] }
 hmac.workspace = true
 http-body-util.workspace = true
 log.workspace = true
+ou-auth = { workspace = true, features = ["testing"] }
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-notifications = { path = ".", features = ["testkit"] }
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
@@ -81,17 +83,19 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true
 # The SIP voice gateway the image runs: the app's client is tested against it.
-ou-sip-gateway.workspace = true
+ou-security = { workspace = true, features = ["testkit"] }
+ou-sip-gateway = { workspace = true, features = ["testkit"] }
 # What the server prints to its log.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # Servers of every kind of TLS.
 ou-tls = { workspace = true, features = ["testing"] }
 # The job that tells a status page's subscribers: a preview is compared with what it sends.
-ou-workers = { version = "18.8.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers", features = ["testkit"] }
 rcgen.workspace = true
 rustls.workspace = true
 sha1.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # Tests that move the clock on rather than wait.
 tokio = { workspace = true, features = ["test-util"] }

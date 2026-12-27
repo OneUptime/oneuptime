@@ -47,9 +47,6 @@ pub use manager::{ManagerError, WorkspaceUserGroupManager};
 /// The table of on-call user groups.
 pub const WORKSPACE_USER_GROUP_TABLE: &str = "WorkspaceUserGroup";
 
-/// The join table of the schedules a group follows.
-pub const WORKSPACE_USER_GROUP_SCHEDULE_TABLE: &str = "WorkspaceUserGroupOnCallDutyPolicySchedule";
-
 /// How often OneUptime looks at a group that is in step, to undo hand edits
 /// (`WORKSPACE_USER_GROUP_CHECK_EVERY_MINUTES`).
 pub const WORKSPACE_USER_GROUP_CHECK_EVERY_MINUTES: i64 = 15;

@@ -1,11 +1,12 @@
 //! Alternative telephony provider dispatcher (all 10 alternative providers) and webhook signing/verification.
 
+#[cfg(any(test, feature = "testkit"))]
+pub use super::alternative_signing::build_telnyx_texml;
 pub use super::alternative_signing::{
     build_azure_acs_recognize_payload, build_plivo_voice_xml, build_plivo_voice_xml_with_steps,
-    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml,
-    build_telnyx_texml_with_gather, resolve_polly_voice_id, sign_sinch_voice_request,
-    sign_sip_voice_gateway_payload, sign_vonage_jwt, strip_leading_plus,
-    verify_sip_voice_gateway_signature,
+    build_polly_ssml, build_sinch_ace_dtmf_svaml, build_telnyx_texml_with_gather,
+    resolve_polly_voice_id, sign_sinch_voice_request, sign_sip_voice_gateway_payload,
+    sign_vonage_jwt, strip_leading_plus, verify_sip_voice_gateway_signature,
 };
 use super::gateway_client::fit_gateway_message;
 use super::provider_words::{not_allowed, provider_name};

@@ -96,22 +96,6 @@ pub fn to_int16(value: f64) -> i16 {
     i16::try_from(signed).unwrap_or_default()
 }
 
-/// What `value | 0` is (ECMAScript's `ToInt32`).
-pub fn to_int32(value: f64) -> i32 {
-    if !value.is_finite() {
-        return 0;
-    }
-    let wrapped = value.trunc().rem_euclid(4_294_967_296.0);
-    // In 0..2^32, so exact as an i64.
-    let unsigned = wrapped as i64;
-    let signed = if unsigned >= 2_147_483_648 {
-        unsigned - 4_294_967_296
-    } else {
-        unsigned
-    };
-    i32::try_from(signed).unwrap_or_default()
-}
-
 /// `String(value)` for a number, as JavaScript writes it: shortest digits that
 /// read back as the number, in fixed notation from 1e-7 up to 1e21.
 pub fn number_to_string(value: f64) -> String {
@@ -251,6 +235,22 @@ pub fn timer_delay_ms(value: f64) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// What `value | 0` is (ECMAScript's `ToInt32`).
+    fn to_int32(value: f64) -> i32 {
+        if !value.is_finite() {
+            return 0;
+        }
+        let wrapped = value.trunc().rem_euclid(4_294_967_296.0);
+        // In 0..2^32, so exact as an i64.
+        let unsigned = wrapped as i64;
+        let signed = if unsigned >= 2_147_483_648 {
+            unsigned - 4_294_967_296
+        } else {
+            unsigned
+        };
+        i32::try_from(signed).unwrap_or_default()
+    }
 
     #[test]
     fn number_from_str_reads_as_javascript_number() {

@@ -90,6 +90,7 @@ pub fn rfc4733_digit(code: u8) -> Option<char> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 fn rfc4733_code(digit: &str) -> Option<u8> {
     let upper = digit.to_uppercase();
     (0..=15).find(|code| rfc4733_digit(*code).is_some_and(|key| key.to_string() == upper))
@@ -116,6 +117,7 @@ pub fn encode_rtp_packet(
 }
 
 /// What an RFC 4733 event packet carries.
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Debug, Clone)]
 pub struct Rfc4733Event<'a> {
     pub payload_type: u64,
@@ -132,6 +134,7 @@ pub struct Rfc4733Event<'a> {
 
 /// An RFC 4733 telephone-event packet (`encodeRfc4733EventPacket`), marked
 /// unless it ends the event.
+#[cfg(any(test, feature = "testkit"))]
 pub fn encode_rfc4733_event_packet(event: &Rfc4733Event<'_>) -> Result<Vec<u8>, GatewayError> {
     let Some(code) = rfc4733_code(event.digit) else {
         return Err(GatewayError::Message(format!(
@@ -598,25 +601,9 @@ impl RtpSession {
         Ok(local_port)
     }
 
-    pub fn local_port(&self) -> u16 {
-        self.inner.state().local_port
-    }
-
     /// Waits for the first sound of the other end.
     pub(crate) async fn heard(&self) {
         self.inner.heard.cancelled().await;
-    }
-
-    pub fn codec(&self) -> NegotiatedCodec {
-        self.inner.state().codec
-    }
-
-    pub fn codec_payload_type(&self) -> u8 {
-        self.inner.codec_pt()
-    }
-
-    pub fn telephone_event_payload_type(&self) -> Option<u64> {
-        self.inner.telephone_event_pt()
     }
 
     /// Calls `listener` with every packet received; returns its id for
@@ -630,26 +617,6 @@ impl RtpSession {
         let id = st.next_listener_id;
         st.raw_listeners.push((id, Arc::new(listener)));
         id
-    }
-
-    pub fn remove_raw_listener(&self, id: u64) {
-        self.inner
-            .state()
-            .raw_listeners
-            .retain(|(listener_id, _)| *listener_id != id);
-    }
-
-    /// Encrypts what the session sends with `send` and decrypts what it
-    /// receives with `receive` (`configureSrtp`).
-    pub fn configure_srtp(&self, send: SrtpContext, receive: SrtpContext) {
-        let mut st = self.inner.state();
-        st.srtp_send = Some(send);
-        st.srtp_receive = Some(receive);
-    }
-
-    pub fn is_srtp_active(&self) -> bool {
-        let st = self.inner.state();
-        st.srtp_send.is_some() && st.srtp_receive.is_some()
     }
 
     /// Sends one payload (`sendPayload`): the codec's payload type unless
@@ -761,7 +728,8 @@ impl RtpSession {
     }
 
     /// A weak handle, for a listener to stop this session's playback with.
-    pub fn handle(&self) -> RtpHandle {
+    #[cfg(test)]
+    fn handle(&self) -> RtpHandle {
         RtpHandle(Arc::downgrade(&self.inner))
     }
 
@@ -868,17 +836,20 @@ impl Drop for RtpSession {
 }
 
 /// A weak handle to a session, which a listener may hold without keeping it open.
+#[cfg(test)]
 #[derive(Clone)]
-pub struct RtpHandle(Weak<RtpInner>);
+struct RtpHandle(Weak<RtpInner>);
 
+#[cfg(test)]
 impl std::fmt::Debug for RtpHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("RtpHandle").finish()
     }
 }
 
+#[cfg(test)]
 impl RtpHandle {
-    pub fn stop_playback(&self) {
+    fn stop_playback(&self) {
         if let Some(inner) = self.0.upgrade() {
             inner.stop_playback();
         }
@@ -999,6 +970,44 @@ mod tests {
     use super::*;
     use crate::srtp::SrtpCryptoSuite;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    impl RtpSession {
+        fn local_port(&self) -> u16 {
+            self.inner.state().local_port
+        }
+
+        fn codec(&self) -> NegotiatedCodec {
+            self.inner.state().codec
+        }
+
+        fn codec_payload_type(&self) -> u8 {
+            self.inner.codec_pt()
+        }
+
+        fn telephone_event_payload_type(&self) -> Option<u64> {
+            self.inner.telephone_event_pt()
+        }
+
+        fn remove_raw_listener(&self, id: u64) {
+            self.inner
+                .state()
+                .raw_listeners
+                .retain(|(listener_id, _)| *listener_id != id);
+        }
+
+        /// Encrypts what the session sends with `send` and decrypts what it
+        /// receives with `receive` (`configureSrtp`).
+        fn configure_srtp(&self, send: SrtpContext, receive: SrtpContext) {
+            let mut st = self.inner.state();
+            st.srtp_send = Some(send);
+            st.srtp_receive = Some(receive);
+        }
+
+        fn is_srtp_active(&self) -> bool {
+            let st = self.inner.state();
+            st.srtp_send.is_some() && st.srtp_receive.is_some()
+        }
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

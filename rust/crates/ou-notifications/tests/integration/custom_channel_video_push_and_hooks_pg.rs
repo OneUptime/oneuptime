@@ -558,16 +558,6 @@ async fn video_calls_token_store_providers_and_hooks_comprehensive_pg() -> TestR
         now,
         7
     ));
-    assert!(VideoCallTokenError::NotConfigured("x".into()).is_permanent_refusal());
-    assert!(VideoCallTokenError::MissingCredential("x".into()).is_permanent_refusal());
-    assert!(VideoCallTokenError::ProviderHttp {
-        provider: "Zoom".into(),
-        status: 401,
-        summary: "unauth".into(),
-        detail: "d".into(),
-    }
-    .is_permanent_refusal());
-    assert!(!VideoCallTokenError::Timeout("t".into()).is_permanent_refusal());
     assert_eq!(
         VideoCallTokenError::ProviderHttp {
             provider: "Zoom".into(),

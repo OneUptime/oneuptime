@@ -11,7 +11,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -47,6 +46,8 @@ use crate::teams::MicrosoftTeamsClient;
 use crate::workspace_bot_posts::{slack_blocks_of, teams_card_of, WorkspaceBotPosts};
 use crate::workspace_people;
 use crate::workspace_user_groups::teams::TeamsAppCredentials;
+#[cfg(any(test, feature = "testkit"))]
+use std::time::Duration;
 
 /// How many pages of a channel's messages are read at most.
 pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
@@ -431,6 +432,7 @@ impl LiveWorkspaceMessaging {
 
     /// How long a record's changes settle before its channels' topic follows them: five seconds,
     /// so several edits are one update of the topic.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn with_topic_settle_time(mut self, settle: Duration) -> Self {
         self.records = self.records.with_settle_time(settle);
