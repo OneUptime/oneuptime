@@ -57,7 +57,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 새 릴리스를 시작합니다. 실행 중인 릴리스는 새 릴리스가 준비될 때까지 계속 서비스합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
 @tab Kubernetes
 ```bash
 helm repo update

@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并启动新版本。在新版本就绪之前，正在运行的版本会继续提供服务。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。拉取失败时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run update`。
+`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并启动新版本。在新版本就绪之前，正在运行的版本会继续提供服务。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。拉取失败时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run update`。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
 @tab Kubernetes
 ```bash
 helm repo update
