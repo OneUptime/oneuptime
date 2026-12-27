@@ -394,6 +394,16 @@ impl MarketplaceInbound<'_> {
         else {
             return Ok(());
         };
+        // If License Updated for the new agreement arrived before Purchase Agreement Created,
+        // fold that unlinked placeholder row onto the existing purchase atomically so metering
+        // switches to the new license ARN without leaving an orphan row.
+        if self
+            .store
+            .adopt_unlinked_aws_renewal(purchase.id, agreement_id)
+            .await?
+        {
+            return Ok(());
+        }
         let facts = MarketplacePurchaseFacts {
             external_entitlement_id: Some(agreement_id.clone()),
             ..MarketplacePurchaseFacts::default()

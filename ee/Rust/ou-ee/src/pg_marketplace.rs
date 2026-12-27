@@ -584,6 +584,63 @@ impl PgMarketplaceStore {
         Ok(())
     }
 
+    /// Completes an out-of-order AWS renewal (`handleAgreementCreated`) when `License Updated`
+    /// for `agreement_id` arrived first and created an unlinked placeholder row: deletes the
+    /// duplicate unlinked row inside the same transaction (freeing the unique
+    /// `(marketplace, externalSubscriptionId)` constraint) and moves `purchase_id` onto the
+    /// new agreement, license ARN, and facts. Returns `false` if no unlinked row exists.
+    pub(crate) async fn adopt_unlinked_aws_renewal(
+        &self,
+        purchase_id: Uuid,
+        agreement_id: &str,
+    ) -> Result<bool, String> {
+        let mut tx = self.pool.begin().await.map_err(mp_err_str)?;
+        let row = sqlx::query(select_purchases!(
+            r#""marketplace" IN ($1, $2) AND "externalEntitlementId" = $3
+               AND "_id" <> $4 AND "projectId" IS NULL LIMIT 1 FOR UPDATE"#
+        ))
+        .bind(marketplace_kind_str(CloudMarketplaceKind::Aws))
+        .bind(legacy_marketplace_kind_str(CloudMarketplaceKind::Aws))
+        .bind(agreement_id)
+        .bind(purchase_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(mp_err_str)?;
+        let Some(orphan) = opt_purchase_of(row.as_ref()).map_err(mp_err_str)? else {
+            tx.rollback().await.map_err(mp_err_str)?;
+            return Ok(false);
+        };
+        sqlx::query(r#"DELETE FROM "MarketplaceSubscription" WHERE "_id" = $1"#)
+            .bind(orphan.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(mp_err_str)?;
+        sqlx::query(
+            r#"UPDATE "MarketplaceSubscription"
+               SET "externalSubscriptionId" = $2,
+                   "externalEntitlementId" = $3,
+                   "externalCustomerId" = COALESCE($4, "externalCustomerId"),
+                   "externalOfferId" = COALESCE($5, "externalOfferId"),
+                   "externalState" = COALESCE($6, "externalState"),
+                   "details" = COALESCE($7, "details"),
+                   "lastSyncedAt" = NOW(),
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(purchase_id)
+        .bind(&orphan.external_subscription_id)
+        .bind(agreement_id)
+        .bind(orphan.external_customer_id.as_deref())
+        .bind(orphan.external_offer_id.as_deref())
+        .bind(orphan.external_state.as_deref())
+        .bind(orphan.details.as_ref())
+        .execute(&mut *tx)
+        .await
+        .map_err(mp_err_str)?;
+        tx.commit().await.map_err(mp_err_str)?;
+        Ok(true)
+    }
+
     /// The purchase, as the marketplace code reads it (`findPurchaseById`).
     pub async fn purchase(&self, id: Uuid) -> Result<Option<MarketplacePurchase>, String> {
         let row = sqlx::query(select_purchases!(r#""_id" = $1"#))

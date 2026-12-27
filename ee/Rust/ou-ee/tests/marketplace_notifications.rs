@@ -838,6 +838,118 @@ async fn a_renewed_purchase_carries_on_under_its_new_agreement_and_license() -> 
     Ok(())
 }
 
+/// If AWS EventBridge delivers `License Updated` for a renewal before `Purchase Agreement
+/// Created`, `License Updated` creates an unlinked `Pending` placeholder row. When
+/// `Purchase Agreement Created` arrives next, it must fold that placeholder's new license ARN
+/// and facts onto the existing linked purchase and delete the orphan row atomically.
+#[tokio::test]
+async fn an_out_of_order_aws_renewal_merges_the_new_license_onto_the_existing_purchase(
+) -> TestResult {
+    let Some((_db, world)) = world().await? else {
+        return Ok(());
+    };
+    let pool = &world.pool;
+    let project = project(pool, "AWS").await?;
+    let id = seed(pool, Seed::aws(Some(project))).await?;
+
+    // 1. Out-of-order: License Updated for the renewed agreement arrives first.
+    world.aws.answer_json(200, agreement(RENEWAL, "ACTIVE"));
+    assert_eq!(
+        said(
+            world
+                .aws_event(eventbridge(
+                    "License Updated",
+                    json!({
+                        "agreement": { "id": RENEWAL },
+                        "license": { "arn": NEW_LICENSE_ARN },
+                        "acceptor": { "accountId": BUYER_ACCOUNT },
+                        "product": { "code": PRODUCT_CODE },
+                        "offer": { "id": "offer-renewal" },
+                    }),
+                ))
+                .await?
+        ),
+        received()
+    );
+    let (orphan_id, orphan) = purchase_known_as(pool, "AWS", NEW_LICENSE_ARN)
+        .await?
+        .ok_or("placeholder row created before agreement event")?;
+    assert_ne!(orphan_id, id);
+    assert_eq!(
+        (
+            orphan.status.as_str(),
+            orphan.project_id,
+            orphan.entitlement.as_deref()
+        ),
+        ("Pending", None, Some(RENEWAL))
+    );
+
+    // 2. Purchase Agreement Created arrives next: folds the orphan onto the linked purchase.
+    assert_eq!(
+        said(
+            world
+                .aws_event(eventbridge(
+                    "Purchase Agreement Created - Manufacturer",
+                    json!({ "agreement": { "id": RENEWAL, "previousAgreementId": AGREEMENT, "intent": "RENEW" } }),
+                ))
+                .await?
+        ),
+        received()
+    );
+    let renewed = purchase(pool, id).await?;
+    assert_eq!(
+        (
+            renewed.external_id.as_str(),
+            renewed.entitlement.as_deref(),
+            renewed.status.as_str(),
+            renewed.project_id,
+            renewed.offer.as_deref(),
+            renewed.external_state.as_deref(),
+        ),
+        (
+            NEW_LICENSE_ARN,
+            Some(RENEWAL),
+            "Active",
+            Some(project),
+            Some("offer-renewal"),
+            Some("ACTIVE"),
+        )
+    );
+    let details = renewed.details.ok_or("renewal details merged")?;
+    assert_eq!(details["agreementId"], json!(RENEWAL));
+    assert_eq!(details["offerId"], json!("offer-renewal"));
+
+    // No orphan row left behind; old license ARN is gone; lookup by new license returns P1.
+    let count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "MarketplaceSubscription" WHERE "marketplace" = 'AWS'"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(count, 1);
+    assert_eq!(purchase_known_as(pool, "AWS", LICENSE_ARN).await?, None);
+    let (found_id, _) = purchase_known_as(pool, "AWS", NEW_LICENSE_ARN)
+        .await?
+        .ok_or("renewed purchase found by new license")?;
+    assert_eq!(found_id, id);
+
+    // A late License Deprovisioned for the old license ARN no longer touches P1.
+    world.aws.clear();
+    assert_eq!(
+        said(
+            world
+                .aws_event(eventbridge(
+                    "License Deprovisioned",
+                    json!({ "license": { "arn": LICENSE_ARN }, "agreement": { "id": AGREEMENT } }),
+                ))
+                .await?
+        ),
+        received()
+    );
+    assert!(world.aws.seen().is_empty());
+    assert_eq!(purchase(pool, id).await?.status, "Active");
+    Ok(())
+}
+
 /// A deprovisioned license, or an ended agreement, ends the purchase only once AWS says the
 /// agreement ended - one renewed or replaced carries on - and the usage since the last hourly
 /// report is billed first, within AWS's hour.
