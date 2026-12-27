@@ -304,6 +304,9 @@ pub enum AccountSecurityEvent {
         /// the log, may be somebody else.
         masked_address: String,
     },
+    /// `NewSignIn`: somebody signed in with nothing but the password, from a device or a country
+    /// that the account has not been used from lately.
+    NewSignIn,
     /// `ReauthenticationSignedOut`: a session was signed out after too many wrong attempts to
     /// confirm it was its owner's.
     SessionSignedOut {
@@ -321,6 +324,7 @@ impl AccountSecurityEvent {
             self,
             Self::BackupCodeUsed { .. }
                 | Self::EmailAddressChanged { .. }
+                | Self::NewSignIn
                 | Self::SessionSignedOut { .. }
         )
     }

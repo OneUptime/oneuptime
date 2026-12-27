@@ -210,6 +210,37 @@ pub(crate) async fn refresh_all_permissions(
     })
 }
 
+fn user_agent_of(headers: &HeaderMap) -> Option<String> {
+    let user_agent = headers.get(http::header::USER_AGENT)?.to_str().ok()?;
+    Some(user_agent.to_string())
+}
+
+/// Whether a sign-in to the account comes from a kind of device, or from a country, that none of
+/// the sessions kept of it was signed in to from. Asked before the sign-in has a session of its
+/// own. The first sign-in is from nowhere new, and a past that cannot be read stops nobody.
+async fn is_from_somewhere_new(
+    state: &IdentityAppState,
+    user_id: &str,
+    headers: &HeaderMap,
+    origin: &RequestOrigin,
+) -> bool {
+    let here = SignedInFrom {
+        user_agent: user_agent_of(headers),
+        location: origin.location.clone(),
+    };
+    let is_new = async {
+        let before = state.store.signed_in_from(user_id).await?;
+        if before.is_empty() {
+            return state.store.has_been_signed_in_to(user_id).await;
+        }
+        Ok(!here.is_known_from(&before))
+    };
+    is_new.await.unwrap_or_else(|error: AuthError| {
+        tracing::error!(%error, "Where an account was signed in to from before could not be read: its owner is not told of a sign-in.");
+        false
+    })
+}
+
 pub(super) async fn issue_user_session(
     state: &IdentityAppState,
     user: &UserRecord,
@@ -253,16 +284,12 @@ pub(super) async fn issue_user_session_with_lengths(
     // a sign-in whose session lengths cannot be read is refused rather than
     // handed a session that would outlive them.
     let lengths = state.session_lengths().await?;
-    let ua = headers
-        .get(http::header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string);
     let session = state
         .store
         .create_session_with_options(CreateSessionInput {
             user_id: user.id.clone(),
             is_global_login,
-            user_agent: ua,
+            user_agent: user_agent_of(headers),
             ip_address: meta.client_ip.clone(),
             device,
             sign_in,
@@ -960,6 +987,10 @@ pub(super) async fn second_step_answer(
 /// session's cookies, and the account with the tokens a mobile app keeps
 /// in `_miscData`. A sign-in that has just enrolled a second step shows
 /// the backup codes it minted, once, or says the account has some already.
+///
+/// Somebody who got hold of a password signs in as its owner does. So when
+/// nothing but the password said who it is, the owner is told of a sign-in
+/// from somewhere new, after the answer.
 pub(super) async fn sign_in_answer(
     state: &IdentityAppState,
     user: &UserRecord,
@@ -970,8 +1001,16 @@ pub(super) async fn sign_in_answer(
     enrolment_codes: Option<Vec<String>>,
 ) -> Result<Response, AuthError> {
     refresh_all_permissions(state, user).await?;
+    // A second step enrolled just now is of whoever knew the password.
+    let is_password_alone = sign_in.method == SignInMethod::Password
+        && (sign_in.second_factor.is_none() || enrolment_codes.is_some());
+    let is_somewhere_new =
+        is_password_alone && is_from_somewhere_new(state, &user.id, headers, &meta.origin).await;
     let (session, access_token, cookies) =
         issue_user_session(state, user, true, headers, meta, device, Some(sign_in)).await?;
+    if is_somewhere_new {
+        tell_owner(state, user, AccountSecurityEvent::NewSignIn, &meta.origin);
+    }
     let mut misc = session_tokens(&session, &access_token);
     match enrolment_codes {
         Some(codes) if codes.is_empty() => misc["hasBackupCodes"] = json!(true),

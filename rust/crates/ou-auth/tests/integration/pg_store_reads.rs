@@ -6,6 +6,7 @@
 
 use ou_auth::identity_provider_sign_out::OidcSessionSignIn;
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
+use ou_auth::request_origin::SignedInFrom;
 use ou_auth::router::{
     CreateSessionInput, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
     PrivateResourceKind, PrivateSessionClient, PrivateSsoBinding, PrivateSsoMethod,
@@ -398,6 +399,57 @@ fn account() -> UserRecord {
         magic_link_token: None,
         magic_link_expires_at: None,
     }
+}
+
+/// Where an account was signed in to from, as its sessions keep it: each browser and place once,
+/// those of a session that has ended and of one from before places were kept among them, and
+/// nothing of another account's.
+#[tokio::test]
+async fn an_account_was_signed_in_to_from_where_its_sessions_say() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ada = store.upsert_user(account()).await?;
+    let grace = UserRecord {
+        email: "grace@example.com".to_string(),
+        ..account()
+    };
+    let grace = store.upsert_user(grace).await?;
+    assert!(store.signed_in_from(&ada.id).await?.is_empty());
+    let berlin = json!({ "signInMethod": "Password", "signInLocation": "Berlin, Germany" });
+    for (user, browser, info, has_ended) in [
+        (&ada, Some("Firefox"), Some(berlin.clone()), false),
+        (&ada, Some("Firefox"), Some(berlin.clone()), true),
+        (&ada, Some("Firefox"), None, true),
+        (&ada, None, Some(json!({ "signInMethod": "SSO" })), false),
+        (&grace, Some("Safari"), Some(berlin), false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("userId", "refreshToken", "refreshTokenExpiresAt",
+               "userAgent", "additionalInfo", "isRevoked", "version")
+               VALUES ($1::uuid, gen_random_uuid()::text, now(), $2, $3, $4, 1)"#,
+        )
+        .bind(&user.id)
+        .bind(browser)
+        .bind(info)
+        .bind(has_ended)
+        .execute(&pool)
+        .await?;
+    }
+    let mut kept = store.signed_in_from(&ada.id).await?;
+    kept.sort_by_key(|from| (from.user_agent.clone(), from.location.clone()));
+    let from = |browser: Option<&str>, place: Option<&str>| SignedInFrom {
+        user_agent: browser.map(str::to_string),
+        location: place.map(str::to_string),
+    };
+    assert_eq!(
+        kept,
+        [
+            from(None, None),
+            from(Some("Firefox"), None),
+            from(Some("Firefox"), Some("Berlin, Germany")),
+        ]
+    );
+    Ok(())
 }
 
 /// Node's tables key every row by a UUID: an account, a session or backup

@@ -116,6 +116,7 @@ pub const TEMPLATE_SOURCES: &[(&str, &str)] = node_files!(
         "MonitorOwnerStatusChanged.hbs",
         "MonitorProbesStatus.hbs",
         "MonitorsAffectedByProbeStatus.hbs",
+        "NewSignIn.hbs",
         "NotificationRollup.hbs",
         "OnCallTestPage.hbs",
         "PasswordChanged.hbs",

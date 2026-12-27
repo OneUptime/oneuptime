@@ -141,11 +141,10 @@ fn every_template_renders_as_nodes() -> TestResult {
         Vec::<String>::new(),
         "rendered other than Node renders them"
     );
-    assert_eq!(
-        templates.len(),
-        TEMPLATE_SOURCES.len(),
-        "every template has goldens"
-    );
+    let ours = TEMPLATE_SOURCES.iter().map(|(name, _)| *name);
+    let without: Vec<&str> = ours.filter(|name| !templates.contains(*name)).collect();
+    // Node had every other email.
+    assert_eq!(without, ["NewSignIn.hbs"], "templates without goldens");
     Ok(())
 }
 

@@ -19,7 +19,7 @@ use crate::identity_provider_sign_out::{is_usable_saml_sign_out_value, OidcSessi
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
-    EmailReader, RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
+    EmailReader, RequestDeviceInfo, RequestOrigin, SessionSignIn, SignedInFrom, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{GlobalSsoAttachment, SamlNameId, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{

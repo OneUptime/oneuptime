@@ -83,6 +83,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError>;
+    /// Where the sessions kept of `user_id`'s account were signed in to from, those that have
+    /// ended included: each device and place once.
+    async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError>;
     /// Saves the account a first sign-up makes while the server still has
     /// none (`runFirstMasterAdminElection`): asked again in the step that
     /// saves it, so of two first sign-ups at the same moment one makes the

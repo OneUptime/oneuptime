@@ -168,6 +168,20 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(inner.sessions.values().any(|s| s.user_id == user_id))
     }
 
+    async fn signed_in_from(&self, user_id: &str) -> Result<Vec<SignedInFrom>, AuthError> {
+        let inner = self.inner.read();
+        let kept = inner.sessions.values().filter(|s| s.user_id == user_id);
+        let from = kept.map(|session| {
+            let info = session.additional_info.as_ref();
+            let location = info.and_then(|info| info["signInLocation"].as_str());
+            SignedInFrom {
+                user_agent: session.user_agent.clone(),
+                location: location.map(str::to_string),
+            }
+        });
+        Ok(from.collect())
+    }
+
     async fn create_first_user(
         &self,
         user: UserRecord,
