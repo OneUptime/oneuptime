@@ -1,6 +1,6 @@
 # 搬移 OneUptime
 
-把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。文中的指令是 OneUptime 18.4、其指令碼和 Helm chart 的指令。
+把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。Each path on this page was run end to end on OneUptime 18.8.0, its scripts and its Helm chart.
 
 :::cards
 - [搬移之前](#搬移之前): 每次搬移都遵循的順序，以及原因。
@@ -104,7 +104,7 @@ sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse mkdir -p /var/lib/clickhouse/backups
 sh Scripts/Install/WithConfig.sh docker compose cp move-clickhouse clickhouse:/var/lib/clickhouse/backups/move
-sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | sh Scripts/Install/WithConfig.sh sh -c 'docker compose exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
@@ -165,7 +165,7 @@ npm run export-helm-values
 
 ```bash
 curl -s https://oneuptime.example.com/version
-VERSION=18.4.0           # the version it answered
+VERSION=18.8.0           # the version it answered
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f oneuptime-values.yaml --set deployment.disableDeployments=true
@@ -219,7 +219,7 @@ kubectl exec -n $NAMESPACE $POD -c postgresql -- rm /var/lib/postgresql/data/$DU
 CLICKHOUSE_POD=$RELEASE-clickhouse-shard0-0
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- mkdir -p /var/lib/clickhouse/backups
 kubectl cp -c clickhouse ./move-clickhouse $NAMESPACE/$CLICKHOUSE_POD:/var/lib/clickhouse/backups/move
-kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups/move
+kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- chown -R clickhouse:clickhouse /var/lib/clickhouse/backups
 echo "RESTORE DATABASE oneuptime FROM File('move')" | kubectl exec -i -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- \
   sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 kubectl exec -n $NAMESPACE $CLICKHOUSE_POD -c clickhouse -- rm -rf /var/lib/clickhouse/backups/move
@@ -281,10 +281,10 @@ done
 
 ### 在新叢集上安裝相同的版本
 
-在舊叢集上，`helm list -n $NAMESPACE` 會顯示發行所執行的 chart，例如 `oneuptime-18.4.0`。在新叢集上安裝該版本，並暫時關閉 OneUptime 自己的 Pod：
+在舊叢集上，`helm list -n $NAMESPACE` 會顯示發行所執行的 chart，例如 `oneuptime-18.8.0`。在新叢集上安裝該版本，並暫時關閉 OneUptime 自己的 Pod：
 
 ```bash
-VERSION=18.4.0
+VERSION=18.8.0
 helm repo add oneuptime https://helm-chart.oneuptime.com/
 helm install $RELEASE oneuptime/oneuptime -n $NAMESPACE --create-namespace --version $VERSION \
   -f values.yaml --set deployment.disableDeployments=true
@@ -452,6 +452,7 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
 | `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`，或 `externalPostgres.password` |
+| `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |

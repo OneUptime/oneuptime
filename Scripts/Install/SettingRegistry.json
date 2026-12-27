@@ -180,7 +180,7 @@
     {"name":"DATABASE_USERNAME","group":"datastores","type":"string","default":"postgres","secret":true,"restart":"process","readBy":["app","datastore"],"helm":"externalPostgres.username","owner":"oneuptime","template":"advanced","templateValue":"postgres"},
     {"name":"DATABASE_NAME","group":"datastores","type":"string","default":"oneuptimedb","restart":"process","readBy":["app","datastore"],"helm":["externalPostgres.database","postgresql.auth.database"],"owner":"oneuptime","template":"advanced","templateValue":"oneuptimedb"},
     {"name":"DATABASE_HOST","group":"datastores","type":"string","default":"postgres","restart":"process","readBy":["app"],"helm":"externalPostgres.host","owner":"oneuptime","template":"advanced","templateValue":"postgres"},
-    {"name":"POSTGRES_VERSION","group":"datastores","type":"string","restart":"recreate","readBy":["compose","scripts"],"owner":"oneuptime","template":"advanced"},
+    {"name":"POSTGRES_VERSION","group":"datastores","type":"string","restart":"recreate","readBy":["compose","scripts"],"helm":"postgresql.image.tag","owner":"oneuptime","template":"advanced"},
     {"name":"POSTGRES_VOLUME","group":"datastores","type":"string","restart":"recreate","readBy":["compose","scripts"],"owner":"oneuptime","template":"advanced"},
     {"name":"POSTGRES_SHM_SIZE","group":"datastores","type":"string","restart":"process","readBy":["compose"],"helm":"postgresql.primary.shmVolume.sizeLimit","owner":"oneuptime","template":"advanced","templateValue":""},
     {"name":"POSTGRES_MAX_CONNECTIONS","group":"datastores","type":"string","restart":"process","readBy":["compose"],"owner":"oneuptime","template":"advanced","templateValue":""},

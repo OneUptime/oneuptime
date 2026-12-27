@@ -194,6 +194,7 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
       description:
         "The bundled PostgreSQL's major version: npm start sets 17 for a new install, and npm run upgrade-postgres moves an older one's data to it.",
+      helm: "postgresql.image.tag",
       readBy: [SettingReader.Compose, SettingReader.Scripts],
       restart: SettingRestart.Recreate,
       guide:

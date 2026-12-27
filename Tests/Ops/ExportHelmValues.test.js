@@ -852,6 +852,39 @@ describe("what the export carries", () => {
     expect(result.values.externalValkey).toBeUndefined();
   });
 
+  test("POSTGRES_VERSION goes to postgresql.image.tag for the bundled PostgreSQL, and POSTGRES_VOLUME stays behind (#13257)", () => {
+    const bundled = exportHelmValues(
+      installedConfig({
+        POSTGRES_VERSION: "17",
+        POSTGRES_VOLUME: "postgres-17",
+      }),
+      TEMPLATE,
+    );
+
+    expect(bundled.values.postgresql.image).toEqual({ tag: "17" });
+    expect(carriedKeys(bundled)).toContain("POSTGRES_VERSION");
+    expect(reasonFor(bundled, "POSTGRES_VOLUME")).toContain(
+      "postgresql.primary.persistence",
+    );
+
+    const external = exportHelmValues(
+      installedConfig({
+        DATABASE_HOST: "db.example.com",
+        POSTGRES_VERSION: "17",
+        POSTGRES_VOLUME: "postgres-17",
+      }),
+      TEMPLATE,
+    );
+
+    expect(external.values.postgresql).toEqual({ enabled: false });
+    expect(reasonFor(external, "POSTGRES_VERSION")).toContain(
+      "postgresql.primary.configuration",
+    );
+    expect(reasonFor(external, "POSTGRES_VOLUME")).toContain(
+      "postgresql.primary.persistence",
+    );
+  });
+
   // The size of PostgreSQL's disk, for OneUptime Health (#12766).
   test("a PostgreSQL disk's size goes to externalPostgres.volumeSize as written; the chart tells its own PostgreSQL's", () => {
     const yours = exportHelmValues(
@@ -1392,6 +1425,8 @@ function sampleConfig(external) {
     for (const key of Object.keys(EXTERNAL_DATASTORES_BEYOND_TEMPLATE)) {
       settings.set(key, EXTERNAL_DATASTORES_BEYOND_TEMPLATE[key]);
     }
+  } else {
+    settings.set("POSTGRES_VERSION", "17");
   }
 
   return settings;
@@ -1425,6 +1460,7 @@ const WHERE = {
   VALKEY_MAX_MEMORY: { text: () => "\n    maxmemory 700mb\n" },
   VALKEY_APPEND_ONLY: { text: () => "\n    appendonly yes\n" },
   POSTGRES_SHM_SIZE: { text: () => "sizeLimit: 2Gi\n" },
+  POSTGRES_VERSION: { text: (value) => `postgres:${value}` },
   PGBOUNCER_POOL_MODE: { text: (value) => `pool_mode = ${value}\n` },
   PGBOUNCER_MAX_CLIENT_CONN: {
     text: (value) => `max_client_conn = ${value}\n`,

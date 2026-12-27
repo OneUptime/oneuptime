@@ -3,9 +3,13 @@
   the app's own Services it also reaches app pods that are not ready
   (publishNotReadyAddresses): an app pod that cannot reach PostgreSQL or Valkey
   is not ready, so the app Service has no address for it, and it is the one to
-  ask what is wrong. A hook like the Pod (weighted before it), it exists while
-  helm test runs and is deleted when the test passes; after a test that fails,
-  the next helm test replaces it.
+  ask what is wrong.
+
+  It is a regular Service of the release rather than a `helm.sh/hook: test`
+  hook (#13257): `helm test --logs` fetches pod logs for every `test` hook
+  regardless of kind, so marking a Service as a `test` hook makes `helm test
+  --logs` fail with `pods "<release>-test-app" not found` even when the test
+  pod passed.
 */ -}}
 {{- if and (ne (($.Values.testHook).enabled) false) $.Values.app.enabled (not $.Values.deployment.disableDeployments) }}
 apiVersion: v1
@@ -18,10 +22,6 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: test
     appname: oneuptime
-  annotations:
-    "helm.sh/hook": test
-    "helm.sh/hook-weight": "-5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   type: ClusterIP
   publishNotReadyAddresses: true
