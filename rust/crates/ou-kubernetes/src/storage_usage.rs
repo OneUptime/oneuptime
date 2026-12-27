@@ -104,6 +104,7 @@ pub fn read_storage_number(value: Option<f64>) -> Option<f64> {
 
 /// `readStorageNumber` of a reading that arrives as text (a bigint column):
 /// `Number(text)`, `None` when blank-free empty or not a finite number.
+#[cfg(test)]
 pub fn read_storage_text(text: &str) -> Option<f64> {
     if text.is_empty() {
         return None;
@@ -181,11 +182,6 @@ pub fn storage_used_percent_figure(usage: &StorageUsage) -> f64 {
     usage.used_percent.floor()
 }
 
-/// `formatStorageUsedPercent(usage, "en")`: `"72%"`.
-pub fn format_storage_used_percent(usage: &StorageUsage) -> String {
-    english_figure(storage_used_percent_figure(usage), 0, false, true)
-}
-
 /// `formatReaderFigure` in English: `toFixed`, trailing zeros dropped when asked
 /// (`Number(fixed).toString()`), a percent sign when it is one.
 fn english_figure(
@@ -240,28 +236,15 @@ pub fn format_storage_bytes(bytes: f64) -> String {
     )
 }
 
-/// `formatStorageCount(count, "en")`: a count of inodes, compact (`"1.2M"`,
-/// `"830K"`, `"512"`).
-pub fn format_storage_count(count: f64) -> String {
-    let whole = if count.is_finite() {
-        js_max(0.0, count)
-    } else {
-        0.0
-    };
-    for (divisor, letter) in [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")] {
-        if whole >= divisor {
-            let value = whole / divisor;
-            let decimals = if value >= 100.0 { 0 } else { 1 };
-            return format!("{}{letter}", english_figure(value, decimals, true, false));
-        }
-    }
-    english_figure(math_round(whole), 0, false, false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `formatStorageUsedPercent(usage, "en")`: `"72%"`.
+    fn format_storage_used_percent(usage: &StorageUsage) -> String {
+        english_figure(storage_used_percent_figure(usage), 0, false, true)
+    }
 
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
@@ -463,15 +446,6 @@ mod tests {
     #[test]
     fn keeps_its_number_and_its_unit_on_one_line() {
         assert!(!format_storage_bytes(36.2 * GIB).contains(' '));
-    }
-
-    #[test]
-    fn writes_inodes_compactly_keeping_the_scale_letter() {
-        assert_eq!(format_storage_count(512.0), "512");
-        assert_eq!(format_storage_count(830_000.0), "830K");
-        assert_eq!(format_storage_count(3_276_800.0), "3.3M");
-        assert_eq!(format_storage_count(12_500_000_000.0), "12.5B");
-        assert_eq!(format_storage_count(-1.0), "0");
     }
 
     #[test]

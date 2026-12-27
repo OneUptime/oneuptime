@@ -20,13 +20,6 @@ pub const POLICY_KIND_BY_RESOURCE_TYPE: [(&str, &str); 6] = [
     ("networkpolicies", "NetworkPolicy"),
 ];
 
-/// `POLICY_RESOURCE_TYPES`.
-pub fn policy_resource_types() -> impl Iterator<Item = &'static str> {
-    POLICY_KIND_BY_RESOURCE_TYPE
-        .iter()
-        .map(|(resource, _)| *resource)
-}
-
 fn as_object(value: &Plain) -> &Plain {
     static EMPTY: Plain = Plain::Map(Vec::new());
     if value.is_map() {
@@ -211,13 +204,6 @@ pub struct KubernetesPolicyRule {
     pub non_resource_urls: Option<Vec<String>>,
 }
 
-impl KubernetesPolicyRule {
-    /// `readPolicyRule`, typed.
-    pub fn read(value: &Value) -> Self {
-        serde_json::from_value(read_policy_rule(&Plain::from_json(value))).unwrap_or_default()
-    }
-}
-
 /// `KubernetesRoleSpec`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,14 +244,6 @@ pub struct KubernetesSubject {
     /// `namespace`: a ServiceAccount's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
-}
-
-impl KubernetesSubject {
-    /// `readSubject`, typed: `None` without a kind or a name.
-    pub fn read(value: &Value) -> Option<Self> {
-        read_subject(&Plain::from_json(value))
-            .and_then(|subject| serde_json::from_value(subject).ok())
-    }
 }
 
 /// `KubernetesRoleBindingSpec`.
@@ -321,14 +299,6 @@ pub struct KubernetesNetworkPolicySpec {
     /// `egressRuleCount`.
     #[serde(serialize_with = "crate::js_builtins::serialize_number")]
     pub egress_rule_count: f64,
-}
-
-impl KubernetesNetworkPolicySpec {
-    /// `readNetworkPolicySpec`, typed: a NetworkPolicy's spec as Kubernetes writes it.
-    pub fn read(value: &Value) -> Self {
-        serde_json::from_value(read_network_policy_spec(&Plain::from_json(value)))
-            .unwrap_or_default()
-    }
 }
 
 /// `toNetworkPolicySpec`: a stored NetworkPolicy spec read back; `None` when it is not

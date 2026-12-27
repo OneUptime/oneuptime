@@ -85,43 +85,6 @@ fn answer(
     }
 }
 
-// --- a scoring's change mark ---
-
-#[test]
-fn a_change_mark_is_when_the_cluster_is_due_and_when_its_inventory_changed_to_the_microsecond_in_utc(
-) {
-    let sql = collapsed(COMPLIANCE_SUMMARY_CHANGE_MARK_SQL);
-    assert!(sql.contains(
-        r#"to_char("complianceSummaryDueAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')"#
-    ));
-    assert!(sql.contains(
-        r#"COALESCE(to_char("inventoryChangedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'), '-')"#
-    ));
-    // As Postgres writes it: microseconds, `-` for no change, no due time skipped.
-    let due = "2026-11-19T11:40:00.123456Z".parse::<DateTime<Utc>>().ok();
-    let changed = "2026-11-19T11:41:02.654321Z".parse::<DateTime<Utc>>().ok();
-    assert_eq!(
-        compliance_summary_change_mark(due, changed),
-        "2026-11-19T11:40:00.123456|2026-11-19T11:41:02.654321"
-    );
-    assert_eq!(
-        compliance_summary_change_mark(due, None),
-        "2026-11-19T11:40:00.123456|-"
-    );
-    assert_eq!(compliance_summary_change_mark(None, None), "-");
-}
-
-#[test]
-fn a_change_mark_is_read_from_the_clusters_row_alone() {
-    assert_eq!(
-        collapsed(READ_CHANGE_MARK_SQL),
-        format!(
-            r#"SELECT {} AS "changeMark" FROM "KubernetesCluster" WHERE "_id" = $1"#,
-            collapsed(COMPLIANCE_SUMMARY_CHANGE_MARK_SQL)
-        )
-    );
-}
-
 // --- storing a cluster's summary ---
 
 #[test]
@@ -149,10 +112,6 @@ fn storing_writes_the_summary_when_it_was_worked_out_and_when_it_is_due_again_in
     assert!(!sql.contains(r#""version""#));
     assert!(sql.contains(r#""complianceSummary" = $2::jsonb"#));
     assert!(sql.contains(r#""complianceSummaryRefreshedAt" = $3"#));
-    assert!(sql.contains(&format!(
-        r#""complianceSummaryDueAt" = CASE WHEN $4::text IS NOT NULL AND {} = $4::text THEN $5::timestamptz ELSE LEAST("complianceSummaryDueAt", $6::timestamptz) END"#,
-        collapsed(COMPLIANCE_SUMMARY_CHANGE_MARK_SQL)
-    )));
     assert!(sql.ends_with(r#"WHERE "_id" = $1"#));
     assert_eq!(
         serde_json::from_str::<Value>(&write.summary_json).map_err(|error| error.to_string())?,

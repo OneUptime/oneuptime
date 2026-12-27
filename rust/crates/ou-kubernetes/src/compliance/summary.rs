@@ -13,10 +13,9 @@ use crate::compliance::api_types::{
     KubernetesComplianceResponse,
 };
 use crate::compliance::scoring::KubernetesComplianceRequirementResult;
-use crate::js_builtins::{date_parse, math_round, serialize_optional_number};
+use crate::js_builtins::{date_parse, serialize_optional_number};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// `KUBERNETES_COMPLIANCE_SUMMARY_VERSION`: raised when the summary changes shape, with a
 /// migration that makes every cluster due.
@@ -33,11 +32,6 @@ pub const KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES: i64 = 360;
 /// `KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES`: the last part of the max age,
 /// over which the clusters scored together are spread.
 pub const KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_SPREAD_MINUTES: i64 = 60;
-
-/// `KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES`: due for longer than this, a reporting
-/// cluster's summary is late.
-pub const KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES: i64 =
-    KUBERNETES_COMPLIANCE_SUMMARY_REFRESH_MINUTES * 2;
 
 /// `KubernetesComplianceFailingControl`: a control that fails, and how many objects fail
 /// it, what is accepted left out.
@@ -191,119 +185,6 @@ pub fn summarize_kubernetes_compliance(
     }
 }
 
-/// `readCount`: a positive finite number, rounded; 0 for anything else. A count past
-/// u64's bound is held there, where JavaScript would have kept the double.
-fn read_count(value: Option<&Value>) -> u64 {
-    match value.and_then(Value::as_f64) {
-        // Saturating: an absurd count is held at the bound.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Some(number) if number.is_finite() && number > 0.0 => math_round(number) as u64,
-        _ => 0,
-    }
-}
-
-/// `readText`: a string, or "".
-fn read_text(value: Option<&Value>) -> &str {
-    value.and_then(Value::as_str).unwrap_or("")
-}
-
-/// `readFailingControl`.
-fn read_failing_control(value: &Value) -> Option<KubernetesComplianceFailingControl> {
-    let control = value.as_object()?;
-    let requirement = read_text(control.get("requirement"));
-    if requirement.is_empty() {
-        return None;
-    }
-    let title = read_text(control.get("title"));
-    Some(KubernetesComplianceFailingControl {
-        requirement: requirement.to_string(),
-        title: if title.is_empty() { requirement } else { title }.to_string(),
-        failing_count: read_count(control.get("failingCount")),
-    })
-}
-
-/// `readFrameworkSummary`.
-fn read_framework_summary(value: &Value) -> Option<KubernetesComplianceFrameworkSummary> {
-    let framework = value.as_object()?;
-    let name = read_text(framework.get("framework"));
-    if name.is_empty() {
-        return None;
-    }
-    let full_name = read_text(framework.get("fullName"));
-    Some(KubernetesComplianceFrameworkSummary {
-        framework: name.to_string(),
-        full_name: if full_name.is_empty() {
-            name
-        } else {
-            full_name
-        }
-        .to_string(),
-        score: framework
-            .get("score")
-            .and_then(Value::as_f64)
-            .filter(|score| score.is_finite())
-            .map(|score| math_round(score).clamp(0.0, 100.0)),
-        is_turned_off: framework.get("isTurnedOff") == Some(&Value::Bool(true)),
-        controls_evaluated: read_count(framework.get("controlsEvaluated")),
-        controls_passing: read_count(framework.get("controlsPassing")),
-        controls_not_evaluated: read_count(framework.get("controlsNotEvaluated")),
-        workloads_evaluated: read_count(framework.get("workloadsEvaluated")),
-        workloads_passing: read_count(framework.get("workloadsPassing")),
-        workloads_from_templates: read_count(framework.get("workloadsFromTemplates")),
-        accepted_count: read_count(framework.get("acceptedCount")),
-        failing_controls: framework
-            .get("failingControls")
-            .and_then(Value::as_array)
-            .map(|controls| controls.iter().filter_map(read_failing_control).collect())
-            .unwrap_or_default(),
-    })
-}
-
-/// `readKubernetesComplianceSummary`: a stored summary read back, defensively - one of
-/// this version, every field of the type it should be, or `None`, and the cluster reads
-/// as not scored yet rather than as one that passes.
-pub fn read_kubernetes_compliance_summary(value: &Value) -> Option<KubernetesComplianceSummary> {
-    let summary = value.as_object()?;
-    if summary.get("version").and_then(Value::as_f64)
-        != Some(KUBERNETES_COMPLIANCE_SUMMARY_VERSION as f64)
-    {
-        return None;
-    }
-    let frameworks = summary.get("frameworks").and_then(Value::as_array)?;
-    let refreshed_at = read_text(summary.get("refreshedAt"));
-    if refreshed_at.is_empty() || date_parse(refreshed_at).is_none() {
-        return None;
-    }
-    let kubernetes_version = read_text(summary.get("kubernetesVersion"));
-    Some(KubernetesComplianceSummary {
-        version: KUBERNETES_COMPLIANCE_SUMMARY_VERSION,
-        refreshed_at: refreshed_at.to_string(),
-        kubernetes_version: (!kubernetes_version.is_empty())
-            .then(|| kubernetes_version.to_string()),
-        pod_count: read_count(summary.get("podCount")),
-        workload_count: read_count(summary.get("workloadCount")),
-        frameworks: frameworks
-            .iter()
-            .filter_map(read_framework_summary)
-            .collect(),
-    })
-}
-
-/// `getLowestKubernetesComplianceScore`: a cluster's lowest score among the frameworks
-/// that apply to it, what the page sorts by; `None` when no framework could be scored.
-pub fn get_lowest_kubernetes_compliance_score(
-    frameworks: Option<&[KubernetesComplianceFrameworkSummary]>,
-) -> Option<f64> {
-    frameworks
-        .unwrap_or_default()
-        .iter()
-        .filter(|framework| !framework.is_turned_off)
-        .filter_map(|framework| framework.score)
-        .fold(None, |lowest: Option<f64>, score| {
-            Some(lowest.map_or(score, |lowest| lowest.min(score)))
-        })
-}
-
 /// `spreadOf`: a number in [0, 1) a text always gives the same of (32-bit FNV-1a over its
 /// UTF-16 code units), where in the spread a cluster's next scoring lands.
 fn spread_of(text: &str) -> f64 {
@@ -358,64 +239,6 @@ pub fn get_kubernetes_compliance_summary_next_due_at(
         }
     }
     due_at
-}
-
-/// `KubernetesComplianceSummaryFreshness`: how far a summary can be trusted, as the page
-/// says it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum KubernetesComplianceSummaryFreshness {
-    /// Scored within the refresh interval's margin.
-    Fresh,
-    /// The agent reports, but the scores are older than they should be.
-    Late,
-    /// The agent stopped reporting: the scores are from its last report.
-    Disconnected,
-    /// Not scored yet.
-    Missing,
-}
-
-impl KubernetesComplianceSummaryFreshness {
-    /// As Node's enum writes it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Fresh => "Fresh",
-            Self::Late => "Late",
-            Self::Disconnected => "Disconnected",
-            Self::Missing => "Missing",
-        }
-    }
-}
-
-/// `getKubernetesComplianceSummaryFreshness`: a reporting cluster's summary is late once
-/// it has been due for longer than [`KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES`]; where
-/// when it is due is not known (an older server's record) it is due by its max age. The
-/// times are as written (a Date's ISO text reads the same); one that is no time is none.
-pub fn get_kubernetes_compliance_summary_freshness(
-    refreshed_at: Option<&str>,
-    due_at: Option<&str>,
-    is_connected: bool,
-    now: DateTime<Utc>,
-) -> KubernetesComplianceSummaryFreshness {
-    let Some(refreshed_at) = refreshed_at
-        .filter(|text| !text.is_empty())
-        .and_then(date_parse)
-    else {
-        return KubernetesComplianceSummaryFreshness::Missing;
-    };
-    if !is_connected {
-        return KubernetesComplianceSummaryFreshness::Disconnected;
-    }
-    let due_at_ms = due_at
-        .filter(|text| !text.is_empty())
-        .and_then(date_parse)
-        .unwrap_or(refreshed_at + KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES * 60_000);
-    // minutesBetween(dueAt, now) > LATE_MINUTES.
-    let minutes_late = (now.timestamp_millis() - due_at_ms) as f64 / 60_000.0;
-    if minutes_late > KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES as f64 {
-        KubernetesComplianceSummaryFreshness::Late
-    } else {
-        KubernetesComplianceSummaryFreshness::Fresh
-    }
 }
 
 #[cfg(test)]

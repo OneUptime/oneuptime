@@ -51,10 +51,6 @@ pub const KUBERNETES_STORAGE_READING_FRESH_MS: i64 = 15 * 60 * 1000;
 /// over.
 pub const KUBERNETES_VOLUME_FILL_MIN_WINDOW_MS: i64 = 30 * 60 * 1000;
 
-/// `KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS`: the longest one; the ingest halves the
-/// window once it reaches it.
-pub const KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS: i64 = 6 * 60 * 60 * 1000;
-
 /// `KUBERNETES_VOLUME_FILL_HORIZON_MS`: further out than this, a projection from a
 /// few hours of writes means little.
 pub const KUBERNETES_VOLUME_FILL_HORIZON_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -209,20 +205,15 @@ pub fn kubernetes_image_fs_usage(row: &StorageRow) -> Option<StorageUsage> {
 }
 
 /// `isSeparateKubernetesImageFs`: whether a node's image filesystem is a disk of
-/// its own, from one scrape's readings of both. `None` when any reading is
-/// missing or either capacity is not above zero; else a different capacity, or
-/// room left that differs by more than [`KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE`]
-/// of the root filesystem.
+/// its own, from one scrape's readings of both. `None` when either capacity is
+/// not above zero; else a different capacity, or room left that differs by more
+/// than [`KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE`] of the root filesystem.
 pub fn is_separate_kubernetes_image_fs(
-    root_capacity_bytes: Option<f64>,
-    root_available_bytes: Option<f64>,
-    image_capacity_bytes: Option<f64>,
-    image_available_bytes: Option<f64>,
+    root_capacity: f64,
+    root_available: f64,
+    image_capacity: f64,
+    image_available: f64,
 ) -> Option<bool> {
-    let root_capacity = root_capacity_bytes?;
-    let image_capacity = image_capacity_bytes?;
-    let root_available = root_available_bytes?;
-    let image_available = image_available_bytes?;
     if root_capacity <= 0.0 || image_capacity <= 0.0 {
         return None;
     }

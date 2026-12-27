@@ -12,6 +12,11 @@ use crate::plain::Plain;
 use crate::pod_security::{read_pod_security, to_pod_security};
 use serde_json::{json, Map, Value};
 
+/// `meetsPodSecurityLevel`.
+fn meets_pod_security_level(pod: &PodSecurity, options: &PodSecurityOptions) -> bool {
+    evaluate_pod_security(pod, options).is_empty()
+}
+
 const fn v1(minor: u32) -> KubernetesVersion {
     KubernetesVersion::one(minor)
 }

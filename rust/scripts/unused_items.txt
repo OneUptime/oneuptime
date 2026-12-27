@@ -84,17 +84,10 @@ ee/Rust/ou-ee/src/marketplace_clients/self_hosted_transport.rs
   HttpSelfHostedUsageTransport::with_token_origin - leftover
 
 ee/Rust/ou-ee/src/pg_billing.rs
-  MAX_NOTIFICATION_RECHARGE_USD - leftover
-  MIN_NOTIFICATION_RECHARGE_USD - leftover
-  NOTIFICATION_RECHARGE_LOCK_NAMESPACE - leftover
   parse_subscription_status - leftover
 
 ee/Rust/ou-ee/src/pg_billing/mailer_and_provider.rs
   NotificationBillingMailer::from_env - leftover
-
-ee/Rust/ou-ee/src/pg_billing/routes.rs
-  NotificationRechargeRequest - leftover
-  PgNotificationRechargeService - leftover
 
 ee/Rust/ou-ee/src/pg_billing/store_core.rs
   PgBillingStore::find_promo_code - leftover
@@ -401,9 +394,6 @@ rust/crates/ou-ai/src/insight_scan/mod.rs
 
 rust/crates/ou-ai/src/insight_scan/scanner.rs
   InsightScanner::scan_project - leftover
-
-rust/crates/ou-ai/src/insight_scan/store.rs
-  reroute_stranded_insights - leftover
 
 rust/crates/ou-ai/src/insights_api.rs
   llm_connection_provider_title - leftover
@@ -2195,99 +2185,20 @@ rust/crates/ou-js-values/src/utf16.rs
   utf16_starts_with - leftover
   utf16_units_as_strings - leftover
 
-rust/crates/ou-kubernetes/src/cluster_provider.rs
-  get_kubernetes_cluster_provider_label - leftover
-  is_openshift_cluster_provider - leftover
-
-rust/crates/ou-kubernetes/src/compliance/agent_workloads.rs
-  ONEUPTIME_AGENT_OWN_WORKLOAD - leftover
-  OneUptimeAgentComponentWords - leftover
-  get_one_uptime_agent_words - leftover
-  has_one_uptime_agent_reason - leftover
-  one_uptime_agent_component_words - leftover
-
-rust/crates/ou-kubernetes/src/compliance/api_types.rs
-  MAX_COMPLIANCE_TURNED_OFF - leftover
-  get_kubernetes_compliance_route - leftover
-
 rust/crates/ou-kubernetes/src/compliance/catalog.rs
-  CIS_NOT_SCORED - leftover
-  CisNotScoredGroup - leftover
-  CisNotScoredReason - leftover
   find_kubernetes_compliance_control - leftover
-  get_cis_not_scored_control_count - leftover
   is_kubernetes_compliance_requirement - leftover
-
-rust/crates/ou-kubernetes/src/compliance/cis_kubernetes_benchmark.rs
-  CIS_KUBERNETES_BENCHMARK_VERSION - leftover
-  is_cis_pod_control - leftover
-
-rust/crates/ou-kubernetes/src/compliance/cluster_compliance_summary.rs
-  COMPLIANCE_SUMMARY_CHANGE_MARK_SQL - leftover
-  SCORED_CLUSTERS_SQL - leftover
-  compliance_summary_change_mark - leftover
 
 rust/crates/ou-kubernetes/src/compliance/framework.rs
   KUBERNETES_OBJECT_NAME_MAX_LENGTH - leftover
-  is_kubernetes_acceptance_text_in_force - leftover
-  is_kubernetes_compliance_framework - leftover
   is_kubernetes_object_name - leftover
 
 rust/crates/ou-kubernetes/src/compliance/node_benchmark_catalog.rs
-  NODE_BENCHMARK_FIX_TEMPLATES - leftover
   find_node_benchmark_control_info - leftover
-  get_named_node_benchmark_checks - leftover
-
-rust/crates/ou-kubernetes/src/compliance/nsa_cisa_hardening.rs
-  NSA_CISA_NOT_SCORED - leftover
-  NSA_CISA_NOT_SCORED_REASON_WORDS - leftover
-  NsaCisaNotScored - leftover
-  NsaCisaNotScoredReason - leftover
-  nsa_cisa_not_scored_reason_words - leftover
-
-rust/crates/ou-kubernetes/src/compliance/pod_security_standards.rs
-  PodSecurityViolation - leftover
-  evaluate_pod_security - leftover
-  meets_pod_security_level - leftover
-
-rust/crates/ou-kubernetes/src/compliance/summary.rs
-  KUBERNETES_COMPLIANCE_SUMMARY_LATE_MINUTES - leftover
-  KubernetesComplianceSummaryFreshness - leftover
-  get_kubernetes_compliance_summary_freshness - leftover
-  get_lowest_kubernetes_compliance_score - leftover
-  read_kubernetes_compliance_summary - leftover
-
-rust/crates/ou-kubernetes/src/health/assess.rs
-  assess_container - leftover
-
-rust/crates/ou-kubernetes/src/health/findings_and_summary.rs
-  ClusterHealth - leftover
-  PodStatusBucket - leftover
-  PodStatusBucketOf - leftover
-  assess_cron_job_with_runs - leftover
-  cluster_health - leftover
-  newest_jobs - leftover
-  pod_status_bucket - leftover
-
-rust/crates/ou-kubernetes/src/health/mod.rs
-  ContainerAssessment - leftover
-  LastTermination - leftover
-
-rust/crates/ou-kubernetes/src/policy_objects.rs
-  KubernetesNetworkPolicySpec::read - leftover
-  KubernetesPolicyRule::read - leftover
-  KubernetesSubject::read - leftover
-  policy_resource_types - leftover
 
 rust/crates/ou-kubernetes/src/storage_health.rs
   KUBERNETES_IMAGE_FS_DIFFERENCE_SHARE - leftover
-  KUBERNETES_VOLUME_FILL_MAX_WINDOW_MS - leftover
   is_separate_kubernetes_image_fs - leftover
-
-rust/crates/ou-kubernetes/src/storage_usage.rs
-  format_storage_count - leftover
-  format_storage_used_percent - leftover
-  read_storage_text - leftover
 
 rust/crates/ou-markdown/src/email.rs
   EmailSize::get_field_size_in_bytes - leftover
@@ -2692,10 +2603,6 @@ rust/crates/ou-notifications/src/email/transports_webhooks.rs
 
 rust/crates/ou-notifications/src/email_address.rs
   MAX_EMAIL_ADDRESS_LENGTH - leftover
-
-rust/crates/ou-notifications/src/email_log.rs
-  SERVER_EMAIL_LOG_RECIPIENT - leftover
-  without_recipient - leftover
 
 rust/crates/ou-notifications/src/email_senders.rs
   PrivateUserInvitationEmail - leftover

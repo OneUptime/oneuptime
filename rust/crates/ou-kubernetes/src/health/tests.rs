@@ -294,14 +294,6 @@ impl Pod {
         }
     }
 
-    /// `phase: null`: no phase in the column or in the status.
-    fn no_phase(self) -> Self {
-        Self {
-            phase: None,
-            ..self
-        }
-    }
-
     fn containers(self, items: impl IntoIterator<Item = Container>) -> Self {
         Self {
             containers: containers(items),
@@ -697,18 +689,6 @@ fn enum_strings_and_replication_controller_and_replicaset_name_helpers_cover_all
     assert_eq!(Tone::Warning.as_str(), "warning");
     assert_eq!(Tone::Danger.as_str(), "danger");
     assert_eq!(Tone::Neutral.as_str(), "neutral");
-
-    assert_eq!(PodStatusBucket::Running.as_str(), "running");
-    assert_eq!(PodStatusBucket::Pending.as_str(), "pending");
-    assert_eq!(PodStatusBucket::CannotRun.as_str(), "cannotRun");
-    assert_eq!(PodStatusBucket::Failed.as_str(), "failed");
-    assert_eq!(PodStatusBucket::Succeeded.as_str(), "succeeded");
-    assert_eq!(PodStatusBucket::Unknown.as_str(), "unknown");
-    assert_eq!(PodStatusBucket::NoData.as_str(), "noData");
-
-    assert_eq!(ClusterHealth::Healthy.as_str(), "Healthy");
-    assert_eq!(ClusterHealth::Degraded.as_str(), "Degraded");
-    assert_eq!(ClusterHealth::Unhealthy.as_str(), "Unhealthy");
 
     assert_eq!(
         deployment_name_from_replica_set("web-7d9f8b", Some("7d9f8b")),

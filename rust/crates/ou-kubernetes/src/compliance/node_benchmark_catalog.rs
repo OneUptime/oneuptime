@@ -13,9 +13,10 @@
 //! `--profiling=false`. Paths are kubeadm's on the generic benchmark, each platform's
 //! own on its benchmark's. The words are keys of the Dashboard's locales, verbatim.
 
+#[cfg(test)]
+use crate::node_benchmark::sort_check_ids;
 use crate::node_benchmark::{
-    get_node_benchmark_requirement, read_node_benchmark_requirement, sort_check_ids,
-    NodeBenchmarkFamily,
+    get_node_benchmark_requirement, read_node_benchmark_requirement, NodeBenchmarkFamily,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,23 +60,6 @@ const FIX: FixSentences = FixSentences {
     control_plane_file: "Run {{setting}} on each control plane node.",
     node_file: "Run {{setting}} on each node.",
 };
-
-/// `NODE_BENCHMARK_FIX_TEMPLATES`: every translated word of a fix, in `FIX`'s order, for
-/// the guards that read the catalog.
-pub const NODE_BENCHMARK_FIX_TEMPLATES: &[&str] = &[
-    FIX.api_server_set,
-    FIX.api_server_remove,
-    FIX.api_server_add,
-    FIX.api_server_leave_out,
-    FIX.controller_manager_set,
-    FIX.controller_manager_leave_out,
-    FIX.scheduler_set,
-    FIX.etcd_set,
-    FIX.kubelet_set,
-    FIX.kube_proxy_set,
-    FIX.control_plane_file,
-    FIX.node_file,
-];
 
 /// `NodeBenchmarkFix`: how a control is fixed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1002,6 +986,7 @@ pub fn find_node_benchmark_control_info(requirement: &str) -> Option<NodeBenchma
 
 /// `getNamedNodeBenchmarkChecks`: every check a family's benchmark scores that this
 /// catalog names, in its order.
+#[cfg(test)]
 pub fn get_named_node_benchmark_checks(family: NodeBenchmarkFamily) -> Vec<String> {
     sort_check_ids(checks_by_family(family).iter().map(|(id, _)| *id))
 }
