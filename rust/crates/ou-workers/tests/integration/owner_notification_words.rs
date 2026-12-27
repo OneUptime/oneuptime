@@ -2557,7 +2557,20 @@ async fn monitors_and_status_pages_are_told_in_nodes_words_and_write_no_feed_ite
     run_job(&deps, "StatusPageOwner:SendAnnouncementCreatedEmail").await?;
     let sent = mail.take_sent();
     let email = email_titled(&sent, "ana@acme.test", "[Announcement] Planned upgrade")?;
-    assert!(email.html.contains("Acme Status"));
+    let announcement_url = format!(
+        "https://app.example.com/dashboard/{project_id}/status-pages/announcements/{announcement}"
+    );
+    assert!(email.html.contains("Acme Status"), "{}", email.html);
+    assert!(
+        email
+            .html
+            .contains("A new announcement has been posted on: Acme Status"),
+        "{}",
+        email.html
+    );
+    assert!(email.html.contains(&announcement_url), "{}", email.html);
+    assert!(email.html.contains("View Announcement"), "{}", email.html);
+    assert!(!email.html.contains("Shows From"), "{}", email.html);
     let (texts, calls) = texts_and_calls(&pool, project_id).await?;
     assert!(texts.contains(&node_sms(
         "New announcement posted on Status Page Acme Status - Planned upgrade."
@@ -2565,6 +2578,80 @@ async fn monitors_and_status_pages_are_told_in_nodes_words_and_write_no_feed_ite
     assert!(calls.iter().any(|data| data.contains(
         "This is a message from OneUptime.  New announcement posted on Status Page Acme Status, Planned upgrade.  To unsubscribe"
     )));
+
+    // An announcement scheduled for later tells owners on every channel that it is scheduled and
+    // from when it shows in their time zone, and links to the announcement (#20902).
+    sqlx::query(r#"UPDATE "User" SET "timezone" = 'America/New_York', "clockFormat" = '12h' WHERE "_id" = $1"#)
+        .bind(ana)
+        .execute(&pool)
+        .await?;
+    let scheduled = insert_row(
+        &pool,
+        "StatusPageAnnouncement",
+        project_id,
+        "title",
+        "Next week network upgrade",
+    )
+    .await?;
+    let future_show = chrono::Utc::now() + chrono::Duration::days(7);
+    sqlx::query(
+        r#"UPDATE "StatusPageAnnouncement"
+           SET "description" = 'Scheduled work',
+               "showAnnouncementAt" = $2,
+               "isOwnerNotified" = FALSE
+           WHERE "_id" = $1"#,
+    )
+    .bind(scheduled)
+    .bind(future_show)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId") VALUES ($1, $2)"#,
+    )
+    .bind(scheduled)
+    .bind(page)
+    .execute(&pool)
+    .await?;
+    run_job(&deps, "StatusPageOwner:SendAnnouncementCreatedEmail").await?;
+    let sent = mail.take_sent();
+    let email = email_titled(
+        &sent,
+        "ana@acme.test",
+        "[Scheduled Announcement] Next week network upgrade",
+    )?;
+    let scheduled_url = format!(
+        "https://app.example.com/dashboard/{project_id}/status-pages/announcements/{scheduled}"
+    );
+    assert!(
+        email
+            .html
+            .contains("A new announcement has been scheduled for: Acme Status"),
+        "{}",
+        email.html
+    );
+    assert!(email.html.contains("Shows From"), "{}", email.html);
+    assert!(
+        email.html.contains("EST") || email.html.contains("EDT"),
+        "{}",
+        email.html
+    );
+    assert!(email.html.contains(&scheduled_url), "{}", email.html);
+    assert!(email.html.contains("View Announcement"), "{}", email.html);
+    let (texts, calls) = texts_and_calls(&pool, project_id).await?;
+    assert!(
+        texts.iter().any(|text| {
+            text.contains("New announcement scheduled on Status Page Acme Status - Next week network upgrade. Shows from ")
+                && (text.contains("EST") || text.contains("EDT"))
+        }),
+        "{texts:?}"
+    );
+    assert!(
+        calls.iter().any(|data| {
+            data.contains("New announcement scheduled on Status Page Acme Status, Next week network upgrade, starting ")
+                && (data.contains("EST") || data.contains("EDT"))
+        }),
+        "{calls:?}"
+    );
     Ok(())
 }
 

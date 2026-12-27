@@ -67,6 +67,7 @@ const OWN_MARKUP: [(&str, &[&str]); 7] = [
             "rosterStartsAt",
             "rosterTurnEndsAt",
             "scheduledAt",
+            "showAnnouncementAt",
             "startsAt",
             "stateChangedAt",
             "statusChangedAt",

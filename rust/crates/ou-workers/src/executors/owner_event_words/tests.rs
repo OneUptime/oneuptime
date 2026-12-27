@@ -74,6 +74,62 @@ fn a_batch_is_ordered_by_when_its_rows_were_made_then_by_id() {
 }
 
 #[tokio::test]
+async fn announcement_push_opens_announcement_and_distinguishes_scheduled_from_posted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = crate::test_helpers::test_deps(pool);
+    let project_id = Uuid::new_v4();
+    let page_id = Uuid::new_v4();
+    let announcement_id = Uuid::new_v4();
+    let page = (page_id, "Acme Status".to_string());
+    let expected_url = format!(
+        "{}/dashboard/{project_id}/status-pages/announcements/{announcement_id}",
+        deps.public_base_url()
+    );
+
+    let posted = announcement_words(
+        &deps,
+        project_id,
+        announcement_id,
+        "Network upgrade",
+        Some("Details"),
+        &page,
+        None,
+        Some(true),
+    );
+    assert_eq!(posted.push.title, "Status Page Announcement Posted");
+    assert!(posted
+        .push
+        .body
+        .contains("posted on status page Acme Status"));
+    assert_eq!(posted.push.url.as_deref(), Some(expected_url.as_str()));
+
+    let at = Utc::now() + chrono::Duration::days(3);
+    let scheduled = announcement_words(
+        &deps,
+        project_id,
+        announcement_id,
+        "Network upgrade",
+        Some("Details"),
+        &page,
+        Some((at, "Dec 30, 2026, 9:00 AM EST".to_string())),
+        Some(true),
+    );
+    assert_eq!(scheduled.push.title, "Status Page Announcement Scheduled");
+    assert!(scheduled
+        .push
+        .body
+        .contains("scheduled on status page Acme Status"));
+    assert!(scheduled
+        .push
+        .body
+        .contains("shows from Dec 30, 2026, 9:00 AM EST"));
+    assert_eq!(scheduled.push.url.as_deref(), Some(expected_url.as_str()));
+    assert_eq!(scheduled.dates, vec![("showAnnouncementAt", at)]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_pg_owner_event_words_helpers_cover_declared_by_identified_at_and_unhandled_kind(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

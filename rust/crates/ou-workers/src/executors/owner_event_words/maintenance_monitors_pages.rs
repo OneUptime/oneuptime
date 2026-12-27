@@ -5,10 +5,12 @@ use super::*;
 use crate::executors::owner_added::{number, number_label, put, put_colors, text};
 use crate::executors::owner_events::{Naming, Notice, Says, Sentence, Words};
 use crate::executors::owner_notifications::{
-    resolve_project_owner_user_ids, resolve_resource_owners,
+    load_user_locale_prefs, resolve_project_owner_user_ids, resolve_resource_owners,
+    UserLocalePrefs,
 };
 use crate::executors::support::ExecutorDeps;
 use crate::monitor_destination::monitor_destination_info;
+use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::owner_words::{
     call, push_monitor_created, push_monitor_status_changed, uppercase_first, OwnerPush, RecordNoun,
 };
@@ -18,13 +20,13 @@ use crate::user_notifications::{
     EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
     EVENT_STATUS_PAGE_CREATED,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_model_hooks::feed::{BLUE_500, SCHEDULED_MAINTENANCE_FEED, YELLOW_500};
 use ou_notifications::email_preheader;
 use ou_notifications::whatsapp_templates::WhatsAppTemplateId;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 // ============================================================================
@@ -679,7 +681,24 @@ pub(crate) async fn announcement_recipients(
     Ok(recipients)
 }
 
-/// What an announcement tells an owner of `page` (`notifyOwnersOfAnnouncement`).
+/// Formats a scheduled time for plain-text channels (SMS, call, push) in the reader's time zone,
+/// or in UTC when they have not chosen one.
+fn plain_date_for(at: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
+    let zone = prefs.timezone.as_deref().unwrap_or("UTC");
+    dates_in_timezones(
+        at,
+        &[zone],
+        prefers_twelve_hour(prefs.clock_format.as_deref()),
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_default()
+}
+
+/// What an announcement tells an owner of `page` (`notifyOwnersOfAnnouncement`). When
+/// `scheduled_for` is `Some((at, label))`, the announcement is not shown yet and every channel
+/// says it is scheduled and from when it shows.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn announcement_words(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -687,37 +706,65 @@ pub(super) fn announcement_words(
     title: &str,
     description: Option<&str>,
     page: &(Uuid, String),
+    scheduled_for: Option<(DateTime<Utc>, String)>,
     is_owner: Option<bool>,
 ) -> Words {
-    let (page_id, page_name) = page;
-    let link = link(deps, project_id, "status-pages", *page_id);
+    let (_page_id, page_name) = page;
+    let announcement_link = link(
+        deps,
+        project_id,
+        "status-pages/announcements",
+        announcement_id,
+    );
     let mut vars = Map::new();
     put(&mut vars, "statusPageName", page_name.as_str());
     put(&mut vars, "announcementTitle", title);
     put(&mut vars, "announcementDescription", html(description));
-    let told = Told {
-        event_type: EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
-        subject: format!("[Announcement] {title}"),
-        template: "StatusPageOwnerAnnouncementPosted.hbs",
-        sms_sentence: format!("New announcement posted on Status Page {page_name} - {title}."),
-        // Node's says it with two spaces after each sentence.
-        call: format!(
-            "This is a message from OneUptime.  New announcement posted on Status Page {page_name}, {title}.  To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+    put(
+        &mut vars,
+        "announcementViewLink",
+        announcement_link.as_str(),
+    );
+    let (subject, sms_sentence, call_message, push_title, push_body, dates) = match scheduled_for {
+        Some((at, when)) => (
+            format!("[Scheduled Announcement] {title}"),
+            format!("New announcement scheduled on Status Page {page_name} - {title}. Shows from {when}."),
+            format!(
+                "This is a message from OneUptime.  New announcement scheduled on Status Page {page_name}, {title}, starting {when}.  To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+            ),
+            "Status Page Announcement Scheduled",
+            format!(
+                "New announcement scheduled on status page {page_name}: {title} (shows from {when}). Click to view details."
+            ),
+            vec![("showAnnouncementAt", at)],
         ),
-        push: OwnerPush::generic(
-            "Status Page Announcement Created",
+        None => (
+            format!("[Announcement] {title}"),
+            format!("New announcement posted on Status Page {page_name} - {title}."),
+            format!(
+                "This is a message from OneUptime.  New announcement posted on Status Page {page_name}, {title}.  To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye."
+            ),
+            "Status Page Announcement Posted",
             format!(
                 "New announcement posted on status page {page_name}: {title}. Click to view details."
             ),
-            Some(&link),
-        )
-        .with_tag("status-page-announcement-created"),
+            Vec::new(),
+        ),
+    };
+    let told = Told {
+        event_type: EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
+        subject,
+        template: "StatusPageOwnerAnnouncementPosted.hbs",
+        sms_sentence,
+        call: call_message,
+        push: OwnerPush::generic(push_title, push_body, Some(&announcement_link))
+            .with_tag("status-page-announcement-created"),
         whatsapp: whatsapp(
             WhatsAppTemplateId::StatusPageAnnouncementCreatedOwnerNotification,
             &[
                 ("status_page_name", page_name.clone()),
                 ("announcement_title", title.to_string()),
-                ("status_page_link", link.clone()),
+                ("status_page_link", announcement_link),
             ],
         ),
         about: NotificationAbout {
@@ -725,7 +772,7 @@ pub(super) fn announcement_words(
             ..NotificationAbout::default()
         },
     };
-    let mut words = words(told, vars, Vec::new());
+    let mut words = words(told, vars, dates);
     words.is_owner = is_owner;
     words
 }
@@ -749,7 +796,7 @@ pub(crate) async fn prepare_announcement(
 ) -> Result<Option<Prepared>, sqlx::Error> {
     let row = read_one(
         &deps.pool,
-        r#"SELECT "title", "description" FROM "StatusPageAnnouncement"
+        r#"SELECT "title", "description", "showAnnouncementAt" FROM "StatusPageAnnouncement"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         &[notice.resource_id, notice.project_id],
     )
@@ -759,27 +806,37 @@ pub(crate) async fn prepare_announcement(
     };
     let title = text(&row, "title").unwrap_or_default();
     let description = text(&row, "description");
-    let owners = recipients
-        .iter()
-        .map(|recipient| {
-            (
-                recipient.user_id,
-                announcement_words(
-                    deps,
-                    notice.project_id,
-                    notice.resource_id,
-                    &title,
-                    description.as_deref(),
-                    &recipient.page,
-                    Some(recipient.is_owner),
-                ),
-            )
-        })
-        .collect();
+    let show_at: Option<DateTime<Utc>> = row.try_get("showAnnouncementAt").ok().flatten();
+    let scheduled_at = show_at.filter(|at| *at > Utc::now());
+    let mut owners = HashMap::with_capacity(recipients.len());
+    for recipient in recipients {
+        let scheduled_for = match scheduled_at {
+            Some(at) => {
+                let prefs = load_user_locale_prefs(&deps.pool, recipient.user_id).await;
+                Some((at, plain_date_for(at, &prefs)))
+            }
+            None => None,
+        };
+        owners.insert(
+            recipient.user_id,
+            announcement_words(
+                deps,
+                notice.project_id,
+                notice.resource_id,
+                &title,
+                description.as_deref(),
+                &recipient.page,
+                scheduled_for,
+                Some(recipient.is_owner),
+            ),
+        );
+    }
     let otherwise = announcement_pages(&deps.pool, notice.resource_id)
         .await?
         .first()
         .map(|page| {
+            let scheduled_for =
+                scheduled_at.map(|at| (at, plain_date_for(at, &UserLocalePrefs::default())));
             Box::new(announcement_words(
                 deps,
                 notice.project_id,
@@ -787,6 +844,7 @@ pub(crate) async fn prepare_announcement(
                 &title,
                 description.as_deref(),
                 page,
+                scheduled_for,
                 None,
             ))
         });
