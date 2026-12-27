@@ -10,14 +10,15 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::about::{places, Place};
 use super::exception_text::{
     build_exception_failure_mode_key, build_exception_label, build_exception_spike_detail,
     build_new_exception_detail, read_own_code, sanitize_exception_message, ExceptionOwnCodeReading,
     ExceptionSpikeDetail, NewExceptionDetail, EXCEPTION_LABEL_MESSAGE_MAX_LENGTH,
 };
 use super::{
-    clickhouse_time, service_name_of, to_fixed, DetectorContext, InsightCandidate, InsightDetector,
-    EXCEPTION_SPIKE, NEW_EXCEPTION, SEVERITY_HIGH, SEVERITY_MEDIUM,
+    clickhouse_time, to_fixed, DetectorContext, InsightCandidate, InsightDetector, EXCEPTION_SPIKE,
+    NEW_EXCEPTION, SEVERITY_HIGH, SEVERITY_MEDIUM,
 };
 
 /// The error classes that never file an insight: a user's error and an expected denial are
@@ -238,10 +239,10 @@ async fn read_own_code_of(
 /// The evidence of an exception finding (`evidence.exception`).
 fn exception_evidence(
     mut fields: Map<String, Value>,
-    service: Option<(&str, Uuid)>,
+    service_id: Option<Uuid>,
     own_code: Option<&ExceptionOwnCodeReading>,
 ) -> Value {
-    if let Some((_, service_id)) = service {
+    if let Some(service_id) = service_id {
         fields.insert("serviceId".to_string(), json!(service_id.to_string()));
     }
     if let Some(reading) = own_code {
@@ -252,6 +253,11 @@ fn exception_evidence(
         fields.insert("ownCodeFrames".to_string(), json!(reading.own_code_frames));
     }
     json!({ "exception": Value::Object(fields) })
+}
+
+/// Where an exception was raised, as its finding's title ends: ` in payments`.
+fn in_place(place: Option<&Place>) -> String {
+    place.map_or_else(String::new, |place| format!(" in {}", place.name))
 }
 
 fn iso(at: Option<DateTime<Utc>>) -> Option<String> {
@@ -320,28 +326,22 @@ impl InsightDetector for NewExceptionDetector {
 
         let ids: Vec<Uuid> = emitted.iter().map(|mode| mode.representative.id).collect();
         let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
-        let mut service_names: HashMap<Uuid, Option<String>> = HashMap::new();
+        let raised_in: Vec<Uuid> = emitted
+            .iter()
+            .filter_map(|mode| mode.representative.primary_entity_id)
+            .collect();
+        let places = places(ctx.pool, ctx.project_id, &raised_in).await;
 
         let mut candidates = Vec::with_capacity(emitted.len());
         for mode in emitted {
             let Some(severity) = evaluate_new_exception(mode.total_occurrence_count) else {
                 continue;
             };
-            let service = match mode.representative.primary_entity_id {
-                Some(entity_id) => {
-                    let name = match service_names.get(&entity_id) {
-                        Some(known) => known.clone(),
-                        None => {
-                            let name = service_name_of(ctx.pool, entity_id).await;
-                            service_names.insert(entity_id, name.clone());
-                            name
-                        }
-                    };
-                    name.map(|name| (name, entity_id))
-                }
-                None => None,
-            };
-            let service_name = service.as_ref().map(|(name, _)| name.as_str());
+            let place = mode
+                .representative
+                .primary_entity_id
+                .and_then(|id| places.get(&id));
+            let service_id = place.and_then(Place::service_id);
             let label = build_exception_label(
                 mode.representative.exception_type.as_deref(),
                 Some(&mode.safe_message),
@@ -369,16 +369,11 @@ impl InsightDetector for NewExceptionDetector {
             candidates.push(InsightCandidate {
                 insight_type: NEW_EXCEPTION,
                 fingerprint: format!("new-exception:{}", mode.failure_mode_key),
-                title: format!(
-                    "New exception: {label}{}",
-                    service_name
-                        .map(|name| format!(" in {name}"))
-                        .unwrap_or_default()
-                ),
+                title: format!("New exception: {label}{}", in_place(place)),
                 detail_markdown: build_new_exception_detail(&NewExceptionDetail {
                     label: &label,
                     message: &mode.safe_message,
-                    service_name,
+                    place,
                     first_seen_at: mode.first_seen_at,
                     lookback_hours: NEW_EXCEPTION_LOOKBACK_HOURS,
                     total_occurrence_count: mode.total_occurrence_count,
@@ -386,14 +381,10 @@ impl InsightDetector for NewExceptionDetector {
                     own_code: code,
                 }),
                 severity,
-                evidence: exception_evidence(
-                    fields,
-                    service.as_ref().map(|(name, id)| (name.as_str(), *id)),
-                    code,
-                ),
-                service_name: service.as_ref().map(|(name, _)| name.clone()),
+                evidence: exception_evidence(fields, service_id, code),
+                service_name: place.map(|place| place.name.clone()),
                 resource_id: mode.representative.primary_entity_id,
-                telemetry_service_id: service.as_ref().map(|(_, id)| *id),
+                telemetry_service_id: service_id,
                 telemetry_exception_id: Some(mode.representative.id),
                 trace_id: None,
                 metric_name: None,
@@ -662,16 +653,16 @@ impl InsightDetector for ExceptionSpikeDetector {
 
         let ids: Vec<Uuid> = spikes.iter().map(|(exception, ..)| exception.id).collect();
         let own_code = read_own_code_of(ctx.pool, ctx.project_id, &ids).await;
+        let raised_in: Vec<Uuid> = spikes
+            .iter()
+            .filter_map(|(exception, ..)| exception.primary_entity_id)
+            .collect();
+        let places = places(ctx.pool, ctx.project_id, &raised_in).await;
 
         let mut candidates = Vec::with_capacity(spikes.len());
         for (exception, recent, prior, decision) in spikes {
-            let service = match exception.primary_entity_id {
-                Some(entity_id) => service_name_of(ctx.pool, entity_id)
-                    .await
-                    .map(|name| (name, entity_id)),
-                None => None,
-            };
-            let service_name = service.as_ref().map(|(name, _)| name.as_str());
+            let place = exception.primary_entity_id.and_then(|id| places.get(&id));
+            let service_id = place.and_then(Place::service_id);
             let safe_message =
                 sanitize_exception_message(exception.message.as_deref().unwrap_or_default());
             let label = build_exception_label(
@@ -706,14 +697,12 @@ impl InsightDetector for ExceptionSpikeDetector {
                 title: format!(
                     "Exception spike: {label} at {}x normal rate{}",
                     to_fixed(decision.multiplier, 1),
-                    service_name
-                        .map(|name| format!(" in {name}"))
-                        .unwrap_or_default()
+                    in_place(place)
                 ),
                 detail_markdown: build_exception_spike_detail(&ExceptionSpikeDetail {
                     label: &label,
                     message: &safe_message,
-                    service_name,
+                    place,
                     is_dormant_awakening: decision.is_dormant_awakening,
                     recent_window_hours: EXCEPTION_SPIKE_RECENT_WINDOW_HOURS,
                     recent_occurrence_count: recent,
@@ -726,14 +715,10 @@ impl InsightDetector for ExceptionSpikeDetector {
                     own_code: code,
                 }),
                 severity: decision.severity,
-                evidence: exception_evidence(
-                    fields,
-                    service.as_ref().map(|(name, id)| (name.as_str(), *id)),
-                    code,
-                ),
-                service_name: service.as_ref().map(|(name, _)| name.clone()),
+                evidence: exception_evidence(fields, service_id, code),
+                service_name: place.map(|place| place.name.clone()),
                 resource_id: exception.primary_entity_id,
-                telemetry_service_id: service.as_ref().map(|(_, id)| *id),
+                telemetry_service_id: service_id,
                 telemetry_exception_id: Some(exception.id),
                 trace_id: None,
                 metric_name: None,

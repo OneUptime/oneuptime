@@ -712,6 +712,11 @@ async fn upsert_candidate(
     result: &mut UpsertCandidatesResult,
 ) -> Result<UpsertOutcome, sqlx::Error> {
     let title = clamp(&candidate.title, INSIGHT_LONG_TEXT_MAX_LENGTH);
+    let service_name = candidate
+        .service_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(|name| clamp(name, INSIGHT_LONG_TEXT_MAX_LENGTH));
 
     let existing = sqlx::query(
         r#"SELECT "_id", "status", "occurrenceCount", "humanVerdictAt", "lastSeenAt"
@@ -745,6 +750,7 @@ async fn upsert_candidate(
                        "resourceId" = CASE WHEN $8::uuid IS NULL THEN "resourceId" ELSE $8 END,
                        "resourceType" = CASE WHEN $8::uuid IS NULL THEN "resourceType" ELSE $9 END,
                        "dataStoreId" = CASE WHEN $8::uuid IS NULL THEN "dataStoreId" ELSE $10 END,
+                       "serviceName" = COALESCE($11, "serviceName"),
                        "updatedAt" = $2
                    WHERE "_id" = $1"#,
             )
@@ -763,6 +769,7 @@ async fn upsert_candidate(
             .bind(about.map(|about| about.resource_id))
             .bind(about.map(|about| about.kind.as_str()))
             .bind(about.and_then(|about| about.data_store_id))
+            .bind(&service_name)
             .execute(pool)
             .await?;
             result.refreshed += 1;
@@ -815,13 +822,7 @@ async fn upsert_candidate(
     .bind(&title)
     .bind(&candidate.detail_markdown)
     .bind(&candidate.evidence)
-    .bind(
-        candidate
-            .service_name
-            .as_deref()
-            .filter(|name| !name.is_empty())
-            .map(|name| clamp(name, INSIGHT_LONG_TEXT_MAX_LENGTH)),
-    )
+    .bind(&service_name)
     .bind(candidate.telemetry_service_id)
     .bind(candidate.telemetry_exception_id)
     .bind(

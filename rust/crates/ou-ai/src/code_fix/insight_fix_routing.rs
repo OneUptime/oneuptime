@@ -133,8 +133,11 @@ pub async fn route_new_latency_fix(
     if !switches.opens_fixes || switches.traces_fix_on {
         return Ok(None);
     }
+    // Only a service's name finds its repository: a function or a host may be called like one.
     let insight = sqlx::query(
-        r#"SELECT "traceId", "serviceName", "evidence" FROM "AIInsight"
+        r#"SELECT "traceId", "evidence",
+                  CASE WHEN "telemetryServiceId" IS NOT NULL THEN "serviceName" END AS "serviceName"
+             FROM "AIInsight"
             WHERE "_id" = $1 AND "projectId" = $2 AND "insightType" = $3
               AND "status" = 'ActionRequired' AND "fixAiRunId" IS NULL AND "deletedAt" IS NULL"#,
     )
@@ -204,10 +207,11 @@ pub async fn start_waiting_code_fault_fixes(
         return Ok(0);
     };
     let now = Utc::now();
+    // Only a service's name is matched with the project's services when these are ranked.
     let waiting = sqlx::query(
         r#"SELECT "_id", "telemetryExceptionId", "fingerprint", "title", "severity",
-                  "occurrenceCount", "lastSeenAt", "firstSeenAt", "serviceName",
-                  "telemetryServiceId", "evidence"
+                  "occurrenceCount", "lastSeenAt", "firstSeenAt", "telemetryServiceId", "evidence",
+                  CASE WHEN "telemetryServiceId" IS NOT NULL THEN "serviceName" END AS "serviceName"
              FROM "AIInsight"
             WHERE "projectId" = $1 AND "insightType" IN ('NewException', 'ExceptionSpike')
               AND "status" = 'ActionRequired' AND "fixAiRunId" IS NULL

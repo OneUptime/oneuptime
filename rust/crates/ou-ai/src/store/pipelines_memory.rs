@@ -1719,6 +1719,7 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                 severity: rec.severity.clone(),
                 service_name: rec.service_name.clone(),
                 telemetry_service_id: None,
+                resource_id: None,
                 occurrence_count: Some(i64::from(rec.occurrence_count)),
                 first_seen_at: Some(rec.first_seen_at),
                 last_seen_at: Some(rec.last_seen_at),

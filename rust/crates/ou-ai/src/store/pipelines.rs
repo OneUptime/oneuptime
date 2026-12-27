@@ -771,10 +771,13 @@ pub struct AiInsightHighlightRow {
     pub insight_type: String,
     /// Severity.
     pub severity: String,
-    /// Service name, when the insight names one.
+    /// What it is about by name, when the insight names it: a service, or a host, a cluster or
+    /// another resource.
     pub service_name: Option<String>,
     /// Telemetry service UUID, when the insight is attributed to one.
     pub telemetry_service_id: Option<String>,
+    /// The UUID of what it is about, whatever that is.
+    pub resource_id: Option<String>,
     /// How many scans saw it.
     pub occurrence_count: Option<i64>,
     /// First seen timestamp.

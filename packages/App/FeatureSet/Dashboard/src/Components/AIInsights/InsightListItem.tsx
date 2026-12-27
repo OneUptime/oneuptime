@@ -136,16 +136,17 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
 
   /*
    * The one-click investigate deep link (same builder as the detail page's
-   * primary action). List rows never resolve service names — the stored
-   * telemetryServiceId is used when present and the scope otherwise
-   * degrades inside the builder — so rendering the list costs no extra
-   * queries. Null (no affordance) for unknown detector types.
+   * primary action), scoped to what the insight is about by its stored ID,
+   * so rendering the list costs no extra queries. Null (no affordance) for
+   * unknown detector types.
    */
   const investigationLink: AIInsightExplorerLink | null =
     buildInsightInvestigationLink({
       insightType: insight.insightType,
       serviceName: insight.serviceName,
       serviceId: insight.telemetryServiceId?.toString(),
+      resourceType: insight.resourceType,
+      resourceId: insight.resourceId?.toString(),
       telemetryExceptionId: insight.telemetryExceptionId?.toString(),
       metricName: insight.metricName,
       lastSeenAt: insight.lastSeenAt,

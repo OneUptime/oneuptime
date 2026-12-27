@@ -31,6 +31,7 @@ let Links: LinksModule;
 const LAST_SEEN: Date = new Date("2026-08-14T10:00:00.000Z");
 const SERVICE_ID: string = "0195d6c1-0000-7000-8000-000000000001";
 const EXCEPTION_ID: string = "0195d6c1-0000-7000-8000-0000000000ff";
+const RESOURCE_ID: string = "0195d6c1-0000-7000-8000-0000000000aa";
 
 /*
  * OTel names are free-form, so any of these can arrive as a service name,
@@ -556,6 +557,90 @@ describe("buildInsightInvestigationLink — NewException / ExceptionSpike", () =
     expect(query.get("status")).toBe("all");
     expect(query.get("range")).toBeNull();
     expect(link!.dropped).toEqual([]);
+  });
+});
+
+/*
+ * An insight about something else than a service (issue #20532): its explorer
+ * opens on that resource, by its ID. The resource is called like a service
+ * throughout: no link asks for the telemetry of the service of that name.
+ */
+describe("buildInsightInvestigationLink — an insight about a resource that is no service", () => {
+  const cluster: Partial<AIInsightExplorerLinkInput> = {
+    serviceName: "checkout",
+    resourceType: "ProxmoxCluster",
+    resourceId: RESOURCE_ID,
+  };
+
+  test("a spike of error logs opens the cluster's logs", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input(cluster),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["proxmoxClusterId", [RESOURCE_ID]],
+    ]);
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("a slow function opens the function's traces, its name no search of theirs", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        ...cluster,
+        insightType: AIInsightType.TraceLatencyRegression,
+        resourceType: "ServerlessFunction",
+      }),
+    )!;
+    const query: URLSearchParams = queryOf(link.route);
+
+    expect(JSON.parse(query.get("filters")!)).toEqual([
+      ["serverlessFunctionId", RESOURCE_ID],
+    ]);
+    expect(query.get("search")).toBeNull();
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("an exception without its group opens the web application's exceptions", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        ...cluster,
+        insightType: AIInsightType.NewException,
+        resourceType: "RumApplication",
+      }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["rumApplicationId", RESOURCE_ID],
+    ]);
+    expect(link.dropped).toEqual([]);
+  });
+
+  test("a kind the explorers have no filter for goes by its ID alone", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({ ...cluster, resourceType: "NetworkDevice" }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["primaryEntityId", [RESOURCE_ID]],
+    ]);
+  });
+
+  test("the service of that name keeps its own", () => {
+    const link: AIInsightExplorerLink = Links.buildInsightInvestigationLink(
+      input({
+        serviceName: "checkout",
+        serviceId: SERVICE_ID,
+        resourceType: "Service",
+        resourceId: SERVICE_ID,
+      }),
+    )!;
+
+    expect(JSON.parse(queryOf(link.route).get("filters")!)).toEqual([
+      ["severityText", ["Error", "Fatal"]],
+      ["primaryEntityId", [SERVICE_ID]],
+    ]);
   });
 });
 
