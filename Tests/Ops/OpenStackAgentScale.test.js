@@ -30,11 +30,11 @@ describe("a scrape of a very large cloud", () => {
      * batch however large. An instance's series, the longest there is, is about 1.3 KB as JSON
      * (OpenStackScaleBudget.test.ts measures it) and less on the wire.
      */
-    const maximum = config.processors.batch.send_batch_max_size;
+    const batch = config.exporters.otlphttp.sending_queue.batch;
+    const maximum = batch.max_size;
 
-    expect(maximum).toBeGreaterThanOrEqual(
-      config.processors.batch.send_batch_size,
-    );
+    expect(config.processors.batch).toBeUndefined();
+    expect(maximum).toBeGreaterThanOrEqual(batch.min_size);
     expect(maximum * 1300).toBeLessThan(50 * 1024 * 1024);
   });
 
@@ -42,9 +42,7 @@ describe("a scrape of a very large cloud", () => {
     expect(config.processors.memory_limiter.limit_mib).toBe(
       "${env:OPENSTACK_AGENT_MEMORY_LIMIT_MIB}",
     );
-    expect(
-      compose.services["oneuptime-openstack-agent"].environment,
-    ).toContain(
+    expect(compose.services["oneuptime-openstack-agent"].environment).toContain(
       "OPENSTACK_AGENT_MEMORY_LIMIT_MIB=${OPENSTACK_AGENT_MEMORY_LIMIT_MIB:-512}",
     );
   });
@@ -72,9 +70,9 @@ describe("sharing a cloud between agents", () => {
   });
 
   test("an agent that has not been told reads everything, as it always did", () => {
-    expect(
-      compose.services["oneuptime-openstack-agent"].environment,
-    ).toContain("OPENSTACK_AGENT_SERVICES=${OPENSTACK_AGENT_SERVICES:-.*}");
+    expect(compose.services["oneuptime-openstack-agent"].environment).toContain(
+      "OPENSTACK_AGENT_SERVICES=${OPENSTACK_AGENT_SERVICES:-.*}",
+    );
     expect(
       read(
         path.join(AGENT, "systemd", "oneuptime-openstack-agent-native.service"),
@@ -130,8 +128,8 @@ describe("sharing a cloud between agents", () => {
 describe("the database path", () => {
   const database = compose.services["openstack-database-exporter"];
   const workers = compose.services["openstack-worker-state-exporter"];
-  const jobs = config.receivers["prometheus/database-exporter"].config
-    .scrape_configs;
+  const jobs =
+    config.receivers["prometheus/database-exporter"].config.scrape_configs;
   const job = (name) => {
     return jobs.find((candidate) => {
       return candidate.job_name === name;
@@ -182,7 +180,9 @@ describe("the database path", () => {
       expect(install).toContain(name);
     }
 
-    expect(install).toContain('for name in $VERY_LARGE_CLOUD_NAMES $AI_AGENT_NAMES; do');
+    expect(install).toContain(
+      "for name in $VERY_LARGE_CLOUD_NAMES $AI_AGENT_NAMES; do",
+    );
   });
 
   test("the docs and the README start what a re-run of the installer starts", () => {
@@ -287,7 +287,11 @@ describe("the database path", () => {
   });
 
   test.each([
-    ["oneuptime-openstack-worker-states", "compute", "openstack_nova_agent_state"],
+    [
+      "oneuptime-openstack-worker-states",
+      "compute",
+      "openstack_nova_agent_state",
+    ],
     [
       "oneuptime-openstack-storage-pools",
       "volume",
@@ -344,9 +348,7 @@ describe("the database path", () => {
      */
     expect(off).not.toContain("--disable-metric=nova-current_workload");
 
-    expect(workers.image).toBe(
-      compose.services["openstack-exporter"].image,
-    );
+    expect(workers.image).toBe(compose.services["openstack-exporter"].image);
   });
 
   test("goes through the same pipeline as everything else", () => {

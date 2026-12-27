@@ -244,7 +244,7 @@ OneUptime también escribe las tasas de swap con las que evalúa cada VM y cada 
 
 ### Estado de encendido de las VM
 
-El receptor no envía ninguna métrica de estado de encendido para una VM. Envía `vcenter.vm.cpu.*` **solo para VM encendidas**, así que OneUptime deduce el estado de lo que llegó en cada recopilación: una VM que informó métricas de CPU está **Encendido**; una que solo informó uso de memoria y disco está **Apagado** (o suspendida: vSphere no distingue aquí entre ambas). Las plantillas de VM no tienen estado de encendido. Esto lee **una recopilación entera a la vez**, por eso el procesador `batch` incluido tiene un `send_batch_size` grande y, a propósito, ningún `send_batch_max_size`: una recopilación repartida en dos exportaciones pondría a cero los recuentos del inventario y "apagaría" VM. Mantén los ajustes de batch tal como vienen.
+El receptor no envía ninguna métrica de estado de encendido para una VM. Envía `vcenter.vm.cpu.*` **solo para VM encendidas**, así que OneUptime deduce el estado de lo que llegó en cada recopilación: una VM que informó métricas de CPU está **Encendido**; una que solo informó uso de memoria y disco está **Apagado** (o suspendida: vSphere no distingue aquí entre ambas). Las plantillas de VM no tienen estado de encendido. Esto lee **una recopilación entera a la vez**, por eso `sending_queue.batch` incluido en el exportador tiene un `min_size` grande y, a propósito, `max_size: 0` (sin límite): una recopilación repartida en dos exportaciones pondría a cero los recuentos del inventario y "apagaría" VM. Mantén los ajustes de batch tal como vienen.
 
 ## El vCenter en OneUptime
 
@@ -547,7 +547,7 @@ El rol Read-Only se asignó en el objeto vCenter sin **Propagate to children**, 
 :::
 
 :::details Todas las VM aparecen apagadas
-El estado de encendido de una VM se deduce de los puntos de datos `vcenter.vm.cpu.*` que llegan en la misma recopilación que sus puntos de datos de memoria y disco (consulta [Estado de encendido de las VM](#estado-de-encendido-de-las-vm)). Si cambiaste el procesador `batch` y añadiste un `send_batch_max_size`, un inventario grande se reparte entre varias exportaciones y los puntos de datos de CPU llegan en otra solicitud distinta del resto: vuelve a poner los ajustes de batch incluidos.
+El estado de encendido de una VM se deduce de los puntos de datos `vcenter.vm.cpu.*` que llegan en la misma recopilación que sus puntos de datos de memoria y disco (consulta [Estado de encendido de las VM](#estado-de-encendido-de-las-vm)). Si cambiaste `sending_queue.batch` y pusiste un `max_size` distinto de cero, un inventario grande se reparte entre varias exportaciones y los puntos de datos de CPU llegan en otra solicitud distinta del resto: vuelve a poner los ajustes de batch incluidos.
 :::
 
 :::details Un host muestra No responde o No se informa uso

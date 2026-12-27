@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "新增 {{template}} 範本後，每次輪詢也會讀取此裝置的健康狀況（如 CPU、記憶體和溫度），顯示在它的指標頁面上。它已收集的內容不會改變。",
   "Add them by hand or import a file.": "手動新增，或匯入一個檔案。",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "將這些行加入 Collector 的設定。只有 {{connector}} 是新增的：寫著 {{receiver}}、{{processor}} 或 {{exporter}} 的地方，請保留您的設定中已在使用的名稱。",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "將這些行加入 Collector 的設定。只有 {{connector}} 是新增的：寫著 {{receiver}} 或 {{exporter}} 的地方，請保留您的設定中已在使用的名稱。",
   "Add these rows": "新增這些列",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "將以下內容加入 `requirements.txt`，並加上 `opentelemetry-bootstrap -a requirements` 為應用程式輸出的檢測套件：",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "請在您的 DNS 供應商處新增這兩筆記錄，讓 {{domain}} 指向您的儀表板。",

@@ -285,7 +285,7 @@ Dell のエクスポーターはホストもレプリケーションセッショ
 - **ボリュームごととホストごとのレイテンシは 3 つのディメンションを残します**。各ボリュームとホストは、最大 16 の `dimension` に分けてレイテンシをエクスポートします。`metric_relabel_configs` ルールが `usec_per_read_op`、`usec_per_write_op`、`usec_per_mirrored_write_op` を残し、QoS のレート制限、キュー、SAN、サービス時間の内訳を落とします。この内訳は大きなアレイのシリーズ数を何倍にもするためです。`purefa_array_performance_latency_usec` のアレイ全体の内訳は残ります。ボリュームごとの内訳も残すには、このルールを削除します。
 - **API トークンは Bearer トークンです**。ネイティブの設定はそれをアレイ自体に送ります。エクスポーターの設定は Compose ネットワーク上でのみエクスポーターに送り、エクスポーターのポートが公開されることはありません。
 - **PowerStore は 5 分ごと**。Dell のエクスポーターはクラスターの各パーツを `/metrics/<cluster>/<part>` で提供します。設定は `cluster` (ハートビート) を 60 秒ごとに、`appliance`、`capacity`、`hardware`、`port`、`volume`、`volumeGroup`、`nas`、`file` を 5 分ごとに読み取ります。PowerStore がこれらを 5 分間のサンプルで算出するためです。
-- **`send_batch_max_size` はありません**。OneUptime はリクエストごとに 1 回のスクレイプ全体からインベントリを再構築するため、同梱の `batch` プロセッサーはスクレイプを複数のエクスポートに分割しません。batch の設定は同梱のままにしてください。
+- **バッチサイズ上限なし (`max_size: 0`)**。OneUptime はリクエストごとに 1 回のスクレイプ全体からインベントリを再構築するため、エクスポーターの同梱の `sending_queue.batch` が 1 回のスクレイプを複数のエクスポートに分割することはありません。batch の設定は同梱のままにしてください。
 - **ONTAP: Harvest がクラスターをポーリングし、Collector が Harvest をスクレイプします**。Harvest はクラスターの構成と状態を 3 分ごと、パフォーマンスを毎分 (レイテンシは 1 操作あたりのマイクロ秒、操作数とバイト数は毎秒)、EMS イベントを 3 分ごとに読み取り、すべての最新の値を `netapp-harvest:12990` で提供します。Collector はそれを 60 秒ごとに `scrape_endpoint: harvest` のラベル付きでスクレイプします。3 つの `netapp-harvest-*.yaml` ファイルは、Harvest の読み取り対象を OneUptime が読むものに限定します。Harvest 自身の `netapp_metadata_*` シリーズは、どのオブジェクトを完全に一覧表示したかを示すため、削除されたボリュームはインベントリから消え、Harvest が読み取れなかったオブジェクトは最後の数を保ちます。Collector は Harvest 自身の測定値とディスクごとのパフォーマンスのシリーズを破棄し、各 SnapMirror 関係のスケジュールを `netapp_snapmirror_schedule_seconds` (1 時間ごとのスケジュールは 3600) に変換します。SnapMirror Behind Schedule は、これと遅延を比較します。
 
 ## エージェントが収集するもの

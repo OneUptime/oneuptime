@@ -40,7 +40,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes\n        - resource\n        - transform/severity\n(?:        #[^\n]*\n)*        - batch\n      exporters:\n        - otlp_http$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes\n        - resource\n        - transform/severity\n(?:        #[^\n]*\n)*      exporters:\n        - otlp_http$'
 
   - it: runs it nowhere else, since only the logs pipeline carries objects
     template: templates/configmap-deployment.yaml

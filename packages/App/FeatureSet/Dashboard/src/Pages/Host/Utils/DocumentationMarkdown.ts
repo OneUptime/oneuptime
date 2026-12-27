@@ -10,7 +10,6 @@ import {
 import { getKubernetesSetupGuide } from "../../Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
-  HOST_COLLECTOR_BATCH,
   HOST_COLLECTOR_DISK_EXCLUSION,
   HOST_COLLECTOR_EXPORTER_BOUNDS,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
@@ -189,11 +188,11 @@ const HOST_GUIDE_CLOUD_DETECTION_PROCESSOR: string = "resourcedetection/cloud";
 
 /*
  * The config's metrics pipeline, with a fragment's own processor, if it has
- * one, before the batch. The memory limit comes first, as in OneUptime's
- * default (#12487). A fragment's pipeline replaces the config's, so it
- * names every processor the config's does: without memory_limiter the
- * collector's memory grows without bound again while OneUptime is away,
- * and without the cloud's detection the host loses its link to its VM.
+ * one. The memory limit comes first, as in OneUptime's default (#12487). A
+ * fragment's pipeline replaces the config's, so it names every processor the
+ * config's does: without memory_limiter the collector's memory grows without
+ * bound again while OneUptime is away, and without the cloud's detection the
+ * host loses its link to its VM.
  */
 function getGuidePipelineProcessors(own?: string): string {
   const processors: Array<string> = [
@@ -206,8 +205,6 @@ function getGuidePipelineProcessors(own?: string): string {
   if (own) {
     processors.push(own);
   }
-
-  processors.push("batch");
 
   return `[${processors.join(", ")}]`;
 }
@@ -294,7 +291,6 @@ ${getHostCollectorCloudDetection(HOST_GUIDE_CLOUD_DETECTION_PROCESSOR)}
       - key: oneuptime.agent.version
         value: "${HOST_COLLECTOR_VERSION}"
         action: upsert
-${HOST_COLLECTOR_BATCH}
 
 exporters:
   otlphttp/oneuptime:
@@ -944,7 +940,7 @@ function Format-YamlValue($value) {
 "@`,
 )}
 
-It prints one processor entry, already indented. Add it inside the \`processors:\` block your \`config.yaml\` already has — alongside \`memory_limiter:\`, \`resourcedetection:\`, \`resourcedetection/cloud:\`, \`resource:\` and \`batch:\`, not as a second \`processors:\` key — then name it in the metrics pipeline:
+It prints one processor entry, already indented. Add it inside the \`processors:\` block your \`config.yaml\` already has — alongside \`memory_limiter:\`, \`resourcedetection:\`, \`resourcedetection/cloud:\` and \`resource:\`, not as a second \`processors:\` key — then name it in the metrics pipeline:
 
 ${codeBlock("yaml", HARDWARE_PIPELINE)}
 

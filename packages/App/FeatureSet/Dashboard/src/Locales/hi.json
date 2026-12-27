@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "{{template}} टेम्पलेट जोड़ें, और हर पोल इस डिवाइस का स्वास्थ्य भी पढ़ेगा, जैसे CPU, मेमोरी और तापमान, इसके मेट्रिक्स पेज के लिए। जो यह पहले से इकट्ठा करता है, उसमें कुछ नहीं बदलता।",
   "Add them by hand or import a file.": "इन्हें हाथ से जोड़ें या कोई फ़ाइल आयात करें।",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "इन पंक्तियों को अपने कलेक्टर के कॉन्फ़िग में जोड़ें। केवल {{connector}} नया है: जहाँ {{receiver}}, {{processor}} या {{exporter}} लिखा है, वहाँ वही नाम रखें जो आपका कॉन्फ़िग पहले से इस्तेमाल करता है।",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "इन पंक्तियों को अपने कलेक्टर के कॉन्फ़िग में जोड़ें। केवल {{connector}} नया है: जहाँ {{receiver}} या {{exporter}} लिखा है, वहाँ वही नाम रखें जो आपका कॉन्फ़िग पहले से इस्तेमाल करता है।",
   "Add these rows": "ये पंक्तियाँ जोड़ें",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "इन्हें `requirements.txt` में जोड़ें, साथ में वे इंस्ट्रुमेंटेशन पैकेज भी जो `opentelemetry-bootstrap -a requirements` ऐप के लिए दिखाता है:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "{{domain}} को आपके डैशबोर्ड की ओर इंगित करने के लिए अपने DNS प्रदाता पर ये दो रिकॉर्ड जोड़ें।",

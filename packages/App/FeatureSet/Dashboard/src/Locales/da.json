@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "Tilføj skabelonen {{template}}, så læser hver polling også denne enheds tilstand, f.eks. CPU, hukommelse og temperatur, til dens side Metrikker. Intet af det, den allerede indsamler, ændres.",
   "Add them by hand or import a file.": "Tilføj dem manuelt, eller importér en fil.",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "Tilføj disse linjer til din collectors konfiguration. Kun {{connector}} er nyt: Hvor der står {{receiver}}, {{processor}} eller {{exporter}}, beholder du de navne, din konfiguration allerede bruger.",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "Tilføj disse linjer til din collectors konfiguration. Kun {{connector}} er nyt: Hvor der står {{receiver}} eller {{exporter}}, beholder du de navne, din konfiguration allerede bruger.",
   "Add these rows": "Tilføj disse rækker",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "Føj disse til `requirements.txt` sammen med de instrumenteringspakker, som `opentelemetry-bootstrap -a requirements` udskriver for appen:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "Tilføj disse to poster hos din DNS-udbyder, så {{domain}} peger på dit dashboard.",

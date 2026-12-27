@@ -650,12 +650,28 @@ describe("powerstore-syslog.yaml", () => {
           "transform/powerstore-record",
           "transform/powerstore-alert-severity",
           "resource",
-          "batch",
         ],
         exporters: ["otlphttp"],
       },
     });
-    expect(parsed.exporters).toEqual(yaml.load(agentText(CONFIG)).exporters);
+    const metricsExporter = yaml.load(agentText(CONFIG)).exporters.otlphttp;
+    expect(parsed.exporters).toEqual({
+      otlphttp: {
+        ...metricsExporter,
+        sending_queue: {
+          enabled: true,
+          num_consumers: 4,
+          sizer: "bytes",
+          queue_size: 33554432,
+          batch: {
+            sizer: "items",
+            flush_timeout: "5s",
+            min_size: 8192,
+            max_size: 0,
+          },
+        },
+      },
+    });
     expect(parsed.processors.resource).toEqual(
       yaml.load(agentText(CONFIG)).processors.resource,
     );

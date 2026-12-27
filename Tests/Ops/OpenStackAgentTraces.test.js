@@ -101,10 +101,14 @@ describe("the collector's config", () => {
     const processors = PIPELINE.processors;
 
     expect(processors[0]).toBe("memory_limiter");
-    expect(
-      processors.indexOf("attributes/what-a-call-was-handed"),
-    ).toBeLessThan(processors.indexOf("batch"));
-    expect(processors[processors.length - 1]).toBe("batch");
+    expect(processors).toContain("attributes/what-a-call-was-handed");
+    expect(processors).not.toContain("batch");
+    expect(CONFIG.exporters.otlphttp.sending_queue.batch).toEqual({
+      sizer: "items",
+      flush_timeout: "5s",
+      min_size: 1024,
+      max_size: 4096,
+    });
   });
 
   test("Nova's object calls go, but for one that failed, and nothing else does", () => {
@@ -119,10 +123,10 @@ describe("the collector's config", () => {
     }
 
     expect(PIPELINE.processors).toContain("filter/nova-object-calls");
-    // Before the batch, so a dropped span costs nothing past this point.
+    // Before resource stamping and export, so a dropped span costs nothing past this point.
     expect(
       PIPELINE.processors.indexOf("filter/nova-object-calls"),
-    ).toBeLessThan(PIPELINE.processors.indexOf("batch"));
+    ).toBeLessThan(PIPELINE.processors.indexOf("resource"));
   });
 
   test("it says which cloud, region and machine, which the driver never does", () => {
@@ -159,9 +163,9 @@ describe("the collector's config", () => {
     expect(CONFIG.exporters.otlphttp.headers["x-oneuptime-token"]).toBe(
       "${env:ONEUPTIME_INGESTION_KEY}",
     );
-    expect(
-      CONFIG.exporters.otlphttp.headers["x-oneuptime-ingestion-key"],
-    ).toBe("${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}");
+    expect(CONFIG.exporters.otlphttp.headers["x-oneuptime-ingestion-key"]).toBe(
+      "${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}",
+    );
   });
 
   test("the OTLP address is not a default anyone could widen by accident", () => {

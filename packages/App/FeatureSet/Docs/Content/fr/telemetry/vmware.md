@@ -244,7 +244,7 @@ OneUptime écrit aussi les débits de swap selon lesquels il évalue chaque VM e
 
 ### État d'alimentation des VM
 
-Le récepteur n'envoie aucune métrique d'état d'alimentation pour une VM. Il envoie `vcenter.vm.cpu.*` **uniquement pour les VM allumées** : OneUptime déduit donc l'état de ce qui est arrivé dans chaque collecte. Une VM qui a remonté des métriques CPU est **Powered on** ; une VM qui n'a remonté que l'utilisation mémoire et disque est **Hors tension** (ou suspendue : vSphere ne distingue pas les deux ici). Les modèles de VM n'ont pas d'état d'alimentation. Cela lit **une collecte entière à la fois**, c'est pourquoi le processeur `batch` fourni a un grand `send_batch_size` et, à dessein, aucun `send_batch_max_size` : une collecte répartie sur deux exports remettrait à zéro les comptages d'inventaire et ferait passer des VM à « éteintes ». Conservez les réglages de batch tels que livrés.
+Le récepteur n'envoie aucune métrique d'état d'alimentation pour une VM. Il envoie `vcenter.vm.cpu.*` **uniquement pour les VM allumées** : OneUptime déduit donc l'état de ce qui est arrivé dans chaque collecte. Une VM qui a remonté des métriques CPU est **Powered on** ; une VM qui n'a remonté que l'utilisation mémoire et disque est **Hors tension** (ou suspendue : vSphere ne distingue pas les deux ici). Les modèles de VM n'ont pas d'état d'alimentation. Cela lit **une collecte entière à la fois**, c'est pourquoi le `sending_queue.batch` fourni sur l'exportateur a un grand `min_size` et, à dessein, `max_size: 0` (sans plafond) : une collecte répartie sur deux exports remettrait à zéro les comptages d'inventaire et ferait passer des VM à « éteintes ». Conservez les réglages de batch tels que livrés.
 
 ## Le vCenter dans OneUptime
 
@@ -547,7 +547,7 @@ Le rôle Read-Only a été attribué sur l'objet vCenter sans **Propagate to chi
 :::
 
 :::details Toutes les VM apparaissent éteintes
-L'état d'alimentation d'une VM est déduit des points de données `vcenter.vm.cpu.*` qui arrivent dans la même collecte que ses points de données mémoire et disque (voir [État d'alimentation des VM](#état-dalimentation-des-vm)). Si vous avez modifié le processeur `batch` et ajouté un `send_batch_max_size`, un grand inventaire est réparti sur plusieurs exports et les points de données CPU arrivent dans une autre requête que le reste : remettez les réglages de batch fournis.
+L'état d'alimentation d'une VM est déduit des points de données `vcenter.vm.cpu.*` qui arrivent dans la même collecte que ses points de données mémoire et disque (voir [État d'alimentation des VM](#état-dalimentation-des-vm)). Si vous avez modifié `sending_queue.batch` et défini un `max_size` non nul, un grand inventaire est réparti sur plusieurs exports et les points de données CPU arrivent dans une autre requête que le reste : remettez les réglages de batch fournis.
 :::
 
 :::details Un hôte affiche Ne répond pas ou Aucune utilisation signalée

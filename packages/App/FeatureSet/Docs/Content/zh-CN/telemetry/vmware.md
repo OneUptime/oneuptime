@@ -244,7 +244,7 @@ OneUptime 还会根据接收器发送的数据，写入它用来判断每个 VM 
 
 ### VM 电源状态
 
-接收器不会发送 VM 的电源状态指标。它 **只为已开机的 VM** 发送 `vcenter.vm.cpu.*`，因此 OneUptime 会根据每次收集中到达的内容推断状态：报告了 CPU 指标的 VM 为 **Powered on**；只报告了内存和磁盘使用量的 VM 为 **已关机**（或已挂起：vSphere 在这里不区分两者）。VM 模板没有电源状态。这种推断 **一次读取一整次收集**，所以随附的 `batch` 处理器设置了很大的 `send_batch_size`，并且有意不设置 `send_batch_max_size`：一次收集如果被拆分到两次导出中，就会把清单计数清零并把 VM“关机”。请保持随附的 batch 设置不变。
+接收器不会发送 VM 的电源状态指标。它 **只为已开机的 VM** 发送 `vcenter.vm.cpu.*`，因此 OneUptime 会根据每次收集中到达的内容推断状态：报告了 CPU 指标的 VM 为 **Powered on**；只报告了内存和磁盘使用量的 VM 为 **已关机**（或已挂起：vSphere 在这里不区分两者）。VM 模板没有电源状态。这种推断 **一次读取一整次收集**，所以导出器随附的 `sending_queue.batch` 设置了很大的 `min_size`，并且有意设置了 `max_size: 0`（无上限）：一次收集如果被拆分到两次导出中，就会把清单计数清零并把 VM“关机”。请保持随附的 batch 设置不变。
 
 ## OneUptime 中的 vCenter
 
@@ -547,7 +547,7 @@ Read-Only 角色是在没有 **Propagate to children** 的情况下授予 vCente
 :::
 
 :::details 所有 VM 都显示为已关机
-VM 的电源状态是根据与其内存和磁盘数据点在同一次收集中到达的 `vcenter.vm.cpu.*` 数据点推断的（参见 [VM 电源状态](#vm-电源状态)）。如果你修改了 `batch` 处理器并添加了 `send_batch_max_size`，大型清单就会被拆分到多次导出中，CPU 数据点会落到与其余数据不同的请求里：请恢复随附的 batch 设置。
+VM 的电源状态是根据与其内存和磁盘数据点在同一次收集中到达的 `vcenter.vm.cpu.*` 数据点推断的（参见 [VM 电源状态](#vm-电源状态)）。如果你修改了 `sending_queue.batch` 并设置了非零的 `max_size`，大型清单就会被拆分到多次导出中，CPU 数据点会落到与其余数据不同的请求里：请恢复随附的 batch 设置。
 :::
 
 :::details 主机显示无响应或未报告使用量

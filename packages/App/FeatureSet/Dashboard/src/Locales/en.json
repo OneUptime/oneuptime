@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.",
   "Add them by hand or import a file.": "Add them by hand or import a file.",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.",
   "Add these rows": "Add these rows",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "Add these two records at your DNS provider to point {{domain}} to your dashboard.",

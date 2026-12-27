@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Añádelo al pipeline `logs`, antes de `batch`.
+Añádelo al pipeline `logs`.
 
 ## Endpoints y la regla del propietario único
 
@@ -672,7 +672,7 @@ Agrupar por `server.address` no vincula nada: agrupa por `oneuptime.database.ser
 
 ### Sobre qué alertar
 
-Gauges con umbral (conexiones frente a su límite, memoria, retraso de replicación, tasa de aciertos de caché, sesiones bloqueadas) o una proporción entre dos gauges del mismo scrape. Un contador acumulativo (consultas lentas, interbloqueos, conexiones rechazadas, desalojos) solo crece y los monitores no tienen función de tasa, así que un umbral sobre su valor en bruto se dispara una vez y nunca se recupera; la pestaña **Métricas** lo representa igualmente como tasa. Para alertar sobre uno, conviértelo en deltas en el colector con un procesador `cumulativetodelta`: cada punto pasa a ser el aumento desde el anterior, y una suma sobre la ventana del monitor le aplica el umbral. En el `otel-collector-config.yaml` del agente, añade el procesador y ponlo en el pipeline `metrics` antes de `batch`:
+Gauges con umbral (conexiones frente a su límite, memoria, retraso de replicación, tasa de aciertos de caché, sesiones bloqueadas) o una proporción entre dos gauges del mismo scrape. Un contador acumulativo (consultas lentas, interbloqueos, conexiones rechazadas, desalojos) solo crece y los monitores no tienen función de tasa, así que un umbral sobre su valor en bruto se dispara una vez y nunca se recupera; la pestaña **Métricas** lo representa igualmente como tasa. Para alertar sobre uno, conviértelo en deltas en el colector con un procesador `cumulativetodelta`: cada punto pasa a ser el aumento desde el anterior, y una suma sobre la ventana del monitor le aplica el umbral. En el `otel-collector-config.yaml` del agente, añade el procesador y ponlo en el pipeline `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Enumera solo los contadores sobre los que alertas: a partir de entonces, los gráficos de la base de datos muestran esas métricas por intervalo. Una actualización sustituye la configuración y conserva tu copia editada junto a ella (consulta [Actualizar y desinstalar](#actualizar-y-desinstalar)), así que vuelve a aplicar el cambio después.

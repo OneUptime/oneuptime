@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Fügen Sie ihn der `logs`-Pipeline hinzu, vor `batch`.
+Fügen Sie ihn der `logs`-Pipeline hinzu.
 
 ## Endpunkte und die Ein-Eigentümer-Regel
 
@@ -672,7 +672,7 @@ Nach `server.address` zu gruppieren verknüpft nichts: Gruppieren Sie nach `oneu
 
 ### Worauf Sie warnen sollten
 
-Schwellenwert-Gauges – Verbindungen gegenüber ihrem Limit, Speicher, Replikationsverzögerung, Cache-Trefferquote, blockierte Sitzungen – oder ein Verhältnis zweier Gauges aus demselben Scrape. Ein kumulativer Zähler (langsame Abfragen, Deadlocks, abgelehnte Verbindungen, Verdrängungen) wächst nur, und Monitore haben keine Ratenfunktion, daher löst ein Schwellenwert auf seinen Rohwert einmal aus und klingt nie ab; der Tab **Metriken** stellt ihn trotzdem als Rate dar. Um auf einen zu warnen, wandeln Sie ihn im Collector mit einem `cumulativetodelta`-Processor in Deltas um – jeder Punkt ist dann der Zuwachs seit dem vorigen, und eine Summe über das Fenster des Monitors setzt die Schwelle. Fügen Sie in der `otel-collector-config.yaml` des Agents den Processor hinzu und setzen Sie ihn in der `metrics`-Pipeline vor `batch`:
+Schwellenwert-Gauges – Verbindungen gegenüber ihrem Limit, Speicher, Replikationsverzögerung, Cache-Trefferquote, blockierte Sitzungen – oder ein Verhältnis zweier Gauges aus demselben Scrape. Ein kumulativer Zähler (langsame Abfragen, Deadlocks, abgelehnte Verbindungen, Verdrängungen) wächst nur, und Monitore haben keine Ratenfunktion, daher löst ein Schwellenwert auf seinen Rohwert einmal aus und klingt nie ab; der Tab **Metriken** stellt ihn trotzdem als Rate dar. Um auf einen zu warnen, wandeln Sie ihn im Collector mit einem `cumulativetodelta`-Processor in Deltas um – jeder Punkt ist dann der Zuwachs seit dem vorigen, und eine Summe über das Fenster des Monitors setzt die Schwelle. Fügen Sie in der `otel-collector-config.yaml` des Agents den Processor hinzu und setzen Sie ihn in der `metrics`-Pipeline ein:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Führen Sie nur die Zähler auf, auf die Sie warnen: Von da an zeigen die Diagramme der Datenbank diese Metriken pro Intervall. Ein Update ersetzt die Konfiguration und bewahrt Ihre bearbeitete Kopie daneben auf (siehe [Aktualisieren und deinstallieren](#aktualisieren-und-deinstallieren)); wenden Sie die Änderung danach also erneut an.

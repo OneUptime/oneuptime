@@ -201,25 +201,28 @@ properties:
                   detectors: [env, azurecontainerapps]
                   timeout: 2s
                   override: false
-                batch: {}
               exporters:
                 otlphttp/oneuptime:
                   endpoint: https://oneuptime.com/otlp
                   headers:
                     x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                  sending_queue:
+                    sizer: items
+                    queue_size: 100000
+                    batch: {}
               service:
                 pipelines:
                   traces:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
                   metrics:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
                   logs:
                     receivers: [otlp]
-                    processors: [resourcedetection, batch]
+                    processors: [resourcedetection]
                     exporters: [otlphttp/oneuptime]
         resources:
           cpu: 0.25

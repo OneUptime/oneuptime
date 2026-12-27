@@ -60,7 +60,6 @@ const PROCESSORS = [
   "resource",
   "transform/xen-orchestra",
   "filter/xcp-ng-pool-only",
-  "batch",
 ];
 
 function read(relativePath) {
@@ -415,9 +414,15 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
   });
 
   test("never splits a scrape across exports", () => {
-    const { batch } = config().processors;
-    expect(batch).toEqual({ timeout: "10s", send_batch_size: 8192 });
-    expect(configText()).toContain("deliberately NO send_batch_max_size");
+    const parsed = config();
+    expect(parsed.processors.batch).toBeUndefined();
+    expect(parsed.exporters.otlp_http.sending_queue.batch).toEqual({
+      sizer: "items",
+      flush_timeout: "10s",
+      min_size: 8192,
+      max_size: 0,
+    });
+    expect(configText()).toContain("deliberately 0 (no cap)");
   });
 
   test("runs one metrics pipeline, in the order each step needs, into OneUptime", () => {
@@ -434,8 +439,9 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
     });
     /*
      * By its type, not the otlphttp alias collector 0.165.0 warns about.
-     * Bounded as #11752 bounds the other agents' exporters, with a queue of
-     * 64 requests: each is a whole scrape (#12456).
+     * Bounded as #11752 bounds the other agents' exporters, with a 64 MiB
+     * byte-sized queue and exporter-level batching (max_size 0 so each
+     * scrape stays whole, #18802).
      */
     expect(parsed.exporters).toEqual({
       otlp_http: {
@@ -451,7 +457,14 @@ describe("agents/XcpNgAgent/otel-collector-config.yaml", () => {
         sending_queue: {
           enabled: true,
           num_consumers: 4,
-          queue_size: 64,
+          sizer: "bytes",
+          queue_size: 67108864,
+          batch: {
+            sizer: "items",
+            flush_timeout: "10s",
+            min_size: 8192,
+            max_size: 0,
+          },
         },
         headers: {
           "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",

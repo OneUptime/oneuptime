@@ -217,20 +217,20 @@ describe.each(AGENTS)("%s: every receiver has a source", (agent) => {
     expect([...used].sort()).toEqual(Object.keys(config.processors).sort());
   });
 
-  test("bounds memory_limiter, batch max size, exporter retry, and sending_queue", () => {
+  test("bounds memory_limiter, exporter batching, exporter retry, and sending_queue", () => {
     expect(config.processors.memory_limiter.check_interval).toBe("1s");
-    expect(config.processors.batch.send_batch_max_size).toBe(4096);
+    expect(config.processors.batch).toBeUndefined();
     expect(config.exporters.otlphttp.compression).toBe("gzip");
     expect(config.exporters.otlphttp.sending_queue).toEqual({
       enabled: true,
       num_consumers: 4,
-      queue_size: 512,
-      // Only splits what is larger: with no smallest size, nothing waits.
+      sizer: "bytes",
+      queue_size: 64 * 1024 * 1024,
       batch: {
-        flush_timeout: "1s",
-        min_size: 0,
-        max_size: 32 * 1024 * 1024,
         sizer: "bytes",
+        flush_timeout: "10s",
+        min_size: 512 * 1024,
+        max_size: 32 * 1024 * 1024,
       },
     });
     expect(config.exporters.otlphttp.retry_on_failure).toEqual({
@@ -470,7 +470,18 @@ describe.each(AGENT_COLLECTOR_CONFIGS)(
       }
     });
 
-    test("the exporter compresses, gives a request 30s, retries it for 2 minutes at most, and queues a bounded number of requests", () => {
+    test("never configures the deprecated batch processor", () => {
+      expect(config.processors.batch).toBeUndefined();
+
+      for (const [name, pipeline] of Object.entries(config.service.pipelines)) {
+        expect({
+          name,
+          hasBatch: pipeline.processors.includes("batch"),
+        }).toEqual({ name, hasBatch: false });
+      }
+    });
+
+    test("the exporter compresses, gives a request 30s, retries it for 2 minutes at most, and queues a byte-bounded batch", () => {
       const exporters = otlpExporters(config);
       expect(exporters.length).toBeGreaterThan(0);
 
@@ -496,27 +507,35 @@ describe.each(AGENT_COLLECTOR_CONFIGS)(
           name,
           enabled: exporter.sending_queue.enabled,
           consumers: exporter.sending_queue.num_consumers,
-        }).toEqual({ name, enabled: true, consumers: 4 });
+          sizer: exporter.sending_queue.sizer,
+        }).toEqual({ name, enabled: true, consumers: 4, sizer: "bytes" });
         expect(exporter.sending_queue.queue_size).toBeGreaterThan(0);
-        expect(exporter.sending_queue.queue_size).toBeLessThanOrEqual(512);
+        expect(exporter.sending_queue.queue_size).toBeLessThanOrEqual(
+          64 * 1024 * 1024,
+        );
+        expect(exporter.sending_queue.batch).toBeDefined();
+        expect(exporter.sending_queue.batch.flush_timeout).toMatch(/^\d+s$/);
+        expect(exporter.sending_queue.batch.min_size).toBeGreaterThan(0);
+        expect(exporter.sending_queue.batch.max_size).toBeGreaterThanOrEqual(0);
       }
     });
 
     /*
-     * A batch with no send_batch_max_size is never split, so each request
-     * is a whole scrape (8,192 points and more, on purpose: OneUptime reads
-     * an inventory from one whole scrape), and the queue holds fewer.
+     * A batch with max_size: 0 is never split, so each request is a whole
+     * scrape (8,192 points and more, on purpose: OneUptime reads an
+     * inventory from one whole scrape), and the byte-sized queue bounds how
+     * much sits in memory while OneUptime cannot be reached.
      */
-    test("a config that sends whole scrapes queues at most 256 of them", () => {
-      if (config.processors.batch.send_batch_max_size !== undefined) {
-        return;
-      }
-
+    test("a config that sends whole scrapes caps its byte-sized queue to at most 64 MiB", () => {
       for (const [name, exporter] of otlpExporters(config)) {
+        if (exporter.sending_queue.batch.max_size !== 0) {
+          continue;
+        }
         expect({
           name,
-          queue: exporter.sending_queue.queue_size <= 256,
-        }).toEqual({ name, queue: true });
+          sizer: exporter.sending_queue.sizer,
+          queue: exporter.sending_queue.queue_size <= 64 * 1024 * 1024,
+        }).toEqual({ name, sizer: "bytes", queue: true });
       }
     });
   },

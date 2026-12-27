@@ -589,14 +589,17 @@ describe("agent-restarts-increase-behaviour.sh: what it feeds the collector and 
     ]);
     // The template's list, but the processors only some values turn on:
     // filter/telemetry (filters.metrics or a namespace filter),
-    // resource_detection/openshift (the OpenShift presets), and
-    // filter/ebpf-node-inspector (ebpf.enabled=true, off by default).
+    // resource_detection/openshift (the OpenShift presets),
+    // filter/ebpf-node-inspector (ebpf.enabled=true, off by default), and
+    // batch (collectors older than 0.131.0, such as 0.96.0 under --reuse-values).
+    expect(pipeline.processors).toContain("batch");
     expect(
       pipeline.processors.filter((name) => {
         return (
           name !== "filter/telemetry" &&
           name !== "resource_detection/openshift" &&
-          name !== "filter/ebpf-node-inspector"
+          name !== "filter/ebpf-node-inspector" &&
+          name !== "batch"
         );
       }),
     ).toEqual(behaviour.METRICS_PIPELINE_PROCESSORS);
@@ -625,10 +628,7 @@ describe("agent-restarts-increase-behaviour.sh: what it feeds the collector and 
   // A rendered cluster collector config, named as `image` knows its processors.
   function stubCollector(image) {
     const lifted = componentNamesFor(behaviour.LIFTED_PROCESSORS, image);
-    const metricsProcessors = componentNamesFor(
-      behaviour.METRICS_PIPELINE_PROCESSORS,
-      image,
-    );
+    const metricsProcessors = behaviour.metricsPipelineProcessorsFor(image);
     const [exporter, objects, attributes] = componentNamesFor(
       ["otlp_http", "k8s_objects", "k8s_attributes"],
       image,

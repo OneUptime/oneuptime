@@ -1099,9 +1099,9 @@ describe("the collector configurations", () => {
         }
         expect(pipeline["exporters"]).toEqual(["otlphttp/oneuptime"]);
 
-        // cloud.* is stamped first and batching happens last, everywhere.
+        // cloud.* is stamped first, and batching runs in the exporter's sending_queue.
         expect(pipelineProcessors[0]).toBe("resourcedetection");
-        expect(pipelineProcessors[pipelineProcessors.length - 1]).toBe("batch");
+        expect(pipelineProcessors).not.toContain("batch");
       }
 
       for (const extension of (service["extensions"] as Array<string>) || []) {
@@ -1128,6 +1128,11 @@ describe("the collector configurations", () => {
       expect(exporter).toEqual({
         endpoint: `${ONEUPTIME_URL}/otlp`,
         headers: { "x-oneuptime-token": "${env:ONEUPTIME_TOKEN}" },
+        sending_queue: {
+          sizer: "items",
+          queue_size: 100000,
+          batch: {},
+        },
       });
       // The default protobuf encoding: no JSON encoder, no JSON Content-Type.
       expect(config.body).not.toMatch(/encoding\s*:/);
@@ -1214,7 +1219,6 @@ describe("the collector configurations", () => {
       expect(asMap(pipeline)["processors"]).toEqual([
         "resourcedetection",
         "resource",
-        "batch",
       ]);
     }
   });

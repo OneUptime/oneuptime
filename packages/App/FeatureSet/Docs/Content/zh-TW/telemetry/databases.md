@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-把它新增到 `logs` 管線中，放在 `batch` 之前。
+把它新增到 `logs` 管線中。
 
 ## 端點和唯一擁有者規則
 
@@ -672,7 +672,7 @@ processors:
 
 ### 針對什麼設定警示
 
-帶臨界值的量測（連線數與其上限的對照、記憶體、複寫延遲、快取命中率、被封鎖的工作階段），或同一次抓取中兩個量測的比值。累積計數器（慢查詢、死結、被拒絕的連線、收回）只會增加，而監測器沒有速率函式，因此對其原始值設定的臨界值只會觸發一次且永不恢復；**指標** 分頁仍會把它繪製為速率。若要對這類計數器設定警示，請在 Collector 中以 `cumulativetodelta` 處理器把它轉換為差值：這樣每個點都是相對上一個點的增量，再對監測器視窗內的 Sum 設定臨界值。在代理程式的 `otel-collector-config.yaml` 中新增該處理器，並把它放在 `metrics` 管線中 `batch` 之前：
+帶臨界值的量測（連線數與其上限的對照、記憶體、複寫延遲、快取命中率、被封鎖的工作階段），或同一次抓取中兩個量測的比值。累積計數器（慢查詢、死結、被拒絕的連線、收回）只會增加，而監測器沒有速率函式，因此對其原始值設定的臨界值只會觸發一次且永不恢復；**指標** 分頁仍會把它繪製為速率。若要對這類計數器設定警示，請在 Collector 中以 `cumulativetodelta` 處理器把它轉換為差值：這樣每個點都是相對上一個點的增量，再對監測器視窗內的 Sum 設定臨界值。在代理程式的 `otel-collector-config.yaml` 中新增該處理器，並把它放在 `metrics` 管線中：
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 只列出你要設定警示的計數器：從那以後，資料庫的圖表會依間隔顯示這些指標。升級會取代設定，並把你編輯過的副本保留在它旁邊（請參閱 [升級和解除安裝](#升級和解除安裝)），因此升級後請重新套用修改。

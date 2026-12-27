@@ -294,28 +294,26 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
-processors:
-  batch: {}
-
 exporters:
   otlphttp:
     endpoint: https://oneuptime.com/otlp
     headers:
       x-oneuptime-token: YOUR_ONEUPTIME_INGESTION_KEY
+    sending_queue:
+      sizer: items
+      queue_size: 100000
+      batch: {}
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlphttp]
 ```
 
@@ -477,7 +475,7 @@ SDK отправляет данные не по тому пути. `OTEL_EXPORTE
 :::
 
 :::details Коллектор пишет `Exporting failed` с `413`
-Пакет превышает ограничение размера. Уменьшите размер пакетов, например с помощью `send_batch_max_size: 1000` в процессоре `batch`. Если у вас собственная установка за своим прокси, проверьте и ограничение размера тела запроса в этом прокси.
+Пакет превышает ограничение размера. Уменьшите размер пакетов, например с помощью `max_size: 1000` в `sending_queue.batch` экспортёра. Если у вас собственная установка за своим прокси, проверьте и ограничение размера тела запроса в этом прокси.
 :::
 
 :::details Данные попадают не в тот сервис или в «Неизвестный сервис»

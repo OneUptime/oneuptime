@@ -34,7 +34,7 @@
  * the pull request that adds the metrics in its code.
  *
  * The step's lines are the docs' collector config's own (receivers [otlp],
- * processors [batch], the exporter otlphttp), with spanmetrics added: the
+ * the exporter otlphttp), with spanmetrics added: the
  * connector keeps each span's resource on the metrics it records (the
  * connector.spanmetrics.excludeResourceMetrics feature gate is off by
  * default), and service.name on the resource is how OneUptime files them
@@ -51,12 +51,11 @@ export const SPAN_METRICS_DURATION_METRIC: string = `${SPAN_METRICS_NAMESPACE}.d
 
 /*
  * The names the step's lines give the collector's parts, as the docs'
- * collector config names them: the exporter that sends to OneUptime, the
- * receiver the services send to, and the processor every pipeline runs.
+ * collector config names them: the exporter that sends to OneUptime and the
+ * receiver the services send to.
  */
 export const SPAN_METRICS_ONEUPTIME_EXPORTER: string = "otlphttp";
 export const SPAN_METRICS_RECEIVER: string = "otlp";
-export const SPAN_METRICS_PROCESSOR: string = "batch";
 
 // The collector config's lines that add the step.
 export const SPAN_METRICS_COLLECTOR_STEP: string = [
@@ -70,11 +69,9 @@ export const SPAN_METRICS_COLLECTOR_STEP: string = [
   "  pipelines:",
   "    traces:",
   `      receivers: [${SPAN_METRICS_RECEIVER}]`,
-  `      processors: [${SPAN_METRICS_PROCESSOR}]`,
   `      exporters: [${SPAN_METRICS_ONEUPTIME_EXPORTER}, ${SPAN_METRICS_CONNECTOR}]`,
   "    metrics:",
   `      receivers: [${SPAN_METRICS_RECEIVER}, ${SPAN_METRICS_CONNECTOR}]`,
-  `      processors: [${SPAN_METRICS_PROCESSOR}]`,
   `      exporters: [${SPAN_METRICS_ONEUPTIME_EXPORTER}]`,
 ].join("\n");
 

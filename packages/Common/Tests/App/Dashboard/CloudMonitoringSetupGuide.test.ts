@@ -462,7 +462,7 @@ describe("the collector configuration", () => {
       expect(config["service"].pipelines.metrics.receivers).toEqual(
         PIPELINE_RECEIVERS[option],
       );
-      expect(config["service"].pipelines.metrics.processors).toEqual(["batch"]);
+      expect(config["service"].pipelines.metrics.processors).toBeUndefined();
       expect(config["service"].pipelines.metrics.exporters).toEqual([EXPORTER]);
     },
   );
@@ -476,8 +476,8 @@ describe("the collector configuration", () => {
       expect(Object.keys(config["receivers"]).sort()).toEqual(
         [...pipeline["receivers"]].sort(),
       );
-      expect(Object.keys(config["processors"]).sort()).toEqual(
-        [...pipeline["processors"]].sort(),
+      expect(Object.keys(config["processors"] || {}).sort()).toEqual(
+        [...(pipeline["processors"] || [])].sort(),
       );
       expect(Object.keys(config["exporters"]).sort()).toEqual(
         [...pipeline["exporters"]].sort(),
@@ -496,6 +496,11 @@ describe("the collector configuration", () => {
       expect(config["exporters"][EXPORTER]).toEqual({
         endpoint: `${ONEUPTIME_URL}/otlp`,
         headers: { "x-oneuptime-token": "${env:ONEUPTIME_TOKEN}" },
+        sending_queue: {
+          sizer: "items",
+          queue_size: 100000,
+          batch: {},
+        },
       });
       expect(collectorYaml(markdownOf(option))).not.toContain(KEY);
     },
@@ -507,9 +512,7 @@ describe("the collector configuration", () => {
       const text: string = collectorYaml(markdownOf(option));
 
       expect(text).not.toMatch(/resourcedetection/);
-      expect(Object.keys(collectorConfig(option)["processors"])).toEqual([
-        "batch",
-      ]);
+      expect(collectorConfig(option)["processors"]).toBeUndefined();
     },
   );
 

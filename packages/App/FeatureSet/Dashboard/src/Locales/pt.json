@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "Adicione o modelo {{template}} e cada consulta também lerá a saúde deste dispositivo, como CPU, memória e temperatura, para a página Métricas dele. Nada do que ele já coleta muda.",
   "Add them by hand or import a file.": "Adicione-os à mão ou importe um arquivo.",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "Adicione estas linhas à configuração do seu collector. Só {{connector}} é novo: onde elas dizem {{receiver}}, {{processor}} ou {{exporter}}, mantenha os nomes que sua configuração já usa.",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "Adicione estas linhas à configuração do seu collector. Só {{connector}} é novo: onde elas dizem {{receiver}} ou {{exporter}}, mantenha os nomes que sua configuração já usa.",
   "Add these rows": "Adicionar estas linhas",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "Adicione estes ao `requirements.txt`, com os pacotes de instrumentação que `opentelemetry-bootstrap -a requirements` exibe para o app:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "Adicione estes dois registros no seu provedor de DNS para apontar {{domain}} para o seu painel.",

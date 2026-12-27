@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "{{singular}}「{{name}}」を追加",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "{{template}} テンプレートを追加すると、ポーリングのたびにこのデバイスの CPU、メモリ、温度などのヘルスも読み取り、メトリクスページに表示します。すでに収集している内容は変わりません。",
   "Add them by hand or import a file.": "手動で追加するか、ファイルからインポートします。",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "これらの行をコレクターの設定に追加します。新しいのは {{connector}} だけです。{{receiver}}、{{processor}}、{{exporter}} と書かれている箇所は、設定ですでに使っている名前のままにしてください。",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "これらの行をコレクターの設定に追加します。新しいのは {{connector}} だけです。{{receiver}}、{{exporter}} と書かれている箇所は、設定ですでに使っている名前のままにしてください。",
   "Add these rows": "これらの行を追加",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "これらを `requirements.txt` に追加します。`opentelemetry-bootstrap -a requirements` がアプリ向けに出力する計装パッケージも追加してください:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "{{domain}} がダッシュボードを指すように、DNS プロバイダーでこの 2 つのレコードを追加してください。",

@@ -6,7 +6,7 @@ Recorded on 26 November 2026 with `bash Tests/Ops/storage-array-agent-powerstore
 
 - **Dell's exporter**: [dell/powerstore-metrics-exporter](https://github.com/dell/powerstore-metrics-exporter), release `powerstore-metrics-exporter_v1.0.3` (commit `564df4d`, 5 February 2026, Apache-2.0). It is Dell's own release binary, checked against its SHA-256 (`1b7996e1…`; Dell publishes the SHA-1 `c2524cc7…`), in the image the Dockerfile builds. It ran with the config the compose service writes: bulk metrics on, API v3, 16 requests at a time.
 - **The collector**: `otel/opentelemetry-collector-contrib:0.167.0`, the image the compose file pins. The first run's, on 0.165.0, sent the same series and the same values. Only three things differed: the agent's version, the receivers' own version, and the scrapes' own timing. The timing covers how long each scrape took and which parts were scraped before the exporter answered (`up` 0).
-- **The agent's version**: `oneuptime.agent.version` `0.167.0`, as the files stamp it.
+- **The agent's version**: `oneuptime.agent.version` `0.167.1`, as the files stamp it.
 
 ## What it was run against
 

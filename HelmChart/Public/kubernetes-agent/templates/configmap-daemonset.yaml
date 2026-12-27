@@ -20,6 +20,7 @@
 {{- $k8sAttributes := include "kubernetes-agent.componentType" (dict "root" . "type" "k8s_attributes") }}
 {{- $resourceDetection := include "kubernetes-agent.componentType" (dict "root" . "type" "resource_detection") }}
 {{- $otlpHttp := include "kubernetes-agent.componentType" (dict "root" . "type" "otlp_http") }}
+{{- $queueBatch := eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
 {{- if eq (include "kubernetes-agent.daemonSetEnabled" .) "true" }}
 apiVersion: v1
 kind: ConfigMap
@@ -1214,10 +1215,12 @@ data:
       {{- include "kubernetes-agent.filterProcessor" (dict "root" . "signals" (list "logs" "metrics")) | nindent 6 }}
       {{- end }}
 
+      {{- if not $queueBatch }}
       batch:
         send_batch_size: 1024
         send_batch_max_size: 4096
         timeout: 10s
+      {{- end }}
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
       # derived from the container memory limit
@@ -1252,16 +1255,18 @@ data:
         sending_queue:
           enabled: true
           num_consumers: 5
-          queue_size: 256
-          {{- if eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
-          # OneUptime takes a request of up to 64 MB. What the batch processor put
-          # together leaves in several requests when it is larger, as many long
-          # lines at once can be; anything smaller leaves at once, as it is.
+          {{- if $queueBatch }}
+          sizer: bytes
+          queue_size: 67108864
+          # Batches every 10s or at 512 KiB and caps each request at 32 MiB so a
+          # burst of long lines always stays under OneUptime's 64 MiB limit.
           batch:
-            flush_timeout: 1s
-            min_size: 0
-            max_size: 33554432
             sizer: bytes
+            flush_timeout: 10s
+            min_size: 524288
+            max_size: 33554432
+          {{- else }}
+          queue_size: 256
           {{- end }}
         retry_on_failure:
           enabled: true
@@ -1305,7 +1310,9 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- if $wantLogs }}
@@ -1331,7 +1338,9 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             - transform
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- end }}

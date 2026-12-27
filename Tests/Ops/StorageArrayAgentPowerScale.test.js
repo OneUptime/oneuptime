@@ -278,7 +278,7 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
     }
   });
 
-  test("runs the receivers install.sh lists, through the transform, filter, identity and batch, into OneUptime", () => {
+  test("runs the receivers install.sh lists, through the transform, filter and identity, into OneUptime", () => {
     expect(TEXT).toContain(
       "      receivers: ${env:POWERSCALE_SNMP_RECEIVERS:-[snmp/cluster, snmp/quotas, snmp/node]}\n",
     );
@@ -288,10 +288,9 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
       "transform/powerscale",
       "filter/powerscale",
       "resource",
-      "batch",
     ]);
     expect(CONFIG.service.pipelines.metrics.exporters).toEqual(["otlphttp"]);
-    // Bounded, a queue of 64 polls, as every Storage Array config (#12456).
+    // Bounded, a 64 MiB queue with whole-poll batching, as every Storage Array config (#12456, #18802).
     expect(CONFIG.exporters.otlphttp).toEqual({
       endpoint: "${env:ONEUPTIME_URL}/otlp",
       compression: "gzip",
@@ -305,7 +304,14 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
       sending_queue: {
         enabled: true,
         num_consumers: 4,
-        queue_size: 64,
+        sizer: "bytes",
+        queue_size: 67108864,
+        batch: {
+          sizer: "items",
+          flush_timeout: "10s",
+          min_size: 8192,
+          max_size: 0,
+        },
       },
       headers: {
         "x-oneuptime-token": "${env:ONEUPTIME_INGESTION_KEY}",
@@ -331,7 +337,8 @@ describe("agents/StorageArrayAgent/otel-collector-config.powerscale.yaml", () =>
       { key: "service.name", action: "delete" },
       { key: "service.instance.id", action: "delete" },
     ]);
-    expect(CONFIG.processors.batch).not.toHaveProperty("send_batch_max_size");
+    expect(CONFIG.processors.batch).toBeUndefined();
+    expect(CONFIG.exporters.otlphttp.sending_queue.batch.max_size).toBe(0);
     expect(CONFIG.processors.memory_limiter.limit_mib).toBeGreaterThan(0);
   });
 

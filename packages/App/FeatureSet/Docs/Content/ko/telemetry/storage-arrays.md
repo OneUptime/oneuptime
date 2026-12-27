@@ -285,7 +285,7 @@ Dell의 익스포터는 호스트도 복제 세션도 보고하지 않으므로 
 - **볼륨별, 호스트별 지연 시간은 세 가지 차원만 유지합니다.** 각 볼륨과 호스트는 최대 열여섯 가지 `dimension`으로 지연 시간을 내보냅니다. `metric_relabel_configs` 규칙이 `usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`를 유지하고, 큰 어레이의 시리즈 수를 몇 배로 늘리는 QoS 속도 제한, 큐, SAN, 서비스 시간 내역은 버립니다. `purefa_array_performance_latency_usec`의 어레이 전체 내역은 유지됩니다. 볼륨별 내역도 유지하려면 이 규칙을 삭제하세요.
 - **API 토큰은 Bearer 토큰입니다.** 네이티브 구성은 이 토큰을 어레이 자체로 보냅니다. 익스포터 구성은 Compose 네트워크 안에서만 익스포터로 보내며, 익스포터의 포트는 절대 게시되지 않습니다.
 - **PowerStore는 5분마다.** Dell의 익스포터는 클러스터의 각 부분을 `/metrics/<cluster>/<part>`에서 제공합니다. 설정은 `cluster`(하트비트)를 60초마다, `appliance`, `capacity`, `hardware`, `port`, `volume`, `volumeGroup`, `nas`, `file`을 5분마다 읽습니다. PowerStore가 이 값들을 5분 샘플로 계산하기 때문입니다.
-- **`send_batch_max_size`가 없습니다.** OneUptime은 요청마다 스크레이프 한 번 전체로 인벤토리를 다시 만들기 때문에, 함께 제공되는 `batch` 프로세서는 스크레이프를 여러 내보내기로 나누지 않습니다. batch 설정은 제공된 그대로 두세요.
+- **배치 크기 상한 없음 (`max_size: 0`).** OneUptime은 요청마다 스크레이프 한 번 전체로 인벤토리를 다시 만들기 때문에, 익스포터에 함께 제공되는 `sending_queue.batch`가 스크레이프를 여러 내보내기로 나누지 않습니다. batch 설정은 제공된 그대로 두세요.
 - **ONTAP: Harvest가 클러스터를 폴링하고, Collector가 Harvest를 스크레이프합니다.** Harvest는 클러스터의 구성과 상태를 3분마다, 성능을 매분(지연 시간은 작업당 마이크로초, 작업 수와 바이트는 초당), EMS 이벤트를 3분마다 읽고, 모든 최신 값을 `netapp-harvest:12990`에서 제공합니다. Collector는 이를 60초마다 `scrape_endpoint: harvest` 레이블과 함께 스크레이프합니다. `netapp-harvest-*.yaml` 파일 세 개는 Harvest가 OneUptime이 읽는 것만 읽도록 제한합니다. Harvest 자체의 `netapp_metadata_*` 시리즈가 어떤 객체를 빠짐없이 나열했는지 알려 주므로, 삭제된 볼륨은 인벤토리에서 빠지고 Harvest가 읽지 못한 객체는 마지막 개수를 유지합니다. Collector는 Harvest 자체의 측정값과 디스크별 성능 시리즈를 버리고, 각 SnapMirror 관계의 일정을 `netapp_snapmirror_schedule_seconds`(1시간마다인 일정은 3600)로 바꿉니다. SnapMirror Behind Schedule은 이 값을 지연과 비교합니다.
 
 ## 에이전트가 수집하는 것

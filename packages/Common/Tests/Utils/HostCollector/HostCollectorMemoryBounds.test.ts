@@ -300,6 +300,12 @@ describe("OneUptime's limits, added to a config from the old default", () => {
       num_consumers: 4,
       sizer: "bytes",
       queue_size: HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024,
+      batch: {
+        sizer: "items",
+        flush_timeout: "5s",
+        min_size: 1024,
+        max_size: 0,
+      },
     });
     expect(exporter["retry_on_failure"]).toEqual({
       enabled: true,

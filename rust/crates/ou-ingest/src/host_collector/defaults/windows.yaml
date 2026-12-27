@@ -268,11 +268,6 @@ processors:
       resource_attributes:
         host.name:
           enabled: false
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024
 
 exporters:
   # Sends to the OneUptime this host was installed with, with its key.
@@ -293,6 +288,13 @@ exporters:
       num_consumers: 4
       sizer: bytes
       queue_size: 33554432
+      # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+      # lines wait. max_size 0: a scrape is never split across requests.
+      batch:
+        sizer: items
+        flush_timeout: 5s
+        min_size: 1024
+        max_size: 0
 
 service:
   pipelines:
@@ -301,7 +303,7 @@ service:
         - host_metrics
         - windows_service
         - windows_perf_counters/active_directory
-      processors: [memory_limiter, resource_detection, resource_detection/cloud, batch]
+      processors: [memory_limiter, resource_detection, resource_detection/cloud]
       exporters: [otlp_http/oneuptime]
     logs:
       receivers:
@@ -314,5 +316,5 @@ service:
         - windows_event_log/directory_service
         - windows_event_log/dfs_replication
         - windows_event_log/dns_server
-      processors: [memory_limiter, resource_detection, resource_detection/cloud, batch]
+      processors: [memory_limiter, resource_detection, resource_detection/cloud]
       exporters: [otlp_http/oneuptime]

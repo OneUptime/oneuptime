@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Føj den til `logs`-pipelinen, før `batch`.
+Føj den til `logs`-pipelinen.
 
 ## Endpoints og reglen om én ejer
 
@@ -672,7 +672,7 @@ At gruppere efter `server.address` knytter intet: gruppér efter `oneuptime.data
 
 ### Hvad du skal alarmere på
 
-Gauges med tærskel (forbindelser i forhold til deres grænse, hukommelse, replikeringsforsinkelse, cache-hitrate, blokerede sessioner) eller forholdet mellem to gauges fra samme scrape. En kumulativ tæller (langsomme forespørgsler, deadlocks, afviste forbindelser, evictions) vokser kun, og monitorer har ingen ratefunktion, så en tærskel på dens rå værdi udløses én gang og falder aldrig tilbage; fanen **Metrikker** viser den stadig som rate. For at alarmere på en af dem skal du omdanne den til deltaer i collectoren med en `cumulativetodelta`-processor: hvert punkt er så stigningen siden det forrige, og en sum over monitorens vindue lægger tærsklen på. I agentens `otel-collector-config.yaml` tilføjer du processoren og placerer den i `metrics`-pipelinen før `batch`:
+Gauges med tærskel (forbindelser i forhold til deres grænse, hukommelse, replikeringsforsinkelse, cache-hitrate, blokerede sessioner) eller forholdet mellem to gauges fra samme scrape. En kumulativ tæller (langsomme forespørgsler, deadlocks, afviste forbindelser, evictions) vokser kun, og monitorer har ingen ratefunktion, så en tærskel på dens rå værdi udløses én gang og falder aldrig tilbage; fanen **Metrikker** viser den stadig som rate. For at alarmere på en af dem skal du omdanne den til deltaer i collectoren med en `cumulativetodelta`-processor: hvert punkt er så stigningen siden det forrige, og en sum over monitorens vindue lægger tærsklen på. I agentens `otel-collector-config.yaml` tilføjer du processoren og placerer den i `metrics`-pipelinen:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Angiv kun de tællere, du alarmerer på: fra da af viser databasens grafer de metrikker pr. interval. En opgradering erstatter konfigurationen og beholder din redigerede kopi ved siden af (se [Opgradering og afinstallation](#opgradering-og-afinstallation)), så genanvend ændringen bagefter.

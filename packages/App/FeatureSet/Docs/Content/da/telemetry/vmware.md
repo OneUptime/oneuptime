@@ -244,7 +244,7 @@ OneUptime skriver også de swaprater, som hver VM og ressourcepulje bedømmes ef
 
 ### VM'ers strømtilstand
 
-Receiveren sender ingen metrik for en VM's strømtilstand. Den sender `vcenter.vm.cpu.*` **kun for tændte VM'er**, så OneUptime udleder tilstanden af det, der ankom i hver indsamling: En VM, der rapporterede CPU-metrikker, er **Powered on**; en, der kun rapporterede hukommelses- og diskforbrug, er **Slukket** (eller suspenderet: vSphere skelner ikke mellem de to her). VM-skabeloner har ingen strømtilstand. Dette læser **en hel indsamling ad gangen**, og derfor har den medfølgende processor `batch` en stor `send_batch_size` og med vilje ingen `send_batch_max_size`: En indsamling, der er delt over to eksporter, ville nulstille inventarets tællinger og "slukke" VM'er. Behold batch-indstillingerne, som de leveres.
+Receiveren sender ingen metrik for en VM's strømtilstand. Den sender `vcenter.vm.cpu.*` **kun for tændte VM'er**, så OneUptime udleder tilstanden af det, der ankom i hver indsamling: En VM, der rapporterede CPU-metrikker, er **Powered on**; en, der kun rapporterede hukommelses- og diskforbrug, er **Slukket** (eller suspenderet: vSphere skelner ikke mellem de to her). VM-skabeloner har ingen strømtilstand. Dette læser **en hel indsamling ad gangen**, og derfor har eksportørens medfølgende `sending_queue.batch` en stor `min_size` og med vilje `max_size: 0` (intet loft): En indsamling, der er delt over to eksporter, ville nulstille inventarets tællinger og "slukke" VM'er. Behold batch-indstillingerne, som de leveres.
 
 ## vCenter i OneUptime
 
@@ -547,7 +547,7 @@ Rollen Read-Only blev tildelt på vCenter-objektet uden **Propagate to children*
 :::
 
 :::details Alle VM'er vises som slukkede
-En VM's strømtilstand udledes af `vcenter.vm.cpu.*`-datapunkter, der ankommer i den samme indsamling som dens hukommelses- og diskdatapunkter (se [VM'ers strømtilstand](#vmers-strømtilstand)). Hvis du har ændret processoren `batch` og tilføjet en `send_batch_max_size`, deles et stort inventar over flere eksporter, og CPU-datapunkterne lander i en anden forespørgsel end resten: Sæt de medfølgende batch-indstillinger tilbage.
+En VM's strømtilstand udledes af `vcenter.vm.cpu.*`-datapunkter, der ankommer i den samme indsamling som dens hukommelses- og diskdatapunkter (se [VM'ers strømtilstand](#vmers-strømtilstand)). Hvis du har ændret `sending_queue.batch` og sat en `max_size` forskellig fra nul, deles et stort inventar over flere eksporter, og CPU-datapunkterne lander i en anden forespørgsel end resten: Sæt de medfølgende batch-indstillinger tilbage.
 :::
 
 :::details En vært viser Svarer ikke eller Intet forbrug rapporteret

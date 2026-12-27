@@ -342,7 +342,7 @@ s/^  #     listen_address: "0\.0\.0\.0:5514"$/      listen_address: "0.0.0.0:551
 s/^  #   protocol: rfc3164$/    protocol: rfc3164/
 s/^    # logs:$/    logs:/
 s/^    #   receivers: \[syslog\/tcp, syslog\/udp\]$/      receivers: [syslog\/tcp, syslog\/udp]/
-s/^    #   processors: \[memory_limiter, resource, batch\]$/      processors: [memory_limiter, resource, batch]/
+s/^    #   processors: \[memory_limiter, resource\]$/      processors: [memory_limiter, resource]/
 s/^    #   exporters: \[otlphttp\]$/      exporters: [otlphttp]/
 SED
 

@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Aggiungilo alla pipeline `logs`, prima di `batch`.
+Aggiungilo alla pipeline `logs`.
 
 ## Endpoint e la regola del proprietario unico
 
@@ -672,7 +672,7 @@ Raggruppare per `server.address` non collega nulla: raggruppa per `oneuptime.dat
 
 ### Su che cosa impostare gli avvisi
 
-Gauge a soglia (connessioni rispetto al limite, memoria, ritardo di replica, percentuale di hit della cache, sessioni bloccate) o un rapporto tra due gauge dello stesso scrape. Un contatore cumulativo (query lente, deadlock, connessioni rifiutate, eviction) può solo crescere e i monitor non hanno una funzione di frequenza, quindi una soglia sul suo valore grezzo scatta una volta e non rientra mai; la scheda **Metriche** lo traccia comunque come frequenza. Per impostare un avviso su uno di essi, trasformalo in delta nel collector con un processor `cumulativetodelta`: ogni punto diventa l'aumento rispetto al precedente, e una somma sulla finestra del monitor gli applica la soglia. Nell'`otel-collector-config.yaml` dell'agent, aggiungi il processor e mettilo nella pipeline `metrics` prima di `batch`:
+Gauge a soglia (connessioni rispetto al limite, memoria, ritardo di replica, percentuale di hit della cache, sessioni bloccate) o un rapporto tra due gauge dello stesso scrape. Un contatore cumulativo (query lente, deadlock, connessioni rifiutate, eviction) può solo crescere e i monitor non hanno una funzione di frequenza, quindi una soglia sul suo valore grezzo scatta una volta e non rientra mai; la scheda **Metriche** lo traccia comunque come frequenza. Per impostare un avviso su uno di essi, trasformalo in delta nel collector con un processor `cumulativetodelta`: ogni punto diventa l'aumento rispetto al precedente, e una somma sulla finestra del monitor gli applica la soglia. Nell'`otel-collector-config.yaml` dell'agent, aggiungi il processor e mettilo nella pipeline `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Elenca solo i contatori su cui imposti avvisi: da quel momento i grafici del database mostrano quelle metriche per intervallo. Un aggiornamento sostituisce la configurazione e conserva accanto la tua copia modificata (vedi [Aggiornare e disinstallare](#aggiornare-e-disinstallare)), quindi riapplica la modifica dopo.

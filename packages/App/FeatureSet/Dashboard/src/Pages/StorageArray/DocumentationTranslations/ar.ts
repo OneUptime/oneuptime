@@ -86,8 +86,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **تضع كل مهمة على سلاسلها التسمية `scrape_endpoint: <endpoint>`**، ليعرف OneUptime أي الكائنات تمثّل الدفعة قائمتها الكاملة؛ وبهذا يغادر الكائن المحذوف الجرد. أبقِ التسميات كما شُحنت.",
   "- **Per-volume and per-host latency keeps three dimensions** (`usec_per_read_op`, `usec_per_write_op`, `usec_per_mirrored_write_op`); a `metric_relabel_configs` rule drops the QoS, queue, SAN and service-time breakdown, which multiplies the series count of a large array. The array-wide breakdown is kept.":
     "- **يحتفظ زمن الاستجابة لكل وحدة تخزين ولكل مضيف بثلاثة أبعاد** (`usec_per_read_op`، `usec_per_write_op`، `usec_per_mirrored_write_op`)؛ وتُسقط قاعدة في `metric_relabel_configs` تفصيل QoS والطابور وSAN وزمن الخدمة، الذي يضاعف عدد السلاسل في المصفوفة الكبيرة. ويبقى التفصيل على مستوى المصفوفة كلها.",
-  "- **No `send_batch_max_size`.** OneUptime rebuilds the inventory from one whole scrape, so the `batch` processor never splits one.":
-    "- **بلا `send_batch_max_size`.** يعيد OneUptime بناء الجرد من عملية جمع كاملة واحدة، لذا لا يقسم المعالج `batch` أي عملية جمع.",
+  "- **No batch size cap (`max_size: 0`).** OneUptime rebuilds the inventory from one whole scrape, so the exporter's `sending_queue.batch` never splits one.":
+    "- **بلا حد أقصى لحجم الدفعة (`max_size: 0`).** يعيد OneUptime بناء الجرد من عملية جمع كاملة واحدة، لذا لا يقسم `sending_queue.batch` في المُصدِّر أي عملية جمع.",
   "This is the full `otel-collector-config.yaml` the agent runs; the `.env` file supplies the `${env:...}` values:":
     "هذا هو ملف `otel-collector-config.yaml` الكامل الذي يشغّله الوكيل؛ ويوفّر الملف `.env` قيم `${env:...}`:",
   "The agent ships metrics only until you turn on its syslog receivers. Arrays forward their alerts and audit events as syslog; the agent stamps `storage.array.name` on every line, so they land on this array's **Logs** page.":

@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Lägg till den i pipelinen `logs`, före `batch`.
+Lägg till den i pipelinen `logs`.
 
 ## Slutpunkter och regeln om en ägare
 
@@ -672,7 +672,7 @@ Gruppering efter `server.address` kopplar ingenting: gruppera efter `oneuptime.d
 
 ### Vad du ska varna för
 
-Gauges med tröskelvärde (anslutningar mot sin gräns, minne, replikeringsfördröjning, träffkvot i cachen, blockerade sessioner) eller ett förhållande mellan två gauges från samma skrapning. En kumulativ räknare (långsamma frågor, deadlocks, avvisade anslutningar, evictions) växer bara, och monitorer har ingen takt-funktion, så ett tröskelvärde på dess råvärde utlöses en gång och återställs aldrig; fliken **Mätvärden** visar den ändå som takt. För att varna för en sådan gör du om den till deltan i collectorn med en `cumulativetodelta`-processor: varje punkt är då ökningen sedan den föregående, och en summa över monitorns fönster jämförs med tröskelvärdet. I agentens `otel-collector-config.yaml` lägger du till processorn och placerar den i pipelinen `metrics` före `batch`:
+Gauges med tröskelvärde (anslutningar mot sin gräns, minne, replikeringsfördröjning, träffkvot i cachen, blockerade sessioner) eller ett förhållande mellan två gauges från samma skrapning. En kumulativ räknare (långsamma frågor, deadlocks, avvisade anslutningar, evictions) växer bara, och monitorer har ingen takt-funktion, så ett tröskelvärde på dess råvärde utlöses en gång och återställs aldrig; fliken **Mätvärden** visar den ändå som takt. För att varna för en sådan gör du om den till deltan i collectorn med en `cumulativetodelta`-processor: varje punkt är då ökningen sedan den föregående, och en summa över monitorns fönster jämförs med tröskelvärdet. I agentens `otel-collector-config.yaml` lägger du till processorn och placerar den i pipelinen `metrics`:
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Lista bara de räknare som du varnar för: från och med då visar databasens diagram de mätvärdena per intervall. En uppgradering ersätter konfigurationen och behåller din redigerade kopia bredvid den (se [Uppgradera och avinstallera](#uppgradera-och-avinstallera)), så tillämpa ändringen igen efteråt.

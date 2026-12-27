@@ -9,6 +9,7 @@
 {{- $cumulativeToDelta := include "kubernetes-agent.componentType" (dict "root" . "type" "cumulative_to_delta") }}
 {{- $resourceDetection := include "kubernetes-agent.componentType" (dict "root" . "type" "resource_detection") }}
 {{- $otlpHttp := include "kubernetes-agent.componentType" (dict "root" . "type" "otlp_http") }}
+{{- $queueBatch := eq (include "kubernetes-agent.collectorAtLeast" (dict "root" . "version" "0.131.0")) "true" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -1018,11 +1019,13 @@ data:
         hash_seed: {{ include "kubernetes-agent.traceSamplingHashSeed" . }}
       {{- end }}
 
+      {{- if not $queueBatch }}
       # Batch telemetry for efficient export
       batch:
         send_batch_size: 2048
         send_batch_max_size: 4096
         timeout: 10s
+      {{- end }}
 
       # Memory ceiling for the collector. limit_mib / spike_limit_mib are
       # derived from the container memory limit
@@ -1044,7 +1047,17 @@ data:
         sending_queue:
           enabled: true
           num_consumers: 10
+          {{- if $queueBatch }}
+          sizer: bytes
+          queue_size: 134217728
+          batch:
+            sizer: items
+            flush_timeout: 10s
+            min_size: 2048
+            max_size: 4096
+          {{- else }}
           queue_size: 512
+          {{- end }}
         retry_on_failure:
           enabled: true
           initial_interval: 5s
@@ -1098,10 +1111,12 @@ data:
             - {{ $resourceDetection }}/openshift
             {{- end }}
             {{- if eq (include "kubernetes-agent.dropNodeInspectorMetrics" .) "true" }}
-            # Before batch, so a dropped datapoint never takes a batch slot.
+            # Before export, so a dropped datapoint never takes a batch slot.
             - filter/ebpf-node-inspector
             {{- end }}
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         logs:
@@ -1133,7 +1148,9 @@ data:
             # Intentionally NOT filtered by filters.logs.minSeverity — see the
             # note on $signals above. Kubernetes events are a low-volume,
             # high-value signal, and every one of them would be dropped.
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- if eq (include "kubernetes-agent.ebpfEnabled" .) "true" }}
@@ -1183,11 +1200,13 @@ data:
             {{- if eq (include "kubernetes-agent.traceSamplingEnabled" .) "true" }}
             # After filter/telemetry so the sample is drawn from the traces you
             # actually asked to keep, not from ones about to be dropped anyway.
-            # Before batch so a sampled-out span never occupies a batch slot or
+            # Before export so a sampled-out span never occupies a batch slot or
             # leaves the cluster.
             - probabilistic_sampler
             {{- end }}
+            {{- if not $queueBatch }}
             - batch
+            {{- end }}
           exporters:
             - {{ $otlpHttp }}
         {{- end }}

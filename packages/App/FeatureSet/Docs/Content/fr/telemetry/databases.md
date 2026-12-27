@@ -598,7 +598,7 @@ processors:
       - set(log.body, log.event_name) where (log.body == nil or log.body == "") and log.event_name != ""
 ```
 
-Ajoutez-le au pipeline `logs`, avant `batch`.
+Ajoutez-le au pipeline `logs`.
 
 ## Les points de terminaison et la règle du propriétaire unique
 
@@ -672,7 +672,7 @@ Regrouper par `server.address` ne rattache rien : regroupez par `oneuptime.datab
 
 ### Sur quoi alerter
 
-Des jauges à seuil — connexions par rapport à leur limite, mémoire, retard de réplication, taux de succès du cache, sessions bloquées — ou un rapport entre deux jauges de la même collecte. Un compteur cumulatif (requêtes lentes, interblocages, connexions refusées, évictions) ne fait que croître et les moniteurs n'ont pas de fonction de taux ; un seuil sur sa valeur brute se déclenche donc une fois et ne retombe jamais ; l'onglet **Métriques** le trace quand même sous forme de taux. Pour alerter sur l'un d'eux, transformez-le en deltas dans le collecteur avec un processeur `cumulativetodelta` — chaque point est alors l'augmentation depuis le précédent, et une somme sur la fenêtre du moniteur lui applique le seuil. Dans le `otel-collector-config.yaml` de l'agent, ajoutez le processeur et placez-le dans le pipeline `metrics` avant `batch` :
+Des jauges à seuil — connexions par rapport à leur limite, mémoire, retard de réplication, taux de succès du cache, sessions bloquées — ou un rapport entre deux jauges de la même collecte. Un compteur cumulatif (requêtes lentes, interblocages, connexions refusées, évictions) ne fait que croître et les moniteurs n'ont pas de fonction de taux ; un seuil sur sa valeur brute se déclenche donc une fois et ne retombe jamais ; l'onglet **Métriques** le trace quand même sous forme de taux. Pour alerter sur l'un d'eux, transformez-le en deltas dans le collecteur avec un processeur `cumulativetodelta` — chaque point est alors l'augmentation depuis le précédent, et une somme sur la fenêtre du moniteur lui applique le seuil. Dans le `otel-collector-config.yaml` de l'agent, ajoutez le processeur et placez-le dans le pipeline `metrics` :
 
 ```yaml
 processors:
@@ -686,7 +686,7 @@ processors:
 service:
   pipelines:
     metrics:
-      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting, batch]
+      processors: [memory_limiter, resource, transform/optional_identity, cumulativetodelta/alerting]
 ```
 
 Ne listez que les compteurs sur lesquels vous alertez : dès lors, les graphiques de la base montrent ces métriques par intervalle. Une mise à jour remplace la configuration et conserve votre copie modifiée à côté (voir [Mettre à jour et désinstaller](#mettre-à-jour-et-désinstaller)) ; réappliquez donc la modification ensuite.

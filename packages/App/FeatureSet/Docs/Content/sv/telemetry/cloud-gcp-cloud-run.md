@@ -217,12 +217,15 @@ spec:
                   resourcedetection:
                     detectors: [env, gcp]
                     timeout: 5s
-                  batch: {}
                 exporters:
                   otlphttp/oneuptime:
                     endpoint: https://oneuptime.com/otlp
                     headers:
                       x-oneuptime-token: ${env:ONEUPTIME_TOKEN}
+                    sending_queue:
+                      sizer: items
+                      queue_size: 100000
+                      batch: {}
                 extensions:
                   health_check:
                     endpoint: 0.0.0.0:13133
@@ -231,15 +234,15 @@ spec:
                   pipelines:
                     traces:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     metrics:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
                     logs:
                       receivers: [otlp]
-                      processors: [resourcedetection, batch]
+                      processors: [resourcedetection]
                       exporters: [otlphttp/oneuptime]
           startupProbe:
             httpGet:

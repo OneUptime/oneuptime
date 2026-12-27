@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "Add the {{singular}} \"{{name}}\"",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "添加 {{template}} 模板后，每次轮询还会读取此设备的健康状况（如 CPU、内存和温度），显示在它的指标页面上。它已采集的内容不会改变。",
   "Add them by hand or import a file.": "手动添加，或导入一个文件。",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "将这些行添加到 Collector 的配置中。只有 {{connector}} 是新增的：写着 {{receiver}}、{{processor}} 或 {{exporter}} 的地方，请保留您的配置中已在使用的名称。",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "将这些行添加到 Collector 的配置中。只有 {{connector}} 是新增的：写着 {{receiver}} 或 {{exporter}} 的地方，请保留您的配置中已在使用的名称。",
   "Add these rows": "添加这些行",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "将以下内容添加到 `requirements.txt`，并加上 `opentelemetry-bootstrap -a requirements` 为应用输出的插桩包：",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "请在您的 DNS 服务商处添加这两条记录，使 {{domain}} 指向您的仪表板。",

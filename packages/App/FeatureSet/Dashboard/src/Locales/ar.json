@@ -3172,7 +3172,7 @@
   "Add the {{singular}} \"{{name}}\"": "إضافة {{singular}} «{{name}}»",
   "Add the {{template}} template and every poll also reads this device's health, such as CPU, memory and temperature, for its Metrics page. Nothing it already collects changes.": "أضف القالب {{template}} وسيقرأ كل استطلاع أيضًا صحة هذا الجهاز، مثل CPU والذاكرة ودرجة الحرارة، لصفحة «المقاييس» الخاصة به. ولن يتغير شيء مما يجمعه بالفعل.",
   "Add them by hand or import a file.": "أضفها يدويًا أو استورد ملفًا.",
-  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}}, {{processor}} or {{exporter}}, keep the names your config already uses.": "أضف هذه الأسطر إلى إعداد المجمّع لديك. {{connector}} وحده جديد: حيثما ذُكر {{receiver}} أو {{processor}} أو {{exporter}}، احتفظ بالأسماء التي يستخدمها إعدادك بالفعل.",
+  "Add these lines to your collector's config. Only {{connector}} is new: where they say {{receiver}} or {{exporter}}, keep the names your config already uses.": "أضف هذه الأسطر إلى إعداد المجمّع لديك. {{connector}} وحده جديد: حيثما ذُكر {{receiver}} أو {{exporter}}، احتفظ بالأسماء التي يستخدمها إعدادك بالفعل.",
   "Add these rows": "إضافة هذه الصفوف",
   "Add these to `requirements.txt`, with the instrumentation packages `opentelemetry-bootstrap -a requirements` prints for the app:": "أضف هذه إلى `requirements.txt`، مع حزم التجهيز التي يطبعها `opentelemetry-bootstrap -a requirements` للتطبيق:",
   "Add these two records at your DNS provider to point {{domain}} to your dashboard.": "أضف هذين السجلين لدى موفّر DNS لديك لتوجيه {{domain}} إلى لوحة المعلومات الخاصة بك.",
