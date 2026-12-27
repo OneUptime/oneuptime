@@ -12,9 +12,11 @@ use crate::security_entity_links::{read_match_affected_resources, EventConnectio
 use crate::security_kept_matches::Failure;
 use crate::security_signals::entities::SecurityEntity;
 use chrono::{DateTime, Utc};
+use ou_config::automatic_records::AutomaticRecord;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_model_hooks::state_order;
+use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -95,6 +97,15 @@ impl SecurityRecordKind {
         match self {
             Self::Alert => "AlertSeverity",
             Self::Incident => "IncidentSeverity",
+        }
+    }
+}
+
+impl From<SecurityRecordKind> for AutomaticRecord {
+    fn from(kind: SecurityRecordKind) -> Self {
+        match kind {
+            SecurityRecordKind::Alert => Self::Alert,
+            SecurityRecordKind::Incident => Self::Incident,
         }
     }
 }
@@ -187,7 +198,7 @@ pub struct DedupedRecords {
     /// The record of each match that has one now, newly opened or not. One that somebody deleted
     /// is none, and none is opened in its place.
     pub open: Vec<OpenRecord>,
-    /// The fingerprint of each of the others, and why it has none.
+    /// The fingerprint of each whose record could not be opened, and why.
     pub unwritten: Vec<(String, Failure)>,
 }
 
@@ -243,13 +254,15 @@ async fn read_records(
 /// `affected_resources` and to every OneUptime resource its entities and the log sources of its
 /// events name; a match whose fingerprint has an open record opens nothing
 /// (`openDedupedAlertsWithOutcomes`, `openDedupedIncidentsWithOutcomes`). Each match is tried,
-/// whatever became of the others, and what failed is logged and returned.
+/// whatever became of the others, and what failed is logged and returned. While this server opens
+/// none of the kind by itself a match without one gets none, and is not among what failed: it
+/// opens its record when it is found again after that.
 pub async fn open_deduped_records(
-    service: &PgService,
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     clickhouse: Option<&ClickHouseClient>,
     to_open: &RecordsToOpen<'_>,
 ) -> DedupedRecords {
+    let (service, pool) = (deps.service.as_ref(), &deps.pool);
     let &RecordsToOpen {
         kind,
         project_id,
@@ -280,6 +293,7 @@ pub async fn open_deduped_records(
             };
         }
     };
+    let opens = deps.env.opens_automatically(kind.into());
     let mut done = DedupedRecords::default();
     for m in matches {
         let has_one = std::iter::once(&m.fingerprint)
@@ -293,6 +307,10 @@ pub async fn open_deduped_records(
                     is_new: false,
                 });
             }
+            continue;
+        }
+        if !opens {
+            tracing::debug!(%project_id, %m.fingerprint, "{log_label}: no {kind:?} is opened, as this server opens none by itself");
             continue;
         }
         // Read only for a match that opens a record: an already-open record keeps its links.

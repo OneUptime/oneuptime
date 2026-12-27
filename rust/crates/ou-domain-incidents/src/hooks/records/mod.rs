@@ -146,6 +146,7 @@ pub(super) fn register(
         let hooks = RecordHooks {
             record,
             postgres: deps.postgres.clone(),
+            holds_incidents_back: deps.holds_incidents_back,
             encryption_secret: deps.encryption_secret.clone(),
             project_llm: deps.project_llm.clone(),
             first_responder: deps.first_responder.clone(),
@@ -839,6 +840,8 @@ pub(super) struct RecordHooks {
     record: Record,
     /// The database the services' own statements run in.
     postgres: Option<PgPool>,
+    /// Whether the server opens no incidents by itself.
+    holds_incidents_back: bool,
     /// Encryption secret used for private-record episode grouping HMAC keys.
     encryption_secret: String,
     /// The project's AI service, asked before an automatic investigation is queued.

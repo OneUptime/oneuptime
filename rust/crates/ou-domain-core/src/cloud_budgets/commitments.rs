@@ -315,6 +315,19 @@ impl CommitmentDecision {
         }
     }
 
+    /// No alert of its end was raised: the one of a farther day that was to be over with it stays
+    /// as it was `before`.
+    fn expiry_not_raised(&mut self, before: &CommitmentAlertState) {
+        let over = self.resolve.len();
+        self.resolve
+            .retain(|(_, reason)| *reason != Resolution::Superseded);
+        if self.resolve.len() < over {
+            let told = &mut self.state;
+            told.expiry_thresholds.clone_from(&before.expiry_thresholds);
+            told.expiry_alert_id.clone_from(&before.expiry_alert_id);
+        }
+    }
+
     /// Its end, `days_left` days away, is told at the nearest of `expiry_days` it has reached,
     /// unless its alert tells that day or a nearer one.
     fn judge_expiry(&mut self, days_left: i64, expiry_days: &[f64]) {
@@ -1237,11 +1250,6 @@ impl<'a> CommitmentEvaluator<'a> {
             is_listed: true,
         };
         let mut decision = decide_commitment(&facts, &previous, &configuration.settings, now);
-        let over: Vec<OverAlert> = decision
-            .resolve
-            .iter()
-            .filter_map(|(alert_id, reason)| reason.ends(project_id, alert_id))
-            .collect();
         let scope =
             account.map_or_else(|| "its cloud".to_string(), |account| account.scope.clone());
         if let Some((threshold, days_left)) = decision.raise_expiry {
@@ -1251,11 +1259,10 @@ impl<'a> CommitmentEvaluator<'a> {
                 commitment.id,
                 number_text(threshold)
             );
-            if let Some(alert_id) = self
-                .raise(project_id, fingerprint, words, configuration)
-                .await?
-            {
-                decision.state.expiry_alert_id = Some(alert_id.to_string());
+            let raised = self.raise(project_id, fingerprint, words, configuration);
+            match raised.await? {
+                Some(alert_id) => decision.state.expiry_alert_id = Some(alert_id.to_string()),
+                None => decision.expiry_not_raised(&previous),
             }
         }
         if let (Some(used), Some(threshold)) = (
@@ -1274,6 +1281,11 @@ impl<'a> CommitmentEvaluator<'a> {
         if decision.state.to_json() == previous.to_json() {
             return Ok(false);
         }
+        let over: Vec<OverAlert> = decision
+            .resolve
+            .iter()
+            .filter_map(|(alert_id, reason)| reason.ends(project_id, alert_id))
+            .collect();
         let write = sqlx::query(
             r#"UPDATE "CloudCommitment"
                SET "alertState" = $2, "updatedAt" = NOW(), "version" = "version" + 1

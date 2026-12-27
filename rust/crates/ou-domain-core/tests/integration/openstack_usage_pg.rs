@@ -19,6 +19,7 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::{testing::fresh_pool, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::infra_jobs::openstack_usage::{
     run_openstack_refresh_usage, save_reading, OPENSTACK_REFRESH_USAGE_JOB,
@@ -779,6 +780,50 @@ async fn a_budget_that_is_raised_alerts_again_in_the_same_month() -> TestResult 
 
     run_at(&deps, start + Duration::minutes(45)).await?;
     assert_eq!(alerts().await?, told((1, 0), (1, 1)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_budget_raises_its_alerts_once_the_server_opens_alerts_again() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let deps = deps_for(&pool).await?;
+    let settings = [("DISABLE_AUTOMATIC_ALERT_CREATION", "true")];
+    let no_alerts = deps.clone().with_env(EnvSource::from_pairs(settings));
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 30, 23, 0, 0)
+        .single()
+        .ok_or("a time")?;
+    let prices = json!({ "vcpuHour": 0.1, "memoryGbHour": 0.01, "volumeGbHour": 0.001, "floatingIpHour": 0.01 });
+    let cloud = seed_cloud(&pool, "east", "connected", prices).await?;
+    seed_inventory(&pool, cloud, start).await?;
+    let web = seed_budget(&pool, cloud, "Web", Some("p1"), 0.1).await?;
+    let alerts = || {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "seriesFingerprint" FROM "Alert" WHERE "projectId" = $1 ORDER BY 1"#,
+        )
+        .bind(cloud.project_id)
+        .fetch_all(&pool)
+    };
+
+    // It is on course to be passed first, and passed at the next reading.
+    for minutes in [0, 15] {
+        run_at(&no_alerts, start + Duration::minutes(minutes)).await?;
+        assert!(alerts().await?.is_empty());
+        let state: Value =
+            sqlx::query_scalar(r#"SELECT "alertState" FROM "OpenStackBudget" WHERE "_id" = $1"#)
+                .bind(web)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(state["thresholds"], json!([]));
+        assert_ne!(state["projection"], json!(true));
+    }
+    for minutes in [30, 45] {
+        run_at(&deps, start + Duration::minutes(minutes)).await?;
+        assert_eq!(
+            alerts().await?,
+            [format!("openstack-budget:{web}:2026-11:threshold-100")]
+        );
+    }
     Ok(())
 }
 

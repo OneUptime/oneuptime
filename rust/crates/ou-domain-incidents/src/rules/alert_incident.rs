@@ -5,6 +5,7 @@ use crate::grouping::{grouping_keys_of, read_resources, resources_key_part, sort
 use crate::state::EpisodeKind;
 use crate::who_is_told::context::read_severities;
 use crate::who_is_told::declarations::declared_incident_severity;
+use ou_config::automatic_records::HELD_BACK_FOR;
 use ou_db_pg::workspace_messaging::RECORD_FOLLOW_UP_QUEUE;
 use ou_db_pg::{find_relation, find_table};
 use ou_model_hooks::alert_feed::{AlertFeedEventType, ALERT_FEED};
@@ -53,20 +54,30 @@ struct AlertRuleSnapshot {
 /// - Otherwise either groups into an existing open incident (when `groupAlertsIntoExistingIncident`)
 ///   or declares a new `Incident` through `service` (full hooks, number, timeline, owners, link),
 ///   and says so in the alert's feed, with a link into the Dashboard at `dashboard_url`.
+/// - While the server opens no incidents by itself (`holds_incidents_back`) none is declared: an
+///   alert that no open incident takes in is [`AlertIncidentRuleResult::Waiting`], and checked
+///   again after [`HELD_BACK_FOR`].
 /// - A check that fails, whatever the reason, is run again [`MINUTES_TO_THE_NEXT_TRY`] minutes later
 ///   by the job that declares when a rule's wait is up.
 pub async fn evaluate_alert_incident_rules(
     pool: &PgPool,
     service: &PgService,
-    encryption_secret: &str,
     dashboard_url: &DashboardUrl,
+    holds_incidents_back: bool,
     project_id: Uuid,
     alert_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
     let alert = (project_id, alert_id);
-    let result =
-        run_alert_incident_rules(pool, service, encryption_secret, dashboard_url, alert, now).await;
+    let result = run_alert_incident_rules(
+        pool,
+        service,
+        dashboard_url,
+        holds_incidents_back,
+        alert,
+        now,
+    )
+    .await;
     if result.is_err() {
         let next_try = now.max(Utc::now()) + Duration::minutes(MINUTES_TO_THE_NEXT_TRY);
         if let Err(error) = schedule_incident_rule_check(pool, alert_id, next_try).await {
@@ -83,8 +94,8 @@ pub async fn evaluate_alert_incident_rules(
 async fn run_alert_incident_rules(
     pool: &PgPool,
     service: &PgService,
-    encryption_secret: &str,
     dashboard_url: &DashboardUrl,
+    holds_incidents_back: bool,
     (project_id, alert_id): (Uuid, Uuid),
     now: DateTime<Utc>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
@@ -134,11 +145,7 @@ async fn run_alert_incident_rules(
         .try_get("groupAlertsIntoExistingIncident")
         .unwrap_or(false);
     let group = if puts_alerts_together {
-        let secret = if encryption_secret.is_empty() {
-            service.encryption_secret()
-        } else {
-            encryption_secret
-        };
+        let secret = service.encryption_secret();
         Some(AlertGroup::read(pool, (rule_id, &rule), &alert, &subject, secret).await)
     } else {
         None
@@ -162,6 +169,7 @@ async fn run_alert_incident_rules(
             alert: &alert,
             group,
             waited: declare_after_mins,
+            holds_incidents_back,
             now,
         },
     )
@@ -178,7 +186,7 @@ async fn run_alert_incident_rules(
 }
 
 /// Under its locks: adds the alert to the open incident of its group, or else declares one from it,
-/// unless it was put into one meanwhile.
+/// at once or as soon as the server does so again, unless it was put into one meanwhile.
 async fn join_or_declare(
     pool: &PgPool,
     service: &PgService,
@@ -205,6 +213,11 @@ async fn join_or_declare(
                 incident_id,
             ));
         }
+    }
+    if ctx.holds_incidents_back {
+        let next = ctx.now.max(Utc::now()) + HELD_BACK_FOR;
+        schedule_incident_rule_check(pool, ctx.alert_id, next).await?;
+        return Ok(AlertIncidentRuleResult::Waiting(next));
     }
     declare_incident_from_alert_rule(pool, service, ctx).await
 }
@@ -699,6 +712,8 @@ struct DeclareIncidentContext<'a> {
     group: Option<AlertGroup>,
     /// How many minutes the rule waited.
     waited: i32,
+    /// Whether the server opens no incidents by itself.
+    holds_incidents_back: bool,
     now: DateTime<Utc>,
 }
 

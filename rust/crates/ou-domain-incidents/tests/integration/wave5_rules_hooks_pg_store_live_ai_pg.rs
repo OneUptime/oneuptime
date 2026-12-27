@@ -513,8 +513,8 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         evaluate_alert_incident_rules(
             &pool,
             &service,
-            SECRET,
             &dashboard_url,
+            false,
             env.project_id,
             alert_res,
             now
@@ -526,8 +526,8 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         evaluate_alert_incident_rules(
             &pool,
             &service,
-            SECRET,
             &dashboard_url,
+            false,
             env.project_id,
             alert1,
             now
@@ -538,8 +538,8 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
     let declared = evaluate_alert_incident_rules(
         &pool,
         &service,
-        SECRET,
         &dashboard_url,
+        false,
         env.project_id,
         alert1,
         now + ChronoDuration::minutes(6),
@@ -553,8 +553,8 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
         evaluate_alert_incident_rules(
             &pool,
             &service,
-            SECRET,
             &dashboard_url,
+            false,
             env.project_id,
             alert1,
             now
@@ -565,8 +565,8 @@ async fn wave5_rules_criteria_alert_incident_and_sla_reminders_pg() -> TestResul
     let linked = evaluate_alert_incident_rules(
         &pool,
         &service,
-        SECRET,
         &dashboard_url,
+        false,
         env.project_id,
         alert2,
         now + ChronoDuration::minutes(6),

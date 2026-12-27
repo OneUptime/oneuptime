@@ -214,21 +214,9 @@ pub async fn start_elsewhere(
         .collect();
     let mut missing = NotStarted::default();
     // Whoever is on call first: a case may wait for the project's other detections.
-    for (is_on, kind, severity_id) in [
-        (
-            settings.raise_alerts_for_critical_issues,
-            SecurityRecordKind::Alert,
-            settings.alert_severity_id,
-        ),
-        (
-            settings.declare_incidents_for_critical_issues,
-            SecurityRecordKind::Incident,
-            settings.incident_severity_id,
-        ),
-    ] {
-        if is_on && !critical.is_empty() {
-            let severity = (kind, severity_id);
-            raise(deps, project_id, severity, &critical, at, &mut missing).await;
+    for record in records_of_critical_issues(settings) {
+        if !critical.is_empty() {
+            raise(deps, project_id, record, &critical, at, &mut missing).await;
         }
     }
     if settings.open_cases_for_critical_issues && !critical.is_empty() {
@@ -245,6 +233,35 @@ pub async fn start_elsewhere(
     } else {
         Err(missing)
     }
+}
+
+/// The records that a Critical issue opens, as the project's settings say, each with the severity
+/// they name for its kind.
+fn records_of_critical_issues(
+    settings: &Settings,
+) -> impl Iterator<Item = (SecurityRecordKind, Option<Uuid>)> {
+    let alert = (settings.raise_alerts_for_critical_issues)
+        .then_some((SecurityRecordKind::Alert, settings.alert_severity_id));
+    let incident = (settings.declare_incidents_for_critical_issues)
+        .then_some((SecurityRecordKind::Incident, settings.incident_severity_id));
+    alert.into_iter().chain(incident)
+}
+
+/// Those of `issues` that a record is to be opened for which this server does not open by itself
+/// now.
+pub(super) fn held_back(
+    deps: &ExecutorDeps,
+    settings: &Settings,
+    issues: &[OpenedOnStore],
+) -> Vec<Uuid> {
+    let opens = |kind: SecurityRecordKind| deps.env.opens_automatically(kind.into());
+    if records_of_critical_issues(settings).all(|(kind, _)| opens(kind)) {
+        return Vec::new();
+    }
+    let critical = issues
+        .iter()
+        .filter(|issue| issue.severity == Severity::Critical);
+    critical.map(|issue| issue.issue_id).collect()
 }
 
 /// How what was started for an issue that opened, or became worse, `at` a time knows it from
@@ -587,7 +604,7 @@ async fn raise(
             first_judged_at: Some(issue.started_since(at)),
             log_label: &log_label,
         };
-        let records = open_deduped_records(&deps.service, &deps.pool, None, &to_open).await;
+        let records = open_deduped_records(deps, None, &to_open).await;
         for (_, failure) in records.unwritten {
             missing.add(kind.into(), issue.issue_id, failure);
         }

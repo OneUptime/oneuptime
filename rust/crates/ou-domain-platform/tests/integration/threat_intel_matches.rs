@@ -9,6 +9,7 @@
 // An event row is one `json!` of every column.
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
@@ -59,14 +60,12 @@ fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
 }
 
 pub(crate) fn matches(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ThreatIntelMatches> {
-    Ok(ThreatIntelMatches::new(
-        ExecutorDeps::new(
-            pool.clone(),
-            hooked_service(pool)?,
-            Arc::new(LocalCacheBackend::new(1024)),
-        )
-        .with_clickhouse(ch.clone()),
-    ))
+    Ok(ThreatIntelMatches::new(deps_of(pool, ch)?))
+}
+
+fn deps_of(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ExecutorDeps> {
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    Ok(ExecutorDeps::new(pool.clone(), hooked_service(pool)?, cache).with_clickhouse(ch.clone()))
 }
 
 /// A project with what cases, alerts and incidents open with.
@@ -451,6 +450,50 @@ async fn a_check_records_each_matched_indicator_as_the_feed_asks_and_reads_a_win
     )
     .await?;
     assert_eq!(alerts, 3);
+    Ok(())
+}
+
+/// While the server opens no alerts, or no incidents, by itself, a feed's findings and its case are
+/// as ever, and its next check that still matches opens what was held back (#20674).
+#[tokio::test]
+async fn a_feed_that_still_matches_opens_its_records_once_the_server_opens_them_again() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"];
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project_id = seed_project(&pool).await?;
+    let feed_id = seed_feed(&pool, project_id, "Known bad", [true; 4]).await?;
+    let address = "203.0.113.7";
+    let indicator = ("ipv4-addr", address, 95, false, Duration::days(2));
+    seed_indicators(&ch, project_id, feed_id, &[indicator]).await?;
+    let recent = Utc::now() - Duration::minutes(2);
+    store_events(&ch, &[event(project_id, &[address], 3002, recent)]).await?;
+
+    let no_alerts = ("DISABLE_AUTOMATIC_ALERT_CREATION", "true");
+    let no_incidents = ("DISABLE_AUTOMATIC_INCIDENT_CREATION", "true");
+    for (settings, alerts, incidents) in [
+        (vec![no_alerts, no_incidents], 0, 0),
+        (vec![no_incidents], 1, 0),
+        (vec![no_alerts], 1, 1),
+    ] {
+        let deps = deps_of(&pool, &ch)?.with_env(EnvSource::from_pairs(settings));
+        let matcher = ThreatIntelMatches::new(deps);
+        let (_, _, result) = matcher.match_due_feeds(StdDuration::from_secs(60)).await?;
+        assert_eq!((result.matched_indicators, result.findings_written), (1, 1));
+        for (table, expected) in [
+            ("Alert", alerts),
+            ("Incident", incidents),
+            ("SecurityCase", 1),
+        ] {
+            let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#);
+            assert_eq!(count(&pool, &sql, project_id).await?, expected, "{table}");
+        }
+        // The next check reads the same events.
+        sqlx::query(r#"UPDATE "ThreatIntelFeed" SET "lastEvaluatedAt" = NULL WHERE "_id" = $1"#)
+            .bind(feed_id)
+            .execute(&pool)
+            .await?;
+    }
     Ok(())
 }
 
