@@ -811,3 +811,37 @@ fn describe_provisioning_names(rows: &[PgRow]) -> String {
         names.len() - MAX_NAMED
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_provisioning_names_formats_counts_and_fallbacks() {
+        assert_eq!(describe_provisioning_names(&[]), "");
+        let one = [PgRow::from_iter([("name".into(), json!("Core Switch"))])];
+        assert_eq!(describe_provisioning_names(&one), "Core Switch");
+
+        let two = [
+            PgRow::from_iter([("name".into(), json!("Edge"))]),
+            PgRow::from_iter([("_id".into(), json!("row-2"))]),
+        ];
+        assert_eq!(describe_provisioning_names(&two), "Edge and row-2");
+
+        let three = [
+            PgRow::from_iter([("name".into(), json!("A"))]),
+            PgRow::from_iter([("name".into(), json!("B"))]),
+            PgRow::from_iter([("name".into(), json!(""))]),
+        ];
+        assert_eq!(describe_provisioning_names(&three), "A, B and unnamed");
+
+        let five = [
+            PgRow::from_iter([("name".into(), json!("A"))]),
+            PgRow::from_iter([("name".into(), json!("B"))]),
+            PgRow::from_iter([("name".into(), json!("C"))]),
+            PgRow::from_iter([("name".into(), json!("D"))]),
+            PgRow::from_iter([("name".into(), json!("E"))]),
+        ];
+        assert_eq!(describe_provisioning_names(&five), "A, B, C and 2 more");
+    }
+}

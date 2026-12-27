@@ -4949,6 +4949,117 @@ async fn async_guards_fallback_without_primary_pool_work_on_pg() -> TestResult {
     )
     .await?;
 
+    // 5. NetworkSiteTypeHooks without primary_pool: create with explicit _id exercises
+    //    assert_parent_is_valid(..., cached_types = None), and reparenting an ancestor under a
+    //    descendant's site exercises assert_existing_sites_would_not_invert's PgService fallback.
+    let mut site_hooks = PgHookRegistry::new();
+    ou_domain_core::hooks::register_model_hooks(&mut site_hooks)?;
+    let site_svc = PgService::new(
+        Arc::new(NoPrimaryPoolExecutor(SqlxPgExecutor::new(
+            pool.clone(),
+            None,
+        ))),
+        PgServiceConfig {
+            hooks: site_hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let nst_tbl = find_table("NetworkSiteType").ok_or("NetworkSiteType table")?;
+    let region_id = Uuid::new_v4();
+    let campus_id = Uuid::new_v4();
+    let building_id = Uuid::new_v4();
+    let _ = site_svc
+        .create(
+            nst_tbl,
+            Map::from_iter([
+                ("_id".into(), json!(region_id.to_string())),
+                ("projectId".into(), json!(pid_str)),
+                ("name".into(), json!("Region")),
+                ("slug".into(), json!("region-np")),
+                ("isUnitLevel".into(), json!(false)),
+            ]),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let _ = site_svc
+        .create(
+            nst_tbl,
+            Map::from_iter([
+                ("_id".into(), json!(campus_id.to_string())),
+                ("projectId".into(), json!(pid_str)),
+                ("name".into(), json!("Campus")),
+                ("slug".into(), json!("campus-np")),
+                ("isUnitLevel".into(), json!(false)),
+                (
+                    "parentNetworkSiteTypeId".into(),
+                    json!(region_id.to_string()),
+                ),
+            ]),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let _ = site_svc
+        .create(
+            nst_tbl,
+            Map::from_iter([
+                ("_id".into(), json!(building_id.to_string())),
+                ("projectId".into(), json!(pid_str)),
+                ("name".into(), json!("Building")),
+                ("slug".into(), json!("building-np")),
+                ("isUnitLevel".into(), json!(false)),
+            ]),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let site_parent = Uuid::new_v4();
+    let site_child = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" (
+               "_id", "projectId", "name", "slug", "networkSiteTypeId",
+               "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent",
+               "shouldAlertWhenUnhealthy", "version"
+           ) VALUES ($1, $2, 'Parent Site', 'parent-site-np', $3, 'AnyUnhealthy', now(), 50, false, 1)"#,
+    )
+    .bind(site_parent)
+    .bind(project_id)
+    .bind(building_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite" (
+               "_id", "projectId", "name", "slug", "networkSiteTypeId", "parentSiteId",
+               "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent",
+               "shouldAlertWhenUnhealthy", "version"
+           ) VALUES ($1, $2, 'Child Site', 'child-site-np', $3, $4, 'AnyUnhealthy', now(), 50, false, 1)"#,
+    )
+    .bind(site_child)
+    .bind(project_id)
+    .bind(campus_id)
+    .bind(site_parent)
+    .execute(&pool)
+    .await?;
+
+    // Moving Building under Campus would invert existing Parent Site (Building) -> Child Site (Campus).
+    let invert_err = site_svc
+        .update_one_by_id(
+            nst_tbl,
+            building_id,
+            Map::from_iter([(
+                "parentNetworkSiteTypeId".into(),
+                json!(campus_id.to_string()),
+            )]),
+            None,
+            &InteractionProps::root(),
+        )
+        .await;
+    assert!(
+        matches!(invert_err, Err(DbError::BadData(ref m)) if m.contains("existing site")),
+        "expected inversion refusal without primary_pool, got {invert_err:?}"
+    );
+
     Ok(())
 }
 

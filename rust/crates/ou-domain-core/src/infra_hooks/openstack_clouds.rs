@@ -779,5 +779,8 @@ mod tests {
         }
         let many: Vec<String> = (0..201).map(|index| index.to_string()).collect();
         assert!(normalize_instance_metrics_options(&json!({ "projectIds": many })).is_err());
+
+        let md = line_about("Its address changed to ", "https://cloud.example:5000", ".");
+        assert!(md.as_str().contains("`https://cloud.example:5000`"));
     }
 }

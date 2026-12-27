@@ -81,16 +81,6 @@ pub enum RetiredCloudMetric {
     CosmosServerSideLatency,
 }
 
-impl RetiredCloudMetric {
-    /// As Node names it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PubSubPublishOperations => "PubSubPublishOperations",
-            Self::CosmosServerSideLatency => "CosmosServerSideLatency",
-        }
-    }
-}
-
 /// How a Cosmos DB account's clients connect, which says which latency it reports
 /// (`CosmosConnectionMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
