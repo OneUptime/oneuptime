@@ -116,7 +116,7 @@ fn renders_as_node(
 /// text they are (`plainText=`, `plainInfo=`, `textWithLinksHtml`), so names with `<` or `&` are
 /// shown whole (#20904). Reverted to Node's HTML slots, every template still renders byte for byte
 /// as Node's fixture.
-const NOW_AS_TEXT: [(&str, &[&str]); 59] = [
+const NOW_AS_TEXT: [(&str, &[&str]); 58] = [
     (
         "AIAgentConnectionStatusChange.hbs",
         &[
@@ -293,7 +293,6 @@ const NOW_AS_TEXT: [(&str, &[&str]); 59] = [
         &["scheduledMaintenanceTitle", "openDuration"],
     ),
     ("StatusPageOwnerAdded.hbs", &["statusPageName"]),
-    ("StatusPageOwnerAnnouncementPosted.hbs", &["statusPageName"]),
     (
         "StatusPageOwnerResourceCreated.hbs",
         &["projectName", "statusPageName"],
@@ -492,7 +491,7 @@ fn rendered_as_node_slots(envelope: &Value) -> Result<RenderedEmail, Box<dyn std
 }
 
 /// The templates that say something else than Node's, and why. None of their renders is Node's.
-const WRITTEN_ANEW: [(&str, &str); 3] = [
+const WRITTEN_ANEW: [(&str, &str); 4] = [
     (
         "CloudBudgetThresholdPassed.hbs",
         "It says when its budget raises an alert, and that one was raised. Node's promised one at 100% of every budget, and denied any.",
@@ -504,6 +503,10 @@ const WRITTEN_ANEW: [(&str, &str); 3] = [
     (
         "SloOwnerStatusChanged.hbs",
         "It names the two statuses that owners are told of. Node's promised word of every change.",
+    ),
+    (
+        "StatusPageOwnerAnnouncementPosted.hbs",
+        "It distinguishes posted from scheduled announcements with a Shows From row and a button and link to the announcement.",
     ),
 ];
 
