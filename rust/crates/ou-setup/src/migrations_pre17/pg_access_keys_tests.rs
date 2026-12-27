@@ -5,9 +5,11 @@
 use super::postgres_keys_and_links::{
     extract_legacy_snmp_v3_columns, parse_plaintext_api_key, rewrite_old_feed_attachment_links,
 };
-use super::run_pre17_data_migration;
+use super::{run_pre17_data_migration, MIGRATIONS_PRE17};
+use crate::migrations_17x::{run_17x_data_migration, MIGRATIONS_17X};
 use crate::test_support::{allow, migrated, refuse, TestResult};
 use chrono::{Duration, Utc};
+use ou_auth::default_notification_settings::DEFAULT_NOTIFICATION_SETTING_EVENTS;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -967,5 +969,71 @@ async fn an_account_somebody_signed_in_to_stays_connected_and_goes_on_being_page
             account.account
         );
     }
+    Ok(())
+}
+
+/// A notification that is newer than an installation starts for its people as it does for somebody
+/// who joins a project today, whichever step of the upgrade brings it.
+#[tokio::test]
+async fn a_notification_that_an_upgrade_brings_is_switched_on_as_for_a_new_member() -> TestResult {
+    let Some((_db, pool)) = migrated().await? else {
+        return Ok(());
+    };
+    let member = Uuid::new_v4();
+    sqlx::query(
+        r#"WITH "project" AS (
+               INSERT INTO "Project" ("version", "name", "slug") VALUES (1, 'Acme', 'acme')
+               RETURNING "_id"
+           ), "person" AS (
+               INSERT INTO "User" ("_id", "version", "email", "slug")
+               VALUES ($1, 1, 'mia@acme.example.com', 'mia')
+           ), "team" AS (
+               INSERT INTO "Team" ("version", "projectId", "name", "slug")
+               SELECT 1, "_id", 'Members', 'members' FROM "project"
+               RETURNING "_id", "projectId"
+           )
+           INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           SELECT 1, "projectId", "_id", $1, true FROM "team""#,
+    )
+    .bind(member)
+    .execute(&pool)
+    .await?;
+
+    let steps = MIGRATIONS_PRE17
+        .iter()
+        .chain(MIGRATIONS_17X)
+        .filter(|name| name.starts_with("Add") && name.ends_with("ForUsers"));
+    for step in steps {
+        let ran = match run_pre17_data_migration(step, &pool, "enc-secret-1", None, None).await {
+            Some(ran) => ran,
+            None => run_17x_data_migration(step, &pool, None, None)
+                .await
+                .ok_or("a step that nothing runs")?,
+        };
+        ran.map_err(|error| format!("{step}: {error}"))?;
+    }
+
+    let brought: Vec<(String, bool, bool)> = sqlx::query_as(
+        r#"SELECT "eventType", "alertByEmail", "alertByPush"
+           FROM "UserNotificationSetting" WHERE "userId" = $1"#,
+    )
+    .bind(member)
+    .fetch_all(&pool)
+    .await?;
+    let reminders = brought
+        .iter()
+        .filter(|(event, ..)| event.contains("on-call shift"))
+        .count();
+    assert_eq!(reminders, 2, "{brought:?}");
+    let other: Vec<_> = brought
+        .iter()
+        .filter(|(event, email, push)| {
+            !email || *push != DEFAULT_NOTIFICATION_SETTING_EVENTS.contains(&(event.as_str(), true))
+        })
+        .collect();
+    assert!(
+        other.is_empty(),
+        "not as for who joins a project today: {other:?}"
+    );
     Ok(())
 }
