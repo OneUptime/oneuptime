@@ -955,5 +955,14 @@ async fn a_check_shows_values_of_any_type_as_postgresql_writes_them() -> TestRes
         .filter(|segment| !segment.is_null())
         .collect();
     assert_eq!(segments, [id]);
+
+    // When the deadline has already passed, claim_and_queue_due_stores stops immediately without
+    // claiming due stores.
+    let late_store = store(&pool, project_id, "Snowflake", Some("{\"account\":\"y\"}")).await?;
+    assert_eq!(claim_and_queue_due_stores(&pool, &|| true).await?, 0);
+    let late_next: Option<chrono::DateTime<Utc>> = store_state(&pool, late_store)
+        .await?
+        .try_get("nextTableHealthCollectionAt")?;
+    assert!(late_next.is_none());
     Ok(())
 }

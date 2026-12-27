@@ -622,4 +622,42 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn read_collected_job_spend_parses_clamps_and_rejects_incomplete_jobs() {
+        assert!(read_collected_job_spend(&json!(null)).is_none());
+        assert!(read_collected_job_spend(&json!({ "jobKey": "  ", "name": "x" })).is_none());
+        assert!(read_collected_job_spend(&json!({ "jobKey": "k1", "name": "   " })).is_none());
+
+        let many_tables: Vec<Value> = (0..25)
+            .map(|i| json!({ "schema": "public", "table": format!("t_{i}") }))
+            .collect();
+        let parsed = read_collected_job_spend(&json!({
+            "jobKey": "  key-1  ",
+            "name": "  Nightly ETL  ",
+            "user": "dbt",
+            "warehouse": "COMPUTE_WH",
+            "team": "analytics",
+            "runs": 12.9,
+            "failedRuns": -3,
+            "credits": 4.25,
+            "bytesBilled": 2048,
+            "secondsSinceLastRun": 30,
+            "writtenTables": many_tables,
+        }));
+        assert!(parsed.is_some());
+        if let Some(job) = parsed {
+            assert_eq!(job.job_key, "key-1");
+            assert_eq!(job.name, "Nightly ETL");
+            assert_eq!(job.user.as_deref(), Some("dbt"));
+            assert_eq!(job.warehouse.as_deref(), Some("COMPUTE_WH"));
+            assert_eq!(job.team.as_deref(), Some("analytics"));
+            assert_eq!(job.runs, 12);
+            assert_eq!(job.failed_runs, 0);
+            assert_eq!(job.credits, Some(4.25));
+            assert_eq!(job.bytes_billed, Some(2048));
+            assert_eq!(job.seconds_since_last_run, Some(30));
+            assert_eq!(job.written_tables.len(), MAX_WRITTEN_TABLES_PER_JOB);
+        }
+    }
 }
