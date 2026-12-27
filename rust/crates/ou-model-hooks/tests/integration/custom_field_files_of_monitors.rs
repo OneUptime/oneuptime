@@ -2,6 +2,7 @@
 //! left out where it does not fit, and deleted once neither the monitor nor a record holds it
 //! (#18602).
 
+use crate::copied_monitor_fields::attach;
 use crate::custom_field_renames::Records;
 use crate::support::{TestResult, World};
 use ou_db_pg::InteractionProps;
@@ -126,5 +127,61 @@ async fn a_monitors_file_reaches_its_events_and_is_deleted_once_none_holds_it() 
         let fields = world.stored(events, "customFields", &[event]).await?;
         assert_eq!(fields, [json!({ "Reason": "Firmware" })]);
     }
+    Ok(())
+}
+
+/// Several incidents changed at once, or one of their monitors, get the files of all their
+/// monitors, without one that they do not take (#20826).
+#[tokio::test]
+async fn the_files_of_several_monitors_reach_incidents_that_are_changed_together() -> TestResult {
+    let records = ou_testkit::or_skip!(Records::new().await?);
+    let world = &records.world;
+    let (project, owner) = (world.project, world.as_owner());
+    let first = upload(world, project, "first.txt").await?;
+    let second = upload(world, project, "second.txt").await?;
+    let shared = upload(world, project, "shared.txt").await?;
+    let theirs = upload(world, records.elsewhere, "theirs.txt").await?;
+    let mut runbooks = json!({ "name": "Runbooks", "customFieldType": "MultipleFiles" });
+    world.insert("MonitorCustomField", runbooks.clone()).await?;
+    runbooks["mapFromResourceType"] = json!("Monitor");
+    runbooks["mapFromCustomFieldName"] = json!("Runbooks");
+    world.insert("IncidentCustomField", runbooks).await?;
+
+    let of_the_api = [held(shared, "shared.txt"), held(theirs, "theirs.txt")];
+    let api = json!({ "Runbooks": of_the_api });
+    let api = records.add("Monitor", project, &api).await?;
+    let shop = json!({ "Runbooks": [held(first, "first.txt")] });
+    let shop = records.add("Monitor", project, &shop).await?;
+    let of_both = records.add("Incident", project, &json!({})).await?;
+    let of_one = records.add("Incident", project, &json!({})).await?;
+    for (incident, monitor) in [(of_both, shop), (of_both, api), (of_one, api)] {
+        attach(&records, "Incident", incident, monitor).await?;
+    }
+    let incidents = [of_both, of_one];
+
+    let sent = json!({ "customFields": { "Site": "Cork" } });
+    world.update("Incident", &incidents, sent, &owner).await?;
+    let fields = world.stored("Incident", "customFields", &incidents).await?;
+    let shared_file = held(shared, "shared.txt");
+    assert_eq!(
+        fields,
+        [
+            json!({ "Site": "Cork", "Runbooks": [held(first, "first.txt"), shared_file] }),
+            json!({ "Site": "Cork", "Runbooks": [shared_file] }),
+        ]
+    );
+
+    let sent = json!({ "customFields": { "Runbooks": [shared, second] } });
+    world.update("Monitor", &[shop], sent, &owner).await?;
+    let fields = world.stored("Incident", "customFields", &incidents).await?;
+    assert_eq!(
+        fields,
+        [
+            json!({ "Site": "Cork", "Runbooks": [held(second, "second.txt"), shared_file] }),
+            json!({ "Site": "Cork", "Runbooks": [shared_file] }),
+        ]
+    );
+    assert!(!is_there(&world.pool, first).await?);
+    assert!(is_there(&world.pool, theirs).await?);
     Ok(())
 }

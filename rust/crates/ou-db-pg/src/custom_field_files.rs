@@ -81,7 +81,7 @@ pub fn files_let_go(before: Option<&Value>, after: Option<&Value>) -> HashSet<Uu
 }
 
 /// Of `files`, each as a field stores it, those that one Multiple files field has room for.
-pub fn files_with_room(files: Vec<Value>) -> Vec<Value> {
+fn files_with_room(files: Vec<Value>) -> Vec<Value> {
     let mut total = 0;
     let has_room = |file: &Value| {
         let with_it = total + size_of(file);

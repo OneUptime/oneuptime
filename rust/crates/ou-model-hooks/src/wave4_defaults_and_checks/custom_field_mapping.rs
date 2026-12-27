@@ -1,11 +1,11 @@
-//! Custom field value mapping validation and backfill hooks
-//! (`CustomFieldMappingValidator.ts`, `CustomFieldValueMapping.ts`,
-//! `CustomFieldDefinitionMappingHooks.ts`, `CustomFieldMappingService.ts`, `#16634`).
+//! Custom fields of incidents, alerts and scheduled maintenance events that copy a field of their
+//! record's monitors (`#16634`).
 //!
-//! Enforces mapping compatibility on create/update across all `*CustomField` definition
-//! tables (`ScheduledMaintenanceCustomField`, `AlertCustomField`, `IncidentCustomField`,
-//! plus rejecting unsupported mapping columns on the other eight tables), and backfills
-//! existing target records from attached `Monitor.customFields` on create/update success.
+//! A field is checked to copy one of its own type when it is saved. What a record copies is worked
+//! out by [`CopyingFields`] alone: a record written by itself has it in that write, and all others
+//! are filled in after the write that changes what they copy - of a field, of a monitor, or of
+//! several records at once. Copying never clears a value. It is no change that anybody made:
+//! "updatedAt" stays, and no workflow, page or audit log hears of it.
 
 use super::custom_field_value_validator::{
     format_custom_field_value_validation_errors, validate_custom_field_values,
@@ -13,29 +13,42 @@ use super::custom_field_value_validator::{
 };
 use super::extract_str;
 use crate::custom_fields::{dropdown_options, CustomFieldKind, Renamed, KINDS};
+use crate::resource_rules::{database, table};
 use async_trait::async_trait;
-use ou_db_pg::custom_field_files::{
-    files_let_go, files_with_room, is_custom_field_value_empty, read_file_id,
-};
+use chrono::{DateTime, Utc};
+use ou_db_pg::custom_field_files::{files_let_go, is_custom_field_value_empty, read_file_id};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    quote_table_ident, relation_id, resolve_reference_ids, CreateBy, DbError, HookContext,
+    relation_id, resolve_reference_ids, CarryForward, CreateBy, DbError, HookContext,
     InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow, PgService, UpdateBy,
 };
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{Map, Value};
-use sqlx::{PgConnection, PgPool};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::slice;
 use uuid::Uuid;
 
-/// `CustomFieldMappingSourceResource.Monitor`.
+/// `CustomFieldMappingSourceResource.Monitor`, which is the table's name too.
 const MONITOR_SOURCE_RESOURCE: &str = "Monitor";
 
-/// Page size during project-wide backfill (`FAN_OUT_PAGE_SIZE`).
+/// The columns that say what a field copies, and whether it can.
+const MAPPING_COLUMNS: [&str; 4] = [
+    "mapFromResourceType",
+    "mapFromCustomFieldName",
+    "customFieldType",
+    "dropdownOptions",
+];
+
+/// How many records are filled in with one statement.
 const FAN_OUT_PAGE_SIZE: i64 = 500;
 
-/// Maximum target rows inspected per backfill (`MAX_RECORDS_RESTAMPED`).
-const MAX_RECORDS_RESTAMPED: i64 = LIMIT_PER_PROJECT as i64;
+/// How many records one change fills in at most, the newest of them: whoever saves it waits.
+const MAX_RECORDS_RESTAMPED: usize = LIMIT_PER_PROJECT as usize;
+
+/// How often records that somebody saves at the same moment are read and filled in again.
+const MAX_ROUNDS: usize = 10;
 
 #[derive(Debug, Clone, Copy)]
 enum MonitorRelation {
@@ -47,6 +60,38 @@ enum MonitorRelation {
         target_col: &'static str,
         source_col: &'static str,
     },
+}
+
+impl MonitorRelation {
+    /// The monitors of a "record", as an array.
+    fn monitors(self) -> String {
+        match self {
+            Self::SingleFk { fk_column } => format!(r#"array_remove(ARRAY["{fk_column}"], NULL)"#),
+            Self::ManyToMany {
+                join_table,
+                target_col,
+                source_col,
+            } => format!(
+                r#"ARRAY(SELECT "{source_col}" FROM "{join_table}"
+                         WHERE "{target_col}" = "record"."_id" ORDER BY 1)"#
+            ),
+        }
+    }
+
+    /// Whether a "record" has one of the monitors `$2`.
+    fn has_one(self) -> String {
+        match self {
+            Self::SingleFk { fk_column } => format!(r#""{fk_column}" = ANY($2)"#),
+            Self::ManyToMany {
+                join_table,
+                target_col,
+                source_col,
+            } => format!(
+                r#""_id" IN (SELECT "{target_col}" FROM "{join_table}"
+                             WHERE "{source_col}" = ANY($2))"#
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,7 +146,7 @@ pub(crate) async fn rename_copied_monitor_field(
                  AND "mapFromResourceType" = $4"#,
             target.definition_table
         );
-        sqlx::query(sqlx::AssertSqlSafe(update))
+        sqlx::query(AssertSqlSafe(update))
             .bind(renamed.project_id)
             .bind(renamed.from)
             .bind(renamed.to)
@@ -141,13 +186,12 @@ pub(crate) async fn fields_that_copy(
                FOR NO KEY UPDATE"#,
             kind.fields
         );
-        let fields: Vec<(Uuid, String, Option<String>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(select))
-                .bind(project_id)
-                .bind(name)
-                .bind(MONITOR_SOURCE_RESOURCE)
-                .fetch_all(&mut *connection)
-                .await?;
+        let fields: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(AssertSqlSafe(select))
+            .bind(project_id)
+            .bind(name)
+            .bind(MONITOR_SOURCE_RESOURCE)
+            .fetch_all(&mut *connection)
+            .await?;
         copying.extend(
             fields
                 .into_iter()
@@ -181,7 +225,7 @@ fn is_cleared_mapping_value(value: Option<&Value>) -> bool {
 
 /// Normalizes `mapFromResourceType` and `mapFromCustomFieldName` in place
 /// (`normalizeCustomFieldMappingPayload`).
-pub(super) fn normalize_custom_field_mapping_payload(data: &mut PgRow) {
+fn normalize_custom_field_mapping_payload(data: &mut PgRow) {
     let resource_cleared = is_cleared_mapping_value(data.get("mapFromResourceType"));
     let field_cleared = is_cleared_mapping_value(data.get("mapFromCustomFieldName"));
 
@@ -210,7 +254,7 @@ pub(super) fn normalize_custom_field_mapping_payload(data: &mut PgRow) {
 
 /// Checks compatibility between a target custom field and its source custom field
 /// (`getCustomFieldMappingCompatibilityError`).
-pub(super) fn check_mapping_compatibility(
+fn check_mapping_compatibility(
     target_field_type: Option<&str>,
     source_field_type: Option<&str>,
     target_dropdown_options: Option<&str>,
@@ -313,8 +357,6 @@ async fn validate_mapping_state(
         return Ok(());
     };
 
-    let mut root = InteractionProps::root();
-    root.ignore_hooks = true;
     let query = Map::from_iter([
         (
             "projectId".to_string(),
@@ -340,7 +382,7 @@ async fn validate_mapping_state(
             None,
             0,
             1,
-            &root,
+            &InteractionProps::root_no_hooks(),
             false,
         )
         .await?;
@@ -366,8 +408,14 @@ fn non_empty_str(val: Option<&Value>) -> Option<String> {
     extract_str(val).filter(|s| !s.trim().is_empty())
 }
 
+/// Whether an update of a field changes what it copies, or whether it can.
+fn touches_mapping(data: &PgRow) -> bool {
+    let mut columns = MAPPING_COLUMNS.iter();
+    columns.any(|column| data.contains_key(*column))
+}
+
 /// Validates custom field mapping configuration on create (`validateCustomFieldMappingOnCreate`).
-pub(super) async fn validate_custom_field_mapping_on_create(
+async fn validate_custom_field_mapping_on_create(
     ctx: HookContext<'_>,
     create_by: &mut CreateBy,
 ) -> Result<(), DbError> {
@@ -398,22 +446,13 @@ pub(super) async fn validate_custom_field_mapping_on_create(
 }
 
 /// Validates custom field mapping configuration on update (`validateCustomFieldMappingOnUpdate`).
-pub(super) async fn validate_custom_field_mapping_on_update(
+async fn validate_custom_field_mapping_on_update(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
     normalize_custom_field_mapping_payload(&mut update_by.data);
 
-    let touches_mapping = [
-        "mapFromResourceType",
-        "mapFromCustomFieldName",
-        "customFieldType",
-        "dropdownOptions",
-    ]
-    .iter()
-    .any(|key| update_by.data.contains_key(*key));
-
-    if !touches_mapping {
+    if !touches_mapping(&update_by.data) {
         return Ok(());
     }
 
@@ -471,7 +510,7 @@ pub(super) async fn validate_custom_field_mapping_on_update(
 }
 
 // ============================================================================
-// Pure Value Resolution & Backfill (CustomFieldValueMapping.ts + Service.ts)
+// What a record copies (CustomFieldValueMapping.ts, CustomFieldMappingService.ts)
 // ============================================================================
 
 fn entry_key(value: &Value) -> String {
@@ -499,438 +538,452 @@ pub(super) fn canonicalize_value(value: &Value) -> String {
     }
 }
 
-fn read_file_objects(value: &Value) -> Vec<(String, String, Value)> {
-    let entries: Vec<&Value> = match value {
-        Value::Array(items) => items.iter().collect(),
-        Value::Object(_) => vec![value],
-        _ => Vec::new(),
-    };
-    let mut out = Vec::new();
-    for entry in entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(file_id) = obj
-            .get("fileId")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| Uuid::parse_str(s).is_ok())
-        else {
-            continue;
-        };
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        out.push((file_id, name, entry.clone()));
+/// The entries of a list, or the value itself.
+fn entries_of(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(entries) => entries,
+        one => slice::from_ref(one),
     }
-    out
 }
 
+/// Each file of `values` once, by their names.
 fn union_of_files(values: &[&Value]) -> Value {
-    let mut by_id: HashMap<String, (String, Value)> = HashMap::new();
-    for val in values {
-        for (file_id, name, obj) in read_file_objects(val) {
-            by_id.entry(file_id).or_insert((name, obj));
-        }
-    }
-    let mut entries: Vec<(String, String, Value)> = by_id
-        .into_iter()
-        .map(|(file_id, (name, obj))| (name, file_id, obj))
+    let mut seen = HashSet::new();
+    let mut files: Vec<(&str, Uuid, &Value)> = values
+        .iter()
+        .flat_map(|value| entries_of(value))
+        .filter_map(|file| {
+            let name = file.get("name").and_then(Value::as_str);
+            Some((name.unwrap_or_default(), read_file_id(file)?, file))
+        })
+        .filter(|(_, id, _)| seen.insert(*id))
         .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let files = entries.into_iter().map(|(_, _, obj)| obj).collect();
-    Value::Array(files_with_room(files))
+    files.sort_by_key(|(name, id, _)| (*name, *id));
+    Value::Array(files.into_iter().map(|(_, _, file)| file.clone()).collect())
 }
 
-/// Resolves mapped values across 0..N sources non-destructively (`resolveMappedCustomFieldValue`).
-pub(super) fn resolve_mapped_custom_field_value(
-    source_values: &[Option<&Value>],
+/// What a field of `target_field_type` copies of `held`, the values that a record's monitors hold:
+/// the one they agree on, or all of them where the field holds several. Nothing where they differ
+/// otherwise, as where none holds a value (`resolveMappedCustomFieldValue`).
+fn resolve_mapped_custom_field_value(
+    held: &[&Value],
     target_field_type: Option<&str>,
 ) -> Option<Value> {
-    let present: Vec<&Value> = source_values
+    let present: Vec<&Value> = held
         .iter()
         .copied()
-        .flatten()
-        .filter(|v| !is_custom_field_value_empty(v))
+        .filter(|value| !is_custom_field_value_empty(value))
         .collect();
+    let first = present.first()?;
+    let different: BTreeSet<String> = present
+        .iter()
+        .map(|value| canonicalize_value(value))
+        .collect();
+    if different.len() == 1 {
+        return Some((*first).clone());
+    }
+    match target_field_type {
+        Some("MultipleFiles") => Some(union_of_files(&present)),
+        Some("MultiSelectDropdown") => {
+            let options: BTreeSet<String> = present
+                .iter()
+                .flat_map(|value| entries_of(value))
+                .map(|option| {
+                    let text = option.as_str().map(str::to_string);
+                    text.unwrap_or_else(|| option.to_string())
+                })
+                .collect();
+            Some(options.into_iter().collect())
+        }
+        _ => None,
+    }
+}
 
-    if present.is_empty() {
+/// `held`, the custom fields of a record, with those that it `copied`; nothing when it holds all
+/// of them already.
+fn with_copied(held: Option<&Value>, copied: Map<String, Value>) -> Option<Map<String, Value>> {
+    let held = held.and_then(Value::as_object);
+    let is_held = |name: &str, value: &Value| {
+        held.and_then(|held| held.get(name))
+            .is_some_and(|held| canonicalize_value(held) == canonicalize_value(value))
+    };
+    let changed: Vec<(String, Value)> = copied
+        .into_iter()
+        .filter(|(name, value)| !is_held(name, value))
+        .collect();
+    if changed.is_empty() {
         return None;
     }
-
-    let mut distinct: BTreeMap<String, &Value> = BTreeMap::new();
-    for val in &present {
-        distinct.entry(canonicalize_value(val)).or_insert(*val);
-    }
-
-    if distinct.len() == 1 {
-        return Some((*present[0]).clone());
-    }
-
-    if target_field_type == Some("MultipleFiles") {
-        return Some(union_of_files(&present));
-    }
-
-    if target_field_type == Some("MultiSelectDropdown") {
-        let mut union: BTreeSet<String> = BTreeSet::new();
-        for val in &present {
-            match val {
-                Value::Array(items) => {
-                    for item in items {
-                        if let Some(s) = item.as_str() {
-                            union.insert(s.to_string());
-                        } else {
-                            union.insert(item.to_string());
-                        }
-                    }
-                }
-                Value::String(s) => {
-                    union.insert(s.clone());
-                }
-                other => {
-                    union.insert(other.to_string());
-                }
-            }
-        }
-        return Some(Value::Array(union.into_iter().map(Value::String).collect()));
-    }
-
-    None
+    let mut fields = held.cloned().unwrap_or_default();
+    fields.extend(changed);
+    Some(fields)
 }
 
-/// Non-destructively merges `resolved` into `existing` (`mergeMappedCustomFieldValues`).
-pub(super) fn merge_mapped_custom_field_values(
-    existing: Option<&Value>,
-    resolved: &Map<String, Value>,
-) -> (Map<String, Value>, bool) {
-    let mut merged = existing
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut changed = false;
-
-    for (key, next_val) in resolved {
-        let same = merged
-            .get(key)
-            .is_some_and(|cur| canonicalize_value(cur) == canonicalize_value(next_val));
-        if same {
-            continue;
-        }
-        merged.insert(key.clone(), next_val.clone());
-        changed = true;
-    }
-
-    (merged, changed)
-}
-
-#[derive(Debug, Clone)]
+/// A field that copies a field of its record's monitors.
+#[derive(Debug)]
 struct ConfiguredMapping {
     target_field_name: String,
     source_field_name: String,
     target_field_type: Option<String>,
 }
 
-async fn load_configured_mappings_for_table(
-    ctx: HookContext<'_>,
-    definition_table_name: &str,
-    project_id: &str,
-) -> Result<Vec<ConfiguredMapping>, DbError> {
-    let Some(def_table) = find_table(definition_table_name) else {
-        return Ok(Vec::new());
-    };
-    let mut root = InteractionProps::root();
-    root.ignore_hooks = true;
-    let query = Map::from_iter([(
-        "projectId".to_string(),
-        Value::String(project_id.to_string()),
-    )]);
-    let select = Map::from_iter([
-        ("name".to_string(), Value::Bool(true)),
-        ("customFieldType".to_string(), Value::Bool(true)),
-        ("mapFromResourceType".to_string(), Value::Bool(true)),
-        ("mapFromCustomFieldName".to_string(), Value::Bool(true)),
-    ]);
-    let found = ctx
-        .service
-        .find_by(
-            def_table,
-            query,
-            Some(&select),
-            None,
-            0,
-            LIMIT_PER_PROJECT,
-            &root,
-            false,
-        )
-        .await?;
-
-    let mut mappings = Vec::new();
-    for row in &found.rows {
-        let Some(target_field_name) = non_empty_str(row.get("name")) else {
-            continue;
-        };
-        let Some(resource) = non_empty_str(row.get("mapFromResourceType")) else {
-            continue;
-        };
-        let Some(source_field_name) = non_empty_str(row.get("mapFromCustomFieldName")) else {
-            continue;
-        };
-        if resource != MONITOR_SOURCE_RESOURCE {
-            continue;
-        }
-        mappings.push(ConfiguredMapping {
-            target_field_name,
-            source_field_name,
-            target_field_type: non_empty_str(row.get("customFieldType")),
-        });
-    }
-    mappings.sort_by(|a, b| a.target_field_name.cmp(&b.target_field_name));
-    Ok(mappings)
+/// Which records of a project are filled in.
+enum Which {
+    All,
+    OfMonitor(Uuid),
+    These(Vec<Uuid>),
 }
 
-async fn load_configured_mappings(
-    ctx: HookContext<'_>,
-    project_id: &str,
-) -> Result<Vec<ConfiguredMapping>, DbError> {
-    load_configured_mappings_for_table(ctx, ctx.table.table_name, project_id).await
-}
+/// A record: its id, when it was made, its custom fields and its monitors.
+type Record = (Uuid, DateTime<Utc>, Option<Value>, Vec<Uuid>);
 
-async fn backfill_project_pg(
-    service: &PgService,
-    pool: &PgPool,
-    target: MappingTargetSpec,
+/// The custom fields of monitors, by their ids.
+type FieldsOfMonitors = HashMap<Uuid, Map<String, Value>>;
+
+/// The fields of a project's incidents, alerts or maintenance events that copy their monitors'.
+struct CopyingFields<'a> {
+    service: &'a PgService,
+    pool: &'a PgPool,
     project_id: Uuid,
-    mappings: &[ConfiguredMapping],
-) -> Result<usize, DbError> {
-    let target_tbl = quote_table_ident(target.target_table)?;
-    let mut source_bags: HashMap<Uuid, Map<String, Value>> = HashMap::new();
-    let mut offset: i64 = 0;
-    let mut updated_count: usize = 0;
+    target: MappingTargetSpec,
+    mappings: Vec<ConfiguredMapping>,
+    /// What a record stores of the values it copies, by those: a file of them is looked up once.
+    stored: HashMap<String, Map<String, Value>>,
+}
 
-    while offset < MAX_RECORDS_RESTAMPED {
-        let limit = FAN_OUT_PAGE_SIZE.min(MAX_RECORDS_RESTAMPED - offset);
-
-        let page: Vec<(Uuid, Option<Value>, Option<Uuid>)> = match target.relation {
-            MonitorRelation::SingleFk { fk_column } => {
-                let fk = quote_table_ident(fk_column)?;
-                let sql = format!(
-                    r#"SELECT "_id", "customFields", {fk}
-                       FROM {target_tbl}
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" DESC
-                       LIMIT $2 OFFSET $3"#
-                );
-                sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                    .bind(project_id)
-                    .bind(limit)
-                    .bind(offset)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| DbError::Database(e.to_string()))?
-            }
-            MonitorRelation::ManyToMany { .. } => {
-                let sql = format!(
-                    r#"SELECT "_id", "customFields", NULL::uuid
-                       FROM {target_tbl}
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" DESC
-                       LIMIT $2 OFFSET $3"#
-                );
-                sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                    .bind(project_id)
-                    .bind(limit)
-                    .bind(offset)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| DbError::Database(e.to_string()))?
-            }
+impl<'a> CopyingFields<'a> {
+    /// Those of `target` in the project, if it has any.
+    async fn of(
+        service: &'a PgService,
+        project_id: Uuid,
+        target: MappingTargetSpec,
+    ) -> Result<Option<Self>, DbError> {
+        let Some(pool) = service.primary_pool() else {
+            return Ok(None);
         };
-
-        if page.is_empty() {
-            break;
-        }
-        let page_len = page.len() as i64;
-
-        let mut monitor_ids_by_target: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        let mut missing_monitors: HashSet<Uuid> = HashSet::new();
-
-        match target.relation {
-            MonitorRelation::SingleFk { .. } => {
-                for (row_id, _, monitor_id) in &page {
-                    if let Some(mid) = monitor_id {
-                        monitor_ids_by_target.insert(*row_id, vec![*mid]);
-                        if !source_bags.contains_key(mid) {
-                            missing_monitors.insert(*mid);
-                        }
-                    }
-                }
-            }
-            MonitorRelation::ManyToMany {
-                join_table,
-                target_col,
-                source_col,
-            } => {
-                let target_ids: Vec<Uuid> = page.iter().map(|(id, _, _)| *id).collect();
-                let join_tbl = quote_table_ident(join_table)?;
-                let t_col = quote_table_ident(target_col)?;
-                let s_col = quote_table_ident(source_col)?;
-                let join_sql = format!(
-                    r#"SELECT {t_col}, {s_col} FROM {join_tbl} WHERE {t_col} = ANY($1::uuid[])"#
-                );
-                let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(join_sql))
-                    .bind(&target_ids)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| DbError::Database(e.to_string()))?;
-                for (tid, mid) in pairs {
-                    monitor_ids_by_target.entry(tid).or_default().push(mid);
-                    if !source_bags.contains_key(&mid) {
-                        missing_monitors.insert(mid);
-                    }
-                }
-            }
-        }
-
-        if !missing_monitors.is_empty() {
-            let ids_to_load: Vec<Uuid> = missing_monitors.iter().copied().collect();
-            let monitors: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
-                r#"SELECT "_id", "customFields" FROM "Monitor"
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-            )
-            .bind(&ids_to_load)
+        let select = format!(
+            r#"SELECT "name", "mapFromCustomFieldName", "customFieldType" FROM "{}"
+               WHERE "projectId" = $1 AND "mapFromResourceType" = $2 AND "deletedAt" IS NULL
+                 AND "name" <> '' AND "mapFromCustomFieldName" <> ''"#,
+            target.definition_table
+        );
+        let found: Vec<(String, String, Option<String>)> = sqlx::query_as(AssertSqlSafe(select))
+            .bind(project_id)
+            .bind(MONITOR_SOURCE_RESOURCE)
             .fetch_all(pool)
             .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-
-            for (mid, cf) in monitors {
-                let bag = cf.and_then(|v| v.as_object().cloned()).unwrap_or_default();
-                source_bags.insert(mid, bag);
-            }
-            for mid in ids_to_load {
-                source_bags.entry(mid).or_default();
-            }
+            .map_err(|error| database(&error))?;
+        if found.is_empty() {
+            return Ok(None);
         }
-
-        let mut let_go = HashSet::new();
-        for (row_id, existing_cf, _) in &page {
-            let attached = monitor_ids_by_target
-                .get(row_id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let mut resolved = Map::new();
-            for mapping in mappings {
-                let source_vals: Vec<Option<&Value>> = attached
-                    .iter()
-                    .map(|mid| {
-                        source_bags
-                            .get(mid)
-                            .and_then(|bag| bag.get(&mapping.source_field_name))
-                    })
-                    .collect();
-                if let Some(value) = resolve_mapped_custom_field_value(
-                    &source_vals,
-                    mapping.target_field_type.as_deref(),
-                ) {
-                    resolved.insert(mapping.target_field_name.clone(), value);
-                }
-            }
-
-            if resolved.is_empty() {
-                continue;
-            }
-
-            let (merged, changed) =
-                merge_mapped_custom_field_values(existing_cf.as_ref(), &resolved);
-            if !changed {
-                continue;
-            }
-
-            let update_sql = format!(
-                r#"UPDATE {target_tbl}
-                   SET "customFields" = $1, "updatedAt" = now()
-                   WHERE "_id" = $2 AND "deletedAt" IS NULL"#
-            );
-            let merged = Value::Object(merged);
-            sqlx::query(sqlx::AssertSqlSafe(update_sql))
-                .bind(&merged)
-                .bind(*row_id)
-                .execute(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            let_go.extend(files_let_go(existing_cf.as_ref(), Some(&merged)));
-            updated_count += 1;
-        }
-        service.delete_files_let_go(project_id, let_go).await;
-
-        if page_len < FAN_OUT_PAGE_SIZE {
-            break;
-        }
-        offset += page_len;
+        let mapping =
+            |(target_field_name, source_field_name, target_field_type)| ConfiguredMapping {
+                target_field_name,
+                source_field_name,
+                target_field_type,
+            };
+        Ok(Some(Self {
+            service,
+            pool,
+            project_id,
+            target,
+            mappings: found.into_iter().map(mapping).collect(),
+            stored: HashMap::new(),
+        }))
     }
 
-    Ok(updated_count)
+    /// The custom fields of those of `monitors` that are the project's.
+    async fn fields_of(&self, monitors: &[Uuid]) -> Result<FieldsOfMonitors, DbError> {
+        if monitors.is_empty() {
+            return Ok(FieldsOfMonitors::new());
+        }
+        let found: Vec<(Uuid, Json<Map<String, Value>>)> = sqlx::query_as(
+            r#"SELECT "_id", "customFields" FROM "Monitor"
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL
+                 AND jsonb_typeof("customFields") = 'object'"#,
+        )
+        .bind(monitors)
+        .bind(self.project_id)
+        .fetch_all(self.pool)
+        .await
+        .map_err(|error| database(&error))?;
+        let fields = found.into_iter().map(|(id, Json(fields))| (id, fields));
+        Ok(fields.collect())
+    }
+
+    /// What a record with `monitors` copies of their `fields`, as it stores it. A file that the
+    /// record does not take is left out: it keeps nobody from writing the record.
+    async fn copied(
+        &mut self,
+        monitors: &[Uuid],
+        fields: &FieldsOfMonitors,
+    ) -> Result<Map<String, Value>, DbError> {
+        let mut copied = Map::new();
+        for mapping in &self.mappings {
+            let held: Vec<&Value> = monitors
+                .iter()
+                .filter_map(|monitor| fields.get(monitor)?.get(&mapping.source_field_name))
+                .collect();
+            let field_type = mapping.target_field_type.as_deref();
+            if let Some(value) = resolve_mapped_custom_field_value(&held, field_type) {
+                copied.insert(mapping.target_field_name.clone(), value);
+            }
+        }
+        let values = serde_json::to_string(&copied).unwrap_or_default();
+        if let Some(stored) = self.stored.get(&values) {
+            return Ok(stored.clone());
+        }
+        let records = table(self.target.target_table)?;
+        let stored = self
+            .service
+            .copied_custom_fields(records, self.project_id, copied)
+            .await?;
+        self.stored.insert(values, stored.clone());
+        Ok(stored)
+    }
+
+    /// The next records that `which` names after the one at `after`, the newest first.
+    async fn read(
+        &self,
+        which: &Which,
+        after: Option<(DateTime<Utc>, Uuid)>,
+    ) -> Result<Vec<Record>, DbError> {
+        let relation = self.target.relation;
+        let (is_named, ids): (String, &[Uuid]) = match which {
+            Which::All => ("$2::uuid[] IS NOT NULL".to_string(), &[]),
+            Which::OfMonitor(monitor) => (relation.has_one(), slice::from_ref(monitor)),
+            Which::These(ids) => (r#""_id" = ANY($2)"#.to_string(), ids),
+        };
+        let select = format!(
+            r#"SELECT "_id", "createdAt", "customFields", {} FROM "{}" AS "record"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND {is_named}
+                 AND ("createdAt", "_id") < (COALESCE($3, 'infinity'::timestamptz), $4)
+               ORDER BY "createdAt" DESC, "_id" DESC LIMIT $5"#,
+            relation.monitors(),
+            self.target.target_table
+        );
+        let (made_at, id) = after.unzip();
+        sqlx::query_as(AssertSqlSafe(select))
+            .bind(self.project_id)
+            .bind(ids)
+            .bind(made_at)
+            .bind(id)
+            .bind(FAN_OUT_PAGE_SIZE)
+            .fetch_all(self.pool)
+            .await
+            .map_err(|error| database(&error))
+    }
+
+    /// Fills in `records` and returns those that somebody saved since they were read: they keep
+    /// what was saved.
+    async fn fill_in_page(&mut self, records: Vec<Record>) -> Result<Vec<Uuid>, DbError> {
+        // Read after the records: whatever a monitor is given later has them filled in once more.
+        let monitors: BTreeSet<Uuid> = records
+            .iter()
+            .flat_map(|(_, _, _, monitors)| monitors)
+            .copied()
+            .collect();
+        let fields = self.fields_of(&Vec::from_iter(monitors)).await?;
+        let (mut ids, mut before, mut after) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, _, held, monitors) in records {
+            let copied = self.copied(&monitors, &fields).await?;
+            if let Some(filled_in) = with_copied(held.as_ref(), copied) {
+                ids.push(id);
+                before.push(held);
+                after.push(Value::Object(filled_in));
+            }
+        }
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        // Held in the order of their ids, so that two that fill in the same records at once wait
+        // for each other in turn.
+        let update = format!(
+            r#"WITH "held" AS (
+                 SELECT "record"."_id", "filled"."after"
+                 FROM UNNEST($1::uuid[], $2::jsonb[], $3::jsonb[])
+                        AS "filled"("id", "before", "after")
+                 JOIN "{0}" AS "record" ON "record"."_id" = "filled"."id"
+                 WHERE "record"."deletedAt" IS NULL
+                   AND "record"."customFields" IS NOT DISTINCT FROM "filled"."before"
+                 ORDER BY "record"."_id"
+                 FOR NO KEY UPDATE OF "record")
+               UPDATE "{0}" AS "record" SET "customFields" = "held"."after"
+               FROM "held" WHERE "record"."_id" = "held"."_id"
+               RETURNING "record"."_id""#,
+            self.target.target_table
+        );
+        let written: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(update))
+            .bind(&ids)
+            .bind(&before)
+            .bind(&after)
+            .fetch_all(self.pool)
+            .await
+            .map_err(|error| database(&error))?;
+        let written: HashSet<Uuid> = written.into_iter().collect();
+        let mut let_go = HashSet::new();
+        for ((id, before), after) in ids.iter().zip(&before).zip(&after) {
+            if written.contains(id) {
+                let_go.extend(files_let_go(before.as_ref(), Some(after)));
+            }
+        }
+        self.service
+            .delete_files_let_go(self.project_id, let_go)
+            .await;
+        ids.retain(|id| !written.contains(id));
+        Ok(ids)
+    }
+
+    /// Fills in the records that `which` names, the newest first, and returns those that somebody
+    /// saved at the same moment.
+    async fn fill_in_once(&mut self, which: &Which) -> Result<Vec<Uuid>, DbError> {
+        let mut saved_meanwhile = Vec::new();
+        let mut read = 0;
+        let mut after = None;
+        loop {
+            let records = self.read(which, after).await?;
+            let Some((id, made_at, _, _)) = records.last() else {
+                return Ok(saved_meanwhile);
+            };
+            if read >= MAX_RECORDS_RESTAMPED {
+                tracing::warn!(
+                    table = self.target.target_table,
+                    project_id = %self.project_id,
+                    records = read,
+                    "The monitors' custom fields were copied to the newest records only: the older ones keep what they hold"
+                );
+                return Ok(saved_meanwhile);
+            }
+            after = Some((*made_at, *id));
+            read += records.len();
+            saved_meanwhile.extend(self.fill_in_page(records).await?);
+        }
+    }
 }
 
-/// Runs custom-field mapping backfill after a custom field definition is created or updated
-/// (`backfillMappedCustomFieldValues`). Logs errors without failing the caller's write.
-pub(super) async fn backfill_mapped_custom_field_values(
-    ctx: HookContext<'_>,
-    postgres: Option<&PgPool>,
-    project_id: Option<&str>,
-) {
-    let Some(target) = mapping_target_for(ctx.table.table_name) else {
-        return;
-    };
-    let Some(project_id_str) = project_id.filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let Some(pool) = postgres else {
-        return;
-    };
-    let Ok(project_uuid) = Uuid::parse_str(project_id_str) else {
-        return;
-    };
-
-    let mappings = match load_configured_mappings(ctx, project_id_str).await {
-        Ok(m) if !m.is_empty() => m,
-        Ok(_) => return,
-        Err(err) => {
-            tracing::error!(
-                table = target.definition_table,
-                project_id = project_id_str,
-                error = %err,
-                "Custom field value mapping: failed loading mappings for backfill."
-            );
-            return;
+/// Has the records of the project that `which` names copy their monitors' fields once more.
+async fn fill_in(
+    service: &PgService,
+    project_id: Uuid,
+    target: MappingTargetSpec,
+    mut which: Which,
+) -> Result<(), DbError> {
+    for _ in 0..MAX_ROUNDS {
+        // Read again too: a field may have been renamed since.
+        let Some(mut fields) = CopyingFields::of(service, project_id, target).await? else {
+            return Ok(());
+        };
+        let saved_meanwhile = fields.fill_in_once(&which).await?;
+        if saved_meanwhile.is_empty() {
+            return Ok(());
         }
-    };
+        which = Which::These(saved_meanwhile);
+    }
+    tracing::warn!(
+        table = target.target_table,
+        %project_id,
+        "The monitors' custom fields were not copied to records that are saved again and again"
+    );
+    Ok(())
+}
 
-    match backfill_project_pg(ctx.service, pool, target, project_uuid, &mappings).await {
-        Ok(updated) => {
-            if updated > 0 {
-                tracing::debug!(
-                    table = target.target_table,
-                    project_id = project_id_str,
-                    updated,
-                    "Custom field value mapping: backfilled mapped custom field values."
-                );
+/// Copying is done beside a write that stands without it: what fails is logged.
+fn log_failure(target_table: &str, copied: Result<(), DbError>) {
+    if let Err(error) = copied {
+        tracing::error!(
+            table = target_table,
+            %error,
+            "The monitors' custom fields could not be copied to the records that copy them"
+        );
+    }
+}
+
+/// Fills in the records whose copies a write of the rows `ids` of the hooks' table may have
+/// changed: those that have one of these monitors, all that have one of these fields, or these
+/// records themselves.
+async fn fill_in_after_write(ctx: HookContext<'_>, ids: &[Uuid]) {
+    let written = ctx.table.table_name;
+    let Some(pool) = ctx.service.primary_pool().filter(|_| !ids.is_empty()) else {
+        return;
+    };
+    let by_project = format!(
+        r#"SELECT "projectId", array_agg("_id") FROM "{written}"
+           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL GROUP BY "projectId""#
+    );
+    let projects: Result<Vec<(Uuid, Vec<Uuid>)>, _> = sqlx::query_as(AssertSqlSafe(by_project))
+        .bind(ids)
+        .fetch_all(pool)
+        .await;
+    let projects = match projects {
+        Ok(projects) => projects,
+        Err(error) => return log_failure(written, Err(database(&error))),
+    };
+    for (project_id, ids) in projects {
+        for &target in MAPPING_TARGETS {
+            let reached: Vec<Which> = if written == MONITOR_SOURCE_RESOURCE {
+                ids.iter().copied().map(Which::OfMonitor).collect()
+            } else if written == target.definition_table {
+                vec![Which::All]
+            } else if written == target.target_table {
+                vec![Which::These(ids.clone())]
+            } else {
+                Vec::new()
+            };
+            for which in reached {
+                let filled_in = fill_in(ctx.service, project_id, target, which).await;
+                log_failure(target.target_table, filled_in);
             }
         }
-        Err(err) => {
-            tracing::error!(
-                table = target.target_table,
-                project_id = project_id_str,
-                error = %err,
-                "Custom field value mapping: backfill failed."
-            );
-        }
     }
+}
+
+/// The monitors that a write gives its record: none where it takes them all away, and nothing
+/// where it does not name them.
+fn monitors_written(target: MappingTargetSpec, data: &PgRow) -> Option<Vec<Uuid>> {
+    let ids = match target.relation {
+        MonitorRelation::SingleFk { fk_column } => {
+            Vec::from_iter(relation_id::read(data.get(fk_column)?))
+        }
+        MonitorRelation::ManyToMany { .. } => resolve_reference_ids(data.get("monitors")?),
+    };
+    let ids = ids.iter().filter_map(|id| Uuid::parse_str(id.trim()).ok());
+    Some(ids.collect())
+}
+
+/// Gives `data`, the write of one record of the project, what the record copies of its monitors.
+/// Where an update of the record `stored` names no monitors or sends no custom fields, those it
+/// has count.
+async fn copy_into_write(
+    service: &PgService,
+    (project_id, target): (Uuid, MappingTargetSpec),
+    data: &mut PgRow,
+    stored: Option<(Uuid, &PgRow)>,
+) -> Result<(), DbError> {
+    let Some(mut fields) = CopyingFields::of(service, project_id, target).await? else {
+        return Ok(());
+    };
+    let monitors = match (monitors_written(target, data), stored) {
+        (Some(monitors), _) => monitors,
+        (None, Some((id, _))) => {
+            let records = fields.read(&Which::These(vec![id]), None).await?;
+            let monitors = records.into_iter().flat_map(|(_, _, _, monitors)| monitors);
+            monitors.collect()
+        }
+        (None, None) => Vec::new(),
+    };
+    let of_monitors = fields.fields_of(&monitors).await?;
+    let copied = fields.copied(&monitors, &of_monitors).await?;
+    let held = data
+        .get("customFields")
+        .or_else(|| stored.and_then(|(_, record)| record.get("customFields")));
+    if let Some(filled_in) = with_copied(held, copied) {
+        data.insert("customFields".to_string(), Value::Object(filled_in));
+    }
+    Ok(())
 }
 
 // ============================================================================
-// Target Create/Update Mapping & Incident Value Validation Hooks + Monitor Propagation
+// The hooks, and the values sent for an incident's custom fields
 // ============================================================================
 
 async fn load_incident_custom_field_definitions(
@@ -982,512 +1035,86 @@ fn has_non_empty_custom_fields_bag(value: Option<&Value>) -> bool {
         .is_some_and(|m| !m.is_empty())
 }
 
-fn read_hydrated_monitor_bags(
-    target: MappingTargetSpec,
-    data: &PgRow,
-) -> HashMap<String, Map<String, Value>> {
-    let mut out = HashMap::new();
-    let mut capture_obj = |val: &Value| {
-        let Some(obj) = val.as_object() else {
-            return;
-        };
-        let Some(id) = relation_id::read(val) else {
-            return;
-        };
-        if let Some(cf) = obj.get("customFields").and_then(Value::as_object) {
-            out.insert(id.to_ascii_lowercase(), cf.clone());
-        }
-    };
-    match target.relation {
-        MonitorRelation::SingleFk { .. } => {
-            if let Some(mon) = data.get("monitor") {
-                capture_obj(mon);
-            }
-        }
-        MonitorRelation::ManyToMany { .. } => {
-            if let Some(Value::Array(items)) = data.get("monitors") {
-                for item in items {
-                    capture_obj(item);
-                }
-            }
-        }
+/// Refuses `sent`, the custom fields that somebody gives an incident, where a field does not take
+/// a value that the incident does not hold already.
+fn check_sent_values(
+    definitions: &[CustomFieldDefinition],
+    sent: &Value,
+    stored: Option<&Value>,
+) -> Result<(), DbError> {
+    let errors = validate_custom_field_values(definitions, sent, stored);
+    if errors.is_empty() {
+        return Ok(());
     }
-    out
+    Err(DbError::BadData(
+        format_custom_field_value_validation_errors(&errors),
+    ))
 }
 
-/// Returns `Some(ids)` if the payload explicitly writes the monitor relation (even to empty/null),
-/// or `None` if the payload does not touch the monitor relation.
-fn read_monitor_ids_from_payload(target: MappingTargetSpec, data: &PgRow) -> Option<Vec<String>> {
-    match target.relation {
-        MonitorRelation::SingleFk { fk_column } => {
-            if !data.contains_key(fk_column) && !data.contains_key("monitor") {
-                return None;
-            }
-            let id = data
-                .get(fk_column)
-                .and_then(relation_id::read)
-                .or_else(|| data.get("monitor").and_then(relation_id::read));
-            Some(id.into_iter().collect())
-        }
-        MonitorRelation::ManyToMany { .. } => {
-            let raw = data.get("monitors")?;
-            let ids = resolve_reference_ids(raw);
-            Some(ids)
-        }
-    }
-}
+/// Refuses a field that copies one it cannot, and has the records copy it once it is saved.
+#[derive(Debug, Clone)]
+pub(super) struct CustomFieldMappingHooks;
 
-fn does_update_affect_mapped_values(target: MappingTargetSpec, update_by: &UpdateBy) -> bool {
-    if update_by.data.contains_key("customFields") {
-        return true;
-    }
-    match target.relation {
-        MonitorRelation::SingleFk { fk_column } => {
-            update_by.data.contains_key(fk_column) || update_by.data.contains_key("monitor")
-        }
-        MonitorRelation::ManyToMany { .. } => {
-            update_by.data.contains_key("monitors")
-                || update_by
-                    .list_changes
-                    .as_ref()
-                    .is_some_and(|changes| changes.contains_key("monitors"))
-        }
-    }
-}
-
-/// What `mappings` copy from the monitors to a record of `project_id`, as the record stores it.
-async fn resolve_mappings_for_monitor_ids(
-    ctx: HookContext<'_>,
-    project_id: &str,
-    mappings: &[ConfiguredMapping],
-    monitor_ids: &[String],
-    hydrated_bags: &mut HashMap<String, Map<String, Value>>,
-) -> Result<Map<String, Value>, DbError> {
-    let unique_ids: Vec<String> = {
-        let mut seen = HashSet::new();
-        monitor_ids
-            .iter()
-            .filter_map(|id| {
-                let norm = id.trim().to_ascii_lowercase();
-                (!norm.is_empty() && seen.insert(norm.clone())).then_some(norm)
-            })
-            .collect()
-    };
-
-    let missing: Vec<String> = unique_ids
-        .iter()
-        .filter(|id| !hydrated_bags.contains_key(id.as_str()))
-        .cloned()
-        .collect();
-
-    if !missing.is_empty() {
-        if let Some(monitor_table) = find_table("Monitor") {
-            let query = Map::from_iter([(
-                "_id".to_string(),
-                serde_json::json!({ "_type": "Includes", "value": missing }),
-            )]);
-            let select = Map::from_iter([
-                ("_id".to_string(), Value::Bool(true)),
-                ("customFields".to_string(), Value::Bool(true)),
-            ]);
-            let found = ctx
-                .service
-                .find_by(
-                    monitor_table,
-                    query,
-                    Some(&select),
-                    None,
-                    0,
-                    missing.len() as u32,
-                    &InteractionProps::root_no_hooks(),
-                    false,
-                )
-                .await?;
-            for row in found.rows {
-                if let Some(id) = row.get("_id").and_then(relation_id::read) {
-                    let bag = row
-                        .get("customFields")
-                        .and_then(Value::as_object)
-                        .cloned()
-                        .unwrap_or_default();
-                    hydrated_bags.insert(id.to_ascii_lowercase(), bag);
-                }
-            }
-            for id in missing {
-                hydrated_bags.entry(id).or_default();
-            }
-        }
+#[async_trait]
+impl ModelHooks for CustomFieldMappingHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        validate_custom_field_mapping_on_create(ctx, &mut create_by).await?;
+        Ok(OnCreate::new(create_by))
     }
 
-    let mut resolved = Map::new();
-    for mapping in mappings {
-        let source_vals: Vec<Option<&Value>> = unique_ids
-            .iter()
-            .map(|mid| {
-                hydrated_bags
-                    .get(mid.as_str())
-                    .and_then(|bag| bag.get(&mapping.source_field_name))
-            })
-            .collect();
-        if let Some(value) =
-            resolve_mapped_custom_field_value(&source_vals, mapping.target_field_type.as_deref())
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let copies = non_empty_str(on_create.create_by.data.get("mapFromResourceType")).is_some();
+        let id = created.get("_id").and_then(relation_id::read);
+        if let Some(id) = id
+            .filter(|_| copies)
+            .and_then(|id| Uuid::parse_str(&id).ok())
         {
-            resolved.insert(mapping.target_field_name.clone(), value);
+            fill_in_after_write(ctx, &[id]).await;
         }
+        Ok(created)
     }
-    // A file of a monitor that the record does not take keeps nobody from writing the record.
-    match Uuid::parse_str(project_id) {
-        Ok(project_id) => {
-            ctx.service
-                .copied_custom_fields(ctx.table, project_id, resolved)
-                .await
-        }
-        Err(_) => Ok(resolved),
-    }
-}
 
-async fn load_attached_monitor_ids_for_target_pg(
-    pool: &PgPool,
-    target: MappingTargetSpec,
-    record_id: Uuid,
-    stored_row: &PgRow,
-) -> Result<Vec<String>, DbError> {
-    match target.relation {
-        MonitorRelation::SingleFk { fk_column } => Ok(stored_row
-            .get(fk_column)
-            .and_then(relation_id::read)
-            .into_iter()
-            .collect()),
-        MonitorRelation::ManyToMany {
-            join_table,
-            target_col,
-            source_col,
-        } => {
-            let join_tbl = quote_table_ident(join_table)?;
-            let t_col = quote_table_ident(target_col)?;
-            let s_col = quote_table_ident(source_col)?;
-            let sql = format!(r#"SELECT {s_col} FROM {join_tbl} WHERE {t_col} = $1"#);
-            let rows: Vec<(Uuid,)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(record_id)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            Ok(rows.into_iter().map(|(id,)| id.to_string()).collect())
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        validate_custom_field_mapping_on_update(ctx, &mut update_by).await?;
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if touches_mapping(&on_update.update_by.data) {
+            fill_in_after_write(ctx, updated_ids).await;
         }
+        Ok(())
     }
 }
 
-async fn restamp_target_rows_pg(
-    service: &PgService,
-    pool: &PgPool,
-    (project_id, target): (Uuid, MappingTargetSpec),
-    mappings: &[ConfiguredMapping],
-    rows: &[(Uuid, Option<Value>, Option<Uuid>)],
-) -> Result<usize, DbError> {
-    if rows.is_empty() || mappings.is_empty() {
-        return Ok(0);
-    }
-    let target_tbl = quote_table_ident(target.target_table)?;
-    let mut monitor_ids_by_target: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    let mut missing_monitors: HashSet<Uuid> = HashSet::new();
-
-    match target.relation {
-        MonitorRelation::SingleFk { .. } => {
-            for (row_id, _, monitor_id) in rows {
-                if let Some(mid) = monitor_id {
-                    monitor_ids_by_target.insert(*row_id, vec![*mid]);
-                    missing_monitors.insert(*mid);
-                }
-            }
-        }
-        MonitorRelation::ManyToMany {
-            join_table,
-            target_col,
-            source_col,
-        } => {
-            let target_ids: Vec<Uuid> = rows.iter().map(|(id, _, _)| *id).collect();
-            let join_tbl = quote_table_ident(join_table)?;
-            let t_col = quote_table_ident(target_col)?;
-            let s_col = quote_table_ident(source_col)?;
-            let join_sql = format!(
-                r#"SELECT {t_col}, {s_col} FROM {join_tbl} WHERE {t_col} = ANY($1::uuid[])"#
-            );
-            let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(join_sql))
-                .bind(&target_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?;
-            for (tid, mid) in pairs {
-                monitor_ids_by_target.entry(tid).or_default().push(mid);
-                missing_monitors.insert(mid);
-            }
-        }
-    }
-
-    let mut source_bags: HashMap<Uuid, Map<String, Value>> = HashMap::new();
-    if !missing_monitors.is_empty() {
-        let ids_to_load: Vec<Uuid> = missing_monitors.into_iter().collect();
-        let monitors: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
-            r#"SELECT "_id", "customFields" FROM "Monitor"
-               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&ids_to_load)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-        for (mid, cf) in monitors {
-            let bag = cf.and_then(|v| v.as_object().cloned()).unwrap_or_default();
-            source_bags.insert(mid, bag);
-        }
-        for mid in ids_to_load {
-            source_bags.entry(mid).or_default();
-        }
-    }
-
-    let mut updated_count = 0usize;
-    let mut let_go = HashSet::new();
-    for (row_id, existing_cf, _) in rows {
-        let attached = monitor_ids_by_target
-            .get(row_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let mut resolved = Map::new();
-        for mapping in mappings {
-            let source_vals: Vec<Option<&Value>> = attached
-                .iter()
-                .map(|mid| {
-                    source_bags
-                        .get(mid)
-                        .and_then(|bag| bag.get(&mapping.source_field_name))
-                })
-                .collect();
-            if let Some(value) = resolve_mapped_custom_field_value(
-                &source_vals,
-                mapping.target_field_type.as_deref(),
-            ) {
-                resolved.insert(mapping.target_field_name.clone(), value);
-            }
-        }
-        if resolved.is_empty() {
-            continue;
-        }
-        let (merged, changed) = merge_mapped_custom_field_values(existing_cf.as_ref(), &resolved);
-        if !changed {
-            continue;
-        }
-        // Compare-and-set on customFields without modifying updatedAt (matching Node).
-        let sql = format!(
-            r#"UPDATE {target_tbl}
-               SET "customFields" = $1
-               WHERE "_id" = $2
-                 AND "deletedAt" IS NULL
-                 AND "customFields" IS NOT DISTINCT FROM $3"#
-        );
-        let merged = Value::Object(merged);
-        let res = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&merged)
-            .bind(*row_id)
-            .bind(existing_cf)
-            .execute(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-        if res.rows_affected() > 0 {
-            let_go.extend(files_let_go(existing_cf.as_ref(), Some(&merged)));
-            updated_count += 1;
-        }
-    }
-    service.delete_files_let_go(project_id, let_go).await;
-    Ok(updated_count)
-}
-
-async fn restamp_records_by_ids_pg(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    target: MappingTargetSpec,
-    record_ids: &[Uuid],
-) -> Result<usize, DbError> {
-    if record_ids.is_empty() {
-        return Ok(0);
-    }
-    let target_tbl = quote_table_ident(target.target_table)?;
-    let rows: Vec<(Uuid, Uuid, Option<Value>, Option<Uuid>)> = match target.relation {
-        MonitorRelation::SingleFk { fk_column } => {
-            let fk = quote_table_ident(fk_column)?;
-            let sql = format!(
-                r#"SELECT "_id", "projectId", "customFields", {fk}
-                   FROM {target_tbl}
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
-            );
-            sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(record_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-        }
-        MonitorRelation::ManyToMany { .. } => {
-            let sql = format!(
-                r#"SELECT "_id", "projectId", "customFields", NULL::uuid
-                   FROM {target_tbl}
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#
-            );
-            sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(record_ids)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| DbError::Database(e.to_string()))?
-        }
-    };
-
-    type TargetCustomFieldRow = (Uuid, Option<Value>, Option<Uuid>);
-    let mut by_project: HashMap<Uuid, Vec<TargetCustomFieldRow>> = HashMap::new();
-    for (row_id, project_id, cf, fk_id) in rows {
-        by_project
-            .entry(project_id)
-            .or_default()
-            .push((row_id, cf, fk_id));
-    }
-
-    let mut total = 0usize;
-    for (project_id, project_rows) in by_project {
-        let mappings = load_configured_mappings_for_table(
-            ctx,
-            target.definition_table,
-            &project_id.to_string(),
-        )
-        .await?;
-        if mappings.is_empty() {
-            continue;
-        }
-        let of = (project_id, target);
-        total += restamp_target_rows_pg(ctx.service, pool, of, &mappings, &project_rows).await?;
-    }
-    Ok(total)
-}
-
-async fn propagate_from_monitor_pg(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    monitor_id: Uuid,
-    project_id: Uuid,
-) {
-    let project_id_str = project_id.to_string();
-    for &target in MAPPING_TARGETS {
-        let mappings = match load_configured_mappings_for_table(
-            ctx,
-            target.definition_table,
-            &project_id_str,
-        )
-        .await
-        {
-            Ok(m) if !m.is_empty() => m,
-            Ok(_) => continue,
-            Err(err) => {
-                tracing::error!(
-                    table = target.target_table,
-                    project_id = %project_id,
-                    monitor_id = %monitor_id,
-                    error = %err,
-                    "Custom field value mapping: failed loading mappings for Monitor propagation"
-                );
-                continue;
-            }
-        };
-
-        let Ok(target_tbl) = quote_table_ident(target.target_table) else {
-            continue;
-        };
-        type TargetCustomFieldPageRow = (Uuid, Option<Value>, Option<Uuid>);
-        let mut offset: i64 = 0;
-        while offset < MAX_RECORDS_RESTAMPED {
-            let limit = FAN_OUT_PAGE_SIZE.min(MAX_RECORDS_RESTAMPED - offset);
-            let page: Result<Vec<TargetCustomFieldPageRow>, sqlx::Error> = match target.relation {
-                MonitorRelation::SingleFk { fk_column } => {
-                    let Ok(fk) = quote_table_ident(fk_column) else {
-                        break;
-                    };
-                    let sql = format!(
-                        r#"SELECT "_id", "customFields", {fk}
-                               FROM {target_tbl}
-                               WHERE "projectId" = $1 AND {fk} = $2 AND "deletedAt" IS NULL
-                               ORDER BY "createdAt" DESC
-                               LIMIT $3 OFFSET $4"#
-                    );
-                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                        .bind(project_id)
-                        .bind(monitor_id)
-                        .bind(limit)
-                        .bind(offset)
-                        .fetch_all(pool)
-                        .await
-                }
-                MonitorRelation::ManyToMany {
-                    join_table,
-                    target_col,
-                    source_col,
-                } => {
-                    let (Ok(join_tbl), Ok(t_col), Ok(s_col)) = (
-                        quote_table_ident(join_table),
-                        quote_table_ident(target_col),
-                        quote_table_ident(source_col),
-                    ) else {
-                        break;
-                    };
-                    let sql = format!(
-                        r#"SELECT t."_id", t."customFields", NULL::uuid
-                               FROM {target_tbl} t
-                               WHERE t."projectId" = $1
-                                 AND t."deletedAt" IS NULL
-                                 AND EXISTS (
-                                     SELECT 1 FROM {join_tbl} j
-                                     WHERE j.{t_col} = t."_id" AND j.{s_col} = $2
-                                 )
-                               ORDER BY t."createdAt" DESC
-                               LIMIT $3 OFFSET $4"#
-                    );
-                    sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                        .bind(project_id)
-                        .bind(monitor_id)
-                        .bind(limit)
-                        .bind(offset)
-                        .fetch_all(pool)
-                        .await
-                }
-            };
-
-            let Ok(page_rows) = page else {
-                break;
-            };
-            if page_rows.is_empty() {
-                break;
-            }
-            let page_len = page_rows.len() as i64;
-            let of = (project_id, target);
-            let restamped = restamp_target_rows_pg(ctx.service, pool, of, &mappings, &page_rows);
-            if let Err(err) = restamped.await {
-                tracing::error!(
-                    table = target.target_table,
-                    project_id = %project_id,
-                    monitor_id = %monitor_id,
-                    error = %err,
-                    "Custom field value mapping: Monitor propagation failed"
-                );
-                break;
-            }
-            if page_len < FAN_OUT_PAGE_SIZE {
-                break;
-            }
-            offset += page_len;
-        }
-    }
-}
-
-/// Applies monitor custom-field mappings on `Alert`, `Incident`, and `ScheduledMaintenance`
-/// create/update, and validates `Incident.customFields` values for non-root callers.
+/// Gives incidents, alerts and scheduled maintenance events what they copy of their monitors, and
+/// checks the values that people and API keys send for an incident's custom fields.
 #[derive(Debug, Clone)]
 pub(super) struct CustomFieldMappingTargetHooks {
     pub(super) target: MappingTargetSpec,
-    pub(super) postgres: Option<PgPool>,
 }
+
+/// What an update of several records hands on: they are filled in once it is written, since it
+/// gives all of them the same values and each may have other monitors.
+struct FillInOnceWritten;
 
 /// The project a record is created in.
 fn project_of_create(create_by: &CreateBy) -> Option<String> {
@@ -1515,14 +1142,8 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
         let (Some(project_id), Some(sent)) = (project_of_create(create_by), sent) else {
             return Ok(());
         };
-        let defs = load_incident_custom_field_definitions(ctx, &project_id).await?;
-        let errors = validate_custom_field_values(&defs, sent, None);
-        if errors.is_empty() {
-            return Ok(());
-        }
-        Err(DbError::BadData(
-            format_custom_field_value_validation_errors(&errors),
-        ))
+        let definitions = load_incident_custom_field_definitions(ctx, &project_id).await?;
+        check_sent_values(&definitions, sent, None)
     }
 
     async fn on_before_create(
@@ -1530,55 +1151,12 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        // Apply Monitor -> target custom-field mappings (never fails the create).
         let project_id = project_of_create(&create_by);
-        if let Some(pid) = project_id.as_deref() {
-            match load_configured_mappings_for_table(ctx, self.target.definition_table, pid).await {
-                Ok(mappings) if !mappings.is_empty() => {
-                    let monitor_ids = read_monitor_ids_from_payload(self.target, &create_by.data)
-                        .unwrap_or_default();
-                    let mut hydrated = read_hydrated_monitor_bags(self.target, &create_by.data);
-                    match resolve_mappings_for_monitor_ids(
-                        ctx,
-                        pid,
-                        &mappings,
-                        &monitor_ids,
-                        &mut hydrated,
-                    )
-                    .await
-                    {
-                        Ok(resolved) if !resolved.is_empty() => {
-                            let (merged, changed) = merge_mapped_custom_field_values(
-                                create_by.data.get("customFields"),
-                                &resolved,
-                            );
-                            if changed {
-                                create_by
-                                    .data
-                                    .insert("customFields".to_string(), Value::Object(merged));
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::error!(
-                                table = self.target.target_table,
-                                error = %err,
-                                "Custom field value mapping failed on create"
-                            );
-                        }
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(
-                        table = self.target.target_table,
-                        error = %err,
-                        "Custom field value mapping failed loading mappings on create"
-                    );
-                }
-            }
+        if let Some(project_id) = project_id.and_then(|id| Uuid::parse_str(&id).ok()) {
+            let of = (project_id, self.target);
+            let copied = copy_into_write(ctx.service, of, &mut create_by.data, None).await;
+            log_failure(self.target.target_table, copied);
         }
-
         Ok(OnCreate::new(create_by))
     }
 
@@ -1587,130 +1165,51 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let should_validate_incident = self.target.target_table == "Incident"
-            && !update_by.props.is_root
-            && has_non_empty_custom_fields_bag(update_by.data.get("customFields"));
-        let affects_mappings = does_update_affect_mapped_values(self.target, &update_by);
-
-        if !should_validate_incident && !affects_mappings {
+        let sent = update_by.data.get("customFields");
+        if sent.is_none() && monitors_written(self.target, &update_by.data).is_none() {
             return Ok(OnUpdate::new(update_by));
         }
+        let is_checked = self.target.target_table == "Incident"
+            && !update_by.props.is_root
+            && has_non_empty_custom_fields_bag(sent);
 
-        let mut select = Map::from_iter([
-            ("_id".to_string(), Value::Bool(true)),
-            ("projectId".to_string(), Value::Bool(true)),
-            ("customFields".to_string(), Value::Bool(true)),
-        ]);
-        if let MonitorRelation::SingleFk { fk_column } = self.target.relation {
-            select.insert(fk_column.to_string(), Value::Bool(true));
-        }
-        let matched = ctx
+        let select = ["_id", "projectId", "customFields"]
+            .map(|column| (column.to_string(), Value::Bool(true)));
+        let records = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &Map::from_iter(select))
             .await?;
 
-        // 1. Validate Incident custom field values against each matched row's stored values.
-        if should_validate_incident {
-            if let Some(cf) = update_by.data.get("customFields") {
-                let mut defs_by_project: HashMap<String, Vec<CustomFieldDefinition>> =
-                    HashMap::new();
-                for row in &matched {
-                    let Some(pid) = row.get("projectId").and_then(relation_id::read) else {
-                        continue;
-                    };
-                    if !defs_by_project.contains_key(&pid) {
-                        let defs = load_incident_custom_field_definitions(ctx, &pid).await?;
-                        defs_by_project.insert(pid.clone(), defs);
-                    }
-                    if let Some(defs) = defs_by_project.get(&pid) {
-                        let errors =
-                            validate_custom_field_values(defs, cf, row.get("customFields"));
-                        if !errors.is_empty() {
-                            return Err(DbError::BadData(
-                                format_custom_field_value_validation_errors(&errors),
-                            ));
-                        }
-                    }
+        if let Some(sent) = update_by.data.get("customFields").filter(|_| is_checked) {
+            let mut by_project: HashMap<String, Vec<CustomFieldDefinition>> = HashMap::new();
+            for record in &records {
+                let Some(project_id) = record.get("projectId").and_then(relation_id::read) else {
+                    continue;
+                };
+                if !by_project.contains_key(&project_id) {
+                    let found = load_incident_custom_field_definitions(ctx, &project_id).await?;
+                    by_project.insert(project_id.clone(), found);
+                }
+                if let Some(definitions) = by_project.get(&project_id) {
+                    check_sent_values(definitions, sent, record.get("customFields"))?;
                 }
             }
         }
 
-        // 2. Single-row mapping fold-in (unless list_changes edits monitors, which finishes post-write).
-        let uses_list_changes = update_by
-            .list_changes
-            .as_ref()
-            .is_some_and(|changes| changes.contains_key("monitors"));
-        if affects_mappings && matched.len() == 1 && !uses_list_changes {
-            let record = &matched[0];
-            if let (Some(pid), Some(record_id_str)) = (
-                record.get("projectId").and_then(relation_id::read),
-                record.get("_id").and_then(relation_id::read),
-            ) {
-                match load_configured_mappings_for_table(ctx, self.target.definition_table, &pid)
-                    .await
-                {
-                    Ok(mappings) if !mappings.is_empty() => {
-                        let monitor_ids =
-                            match read_monitor_ids_from_payload(self.target, &update_by.data) {
-                                Some(from_payload) => from_payload,
-                                None => {
-                                    let pool = self
-                                        .postgres
-                                        .as_ref()
-                                        .or_else(|| ctx.service.primary_pool());
-                                    match (pool, Uuid::try_parse(&record_id_str)) {
-                                        (Some(pool), Ok(rid)) => {
-                                            load_attached_monitor_ids_for_target_pg(
-                                                pool,
-                                                self.target,
-                                                rid,
-                                                record,
-                                            )
-                                            .await
-                                            .unwrap_or_default()
-                                        }
-                                        _ => Vec::new(),
-                                    }
-                                }
-                            };
-                        let mut hydrated = read_hydrated_monitor_bags(self.target, &update_by.data);
-                        if let Ok(resolved) = resolve_mappings_for_monitor_ids(
-                            ctx,
-                            &pid,
-                            &mappings,
-                            &monitor_ids,
-                            &mut hydrated,
-                        )
-                        .await
-                        {
-                            if !resolved.is_empty() {
-                                let base = if update_by.data.contains_key("customFields") {
-                                    update_by.data.get("customFields")
-                                } else {
-                                    record.get("customFields")
-                                };
-                                let (merged, changed) =
-                                    merge_mapped_custom_field_values(base, &resolved);
-                                if changed {
-                                    update_by
-                                        .data
-                                        .insert("customFields".to_string(), Value::Object(merged));
-                                }
-                            }
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::error!(
-                            table = self.target.target_table,
-                            error = %err,
-                            "Custom field value mapping failed on update"
-                        );
-                    }
-                }
-            }
+        let [record] = records.as_slice() else {
+            let several = CarryForward::new(FillInOnceWritten);
+            return Ok(OnUpdate::with_carry_forward(update_by, several));
+        };
+        let id_in = |column: &str| {
+            let id = record.get(column).and_then(relation_id::read)?;
+            Uuid::parse_str(&id).ok()
+        };
+        if let (Some(id), Some(project_id)) = (id_in("_id"), id_in("projectId")) {
+            let of = (project_id, self.target);
+            let stored = Some((id, record));
+            let copied = copy_into_write(ctx.service, of, &mut update_by.data, stored).await;
+            log_failure(self.target.target_table, copied);
         }
-
         Ok(OnUpdate::new(update_by))
     }
 
@@ -1720,45 +1219,17 @@ impl ModelHooks for CustomFieldMappingTargetHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() {
-            return Ok(());
-        }
-        let uses_list_changes = on_update
-            .update_by
-            .list_changes
-            .as_ref()
-            .is_some_and(|changes| changes.contains_key("monitors"));
-        if updated_ids.len() < 2 && !uses_list_changes {
-            return Ok(());
-        }
-        if !does_update_affect_mapped_values(self.target, &on_update.update_by) {
-            return Ok(());
-        }
-        let Some(pool) = self
-            .postgres
-            .as_ref()
-            .or_else(|| ctx.service.primary_pool())
-        else {
-            return Ok(());
-        };
-        if let Err(err) = restamp_records_by_ids_pg(ctx, pool, self.target, updated_ids).await {
-            tracing::error!(
-                table = self.target.target_table,
-                error = %err,
-                "Custom field value mapping: failed restamping after multi-row/list update"
-            );
+        if on_update.carry_forward.get::<FillInOnceWritten>().is_some() {
+            fill_in_after_write(ctx, updated_ids).await;
         }
         Ok(())
     }
 }
 
-/// Propagates `Monitor.customFields` updates to attached `Alert`, `Incident`, and
-/// `ScheduledMaintenance` rows (`MonitorService.onUpdateSuccess` ->
-/// `CustomFieldMappingService.propagateFromSourceRecord`).
+/// Has the records of a monitor copy its custom fields again when they are changed
+/// (`CustomFieldMappingService.propagateFromSourceRecord`).
 #[derive(Debug, Clone)]
-pub(super) struct MonitorCustomFieldPropagationHooks {
-    pub(super) postgres: Option<PgPool>,
-}
+pub(super) struct MonitorCustomFieldPropagationHooks;
 
 #[async_trait]
 impl ModelHooks for MonitorCustomFieldPropagationHooks {
@@ -1768,28 +1239,8 @@ impl ModelHooks for MonitorCustomFieldPropagationHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if updated_ids.is_empty() || !on_update.update_by.data.contains_key("customFields") {
-            return Ok(());
-        }
-        let Some(pool) = self
-            .postgres
-            .as_ref()
-            .or_else(|| ctx.service.primary_pool())
-        else {
-            return Ok(());
-        };
-        let rows: Result<Vec<(Uuid, Uuid)>, sqlx::Error> = sqlx::query_as(
-            r#"SELECT "_id", "projectId" FROM "Monitor"
-               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-        )
-        .bind(updated_ids)
-        .fetch_all(pool)
-        .await;
-        let Ok(monitors) = rows else {
-            return Ok(());
-        };
-        for (monitor_id, project_id) in monitors {
-            propagate_from_monitor_pg(ctx, pool, monitor_id, project_id).await;
+        if on_update.update_by.data.contains_key("customFields") {
+            fill_in_after_write(ctx, updated_ids).await;
         }
         Ok(())
     }
@@ -1829,24 +1280,24 @@ mod tests {
         let a = json!("prod");
         let b = json!("staging");
         assert_eq!(
-            resolve_mapped_custom_field_value(&[Some(&a), Some(&a)], Some("Text")),
+            resolve_mapped_custom_field_value(&[&a, &a], Some("Text")),
             Some(json!("prod"))
         );
         assert_eq!(
-            resolve_mapped_custom_field_value(&[Some(&a), Some(&b)], Some("Text")),
+            resolve_mapped_custom_field_value(&[&a, &b], Some("Text")),
             None
         );
         // False and 0 are valid non-empty values.
         let false_val = json!(false);
         assert_eq!(
-            resolve_mapped_custom_field_value(&[Some(&false_val)], Some("Boolean")),
+            resolve_mapped_custom_field_value(&[&false_val], Some("Boolean")),
             Some(json!(false))
         );
         // MultiSelectDropdown takes sorted union on disagreement.
         let m1 = json!(["us-east", "eu-west"]);
         let m2 = json!(["eu-west", "ap-south"]);
         assert_eq!(
-            resolve_mapped_custom_field_value(&[Some(&m1), Some(&m2)], Some("MultiSelectDropdown")),
+            resolve_mapped_custom_field_value(&[&m1, &m2], Some("MultiSelectDropdown")),
             Some(json!(["ap-south", "eu-west", "us-east"]))
         );
     }
