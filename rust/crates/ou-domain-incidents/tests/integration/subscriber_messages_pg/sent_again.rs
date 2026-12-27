@@ -347,6 +347,23 @@ fn every_message_is_sent_again_as_the_dashboard_asks_for_it() -> TestResult {
         let notes_of_events = "ScheduledMaintenancePublicNote";
         let of_event = note(notes_of_events, "scheduledMaintenanceId", event).await?;
 
+        // Subscribers have heard all of it once, in the order in which it happened.
+        for kind in [
+            Kind::IncidentCreated,
+            Kind::IncidentStateChanged,
+            Kind::IncidentNoteCreated,
+            Kind::IncidentPostmortemPublished,
+            Kind::EpisodeCreated,
+            Kind::EpisodeStateChanged,
+            Kind::EpisodeNoteCreated,
+            Kind::ScheduledMaintenanceCreated,
+            Kind::ScheduledMaintenanceStateChanged,
+            Kind::ScheduledMaintenanceNoteCreated,
+            Kind::AnnouncementCreated,
+        ] {
+            shop.sent_by(kind).await?;
+        }
+
         let queued = json!("Notification queued for resending");
         let said = "subscriberNotificationStatusMessage";
         let note_said = "subscriberNotificationStatusMessageOnNoteUpdated";

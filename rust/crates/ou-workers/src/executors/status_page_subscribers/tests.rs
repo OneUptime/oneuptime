@@ -43,6 +43,7 @@ mod deliveries;
 mod delivery_records;
 mod due_later;
 mod first_states;
+mod in_order;
 mod next_reports;
 mod next_run;
 mod page_links;
@@ -462,38 +463,7 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
         .execute(&pool)
         .await?;
 
-    // Public note with both NoteCreated and NoteUpdated Pending -> Update-vs-Create coordination skips NoteUpdated!
-    let note_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentPublicNote"
-           ("_id", "version", "projectId", "incidentId", "note", "isPublished",
-            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-            "subscriberNotificationStatusOnNoteCreated",
-            "subscriberNotificationStatusOnNoteUpdated")
-           VALUES ($1, 1, $2, $3, 'Initial update', TRUE, TRUE, 'Pending', 'Pending')"#,
-    )
-    .bind(note_id)
-    .bind(project_id)
-    .bind(incident_id)
-    .execute(&pool)
-    .await?;
-
-    let note_update_before_create = run_subscriber_notification_job(
-        &deps,
-        &JobDeadline::none(),
-        SubscriberNotificationJobKind::IncidentNoteUpdated,
-    )
-    .await?;
-    assert_eq!(note_update_before_create, 1);
-    let note_update_status: String = sqlx::query_scalar(
-        r#"SELECT "subscriberNotificationStatusOnNoteUpdated" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
-    )
-    .bind(note_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(note_update_status, "Skipped");
-
-    // Now run Incident:SendNotificationToSubscribers -> emails ONLY alice@acme.test, checkpoints page, writes IncidentFeed, mints unsubscribeToken
+    // Incident:SendNotificationToSubscribers -> emails ONLY alice@acme.test, checkpoints page, writes IncidentFeed, mints unsubscribeToken
     let inc_processed = run_subscriber_notification_job(
         &deps,
         &JobDeadline::none(),
@@ -548,6 +518,37 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
         assert_eq!(emails[0].0, "alice@acme.test");
         assert!(emails[0].1.contains("API Latency Spike"), "{}", emails[0].1);
     }
+
+    // Public note with both NoteCreated and NoteUpdated Pending -> Update-vs-Create coordination skips NoteUpdated!
+    let note_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentPublicNote"
+           ("_id", "version", "projectId", "incidentId", "note", "isPublished",
+            "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+            "subscriberNotificationStatusOnNoteCreated",
+            "subscriberNotificationStatusOnNoteUpdated")
+           VALUES ($1, 1, $2, $3, 'Initial update', TRUE, TRUE, 'Pending', 'Pending')"#,
+    )
+    .bind(note_id)
+    .bind(project_id)
+    .bind(incident_id)
+    .execute(&pool)
+    .await?;
+
+    let note_update_before_create = run_subscriber_notification_job(
+        &deps,
+        &JobDeadline::none(),
+        SubscriberNotificationJobKind::IncidentNoteUpdated,
+    )
+    .await?;
+    assert_eq!(note_update_before_create, 1);
+    let note_update_status: String = sqlx::query_scalar(
+        r#"SELECT "subscriberNotificationStatusOnNoteUpdated" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
+    )
+    .bind(note_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(note_update_status, "Skipped");
 
     // Test Job #11: ScheduledMaintenance reminder advancement + delivery
     let sm_state = Uuid::new_v4();
@@ -2451,7 +2452,8 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         &pid_str,
         "IncidentPublicNote",
         json!({
-            "incidentId": inc_id,
+            // The notes of the other incident do not wait for this one.
+            "incidentId": unpub_inc_id,
             "note": "Investigating now",
             "isPublished": true,
             "shouldStatusPageSubscribersBeNotifiedOnNoteCreated": true,
@@ -2474,11 +2476,16 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         }),
     )
     .await?;
+    let does_not_stay = Pace {
+        looks_for: Duration::ZERO,
+        ..Pace::default()
+    };
     assert_eq!(
-        run_subscriber_notification_job(
+        run_at_pace(
             &deps,
             &deadline,
-            SubscriberNotificationJobKind::IncidentNoteUpdated
+            SubscriberNotificationJobKind::IncidentNoteUpdated,
+            does_not_stay
         )
         .await?,
         1
@@ -2525,7 +2532,8 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
                 "title": "Edge Outage",
                 "isVisibleOnStatusPage": true,
                 "incidentSeverityId": inc_sev,
-                "currentIncidentStateId": inc_state
+                "currentIncidentStateId": inc_state,
+                "subscriberNotificationStatusOnEpisodeCreated": "Success"
             }),
         )
         .await?,
