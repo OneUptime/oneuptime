@@ -611,7 +611,7 @@ If the cloud runs [CloudKitty](https://github.com/openstack/cloudkitty), what it
 
 ### Budgets
 
-A budget says what a project, or a whole cloud, may come to in a month, in the currency of your prices. As with [a connected cloud's budgets](/docs/telemetry/cloud-costs), it raises an alert the first time in a month the estimate passes each share of it (80% and 100% unless you say otherwise), and one when holding what's held now would pass it before the month ends. A new month starts from nothing, and last month's alerts are resolved. Turning a budget off or deleting it resolves its alerts too. A budget only ever alerts: it stops nothing. Without prices or CloudKitty there's nothing to compare, so it stays quiet and its row says it hasn't been checked.
+A budget says what a project, or a whole cloud, may come to in a month, in the currency of your prices. As with [a connected cloud's budgets](/docs/telemetry/cloud-costs), it raises an alert the first time in a month the estimate passes each share of it (80% and 100% unless you say otherwise), and one when holding what's held now would pass it before the month ends. A new month starts from nothing, and last month's alerts are resolved. Turning a budget off or deleting it resolves its alerts too. When you change its amount within the month, the next reading goes by the new one: an alert that no longer applies is resolved, and passing a share of the new amount raises an alert again. A budget only ever alerts: it stops nothing. Without prices or CloudKitty there's nothing to compare, so it stays quiet and its row says it hasn't been checked.
 
 ### What could be reclaimed
 

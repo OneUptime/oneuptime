@@ -8,7 +8,8 @@
 //! ClickHouse. Each threshold passed raises an alert once a window (one below 100% tells the
 //! budget's people instead, when it has any who may read it), and so does the window being on
 //! course to be passed and each new unusual day. The budget's people own its alerts and its
-//! on-call policies are paged. A new window resolves the last one's alerts.
+//! on-call policies are paged. A new window resolves the last one's alerts, and a budget that was
+//! changed takes back what is not so of it any more.
 //!
 //! A budget whose costs cannot be read is not written: what it spent stays as the last check
 //! left it, and the run fails, naming it. The other budgets are still checked.
@@ -27,9 +28,8 @@ use super::costs::{
     ANOMALY_BASELINE_DAYS, ANOMALY_DAYS_JUDGED, CLOUD_COST_HISTORY_DAYS, DEFAULT_COST_BASIS,
 };
 use super::decide::{
-    decide, describe, fingerprint, oldest_anomaly_day, AlertKind, AlertState, AlertWords,
-    AnomalyDay, DecideInput, DescribeInput, DescribedWindow, Spend, ALERT_SERVICES,
-    SCOPE_ANOMALY_ROW,
+    describe, oldest_anomaly_day, AlertKind, AlertState, AlertWords, AnomalyDay, DecideInput,
+    DescribeInput, DescribedWindow, Spend, ALERT_SERVICES, SCOPE_ANOMALY_ROW,
 };
 use super::notices::{
     budget_link, find_left_part_way, give_up, plan, take_up, tell, threshold_of_occurrence,
@@ -253,6 +253,19 @@ impl Budget {
             today,
         )
     }
+
+    /// The costs it counts, as it keeps them with what it told of them: on `basis`, those that
+    /// `rules` match, its filter's or its cost group's.
+    fn counted_costs(&self, basis: CostBasis, rules: Option<&Value>) -> Value {
+        json!({
+            "currency": self.currency(),
+            "basis": basis.as_str(),
+            "scope": self.scope,
+            "cloudAccountId": self.cloud_account_id,
+            "cloudCostGroupId": self.cloud_cost_group_id,
+            "rules": rules,
+        })
+    }
 }
 
 /// Why a budget was not checked.
@@ -309,6 +322,8 @@ pub struct Check {
     pub anomaly_days: Vec<AnomalyDay>,
     /// What the budget counts, in words.
     pub scope: String,
+    /// The costs it counts, as it keeps them with what it told of them.
+    pub costs: Value,
     /// The window, in words, of a budget checked from costs.
     pub described_window: Option<DescribedWindow>,
     /// How its costs were read, of a budget checked from costs.
@@ -326,8 +341,6 @@ pub struct Figures {
     pub period: WindowSpend,
     /// The window checked: its period's, or this month's of a yearly plan.
     pub window: WindowSpend,
-    /// Whether any cost of the window was read.
-    pub has_data: bool,
 }
 
 /// `CloudBudgetFigures.getDaysWindow`: the days read by the day - this month's, and at least
@@ -404,14 +417,9 @@ pub async fn read_figures(
     } else {
         period.clone()
     };
-    let has_data = !daily_totals.is_empty()
-        || past_months
-            .keys()
-            .any(|month| window.window.months.contains(month));
     Ok(Figures {
         period,
         window: window_spend,
-        has_data,
     })
 }
 
@@ -484,11 +492,12 @@ pub fn account_scope(
     )
 }
 
-/// What a budget's scope is called, and its cost group's team (`getScopeWords`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a budget's scope is called, and its cost group's team and rules (`getScopeWords`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ScopeWords {
     words: String,
     cost_group_team_id: Option<Uuid>,
+    cost_group_rules: Option<Value>,
 }
 
 /// The people of a budget (`getPeople`).
@@ -677,6 +686,7 @@ impl<'a> Evaluator<'a> {
             anomaly_days: anomaly_days(&currency, &accounts, today),
             spend,
             scope,
+            costs: budget.counted_costs(basis, None),
             described_window: None,
             read: None,
             cost_group_team_id: None,
@@ -694,11 +704,11 @@ impl<'a> Evaluator<'a> {
         match scope {
             BudgetScope::AllAccounts => Ok(Some(ScopeWords {
                 words: EVERY_ACCOUNT.to_string(),
-                cost_group_team_id: None,
+                ..ScopeWords::default()
             })),
             BudgetScope::Filter => Ok(Some(ScopeWords {
                 words: "the costs its filter counts".to_string(),
-                cost_group_team_id: None,
+                ..ScopeWords::default()
             })),
             BudgetScope::Account => {
                 let Some(account_id) = budget.cloud_account_id else {
@@ -724,7 +734,7 @@ impl<'a> Evaluator<'a> {
                         provider.as_deref(),
                         provider_account.as_deref(),
                     ),
-                    cost_group_team_id: None,
+                    ..ScopeWords::default()
                 }))
             }
             BudgetScope::CostGroup => {
@@ -732,7 +742,7 @@ impl<'a> Evaluator<'a> {
                     return Ok(None);
                 };
                 let row = sqlx::query(
-                    r#"SELECT "name", "teamId" FROM "CloudCostGroup"
+                    r#"SELECT "name", "teamId", "rules" FROM "CloudCostGroup"
                        WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
                 )
                 .bind(group_id)
@@ -751,6 +761,7 @@ impl<'a> Evaluator<'a> {
                             .unwrap_or("cost group")
                     ),
                     cost_group_team_id: row.try_get("teamId")?,
+                    cost_group_rules: row.try_get("rules")?,
                 }))
             }
         }
@@ -779,6 +790,10 @@ impl<'a> Evaluator<'a> {
             read_rules(budget.filter_rules.as_ref()).unwrap_or_default()
         } else {
             Vec::new()
+        };
+        let counted_rules = match scope {
+            BudgetScope::Filter => budget.filter_rules.as_ref(),
+            _ => scope_words.cost_group_rules.as_ref(),
         };
         let reader = self.costs_of(budget.project_id)?;
         let window = budget.check_window(today);
@@ -822,7 +837,8 @@ impl<'a> Evaluator<'a> {
             spend: Spend {
                 spent: figures.window.spent,
                 projected: figures.window.projected,
-                accounts_counted: u32::from(figures.has_data),
+                // Costs that could not be read are an error: no cost is a spend of nothing.
+                accounts_counted: 1,
                 accounts_in_other_currencies: 0,
                 top_services: Vec::new(),
             },
@@ -832,6 +848,7 @@ impl<'a> Evaluator<'a> {
             period_projected: figures.period.projected,
             anomaly_days,
             scope: scope_words.words,
+            costs: budget.counted_costs(basis, counted_rules),
             described_window: Some(described_window),
             read: Some(read),
             cost_group_team_id: scope_words.cost_group_team_id,
@@ -890,7 +907,7 @@ impl<'a> Evaluator<'a> {
         people: &People,
     ) -> Result<Option<Uuid>, BudgetFailure> {
         let project_id = budget.project_id;
-        let fingerprint = fingerprint(&budget.id.to_string(), window_key, alert);
+        let fingerprint = CLOUD_BUDGETS.fingerprint(budget.id, window_key, alert);
         if let Some(open) = keep_open(self.pool(), project_id, &fingerprint).await? {
             return Ok(Some(open));
         }
@@ -1023,6 +1040,7 @@ impl<'a> Evaluator<'a> {
             scope: scope_words
                 .map(|words| words.words)
                 .unwrap_or_else(|| "the costs it counts".to_string()),
+            costs: Value::Null,
             described_window: Some(DescribedWindow {
                 noun: window.noun(),
                 is_plan_month: window.is_plan_month,
@@ -1123,18 +1141,23 @@ impl<'a> Evaluator<'a> {
         .into_iter()
         .map(|threshold| threshold as f64)
         .collect();
-        let previous = AlertState::read(budget.alert_state.as_ref());
-        let mut decision = decide(&DecideInput {
+        // What one that is off told is forgotten where its alerts are resolved.
+        let previous = AlertState::read(budget.alert_state.as_ref()).filter(|_| budget.is_enabled);
+        let input = DecideInput {
             amount,
             thresholds: &thresholds,
             alert_on_projection: budget.alert_on_projection != Some(false),
             alert_on_anomaly: budget.alert_on_anomaly != Some(false),
             anomaly_days: &check.anomaly_days,
+            costs: &check.costs,
             spend: &check.spend,
             state: previous.as_ref(),
             today,
             window_key: &check.window.window.key,
-        });
+        };
+        let mut decision = CLOUD_BUDGETS
+            .decide(self.deps, budget.project_id, budget.id, input)
+            .await?;
         let previous_key = previous
             .as_ref()
             .map(|state| state.month.clone())
@@ -1208,7 +1231,7 @@ impl<'a> Evaluator<'a> {
                    "spentThisPeriod" = $4::float8::numeric,
                    "projectedThisPeriod" = $5::float8::numeric,
                    "lastCheckedAt" = $6,
-                   "alertState" = $7,
+                   "alertState" = COALESCE($7, "alertState"),
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -1219,7 +1242,6 @@ impl<'a> Evaluator<'a> {
         .bind(check.period_spent)
         .bind(check.period_projected)
         .bind(now)
-        // One that is off tells nobody, so it has nothing told to remember.
         .bind(budget.is_enabled.then(|| decision.state.to_json()));
         write_and_resolve(self.deps, write, &over).await?;
         for (delivery, facts) in &notices {

@@ -2,13 +2,18 @@
 //! `CloudBudgetEvaluator` (`decide`, `describe`, `getFingerprint`) has it: which thresholds
 //! were newly passed, whether the window is newly on course to be passed, which unusual days
 //! are new, what the budget remembers of them (`alertState`), and the words of each alert.
+//!
+//! What a budget told is of its amount and the costs it counted then: one that was changed takes
+//! back what is not so of it any more ([`take_back`]), and tells it anew once it is.
 
-use super::budget::{UnusualDayRule, UnusualDayUnit};
+use super::budget::{is_window_over, UnusualDayRule, UnusualDayUnit};
 use super::costs::{
     add_days, CostAnomaly, CostBasis, ANOMALY_ACCOUNT_RATIO, ANOMALY_BASELINE_DAYS,
     ANOMALY_SERVICE_RATIO,
 };
-use super::words::{format_alert_day, format_amount, month_name, plural, to_day, to_fixed};
+use super::words::{
+    format_alert_day, format_amount, month_name, plural, round_cents, to_day, to_fixed,
+};
 use chrono::NaiveDate;
 use ou_model_hooks::js;
 use serde_json::{json, Value};
@@ -28,6 +33,9 @@ pub const ALERT_SERVICES: usize = 3;
 pub struct AlertState {
     /// The window's key: "2026-11", "2026-10/3".
     pub month: String,
+    /// What the thresholds and the projection were told of: the window's amount then, and the
+    /// costs that counted. `None` where that was not kept.
+    pub told_of: Option<Value>,
     /// The thresholds passed in the window.
     pub thresholds: Vec<f64>,
     /// Whether the window was told it is on course to be passed.
@@ -80,6 +88,10 @@ impl AlertState {
             .unwrap_or_default();
         Some(Self {
             month: month.to_string(),
+            told_of: record
+                .get("toldOf")
+                .filter(|told_of| !told_of.is_null())
+                .cloned(),
             thresholds,
             projection: record.get("projection") == Some(&Value::Bool(true)),
             anomalies,
@@ -91,11 +103,43 @@ impl AlertState {
     pub fn to_json(&self) -> Value {
         json!({
             "month": self.month,
+            "toldOf": self.told_of,
             "thresholds": self.thresholds.iter().map(|t| js::number_value(*t)).collect::<Vec<_>>(),
             "projection": self.projection,
             "anomalies": self.anomalies,
             "alertIds": self.alert_ids,
         })
+    }
+
+    /// The state of the window called `window_key` as it starts: of what `previous` told, only the
+    /// unusual days stay told, for as long as one is told of at all.
+    fn starting(window_key: &str, previous: Option<&Self>, today: NaiveDate) -> Self {
+        let oldest = oldest_anomaly_day(today);
+        let is_recent = |key: &&String| {
+            let day = key.rsplit('|').next().unwrap_or_default();
+            day >= oldest.as_str()
+        };
+        Self {
+            month: window_key.to_string(),
+            told_of: None,
+            thresholds: Vec::new(),
+            projection: false,
+            anomalies: previous
+                .map(|state| state.anomalies.iter().filter(is_recent).cloned().collect())
+                .unwrap_or_default(),
+            alert_ids: Vec::new(),
+        }
+    }
+
+    /// The thresholds and the projection that it told, and `kept` did not.
+    fn told_beyond(&self, kept: &Self) -> Vec<AlertKind> {
+        let thresholds = self.thresholds.iter().copied();
+        let thresholds = thresholds.filter(|threshold| !kept.thresholds.contains(threshold));
+        let projection = (self.projection && !kept.projection).then_some(AlertKind::Projection);
+        thresholds
+            .map(AlertKind::Threshold)
+            .chain(projection)
+            .collect()
     }
 }
 
@@ -130,6 +174,19 @@ pub enum AlertKind {
     Anomaly(AnomalyDay),
 }
 
+impl AlertKind {
+    /// What tells the alert from the others of its budget's window.
+    pub(super) fn key(&self) -> String {
+        match self {
+            Self::Threshold(threshold) => {
+                format!("threshold-{}", js::to_string(&js::number_value(*threshold)))
+            }
+            Self::Projection => "projection".to_string(),
+            Self::Anomaly(day) => format!("anomaly-{}-{}", day.account_row_id, day.day),
+        }
+    }
+}
+
 /// What a budget's scope spent (`CloudBudgetSpend`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spend {
@@ -143,6 +200,14 @@ pub struct Spend {
     pub accounts_in_other_currencies: u32,
     /// What cost the most, most first.
     pub top_services: Vec<(String, f64)>,
+}
+
+impl Spend {
+    /// Whether it says what was spent. Where no cloud could be read, it says nothing: that is not
+    /// a spend of nothing.
+    fn is_known(&self) -> bool {
+        self.accounts_counted > 0 || self.accounts_in_other_currencies > 0
+    }
 }
 
 /// What a check decides (`CloudBudgetDecision`).
@@ -190,6 +255,8 @@ pub struct DecideInput<'a> {
     pub alert_on_anomaly: bool,
     /// The unusual days found.
     pub anomaly_days: &'a [AnomalyDay],
+    /// The costs its scope counts, as far as the budget and what it names decide them.
+    pub costs: &'a Value,
     /// What its scope spent.
     pub spend: &'a Spend,
     /// What it remembered.
@@ -200,37 +267,82 @@ pub struct DecideInput<'a> {
     pub window_key: &'a str,
 }
 
+impl DecideInput<'_> {
+    /// What a threshold is a share of: the window's amount, to the cent, and the costs that count.
+    fn told_of(&self) -> Value {
+        json!({ "amount": js::number_value(round_cents(self.amount)), "costs": self.costs })
+    }
+
+    /// Whether the window is on course to cost its amount.
+    fn is_on_course(&self) -> bool {
+        self.amount > 0.0 && self.spend.projected >= self.amount
+    }
+}
+
+/// What a budget that was changed takes back of what it told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakenBack {
+    /// The key of the window it told that in.
+    pub window_key: String,
+    /// What is not so any more. Its alerts are over.
+    pub alerts: Vec<AlertKind>,
+    /// The other alerts that are over.
+    pub alert_ids: Vec<String>,
+    /// What the budget remembers from now on.
+    pub state: AlertState,
+}
+
+/// What the budget takes back of what it told, as it was changed since: the thresholds that are
+/// not passed of its new amount or costs, the projection that is not so of them or is not to be
+/// told any more, and everything where it is checked over another window. `None` where all of it
+/// still is so. A budget that was not changed takes nothing back: a correction of its costs, which
+/// can take them back below a threshold for a day, is no reason to tell of it twice.
+pub fn take_back(input: &DecideInput<'_>) -> Option<TakenBack> {
+    let told = input.state?;
+    if told.month != input.window_key {
+        // What was told in a window that is over was so: [`decide`] starts anew.
+        if is_window_over(&told.month, input.today) {
+            return None;
+        }
+        let state = AlertState::starting(input.window_key, Some(told), input.today);
+        return Some(TakenBack {
+            window_key: told.month.clone(),
+            alerts: told.told_beyond(&state),
+            alert_ids: told.alert_ids.clone(),
+            state,
+        });
+    }
+    let mut state = told.clone();
+    let told_of = Some(input.told_of());
+    if input.spend.is_known() && told.told_of != told_of {
+        state.thresholds = passed_thresholds(input.spend.spent, input.amount, &told.thresholds);
+        state.projection &= input.is_on_course();
+        state.told_of = told_of;
+    }
+    state.projection &= input.alert_on_projection;
+    let alerts = told.told_beyond(&state);
+    (!alerts.is_empty()).then(|| TakenBack {
+        window_key: told.month.clone(),
+        alerts,
+        alert_ids: Vec::new(),
+        state,
+    })
+}
+
 /// `CloudBudgetEvaluator.decide`: the alerts to raise and the state to keep. A new window
-/// starts again, resolving the last one's alerts; with no costs counted nothing is raised.
+/// starts again, resolving the last one's alerts; with no costs counted nothing is raised. What
+/// is not so of the budget any more is taken back before ([`take_back`]).
 pub fn decide(input: &DecideInput<'_>) -> Decision {
-    let month = input.window_key.to_string();
-    let is_new_month = input.state.is_none_or(|state| state.month != month);
+    let is_new_window = input
+        .state
+        .is_none_or(|state| state.month != input.window_key);
     let resolve_alert_ids = match input.state {
-        Some(state) if is_new_month => state.alert_ids.clone(),
+        Some(state) if is_new_window => state.alert_ids.clone(),
         _ => Vec::new(),
     };
-    let oldest = oldest_anomaly_day(input.today);
     let mut state = match input.state {
-        Some(state) if !is_new_month => state.clone(),
-        previous => AlertState {
-            month: month.clone(),
-            thresholds: Vec::new(),
-            projection: false,
-            anomalies: previous
-                .map(|state| {
-                    state
-                        .anomalies
-                        .iter()
-                        .filter(|key| {
-                            let day = key.rsplit('|').next().unwrap_or_default();
-                            day >= oldest.as_str()
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
-            alert_ids: Vec::new(),
-        },
+        Some(state) if !is_new_window => state.clone(),
+        previous => AlertState::starting(input.window_key, previous, input.today),
     };
     let mut raise = Vec::new();
     if input.spend.accounts_counted == 0 {
@@ -240,25 +352,22 @@ pub fn decide(input: &DecideInput<'_>) -> Decision {
             resolve_alert_ids,
         };
     }
+    state.told_of = Some(input.told_of());
     let passed = passed_thresholds(input.spend.spent, input.amount, input.thresholds);
-    let newly: Vec<f64> = passed
-        .iter()
-        .copied()
-        .filter(|t| !state.thresholds.contains(t))
-        .collect();
-    if let Some(highest) = newly.last() {
+    // A threshold added below one that was told says nothing new.
+    let highest_told = state.thresholds.iter().copied().fold(0.0, f64::max);
+    if let Some(highest) = passed.last().filter(|highest| **highest > highest_told) {
         raise.push(AlertKind::Threshold(*highest));
-        for threshold in &newly {
-            if !state.thresholds.contains(threshold) {
-                state.thresholds.push(*threshold);
-            }
-        }
-        state.thresholds.sort_by(f64::total_cmp);
     }
+    for threshold in passed {
+        if !state.thresholds.contains(&threshold) {
+            state.thresholds.push(threshold);
+        }
+    }
+    state.thresholds.sort_by(f64::total_cmp);
     if input.alert_on_projection
         && !state.projection
-        && input.amount > 0.0
-        && input.spend.projected >= input.amount
+        && input.is_on_course()
         && input.spend.spent < input.amount
     {
         raise.push(AlertKind::Projection);
@@ -279,19 +388,6 @@ pub fn decide(input: &DecideInput<'_>) -> Decision {
         state,
         resolve_alert_ids,
     }
-}
-
-/// `CloudBudgetEvaluator.getFingerprint`: what an alert of a budget's window is known by, so
-/// one is raised once.
-pub fn fingerprint(budget_id: &str, month: &str, alert: &AlertKind) -> String {
-    let kind = match alert {
-        AlertKind::Threshold(threshold) => {
-            format!("threshold-{}", js::to_string(&js::number_value(*threshold)))
-        }
-        AlertKind::Projection => "projection".to_string(),
-        AlertKind::Anomaly(day) => format!("anomaly-{}-{}", day.account_row_id, day.day),
-    };
-    format!("cloud-budget:{budget_id}:{month}:{kind}")
 }
 
 /// What an alert says of the window it is of (`CloudBudgetDescribedWindow`).
@@ -561,6 +657,7 @@ pub fn describe(input: &DescribeInput<'_>) -> AlertWords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_budgets::budget::{check_window, BudgetPeriod, PlanSplit};
     use crate::cloud_budgets::words::from_day;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -578,37 +675,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_highest_newly_passed_threshold_raises_one_alert() -> TestResult {
-        let today = date("2026-11-20")?;
-        let spent = spend(1_050.0, 1_400.0);
-        let decision = decide(&DecideInput {
+    /// A budget of $1,000 for November that tells at 80 and 100 percent, checked on `today`.
+    fn input<'a>(
+        spend: &'a Spend,
+        state: Option<&'a AlertState>,
+        today: NaiveDate,
+    ) -> DecideInput<'a> {
+        DecideInput {
             amount: 1000.0,
             thresholds: &[80.0, 100.0],
             alert_on_projection: true,
             alert_on_anomaly: true,
             anomaly_days: &[],
-            spend: &spent,
-            state: None,
+            costs: &Value::Null,
+            spend,
+            state,
             today,
             window_key: "2026-11",
-        });
+        }
+    }
+
+    #[test]
+    fn the_highest_newly_passed_threshold_raises_one_alert() -> TestResult {
+        let today = date("2026-11-20")?;
+        let spent = spend(1_050.0, 1_400.0);
+        let decision = decide(&input(&spent, None, today));
         assert_eq!(decision.raise, vec![AlertKind::Threshold(100.0)]);
         assert_eq!(decision.state.thresholds, vec![80.0, 100.0]);
         // Spent is already over: on course to be passed says nothing new.
         assert!(!decision.state.projection);
 
-        let again = decide(&DecideInput {
-            amount: 1000.0,
-            thresholds: &[80.0, 100.0],
-            alert_on_projection: true,
-            alert_on_anomaly: true,
-            anomaly_days: &[],
-            spend: &spent,
-            state: Some(&decision.state),
-            today,
-            window_key: "2026-11",
-        });
+        let again = decide(&input(&spent, Some(&decision.state), today));
         assert!(again.raise.is_empty());
         Ok(())
     }
@@ -618,6 +715,7 @@ mod tests {
         let today = date("2026-12-02")?;
         let old = AlertState {
             month: "2026-11".to_string(),
+            told_of: None,
             thresholds: vec![80.0],
             projection: true,
             anomalies: vec![
@@ -627,17 +725,13 @@ mod tests {
             alert_ids: vec![Uuid::nil().to_string()],
         };
         let spent = spend(10.0, 500.0);
-        let decision = decide(&DecideInput {
-            amount: 1000.0,
-            thresholds: &[80.0, 100.0],
-            alert_on_projection: true,
-            alert_on_anomaly: true,
-            anomaly_days: &[],
-            spend: &spent,
-            state: Some(&old),
-            today,
+        let december = DecideInput {
             window_key: "2026-12",
-        });
+            ..input(&spent, Some(&old), today)
+        };
+        // November is over, so what it told was so.
+        assert_eq!(take_back(&december), None);
+        let decision = decide(&december);
         assert_eq!(decision.resolve_alert_ids, vec![Uuid::nil().to_string()]);
         assert_eq!(decision.state.month, "2026-12");
         assert!(decision.state.thresholds.is_empty());
@@ -655,17 +749,7 @@ mod tests {
             projected: 9_000.0,
             ..Spend::default()
         };
-        let decision = decide(&DecideInput {
-            amount: 1000.0,
-            thresholds: &[80.0, 100.0],
-            alert_on_projection: true,
-            alert_on_anomaly: true,
-            anomaly_days: &[],
-            spend: &none,
-            state: None,
-            today: date("2026-11-20")?,
-            window_key: "2026-11",
-        });
+        let decision = decide(&input(&none, None, date("2026-11-20")?));
         assert!(decision.raise.is_empty());
         assert_eq!(decision.state.month, "2026-11");
         Ok(())
@@ -673,20 +757,262 @@ mod tests {
 
     #[test]
     fn on_course_to_be_passed_is_told_once_a_window() -> TestResult {
+        let today = date("2026-11-20")?;
         let spent = spend(500.0, 1_200.0);
-        let decision = decide(&DecideInput {
-            amount: 1000.0,
-            thresholds: &[80.0, 100.0],
-            alert_on_projection: true,
-            alert_on_anomaly: true,
-            anomaly_days: &[],
-            spend: &spent,
-            state: None,
-            today: date("2026-11-20")?,
-            window_key: "2026-11",
-        });
+        let decision = decide(&input(&spent, None, today));
         assert_eq!(decision.raise, vec![AlertKind::Projection]);
         assert!(decision.state.projection);
+        let again = decide(&input(&spent, Some(&decision.state), today));
+        assert!(again.raise.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_that_is_raised_tells_of_its_new_amount_in_the_same_period() -> TestResult {
+        let today = date("2026-11-20")?;
+        for (period, split) in [
+            (BudgetPeriod::Month, PlanSplit::None),
+            (BudgetPeriod::Quarter, PlanSplit::None),
+            (BudgetPeriod::Year, PlanSplit::None),
+            (BudgetPeriod::Year, PlanSplit::Equal),
+        ] {
+            let window_of = |amount| check_window(period, 1, amount, split, None, today);
+            let (old, new) = (window_of(12_000.0), window_of(18_000.0));
+            let key = new.window.key.as_str();
+            let passed = spend(old.amount, old.amount);
+            let told = decide(&DecideInput {
+                amount: old.amount,
+                window_key: key,
+                ..input(&passed, None, today)
+            });
+            assert_eq!(told.raise, vec![AlertKind::Threshold(100.0)], "{key}");
+
+            let taken_back = take_back(&DecideInput {
+                amount: new.amount,
+                window_key: key,
+                ..input(&passed, Some(&told.state), today)
+            })
+            .ok_or_else(|| format!("{key}: two thirds of the new amount are spent"))?;
+            assert_eq!(taken_back.window_key, key);
+            assert_eq!(
+                taken_back.alerts,
+                vec![AlertKind::Threshold(80.0), AlertKind::Threshold(100.0)],
+                "{key}"
+            );
+            let mut state = taken_back.state;
+            for (share, raised) in [
+                (0.7, vec![]),
+                (0.85, vec![AlertKind::Threshold(80.0)]),
+                (0.9, vec![]),
+                (1.0, vec![AlertKind::Threshold(100.0)]),
+                (1.1, vec![]),
+            ] {
+                let spent = spend(new.amount * share, new.amount * share);
+                let check = DecideInput {
+                    amount: new.amount,
+                    window_key: key,
+                    ..input(&spent, Some(&state), today)
+                };
+                assert_eq!(take_back(&check), None, "{key} at {share}");
+                let decision = decide(&check);
+                assert_eq!(decision.raise, raised, "{key} at {share}");
+                state = decision.state;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_correction_of_the_costs_tells_nothing_twice() -> TestResult {
+        let today = date("2026-11-20")?;
+        let passed = spend(850.0, 850.0);
+        let mut state = decide(&input(&passed, None, today)).state;
+        for spent in [790.0, 850.0, 0.0, 850.0] {
+            let spent = spend(spent, spent);
+            let check = input(&spent, Some(&state), today);
+            assert_eq!(take_back(&check), None);
+            let decision = decide(&check);
+            assert!(decision.raise.is_empty());
+            assert_eq!(decision.state.thresholds, vec![80.0]);
+            state = decision.state;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_threshold_that_is_still_passed_after_a_change_stays_told() -> TestResult {
+        let today = date("2026-11-20")?;
+        let passed = spend(900.0, 900.0);
+        let told = decide(&input(&passed, None, today)).state;
+        let raised = DecideInput {
+            amount: 1100.0,
+            ..input(&passed, Some(&told), today)
+        };
+        assert_eq!(take_back(&raised), None);
+        let decision = decide(&raised);
+        assert!(decision.raise.is_empty());
+        assert_eq!(decision.state.thresholds, vec![80.0]);
+
+        // It is told of the new amount from here on, so a correction takes nothing back.
+        let corrected = spend(870.0, 870.0);
+        let check = DecideInput {
+            amount: 1100.0,
+            ..input(&corrected, Some(&decision.state), today)
+        };
+        assert_eq!(take_back(&check), None);
+        Ok(())
+    }
+
+    #[test]
+    fn other_thresholds_alone_tell_nothing_twice() -> TestResult {
+        let today = date("2026-11-20")?;
+        let passed = spend(860.0, 860.0);
+        let mut state = decide(&input(&passed, None, today)).state;
+        let changes: [(&[f64], Vec<AlertKind>); 4] = [
+            (&[100.0], vec![]),
+            (&[80.0, 100.0], vec![]),
+            // Passed long before the one that was told.
+            (&[50.0, 80.0, 100.0], vec![]),
+            (&[50.0, 85.0, 100.0], vec![AlertKind::Threshold(85.0)]),
+        ];
+        for (thresholds, raised) in changes {
+            let check = DecideInput {
+                thresholds,
+                ..input(&passed, Some(&state), today)
+            };
+            assert_eq!(take_back(&check), None, "{thresholds:?}");
+            let decision = decide(&check);
+            assert_eq!(decision.raise, raised, "{thresholds:?}");
+            state = decision.state;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_of_other_costs_is_judged_by_them_once_they_are_known() -> TestResult {
+        let today = date("2026-11-20")?;
+        let (dollars, euros) = (json!({"currency": "USD"}), json!({"currency": "EUR"}));
+        let passed = spend(1_050.0, 1_400.0);
+        let told = decide(&DecideInput {
+            costs: &dollars,
+            ..input(&passed, None, today)
+        })
+        .state;
+        let in_euros = |spend, state| DecideInput {
+            costs: &euros,
+            ..input(spend, Some(state), today)
+        };
+        // No cloud could be read: nobody knows whether it is passed.
+        let unknown = Spend::default();
+        assert_eq!(take_back(&in_euros(&unknown, &told)), None);
+        let state = decide(&in_euros(&unknown, &told)).state;
+        assert_eq!(state, told);
+        // The clouds were read, and bill nothing in euros.
+        let elsewhere = Spend {
+            accounts_in_other_currencies: 2,
+            ..Spend::default()
+        };
+        for spent in &[elsewhere, spend(300.0, 400.0)] {
+            let taken_back = take_back(&in_euros(spent, &state)).ok_or("it is not passed")?;
+            assert_eq!(
+                taken_back.alerts,
+                vec![AlertKind::Threshold(80.0), AlertKind::Threshold(100.0)]
+            );
+            assert!(taken_back.state.thresholds.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn being_on_course_is_taken_back_when_it_is_not_so_or_not_to_be_told() -> TestResult {
+        let today = date("2026-11-20")?;
+        let spent = spend(500.0, 1_200.0);
+        let told = decide(&input(&spent, None, today)).state;
+        let of = |amount, state| DecideInput {
+            amount,
+            ..input(&spent, Some(state), today)
+        };
+        // Still on course to pass the new amount.
+        assert_eq!(take_back(&of(1_100.0, &told)), None);
+        assert!(decide(&of(1_100.0, &told)).raise.is_empty());
+        let taken_back = take_back(&of(1_500.0, &told)).ok_or("it is not on course")?;
+        assert_eq!(taken_back.alerts, vec![AlertKind::Projection]);
+        let later = spend(1_100.0, 1_600.0);
+        let decision = decide(&DecideInput {
+            amount: 1_500.0,
+            ..input(&later, Some(&taken_back.state), today)
+        });
+        assert_eq!(decision.raise, vec![AlertKind::Projection]);
+
+        let turned_off = DecideInput {
+            alert_on_projection: false,
+            ..of(1_000.0, &told)
+        };
+        let taken_back = take_back(&turned_off).ok_or("it is not to be told")?;
+        assert_eq!(taken_back.alerts, vec![AlertKind::Projection]);
+        assert_eq!(
+            decide(&of(1_000.0, &taken_back.state)).raise,
+            vec![AlertKind::Projection]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_of_another_period_takes_everything_back_and_starts_anew() -> TestResult {
+        let today = date("2026-11-20")?;
+        let told = AlertState {
+            month: "2026-11".to_string(),
+            told_of: None,
+            thresholds: vec![80.0, 100.0],
+            projection: true,
+            anomalies: vec!["scope|2026-11-19".to_string()],
+            alert_ids: vec![Uuid::nil().to_string()],
+        };
+        let spent = spend(2_500.0, 3_100.0);
+        let of_quarter = |state| DecideInput {
+            amount: 3_000.0,
+            window_key: "2026-10/3",
+            ..input(&spent, Some(state), today)
+        };
+        let taken_back = take_back(&of_quarter(&told)).ok_or("November is not over")?;
+        assert_eq!(taken_back.window_key, "2026-11");
+        assert_eq!(
+            taken_back.alerts,
+            vec![
+                AlertKind::Threshold(80.0),
+                AlertKind::Threshold(100.0),
+                AlertKind::Projection
+            ]
+        );
+        assert_eq!(taken_back.alert_ids, told.alert_ids);
+        assert_eq!(taken_back.state.anomalies, told.anomalies);
+        let decision = decide(&of_quarter(&taken_back.state));
+        assert_eq!(
+            decision.raise,
+            vec![AlertKind::Threshold(80.0), AlertKind::Projection]
+        );
+        assert!(decision.resolve_alert_ids.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_state_that_does_not_say_what_it_told_of_is_judged_once() -> TestResult {
+        let today = date("2026-11-20")?;
+        let kept = AlertState::read(Some(&json!({
+            "month": "2026-11", "thresholds": [80, 100], "projection": false,
+        })));
+        let kept = kept.ok_or("a state")?;
+        let passed = spend(1_050.0, 1_050.0);
+        assert_eq!(take_back(&input(&passed, Some(&kept), today)), None);
+        let raised_since = spend(670.0, 900.0);
+        let taken_back = take_back(&input(&raised_since, Some(&kept), today));
+        let taken_back = taken_back.ok_or("two thirds are spent")?;
+        assert_eq!(
+            taken_back.alerts,
+            vec![AlertKind::Threshold(80.0), AlertKind::Threshold(100.0)]
+        );
+        let decision = decide(&input(&passed, Some(&taken_back.state), today));
+        assert_eq!(decision.raise, vec![AlertKind::Threshold(100.0)]);
         Ok(())
     }
 
@@ -830,7 +1156,7 @@ mod tests {
             amount: 1000.0,
             currency: "USD",
             spend: &spent,
-            alert: &AlertKind::Anomaly(day.clone()),
+            alert: &AlertKind::Anomaly(day),
             basis: None,
             today: date("2026-11-20")?,
             window: Some(&window),
@@ -842,18 +1168,6 @@ mod tests {
         assert_eq!(
             words.description,
             "On November 19, 2026, in the costs its filter counts, the budget's costs as a whole cost $300.00, 3.0 times its usual $100.00; and AWS Lambda cost $80.00, where it usually costs nothing. A day's usual is the median of the 14 days before it: a service is unusual at 2 times its usual day, the budget's costs as a whole at 1.5 times. This month's spend is $500.00 of the $1,000.00 budget (50%), on course for $900.00."
-        );
-        assert_eq!(
-            fingerprint("b1", "2026-11", &AlertKind::Anomaly(day)),
-            "cloud-budget:b1:2026-11:anomaly-scope-2026-11-19"
-        );
-        assert_eq!(
-            fingerprint("b1", "2026-11", &AlertKind::Threshold(80.0)),
-            "cloud-budget:b1:2026-11:threshold-80"
-        );
-        assert_eq!(
-            fingerprint("b1", "2026-11", &AlertKind::Projection),
-            "cloud-budget:b1:2026-11:projection"
         );
         Ok(())
     }
@@ -885,21 +1199,30 @@ mod tests {
     fn a_stored_state_reads_back() {
         let state = AlertState::read(Some(&json!({
             "month": "2026-11",
+            "toldOf": {"amount": 83.33, "costs": {"currency": "USD"}},
             "thresholds": [80, "100", "x"],
             "projection": "yes",
             "alertIds": [Uuid::nil().to_string(), "not-an-id", 3],
             "anomalies": ["acc|2026-11-19", "", 4],
         })));
-        assert_eq!(
-            state,
-            Some(AlertState {
-                month: "2026-11".to_string(),
-                thresholds: vec![80.0, 100.0],
-                projection: false,
-                anomalies: vec!["acc|2026-11-19".to_string()],
-                alert_ids: vec![Uuid::nil().to_string()],
-            })
-        );
+        let expected = AlertState {
+            month: "2026-11".to_string(),
+            told_of: Some(json!({"amount": 83.33, "costs": {"currency": "USD"}})),
+            thresholds: vec![80.0, 100.0],
+            projection: false,
+            anomalies: vec!["acc|2026-11-19".to_string()],
+            alert_ids: vec![Uuid::nil().to_string()],
+        };
+        assert_eq!(state.as_ref(), Some(&expected));
+        for state in [
+            AlertState {
+                told_of: None,
+                ..expected.clone()
+            },
+            expected,
+        ] {
+            assert_eq!(AlertState::read(Some(&state.to_json())), Some(state));
+        }
         assert_eq!(AlertState::read(Some(&json!({"month": ""}))), None);
         assert_eq!(AlertState::read(None), None);
     }
