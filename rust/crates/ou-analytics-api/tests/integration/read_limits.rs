@@ -1,9 +1,14 @@
-//! What each read of the telemetry pages is held to beside its time. ClickHouse counts every row
-//! of a range against a limit before it reads the first, so a page of a large project shows
-//! nothing where a read has a limit that it needs none of.
+//! What each read of the telemetry pages is held to beside its time: the services that its reader
+//! may read, and a number of rows or bytes where it needs one. ClickHouse counts every row of a
+//! range against a limit before it reads the first, so a page of a large project shows nothing
+//! where a read has a limit that it needs none of.
 
-use crate::common::{ndjson, owner_headers, send_json, MockClickHouse};
+use crate::common::{
+    inlined_statement, ndjson, owner_headers, send_json, MockClickHouse, TEST_SERVICE_ID,
+};
 use axum::http::{Method, StatusCode};
+use axum::Router;
+use ou_analytics_api::scope::NO_RESOURCE_ID;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -65,13 +70,14 @@ const OTHERS: [&str; 4] = [
     "/telemetry/exceptions/resolve-stack-trace",
 ];
 
-#[tokio::test]
-async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
+/// What the routes behind the pages are asked, in every way that reads otherwise, and what their
+/// reads are held to.
+fn reads_of_the_pages() -> Vec<(&'static str, Value, &'static [Limit])> {
     use Limit::{Budget, Bytes, Newest, Rows, Time};
-    let service = "33333333-3333-4000-8000-000000000001";
+    let service = TEST_SERVICE_ID;
     let values = json!({ "attributeKey": "http.route" });
     let function = json!({ "functionName": "handleRequest" });
-    let reads: [(&str, Value, &[Limit]); 51] = [
+    vec![
         ("logs/histogram", json!({}), &[Time]),
         (
             "logs/facets",
@@ -212,49 +218,64 @@ async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
         ("profiles/monitor-preview", function, &[Time, Rows]),
         ("profiles/get-attributes", json!({}), &[Budget]),
         ("profiles/{profileId}/pprof", Value::Null, &[Time]),
-    ];
+    ]
+}
 
-    let mock = MockClickHouse::start(|statement| {
-        // What a route needs to go on to its other reads.
-        let rows = if statement.contains("AS spanCount") {
-            vec![json!({ "spanCount": 1 })]
-        } else if statement.contains("AS profileCount") {
-            vec![json!({ "profileCount": 1 })]
-        } else if statement.contains("AS windowTotal") {
-            vec![json!({ "windowTotal": 1, "windowSamples": 1 })]
-        } else if statement.contains("AS requests") {
-            vec![json!({ "requests": 1 })]
-        } else if statement.contains("periodType") {
-            vec![json!({ "profileId": "profile-1" })]
-        } else {
-            Vec::new()
-        };
-        (200, ndjson(&rows))
-    })
-    .await?;
+/// What ClickHouse answers `statement`: what a route needs to go on to its other reads.
+fn what_a_route_goes_on_with(statement: &str) -> (u16, String) {
+    let rows = if statement.contains("AS spanCount") {
+        vec![json!({ "spanCount": 1 })]
+    } else if statement.contains("AS profileCount") {
+        vec![json!({ "profileCount": 1 })]
+    } else if statement.contains("AS windowTotal") {
+        vec![json!({ "windowTotal": 1, "windowSamples": 1 })]
+    } else if statement.contains("AS requests") {
+        vec![json!({ "requests": 1 })]
+    } else if statement.contains("periodType") {
+        vec![json!({ "profileId": "profile-1" })]
+    } else {
+        Vec::new()
+    };
+    (200, ndjson(&rows))
+}
+
+/// The answer of `/telemetry/{route}` to `asked` about an hour, and the statements it sent.
+async fn read(
+    mock: &MockClickHouse,
+    router: &Router,
+    headers: &[(&str, &str)],
+    (route, asked): (&str, Value),
+) -> Result<(StatusCode, String, Vec<String>), Box<dyn std::error::Error>> {
+    let (method, body) = match asked {
+        Value::Object(mut body) => {
+            for (name, at) in [
+                ("startTime", "2026-05-01T10:00:00Z"),
+                ("endTime", "2026-05-01T11:00:00Z"),
+            ] {
+                body.insert(name.to_string(), json!(at));
+            }
+            (Method::POST, Some(Value::Object(body)))
+        }
+        _ => (Method::GET, None),
+    };
+    let uri = format!("/telemetry/{}", route.replace("{profileId}", "profile-1"));
+    mock.requests.lock().clear();
+    let (status, answer) = send_json(router, method, &uri, headers, body).await?;
+    let statements = mock.requests.lock().clone();
+    Ok((status, answer, statements))
+}
+
+#[tokio::test]
+async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
+    let mock = MockClickHouse::start(what_a_route_goes_on_with).await?;
     let router = mock.router()?;
 
     let mut named: BTreeSet<String> = OTHERS.map(ToString::to_string).into();
     let mut wrong: Vec<String> = Vec::new();
-    for (route, asked, limits) in reads {
+    for (route, asked, limits) in reads_of_the_pages() {
         let path = format!("/telemetry/{route}");
-        let (method, body) = match asked {
-            Value::Object(mut body) => {
-                for (name, at) in [
-                    ("startTime", "2026-05-01T10:00:00Z"),
-                    ("endTime", "2026-05-01T11:00:00Z"),
-                ] {
-                    body.insert(name.to_string(), json!(at));
-                }
-                (Method::POST, Some(Value::Object(body)))
-            }
-            _ => (Method::GET, None),
-        };
-        mock.requests.lock().clear();
-        let uri = path.replace("{profileId}", "profile-1");
-        let (status, answer) =
-            send_json(&router, method, &uri, &owner_headers(), body.clone()).await?;
-        let statements = mock.requests.lock().clone();
+        let (status, answer, statements) =
+            read(&mock, &router, &owner_headers(), (route, asked)).await?;
         let found: BTreeSet<Option<Limit>> = statements.iter().map(|sql| limit_of(sql)).collect();
         let expected: BTreeSet<Option<Limit>> = limits.iter().copied().map(Some).collect();
         if status != StatusCode::OK {
@@ -272,5 +293,49 @@ async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
         routes_of_the_pages()?,
         "say here what a new route's reads are held to"
     );
+    Ok(())
+}
+
+/// Every statement that the pages send ClickHouse names the services that their reader is limited
+/// to, or the one that is kept from them, also where the request asks for another.
+#[tokio::test]
+async fn every_read_of_the_pages_keeps_to_the_services_its_reader_may_read() -> TestResult {
+    let mine = "33333333-3333-4000-8000-000000000002";
+    let mock = MockClickHouse::start(what_a_route_goes_on_with).await?;
+    let router = mock.router()?;
+    let of_the_llm_pages = [
+        ("llm/conversations", json!({})),
+        ("llm/conversation", json!({ "key": "c:conversation-1" })),
+        ("llm/answer-stats", json!({})),
+        ("llm/metric-usage", json!({})),
+        ("llm/usage", json!({})),
+        ("llm/setup-check", json!({})),
+    ];
+    let reads: Vec<(&str, Value)> = reads_of_the_pages()
+        .into_iter()
+        .map(|(route, asked, _)| (route, asked))
+        .chain(of_the_llm_pages)
+        .collect();
+
+    let mut unlimited = Vec::new();
+    for (limit, of) in [
+        (("x-ou-readable-ids", mine), format!("IN ['{mine}']")),
+        (
+            ("x-ou-blocked-ids", TEST_SERVICE_ID),
+            format!("NOT IN ['{TEST_SERVICE_ID}']"),
+        ),
+    ] {
+        let mut headers = owner_headers().to_vec();
+        headers.push(limit);
+        for asked in &reads {
+            let (_, _, statements) = read(&mock, &router, &headers, asked.clone()).await?;
+            for statement in statements.iter().map(|raw| inlined_statement(raw)) {
+                if !statement.contains(&of) && !statement.contains(NO_RESOURCE_ID) {
+                    unlimited.push(format!("{} with {limit:?}: {statement}", asked.0));
+                }
+            }
+        }
+    }
+    assert!(unlimited.is_empty(), "{}", unlimited.join("\n\n"));
     Ok(())
 }
