@@ -947,7 +947,10 @@ impl SecurityCaseHooks {
             .map_err(|_| DbError::BadData("Invalid projectId.".to_string()))?;
         let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(
             r#"UPDATE "Project"
-               SET "securityCaseCounter" = COALESCE("securityCaseCounter", 0) + 1
+               SET "securityCaseCounter" = GREATEST(
+                   COALESCE("securityCaseCounter", 0) + 1,
+                   COALESCE("securityCaseNumbersStartAt", 0)
+               )
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                RETURNING "securityCaseCounter"::bigint, "securityCaseNumberPrefix""#,
         )
@@ -962,7 +965,7 @@ impl SecurityCaseHooks {
                 let formatted = format_case_number_with_prefix(prefix.as_deref(), c);
                 Ok((c, formatted))
             }
-            None => Ok((1, "#1".to_string())),
+            None => Err(DbError::NotFound("Project not found.".to_string())),
         }
     }
 
@@ -1661,5 +1664,22 @@ impl ModelHooks for SecurityCaseHooks {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod case_number_start_at_tests {
+    const SOURCE: &str = include_str!("security_case.rs");
+
+    #[test]
+    fn case_counter_respects_starting_number() {
+        assert!(SOURCE.contains(
+            "SET \"securityCaseCounter\" = GREATEST(\n                   COALESCE(\"securityCaseCounter\", 0) + 1,\n                   COALESCE(\"securityCaseNumbersStartAt\", 0)\n               )"
+        ));
+    }
+
+    #[test]
+    fn missing_project_is_refused() {
+        assert!(SOURCE.contains("None => Err(DbError::NotFound(\"Project not found.\".to_string())),"));
     }
 }

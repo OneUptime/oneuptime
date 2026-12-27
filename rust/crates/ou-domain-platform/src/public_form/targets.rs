@@ -1202,13 +1202,10 @@ pub(super) async fn pg_create_incident(
     // Atomically take next incident number (fallback when no hooked PgService is wired).
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"
-           SET "incidentCounter" = CASE
-               WHEN COALESCE("incidentCounter", 0) = 0
-                 AND "incidentNumbersStartAt" IS NOT NULL
-                 AND "incidentNumbersStartAt" > 0
-                   THEN "incidentNumbersStartAt"
-               ELSE COALESCE("incidentCounter", 0) + 1
-           END
+           SET "incidentCounter" = GREATEST(
+               COALESCE("incidentCounter", 0) + 1,
+               COALESCE("incidentNumbersStartAt", 0)
+           )
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "incidentCounter", "incidentNumberPrefix""#,
     )
@@ -1373,13 +1370,10 @@ pub(super) async fn pg_create_scheduled_maintenance(
 
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"
-           SET "scheduledMaintenanceCounter" = CASE
-               WHEN COALESCE("scheduledMaintenanceCounter", 0) = 0
-                 AND "scheduledMaintenanceNumbersStartAt" IS NOT NULL
-                 AND "scheduledMaintenanceNumbersStartAt" > 0
-                   THEN "scheduledMaintenanceNumbersStartAt"
-               ELSE COALESCE("scheduledMaintenanceCounter", 0) + 1
-           END
+           SET "scheduledMaintenanceCounter" = GREATEST(
+               COALESCE("scheduledMaintenanceCounter", 0) + 1,
+               COALESCE("scheduledMaintenanceNumbersStartAt", 0)
+           )
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#,
     )
@@ -1663,13 +1657,10 @@ pub(super) async fn pg_create_alert(
 
     let counter_row: Option<(i32, Option<String>)> = sqlx::query_as(
         r#"UPDATE "Project"
-           SET "alertCounter" = CASE
-               WHEN COALESCE("alertCounter", 0) = 0
-                 AND "alertNumbersStartAt" IS NOT NULL
-                 AND "alertNumbersStartAt" > 0
-                   THEN "alertNumbersStartAt"
-               ELSE COALESCE("alertCounter", 0) + 1
-           END
+           SET "alertCounter" = GREATEST(
+               COALESCE("alertCounter", 0) + 1,
+               COALESCE("alertNumbersStartAt", 0)
+           )
            WHERE "_id" = $1 AND "deletedAt" IS NULL
            RETURNING "alertCounter", "alertNumberPrefix""#,
     )
@@ -1838,4 +1829,26 @@ pub(super) async fn pg_create_alert(
     }
 
     Ok((alert_uuid, Some(number_with_prefix), title))
+}
+
+#[cfg(test)]
+mod start_at_floor_tests {
+    const SOURCE: &str = include_str!("targets.rs");
+
+    #[test]
+    fn fallback_counters_use_greatest_with_start_at_floor() {
+        for name in ["incident", "scheduledMaintenance", "alert"] {
+            let expected = format!(
+                "SET \"{name}Counter\" = GREATEST(\n               COALESCE(\"{name}Counter\", 0) + 1,\n               COALESCE(\"{name}NumbersStartAt\", 0)\n           )"
+            );
+            assert!(SOURCE.contains(&expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn fallback_counters_no_longer_branch_on_zero_counter() {
+        assert!(!SOURCE.contains("WHEN COALESCE(\"incidentCounter\", 0) = 0"));
+        assert!(!SOURCE.contains("WHEN COALESCE(\"alertCounter\", 0) = 0"));
+        assert!(!SOURCE.contains("WHEN COALESCE(\"scheduledMaintenanceCounter\", 0) = 0"));
+    }
 }
