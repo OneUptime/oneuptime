@@ -454,6 +454,7 @@ fn render_page_shell(page_title: &str, body_inner: &str) -> String {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{safe_title}</title>
 {icon}<style>
@@ -1396,4 +1397,39 @@ pub async fn handle_pass_on_post(
     }
 
     Ok(render_pass_on_outcome_html(&ctx, &outcome, now))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_page_shell;
+
+    /// On-call link pages carry a signed `pageToken` in their URL query string (#13780, #21225):
+    /// `<meta name="referrer" content="no-referrer">` must come right after `<meta charset="utf-8">`
+    /// and ahead of every `<link>`, `<img>`, `<a>`, `<form>`, and `<script>` so browsers never
+    /// send the token in a `Referer` header even if an intermediary strips HTTP headers.
+    #[test]
+    fn page_shell_places_no_referrer_meta_first_in_head() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let html = render_page_shell(
+            "Acknowledge Incident",
+            r#"<a href="https://example.com/dashboard">Open</a><form method="POST" action="/api/ack"></form>"#,
+        );
+        let charset = html
+            .find(r#"<meta charset="utf-8">"#)
+            .ok_or("missing charset meta")?;
+        let referrer = html
+            .find(r#"<meta name="referrer" content="no-referrer">"#)
+            .ok_or("missing no-referrer meta")?;
+        let head_end = html.find("</head>").ok_or("missing </head>")?;
+        assert!(charset < referrer && referrer < head_end);
+        for subresource in ["<link ", "<img ", "<a ", "<form ", "<script "] {
+            if let Some(pos) = html.find(subresource) {
+                assert!(
+                    referrer < pos,
+                    "no-referrer meta must precede {subresource} in rendered link page"
+                );
+            }
+        }
+        Ok(())
+    }
 }

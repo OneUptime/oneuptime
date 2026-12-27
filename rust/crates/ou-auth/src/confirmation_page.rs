@@ -128,3 +128,45 @@ fn link(url: &str, text: &str) -> String {
         text = text,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+    use serde_json::json;
+
+    /// Single sign-on confirmation pages carry signed link parameters in their URL (#13780, #21225):
+    /// `<meta name="referrer" content="no-referrer" />` must appear once, right after
+    /// `<meta charset="utf-8" />` and before any `<script>`, `<link>`, `<img>`, `<a>`, or `<form>`.
+    #[test]
+    fn confirmation_page_places_no_referrer_meta_before_subresources(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let html = render(&json!({
+            "title": "Confirm sign-in",
+            "message": "Continue signing in to OneUptime.",
+            "formAction": "/api/identity/sso-sign-in-confirmation/confirm",
+            "token": "tok",
+            "signature": "sig",
+            "buttonText": "Continue",
+            "linkUrl": "https://example.com/dashboard",
+            "linkText": "Open Dashboard",
+        }));
+        let tag = r#"<meta name="referrer" content="no-referrer" />"#;
+        assert_eq!(html.matches(tag).count(), 1);
+        let charset = html
+            .find(r#"<meta charset="utf-8" />"#)
+            .ok_or("missing charset meta")?;
+        let referrer = html.find(tag).ok_or("missing no-referrer meta")?;
+        let head_end = html.find("</head>").ok_or("missing </head>")?;
+        assert!(charset < referrer && referrer < head_end);
+        for subresource in ["<script", "<link ", "<img ", "<a ", "<form "] {
+            let pos = html
+                .find(subresource)
+                .ok_or_else(|| format!("expected {subresource} in confirmation page"))?;
+            assert!(
+                referrer < pos,
+                "no-referrer meta must precede {subresource} in confirmation page"
+            );
+        }
+        Ok(())
+    }
+}

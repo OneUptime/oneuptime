@@ -385,4 +385,31 @@ mod tests {
         assert!(!html.contains("<script>x</script>"));
         assert!(!html.contains("href=\"javascript:"));
     }
+
+    /// Identity message pages share `Partials/Head.ejs` (#13780, #21225): `<meta name="referrer"
+    /// content="no-referrer" />` must come immediately after `<meta charset="utf-8" />` and ahead
+    /// of every `<script>`, `<link>`, and `<img>`.
+    #[test]
+    fn message_page_places_no_referrer_meta_before_subresources(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let html = render("Sign in failed", "Try again.");
+        let tag = r#"<meta name="referrer" content="no-referrer" />"#;
+        assert_eq!(html.matches(tag).count(), 1);
+        let charset = html
+            .find(r#"<meta charset="utf-8" />"#)
+            .ok_or("missing charset meta")?;
+        let referrer = html.find(tag).ok_or("missing no-referrer meta")?;
+        let head_end = html.find("</head>").ok_or("missing </head>")?;
+        assert!(charset < referrer && referrer < head_end);
+        for subresource in ["<script", "<link ", "<img "] {
+            let pos = html
+                .find(subresource)
+                .ok_or_else(|| format!("expected {subresource} in message page"))?;
+            assert!(
+                referrer < pos,
+                "no-referrer meta must precede {subresource} in message page"
+            );
+        }
+        Ok(())
+    }
 }
