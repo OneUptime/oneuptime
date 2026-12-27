@@ -7622,15 +7622,14 @@
       "method": "ANY",
       "path": "/file/image/access-token/{}",
       "callers": [
-        "packages/Common/UI/Components/Markdown.tsx/MarkdownEditor.tsx"
+        "packages/Common/UI/Components/Markdown.tsx/MarkdownMediaUpload.ts"
       ]
     },
     {
       "method": "ANY",
       "path": "/file/image/{}",
       "callers": [
-        "packages/Common/UI/Components/Probe/Probe.tsx",
-        "packages/Common/UI/Utils/File.ts"
+        "packages/Common/UI/Components/Probe/Probe.tsx"
       ]
     },
     {

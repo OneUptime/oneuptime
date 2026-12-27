@@ -576,7 +576,10 @@ describe("an alert on-call rule that matches who owns the alert", () => {
       );
     }) as never);
 
-    await renderPage(AlertOnCallRules as RulePage, "edit");
+    const user: UserEvent = await renderPage(
+      AlertOnCallRules as RulePage,
+      "edit",
+    );
     await within(dialog()).findByRole("navigation", { name: "Progress" });
 
     expect(await within(dialog()).findByText("Alert Owner")).toBeVisible();
@@ -592,6 +595,10 @@ describe("an alert on-call rule that matches who owns the alert", () => {
       ),
     ).toBeNull();
 
+    // Editing a condition sends criteria without writing a top-level alertOwners column.
+    await user.click(within(dialog()).getByText("Is any of"));
+    await user.click(await screen.findByRole("option", { name: "Is none of" }));
+
     await next();
     await submit();
 
@@ -601,7 +608,13 @@ describe("an alert on-call rule that matches who owns the alert", () => {
 
     const model: JSONObject = sentModel();
     expect((model["criteria"] as { filters?: Array<unknown> }).filters).toEqual(
-      [{ field: "alertOwners", operator: "HasAnyOf", value: [PLATFORM_TEAM] }],
+      [
+        {
+          field: "alertOwners",
+          operator: "HasNoneOf",
+          value: [PLATFORM_TEAM],
+        },
+      ],
     );
     expect(model).not.toHaveProperty("alertOwners");
   });
