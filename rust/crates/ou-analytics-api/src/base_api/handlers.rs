@@ -642,6 +642,9 @@ pub(super) async fn handle_create_item(
     crate::created_rows::fill_columns_worked_out_on_create(table.table_name, &mut item);
 
     let mut row_val = Value::Object(item);
+    if let Some(pool) = state.pg_pool() {
+        crate::created_rows::tell_of_created_row(pool, table.table_name, &row_val).await?;
+    }
     let payload = format!("{row_val}\n");
     state
         .client

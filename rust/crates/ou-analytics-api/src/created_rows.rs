@@ -9,11 +9,17 @@
 //!   is no workload's, and weighs nothing.
 //! - `SecurityEvent` (`SecurityEventService.onBeforeCreate`): an event names an Azure resource
 //!   by its ID in lower case, once, as ingest stores it, so an event created through the API is
-//!   found with the resource's other events however Azure wrote the ID.
+//!   found with the resource's other events however Azure wrote the ID. The project's detection
+//!   rules that run in real time are told of it before it is stored, as they are of every event.
 
+use crate::AnalyticsApiError;
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
 use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
+use ou_security_rules::real_time;
 use serde_json::{Map, Number, Value};
+use sqlx::PgPool;
+use std::slice;
+use uuid::Uuid;
 
 /// The table of `KubernetesCostAllocation` rows.
 const KUBERNETES_COST_ALLOCATION_TABLE: &str = "KubernetesCostAllocationV1";
@@ -91,6 +97,32 @@ pub fn fill_columns_worked_out_on_create(table_name: &str, row: &mut Map<String,
         row.insert("efficiencyWeight".to_string(), number(weight));
         row.insert("weightedEfficiency".to_string(), number(weighted));
     }
+}
+
+/// Tells those who judge a row as it arrives of `row`, about to be created in `table_name`: the
+/// project's detection rules that run in real time (`RealTimeDetections.screen`).
+///
+/// # Errors
+///
+/// When they cannot be told: the row must not be stored then, for nothing would judge it.
+pub async fn tell_of_created_row(
+    pool: &PgPool,
+    table_name: &str,
+    row: &Value,
+) -> Result<(), AnalyticsApiError> {
+    if table_name != SECURITY_EVENT_TABLE {
+        return Ok(());
+    }
+    let project = row.get("projectId").and_then(Value::as_str);
+    let Some(project) = project.and_then(|id| Uuid::parse_str(id).ok()) else {
+        return Ok(());
+    };
+    let told = real_time::screen(pool, project, slice::from_ref(row)).await;
+    told.map(|_| ()).map_err(|error| {
+        tracing::error!(%project, error, "a security event could not be created");
+        let message = "The security event could not be stored. Send it again.";
+        AnalyticsApiError::Unavailable(message.to_string())
+    })
 }
 
 #[cfg(test)]

@@ -2015,7 +2015,6 @@ rust/crates/ou-ingest/src/auth.rs
   InMemoryTelemetryKeyStore::remove_key - leftover
   InMemoryTelemetryKeyStore::set_cloud_stream_service - leftover
   InMemoryTelemetryKeyStore::set_cluster_key - leftover
-  InMemoryTelemetryKeyStore::set_cluster_key_authorization - leftover
   InMemoryTelemetryKeyStore::set_rate_limiter - leftover
   InMemoryTelemetryKeyStore::upsert_cloud_stream - leftover
   InMemoryTelemetryKeyStore::upsert_iot_device - leftover
@@ -2735,7 +2734,6 @@ rust/crates/ou-notifications/src/router/call_keypad.rs
   sign_on_call_keypad_token - leftover
 
 rust/crates/ou-notifications/src/router/mod.rs
-  NotificationRouterState::with_shared_rate_limit_store_and_prefix - leftover
   server_notification_router - leftover
 
 rust/crates/ou-notifications/src/router/push_relay.rs
@@ -3813,7 +3811,6 @@ rust/crates/ou-workers/src/cron.rs
   BasicCronRegistry::run_now - leftover
   BasicCronRegistry::trigger_scheduled_tick - leftover
   CacheServerAlertsCheckStore::with_key - leftover
-  CronExpression::is_six_field - leftover
   EVERY_DAY - leftover
   EVERY_FIFTEEN_MINUTE - leftover
   EVERY_FIVE_MINUTE - leftover
