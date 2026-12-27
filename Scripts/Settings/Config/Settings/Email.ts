@@ -355,40 +355,72 @@ const EmailSettings: SettingGroupDefinition = {
     {
       name: "SENDGRID_API_KEY",
       type: SettingType.Secret,
+      description:
+        "The SendGrid API key a new server sends its own email with.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_EMAIL",
       type: SettingType.String,
+      description:
+        "The address a new server's own email comes from, when SMTP_FROM_EMAIL is not set.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_FROM_EMAIL",
       type: SettingType.String,
+      description: "The address a new server's own email comes from.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_FROM_NAME",
       type: SettingType.String,
+      description: "The name a new server's own email comes from.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_HOST",
       type: SettingType.String,
+      description: "The mail server a new server sends its own email through.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_IS_SECURE",
       type: SettingType.Boolean,
+      description:
+        "Whether a new server sends its own email over an encrypted connection only.",
       defaultValue: "false",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password a new server signs in to its mail server with.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_PORT",
       type: SettingType.String,
+      description: "The port of a new server's mail server.",
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
     {
       name: "SMTP_USERNAME",
       type: SettingType.String,
+      description:
+        "The user name a new server signs in to its mail server with.",
       isSecret: true,
+      startingValueOf: "/admin/settings/smtp",
+      isReadOnce: true,
     },
   ] as Array<SettingDefinition>,
 };

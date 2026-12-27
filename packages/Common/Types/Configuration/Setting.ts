@@ -41,8 +41,8 @@ export enum SettingType {
  */
 export enum SettingRestart {
   /*
-   * Applies while OneUptime runs: a starting value a page of the Admin
-   * Dashboard holds from then on, where it is changed at once.
+   * Applies while OneUptime runs: a starting value (startingValueOf), which
+   * is changed on its page of the Admin Dashboard.
    */
   Live = "live",
   // Applies when the processes that read it start again with it: npm start, or helm upgrade.
@@ -154,8 +154,8 @@ export interface SettingDefinition {
    * one unless this says false.
    */
   isSecret?: boolean | undefined;
-  // What a change needs: Process when not given.
-  restart?: SettingRestart | undefined;
+  // What a change needs: Process when not given, and Live of a starting value.
+  restart?: Exclude<SettingRestart, SettingRestart.Live> | undefined;
   // What reads it: the app image when not given.
   readBy?: ReadonlyArray<SettingReader> | undefined;
   /*
@@ -184,6 +184,11 @@ export interface SettingDefinition {
    * path is saved, the page holds it (SERVER_PRODUCTS, HELP_AND_SUPPORT_*).
    */
   startingValueOf?: string | undefined;
+  /*
+   * A starting value only a new server reads, once: the page holds it from
+   * then on, saved or not (DISABLE_SIGNUP, SMTP_*, TWILIO_*).
+   */
+  isReadOnce?: boolean | undefined;
   /*
    * While it is set, it decides over what the page of the Admin Dashboard
    * at this path saved, and the page shows it without an Edit button
@@ -276,7 +281,9 @@ export const isSecretSetting: (definition: SettingDefinition) => boolean = (
 export const getSettingRestart: (
   definition: SettingDefinition,
 ) => SettingRestart = (definition: SettingDefinition): SettingRestart => {
-  return definition.restart || SettingRestart.Process;
+  return definition.startingValueOf
+    ? SettingRestart.Live
+    : definition.restart || SettingRestart.Process;
 };
 
 export const getSettingOwner: (

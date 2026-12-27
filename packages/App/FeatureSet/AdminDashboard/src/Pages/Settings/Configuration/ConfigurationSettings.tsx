@@ -272,7 +272,9 @@ const ConfigurationSettings: FunctionComponent = (): ReactElement => {
             {valueOf(row)}
             {row.restart === "live" && row.page ? (
               <div className="mt-1 max-w-md text-xs text-gray-500">
-                {t("pages.settings.configuration.startingValue")}
+                {row.isReadOnce
+                  ? t("pages.settings.configuration.startingValueReadOnce")
+                  : t("pages.settings.configuration.startingValue")}
               </div>
             ) : (
               <></>

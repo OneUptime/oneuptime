@@ -782,6 +782,7 @@
         "noValue": "Nenhum",
         "valid": "Válido",
         "startingValue": "O valor com que um novo servidor começa. Depois que a página dele é salva, a página guarda o valor com que ele roda.",
+        "startingValueReadOnce": "Lido uma única vez, enquanto o servidor é novo. A partir daí, a página dele guarda o valor com que ele roda.",
         "appliesLive": "Aplica-se na hora",
         "needsNpmStart": "Requer npm start",
         "needsHelmUpgrade": "Requer helm upgrade",

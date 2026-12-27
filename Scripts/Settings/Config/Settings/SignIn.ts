@@ -13,7 +13,11 @@ const SignInSettings: SettingGroupDefinition = {
     {
       name: "DISABLE_SIGNUP",
       type: SettingType.Boolean,
+      description:
+        "Whether a new server starts with its sign-up page closed, so only invited people can create an account.",
       defaultValue: "false",
+      startingValueOf: "/admin/settings/authentication",
+      isReadOnce: true,
       helm: "disableSignup",
       template: {
         value: "false",

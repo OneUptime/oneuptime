@@ -1,7 +1,6 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
-  SettingRestart,
   SettingTemplatePart,
   SettingType,
 } from "../../../../packages/Common/Types/Configuration/Setting";
@@ -72,7 +71,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "SERVER_PRODUCTS",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/products",
       helm: "products.onThisServer",
       template: {
@@ -90,7 +88,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_SUPPORT_EMAIL",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.supportEmail",
       template: {
@@ -118,7 +115,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_CHAT",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.chat",
       template: {
@@ -128,7 +124,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_REQUEST_DEMO",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.requestDemo",
       template: {
@@ -138,7 +133,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_GIVE_FEEDBACK",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.giveFeedback",
       template: {
@@ -148,7 +142,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_HELP_LINK",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.helpLink",
       template: {
@@ -158,7 +151,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_GITHUB",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.gitHub",
       template: {
@@ -168,7 +160,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_MOBILE_APP",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.mobileApp",
       template: {
@@ -178,7 +169,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "HELP_AND_SUPPORT_INVITE_MESSAGE",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/settings/help-and-support",
       helm: "helpAndSupport.inviteMessage",
       template: {
@@ -188,8 +178,8 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_CAPACITY_NOTIFICATION_ENABLED",
       type: SettingType.Boolean,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
+      isReadOnce: true,
       template: {
         value: "",
         isNewBlock: true,
@@ -211,8 +201,8 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_CAPACITY_NOTIFICATION_THRESHOLD_PERCENT",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
+      isReadOnce: true,
       template: {
         value: "",
       },
@@ -220,8 +210,8 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_DATA_PRUNING_ENABLED",
       type: SettingType.Boolean,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
+      isReadOnce: true,
       template: {
         value: "",
       },
@@ -229,8 +219,8 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_DATA_PRUNING_THRESHOLD_PERCENT",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
+      isReadOnce: true,
       template: {
         value: "",
       },
@@ -238,8 +228,8 @@ const FeaturesSettings: SettingGroupDefinition = {
     {
       name: "CLICKHOUSE_DATA_PRUNING_TARGET_PERCENT",
       type: SettingType.String,
-      restart: SettingRestart.Live,
       startingValueOf: "/admin/health/clickhouse",
+      isReadOnce: true,
       template: {
         value: "",
       },

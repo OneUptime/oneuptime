@@ -782,6 +782,7 @@
         "noValue": "无",
         "valid": "有效",
         "startingValue": "新服务器开始时使用的值。保存其页面后，由页面保存它运行时使用的值。",
+        "startingValueReadOnce": "仅在服务器全新时读取一次。此后，由其页面保存它运行时使用的值。",
         "appliesLive": "即时生效",
         "needsNpmStart": "需要 npm start",
         "needsHelmUpgrade": "需要 helm upgrade",

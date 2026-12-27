@@ -204,7 +204,8 @@ pub struct BundleSettings {
     pub config_warnings: Vec<Value>,
     /// `settings`: every setting of the list, with the value it runs with and
     /// where that comes from; a secret only as set, a placeholder or unset
-    /// (`getSupportBundleSettings`).
+    /// (`getSupportBundleSettings`). A starting value names the Admin
+    /// Dashboard's page that holds the value the server runs with.
     pub settings: Vec<Value>,
     /// `outboundProxy`: the proxy each scheme goes through, as host:port and
     /// never its user name or password, `NO_PROXY`, and what goes directly
@@ -257,6 +258,11 @@ impl BundleSettings {
             }
             if let Some(read_from) = &setting.read_from {
                 entry.insert("readFrom".to_string(), json!(read_from));
+            }
+            if let Some(page) = setting_definition(&setting.name)
+                .and_then(|definition| definition.starting_value_of.as_ref())
+            {
+                entry.insert("startingValueOf".to_string(), json!(page));
             }
             settings.push(Value::Object(entry));
         }
@@ -1581,6 +1587,28 @@ mod tests {
             )
         );
         Ok(())
+    }
+
+    /// The value of a setting that a page of the Admin Dashboard holds is only
+    /// what the server started with: the bundle names the page.
+    #[test]
+    fn a_starting_value_names_the_page_that_holds_the_setting() {
+        let settings = BundleSettings::from_env(&EnvSource::from_pairs([
+            ("DISABLE_SIGNUP", "true"),
+            ("SMTP_PASSWORD", "hunter2"),
+        ]))
+        .settings;
+        for expected in [
+            json!({ "name": "DISABLE_SIGNUP", "value": "true", "source": "environment",
+                    "startingValueOf": "/admin/settings/authentication" }),
+            json!({ "name": "SMTP_PASSWORD", "secret": "set", "source": "environment",
+                    "startingValueOf": "/admin/settings/smtp" }),
+            json!({ "name": "SERVER_PRODUCTS", "value": null, "source": "default",
+                    "startingValueOf": "/admin/settings/products" }),
+            json!({ "name": "LOG_LEVEL", "value": "INFO", "source": "default" }),
+        ] {
+            assert!(settings.contains(&expected), "{expected}");
+        }
     }
 
     #[test]
